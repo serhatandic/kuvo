@@ -162,15 +162,26 @@ struct Card {
 /// many days ("12d", `in`). A client writes the moment in its own time.
 fn resets_word(at: u64, now: u64) -> Word {
     let ahead = at.saturating_sub(now);
-    let format = if ahead < DAY || ahead >= 6 * DAY { "in" } else { "time" };
+    let format = if ahead < DAY || ahead >= 6 * DAY {
+        "in"
+    } else {
+        "time"
+    };
     Word::time("", at, format, Some(WordTone::Muted), false)
 }
 /// How pressing a grouped ring's insight is, from its words as its account's card said them: used
 /// up first (said in danger), then the soonest.
 fn insight_rank(insight: &Value) -> (u8, u64) {
-    let words = insight["words"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let words = insight["words"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     let used_up = words.iter().any(|word| word["tone"] == "danger");
-    let at = words.iter().rev().find_map(|word| word["at"].as_u64()).unwrap_or(u64::MAX);
+    let at = words
+        .iter()
+        .rev()
+        .find_map(|word| word["at"].as_u64())
+        .unwrap_or(u64::MAX);
     (u8::from(!used_up), at)
 }
 fn usage_title(window: &Window) -> String {
@@ -202,8 +213,37 @@ struct Status {
     words: String,
     warning: bool,
 }
-fn status(kind: Option<ProblemKind>, has_meters: bool, checked: bool) -> Option<Status> {
-    let (words, warning) = match kind {
+#[derive(Serialize)]
+struct ResetLabel {
+    at: u64,
+    words: String,
+}
+fn reading_status(
+    problem: Option<&super::super::plan_facts::Problem>,
+    has_meters: bool,
+    checked: bool,
+    computer: Option<&str>,
+) -> Option<Status> {
+    if let Some(problem) = problem {
+        if problem.kind == ProblemKind::Expired
+            && !problem.unknown
+            && let Some(computer) = computer
+        {
+            return Some(Status {
+                words: format!(
+                    "Sign-in expired on {computer}. Sign in again under Accounts on that computer."
+                ),
+                warning: true,
+            });
+        }
+        if problem.reason.is_some() || problem.unknown {
+            return Some(Status {
+                words: problem.message.clone(),
+                warning: true,
+            });
+        }
+    }
+    let (words, warning) = match problem.map(|p| p.kind) {
         Some(ProblemKind::Ended) => ("Plan ended.", false),
         Some(ProblemKind::Expired) => ("Sign-in expired. Sign in again under Accounts.", true),
         Some(ProblemKind::Unreadable) => {
@@ -224,11 +264,6 @@ fn status(kind: Option<ProblemKind>, has_meters: bool, checked: bool) -> Option<
         words: words.into(),
         warning,
     })
-}
-#[derive(Serialize)]
-struct ResetLabel {
-    at: u64,
-    words: String,
 }
 fn labels(at: Option<u64>, now: u64, until: u64) -> Vec<ResetLabel> {
     let Some(at) = at else {
@@ -272,6 +307,9 @@ fn labels(at: Option<u64>, now: u64, until: u64) -> Vec<ResetLabel> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Meter {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window: Option<String>,
+    state: &'static str,
     title: String,
     share: f64,
     value: String,
@@ -280,6 +318,8 @@ struct Meter {
     #[serde(skip_serializing_if = "Option::is_none")]
     resets_at: Option<u64>,
     fresh_for_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fresh_until: Option<u64>,
     reset_labels: Vec<ResetLabel>,
 }
 #[derive(Clone)]
@@ -292,30 +332,40 @@ pub(super) struct Member {
     pub away_at: Option<u64>,
 }
 fn meter(
-    member: &Member,
+    member: Option<&Member>,
     title: String,
     used: f64,
     read: u64,
     reset: Option<u64>,
+    fresh_until: u64,
     now: u64,
 ) -> Meter {
     let expired = reset.is_some_and(|at| at <= now);
     let share = if expired { 0. } else { used.clamp(0., 1.) };
-    let failed = member
-        .entry
-        .facts
-        .problem
-        .as_ref()
-        .is_some_and(|p| !(p.unknown && member.entry.facts.checked == Some(read)));
-    let fresh = if member.away || failed {
-        0
-    } else {
-        read.saturating_add(CURRENT)
-            .min(reset.unwrap_or(u64::MAX))
-            .min(member.away_at.unwrap_or(u64::MAX))
-            .saturating_sub(now)
-    };
+    let fresh = member
+        .filter(|m| {
+            !m.away
+                && m.entry
+                    .facts
+                    .problem
+                    .as_ref()
+                    .is_none_or(|p| p.unknown && m.entry.facts.checked == Some(read))
+        })
+        .map_or(0, |m| {
+            fresh_until
+                .min(reset.unwrap_or(u64::MAX))
+                .min(m.away_at.unwrap_or(u64::MAX))
+                .saturating_sub(now)
+        });
     Meter {
+        window: None,
+        state: if expired {
+            "expired"
+        } else if fresh > 0 {
+            "fresh"
+        } else {
+            "stale"
+        },
         title,
         share,
         value: format!("{}%", (share * 100.).round()),
@@ -327,6 +377,7 @@ fn meter(
         read_at: read,
         resets_at: reset.filter(|_| !expired),
         fresh_for_ms: fresh,
+        fresh_until: (fresh > 0).then(|| now.saturating_add(fresh)),
         reset_labels: if expired {
             vec![ResetLabel {
                 at: now,
@@ -340,11 +391,23 @@ fn meter(
 pub(super) fn display(entry: &Entry, members: &[Member], now: u64) -> Value {
     let mut meters = vec![];
     let mut used_members = vec![];
-    let mut add = |index: usize, title, used, read, reset| {
-        if !used_members.contains(&index) {
+    let mut add = |index: Option<usize>, title, used, read, reset, fresh_until, window| {
+        if let Some(index) = index
+            && !used_members.contains(&index)
+        {
             used_members.push(index);
         }
-        meters.push(meter(&members[index], title, used, read, reset, now));
+        let mut m = meter(
+            index.map(|index| &members[index]),
+            title,
+            used,
+            read,
+            reset,
+            fresh_until,
+            now,
+        );
+        m.window = window;
+        meters.push(m);
     };
     let ended = entry
         .facts
@@ -359,26 +422,50 @@ pub(super) fn display(entry: &Entry, members: &[Member], now: u64) -> Value {
             }
             let index = members
                 .iter()
-                .position(|m| {
+                .enumerate()
+                .filter(|(_, m)| {
                     m.entry
                         .trails
-                        .get(&w.id)
-                        .is_some_and(|t| t.current.read == w.read)
+                        .values()
+                        .any(|t| w.same_observation(&t.current))
                 })
-                .unwrap_or(0);
-            add(index, usage_title(w), w.used, w.read, w.resets_at);
+                .max_by_key(|(_, m)| (!m.away && m.entry.facts.problem.is_none(), m.here))
+                .map(|(index, _)| index);
+            add(
+                index,
+                usage_title(w),
+                w.used,
+                w.read,
+                w.resets_at,
+                w.fresh_until(),
+                Some(w.id.clone()),
+            );
         }
         if let Some(b) = &entry.facts.balance
             && let Some(limit) = b.limit.filter(|n| *n > 0.)
-            && let Some(index) = members
+            && let Some((index, _)) = members
                 .iter()
-                .position(|m| m.entry.facts.balance.as_ref() == Some(b))
+                .enumerate()
+                .filter(|(_, m)| m.entry.facts.balance.as_ref() == Some(b))
+                .max_by_key(|(_, m)| {
+                    (
+                        m.entry.facts.meter_read(),
+                        !m.away && m.entry.facts.problem.is_none(),
+                    )
+                })
         {
             add(
-                index,
+                Some(index),
                 "Credits".into(),
                 1. - b.left / limit,
                 members[index].entry.facts.meter_read().unwrap_or(0),
+                None,
+                members[index]
+                    .entry
+                    .facts
+                    .meter_read()
+                    .unwrap_or(0)
+                    .saturating_add(CURRENT),
                 None,
             );
         }
@@ -391,47 +478,59 @@ pub(super) fn display(entry: &Entry, members: &[Member], now: u64) -> Value {
                 ..
             } = e
                 && *limit > 0.
-                && let Some(index) = members
+                && let Some((index, _)) = members
                     .iter()
-                    .position(|m| m.entry.facts.extras.contains(e))
+                    .enumerate()
+                    .filter(|(_, m)| m.entry.facts.extras.contains(e))
+                    .max_by_key(|(_, m)| {
+                        (
+                            m.entry.facts.meter_read(),
+                            !m.away && m.entry.facts.problem.is_none(),
+                        )
+                    })
             {
                 add(
-                    index,
+                    Some(index),
                     name.clone(),
                     amount / limit,
                     members[index].entry.facts.meter_read().unwrap_or(0),
                     *resets_at,
+                    members[index]
+                        .entry
+                        .facts
+                        .meter_read()
+                        .unwrap_or(0)
+                        .saturating_add(CURRENT),
+                    None,
                 );
             }
         }
     }
-    if meters.is_empty() {
+    if used_members.is_empty() {
         used_members.extend(0..members.len());
     }
-    let status = entry
-        .facts
-        .problem
-        .as_ref()
-        .filter(|p| p.unknown)
-        .map(|p| Status {
-            words: p.message.clone(),
-            warning: true,
-        })
-        .or_else(|| {
-            status(
-                entry.facts.problem.as_ref().map(|p| p.kind),
-                !meters.is_empty(),
-                entry.facts.checked.is_some(),
-            )
-        });
+    let problem_source = entry.facts.problem.as_ref().and_then(|problem| {
+        members
+            .iter()
+            .filter(|m| m.entry.facts.problem.as_ref() == Some(problem))
+            .max_by_key(|m| m.entry.facts.checked)
+    });
+    let status = reading_status(
+        entry.facts.problem.as_ref(),
+        !meters.is_empty(),
+        entry.facts.checked.is_some(),
+        problem_source.map(|m| m.name.as_str()),
+    );
     let updated = meters
         .iter()
         .map(|m| m.read_at)
         .max()
         .or(entry.facts.checked)
         .filter(|at| *at > 0);
+    let mut seen = BTreeSet::new();
     let computers = used_members
         .into_iter()
+        .filter(|i| seen.insert(members[*i].computer.as_str()))
         .map(|i| json!({"name":members[i].name,"here":members[i].here}))
         .collect::<Vec<_>>();
     let mut data = json!({"title":entry.account.title(),"computers":computers,"meters":meters});
@@ -440,6 +539,9 @@ pub(super) fn display(entry: &Entry, members: &[Member], now: u64) -> Value {
     }
     if let Some(status) = status {
         data["status"] = json!(status);
+    }
+    if let Some(source) = problem_source {
+        data["problemOn"] = json!({"key":source.computer,"name":source.name,"here":source.here,"provider":source.entry.account.provider});
     }
     data
 }
@@ -554,7 +656,12 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
         for trail in trails {
             let w = &trail.current;
             let title = usage_title(w);
-            let stale = now.saturating_sub(w.read) > CURRENT;
+            let stale = row["usage"]["meters"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|meter| meter["window"] == w.id)
+                .map_or_else(|| !w.fresh(now), |meter| meter["state"] != "fresh");
             if w.expired(now) {
                 lines.push(Line {
                     window: w.id.clone(),
@@ -572,7 +679,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
             }
             let left = (1. - w.used).clamp(0., 1.);
             let percent = format!("{}% left", (left * 100.).round());
-            let prediction = trail.card_prediction(now);
+            let prediction = (!stale).then(|| trail.card_prediction(now)).flatten();
             // (What needs you, for the foot: from a current reading only.)
             match prediction.as_ref().filter(|_| !stale) {
                 Some(CardPrediction::UsedUp) => insights.push(Insight {
@@ -726,16 +833,15 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
     } else {
         Tone::Calm
     };
-    let as_of =
-        (newest > 0 && row["ended"] != true && now.saturating_sub(newest) > CURRENT).then(|| {
-            vec![Word::time(
-                "as of ",
-                newest,
-                "time",
-                Some(WordTone::Faint),
-                false,
-            )]
-        });
+    let as_of = (newest > 0 && row["ended"] != true && lines.iter().all(|l| l.stale)).then(|| {
+        vec![Word::time(
+            "as of ",
+            newest,
+            "time",
+            Some(WordTone::Faint),
+            false,
+        )]
+    });
     let base = base_title(row);
     let name = [
         entry.account.label.as_deref(),
@@ -760,10 +866,21 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
         } else {
             problem.message.clone()
         })
+    } else if let Some(problem) = problem {
+        row["usage"]["status"]["words"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| {
+                reading_status(
+                    Some(problem),
+                    !lines.is_empty(),
+                    entry.facts.checked.is_some(),
+                    None,
+                )
+                .map(|s| s.words)
+            })
     } else if !lines.is_empty() {
         None
-    } else if let Some(problem) = problem {
-        status(Some(problem.kind), false, entry.facts.checked.is_some()).map(|s| s.words)
     } else if entry.facts.checked.is_none() {
         Some("Fills in once a session runs on this account".into())
     } else {
@@ -1021,16 +1138,23 @@ pub(super) fn rail(rows: &[Value]) -> Vec<Value> {
 }
 pub(super) fn merged_facts(members: &[Member]) -> crate::usage::plan_facts::Facts {
     use crate::usage::plan_facts::Facts;
-    let go_entitlement = members.first()
+    let go_entitlement = members
+        .first()
         .filter(|m| m.entry.account.service == Provider::Opencode)
-        .and_then(|_| crate::usage::plan_facts::latest_go_entitlement(
-            members.iter().map(|m| &m.entry.facts),
-        ));
+        .and_then(|_| {
+            crate::usage::plan_facts::latest_go_entitlement(members.iter().map(|m| &m.entry.facts))
+        });
     if let Some(entitlement) = go_entitlement.filter(|e| e.ended) {
-        let mut facts = members.iter().find(|m| m.entry.facts.go_entitlement() == Some(entitlement))
-            .expect("entitlement observation").entry.facts.clone();
+        let mut facts = members
+            .iter()
+            .find(|m| m.entry.facts.go_entitlement() == Some(entitlement))
+            .expect("entitlement observation")
+            .entry
+            .facts
+            .clone();
         facts.problem = Some(crate::usage::plan_facts::Problem::new(
-            ProblemKind::Ended, "Subscription ended",
+            ProblemKind::Ended,
+            "Subscription ended",
         ));
         return facts;
     }
@@ -1050,7 +1174,11 @@ pub(super) fn merged_facts(members: &[Member]) -> crate::usage::plan_facts::Fact
     let mut order = members.iter().collect::<Vec<_>>();
     order.sort_by_key(|m| std::cmp::Reverse(newest(m)));
     let plan = order.iter().find_map(|m| m.entry.facts.plan.clone());
-    let balance = order.iter().find_map(|m| m.entry.facts.balance.clone());
+    let balance = order
+        .iter()
+        .filter(|m| m.entry.facts.balance.is_some())
+        .max_by_key(|m| m.entry.facts.meter_read())
+        .and_then(|m| m.entry.facts.balance.clone());
     let chosen = order
         .iter()
         .find(|m| m.entry.facts.checked.is_some() && m.entry.facts.problem.is_none())
@@ -1102,11 +1230,18 @@ pub(super) fn merged_facts(members: &[Member]) -> crate::usage::plan_facts::Fact
     let next = members.iter().filter_map(|m| m.entry.facts.next).min();
     let problem = members
         .iter()
-        .all(|m| m.entry.facts.problem.is_some())
-        .then(|| order.first().and_then(|m| m.entry.facts.problem.clone()))
+        .all(|m| {
+            m.entry.facts.problem.is_some()
+                || (m.entry.facts.checked.is_none()
+                    && m.entry.trails.is_empty()
+                    && m.entry.facts.balance.is_none()
+                    && m.entry.facts.extras.is_empty())
+        })
+        .then(|| order.iter().find_map(|m| m.entry.facts.problem.clone()))
         .flatten()
-        .filter(|problem| !(go_entitlement.is_some_and(|e| !e.ended)
-            && problem.kind == ProblemKind::Ended));
+        .filter(|problem| {
+            !(go_entitlement.is_some_and(|e| !e.ended) && problem.kind == ProblemKind::Ended)
+        });
     Facts {
         plan,
         go_entitlement,
@@ -1114,9 +1249,10 @@ pub(super) fn merged_facts(members: &[Member]) -> crate::usage::plan_facts::Fact
         balance,
         extras,
         checked,
-        values_read: chosen.and_then(|m| m.entry.facts.values_read),
+        values_read: chosen.and_then(|m| m.entry.facts.meter_read()),
         next,
         problem,
         partial: false,
+        hold_until: None,
     }
 }

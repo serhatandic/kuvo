@@ -380,7 +380,10 @@ fn once_the_old_window_has_reset_its_next_is_taken_even_without_a_drop() {
     // Last read early, and the next window used more by its first read.
     let mut trail = Trail::new(reading(START + 10 * MIN, 0.4, RESET)).unwrap();
     assert_eq!(
-        trail.observe(reading(RESET + 200 * MIN, 0.45, RESET + 300 * MIN), &toggles()),
+        trail.observe(
+            reading(RESET + 200 * MIN, 0.45, RESET + 300 * MIN),
+            &toggles()
+        ),
         Some(vec![])
     );
     assert_eq!(trail.current.resets_at, Some(RESET + 300 * MIN));
@@ -388,7 +391,10 @@ fn once_the_old_window_has_reset_its_next_is_taken_even_without_a_drop() {
     // Before the old reset, a later reset without a drop is still no new window.
     let mut trail = Trail::new(reading(START + 120 * MIN, 0.5, RESET)).unwrap();
     assert_eq!(
-        trail.observe(reading(START + 130 * MIN, 0.5, RESET + 130 * MIN), &toggles()),
+        trail.observe(
+            reading(START + 130 * MIN, 0.5, RESET + 130 * MIN),
+            &toggles()
+        ),
         None
     );
     assert_eq!(trail.current.resets_at, Some(RESET));
@@ -450,7 +456,10 @@ fn an_older_window_read_first_gives_way_to_two_matching_readings_of_the_current_
     let current = older + 3 * 24 * 60 * MIN;
     let first = START + 6 * 24 * 60 * MIN;
     let mut trail = Trail::new(weekly(first, 0.99, older)).unwrap();
-    assert_eq!(trail.observe(weekly(first + MIN / 2, 0.41, current), &toggles()), None);
+    assert_eq!(
+        trail.observe(weekly(first + MIN / 2, 0.41, current), &toggles()),
+        None
+    );
     assert_eq!(trail.current.used, 0.99);
     assert_eq!(
         trail.observe(weekly(first + 5 * MIN, 0.41, current), &toggles()),
@@ -459,7 +468,10 @@ fn an_older_window_read_first_gives_way_to_two_matching_readings_of_the_current_
     assert_eq!(trail.current.used, 0.41);
     assert_eq!(trail.current.resets_at, Some(current));
     // The older window's reading comes again: it never takes the place of the current one.
-    assert_eq!(trail.observe(weekly(first + 6 * MIN, 0.99, older), &toggles()), None);
+    assert_eq!(
+        trail.observe(weekly(first + 6 * MIN, 0.99, older), &toggles()),
+        None
+    );
     assert_eq!(trail.current.used, 0.41);
     // Once the older window's reset has passed, a later window is taken at its first reading.
     let mut trail = Trail::new(weekly(first, 0.99, older)).unwrap();
@@ -468,4 +480,83 @@ fn an_older_window_read_first_gives_way_to_two_matching_readings_of_the_current_
         Some(vec![])
     );
     assert_eq!(trail.current.used, 0.45);
+}
+
+#[tokio::test]
+async fn a_new_team_quota_answer_withdraws_an_old_personal_grok_ring_on_another_computer() {
+    use kuvo_services::usage::{
+        limits::{Account, Provider, Service},
+        limits_peers::Reading,
+        plan_facts::{Facts, Problem, ProblemReason},
+        settings,
+    };
+    use std::collections::BTreeMap;
+    let home = tempfile::tempdir().unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+        .await
+        .unwrap()
+        .start(None)
+        .unwrap();
+    let service = Service::new(
+        home.path().to_owned(),
+        settings::Service::new(home.path().to_owned(), setup.handle()),
+        Default::default(),
+        "Mini".into(),
+        "mini".into(),
+    );
+    let account = Account {
+        provider: "grok-cli".into(),
+        service: Provider::Grok,
+        account: Some("default".into()),
+        label: None,
+        identity: Some("abcdefabcdefabcd".into()),
+        sign_in: "fixture".into(),
+        login: None,
+        notice_card: None,
+    };
+    let at = START + 2 * MIN;
+    let older = reading(at - MIN, 0.3, RESET);
+    service.confirm_standalone_accounts(
+        std::slice::from_ref(&account),
+        &Default::default(),
+        at - MIN,
+    );
+    service.peer_roster(
+        &BTreeMap::from([("laptop".into(), "Laptop".into())]),
+        None,
+        at,
+    );
+    let mail = serde_json::json!({"at":at,"accounts":[{
+        "provider":"grok-cli","service":"grok","agent":"grok","account":"default",
+        "identity":"abcdefabcdefabcd","checked":at-MIN,"plan":"SuperGrok","windows":[older]
+    }]});
+    service.take_peer(
+        "laptop",
+        "Laptop",
+        Reading::from(&mail, at, None).unwrap(),
+        at,
+    );
+    assert_eq!(
+        service.answer(at)["data"]["rows"][0]["windows"][0]["used"],
+        0.3
+    );
+    service
+        .observe_confirmed_facts(
+            account,
+            vec![],
+            Facts {
+                no_allowance: Some(true),
+                checked: Some(at),
+                values_read: Some(at),
+                problem: Some(Problem::failed(
+                    ProblemReason::NoSource,
+                    "Grok team accounts have no personal quota.",
+                )),
+                ..Default::default()
+            },
+            at,
+            at,
+        )
+        .unwrap();
+    assert_eq!(service.answer(at)["data"]["rows"], serde_json::json!([]));
 }
