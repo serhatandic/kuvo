@@ -14,7 +14,6 @@ use harness::TwoComputers;
 use kuvo::areas::Reading;
 use kuvo::settings::{Pick, SettingsView};
 use kuvo_ui::{Appearance, Theme};
-use serde_json::json;
 
 struct Host {
     settings: Entity<SettingsView>,
@@ -45,17 +44,19 @@ fn until(cx: &mut VisualTestContext, what: &str, within: Duration, check: impl F
 fn a_setting_only_on_b_is_found_from_as_page_and_opens_on_bs(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let two = TwoComputers::start();
-    // An agent of B's own, on B alone.
-    std::fs::create_dir_all(two.b.home.join("box")).unwrap();
-    // A started box reads its own settings file (#5211).
-    std::fs::write(two.b.home.join("box/kuvo-settings-v1.json"), json!({ "agents": { "Reviewer": { "description": "Reviews changes on the second computer.", "mode": "subagent" } } }).to_string()).unwrap();
+    // Full Access is confirmed on A only. B's local default-mode setting still explains
+    // that it must first be confirmed in a conversation, words that aren't on A's page.
+    let client = two.app();
+    client.allow_full_access().expect("confirm Full Access on A");
     let b = two.b_from_a();
-    harness::until("B's Agents to list its agent", Duration::from_secs(30), || b.settings_page("agents").ok().filter(|page| format!("{page:?}").contains("Reviews changes on the second computer.")));
+    let line = "Full Access is offered once you've confirmed it in one.";
+    let here = client.settings_page("permissions").expect("A's Permissions");
+    assert!(here.groups.iter().flat_map(|group| &group.rows).any(|row| row.id == "default-mode" && row.line.as_deref().is_some_and(|text| !text.contains(line))), "A has confirmed Full Access");
+    harness::until("B's local default mode", Duration::from_secs(30), || b.settings_page("permissions").ok().filter(|page| page.groups.iter().flat_map(|group| &group.rows).any(|row| row.id == "default-mode" && row.line.as_deref().is_some_and(|text| text.ends_with(line)))));
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
     });
-    let client = two.app();
     let computers = client.computers().expect("your computers, as A lists them");
     let b_name = computers.iter().find(|computer| computer.key == two.b.key).expect("B among them").name.clone();
     let (host, cx) = cx.add_window_view(|_, cx| {
@@ -75,20 +76,19 @@ fn a_setting_only_on_b_is_found_from_as_page_and_opens_on_bs(cx: &mut TestAppCon
 
     let search = cx.debug_bounds("settings-search").expect("the search");
     cx.simulate_click(search.center(), Modifiers::default());
-    cx.simulate_input("reviews changes");
-    let found = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.page_rows().into_iter().find(|row| row.starts_with(&format!("found-{}-agents-", two.b.key))));
-    until(cx, "B's agent among what's found", Duration::from_secs(30), |cx| found(cx).is_some());
-    assert!(view.read_with(cx, |view, _| view.found_groups()).contains(&format!("{b_name} › Agents")));
-    assert!(!view.read_with(cx, |view, _| view.page_rows()).iter().any(|row| row.starts_with("found-here-agents-")), "not on A");
+    cx.simulate_input("offered once");
+    let found = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.page_rows().into_iter().find(|row| row == &format!("found-{}-permissions-default-mode", two.b.key)));
+    until(cx, "B's default mode among what's found", Duration::from_secs(30), |cx| found(cx).is_some());
+    assert!(view.read_with(cx, |view, _| view.found_groups()).contains(&format!("{b_name} › Permissions")));
+    assert!(!view.read_with(cx, |view, _| view.page_rows()).iter().any(|row| row.starts_with("found-here-permissions-")), "not on A");
 
-    // Opened: B's Agents, at its row.
+    // Opened: B's Permissions, at its default-mode row.
     let row = found(cx).unwrap();
     let at = cx.debug_bounds(Box::leak(row.clone().into_boxed_str())).expect("the result drawn");
     cx.simulate_click(at.center(), Modifiers::default());
-    until(cx, "B's Agents, with its agent", Duration::from_secs(30), |cx| view.read_with(cx, |view, _| view.place() == format!("box/{}/agents", two.b.key) && view.page_words().contains("Reviews changes on the second computer.")));
+    until(cx, "B's Permissions, with its local default mode", Duration::from_secs(30), |cx| view.read_with(cx, |view, _| view.place() == format!("box/{}/permissions", two.b.key) && view.page_words().contains(line)));
     assert_eq!(view.read_with(cx, |view, _| view.computer_name()), b_name);
     assert!(!view.read_with(cx, |view, _| view.is_searching()));
-    // At its row: the agent's row is drawn.
-    let agent = format!("row-{}", row.rsplit_once("-agents-").expect("its id").1);
-    until(cx, "B's agent's row on screen", Duration::from_secs(10), |cx| cx.debug_bounds(Box::leak(agent.clone().into_boxed_str())).is_some());
+    // At its row: the default-mode row is drawn.
+    until(cx, "B's default-mode row on screen", Duration::from_secs(10), |cx| cx.debug_bounds("row-default-mode").is_some());
 }
