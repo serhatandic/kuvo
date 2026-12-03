@@ -6,7 +6,9 @@ name: kuvo-account
 
 services:
   account:
-    build: .
+    build:
+      context: ..
+      dockerfile: account/Dockerfile
     container_name: kuvo-account
     init: true
     read_only: true

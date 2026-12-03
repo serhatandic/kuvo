@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Anonymous usage reports are checked against the published event list on our own server before they reach OpenPanel; invalid values and client addresses are never forwarded.
+
 - Each computer can automatically archive inactive conversations or conversations whose pull request has merged, when enabled in settings.
 - The vault describes which computers hold its items, who can use them, SSH key fingerprints, and the progress and skipped sign-ins when bringing passwords over from Kuvo 0.7.
 - Session pull request information includes the target branch, names of failing and running checks, and review details.

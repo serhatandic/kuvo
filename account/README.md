@@ -14,6 +14,7 @@ VPS beside the relay. It does:
 - **the waitlist**: sign-ups from the website or the app, mailed in order when room opens;
 - **release lists** (launch, Windows, Linux): sign-ups from the website, for one mail when that
   release is out, with a one-click unsubscribe;
+- **anonymous analytics ingest**: a catalog-checked, rate-limited route to our self-hosted OpenPanel;
 - **an admin API**: capacity, pauses, flags, alerts and the numbers.
 
 The machines themselves (boat) come in slice 4: a sandbox's `state` in the database (`live` may
@@ -175,7 +176,7 @@ Once:
 
 ```sh
 cd /root/projects/kuvo-link            # the relay's sparse checkout
-git sparse-checkout add account
+git sparse-checkout add account docs box/src/usage/pricing
 cd account
 cp .env.example .env                   # fill in; add COMPOSE_FILE=docker-compose.yml:docker-compose.vps.yml
 chmod 600 .env
@@ -195,9 +196,54 @@ To start or update:
 
 ```sh
 cd /root/projects/kuvo-link && git pull --ff-only
+git sparse-checkout add docs box/src/usage/pricing  # also for existing installs
 cd account
 docker compose build account && docker compose up -d --no-deps --force-recreate --wait account
 ```
+
+### Anonymous analytics
+
+The published event list is [docs/telemetry.md](../docs/telemetry.md), checked against
+the Rust catalog. The account image includes this file and the public price snapshots, so the
+server never accepts an unlisted field. It accepts the box's literal public path
+`POST https://api.kuvo.run/analytics/v1/batch` (no rewrite), with up to 100 events and
+64 KiB of JSON per request.
+
+Before enabling it, the deployer must:
+
+- Give the account container access to the existing OpenPanel API's **private Docker network**.
+  Add that external network to the VPS compose override with the actual network name; keep the
+  account default network first for outbound mail and payments. Do not publish OpenPanel's
+  Track endpoint on the public Internet for Kuvo's box events.
+- Set `OPENPANEL_TRACK_URL` to the internal API's full HTTP(S) Track URL (OpenPanel 2.3.0's API
+  serves `/track`; e.g. `http://openpanel-op-api:<internal-port>/track`). Set
+  `OPENPANEL_CLIENT_ID` and `OPENPANEL_CLIENT_SECRET` from a write-only project client in the
+  private `.env`, never in git. All three must be set together; with none the route returns
+  503 and the rest of the service works as before.
+- Install the updated `nginx/kuvo-account.conf` and `relay/nginx/01-kuvo-common.conf` in the
+  edge proxy, validate its configuration, then reload it. `TRUST_PROXY=1` requires the
+  existing trusted Cloudflare-only edge to overwrite `X-Real-IP` from the visitor address.
+  The analytics locations and their edge 429s do not log requests or headers; do not add
+  logging of this path at Cloudflare or any other proxy. Set OpenPanel API and worker
+  `LOG_LEVEL=warn` (or silence logs), disable verbose client logging, and do not export
+  OpenPanel logs to another service.
+- Set the agreed OpenPanel retention (raw events 30 days, daily totals 13 months) and verify a
+  test event and its properties in the dashboard before opening ingestion to release builds.
+
+The account service returns 202 with accepted/dropped event counts and dropped property count,
+400 for malformed batches, 413 for oversized batches, and 429 with Retry-After for quotas.
+Each install gets token buckets of 600 events/hour and 5,000/day; each address gets
+6,000/hour and 50,000/day, including rejected events, and may introduce at most 50 new
+install IDs per rolling day. Four batches can deliver concurrently. The address is keyed by a
+random, process-local HMAC, never stored on disk or forwarded. Inactive limiter entries expire
+after a day; maps have hard caps. It sends only the validated payload, with the setup ID as
+OpenPanel's profile ID, `platform` from `os`, `event_schema_version` from `schema`,
+and a clamped timestamp plus a fixed placeholder address for OpenPanel. Frame names must be
+known Kuvo steps and model names must be in the server's shipped price snapshots: new public
+model names can be dropped until the server is updated. Domain checking follows the
+box’s bounded host-label and country-suffix approximation, not a complete public suffix list. No client headers are forwarded.
+A failed upstream returns 503 (the box will retry); as with any partial upstream delivery,
+a retry may repeat events already accepted. The batch delivery deadline is 10 seconds.
 
 ## Backups
 
