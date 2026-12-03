@@ -229,43 +229,26 @@ impl Resident {
         question.site = place.site.clone();
         question.why = place.why.clone();
         let answer = self.broker.wait(question, cancel).await?;
-        self.block(|local| {
-            if answer.decision == Decision::No {
-                local.note_agent(
-                    Action::Declined,
-                    Some(item),
-                    caller,
-                    place,
-                    None,
-                    answer.by.as_deref(),
-                )?;
-                return Ok(Err(UseDenied::Refused(format!(
-                    "The user didn't let you use “{}”.",
-                    item.name
-                ))));
-            }
-            let who = (answer.decision == Decision::Always)
-                .then(|| caller.always_for(&self.broker.account))
-                .flatten();
-            let allowed = if let Some(who) = who {
-                let now = millis();
-                let granted = Entry::agent(
-                    Action::Granted, Some(item), caller, &Where::default(),
-                    Some("own"), answer.by.as_deref(), now,
-                )?;
-                let allowed = Entry::agent(
-                    Action::Allowed, Some(item), caller, place,
-                    Some(Allowed::Always.as_str()), answer.by.as_deref(), now,
-                )?;
-                local.vault.set_grant(&item.id, who, Some(How::Own), now, vec![granted, allowed])?;
-                Allowed::Always
-            } else {
-                local.note_agent(Action::Allowed, Some(item), caller, place,
-                    Some(Allowed::Once.as_str()), answer.by.as_deref())?;
-                Allowed::Once
-            };
-            Ok(Ok(allowed))
-        })
+        if answer.decision == Decision::No {
+            self.block(|local| local.note_agent(Action::Declined, Some(item), caller, place, None, answer.by.as_deref()))?;
+            return Ok(Err(UseDenied::Refused(format!("The user didn't let you use “{}”.", item.name))));
+        }
+        let who = (answer.decision == Decision::Always)
+            .then(|| caller.always_for(&self.broker.account)).flatten();
+        let allowed = if let Some(who) = who {
+            let now = millis();
+            let granted = Entry::agent(Action::Granted, Some(item), caller, &Where::default(),
+                Some("own"), answer.by.as_deref(), now)?;
+            let allowed = Entry::agent(Action::Allowed, Some(item), caller, place,
+                Some(Allowed::Always.as_str()), answer.by.as_deref(), now)?;
+            self.keep_grant(&item.id, who, Some(How::Own), now, vec![granted, allowed]).await?;
+            Allowed::Always
+        } else {
+            self.block(|local| local.note_agent(Action::Allowed, Some(item), caller, place,
+                Some(Allowed::Once.as_str()), answer.by.as_deref()))?;
+            Allowed::Once
+        };
+        Ok(Ok(allowed))
     }
 
     // These operations inspect files and may call the blocking Keychain client.

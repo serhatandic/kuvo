@@ -1,0 +1,153 @@
+// Real joined residents with disposable system-key stand-ins. The signed
+// setup catalogue carries metadata; each resident keeps its own sealed values.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { bench } from "./bench.mjs";
+import { boxBinary, until } from "./adapter.mjs";
+import { hasWire, relayDesktop } from "./paired.mjs";
+
+const VAULT = "kuvo/vault";
+const header = { "x-kuvo-from": "app" };
+const itemPath = (computer, id) => path.join(computer.home, "box/vault/values", id);
+const secret = name => `vault-copy-fixture-${name}-only-for-this-test`;
+const item = (name, value, onlyHere = false) => ({
+  kind: "login", name, sites: ["example.test"], values: { password: value }, onlyHere,
+});
+
+async function add(ask, name, value, onlyHere = false) {
+  const answer = await ask("POST", VAULT + "/items", item(name, value, onlyHere), header);
+  assert.equal(answer.status, 200, answer.text ?? answer.json?.message);
+  return answer.json.item;
+}
+async function listed(ask) {
+  const answer = await ask("GET", VAULT, undefined, header);
+  assert.equal(answer.status, 200, answer.text ?? answer.json?.message);
+  return answer.json.items;
+}
+async function same(ask, id, value) {
+  const answer = await ask("POST", `${VAULT}/items/${id}/same`, { values: { password: value } }, header);
+  return answer.status === 200 && answer.json.same === true;
+}
+async function connect(t, bench, main, primary, name, old) {
+  const other = await bench.computer(name);
+  if (old) {
+    const process = other.start();
+    const ask = other.connect(await process.ready());
+    for (const entry of [].concat(old)) await add(ask, entry.name, entry.value, entry.onlyHere);
+    await process.stop();
+  }
+  const invite = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  const current = (await primary("GET", "kuvo/setup")).json;
+  await until(() => bench.leases.leaseFor(current.setup), "main never claimed its lease", 30000);
+  const joined = await other.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const process = other.start();
+  const ask = other.connect(await process.ready());
+  const key = (await ask("GET", "kuvo/setup")).json.you.key;
+  for (const [from, to] of [[primary, key], [ask, main.key]]) {
+    await until(async () => (await from("GET", "kuvo/computers")).json?.computers?.some(row =>
+      row.key === to && row.reach === "connected" && row.features?.includes("vault.copies")),
+      `${name} did not hear the setup's vault capability`, 30000);
+  }
+  return { other, process, ask, key };
+}
+
+test("joined computers keep independent sealed copies, local-only items stay put, and new or returning computers catch up", {
+  skip: boxBinary().typescript || !hasWire(), timeout: 180000,
+}, async t => {
+  const fixture = await bench(t);
+  const main = await fixture.computer("Main");
+  const process = main.start();
+  const primary = main.connect(await process.ready());
+  const setup = (await primary("GET", "kuvo/setup")).json;
+  main.key = setup.you.key;
+
+  // Both separate older vaults have a different sign-in called the same thing.
+  const oldMain = await add(primary, "GitHub", secret("main-old"));
+  const b = await connect(t, fixture, main, primary, "devbox", [
+    { name: "GitHub", value: secret("dev-old"), onlyHere: false },
+    { name: "Older local", value: secret("old-private"), onlyHere: true },
+  ]);
+  const renamed = await until(async () => {
+    const item = (await listed(primary)).find(item => item.name === "GitHub (devbox)");
+    return item && await same(primary, item.id, secret("dev-old")) ? item : false;
+  }, "the older devbox value was not preserved and renamed", 30000);
+  assert.ok(await same(primary, oldMain.id, secret("main-old")));
+  await until(async () => await same(b.ask, oldMain.id, secret("main-old"))
+    && await same(b.ask, renamed.id, secret("dev-old")), "the renamed and primary values didn't arrive on devbox", 30000);
+  const olderPrivate = await until(async () => {
+    const item = (await listed(primary)).find(item => item.name === "Older local" && item.onlyOnComputer === b.key);
+    return item && await same(b.ask, item.id, secret("old-private")) ? item : false;
+  }, "the older local-only item was not brought into the list", 30000);
+  assert.equal(olderPrivate.availableHere, false);
+  assert.equal(fs.existsSync(itemPath(main, olderPrivate.id)), false);
+  const activity = await b.ask("GET", VAULT + "/activity", undefined, header);
+  assert.ok(activity.json.entries.some(entry => entry.what === "changed" && entry.item === renamed.id
+    && entry.itemName === "GitHub (devbox)"), "the imported rename has an activity row");
+
+  // Use the current paired desktop route on the member, not legacy unlock keys.
+  const desktop = await relayDesktop(t, fixture.relay, b.other, b.ask, Buffer.alloc(32, 71), 431, "Vault desktop", { pairOn: primary });
+  const shared = await add(desktop.ask, "Copied login", secret("shared"));
+  const privateItem = await add(desktop.ask, "Local login", secret("dev-only"), true);
+  assert.equal(privateItem.onlyOnComputer, b.key);
+  const grant = await desktop.ask("POST", VAULT + "/grants", { item: shared.id, who: { project: "/fixture-project" }, how: "ask" });
+  assert.equal(grant.status, 200, grant.json?.message);
+  await until(async () => (await primary("GET", VAULT + "/grants", undefined, header)).json.grants.some(entry =>
+    entry.item === shared.id && entry.how === "ask" && entry.computer === b.key), "project grant was not kept by main", 30000);
+  assert.ok((await b.ask("GET", VAULT + "/grants", undefined, header)).json.grants.some(entry =>
+    entry.item === shared.id && entry.how === "ask" && entry.computer === b.key));
+
+  await until(async () => await same(primary, shared.id, secret("shared")), "main did not keep forwarded shared value", 30000);
+  assert.ok(await same(b.ask, shared.id, secret("shared")));
+  assert.ok(await same(b.ask, privateItem.id, secret("dev-only")));
+  const privateRow = (await listed(primary)).find(item => item.id === privateItem.id);
+  assert.equal(privateRow.onlyOnComputer, b.key);
+  assert.equal(privateRow.availableHere, false);
+  assert.equal((await primary("GET", `${VAULT}/items/${privateItem.id}/values`, undefined, header)).status, 404);
+  assert.equal(fs.existsSync(itemPath(main, privateItem.id)), false);
+  assert.ok(fs.existsSync(itemPath(b.other, privateItem.id)));
+  assert.notDeepEqual(fs.readFileSync(path.join(main.home, "box/vault/test-system-key")),
+    fs.readFileSync(path.join(b.other.home, "box/vault/test-system-key")), "each computer has its own system-key stand-in");
+  assert.notDeepEqual(fs.readFileSync(itemPath(main, shared.id)), fs.readFileSync(itemPath(b.other, shared.id)), "each computer seals its own copy");
+  for (const computer of [main, b.other]) {
+    const link = fs.readFileSync(path.join(computer.home, "run/link.json"), "utf8");
+    assert.ok(!link.includes(secret("shared")) && !link.includes(secret("dev-only")), "setup catalogue contains no values");
+  }
+
+  // C is admitted after the items exist. It receives the shared copy, not the
+  // secret kept solely on devbox.
+  const c = await connect(t, fixture, main, primary, "Later");
+  await until(async () => await same(c.ask, shared.id, secret("shared")), "a later computer never got the shared copy", 30000);
+  assert.equal((await listed(c.ask)).find(item => item.id === privateItem.id).availableHere, false);
+  assert.equal(fs.existsSync(itemPath(c.other, privateItem.id)), false);
+  assert.equal(fs.existsSync(itemPath(c.other, olderPrivate.id)), false);
+
+  // The still-running main removes both entries while devbox is away.
+  // A returning computer must not keep a usable stale copy, and the physical
+  // sealed files retire. Keep the main running so its lease remains current.
+  await b.process.stop();
+  for (const id of [shared.id, privateItem.id]) {
+    const answer = await primary("DELETE", `${VAULT}/items/${id}`, undefined, header);
+    assert.equal(answer.status, 200, answer.text);
+  }
+  const returning = b.other.start();
+  const returned = b.other.connect(await returning.ready());
+  await until(async () => !(await listed(returned)).some(item => [shared.id, privateItem.id].includes(item.id))
+    && !fs.existsSync(itemPath(b.other, shared.id)) && !fs.existsSync(itemPath(b.other, privateItem.id)),
+    "the returning computer kept a deleted copy", 30000);
+  await until(() => !fs.existsSync(itemPath(c.other, shared.id)), "the online computer kept a deleted copy", 30000);
+  assert.equal((await returned("GET", `${VAULT}/items/${shared.id}/values`, undefined, header)).status, 404);
+
+  // With the main unavailable, devbox's remaining already-sealed copies
+  // still work, including after its own restart. (The lease stand-in does
+  // not hand over.) The older shared and local-only test items stay intact.
+  await process.stop();
+  await returning.stop();
+  const offline = b.other.start();
+  const local = b.other.connect(await offline.ready());
+  assert.ok(await same(local, oldMain.id, secret("main-old")), "shared copy opens after restart without main");
+  assert.ok(await same(local, olderPrivate.id, secret("old-private")), "local-only copy opens without main");
+});

@@ -14,10 +14,15 @@ use super::{
     activity::{Action, Activity, Entry}, crypto::{self, Key}, items, signed::Writer,
 };
 
+#[path = "store_copies.rs"]
+mod copies;
+use copies::Fence;
+
 pub struct Vault {
     home: PathBuf,
     signed: Signed,
     backend: Backend,
+    fence: Option<Fence>,
 }
 
 enum Backend {
@@ -46,6 +51,8 @@ pub struct Grant {
     pub who: Who,
     pub how: How,
     pub at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -138,12 +145,13 @@ impl Vault {
             home: home.to_owned(),
             signed: Signed::new(home),
             backend,
+            fence: None,
         }
     }
 
     /// Explicit stand-in for integration tests with disposable homes.
     pub fn open_fixture(home: &Path) -> Self {
-        Self { home: home.to_owned(), signed: Signed::new(home), backend: Backend::Encrypted(Encrypted::fixture(home)) }
+        Self { home: home.to_owned(), signed: Signed::new(home), backend: Backend::Encrypted(Encrypted::fixture(home)), fence: None }
     }
 
     pub fn on_host(&self) -> bool {
@@ -234,7 +242,7 @@ impl Vault {
         let _writer = Writer::acquire(&self.home)?;
         self.recover_locked()?;
         let items: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
-        let item = items.iter().find(|item| item.id == id).ok_or_else(missing)?;
+        let item = items.iter().find(|item| item.id == id).filter(|item| self.fleet_visible(item)).ok_or_else(missing)?;
         let values = self.backend_values(id)?;
         if item.fields.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>()
             != values.keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>()
@@ -405,6 +413,10 @@ impl Vault {
     }
 
     pub fn items(&mut self) -> Result<Vec<Item>> {
+        Ok(self.fleet_items()?.into_iter().filter(|item| self.fleet_visible(item)).collect())
+    }
+
+    pub(super) fn fleet_items(&mut self) -> Result<Vec<Item>> {
         self.recover_if_pending()?;
         Ok(self.read(File::Items)?.unwrap_or_default())
     }
@@ -528,7 +540,8 @@ impl Vault {
 
     pub fn grants(&mut self) -> Result<Vec<Grant>> {
         self.recover_if_pending()?;
-        Ok(self.read(File::Grants)?.unwrap_or_default())
+        let grants = self.read(File::Grants)?.unwrap_or_default();
+        self.fleet_grants(grants)
     }
 
     pub(super) fn set_grant(
@@ -552,6 +565,7 @@ impl Vault {
                 who,
                 how,
                 at: now,
+                computer: None,
             });
         }
         let transaction = Transaction { grants: Some(self.plan(File::Grants, grants.clone())?), activity, ..Default::default() };

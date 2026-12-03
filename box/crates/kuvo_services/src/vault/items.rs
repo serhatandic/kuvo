@@ -35,6 +35,17 @@ pub struct Item {
     pub changed: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub used: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub only_on_computer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fleet_setup: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// Signed local inventory only, never in the setup catalogue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_original: Option<bool>,
 }
 
 impl Item {
@@ -56,6 +67,11 @@ impl Item {
             created: now,
             changed: now,
             used: None,
+            origin: None,
+            only_on_computer: None,
+            fleet_setup: None,
+            revision: None,
+            local_original: None,
         };
         if !given.contains_key("name") {
             return Err(Error::refused(400, "Give it a name."));
@@ -70,6 +86,10 @@ impl Item {
         now: u64,
     ) -> Result<Self> {
         self.changed = now;
+        if let Some(only) = given.get("onlyHere") {
+            let only = only.as_bool().ok_or_else(|| Error::refused(400, "Only on this computer is on or off."))?;
+            self.only_on_computer = if only { Some("here".into()) } else { None };
+        }
         if let Some(name) = given.get("name") {
             self.name =
                 nonempty(name, 120).ok_or_else(|| Error::refused(400, "Give it a name."))?;
@@ -115,6 +135,23 @@ impl Item {
             self.sign_in_only = (value.as_bool() == Some(true)).then_some(true);
         }
         Ok(self)
+    }
+
+    /// A copied record from another setup cannot become a new local original.
+    pub(super) fn can_adopt(&self) -> bool {
+        self.fleet_setup.is_none() || self.local_original == Some(true)
+    }
+
+    /// Integration tokens have their own per-computer sign-in lifecycle.
+    pub(super) fn integration_credential(&self) -> bool {
+        crate::marketplace::connections::is_cred_name(&self.name) && self.fields.iter().any(|field| field == "oauth" || field == "token")
+    }
+
+    pub(super) fn public(&self) -> Value {
+        let mut value = serde_json::to_value(self).expect("vault item serializes");
+        let object = value.as_object_mut().expect("vault item object");
+        for field in ["fleetSetup", "revision", "localOriginal"] { object.remove(field); }
+        value
     }
 
     pub fn usable_on(&self, host: &str) -> bool {

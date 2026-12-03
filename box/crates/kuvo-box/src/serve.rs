@@ -219,6 +219,9 @@ pub async fn run(
         &identity.home,
         vault_machine,
     );
+    if let Some(relay) = peers.relay_handle() {
+        vault.start_fleet(setup.handle(), peers.reader(), relay);
+    }
     let (peer_waiting, waiting_source) = tokio::sync::watch::channel(Arc::new(
         peers.reader().view().peer_waiting(peers.reader().now()),
     ));
