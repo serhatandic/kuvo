@@ -126,6 +126,11 @@ impl ComputersView {
         has(&self.this(), "setup.handover") && !self.candidates().is_empty()
     }
 
+    /// What the box says where your main computer can't do its part now.
+    pub(super) fn leadership_warning(&self) -> Option<String> {
+        self.led()?.leadership_warning.clone()
+    }
+
     /// Whether `key` can be made the main computer from here: the box this window shows hands the
     /// role over (`setup.handover`), and it's one it can hand it to.
     pub(super) fn can_be_main(&self, key: &str) -> bool {

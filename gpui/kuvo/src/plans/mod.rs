@@ -25,6 +25,8 @@ pub struct Account {
     pub me: Option<Me>,
     pub subscriptions: Vec<Subscription>,
     pub licence: Option<Licence>,
+    /// Why who's signed in couldn't be read, in the box's words, while it's never been read.
+    pub problem: Option<String>,
     reading: Option<Task<()>>,
 }
 
@@ -33,7 +35,7 @@ type Read = (kuvo_box::Result<Availability>, kuvo_box::Result<Me>, Option<kuvo_b
 
 impl Account {
     pub fn new(client: BoxClient, live: bool) -> Account {
-        Account { client, live, supported: false, availability: Reading::NotYet, me: None, subscriptions: Vec::new(), licence: None, reading: None }
+        Account { client, live, supported: false, availability: Reading::NotYet, me: None, subscriptions: Vec::new(), licence: None, problem: None, reading: None }
     }
 
     pub fn client(&self) -> &BoxClient {
@@ -69,6 +71,10 @@ impl Account {
     fn take(&mut self, (availability, me, subscriptions, licence): Read, cx: &mut Context<Self>) {
         self.availability = reading(availability, &self.availability);
         // (A transient failure keeps what was said; a sign-out is an answer, not a failure.)
+        self.problem = match &me {
+            Err(error) if self.me.is_none() => Some(kuvo_box::accounts::said(error)),
+            _ => None,
+        };
         if let Ok(me) = me {
             let out = me.account.is_none();
             self.me = Some(me);

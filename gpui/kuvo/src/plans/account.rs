@@ -287,6 +287,14 @@ impl Render for AccountView {
         let account = self.account.read(cx);
         let body: AnyElement = if !account.supported {
             div().pt(space::S8).text_ui(TypeSize::Body).text_color(c.text_muted).child("Your account comes with the next Kuvo update on your main computer.").into_any_element()
+        } else if let (None, Some(problem)) = (&account.me, account.problem.clone()) {
+            // Never read: why, in the box's words, and Try Again.
+            div()
+                .pt(space::S8)
+                .child(card(cx).child(Self::row("account-unread".into(), true, true, cx)
+                    .child(Self::lines("Your account couldn’t be read".into(), problem, cx))
+                    .child(Button::new("account-read-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.shown(cx))))))
+                .into_any_element()
         } else if account.me.is_none() {
             div().pt(space::S8).child(kuvo_ui::small::LoadingLabel::new("account-loading", "Loading your account…")).into_any_element()
         } else {

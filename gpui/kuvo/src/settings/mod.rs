@@ -1404,6 +1404,10 @@ impl SettingsView {
             let home = self.home.clone();
             self.run_on(home, "read-queue-preferences", |client| client.work_queue_preferences(), |this, read, _| this.queue_preferences = reading(read, &this.queue_preferences), cx);
         }
+        // Account: the setup's account, read again as it opens (a purchase made anywhere shows).
+        if let Some(account) = self.account_page().cloned() {
+            account.update(cx, |account, cx| account.shown(cx));
+        }
         let shares = self.side == Side::Yours && layout::shared_on(&self.yours).next().is_some();
         if (self.side != Side::Computer && !shares) || self.held() {
             self.rebuild(cx);
@@ -1422,10 +1426,7 @@ impl SettingsView {
     fn read_shown(&mut self, cx: &mut Context<Self>) {
         self.stop_unshown_follows();
         let open = self.section().to_owned();
-        // Account: the setup's account, read again as it opens (a purchase made anywhere shows).
-        if let Some(account) = self.account_page().cloned() {
-            account.update(cx, |account, cx| account.shown(cx));
-        }
+
         if let Some(entry) = self.entries(self.side).into_iter().find(|entry| entry.id == open) {
             for section in entry.sections {
                 self.read_entry(&section, cx);
