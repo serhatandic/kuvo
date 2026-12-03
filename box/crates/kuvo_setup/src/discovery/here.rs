@@ -143,14 +143,11 @@ fn read_found<'a>(folder: &Path, label: &'a str, app: bool) -> Result<Found<'a>,
         .map(|value| card(&value))
         .transpose()?
         .flatten();
-    let legacy = read("link.json").and_then(|value| {
-        if !value.is_object() {
-            return None;
-        }
+    let legacy = kuvo_store::link::read::<kuvo_store::link::Link>(&folder.join(kuvo_store::link::PATH))
+        .map_err(|error| error.to_string())?.map(|saved| {
+        let value = Value::Object(saved.extra);
         let mut link = Legacy {
-            phones: value["phones"]
-                .as_array()
-                .is_some_and(|rows| !rows.is_empty()),
+            phones: value["phones"].as_array().is_some_and(|rows| !rows.is_empty()),
             ..Legacy::default()
         };
         for key in [value.get("mac")]
@@ -184,7 +181,7 @@ fn read_found<'a>(folder: &Path, label: &'a str, app: bool) -> Result<Found<'a>,
                         }),
                 );
         }
-        Some(link)
+        link
     });
     Ok(Found {
         folder: label,

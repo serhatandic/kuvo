@@ -193,9 +193,9 @@ impl Resident {
         if let Some(fleet) = self.fleet.get() { return fleet.activity(self, filter, by).await; }
         let mut rows = tokio::task::block_in_place(|| self.with(|local| { local.vault.recover_if_pending()?; local.activity.list(filter, &by, millis()) }))?;
         let name = self.broker.machine.clone().or_else(|| {
-            let link = std::fs::read(self.broker.home.join("run/link.json")).ok()?;
-            let link: Value = serde_json::from_slice(&link).ok()?;
-            link["name"].as_str().map(str::to_owned)
+            let link: kuvo_store::link::Link = kuvo_store::link::read(&self.broker.home.join(kuvo_store::link::PATH))
+                .inspect_err(|error| eprintln!("{error}")).ok()??;
+            link.name
         }).unwrap_or_else(|| "This computer".into());
         for row in &mut rows { row["computer"] = json!(name); row["computerKey"] = json!("here"); }
         Ok(json!({"entries":rows}))

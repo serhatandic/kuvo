@@ -1715,11 +1715,6 @@ async fn load(home: &Path) -> Option<Snapshot> {
     Some(saved)
 }
 
-#[derive(Deserialize)]
-struct ProjectFile {
-    projects: Vec<Project>,
-}
-
 #[derive(Clone, Deserialize, PartialEq)]
 struct Project {
     directory: String,
@@ -1731,10 +1726,10 @@ struct Project {
 }
 
 async fn read_projects(home: &Path) -> Vec<Project> {
-    tokio::fs::read(home.join("box/projects.json"))
+    crate::disk::read::<kuvo_store::projects::ProjectList<Project>>(&home.join("box/projects.json"))
         .await
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<ProjectFile>(&bytes).ok())
+        .inspect_err(|error| eprintln!("{error}"))
+        .ok().flatten()
         .map_or_else(Vec::new, |file| file.projects)
 }
 

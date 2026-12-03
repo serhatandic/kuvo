@@ -198,9 +198,9 @@ fn projects(source: &Path, stage: &Disk, prefs: &Fields) -> Result<(), Error> {
         return Ok(());
     }
     let file = stage.path("box/projects.json")?;
-    let kept: Value = json_at(&file)?.unwrap_or_default();
-    check_version("Project list", kept.get("version"), 0, 1)?;
-    let mut projects = list(kept.get("projects")).to_vec();
+    let kept = kuvo_store::projects::ProjectList::<Value>::read(&file)?.unwrap_or_default();
+    check_version("Project list", kept.fields.get("version"), 0, 1)?;
+    let mut projects = kept.projects;
     for directory in offered {
         if projects
             .iter()

@@ -545,7 +545,8 @@ pub(crate) fn follow_carried_zone(
                     .as_deref()
                     .map(str::trim)
                     .filter(|name| zone_name(name) && TimeZone::get(name).is_ok());
-                let env = fs::read_to_string(files.path("run/launch.env")).ok();
+                let path = files.path("run/launch.env");
+                let env = kuvo_store::files::read_text(&path).map_err(|source| Error::File { action: "read", path, source })?;
                 let launch = env
                     .as_deref()
                     .and_then(|text| text.lines().find_map(|line| line.strip_prefix("KUVO_TZ=")))
