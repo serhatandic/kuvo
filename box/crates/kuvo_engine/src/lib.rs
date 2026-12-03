@@ -61,6 +61,7 @@ pub const FEATURES: &[&str] = &[
     "search.setup",
     "sessions.models",
     "sessions.move",
+    "sessions.pull",
     "typed",
     "typed.draft",
     "typed.delivery",
@@ -102,7 +103,7 @@ pub use search::{
     PeerSearch, SearchAvailability, SearchComputer, SearchPeer, SearchPeers, SearchResult,
 };
 pub use session_list::{
-    Activity, ActivityState, ArchiveRevision, ListedRow, LocalSessions, Revision, SessionCatalog,
+    Activity, ActivityState, ArchiveRevision, ListedRow, LocalSessions, PullUpdate, Revision, SessionCatalog,
 };
 pub use session_move::{
     AgentMove, LetterDelivery, LetterDeliveryError, LetterPrompt, LetterText, LetterTiming, MoveEngineError,
