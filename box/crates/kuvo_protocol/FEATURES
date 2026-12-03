@@ -9,6 +9,7 @@ help.setup-seen
 marketplace.app-snapshot
 marketplace.integrations
 marketplace.sign-in-all
+marketplace.skills.add-to-kuvo
 notices.retained
 outputs.kind
 outputs.pages
