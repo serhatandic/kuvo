@@ -1,5 +1,6 @@
 pub(crate) mod agents;
 mod analytics;
+mod account_plans;
 mod found;
 mod features;
 mod help;
@@ -941,6 +942,7 @@ pub async fn run(
     // keeps the records. The peers' view isn't told again for those. Each is followed while it
     // lasts.)
     let (computers_told, computers_changes) = tokio::sync::watch::channel(0u64);
+    let account_computers_told = computers_told.clone();
     tokio::spawn({
         let mut limits = Some(limits.subscribe());
         let mut setup = Some(setup.handle());
@@ -967,6 +969,23 @@ pub async fn run(
         peers.relay_handle(),
         peers.reach_again(),
     );
+    let account_plans = account_plans::Account::new(home, peers.reader(), peers.relay_handle(), {
+        let setup = setup.handle();
+        move || setup.queue_setup().map(|scope| scope.id)
+    }, {
+        let setup = setup.handle();
+        move || setup.queue_setup().map(|scope| scope.epoch)
+    })?;
+    account_plans::register(&mut routes, &account_plans);
+    let rental_read: Option<kuvo_peers::routes::RentalRead> = if account_plans.enabled() {
+        let mut changes = account_plans.subscribe();
+        tokio::spawn(async move {
+            while changes.changed().await.is_ok() {
+                account_computers_told.send_modify(|told| *told = told.wrapping_add(1));
+            }
+        });
+        Some(std::sync::Arc::new(move || account_plans.rentals()))
+    } else { None };
     kuvo_peers::routes::register(
         &mut routes,
         peers.reader(),
@@ -977,6 +996,7 @@ pub async fn run(
             let limits = limits.clone();
             move || limits.computer_services()
         }, computers_changes)),
+        rental_read,
     );
     peers.register_bell(&mut routes);
     peers.register_moves(&mut routes, engine.clone());

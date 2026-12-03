@@ -103,6 +103,8 @@ struct CachedModel {
     efforts: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effort_param: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_effort: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -678,6 +680,11 @@ fn build_cached_catalog(credential: &str, email: Option<String>, list: &[Value])
             },
             efforts,
             effort_param: effort.and_then(|e| e["id"].as_str().map(str::to_owned)),
+            default_effort: effort.and_then(|e| {
+                let value = e.get("defaultValue").filter(|value| !value.is_null())
+                    .or_else(|| e["values"].as_array()?.iter().find(|value| value["default"] == true)?.get("value"))?;
+                value.as_str().map(str::to_owned).or_else(|| value.as_i64().map(|n| n.to_string()))
+            }),
         });
     }
     if let Some(pos) = models.iter().position(|m| m.id == "default")
@@ -707,6 +714,7 @@ fn to_models(cat: &CachedCatalog) -> Models {
                 id: m.id.clone(),
                 name: m.name.clone(),
                 efforts: m.efforts.clone(),
+                default_effort: m.default_effort.clone(),
                 context: Some(0),
                 ..Model::default()
             })

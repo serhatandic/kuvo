@@ -443,7 +443,12 @@ impl Catalog {
         let ready = self.available(&model.provider, listed.is_some());
         if ready {
             if let Some(listed) = listed {
-                return Some(json!({ "model": model, "name": listed.name(), "runs": true }));
+                let mut answer = json!({ "model": model, "name": listed.name(), "runs": true });
+                // OpenCode exposes variants but does not name the default level.
+                if model.variant.is_none() {
+                    answer["effectiveEffort"] = json!("default");
+                }
+                return Some(answer);
             }
             if !self.models.iter().any(|entry| {
                 entry.identity.provider == model.provider && entry.enabled != Some(false)
@@ -965,6 +970,9 @@ async fn offer(
         "models": models, "starred": starred,
         "known": {"engine": catalog.is_some(), "agents": agents.is_some()},
     });
+    if engine.agent_models.is_some() && agents.as_ref().is_none_or(|agents| !agents.unavailable.is_empty()) {
+        answer["note"] = json!("Loading models…");
+    }
     if let Some(agents) = &agents {
         answer["generations"] = json!(agents.generations);
         if !agents.unavailable.is_empty() {
@@ -1159,7 +1167,14 @@ pub(crate) async fn agent_readiness(engine: &Engine, id: &str) -> Option<Option<
             return Some(None);
         };
         let known = |names: &Names| catalog.readiness(&model, names.get(&model));
-        return Some(named(engine, Some(&model), known).await);
+        let mut answer = named(engine, Some(&model), known).await;
+        if model.variant.is_none()
+            && let Some(answer) = answer.as_mut().filter(|answer| answer["runs"] == true)
+            && let Ok(Some(effort)) = source.session_effort(id, &model.provider, &model.id).await
+        {
+            answer["effectiveEffort"] = json!(effort);
+        }
+        return Some(answer);
     }
     let session: Session = serde_json::from_value(Value::Object(header)).ok()?;
     let lease = engine.opencode(Demand::Passive).await;

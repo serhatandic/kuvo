@@ -33,7 +33,8 @@ const args = process.argv.slice(2);
 const own = (file) => path.join(root, file);
 const heard = (line) => fs.appendFileSync(own("acp-heard.jsonl"), JSON.stringify({ pid: process.pid, name, ...line }) + "\n");
 const grokHome = process.env.GROK_HOME || path.join(process.env.HOME || process.env.USERPROFILE, ".grok");
-const models = [{ modelId: "acp-test", name: "ACP Test", _meta: { reasoningEfforts: [{ value: "low" }, { value: "high", default: true }] } }, { modelId: "acp-fast", name: "ACP Fast" }];
+const defaultModels = [{ modelId: "acp-test", name: "ACP Test", _meta: { reasoningEfforts: [{ value: "low" }, { value: "high", default: true }] } }, { modelId: "acp-fast", name: "ACP Fast" }];
+const models = fs.existsSync(own("acp-models.json")) ? JSON.parse(fs.readFileSync(own("acp-models.json"), "utf8")) : defaultModels;
 const thinking = [{ value: "low", name: "Low" }, { value: "high", name: "High" }, { value: "xhigh", name: "Extra" }];
 const agyModels = [...thinking.map((level) => ({ modelId: "acp-test-" + level.value, name: "ACP Test (" + level.name + ")" })), { modelId: "acp-fast", name: "ACP Fast" }];
 const versionFile = own(name + "-version");
@@ -184,6 +185,13 @@ process.stdin.on("data", (chunk) => {
     else if (method === "session/load" || method === "session/resume") {
       for (const update of read("acp-replay.json", [])) send({ method: "session/update", params: { sessionId: params.sessionId, update, _meta: { isReplay: true } } });
       answer(setup(params.sessionId));
+    }
+    else if (name === "agy" && method === "session/set_config_option" && params.configId === "model" && fs.existsSync(own("agy-model-defaults.json"))) {
+      const defaults = read("agy-model-defaults.json", {});
+      const options = setup(params.sessionId).configOptions;
+      options.find(option => option.id === "model").currentValue = params.value;
+      options.find(option => option.id === "thought_level").currentValue = defaults[params.value] ?? "high";
+      answer({ configOptions: options });
     }
     else if (method === "session/set_model" || method === "session/set_config_option" || method === "session/close") answer({});
     else if (method === "session/cancel") { const state = running.get(params.sessionId); if (state) { state.cancelled = true; state.stop?.(); } }

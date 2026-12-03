@@ -319,6 +319,74 @@ test("agreed work goes to a remote bot's own conversation and its report returns
   assert.equal((await ask("DELETE",route)).status,200);
 });
 
+test("a peer report survives refusal of the host transcript and is replayed with the peer offline",{timeout:150000,skip:skip||typescript},async t=>{
+  if (process.platform==="win32" || process.getuid?.()===0) return t.skip("Requires an unprivileged Unix account.");
+
+  const {bench}=await import("./bench.mjs"),{providers}=await import("./acp.mjs");
+  const {computer,leases}=await bench(t,{agents:true,presenceEvents:true});
+  const host=await computer("Work Host"),remote=await computer("Work Remote");
+  function bot(here,id,name){
+    const folder=path.join(here.home,"bots",id),dir=path.join(folder,"workspace"),session="ses_"+id.slice(4);
+    fs.mkdirSync(dir,{recursive:true});here.agents.seed(session,{directory:dir,title:name});
+    write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name,model:{providerID:providers.grok,id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
+    for(const [file,text] of [["session",session],["via","bridge"],["directory",dir],["MEMORY.md",""]])write(path.join(folder,file),text);
+    write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/src/shared/bot-words.json",import.meta.url)));
+  }
+  const said=text=>[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}}];
+  bot(host,"bot_ada","Ada");
+  host.agents.script("For the app, not the chat",said("&Ben: Read the notes\nGO"));
+  host.agents.script("Read the notes and do the work",said("Ben will read the notes."));
+  const hostRun=host.start(),record=await hostRun.ready();
+  let ask=(method,route,body)=>request(record,method,route,body,headers,30000);
+  const setup=await ask("GET","kuvo/setup");assert.equal(setup.status,200,setup.text);
+  const invite=await ask("POST","kuvo/computers/add/code",{});assert.equal(invite.status,201,invite.text);
+  await until(()=>leases.leaseFor(setup.json.setup),"Work host never claimed its setup lease.");
+  const joined=await remote.join(invite.json.code);assert.equal(joined.code,0,joined.log);
+  bot(remote,"bot_ben","Ben");
+  remote.agents.script("[Work from Team",[{until:"report-gate"},...said("Notes read.")]);
+  remote.agents.script("Read the notes and do the work",said("PASS"));
+  remote.agents.script("Your turn",said("PASS"));
+  const remoteRun=remote.start(),remoteRecord=await remoteRun.ready();
+  await until(async()=> (await ask("GET","kuvo/groups/joinable")).json?.bots?.some(bot=>bot.id==="bot_ben"),"Work bot not announced",90000,500);
+  const made=await ask("POST","kuvo/groups",{name:"Team",members:["bot_ada","bot_ben"]});assert.equal(made.status,201,made.text);
+  const group=made.json.group.id,route=`kuvo/groups/${group}`;
+  assert.equal((await ask("POST",route,{text:"Read the notes and do the work. Go ahead."})).status,200);
+  let chat;
+  await until(()=>remote.agents.prompts().some(text=>text.includes("[Work from Team")),"Remote work did not start",85000);
+  const folder=path.join(host.home,"groups",group);
+  const messages=path.join(folder,"messages.json");
+  const before=readJSON(messages);
+  const task=before.flatMap(message=>message.tasks??[]).find(task=>task.bot==="bot_ben"&&task.state==="working");
+  assert.ok(task,"The work is durable before its report is released.");
+  fs.chmodSync(folder,0o500);
+  try {
+    remote.agents.go("report-gate");
+    await until(()=>hostRun.log().includes("Kuvo could not keep group chat "+group),"Releasing the report did not reach the refused host save.",30000);
+    assert.equal(readJSON(messages).flatMap(message=>message.tasks??[]).find(part=>part.id===task.id).state,"working");
+    const outbox=path.join(remote.home,"run/outbox/sending");
+    await until(()=>fs.readdirSync(outbox).every(name=>{
+      try { const letter=readJSON(path.join(outbox,name)); return letter.seat?.kind!=="report"||letter.seat?.task!==task.id; }
+      catch { return false; }
+    }),"The peer did not receive its report receipt.",30000);
+    await remoteRun.stop();
+    await hostRun.stop();
+  } finally {
+    fs.chmodSync(folder,0o700);
+  }
+  const restarted=host.start(),restartedRecord=await restarted.ready();
+  ask=(method,route,body)=>request(restartedRecord,method,route,body,headers,30000);
+  await until(async()=>{
+    chat=(await ask("GET",route)).json;
+    return chat?.messages?.some(message=>message.author==="bot_ben"&&message.report&&message.text==="Notes read.");
+  },()=>`No remote work report: ${JSON.stringify(chat)}\n${hostRun.log()}\n${remoteRun.log()}`,18000,400);
+  const parts=chat.messages.flatMap(message=>message.tasks??[]);
+  assert.ok(parts.some(task=>task.bot==="bot_ben"&&task.state==="done"),JSON.stringify(parts));
+  assert.equal(chat.messages.filter(message=>message.report===task.id).length,1);
+  const work=readJSON(path.join(remote.home,"groups/peer-work.json"));
+  assert.ok(Object.values(work).some(part=>part.chat===group&&part.bot==="bot_ben"&&part.done===true));
+  assert.equal((await ask("DELETE",route)).status,200);
+});
+
 test("a group moves between computers with its Work Queue still listed, while the seats stay with their bots", {timeout:180000,skip},async t=>{
   const {bench}=await import("./bench.mjs");
   const {providers}=await import("./acp.mjs");

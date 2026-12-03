@@ -198,16 +198,34 @@ fn due(file: &Path, version: Option<&str>, notes: &str, arrival: impl FnOnce() -
     }
 }
 
-/// Whether What's New is due now for `version`, the release `home` runs: as [`due`] says, and
-/// never while this computer waits to switch to a newer release with the others. The app may be
-/// that release already; once the switch is made, What's New shows it, with its own notes.
-fn due_now(home: &Home, version: Option<&str>, notes: &str, arrival: impl FnOnce() -> io::Result<Arrival>) -> io::Result<bool> {
+/// Whether What's New is due now for `version`, the release `home` runs: never while this
+/// computer waits to switch to a newer release with the others (the app may be that release
+/// already; once the switch is made, What's New shows it, with its own notes); else as [`due`]
+/// says; and not where the setup says it was shown on another of its computers
+/// (`seen_in_setup`), which is kept here too, for a computer that later leaves the setup.
+fn due_now(
+    home: &Home,
+    version: Option<&str>,
+    notes: &str,
+    seen_in_setup: impl FnOnce(&str) -> bool,
+    arrival: impl FnOnce() -> io::Result<Arrival>,
+) -> io::Result<bool> {
     if let Some(version) = version
         && kuvo_keeper::update_status::switch_waiting(home, version)?.is_some()
     {
         return Ok(false);
     }
-    due(&home.settings().join(SEEN), version, notes, arrival)
+    let file = home.settings().join(SEEN);
+    if !due(&file, version, notes, arrival)? {
+        return Ok(false);
+    }
+    match version {
+        Some(version) if seen_in_setup(version) => {
+            mark_seen(&file, version, notes)?;
+            Ok(false)
+        }
+        _ => Ok(true),
+    }
 }
 
 fn mark_seen(file: &Path, version: &str, notes: &str) -> io::Result<()> {
@@ -238,20 +256,9 @@ impl Help {
 
     fn answer(&self) -> serde_json::Value {
         let version = self.version();
-        let highlights = highlights(NOTES);
-        let notes = notes_print(&highlights);
-        let show = due_now(&self.home, version.as_deref(), &notes, || arrival(&self.home, self.started_ms))
-            .and_then(|due| {
-                if due && let Some(version) = version.as_deref()
-                    && self.setup.whats_new_seen(version)
-                {
-                    // Keep a local copy with the highlights too, for the next release's
-                    // comparison and for a computer that later leaves the setup.
-                    mark_seen(&self.seen_file(), version, &notes)?;
-                    return Ok(false);
-                }
-                Ok(due)
-            }).unwrap_or_else(|error| {
+        let notes = notes_print(&highlights(NOTES));
+        let in_setup = |version: &str| self.setup.whats_new_seen(version);
+        let show = due_now(&self.home, version.as_deref(), &notes, in_setup, || arrival(&self.home, self.started_ms)).unwrap_or_else(|error| {
             eprintln!("What's New can't tell whether it was shown: {error}");
             false
         });
@@ -267,7 +274,7 @@ impl Help {
             },
             "news": {
                 "version": section_version(NOTES).map_or(shown.clone(), str::to_owned),
-                "highlights": highlights,
+                "highlights": highlights(NOTES),
                 "show": show,
             },
         })
@@ -425,16 +432,20 @@ mod tests {
         };
 
         ready("0.8.0-beta.56");
-        assert!(!due_now(&home, Some("0.8.0-beta.55"), NOTES_B, updated).unwrap(), "beta.56 waits to switch");
+        assert!(!due_now(&home, Some("0.8.0-beta.55"), NOTES_B, |_| false, updated).unwrap(), "beta.56 waits to switch");
+        // Switched, and shown on another of the setup's computers: not again here, and kept.
+        assert!(!due_now(&home, Some("0.8.0-beta.56"), NOTES_B, |version| version == "0.8.0-beta.56", updated).unwrap(), "seen elsewhere in the setup");
+        assert!(!due_now(&home, Some("0.8.0-beta.56"), NOTES_B, |_| false, updated).unwrap(), "kept as seen here");
+        mark_seen(&home.settings().join(SEEN), "0.8.0-beta.54", NOTES_A).unwrap();
         // Switched: beta.56 runs, its ready mark stays behind, and What's New shows beta.56.
-        assert!(due_now(&home, Some("0.8.0-beta.56"), NOTES_B, updated).unwrap(), "after the switch");
+        assert!(due_now(&home, Some("0.8.0-beta.56"), NOTES_B, |_| false, updated).unwrap(), "after the switch");
         // An older ready mark doesn't hold it either.
         ready("0.8.0-beta.54");
-        assert!(due_now(&home, Some("0.8.0-beta.55"), NOTES_B, updated).unwrap(), "nothing newer waits");
+        assert!(due_now(&home, Some("0.8.0-beta.55"), NOTES_B, |_| false, updated).unwrap(), "nothing newer waits");
         // Nor one whose trial failed here: this computer went back to beta.55 and stays on it.
         ready("0.8.0-beta.56");
         std::fs::write(home.run().join("update-cannot"), "1 0.8.0-beta.56 abcdef012345").unwrap();
-        assert!(due_now(&home, Some("0.8.0-beta.55"), NOTES_B, updated).unwrap(), "a release whose trial failed doesn't wait");
+        assert!(due_now(&home, Some("0.8.0-beta.55"), NOTES_B, |_| false, updated).unwrap(), "a release whose trial failed doesn't wait");
     }
 
     #[test]

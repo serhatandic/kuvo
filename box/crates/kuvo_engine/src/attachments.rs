@@ -322,15 +322,9 @@ async fn save(folder: &Path, name: &str, bytes: &[u8]) -> Option<std::path::Path
         match fs::create_dir(&directory).await {
             Ok(()) => {
                 let path = directory.join(basename);
-                use tokio::io::AsyncWriteExt;
-                let mut file = fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&path)
-                    .await
-                    .ok()?;
-                file.write_all(bytes).await.ok()?;
-                file.sync_all().await.ok()?;
+                let (target, bytes) = (path.clone(), bytes.to_vec());
+                tokio::task::spawn_blocking(move || kuvo_store::files::write_new(&target, &bytes))
+                    .await.ok()?.ok()?;
                 return Some(path);
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}

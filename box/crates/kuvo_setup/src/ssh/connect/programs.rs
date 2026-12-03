@@ -124,7 +124,7 @@ pub(super) async fn pack(home: &Path, target: Target, name: &str) -> Result<Veri
     let verified = async {
         let pack = manifest::pack_target(target.os, target.cpu).ok_or(PackError::NotShipped)?;
         let home = Home::new(home.to_owned()).map_err(|_| PackError::NoRelease)?;
-        let key = fleet::trusted_key(&home);
+        let key = fleet::trusted_keys(&home);
         fleet::release_pack(&home, &key, pack, &Fetcher::default()).await
     };
     verified.await.map_err(|error| said(error, target, name))
