@@ -144,6 +144,8 @@ pub struct BrowserView {
     /// Where you last sent the page (its id), and its refusal, said under the bar.
     going: Option<u64>,
     refused: Option<String>,
+    /// A New tab search waits for this tab’s own target, not the browser’s active page.
+    initial_address: Option<String>,
     address: Entity<TextField>,
     /// What the address field was last set to: other text in it is yours, kept as pages change.
     address_set: String,
@@ -218,6 +220,7 @@ impl BrowserView {
             next_wheel: None,
             going: None,
             refused: None,
+            initial_address: None,
             address,
             address_set: String::new(),
             address_disabled: false,
@@ -281,6 +284,7 @@ impl BrowserView {
     /// Closing a panel tab is different from dropping its view (app exit).
     /// Keep the view alive until creation and close have been answered.
     pub fn close_tab(&mut self, cx: &mut Context<Self>) {
+        self.initial_address = None;
         if self.panel.is_none() { return; }
         let (done, wait) = async_channel::bounded(1);
         self.panel.as_mut().unwrap().closing = Some(done);
@@ -520,6 +524,7 @@ impl BrowserView {
         if let Some(decoded) = decoded {
             self.took_picture(decoded);
         }
+        self.send_initial_address(cx);
         self.tell_view();
         self.send_move();
         self.send_wheel();
@@ -707,13 +712,40 @@ impl BrowserView {
 
     // MARK: Where the page goes
 
-    fn go(&mut self, go: Go, cx: &mut Context<Self>) {
-        let (Some(connection), Some(target_id)) = (self.connection.clone(), self.page().map(|page| page.target_id.clone())) else { return };
-        self.refused = None;
-        if let Ok(id) = connection.ask(&Command::Go { target_id, go }) {
-            self.going = Some(id);
+    /// The New tab field submits before Chrome has necessarily created the tab.
+    /// Send its input once this view has its own target; the box resolves addresses and searches.
+    pub fn open_address(&mut self, input: String, cx: &mut Context<Self>) {
+        self.initial_address = Some(input);
+        self.send_initial_address(cx);
+    }
+
+    fn send_initial_address(&mut self, cx: &mut Context<Self>) {
+        if self.state != BrowserState::Open || self.page().is_none() || self.connection.is_none()
+            || self.panel.as_ref().is_some_and(|panel| panel.closing.is_some()) {
+            return;
         }
+        if let Some(input) = self.initial_address.clone()
+            && self.try_go(Go::Address(input), cx)
+        {
+            self.initial_address = None;
+        }
+    }
+
+    fn go(&mut self, go: Go, cx: &mut Context<Self>) {
+        self.try_go(go, cx);
+    }
+
+    fn try_go(&mut self, go: Go, cx: &mut Context<Self>) -> bool {
+        let (Some(connection), Some(target_id)) = (self.connection.clone(), self.page().map(|page| page.target_id.clone())) else { return false };
+        self.refused = None;
+        let sent = if let Ok(id) = connection.ask(&Command::Go { target_id, go }) {
+            self.going = Some(id);
+            true
+        } else {
+            false
+        };
         cx.notify();
+        sent
     }
 
     /// Shows a page picked from the pages' menu: the box makes it the one in use.

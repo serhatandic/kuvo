@@ -181,3 +181,57 @@ fn two_panel_browser_tabs_keep_their_pages_and_close_only_their_own_target(app: 
     assert_eq!(selected(cx).unwrap().read_with(cx, |v, _| v.page().unwrap().url.clone()), first_address);
     assert_eq!(tabs(cx).len(), 1);
 }
+
+#[gpui::test]
+#[ignore = "needs KUVO_TEST_CHROME_BUILD, a Chrome for Testing build"]
+fn the_new_tab_field_opens_an_address_or_search_in_a_fresh_browser_tab(app: &mut TestAppContext) {
+    use kuvo::panel::{Kind, Place, SidePanel};
+    let build = std::env::var_os("KUVO_TEST_CHROME_BUILD").map(PathBuf::from).expect("Chrome build");
+    app.executor().allow_parking();
+    let (address, first_requests) = page("Typed address");
+    let (search, search_requests) = page("Search results");
+    let two = TwoComputers::with_browser_search(&build, &format!("{search}?q=%s"));
+    app.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let client = two.b_from_a();
+    client.connect().unwrap();
+    let directory = two.b.home.to_string_lossy().into_owned();
+    let window = app.add_window(move |_, cx| {
+        let mut panel = SidePanel::new(client, false, cx);
+        panel.set_conversation_on(None, Some(Place { directory, session: None }), None, false, cx);
+        panel.set_shown(true, cx);
+        panel
+    });
+    let panel = window.root(app).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), app).into_mut();
+    cx.simulate_resize(size(px(600.), px(600.)));
+    cx.run_until_parked();
+    let submit = |cx: &mut VisualTestContext, text: &str| {
+        let field = panel.read_with(cx, |panel, _| panel.search().clone());
+        field.update(cx, |field, cx| field.set_text(text, cx));
+        cx.run_until_parked();
+        assert!(panel.read_with(cx, |panel, _| panel.found().is_none()), "typing does not search files");
+        assert_eq!(field.read_with(cx, |field, _| field.placeholder_text().to_owned()), "Search the web or type an address");
+        field.update(cx, |_, cx| cx.emit(kuvo_ui::TextFieldEvent::Submit(text.to_owned())));
+        cx.run_until_parked();
+        assert!(panel.read_with(cx, |panel, _| matches!(panel.active().unwrap().kind, Kind::Browser(_))));
+    };
+    let page = |cx: &mut VisualTestContext| panel.read_with(cx, |panel, cx| {
+        panel.browser()?.read(cx).page().map(|page| (page.target_id.clone(), page.url.clone()))
+    });
+    submit(cx, &address);
+    until(cx, "typed address in its new browser", Duration::from_secs(60), |cx| page(cx).is_some_and(|(_, url)| url == address));
+    let first_id = panel.read_with(cx, |panel, _| panel.active().unwrap().id);
+    let first = page(cx).unwrap().0;
+    assert!(first_requests.load(Ordering::SeqCst) > 0);
+    panel.update(cx, |panel, cx| panel.open_new(cx));
+    submit(cx, "rust documentation");
+    let expected = format!("{search}?q=rust%20documentation");
+    until(cx, "local search engine in another browser tab", Duration::from_secs(60), |cx| page(cx).is_some_and(|(_, url)| url == expected));
+    assert!(search_requests.load(Ordering::SeqCst) > 0);
+    assert_ne!(page(cx).unwrap().0, first);
+    panel.update(cx, |panel, cx| panel.select(first_id, cx));
+    assert_eq!(page(cx), Some((first, address)));
+}

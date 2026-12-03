@@ -184,7 +184,8 @@ impl EventEmitter<PanelEvent> for SidePanel {}
 
 impl SidePanel {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> SidePanel {
-        let search = cx.new(|cx| TextField::new(cx).bare().placeholder("Search files"));
+        let words = if client.advertises(kuvo_box::browser_view::PANEL_TABS) { "Search the web or type an address" } else { "Search files" };
+        let search = cx.new(|cx| TextField::new(cx).bare().placeholder(words));
         let watch = cx.subscribe(&search, |this: &mut SidePanel, _, event, cx| this.searched(event, cx));
         let mut panel = SidePanel {
             client,
@@ -382,6 +383,7 @@ impl SidePanel {
             _ => false,
         };
         if self.key == key && self.place() == place.as_ref() && same_client(self.current()) {
+            self.update_search_placeholder(cx);
             self.discover_browser_tabs(cx);
             return;
         }
@@ -405,7 +407,7 @@ impl SidePanel {
                 let read = cx.background_executor().spawn(async move { client.connect().is_ok() });
                 cx.spawn(async move |this, cx| {
                     if read.await {
-                        this.update(cx, |this, cx| { this.discover_browser_tabs(cx); cx.notify(); }).ok();
+                        this.update(cx, |this, cx| { this.update_search_placeholder(cx); this.discover_browser_tabs(cx); cx.notify(); }).ok();
                     }
                 })
                 .detach();
@@ -415,13 +417,9 @@ impl SidePanel {
         }
         self.conversation(cx).client = client;
         self.conversation(cx).bot = bot;
-        // (Pages open once the browser's live view is in the panel: until then, files only.)
-        let words = "Search files";
         self.conversation(cx).place = place;
-        self.search.update(cx, |field, cx| {
-            field.set_placeholder(words);
-            field.set_text("", cx);
-        });
+        self.update_search_placeholder(cx);
+        self.search.update(cx, |field, cx| field.set_text("", cx));
         self.found = None;
         self.start(cx);
         self.discover_browser_tabs(cx);
@@ -436,6 +434,7 @@ impl SidePanel {
             return;
         }
         self.shown = shown;
+        self.update_search_placeholder(cx);
         self.start(cx);
         self.discover_browser_tabs(cx);
         self.tell(cx);
@@ -590,6 +589,7 @@ impl SidePanel {
         self.tell(cx);
         // The New tab page takes the keyboard as it shows (once drawn).
         self.focus_search = self.current().is_some_and(|conversation| conversation.strip.active().kind == Kind::New);
+        if self.focus_search { self.update_search_placeholder(cx); }
         cx.notify();
     }
 
@@ -761,10 +761,41 @@ impl SidePanel {
         }
     }
 
-    /// The New tab page's search: the folder's files the box finds for it, and the page it reads
-    /// as; Enter opens the first.
+    fn web_search_available(&self) -> bool {
+        self.current().and_then(|conversation| conversation.client.as_ref()).unwrap_or(&self.client)
+            .advertises(kuvo_box::browser_view::PANEL_TABS)
+    }
+
+    fn update_search_placeholder(&mut self, cx: &mut Context<Self>) {
+        let web = self.web_search_available();
+        if web { self.found = None; }
+        self.search.update(cx, |field, cx| {
+            let words = if web { "Search the web or type an address" } else { "Search files" };
+            if field.placeholder_text() != words {
+                field.set_placeholder(words);
+                cx.notify();
+            }
+        });
+    }
+
+    /// A new tab's field sends an address or search to its new personal browser tab.
+    /// Older computers without personal browser tabs keep their previous file search.
     fn searched(&mut self, event: &kuvo_ui::text_field::TextFieldEvent, cx: &mut Context<Self>) {
         use kuvo_ui::text_field::TextFieldEvent;
+        if self.web_search_available() {
+            match event {
+                TextFieldEvent::Submit(input) if !input.trim().is_empty() && self.active().is_some_and(|tab| tab.kind == Kind::New) => {
+                    self.replace_active(Kind::Browser(0), cx);
+                    if let Some(view) = self.browser() {
+                        view.update(cx, |view, cx| view.open_address(input.trim().to_owned(), cx));
+                    }
+                    self.search.update(cx, |field, cx| field.set_text("", cx));
+                }
+                TextFieldEvent::Cancel => self.search.update(cx, |field, cx| field.set_text("", cx)),
+                _ => {}
+            }
+            return;
+        }
         match event {
             TextFieldEvent::Changed => self.find(cx),
             TextFieldEvent::Submit(_) => {
