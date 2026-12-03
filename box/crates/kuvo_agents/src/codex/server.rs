@@ -83,7 +83,7 @@ impl Server {
     }
 
     /// Keeps whether `session` has commands left running in it in its holder's record.
-    pub async fn note_background(&self, session: &str, snapshot: Option<Value>) {
+    pub(crate) async fn note_background(&self, session: &str, snapshot: Option<Value>) {
         let sessions = {
             let mut sessions = lock(&self.background);
             if sessions.get(session) == snapshot.as_ref() {
@@ -245,7 +245,7 @@ impl Shared {
         self.server_cancellable(&CancellationToken::new()).await
     }
 
-    pub async fn server_cancellable(
+    pub(crate) async fn server_cancellable(
         self: &Arc<Self>,
         cancel: &CancellationToken,
     ) -> io::Result<Arc<Server>> {
@@ -343,7 +343,7 @@ impl Shared {
     }
 
     /// Every app-server running now (the active one plus any retired servers finishing turns).
-    pub async fn all_running(&self) -> Vec<Arc<Server>> {
+    pub(crate) async fn all_running(&self) -> Vec<Arc<Server>> {
         let slot = self.slot.lock().await;
         slot.server
             .iter()
@@ -932,7 +932,7 @@ impl Shared {
     /// Both the file watcher and a demand start reconcile the same identity
     /// under the launch lock. A late notification cannot retire the server
     /// that has already started with the new sign-in.
-    pub async fn reconcile_sign_in(&self) {
+    pub(crate) async fn reconcile_sign_in(&self) {
         let _starting = self.starting.lock().await;
         let identity = self.program.identity().await;
         self.retire_active(|server| *lock(&server.signed_in_as) != identity)
@@ -941,7 +941,7 @@ impl Shared {
 
     /// A maker response proved this reader did not have its recorded sign-in.
     /// Only retire that instance; another caller may already have replaced it.
-    pub async fn retire_reader(&self, server: &Server, expected: &str) {
+    pub(crate) async fn retire_reader(&self, server: &Server, expected: &str) {
         let _starting = self.starting.lock().await;
         {
             let mut identity = lock(&server.signed_in_as);
@@ -963,7 +963,7 @@ impl Shared {
     }
 
     /// A program update needs a new app-server even with the same sign-in.
-    pub async fn retire_server(&self) {
+    pub(crate) async fn retire_server(&self) {
         let _starting = self.starting.lock().await;
         if !self.retire_active(|_| true).await {
             self.account.forget_models();

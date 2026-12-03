@@ -103,7 +103,7 @@ impl Program {
 
     /// Signed in with an API key: what Claude Code says a turn cost is what it costs. Asked
     /// first if it never has been.
-    pub async fn uses_key(&self) -> bool {
+    pub(crate) async fn uses_key(&self) -> bool {
         if self.uses_key.load(Ordering::Relaxed) == UNKNOWN {
             let _ = self.probe().await;
         }
@@ -111,7 +111,7 @@ impl Program {
     }
 
     /// Claude turned the sign-in away in a run: the account needs one until it's written again.
-    pub fn turn_away(&self) {
+    pub(crate) fn turn_away(&self) {
         self.keychain.invalidate();
         let written = self.credentials_written();
         *self
@@ -211,7 +211,7 @@ impl Program {
         env
     }
 
-    pub fn config_home(&self, directory: &Path) -> Option<PathBuf> {
+    pub(crate) fn config_home(&self, directory: &Path) -> Option<PathBuf> {
         config_home(directory, self.managed.as_deref())
     }
 
@@ -244,7 +244,7 @@ impl Program {
 
     /// Its sign-in, as a fingerprint of who it is: the same through Claude Code's renewals, which
     /// Kuvo never sees, and nothing of the account in it. None when no one's signed in that way.
-    pub async fn sign_in_mark(&self) -> Option<String> {
+    pub(crate) async fn sign_in_mark(&self) -> Option<String> {
         Some(self.plan_sign_in().await?.mark)
     }
 
@@ -338,7 +338,7 @@ impl Program {
         which(OsStr::new("claude"), env, &folders)
     }
 
-    pub fn kept_version(&self) -> Option<String> {
+    pub(crate) fn kept_version(&self) -> Option<String> {
         let env = self.environment(false);
         let executable = self.executable(&env)?;
         crate::program_updates::kept_installed_version(

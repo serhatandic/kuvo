@@ -96,7 +96,6 @@ pub enum Cancelled {
 
 enum Command {
     MoveProject { session: String, directory: String, folders: Vec<String>, reply: Reply<Value> },
-    Start(Box<Start>),
     ToolAskSink {
         session: String,
         reply: Reply<Option<Arc<dyn crate::session::AskSink>>>,
@@ -141,17 +140,6 @@ enum Command {
         held: BTreeSet<String>,
         reply: Reply<Handover>,
     },
-}
-
-struct Start {
-    session: String,
-    input: TurnInput,
-    policy: Policy,
-    note: Option<crate::inbox::RowDetails>,
-    /// The message as it came from the line, its row's words: one whose agent
-    /// can't start is still kept in the conversation, failed.
-    shown: Option<Prompt>,
-    reply: Option<Reply<RunningTurn>>,
 }
 
 #[derive(Clone)]
@@ -541,26 +529,6 @@ impl SessionRuns {
         let mut watch = self.running.clone();
         watch.mark_unchanged();
         watch
-    }
-
-    /// Start a turn directly, outside the line (a recovered turn).
-    pub async fn run_turn(
-        &self,
-        session: String,
-        input: TurnInput,
-        policy: Policy,
-    ) -> io::Result<RunningTurn> {
-        self.call(|reply| {
-            Command::Start(Box::new(Start {
-                session,
-                input,
-                policy,
-                note: None,
-                shown: None,
-                reply: Some(reply),
-            }))
-        })
-        .await
     }
 
     /// Put a message in the conversation's line: into the turn under way
@@ -970,7 +938,7 @@ struct Service {
     restoring: Arc<update::Restorings>,
 }
 
-type Prepared = (String, io::Result<Live>, Option<Reply<RunningTurn>>);
+type Prepared = (String, io::Result<Live>);
 enum FileOperation {
     MovedProject,
     Staged,
@@ -1133,40 +1101,6 @@ impl Service {
                     }.await;
                     (session, FileOperation::MovedProject, result, reply)
                 });
-            }
-            Command::Start(request) => {
-                let Start {
-                    session,
-                    input,
-                    policy,
-                    note,
-                    shown,
-                    reply,
-                } = *request;
-                let closing = state.closing;
-                let conversation = state.conversation(&session);
-                let refused = if closing {
-                    Some(stopped())
-                } else if conversation.retired {
-                    Some(io::Error::new(
-                        ErrorKind::NotFound,
-                        "That conversation is being deleted.",
-                    ))
-                } else if !matches!(conversation.doing, Doing::Idle) {
-                    Some(io::Error::new(
-                        ErrorKind::AlreadyExists,
-                        "That conversation is already working.",
-                    ))
-                } else {
-                    None
-                };
-                if let Some(error) = refused {
-                    if let Some(reply) = reply {
-                        let _ = reply.send(Err(error));
-                    }
-                    return;
-                }
-                self.spawn_start(state, session, input, policy, note, shown, reply);
             }
             Command::ToolAskSink { session, reply } => {
                 let sink = state
@@ -1485,7 +1419,6 @@ impl Service {
         policy: Policy,
         note: Option<crate::inbox::RowDetails>,
         shown: Option<Prompt>,
-        reply: Option<Reply<RunningTurn>>,
     ) {
         state.disarm_idle(&session);
         let conversation = state.conversation(&session);
@@ -1510,12 +1443,12 @@ impl Service {
                     auto_resume,
                 )
                 .await;
-            (session, outcome, reply)
+            (session, outcome)
         });
     }
 
     async fn prepared(&self, state: &mut State, prepared: Prepared) {
-        let (session, mut outcome, reply) = prepared;
+        let (session, mut outcome) = prepared;
         let selected = match &state.conversation(&session).doing {
             Doing::Starting { id, .. } => Some(id.clone()),
             _ => None,
@@ -1599,9 +1532,6 @@ impl Service {
                     self.emit_idle(state, &session);
                 }
             }
-        }
-        if let Some(reply) = reply {
-            let _ = reply.send(outcome.map(|live| live.turn));
         }
     }
 
