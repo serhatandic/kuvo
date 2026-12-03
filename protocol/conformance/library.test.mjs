@@ -607,24 +607,33 @@ test("an output change doesn't republish an unchanged Library to another compute
   await until(()=>copy("library-v1.json")?.items?.find(item=>item.id===libId(loose))?.there===false,"The disappeared file was never reflected in the peer Library.");
 });
 
-test("an installed Marketplace app follows an external settings change without waiting for a round", {timeout:30000,skip:boxBinary().typescript}, async t => {
+test("Marketplace migrations remove old owned MCP projections, not independent servers", {timeout:30000,skip:boxBinary().typescript}, async t => {
   const {computer}=await bench(t);
   const box=await computer("MarketplaceWatch");
-  const config=path.join(box.home,boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json");
-  mkdirSync(path.dirname(config),{recursive:true});
-  writeFileSync(config,"{}\n");
+  const config=path.join(box.home,"box/kuvo-settings-v1.json");
+  const old=path.join(box.home,"box/marketplace/mcp-projection-v1.json");
+  const native=path.join(box.home,"config/opencode/opencode.json");
+  const removed={type:"remote",url:"https://docs.example.com/mcp",oauth:false,codemode:false,headers:{"X-Doc-Key":"{file:fixture.txt}"}};
+  // Use a normalized local server: startup's existing integration upgrade
+  // adds codemode:false to command servers written before that field existed.
+  const edited={type:"local",command:["fixture-tool"],codemode:false};
+  const servers={"marketplace-docs-mcp":removed,"marketplace-edited":edited};
+  for (const file of [config,native]) {
+    mkdirSync(path.dirname(file),{recursive:true});
+    const entries = file===native ? {...servers,"marketplace-docs-mcp":{...removed,headers:{"X-Doc-Key":`{file:${path.join(box.home,"box","fixture.txt")}}`}}} : servers;
+    writeFileSync(file,JSON.stringify({mcp:{servers:entries}}));
+  }
+  mkdirSync(path.dirname(old),{recursive:true});
+  writeFileSync(old,JSON.stringify({before:{"marketplace-docs-mcp":removed,"marketplace-edited":removed}}));
   const ready=await box.start().ready();
   const added=await request(ready,"POST","kuvo/marketplace/apps/custom",{title:"Docs MCP",url:"https://docs.example.com/mcp",auth:"open"},{"x-kuvo-from":"app"});
   assert.equal(added.status,200,added.text);
-  const projection=()=>JSON.parse(readFileSync(config,"utf8"));
-  const expected=projection().mcp.servers["marketplace-docs-mcp"];
-  const changed=projection();
-  delete changed.mcp.servers["marketplace-docs-mcp"];
-  writeFileSync(config,JSON.stringify(changed));
-  // The installed app's projection should be repaired after the actual file change, not on the
-  // five-second maintenance round. Observe the file itself without another Marketplace request.
-  await until(()=>projection().mcp?.servers?.["marketplace-docs-mcp"],"The MCP projection did not follow the changed settings.",2000);
-  assert.deepEqual(projection().mcp.servers["marketplace-docs-mcp"],expected);
+  for (const file of [config,native]) {
+    const current=JSON.parse(readFileSync(file,"utf8"));
+    assert.deepEqual(current.mcp.servers,{"marketplace-edited":edited});
+  }
+  const index=JSON.parse(readFileSync(path.join(box.home,"box/marketplace/mcp-tools-v1.json"),"utf8"));
+  assert.match(index["marketplace-docs-mcp"].url,/^http:\/\/127\.0\.0\.1:\d+\/marketplace\/mcp\/docs-mcp$/);
 });
 
 test("marketplace, programs and mcp catalog routes match across boxes", async t => {
@@ -695,17 +704,25 @@ test("marketplace, programs and mcp catalog routes match across boxes", async t 
     assert.equal(logo.status, 200);
     assert.equal(logo.bytes.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
 
-    // Add custom open app -> projected to opencode.json -> remove -> cleaned from opencode.json
+    // An open app is discovered by Kuvo’s own tool server, not an agent’s settings.
     const cust = await appAsk("POST", "kuvo/marketplace/apps/custom", {
       title: "Docs MCP", url: "https://docs.example.com/mcp", auth: "open",
     });
     assert.equal(cust.status, 200);
     assert.equal(cust.json.id, "docs-mcp");
-    const cfg1 = JSON.parse(readFileSync(path.join(box.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), "utf8"));
-    assert.equal(cfg1.mcp.servers["marketplace-docs-mcp"].url, "https://docs.example.com/mcp");
+    const config = path.join(box.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json");
+    const cfg1 = JSON.parse(readFileSync(config, "utf8"));
+    const index = path.join(box.home,"box/marketplace/mcp-tools-v1.json");
+    if (boxBinary().typescript) {
+      assert.equal(cfg1.mcp.servers["marketplace-docs-mcp"].url, "https://docs.example.com/mcp");
+    } else {
+      assert.equal(cfg1.mcp?.servers?.["marketplace-docs-mcp"], undefined);
+      assert.match(JSON.parse(readFileSync(index, "utf8"))["marketplace-docs-mcp"].url,/^http:\/\/127\.0\.0\.1:\d+\/marketplace\/mcp\/docs-mcp$/);
+    }
     assert.equal((await appAsk("DELETE", "kuvo/marketplace/apps/docs-mcp")).status, 200);
-    const cfg2 = JSON.parse(readFileSync(path.join(box.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), "utf8"));
+    const cfg2 = JSON.parse(readFileSync(config, "utf8"));
     assert.equal(cfg2.mcp?.servers?.["marketplace-docs-mcp"], undefined);
+    if (!boxBinary().typescript) assert.deepEqual(JSON.parse(readFileSync(index, "utf8")), {});
 
     // Create -> toggle enabled -> edit -> delete -> restore skill
     assert.equal((await appAsk("POST", "kuvo/marketplace/skills/create", {
