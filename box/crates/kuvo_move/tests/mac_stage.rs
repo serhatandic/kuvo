@@ -1877,4 +1877,41 @@ esac
             assert!(status["signIns"].get("failure").is_none());
         }
     }
+
+    // A registered current app can count without touching the passwords.
+    // If its identifier differs from the original, the original still reads
+    // the passwords. A current app with the original identifier can do both.
+    put(&tool, br#"#!/bin/sh
+case "$1" in
+passwords) echo '{"reason":"denied"}'; exit 1 ;;
+*) exit 2 ;;
+esac
+"#);
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    let desktop = account.join("Desktop.app");
+    let new_tool = desktop.join("Contents/MacOS/kuvo-keys");
+    put(&new_tool, br#"#!/bin/sh
+case "$1" in
+password-count) echo '{"count":9}' ;;
+passwords) echo '{"reason":"locked"}'; exit 1 ;;
+*) exit 2 ;;
+esac
+"#);
+    fs::set_permissions(&new_tool, fs::Permissions::from_mode(0o700)).unwrap();
+    put(&home.root().join("run/app.json"), &serde_json::to_vec(&json!({"desktop":desktop})).unwrap());
+    let desktop_id = |id| {
+        put(&desktop.join("Contents/Info.plist"), format!(r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{id}</string></dict></plist>"#).as_bytes());
+    };
+    desktop_id("run.kuvo.code.desktop");
+    assert_eq!(kuvo_move::mac::sign_ins_waiting(&home, &account), Some(9));
+    assert_ne!(kuvo_move::mac::sign_ins(&home, &account).unwrap().exit_code(), 0);
+    let old_identity = kuvo_move::rehome_status(&home);
+    assert_eq!(old_identity["signIns"]["total"], 9);
+    assert_eq!(old_identity["signIns"]["failure"], "denied");
+    desktop_id("run.kuvo.code");
+    assert_ne!(kuvo_move::mac::sign_ins(&home, &account).unwrap().exit_code(), 0);
+    let same_identity = kuvo_move::rehome_status(&home);
+    assert_eq!(same_identity["signIns"]["total"], 9);
+    assert!(same_identity["signIns"].get("failure").is_none());
 }

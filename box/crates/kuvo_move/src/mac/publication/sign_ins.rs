@@ -61,10 +61,7 @@ pub fn sign_ins_waiting(home: &Home, account: &Path) -> Option<usize> {
         return None;
     }
     let (keys, _) = keys_for(&record, account, home.root()).ok()?;
-    let (ok, reply) = keys
-        .run("password-count", &[], None, Duration::from_secs(3), 1 << 20)
-        .ok()?;
-    if ok { reply.count } else { None }
+    waiting_count(&keys)
 }
 
 pub fn set_sign_ins_dismissed(home: &Home, account: &Path, dismissed: bool) -> Result<(), Error> {
@@ -131,10 +128,9 @@ pub fn sign_ins(home: &Home, account: &Path) -> Result<Outcome, Error> {
     let answer = keys_for(&record, account, home.root())
         .and_then(|(keys, origin)| {
             let prefs = preferences::read(&origin).unwrap_or_default();
-            if let Ok((true, reply)) = keys.run("password-count", &[], None, Duration::from_secs(3), 1 << 20) {
-                counts.total = reply.count;
-                counts.publish().map_err(|_| FAILED)?;
-            }
+            counts.total = waiting_count(&keys);
+            counts.publish().map_err(|_| FAILED)?;
+            let keys = keys.first().ok_or(NO_APP)?;
             let (ok, reply) = keys.run("passwords", &[], None, Duration::from_secs(1800), 64 << 20)?;
             if !ok || reply.logins.is_none() {
                 return Err(match reply.reason.as_deref() {
@@ -154,7 +150,7 @@ pub fn sign_ins(home: &Home, account: &Path) -> Result<Outcome, Error> {
                 return Ok(());
             }
             let vault = Vault::wait(home.root()).ok_or(FAILED)?;
-            transfer(&vault, &keys, logins, &Value::Object(prefs), &mut counts)
+            transfer(&vault, keys, logins, &Value::Object(prefs), &mut counts)
         });
     let (result, message) = if let Err(message) = answer {
         record["signInsLast"] = counts.receipt("failed");
@@ -189,7 +185,20 @@ pub fn sign_ins(home: &Home, account: &Path) -> Result<Outcome, Error> {
     Ok(outcome(result, message))
 }
 
-fn keys_for(record: &Value, account: &Path, home: &Path) -> Result<(Keys, PathBuf), &'static str> {
+fn waiting_count(keys: &[Keys]) -> Option<usize> {
+    keys.iter().find_map(|keys| {
+        let (ok, reply) = keys
+            .run("password-count", &[], None, Duration::from_secs(3), 1 << 20)
+            .ok()?;
+        if ok { reply.count } else { None }
+    })
+}
+
+fn keys_for(
+    record: &Value,
+    account: &Path,
+    home: &Path,
+) -> Result<(Vec<Keys>, PathBuf), &'static str> {
     let app: App = serde_json::from_value(record["app"].clone()).map_err(|_| NO_APP)?;
     let origin = account.join("Library/Application Support/run.kuvo.code");
     if app.id != "run.kuvo.code" || record["from"].as_str().map(Path::new) != Some(origin.as_path())
@@ -204,26 +213,42 @@ fn keys_for(record: &Value, account: &Path, home: &Path) -> Result<(Keys, PathBu
         .ok()
         .flatten()
         .and_then(|record| record.desktop);
-    let executable = [desktop, Some(app.bundle)]
-        .into_iter()
-        .flatten()
-        .filter(|bundle| {
-            bundle.is_absolute()
-                && super::bundle_id(bundle).is_ok_and(|id| {
-                    matches!(id.as_str(), "run.kuvo.code" | "run.kuvo.code.desktop")
-                })
-        })
-        .map(|bundle| bundle.join("Contents/MacOS/kuvo-keys"))
-        .find(|path| path.is_file())
-        .ok_or(NO_APP)?;
-    Ok((
-        Keys {
+    let mut candidates = Vec::new();
+    let mut seen = HashSet::new();
+    for (registered, bundle) in [(false, Some(app.bundle)), (true, desktop)] {
+        let Some(bundle) = bundle.filter(|bundle| bundle.is_absolute()) else {
+            continue;
+        };
+        let Ok(id) = super::bundle_id(&bundle) else {
+            continue;
+        };
+        if !matches!(id.as_str(), "run.kuvo.code" | "run.kuvo.code.desktop") {
+            continue;
+        }
+        let executable = bundle.join("Contents/MacOS/kuvo-keys");
+        if !executable.is_file() || !seen.insert(executable.clone()) {
+            continue;
+        }
+        let keys = Keys {
             executable,
             account: account.into(),
             home: home.into(),
-        },
-        origin,
-    ))
+        };
+        // The current desktop with the original identifier is signed as the
+        // same application (scripts/build-helper.sh and sign-desktop-app.sh).
+        // Prefer it to get the current count and prompt-result protocol. A
+        // differently named desktop is a different Keychain identity: preserve
+        // the original app's priority for secrets, but allow a count fallback.
+        if registered && id == app.id {
+            candidates.insert(0, keys);
+        } else {
+            candidates.push(keys);
+        }
+    }
+    if candidates.is_empty() {
+        return Err(NO_APP);
+    }
+    Ok((candidates, origin))
 }
 
 struct Counts {
