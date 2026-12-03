@@ -383,8 +383,7 @@ fn update_button(id: &'static str, mark: AnyElement, how: String, wants_you: boo
 }
 
 /// While the box this window shows waits for its update: the update button at the title bar's
-/// right (`update_button`), as Zed shows its own update beside the title bar's other controls,
-/// never a strip that pushes the window down. A spinner while it runs; a warning where it couldn't
+/// right (`update_button`), beside the title bar's other controls, never a strip that pushes the window down. A spinner while it runs; a warning where it couldn't
 /// or has waited long; else the arrow, with a dot where it offers Update Now. It opens a card with
 /// the box's words and, where the box that lists your computers offers it, Update Now (asked first
 /// where that box says to).

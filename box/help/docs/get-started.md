@@ -37,7 +37,7 @@ You can change all of this later in **Settings › Accounts** (⇧⌘K). See [Ag
 
 ## Add your other computers
 
-Open **Computers** (⌃4) and click **Add a Machine…** to add a Mac or Linux server you reach with SSH. Its sessions and bots keep running there while your Mac is off. See [Computers](/docs/computers/).
+Open **Computers** (⌃4) and click **Add a Computer…** to add a Mac or Linux server you reach with SSH. Its sessions and bots keep running there while your Mac is off. See [Computers](/docs/computers/).
 
 ## Uninstall
 
