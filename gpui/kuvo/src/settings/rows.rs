@@ -530,7 +530,6 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                     choices: TextSize::ALL.iter().map(|size| (size.ui().label().to_owned(), None, None, Some(Act::Yours(Change::TextSize(*size))), *size == now.text_size)).collect(),
                 },
             );
-            let dots = Row::new("row-dotted-background", "Dotted background", "The dotted sky behind a new session.", yours_switch(!now.plain_background, Change::DottedBackground));
             // The rail's areas, each shown or hidden (a hidden one still opens from its keys).
             let areas = crate::area::Area::HIDEABLE.iter().map(|area| {
                 let on = now.shows_area(area.slug());
@@ -539,7 +538,7 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
             }).collect();
             vec![
                 Block::Group(String::new(), String::new(), vec![theme, light, dark]),
-                Block::Group(String::new(), String::new(), vec![size, dots]),
+                Block::Group(String::new(), String::new(), vec![size]),
                 Block::Group("Show in Sidebar".into(), "A hidden one still opens from its keyboard shortcut.".into(), areas),
             ]
         }
