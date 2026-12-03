@@ -6,6 +6,12 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A received reply survives an interrupted save and is not delivered again after it has been taken. Group chat Undo keeps the draft through a restart. Corrupt saved Work Queue items, model choices, account lists, personalities and side questions no longer cause other saved entries to be lost.
+
+- Sending a message no longer cuts off a running task; if the coding agent cannot take a message while working, the selected message goes next when that task finishes.
+
+- OpenCode messages confirmed by the coding agent are recovered after an interrupted Send Now, without repeating the message.
+
 - Restoring an output keeps the version being replaced and its restore record; a storage error no longer reports a pin or clear as saved.
 - A reply promised to another computer can be recovered after restarting Kuvo.
 - Bot job edits keep the full job and its instructions together, and an interrupted deletion finishes on restart.

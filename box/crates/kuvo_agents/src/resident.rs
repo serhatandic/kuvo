@@ -348,6 +348,9 @@ async fn run(
             }
             Command::Remove(provider, only_unsigned, reply) => {
                 let result = async {
+                    // Refuse before disabling a native account or deleting its
+                    // credentials if the authoritative index cannot be read.
+                    accounts.all().await?;
                     let entry = added(&roster, &provider)?;
                     if only_unsigned {
                         match entry.status(true).await {

@@ -884,6 +884,8 @@ async fn offer(
         model_preferences::picked_stars(engine),
         model_preferences::picked_speeds(engine),
     );
+    let starred = starred?;
+    let speeds = speeds?;
     let engine_models = catalog.as_deref().map(Catalog::offered).unwrap_or_default();
     let mut models = engine_models
         .iter()

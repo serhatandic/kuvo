@@ -341,8 +341,27 @@ impl Roster {
         accounts: &Accounts,
         factories: &HashMap<AgentKind, Arc<dyn Factory>>,
     ) -> io::Result<()> {
+        let records = accounts.all().await?;
+        self.reconcile_from(accounts, factories, records).await
+    }
+
+    pub(crate) async fn reconcile_startup(
+        &mut self,
+        accounts: &Accounts,
+        factories: &HashMap<AgentKind, Arc<dyn Factory>>,
+    ) -> io::Result<()> {
+        let records = accounts.available_at_start().await;
+        self.reconcile_from(accounts, factories, records).await
+    }
+
+    async fn reconcile_from(
+        &mut self,
+        accounts: &Accounts,
+        factories: &HashMap<AgentKind, Arc<dyn Factory>>,
+        records: Vec<crate::accounts::Account>,
+    ) -> io::Result<()> {
         let mut next: Vec<Entry> = Vec::new();
-        for account in accounts.all().await? {
+        for account in records {
             let Some(factory) = factories.get(&account.kind) else {
                 continue;
             };

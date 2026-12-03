@@ -21,7 +21,7 @@ use tokio::sync::{oneshot, watch};
 
 use crate::{
     Error, SetupHandle,
-    actor::{Command, Request, Response, Unlink, View, computer_requests::ComputerRequest},
+    actor::{Command, PersonalityProblem, Request, Response, Unlink, View, computer_requests::ComputerRequest},
     edits::Submitter,
     preferences::PersonalityChange,
     seed::source::Selection,
@@ -559,7 +559,10 @@ impl SetupHandle {
             .borrow()
             .personalities
             .clone()
-            .map_err(|version| refusal(Error::PersonalityVersion(version)))
+            .map_err(|problem| match problem {
+                PersonalityProblem::Version(version) => refusal(Error::PersonalityVersion(version)),
+                PersonalityProblem::Unreadable => refusal(Error::Invalid("saved personality library")),
+            })
     }
 
     /// The clock page is setup-owned; the settings framework serves it with other pages.
@@ -723,6 +726,10 @@ fn refusal(error: Error) -> Refusal {
             "The setup changed before this could be saved.".into(),
         ),
         Error::Fenced | Error::Restarted => (StatusCode::SERVICE_UNAVAILABLE, error.to_string()),
+        Error::Invalid("saved personality library") => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "This computer couldn't read its saved personalities.".into(),
+        ),
         Error::Invalid("time zone") => (
             StatusCode::BAD_REQUEST,
             "This computer doesn't know that time zone.".into(),

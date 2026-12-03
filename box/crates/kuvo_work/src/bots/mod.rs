@@ -202,7 +202,8 @@ impl Bots {
             .filter(crate::approval::Rule::holds_back)
             .collect();
         let mut personalities = BTreeMap::new();
-        for personality in kit.personalities(&self.inner.setup.personalities()) {
+        let library = self.inner.setup.personalities()?;
+        for personality in kit.personalities(&library) {
             personalities
                 .entry(personality.id)
                 .or_insert(personality.instruction);
