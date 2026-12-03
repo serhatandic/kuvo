@@ -32,6 +32,17 @@ the Rust workspace compile check also passed.
 - Confirmation requires the selected resident's authenticated `kuvo/info` response
   with its own generation and `run/link.version` build. At 120 seconds a failed trial
   records the same `update-cannot` refusal as the shell and switches the code back.
+  The refusal's third field is the first twelve hex digits of the rejected pack's
+  SHA-256, not a hash of the error. The keeper also keeps `run/update-cannot-reason`
+  (the same timestamp, version and digest, followed by its last health-check
+  failure). The shell keeper retains the last 64 KiB of the failed resident's log
+  in `run/update-cannot-log` before the older release overwrites `serve.log`.
+  Rust residents on trial record the last startup step, with the selected release,
+  PID and server generation, in `run/update-startup-progress`. This remains useful
+  even with older shell keepers that did not record probe errors. These are local
+  diagnostics, not extra admission checks; a retained record must match the failed
+  release and trial. Retrying clears the refusal but keeps its evidence until a
+  successful trial or the next failure.
   A private rollback marker makes that decision replayable across an interruption.
 - Unix uses an owned process group while the keeper is alive, and the next keeper
   validates the executable, PID and start identity before adopting the resident.

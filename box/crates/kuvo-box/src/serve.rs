@@ -3,6 +3,7 @@ mod analytics;
 mod account_plans;
 mod found;
 mod features;
+mod session_prs;
 mod help;
 mod library_artifacts;
 mod marketplace;
@@ -51,8 +52,9 @@ pub async fn run(
     };
     let analytics = analytics::start(home);
     let mut steps = vec![("home", std::time::Instant::now())];
-    tidy_projects(home).await;
     let generation = resident.record().generation;
+    kuvo_keeper::note_startup(home, generation, "Tidying saved projects");
+    tidy_projects(home).await;
     let port = resident.record().port;
     let engine = Engine::new(home.to_owned(), std::env::vars_os().collect())?
     .with_worktree_git(Arc::new(kuvo_services::git::WorktreeGit));
@@ -79,6 +81,7 @@ pub async fn run(
         (home == Path::new(&account).join(".kuvo-code"))
             .then(|| kuvo_setup::DEFAULT_RELAY.into())
     });
+    kuvo_keeper::note_startup(home, generation, "Opening the setup and link");
     let prepared =
         kuvo_setup::SetupRuntime::prepare(home, name.clone(), kind == ComputerKind::Mac, relay)
             .await?;
@@ -118,6 +121,7 @@ pub async fn run(
     } else {
         bootstrap.devices
     };
+    kuvo_keeper::note_startup(home, generation, "Taking up coding agents and their held turns");
     let factories = agents::factories(home, &tools, &feed, opencode.clone()).await;
     let resident_agents = if factories.is_empty() {
         None
@@ -174,6 +178,7 @@ pub async fn run(
     )?;
     let update_home = kuvo_store::home::Home::new(home.to_owned())?;
     let bridge = crate::updates::installed_bridge(&update_home, &account);
+    kuvo_keeper::note_startup(home, generation, "Opening the peer connection");
     let mut peers = ResidentPeers::start_with_bridge(
         home,
         roster,
@@ -219,6 +224,10 @@ pub async fn run(
         &identity.home,
         vault_machine,
     );
+    vault.attach_engine(engine.clone());
+    if let Some(relay) = peers.relay_handle() {
+        vault.start_fleet(setup.handle(), peers.reader(), relay);
+    }
     let (peer_waiting, waiting_source) = tokio::sync::watch::channel(Arc::new(
         peers.reader().view().peer_waiting(peers.reader().now()),
     ));
@@ -254,6 +263,7 @@ pub async fn run(
             .map(|key| kuvo_wire::keys::encode(key))
             .unwrap_or_default(),
     );
+    kuvo_keeper::note_startup(home, generation, "Checking coding-agent accounts");
     let standalone_plans = kuvo_services::usage::standalone::Readers::for_home(home, &account);
     if let Some(readers) = &standalone_plans {
         readers.confirm(&limits).await;
@@ -263,6 +273,7 @@ pub async fn run(
         .map(|(_, accounts)| accounts.feed().clone());
     let mut agent_handover = None;
     let mut agent_turns = None;
+    let mut agent_reads = None;
     let mut carrying = None;
     let mut side_questions = None;
     let mut routes = Registry::new();
@@ -365,7 +376,7 @@ pub async fn run(
         let rows = kuvo_agents::account_rows::AccountRows::new(home.to_owned(), accounts.clone());
         found::register(Some(rows.clone()), engine.clone(), &mut routes);
         agents::rows::register(home.to_owned(), rows, Some(runs.clone()), sessions.clone(), peers.reader(), &mut routes);
-        agents::sessions::register_reads(inventory.clone(), &mut routes);
+        agent_reads = Some(inventory.clone());
         agent_turns = Some((runs, accounts.feed().clone()));
         engine
             .with_agent_model_source(Arc::new(agents::Models {
@@ -423,6 +434,10 @@ pub async fn run(
     let sessions = engine.register_with_merged_pages(&mut routes, move |project, shown, step| {
         kuvo_peers::routes::merged_project_page(&pages, project, shown, step)
     });
+    if let Some(inventory) = agent_reads {
+        agents::sessions::register_reads(inventory, sessions.clone(), &mut routes);
+    }
+    let session_prs = tokio::spawn(session_prs::follow(sessions.clone(), peers.reader().view().roster.local().name));
     if let Some((runs, feed)) = agent_turns {
         agents::turns::register(runs, feed, engine.clone(), sessions.clone(), &mut routes);
     }
@@ -452,6 +467,7 @@ pub async fn run(
         kuvo_peers::memory_read::Handle::new(peers.reader(), peers.relay_handle(), move || {
             accepted.ownership_state().id
         });
+    kuvo_keeper::note_startup(home, generation, "Opening the Work Queue");
     let work_queue = kuvo_work::queue::register(
         &mut routes,
         home,
@@ -477,6 +493,7 @@ pub async fn run(
         engine.clone(),
     );
     read_owner.register(&mut routes);
+    kuvo_keeper::note_startup(home, generation, "Opening the Library and Outputs");
     let library_artifacts = Arc::new(
         library_artifacts::ResidentLibraryArtifacts::start(
             home,
@@ -575,6 +592,7 @@ pub async fn run(
     browser_install.register(&mut routes);
     let browser_task = browser_install.browser_task(engine.clone())?;
     let browser = browser_task.browser();
+    browser.attach_vault(&vault);
     let browser_downloads = {
         let mut notes = browser.events();
         let library = library_artifacts.clone();
@@ -611,6 +629,7 @@ pub async fn run(
         Some(engine.clone()),
     );
     let skills = kuvo_services::skills::ResidentSkills::start(&mut routes, home, &account, Some(engine.clone()));
+    kuvo_keeper::note_startup(home, generation, "Restoring Marketplace integrations and skills");
     let resident_marketplace = kuvo_services::marketplace::ResidentMarketplace::start(
         &mut routes,
         home,
@@ -634,6 +653,7 @@ pub async fn run(
     let asks_machine = (kind != ComputerKind::Mac).then(|| bot_name.clone());
     kuvo_work::asks::Asks::new(home, asks_machine, engine.clone())
         .with_browser(browser.asks())
+        .with_vault(vault.clone())
         .register(&mut routes);
     agents::shells::register(shell_commands, &mut routes);
     let bots = kuvo_work::bots::Bots::new(
@@ -791,6 +811,7 @@ pub async fn run(
         (None, None)
     };
     kuvo_services::usage::settings::register(&mut routes, usage_settings.clone());
+    kuvo_keeper::note_startup(home, generation, "Checking saved plan sign-ins");
     usage::verify_sign_ins(
         &limits,
         agent_shutdown.as_ref(),
@@ -822,6 +843,7 @@ pub async fn run(
         }
     };
     kuvo_services::usage::limits::register(&mut routes, limits.clone(), verify_limits.clone());
+    kuvo_keeper::note_startup(home, generation, "Opening usage history");
     let insights = kuvo_services::usage::insights::Service::new(
         home.to_owned(),
         peers.reader().view().roster.local().name,
@@ -838,6 +860,14 @@ pub async fn run(
     .with_history(usage_settings, limits.clone())
     .with_directory(peers.reader())
     .with_cursor(standalone_plans.clone());
+    // The accepted roster is already available. Bind the saved Insights
+    // projection before requests can arrive, not after the peer follower starts.
+    if let Err(error) = insights.peer_roster(usage_history_peers::scope(
+        &peers.reader().view(),
+        &setup.handle(),
+    )) {
+        eprintln!("Couldn't keep usage roster: {error}");
+    }
     let cursor_watch = insights.follow_cursor(routes.client_activity());
     let price_watch = insights.follow_prices(&account);
     let usage_watch = kuvo_os::watch::WatchHub::default();
@@ -1035,6 +1065,7 @@ pub async fn run(
     if let Some(browser_tools) = browser_tools {
         browser_tools.attach(&dispatcher);
     }
+    kuvo_keeper::note_startup(home, generation, "Connecting the routes to the peers");
     peers.dispatch_with(dispatcher.clone()).await;
     // What other computers follow of this one's conversations, answered while they keep it.
     let _conversation_follows = peers.relay_handle().and_then(|relay| {
@@ -1103,6 +1134,7 @@ pub async fn run(
             }
         }
     });
+    kuvo_keeper::note_startup(home, generation, "Starting the vault socket");
     let vault_holder =
         match kuvo_services::vault::Holder::start(home, vault, dispatcher.clone()).await {
             Ok(holder) => Some(holder),
@@ -1142,6 +1174,7 @@ pub async fn run(
         steps.push(("server", std::time::Instant::now()));
         analytics::started(analytics, &steps, began);
     }
+    kuvo_keeper::note_startup(home, generation, "Serving local health requests");
     let result = resident
         .serve(dispatcher, Arc::new(devices), async {
             let helper = kuvo_keeper::wait_for_helper(home, helper_ended, || {
@@ -1246,6 +1279,7 @@ pub async fn run(
     }
     peer_waiting_source.abort();
     let _ = peer_waiting_source.await;
+    session_prs.abort();
     session_source.abort();
     queue_waiting_source.abort();
     let _ = queue_waiting_source.await;

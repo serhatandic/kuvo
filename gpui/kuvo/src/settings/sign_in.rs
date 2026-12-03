@@ -448,7 +448,7 @@ impl SignIn {
     }
 
     /// Paste the Address Instead: the field, for a sign-in that would finish by itself.
-    pub fn paste_instead(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn paste_instead(&mut self, cx: &mut Context<Self>) {
         self.pasting = true;
         self.wants_focus = true;
         cx.notify();

@@ -12,7 +12,7 @@ use std::{
 
 /// The turn `turn` of the conversation whose saved header is `header`, run
 /// in `folder`.
-pub fn turn_setup(
+pub(crate) fn turn_setup(
     _home: &Path,
     folder: PathBuf,
     header: &Map<String, Value>,

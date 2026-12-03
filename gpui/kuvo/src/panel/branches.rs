@@ -161,7 +161,7 @@ impl BranchesView {
         self.switch(name, true, cx);
     }
 
-    pub fn start_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn start_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.naming = true;
         window.focus(&self.name.focus_handle(cx), cx);
         cx.notify();
@@ -212,7 +212,7 @@ impl BranchesView {
         cx.notify();
     }
 
-    pub fn cancel_pull_request(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_pull_request(&mut self, cx: &mut Context<Self>) {
         self.writing = None;
         cx.notify();
     }

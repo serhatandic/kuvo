@@ -39,7 +39,7 @@ impl Service {
     /// Local history may supply a fresh quota snapshot without waking Codex.
     /// Reconfirm the provider sign-in separately; a new credential's log cannot
     /// populate the account that was removed or replaced.
-    pub fn observe_logged(&self, provider: &str, windows: Vec<Window>, now: u64) {
+    pub(crate) fn observe_logged(&self, provider: &str, windows: Vec<Window>, now: u64) {
         let account = self.state.lock().ok().and_then(|state| {
             let account = &state.entries.get(provider)?.account;
             log_admitted(&state, account).then(|| account.clone())

@@ -59,7 +59,7 @@ impl LibraryHandle {
     }
 }
 
-pub fn filter_of(params: &BTreeMap<String, String>) -> Result<Filter, String> {
+pub(crate) fn filter_of(params: &BTreeMap<String, String>) -> Result<Filter, String> {
     let mut filter = Filter::default();
     if let Some(source) = params.get("source").filter(|s| !s.is_empty()) {
         let valid_bot = source.strip_prefix("bot_")

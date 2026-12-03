@@ -58,16 +58,26 @@ async function create(box, secret) {
   const ask = box.connect(await proc.ready());
   assert.equal((await ask("GET", vault)).status, 403);
   const signedRequest = proof();
-  const made = await ask("POST", vault + "/key", signedRequest);
-  assert.equal(made.status, 200);
-  const key = made.json.key;
-  assert.ok(Buffer.from(key, "base64url").length === 32, "the client got an unlock key");
-  assert.equal((await ask("POST", vault + "/key", signedRequest)).status, 403);
+  let key;
+  if (boxBinary().typescript) {
+    const made = await ask("POST", vault + "/key", signedRequest);
+    assert.equal(made.status, 200);
+    key = made.json.key;
+    assert.equal((await ask("POST", vault + "/key", signedRequest)).status, 403);
+  } else {
+    assert.equal((await ask("POST", vault + "/key", signedRequest)).status, 409);
+    assert.equal((await ask("POST", vault + "/key", signedRequest)).status, 403);
+  }
   const add = await ask("POST", vault + "/items", {
     kind: "login", name: "Example login", sites: ["https://EXAMPLE.test:443/go", "example.test"],
     username: "tester", values: { password: secret },
   }, header);
-  assert.equal(add.status, 200);
+  assert.equal(add.status, 200, add.text);
+  if (!boxBinary().typescript) {
+    assert.equal(add.json.key, undefined);
+    key = fs.readFileSync(path.join(box.home, "box/vault/test-system-key")).toString("base64url");
+  }
+  assert.equal(Buffer.from(key, "base64url").length, 32);
   assert.deepEqual(add.json.item.sites, ["example.test"]);
   assert.deepEqual(add.json.item.fields, ["password"]);
   assert.ok(!add.text.includes(secret), "item metadata hides the value");
@@ -99,13 +109,57 @@ test("a machine vault keeps its secret through a restart and only clients can co
   const next = box.start();
   const again = box.connect(await next.ready());
   const locked = await again("GET", vault, undefined, header);
-  assert.equal(locked.json.state.locked, true);
-  assert.deepEqual(locked.json.items, []);
-  assert.equal((await again("POST", vault + "/unlock", { key: value() })).status, 403);
-  assert.equal((await again("POST", vault + "/unlock", { key })).json.locked, false);
+  assert.equal(locked.json.state.locked, boxBinary().typescript);
+  if (boxBinary().typescript) {
+    assert.deepEqual(locked.json.items, []);
+    assert.equal((await again("POST", vault + "/unlock", { key: value() })).status, 403);
+    assert.equal((await again("POST", vault + "/unlock", { key })).json.locked, false);
+  } else {
+    assert.deepEqual(locked.json.items, [item]);
+  }
   assert.deepEqual((await again("POST", itemPath + "/same", { values: { password: secret } }, header)).json, { same: true });
   checkNoPlaintext(box.home, [secret, key]);
   assert.ok(!next.log().includes(secret) && !next.log().includes(key), "restart log hides secret material");
+});
+
+test("a legacy vault accepts its old key once and keeps the items across the next restart", {
+  skip: boxBinary().typescript,
+}, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Legacy");
+  const secret = value();
+  const { proc, key, item } = await create(box, secret);
+  await proc.stop();
+  const store = path.join(box.home, "box/vault/test-system-key");
+  fs.rmSync(store);
+  const legacy = box.start();
+  const ask = box.connect(await legacy.ready());
+  assert.equal((await ask("GET", vault, undefined, header)).json.state.locked, true);
+  assert.equal((await ask("POST", vault + "/unlock", { key: value() })).status, 403);
+  assert.equal(fs.existsSync(store), false);
+  assert.equal((await ask("POST", vault + "/unlock", { key })).json.locked, false);
+  await legacy.stop();
+  const restarted = box.start();
+  const again = box.connect(await restarted.ready());
+  const listed = await again("GET", vault, undefined, header);
+  assert.equal(listed.json.state.locked, false);
+  assert.deepEqual(listed.json.items, [item]);
+  assert.deepEqual((await again("POST", vault + "/items/" + item.id + "/same", { values: { password: secret } }, header)).json, { same: true });
+});
+
+test("a malformed vault fixture refuses instead of falling back to the computer's key store", {
+  skip: boxBinary().typescript,
+}, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Invalid fixture", boxBinary(), () => ({ KUVO_TEST_VAULT_STORE: "invalid" }));
+  const ask = box.connect(await box.start().ready());
+  const answer = await ask("POST", vault + "/items", {
+    kind: "login", name: "Example", sites: ["fixture.test"], values: { password: value() },
+  }, header);
+  assert.equal(answer.status, 503);
+  assert.match(answer.json.message, /isolated home/);
+  assert.equal(fs.existsSync(path.join(box.home, "box/vault/key.json")), false);
+  assert.equal(fs.existsSync(path.join(box.home, "box/vault/test-system-key")), false);
 });
 
 test("a damaged vault activity journal refuses a mutation before changing its item", {
@@ -131,6 +185,8 @@ test("a grant put back from an earlier generation and a deleted pause file count
   const box = await computer("Vault");
   const { ask, item } = await create(box, value());
   const grantsFile = path.join(box.home, "box/vault/grants.json");
+  // Isolate the permission generation being replayed from the new default.
+  if (!boxBinary().typescript) assert.equal((await ask("POST",vault+"/grants",{item:item.id,who:{bots:true},how:null},header)).status,200);
   const grant = { item: item.id, who: { everyone: true }, how: "own" };
   assert.equal((await ask("POST", vault + "/grants", grant, header)).json.grants.length, 1);
   const older = fs.readFileSync(grantsFile);
@@ -252,18 +308,32 @@ function seedVaultSession(box, session) {
 }
 
 test("a conversation lists and answers its child's vault ask through the live holder", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await bench(t,{agents:!boxBinary().typescript});
   const box = await computer("Session vault", boxBinary(), () => ({ KUVO_VAULT_AGENTS: "1", KUVO_TEST_LOGIN_ENV: "off" }));
   const project = path.join(box.home, "project");
   fs.mkdirSync(project);
   const root = sessionOf({ id: "ses_vaultRoot", title: "Release", directory: project });
-  const child = sessionOf({ id: "ses_vaultChild", title: "Find sign-in", directory: project, parent: root.id });
+  let child = sessionOf({ id: "ses_vaultChild", title: "Find sign-in", directory: project, parent: root.id });
   const other = sessionOf({ id: "ses_vaultUnrelated", title: "Other work", directory: project });
-  for (const session of [root, child, other]) seedVaultSession(box, session);
+  for (const session of boxBinary().typescript?[root,child,other]:[root,other]) seedVaultSession(box, session);
   const secret = value();
-  const { ask, item } = await create(box, secret);
+  const { ask, item, proc } = await create(box, secret);
   const args = { need: "site login", why: "Check the authorized fixture." };
-  calling(box, child, "vault_ask", args, "call_child_ask");
+  if (boxBinary().typescript) calling(box, child,"vault_ask",args,"call_child_ask");
+  else {
+    const native="native-vault-child";
+    box.agents.script("Delegate vault work",[
+      {session:native,update:{sessionUpdate:"user_message_chunk",content:{type:"text",text:"Find sign-in"}}},
+      {session:native,update:{sessionUpdate:"tool_call",toolCallId:"call_child_ask",kind:"other",title:"mcp__kuvo-browser__vault_ask",status:"in_progress",rawInput:args}},
+      {until:"child-vault-done"},
+    ]);
+    const started=await ask("POST",`kuvo/agents/api/session/${root.id}/prompt`,{id:"msg_delegate_vault",text:"Delegate vault work"},header);
+    assert.equal(started.status,200,started.text);
+    const record=await proc.ready();
+    const actual=await until(async()=> (await box.agents.rows(record,root.id)).flatMap(row=>row.content??[]).find(part=>part.name==="subagent")?.state?.metadata?.sessionID,"The child did not appear");
+    child={id:actual};
+    await until(async()=> (await box.agents.rows(record,child.id)).some(row=>row.content?.some(part=>part.name==="kuvo-browser_vault_ask"&&part.state?.status==="running")),"The child vault tool did not appear");
+  }
   const pending = ask("POST", vault + "/tools", {
     session: child.id, name: "vault_ask", arguments: args,
   });
@@ -296,10 +366,15 @@ test("a conversation lists and answers its child's vault ask through the live ho
   assert.deepEqual((await ask("GET", route, undefined, header)).json.asks, []);
   await until(async () => (await ask("GET", "kuvo/waiting")).json.sessions === 0,
     "the answered vault question to leave the waiting total");
+  if (!boxBinary().typescript) {
+    box.agents.go("child-vault-done");
+    const record=await proc.ready();
+    await until(async()=> (await box.agents.rows(record,root.id)).at(-1)?.type==="idle","The parent did not finish");
+  }
 });
 
 test("conversation vault cards offer a lasting grant only for a project", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await bench(t,{agents:!boxBinary().typescript});
   const box = await computer("Vault grant scope", boxBinary(), () => ({ KUVO_VAULT_AGENTS: "1", KUVO_TEST_LOGIN_ENV: "off" }));
   const project = path.join(box.home, "project");
   const account = path.join(path.dirname(box.home), "account");
@@ -312,7 +387,8 @@ test("conversation vault cards offer a lasting grant only for a project", { time
   for (const [id, , lasting] of scopes) {
     const session = box.engine.sessions.find(row => row.id === id);
     const args = { command: "printf '%s' \"$FIXTURE\"", variables: { FIXTURE: item.name }, why: "Verify the approval choices." };
-    calling(box, session, "vault_run", args, "call_" + id);
+    if (boxBinary().typescript) calling(box,session,"vault_run",args,"call_"+id);
+    else await box.agents.holdTurn(id,{name:"vault_run",args,callId:"call_"+id});
     const pending = ask("POST", vault + "/tools", { session: id, name: "vault_run", arguments: args });
     pending.catch(() => {});
     const route = `kuvo/sessions/${id}/asks`;
@@ -332,6 +408,7 @@ test("conversation vault cards offer a lasting grant only for a project", { time
     assert.equal((await ask("POST", decision, { answer: "reject" }, header)).status, 200);
     assert.equal((await pending).json.isError, true);
     assert.equal((await ask("POST", decision, { answer: "once" }, header)).status, 404);
+    if (!boxBinary().typescript) await box.agents.finishTurn(id);
   }
 });
 
@@ -407,18 +484,43 @@ test("a closed gate still fills a pre-approved sign-in once for its running brow
   box.engine.sessions.push(session);
   const grant = { item: item.id, who: { everyone: true }, how: "own" };
   assert.equal((await ask("POST", vault + "/grants", grant, header)).status, 200);
-  assert.deepEqual((await ask("GET", vault + "/tools")).json, { tools: [] });
-  assert.equal((await ask("POST", vault + "/fill", { session: session.id, purpose: "field", item: item.id })).status, 404);
+  assert.deepEqual((await ask("GET", vault + "/tools")).json.tools.map(tool=>tool.name), boxBinary().typescript ? [] : ["vault_items","vault_ask"]);
+  assert.equal((await ask("POST", vault + "/fill", { session: session.id, purpose: "field", item: item.id })).status, boxBinary().typescript ? 404 : 403);
   const input = { session: session.id, origin: "https://example.test", purpose: "sign-in" };
   calling(box, session, "browser_sign_in", {}, "call_fill");
-  const filled = await ask("POST", vault + "/fill", input);
+  if (!boxBinary().typescript) {
+    const direct = await ask("POST", vault + "/fill", input);
+    assert.equal(direct.status, 403);
+    assert.ok(!direct.text.includes(secret));
+  }
+  const browser = boxBinary().typescript ? undefined : header;
+  const filled = await ask("POST", vault + "/fill", input, browser);
   assert.equal(filled.status, 200);
   assert.ok(filled.json?.values?.password === secret, "matching tool call gave the browser its secret");
-  const replay = await ask("POST", vault + "/fill", input);
+  const replay = await ask("POST", vault + "/fill", input, browser);
   assert.equal(replay.status, 403);
   assert.ok(!replay.text.includes(secret), "replay reveals nothing");
   checkNoPlaintext(box.home, [secret, key]);
   assert.ok(!proc.log().includes(secret) && !proc.log().includes(key), "resident log hides secret material");
+});
+
+test("a named sign-in is refused for a different site, even with a grant", {
+  skip: boxBinary().typescript,
+}, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Vault");
+  const secret = value();
+  const { ask, item } = await create(box, secret);
+  const session = sessionOf({ id: "ses_wrong_site", title: "Sign in", directory: box.home });
+  box.engine.sessions.push(session);
+  assert.equal((await ask("POST", vault + "/grants", {item:item.id, who:{everyone:true}, how:"own"}, header)).status, 200);
+  calling(box, session, "browser_sign_in", {item:item.id}, "call_wrong_site");
+  const denied = await ask("POST", vault + "/fill", {session:session.id,origin:"https://another.test",purpose:"sign-in",item:item.id}, header);
+  assert.equal(denied.status, 403);
+  assert.match(denied.json.message, /isn't one of its sites/);
+  assert.ok(!denied.text.includes(secret));
+  const activity = await ask("GET", vault + "/activity", undefined, header);
+  assert.ok(activity.json.entries.some(entry => entry.what === "refused" && entry.how === "wrong site" && entry.site === "another.test"));
 });
 
 const helperScenario = {
@@ -711,9 +813,13 @@ test("the conversation's SSH agent offers the vault keys and signs without relea
 
   const scoped = itemIds[0];
   assert.equal((await ask("POST", vault + "/grants", { item: scoped, who: { everyone: true }, how: null }, header)).status, 200);
+  const grants = (await ask("GET", vault, undefined, header)).json.grants;
+  if (grants.some(grant => grant.item === scoped && grant.who?.bots === true)) {
+    assert.equal((await ask("POST", vault + "/grants", { item: scoped, who: { bots: true }, how: null }, header)).status, 200);
+  }
   assert.equal((await ask("POST", vault + "/grants", { item: scoped, who: { project }, how: "own" }, header)).status, 200);
   const own = await run("ssh-add", ["-L"], { env, timeout: 8000 });
-  assert.equal(own.stdout.trim().split("\n").length, process.platform === "darwin" ? 6 : 5);
+  assert.equal(own.stdout.trim().split("\n").length, !boxBinary().typescript || process.platform === "darwin" ? 6 : 5);
   write(path.join(registrations, stranger.id), other);
   const otherSocket = await until(() => {
     const named = fs.readdirSync(socketFolder).find(name => path.join(socketFolder, name) !== socket && name.endsWith(".sock"));
@@ -748,11 +854,14 @@ test("a vault point needs its own recovery key and restores fresh items without 
   const { id, recoveryKey } = exported.json;
   assert.ok(Buffer.from(recoveryKey, "base64url").length === 32 && ![key, computerKey].includes(recoveryKey), "vault point has a separate key");
   const receive = target.connect(await target.start().ready());
-  assert.equal((await receive("POST", vault + "/key", {}, header)).status, 200);
+  if (boxBinary().typescript) {
+    assert.equal((await receive("POST", vault + "/key", {}, header)).status, 200);
+  }
   for (const [key, status] of [[computerKey, 409], [recoveryKey, 200]]) {
     const reply = await receive("POST", backup + "/import", { destination, source, id, recoveryKey: key, confirm: true }, header);
     assert.equal(reply.status, status, reply.json?.message);
     if (status === 200) assert.deepEqual(reply.json, { imported: 1, skipped: [], grants: "approval required" });
+    else if (!boxBinary().typescript) assert.equal((await receive("GET", vault, undefined, header)).json.state.made, false);
   }
   const restored = await receive("GET", vault, undefined, header);
   assert.deepEqual(restored.json.grants, []);
@@ -783,4 +892,39 @@ test("an unreadable vault item index refuses a new item without replacing the co
   fs.writeFileSync(index,original);
   assert.equal((await ask("POST",vault+"/items/"+item.id+"/same",{values:{password:secret}},header)).json.same,true);
   assert.deepEqual((await ask("GET",vault,undefined,header)).json.items.map(row=>row.id),[item.id]);
+});
+
+test("a default bot grant can be limited to named bots and a narrower Ask wins", {skip:boxBinary().typescript,timeout:45000}, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Vault grant policy");
+  const project = path.join(box.home,"work"); fs.mkdirSync(project,{recursive:true});
+  const bots = [["bot_allowed","ses_allowed"],["bot_denied","ses_denied"]];
+  for (const [bot,id] of bots) {
+    box.engine.sessions.push(sessionOf({id,title:id,directory:project}));
+    write(path.join(box.home,"bots",bot,"bot.json"),JSON.stringify({kuvo:1,id:bot,name:bot}));
+    write(path.join(box.home,"bots",bot,"session"),id);
+  }
+  const {ask,item}=await create(box,value());
+  const grants=()=>ask("GET",vault+"/grants",undefined,header);
+  assert.ok((await grants()).json.grants.some(g=>g.item===item.id && g.who.bots===true && g.how==="own"));
+  assert.deepEqual((await ask("GET",vault+"/tools")).json.tools.map(tool=>tool.name),["vault_items","vault_ask"]);
+  const fill=(id,callID)=>{
+    calling(box,box.engine.sessions.find(row=>row.id===id),"browser_sign_in",{item:item.id},callID);
+    return ask("POST",vault+"/fill",{session:id,origin:"https://example.test",purpose:"sign-in",item:item.id},header);
+  };
+  assert.equal((await fill(bots[1][1],"default")).status,200);
+  const set=(who,how,replaceScope=false)=>ask("POST",vault+"/grants",{item:item.id,who,how,replaceScope},header);
+  assert.equal((await set({bot:bots[0][0]},"own",true)).status,200);
+  assert.ok(!(await grants()).json.grants.some(g=>g.item===item.id && (g.who.bots || g.who.everyone)));
+  const refused=await fill(bots[1][1],"scope_denied");
+  assert.equal(refused.status,403); assert.match(refused.json.message,/may not use/);
+  assert.equal((await fill(bots[0][1],"scope_allowed")).status,200);
+  assert.equal((await set({everyone:true},"own")).status,200);
+  assert.equal((await set({bot:bots[0][0]},"ask")).status,200);
+  const pending=fill(bots[0][1],"narrow_ask"); pending.catch(()=>{});
+  const question=await until(async()=> (await ask("GET",vault+"/asks",undefined,header)).json?.asks?.find(a=>a.item===item.id),"narrow Ask did not override broader Own");
+  assert.equal((await ask("POST",vault+"/asks/"+question.id,{answer:"no"},header)).status,200);
+  assert.equal((await pending).status,403);
+  const rows=(await ask("GET",vault+"/activity",undefined,header)).json.entries;
+  assert.ok(rows.some(row=>row.item===item.id && row.what==="refused" && row.bot===bots[1][0]));
 });

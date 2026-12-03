@@ -5,6 +5,7 @@ mod attachments;
 mod copies;
 mod acts;
 mod github;
+pub use github::session_prs;
 mod items;
 mod labels;
 mod mentions;
@@ -23,7 +24,7 @@ mod view;
 mod waiting;
 
 pub use acts::{LibraryForward, MarketplaceForward};
-pub use items::StartLink;
+pub use items::{Activity, StartLink};
 pub use reads::Reads;
 
 /// What the sign-in routes answer: Settings › Accounts in one read.

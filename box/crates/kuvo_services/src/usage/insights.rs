@@ -1,5 +1,5 @@
 //! Insights' portable transcript index. The SQLite schema is the same as the old service;
-//! only changed transcripts are decoded, on demand, never in an idle background process.
+//! its background readers decode only changed transcripts; summaries read the committed index.
 use super::{native_index, pricing::Pricing};
 use http::StatusCode;
 use jiff::{Span, Timestamp, tz::TimeZone};
@@ -41,7 +41,7 @@ pub use history::register;
 #[path = "insight_views.rs"]
 mod views;
 use views::*;
-pub use views::register_views;
+pub(crate) use views::register_views;
 #[cfg(test)]
 #[path = "insights_tests.rs"]
 mod tests;
@@ -136,6 +136,8 @@ pub struct Service {
     summary_revision: Arc<std::sync::atomic::AtomicU64>,
     summary_cache: Arc<Mutex<BTreeMap<String, summary::Kept>>>,
     kept_summary: Arc<Mutex<Option<summary::KeptSummaries>>>,
+    summary_refreshing: Arc<Mutex<BTreeSet<String>>>,
+    summary_persist: Arc<Mutex<()>>,
     cursor_reader: Option<super::standalone::Readers>,
     cursor_busy: Arc<tokio::sync::Mutex<()>>,
 }
@@ -171,6 +173,8 @@ impl Service {
             summary_revision: Arc::default(),
             summary_cache: Arc::default(),
             kept_summary: Arc::default(),
+            summary_refreshing: Arc::default(),
+            summary_persist: Arc::default(),
             cursor_reader: None,
             cursor_busy: Arc::default(),
         }

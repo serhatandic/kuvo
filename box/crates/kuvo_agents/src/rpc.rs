@@ -205,6 +205,7 @@ impl Rpc {
             welcome,
             mut input,
             mut output,
+            ..
         } = controller;
         let (frames, read) = mpsc::channel(64);
         tokio::spawn(async move {

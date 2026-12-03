@@ -347,8 +347,6 @@ pub(super) fn list(
             }
         }
     }
-    let complete_open = elsewhere.computers.iter().all(|computer|
-        computer["untold"].as_u64().unwrap_or_default() == 0);
     let mut items = Vec::new();
     let mut removed = Vec::new();
     for item in visible
@@ -497,10 +495,10 @@ pub(super) fn list(
     counted["selected_statuses"] = counted["statuses"].clone();
     counted["statuses"] = chip_statuses;
     counted["open_matching"] = json!(open_matching);
-    if complete_open {
-        counted["labels_open"] = json!(labels_open);
-        counted["open_total"] = json!(open_total);
-    }
+    // Count what this box knows, just as for the other counts. An older peer's incomplete
+    // summary still reports its untold rows separately; it must not blank the sidebar.
+    counted["labels_open"] = json!(labels_open);
+    counted["open_total"] = json!(open_total);
     let deleted = (counted["removed"].as_u64().unwrap_or_default() as usize)
         .saturating_sub(removed.len());
     if deleted > 0 {

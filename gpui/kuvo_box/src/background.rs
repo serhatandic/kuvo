@@ -4,11 +4,13 @@
 //! (`kuvo/work/background/events`). A command's output is read and it's stopped where it runs.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::bots::WorkState;
+use crate::bots::{WorkSession, WorkState};
+use crate::models::ModelState;
 use crate::error::{Error, Refusal, Result};
 use crate::follow::{Followed, follow_lines};
 use crate::paths;
@@ -80,6 +82,39 @@ pub struct ActivitySession {
     /// box): its row's mark.
     #[serde(default)]
     pub provider: Option<String>,
+    /// The model information an older box supplies through its session-model list, paired
+    /// with this activity row before it is handed to a view. Never from the activity wire.
+    #[serde(skip)]
+    pub legacy_model: Option<ModelState>,
+    /// A successful list read, even when it didn't include this session.
+    #[serde(skip)]
+    pub legacy_model_read: Option<Instant>,
+}
+
+impl Activity {
+    /// A changed background command needn't ask for the same session models again.
+    /// Keep the successful answers only for rows whose reported facts have not changed.
+    /// Old boxes can omit a model while starting (and don't report model changes in Activity),
+    /// so let those cached answers expire on subsequent snapshots.
+    pub fn keep_activity_models(&mut self, before: Option<&Activity>) {
+        let Some(before) = before else { return };
+        for row in &mut self.sessions {
+            if row.provider.is_some() { continue; }
+            if let Some(last) = before.sessions.iter().find(|last| {
+                last.legacy_model_read.is_some_and(|read| read.elapsed() < Duration::from_secs(60)) && last.provider.is_none()
+                    && last.session == row.session && last.computer == row.computer
+                    && last.title == row.title && last.state == row.state
+                    && last.subagent == row.subagent && last.asking == row.asking
+            }) {
+                row.legacy_model = last.legacy_model.clone();
+                row.legacy_model_read = last.legacy_model_read;
+            }
+        }
+    }
+
+    pub fn needs_activity_models(&self) -> bool {
+        self.sessions.iter().any(|row| row.provider.is_none() && row.legacy_model_read.is_none())
+    }
 }
 
 /// `asking: {messageID}`: the message, where it names one.
@@ -96,26 +131,6 @@ pub struct Background {
     pub commands: Vec<Command>,
     #[serde(default)]
     pub subagents: Vec<Subagent>,
-}
-
-/// How many of each run for a session, as `kuvo/work/background` counts them.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-pub struct Counted {
-    #[serde(default)]
-    pub commands: u32,
-    #[serde(default)]
-    pub subagents: u32,
-    #[serde(default)]
-    pub tasks: u32,
-    #[serde(default)]
-    pub since: f64,
-}
-
-/// Every session with something running besides its turn, by its id.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-pub struct Counts {
-    #[serde(default)]
-    pub sessions: BTreeMap<String, Counted>,
 }
 
 /// What a read of a command's output found, as Output shows it (KuvoClient's `ShellRead`).
@@ -160,6 +175,39 @@ impl Command {
 }
 
 impl BoxClient {
+    /// Complete rows that predate the optional activity provider field with the box's existing
+    /// model list. A bot's work list may already carry the model, so no further read is needed
+    /// for those rows. Remove this compatibility read when pre-provider boxes are unsupported.
+    /// Fetch in batches per owning computer, never from a different computer's
+    /// session of the same name. A missing answer leaves the icon unknown.
+    pub fn fill_activity_models(&self, activity: &mut Activity, work: &[WorkSession]) {
+        let mut by_computer: BTreeMap<Option<String>, Vec<String>> = BTreeMap::new();
+        for row in &activity.sessions {
+            if row.provider.is_none() && row.legacy_model_read.is_none()
+                && !work.iter().any(|session| row.computer.is_none() && session.session == row.session && (session.model.is_some() || session.account.is_some()))
+            {
+                by_computer.entry(row.computer.clone()).or_default().push(row.session.clone());
+            }
+        }
+        for (computer, ids) in by_computer {
+            let client = match &computer {
+                None => self.clone(),
+                Some(key) => match self.peer(key) {
+                    Some(peer) => peer,
+                    None => continue,
+                }
+            };
+            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+            let Ok(models) = client.session_models(&ids) else { continue };
+            for row in &mut activity.sessions {
+                if row.computer == computer && row.provider.is_none() && row.legacy_model_read.is_none() && ids.contains(&row.session.as_str()) {
+                    row.legacy_model = models.get(&row.session).cloned();
+                    row.legacy_model_read = Some(Instant::now());
+                }
+            }
+        }
+    }
+
     /// What runs for `session` besides its turn, each one.
     pub fn session_background(&self, session: &str) -> Result<Background> {
         self.get(&format!("kuvo/work/background/{}", paths::segment(session)))
@@ -170,11 +218,6 @@ impl BoxClient {
     pub fn follow_session_background(&self, session: &str) -> Follow<Followed<Background>> {
         let route = format!("kuvo/work/background/{}", paths::segment(session));
         follow_lines(self, format!("{route}/events"))
-    }
-
-    /// How many run for each session, now and as it changes.
-    pub fn follow_background(&self) -> Follow<Followed<Counts>> {
-        follow_lines(self, "kuvo/work/background/events".into())
     }
 
     /// Stops a command it left running: its agent hears that it ended, with what it printed.

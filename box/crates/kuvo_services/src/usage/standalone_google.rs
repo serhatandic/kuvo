@@ -656,7 +656,7 @@ pub(super) fn quota_window(
         at,
     ))
 }
-pub fn antigravity_summary(bodies: &[Value], at: u64) -> Option<Vec<Window>> {
+pub(crate) fn antigravity_summary(bodies: &[Value], at: u64) -> Option<Vec<Window>> {
     let lists = bodies
         .iter()
         .filter_map(|b| {
@@ -710,7 +710,7 @@ pub fn antigravity_summary(bodies: &[Value], at: u64) -> Option<Vec<Window>> {
     }
     Some(windows)
 }
-pub fn antigravity_legacy(configurations: &[Value], at: u64) -> Vec<Window> {
+pub(crate) fn antigravity_legacy(configurations: &[Value], at: u64) -> Vec<Window> {
     let mut pools: BTreeMap<&str, (f64, Value)> = BTreeMap::new();
     let blocked = [
         "MODEL_CHAT_20706",

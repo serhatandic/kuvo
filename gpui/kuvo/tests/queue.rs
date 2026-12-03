@@ -302,17 +302,53 @@ fn deleted_new_items_sub_items_and_empty_lists_go_with_the_chips(cx: &mut TestAp
     assert!(shown(cx, "queue-empty") && shown(cx, "queue-narrowed-0 items"));
 }
 
-/// A box from before the open counts and the statuses narrowing: the sidebar says no count rather
-/// than another one in their place, and the chips still narrow the list (drawn from the box's
-/// whole view), with counts that are right (#5360).
+/// A label with more open items than fit on the first page, and one closed item with the label.
+fn paged_design(stand_in: &StandIn) {
+    stand_in.many_done(97);
+    for ix in 0..97 {
+        stand_in.work_item_fixture(&format!("wqi_d{ix}"), json!({ "status": "todo", "labels": ["lbl_design"], "doneAt": null }), None);
+    }
+    stand_in.work_item_fixture("wqi_251", json!({ "labels": ["lbl_design"] }), None);
+}
+
+/// The sidebar shows the box's whole-queue counts, unaltered by filters or paging.
 #[gpui::test]
-fn an_older_box_without_the_open_counts_shows_none_and_still_narrows_by_status(cx: &mut TestAppContext) {
+fn the_sidebar_shows_open_counts_from_a_current_box(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    paged_design(&stand_in);
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    assert!(shown(cx, "queue-all-open-116") && shown(cx, "label-lbl_design-open-102"));
+    click(cx, "label-lbl_design");
+    click(cx, "queue-chip-done");
+    assert!(shown(cx, "queue-all-open-116") && shown(cx, "label-lbl_design-open-102"));
+}
+
+/// A beta.57 box omits only the sidebar counts if an older peer's last summary is incomplete.
+#[gpui::test]
+fn a_mixed_version_queue_keeps_its_sidebar_open_counts(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.queue_old_peer_untold(54);
+    stand_in.work_item_fixture("wqi_243", json!({ "computer": { "key": "key_old", "name": "old-mini", "kind": "mac" } }), None);
+    paged_design(&stand_in);
+    let raw = said(&stand_in, "kuvo/work-queue?owner=all&counts=1&rows=100");
+    assert!(raw["counts"].get("labels_open").is_none());
+    assert!(raw["computers"].as_array().unwrap().iter().any(|computer| computer["untold"] == 54));
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    assert!(shown(cx, "queue-all-open-116") && shown(cx, "label-lbl_design-open-102"));
+    click(cx, "label-lbl_design");
+    click(cx, "queue-chip-done");
+    assert!(shown(cx, "queue-all-open-116") && shown(cx, "label-lbl_design-open-102"));
+}
+
+/// A box from before open counts and statuses narrowing: show known open items, not closed ones,
+/// and keep narrowing by the statuses it lists.
+#[gpui::test]
+fn an_older_box_without_the_open_counts_still_shows_open_counts_and_narrows_by_status(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.queue_before_open_counts();
+    stand_in.work_item_fixture("wqi_251", json!({ "labels": ["lbl_design"] }), None);
     let (_workspace, page, cx) = queue(cx, &stand_in);
-    // No open counts in the sidebar: never its count of every item (closed ones too) instead.
-    assert!(shown(cx, "queue-all") && shown(cx, "label-lbl_design"));
-    assert!(!(0..100).any(|n| shown(cx, &format!("queue-all-open-{n}")) || shown(cx, &format!("label-lbl_design-open-{n}")) || shown(cx, &format!("label-lbl_design-count-{n}"))));
+    assert!(shown(cx, "queue-all-open-19") && shown(cx, "label-lbl_design-open-5"));
     // The chips: the box's counts of each status, and its open count.
     assert!(shown(cx, "queue-chip-todo-count-6") && shown(cx, "queue-chip-open-count-19"));
     // A status with a label: it lists every status, and only the one picked is drawn.
@@ -657,6 +693,68 @@ fn an_items_title_and_description_are_written_in_place(cx: &mut TestAppContext) 
     keys(cx, "cmd-a backspace");
     keys(cx, "cmd-enter");
     assert!(shown(cx, "queue-problem"));
+}
+
+/// Each of an item's notes can be edited in its place and deleted once asked (#5261): Edit and
+/// Delete show on the pointer, as the page's other rows show theirs; the box keeps each note's
+/// number, and the activity says what changed without the words.
+#[gpui::test]
+fn a_note_is_edited_in_place_and_deleted_once_asked(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    let sent = |stand_in: &StandIn| bodies(stand_in, "PATCH", "kuvo/work-queue/items/wqi_231");
+    let point_at = |cx: &mut VisualTestContext, selector: &str| {
+        let at = bounds(cx, selector).unwrap_or_else(|| panic!("{selector} isn't on screen")).center();
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.run_until_parked();
+    };
+    click(cx, "queue-chip-in-progress");
+    click(cx, "item-wqi_231");
+    let (first, second, third) = ("wqi_231-note-1", "wqi_231-note-2", "wqi_231-note-3");
+    // Edit: its words in a box in its place; ⌘↩ saves them.
+    point_at(cx, "item-note-1");
+    click(cx, &format!("note-edit-{second}"));
+    assert!(shown(cx, "note-editing") && shown(cx, "note-save"));
+    keys(cx, "cmd-a backspace");
+    cx.simulate_input("The email field keeps its value now.");
+    keys(cx, "cmd-enter");
+    assert_eq!(sent(&stand_in), vec![json!({ "noteEdit": { "id": second, "text": "The email field keeps its value now." } })]);
+    assert!(!shown(cx, "note-editing"));
+    let notes = |page: &Entity<QueueView>, cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.whole().map(|whole| whole.notes.iter().map(|note| (note.id.clone().unwrap_or_default(), note.number, note.text.clone())).collect::<Vec<_>>()).unwrap_or_default());
+    assert_eq!(notes(&page, cx)[1].2, "The email field keeps its value now.");
+    // Cancel leaves one as it was.
+    point_at(cx, "item-note-0");
+    click(cx, &format!("note-edit-{first}"));
+    cx.simulate_input(" More.");
+    click(cx, "note-cancel");
+    assert!(!shown(cx, "note-editing"));
+    assert_eq!(sent(&stand_in).len(), 1);
+    // Delete asks first: Cancel keeps it, Delete deletes it.
+    point_at(cx, "item-note-0");
+    click(cx, &format!("note-delete-{first}"));
+    assert_eq!(page.read_with(cx, |page, _| page.sheet().cloned()), Some(Sheet::DeleteNote { item: "wqi_231".into(), note: first.into() }));
+    click(cx, "sheet-cancel");
+    assert_eq!(sent(&stand_in).len(), 1);
+    point_at(cx, "item-note-0");
+    click(cx, &format!("note-delete-{first}"));
+    click(cx, "sheet-save");
+    assert_eq!(sent(&stand_in).last(), Some(&json!({ "noteDelete": { "id": first } })));
+    assert!(page.read_with(cx, |page, _| page.sheet().is_none()));
+    // The others keep the numbers the box gave them.
+    let left = notes(&page, cx);
+    assert_eq!(left.iter().map(|(id, number, _)| (id.as_str(), *number)).collect::<Vec<_>>(), [(second, Some(2)), (third, Some(3))]);
+    let activity = page.read_with(cx, |page, _| page.activity());
+    for words in ["You edited a comment", "You deleted a comment"] {
+        assert!(activity.iter().any(|entry| matches!(entry, kuvo::queue::Entry::Happened { words: said, .. } if said == words)), "{words}: {activity:?}");
+    }
+    // A refusal says why, in the box's words, and the box is read again.
+    let reads = stand_in.seen_at("GET", "kuvo/work-queue/items/wqi_231").len();
+    point_at(cx, "item-note-0");
+    click(cx, &format!("note-edit-{second}"));
+    keys(cx, "cmd-a backspace");
+    keys(cx, "cmd-enter");
+    assert!(shown(cx, "queue-problem") && shown(cx, "note-editing"));
+    assert!(stand_in.seen_at("GET", "kuvo/work-queue/items/wqi_231").len() > reads);
 }
 
 #[gpui::test]

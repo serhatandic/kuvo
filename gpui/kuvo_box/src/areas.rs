@@ -80,16 +80,6 @@ pub enum ComputerRename {
     Shared { name: Option<String>, save: ComputerNameSave },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ComputerBackupStatus {
-    pub enabled: bool,
-    pub destination_kind: Option<String>,
-    pub destination_available: Option<bool>,
-    pub last_verified_at: Option<u64>,
-    pub attention: bool,
-}
-
 // MARK: Bots
 
 /// A bot's look, as the box sends it: a colour, a shape and a face, by name. One a newer box names
@@ -446,30 +436,6 @@ pub struct Adding {
     pub hosts: Vec<String>,
     #[serde(default, deserialize_with = "readable")]
     pub tries: Vec<AddTry>,
-}
-
-/// The portable sign-ins and keys offered by the primary for this add.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ComputerCredentialChecklist {
-    pub items: Vec<ComputerCredential>,
-    pub renewing: u64,
-    pub unavailable: Vec<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ComputerCredential {
-    pub id: String,
-    pub kind: String,
-    pub label: String,
-    pub integration: Option<String>,
-    pub checked: bool,
-}
-
-/// A private installer code and its expiration in Unix milliseconds.
-#[derive(Clone, Deserialize)]
-pub struct ComputerInstallerCode {
-    pub code: String,
-    pub expires: u64,
 }
 
 /// A try at adding a computer over SSH, setting one up again or uninstalling Kuvo Code from one,
@@ -1204,15 +1170,6 @@ impl BoxClient {
         self.value(&Request::post("kuvo/update/retry", body))
     }
 
-    /// Dismisses the header for this device and this update on the source of the list.
-
-
-    /// Renames one of your machines (`computers.manage`): done by the box that writes its record,
-    /// which the box asked hands it to; refused in its words.
-    pub fn rename_computer(&self, key: &str, name: &str) -> Result<()> {
-        self.done(&Request { method: "PATCH".into(), path: format!("kuvo/computers/{}", segment(key)), headers: Vec::new(), body: Some(serde_json::json!({ "name": name })) })
-    }
-
     /// Begins a rename and retains the Box's signed receipt if the setup uses shared saves.
     pub fn rename_computer_with_receipt(&self, key: &str, name: &str) -> Result<ComputerRename> {
         let response = self.send(&Request {
@@ -1235,11 +1192,6 @@ impl BoxClient {
             return Ok(ComputerRename::Shared { name, save });
         }
         Ok(ComputerRename::Legacy { name: crate::client::decode::<Named>(&response)?.name })
-    }
-
-    /// Reads backup health over either paired transport without disclosing local paths or keys.
-    pub fn computer_backup_status(&self) -> Result<ComputerBackupStatus> {
-        self.get("kuvo/box/backups/status")
     }
 
     /// Removes one of your computers from your setup, as its `removal` allows: unlinked, or unlinked
@@ -1275,22 +1227,6 @@ impl BoxClient {
     /// host's name or `user@host`): the try it began. Refused in its words.
     pub fn add_computer(&self, destination: &str) -> Result<AddTry> {
         Ok(self.value::<Tried>(&Request::post("kuvo/computers/add", serde_json::json!({ "destination": destination })))?.tried)
-    }
-
-    /// Lists the sign-ins and keys that may be chosen for this add.
-    pub fn computer_credential_checklist(&self) -> Result<ComputerCredentialChecklist> {
-        self.get("kuvo/computers/add/credentials")
-    }
-
-    /// Starts an SSH add with the IDs explicitly chosen from the checklist.
-    pub fn add_computer_with_credentials(&self, destination: &str, credentials: &[String]) -> Result<AddTry> {
-        Ok(self.value::<Tried>(&Request::post("kuvo/computers/add", serde_json::json!({ "destination": destination, "credentials": credentials })))?.tried)
-    }
-
-    /// Creates a single-use installer code through the current primary, one that can copy the
-    /// explicitly chosen sign-ins and keys (none: an empty list).
-    pub fn computer_installer_code_with_credentials(&self, credentials: &[String]) -> Result<ComputerInstallerCode> {
-        self.value(&Request::post("kuvo/computers/add/code", serde_json::json!({ "credentials": credentials })))
     }
 
     /// Answers what the try `id` asks (its ask numbered `at`), with one of its answers' ids.
@@ -1337,10 +1273,6 @@ impl BoxClient {
 
     pub fn usage_snapshot(&self) -> Result<UsageSnapshot> {
         self.read_usage(&Request::get("kuvo/agents/api/kuvo/limits"))
-    }
-
-    pub fn refresh_accounts(&self) -> Result<UsageSnapshot> {
-        self.read_usage(&Request::post("kuvo/agents/api/kuvo/limits/refresh", serde_json::json!({})))
     }
 
     fn read_usage(&self, request: &Request) -> Result<UsageSnapshot> {

@@ -274,7 +274,7 @@ fn a_kept_copy_says_where_it_came_from(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_older_box_that_doesnt_say_a_file_was_deleted_keeps_todays_tile(cx: &mut TestAppContext) {
     // A box from before the Library kept copies: the file only isn't there.
-    let (stand_in, _workspace, cx) = open_with(cx, |stand_in| {
+    let (_stand_in, _workspace, cx) = open_with(cx, |stand_in| {
         stand_in.library_sample(false);
         stand_in.library_deleted(&["lib_04"], true);
     });

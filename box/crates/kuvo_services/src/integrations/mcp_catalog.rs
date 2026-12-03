@@ -53,7 +53,7 @@ pub fn mcp_catalog(settings: &Map<String, Value>, file: &Path, is_mac: bool) -> 
     }
 }
 
-pub fn catalog_settings(id: &str, file: &Path, is_mac: bool) -> Option<Value> {
+pub(crate) fn catalog_settings(id: &str, file: &Path, is_mac: bool) -> Option<Value> {
     let Value::Object(raw) = read_raw(file).into_iter().find(|s| offered(s, is_mac).is_some_and(|(o, _)| o == id))?.settings? else { return None };
     let mut merged = Map::from_iter([("codemode".into(), Value::Bool(false))]);
     merged.extend(raw);
@@ -86,7 +86,7 @@ fn add_recorded(id: &str, config_file: &Path, catalog_file: &Path, lock_file: &P
     }
 }
 
-pub fn catalog_file_for(home: &Path) -> PathBuf { home.join("bin/mcp-catalog.json") }
+pub(crate) fn catalog_file_for(home: &Path) -> PathBuf { home.join("bin/mcp-catalog.json") }
 
 pub fn register(routes: &mut Registry, config: ConfigPaths, setup: kuvo_setup::SetupHandle) {
     let cat_path = catalog_file_for(&config.home);

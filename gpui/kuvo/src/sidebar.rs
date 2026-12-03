@@ -145,6 +145,63 @@ impl Line {
     }
 }
 
+/// The conversations a project (or Chats) lists open, of `all` it has: its box's page, else
+/// its first few with the pinned raised (all, once "Show all" opened them). What [`lines`] shows,
+/// and what a "Show more" mark is told apart from.
+fn listed_roots(workspace: &Workspace, key: &str, all: &[String]) -> Vec<String> {
+    if key != CHATS && let Some(shown) = workspace.project_list(key) {
+        return shown.to_vec();
+    }
+    let ordered = raise_pinned(workspace.listing(), all);
+    let shown = if workspace.shows_all(key) { ordered.len() } else { ordered.len().min(SHOWN) };
+    ordered[..shown].to_vec()
+}
+
+/// Whether a conversation the box counts unread (`unreadSessions`) is under a project (or Chats)
+/// but not among the rows it shows: folded away, or past its "Show more". Its row then carries
+/// the mark, so what the rail's dot counts can be found. (Not the open one: it's on screen.)
+fn unread_hidden_under(workspace: &Workspace, key: &str) -> bool {
+    let project = (key != CHATS).then_some(key);
+    let opened = workspace.opened();
+    let mut targets = workspace.listing().unread_under(project).filter(|target| opened != Some(target.session.as_str())).peekable();
+    if targets.peek().is_none() {
+        return false;
+    }
+    if workspace.is_collapsed(key) {
+        return true;
+    }
+    let sidebar = workspace.listing().sidebar();
+    let all = if key == CHATS { sidebar.chats.clone() } else { sidebar.projects.iter().find(|group| group.directory == key).map(|group| group.sessions.clone()).unwrap_or_default() };
+    let shown = listed_roots(workspace, key, &all);
+    targets.any(|target| !shown.contains(&target.root))
+}
+
+/// Whether a shown conversation's subagent is unread but not listed under it (one at work or
+/// waiting on you is): the conversation's own row carries the mark.
+fn unread_subagent_hidden(workspace: &Workspace, id: &str) -> bool {
+    let opened = workspace.opened();
+    let mut targets = workspace.listing().unread_sessions().into_iter().flatten().filter(|target| target.root == id && target.session != id && opened != Some(target.session.as_str())).peekable();
+    if targets.peek().is_none() {
+        return false;
+    }
+    let listed = subagent_lines(workspace, id);
+    targets.any(|target| !listed.iter().any(|line| matches!(line, Line::Session { id, .. } if *id == target.session)))
+}
+
+/// The mark on a row that holds an unread conversation out of sight, as a session's own is drawn.
+fn hidden_unread_mark(selector: String, cx: &App) -> AnyElement {
+    div()
+        .id(SharedString::from(format!("{selector}-mark")))
+        .debug_selector(move || selector)
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(16.))
+        .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("New reply").build(cx))
+        .child(Dot::New.row(cx))
+        .into_any_element()
+}
+
 /// Reorders `ids` so pinned sessions come first (keeping their relative newest-first order).
 fn raise_pinned(listing: &Listing, ids: &[String]) -> Vec<String> {
     let is_pinned = |id: &String| listing.facts(id).is_some_and(Facts::is_pinned);
@@ -184,11 +241,12 @@ pub fn lines(workspace: &Workspace, cx: &App) -> Vec<Line> {
         // Its list as its box orders and pages it (pinned, then at work or waiting on you, then
         // newest; "Show more" adding the box's next page); a box before that: newest first, six,
         // then all.
-        if let Some(shown) = workspace.project_list(&group.directory) {
-            for id in shown {
-                lines.push(Line::Session { id: id.clone(), section: "project", nested: true });
-                lines.extend(subagent_lines(workspace, id));
-            }
+        let shown = listed_roots(workspace, &group.directory, &group.sessions);
+        for id in &shown {
+            lines.push(Line::Session { id: id.clone(), section: "project", nested: true });
+            lines.extend(subagent_lines(workspace, id));
+        }
+        if workspace.project_list(&group.directory).is_some() {
             if workspace.more_of(&group.directory).is_some() {
                 lines.push(Line::More(group.directory.clone()));
             }
@@ -200,13 +258,7 @@ pub fn lines(workspace: &Workspace, cx: &App) -> Vec<Line> {
             }
             continue;
         }
-        let ordered = raise_pinned(listing, &group.sessions);
-        let shown = if workspace.shows_all(&group.directory) { ordered.len() } else { ordered.len().min(SHOWN) };
-        for id in &ordered[..shown] {
-            lines.push(Line::Session { id: id.clone(), section: "project", nested: true });
-            lines.extend(subagent_lines(workspace, id));
-        }
-        if ordered.len() > SHOWN {
+        if group.sessions.len() > SHOWN {
             lines.push(Line::More(group.directory.clone()));
         }
     }
@@ -215,10 +267,8 @@ pub fn lines(workspace: &Workspace, cx: &App) -> Vec<Line> {
     {
         lines.push(Line::Header("Chats"));
         if !workspace.is_collapsed(CHATS) {
-            let ordered = raise_pinned(listing, &sidebar.chats);
-            let shown = if workspace.shows_all(CHATS) { ordered.len() } else { ordered.len().min(SHOWN) };
-            lines.extend(ordered[..shown].iter().map(|id| Line::Session { id: id.clone(), section: "chat", nested: false }));
-            if ordered.len() > SHOWN {
+            lines.extend(listed_roots(workspace, CHATS, &sidebar.chats).into_iter().map(|id| Line::Session { id, section: "chat", nested: false }));
+            if sidebar.chats.len() > SHOWN {
                 lines.push(Line::More(CHATS.to_owned()));
             }
         }
@@ -509,6 +559,8 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(add);
+            // (Folded with an unread chat in it: its mark, as a folded project's.)
+            let unread = (collapsed && unread_hidden_under(workspace, CHATS)).then(|| hidden_unread_mark("chats-unread".into(), cx));
             let fold = div().flex().items_center().gap(space::S0_5).child(add).child(fold);
             div()
                 .id("header-chats-fold")
@@ -518,7 +570,7 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
                 .when(cursor, |d| d.bg(c.hover))
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_project(CHATS, cx)))
-                .child(SectionHeader::new("header-Chats", "Chats").action(fold))
+                .child(SectionHeader::new("header-Chats", "Chats").action(fold).when_some(unread, |header, unread| header.mark(unread)))
                 .into_any_element()
         }
         Line::Header(title) => {
@@ -583,6 +635,9 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
                     .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new(Dot::NeedsYou.words()).build(cx))
                     .child(Dot::NeedsYou.row(cx));
                 Some(div().debug_selector(move || format!("project-asking-{name}")).child(mark).into_any_element())
+            // (Unread before at work: what the rail counts can be found, though one runs again.)
+            } else if collapsed && unread_hidden_under(workspace, directory) {
+                Some(hidden_unread_mark(format!("project-unread-{name}"), cx))
             } else if collapsed && working > 0 {
                 Some(
                     div()
@@ -645,10 +700,14 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             let more = directory.clone();
             let selector = format!("more-{directory}");
             let said = format!("more-words-{label}");
-            let row = NavRow::new(SharedString::from(format!("more-{directory}")), label)
+            let unread = unread_hidden_under(workspace, directory).then(|| hidden_unread_mark(format!("more-unread-{directory}"), cx));
+            let mut row = NavRow::new(SharedString::from(format!("more-{directory}")), label)
                 .muted(true)
                 .cursor(cursor)
                 .on_click(cx.listener(move |this, _, _, cx| this.show_more(&more, cx)));
+            if let Some(unread) = unread {
+                row = row.trailing(unread);
+            }
             div().debug_selector(move || said).child(div().debug_selector(move || selector).child(row)).into_any_element()
         }
         Line::Fewer(directory) => {
@@ -674,10 +733,14 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             let label = if workspace.shows_all(directory) { "Show fewer".to_owned() } else { format!("Show all {count}") };
             let toggle = directory.clone();
             let selector = format!("more-{directory}");
-            let row = NavRow::new(SharedString::from(format!("more-{directory}")), label)
+            let unread = unread_hidden_under(workspace, directory).then(|| hidden_unread_mark(format!("more-unread-{directory}"), cx));
+            let mut row = NavRow::new(SharedString::from(format!("more-{directory}")), label)
                 .muted(true)
                 .cursor(cursor)
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_all(&toggle, cx)));
+            if let Some(unread) = unread {
+                row = row.trailing(unread);
+            }
             div().debug_selector(move || selector).child(row).into_any_element()
         }
         Line::Found { id, snippet } => found_row(workspace, id, snippet, cursor, cx),
@@ -833,7 +896,8 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         .unwrap_or_else(|| "New Session".into());
     let running = facts.as_ref().is_some_and(Facts::is_running);
     let asked = facts.as_ref().is_some_and(|facts| facts.asked.is_some());
-    let unread = workspace.listing().session_unread(id);
+    // (Its own reply, or one of its subagents' not listed under it.)
+    let unread = workspace.listing().session_unread(id) || (section != "subagent" && unread_subagent_hidden(workspace, id));
     let pinned = facts.as_ref().is_some_and(Facts::is_pinned);
     let archived = facts.as_ref().is_some_and(Facts::is_archived);
     let unsent = workspace.is_unsent(id);

@@ -54,7 +54,7 @@ pub fn user_sid() -> io::Result<String> {
 
 /// The account a process of this computer runs as; an error for one this account may not ask
 /// about (another account's, a protected one) or that has gone.
-pub fn user_sid_of(pid: u32) -> io::Result<String> {
+pub(crate) fn user_sid_of(pid: u32) -> io::Result<String> {
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     // SAFETY: OpenProcess validates the PID and returns a new handle or null.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };

@@ -85,17 +85,28 @@ fn released_browser(command: &Path, args: &[std::ffi::OsString]) -> bool {
         })
 }
 
-/// As the resident starts: the relay at once where it was,
-/// with only the keys of the conversations whose agents it took up, so
-/// they reach their tools as before.
+/// As the resident starts: the relay at once where it was, with the keys of
+/// live held conversations. Only a complete inventory can revoke old keys.
 pub(in crate::serve) async fn take_up(relay: &ToolRelay, runtime: &Runtime) {
-    let held = match runtime.held_sessions().await {
-        Ok(held) => held,
-        Err(error) => return eprintln!("Kuvo could not read which agents it holds: {error}"),
-    };
-    match relay.port().await {
-        Ok(_) => relay.keep_keys(&held),
-        Err(error) => eprintln!("Kuvo's tools relay could not listen: {error}"),
+    if let Err(error) = runtime.take_up_tools(relay).await {
+        eprintln!("Kuvo could not take up the tools relay: {error}");
+        // A partial holder inventory cannot revoke keys. Try again until the
+        // inventory is complete, without leaving a task behind on shutdown.
+        let (relay, runtime) = (relay.clone(), runtime.clone());
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = relay.stopped() => return,
+                    () = kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::AgentToolExpiry, Duration::from_secs(30)) => {}
+                }
+                tokio::select! {
+                    () = relay.stopped() => return,
+                    result = runtime.take_up_tools(&relay) => {
+                        if result.is_ok() { return; }
+                    }
+                }
+            }
+        });
     }
 }
 

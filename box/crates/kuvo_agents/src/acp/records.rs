@@ -640,7 +640,7 @@ impl Records {
                 .collect(),
         }
     }
-    pub fn unprepare(&mut self) {
+    pub(crate) fn unprepare(&mut self) {
         self.frozen = false;
     }
     pub async fn detach(&mut self) -> io::Result<()> {
@@ -718,7 +718,7 @@ impl Records {
         }))
         .await
     }
-    pub async fn replay_through(&mut self, position: u64, sink: &dyn TurnSink) -> io::Result<bool> {
+    pub(crate) async fn replay_through(&mut self, position: u64, sink: &dyn TurnSink) -> io::Result<bool> {
         let mut linked = false;
         while self
             .replay

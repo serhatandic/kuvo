@@ -141,9 +141,9 @@ impl Recorder {
         }
     }
 
-    pub fn set_turn_ended(&self, hook: TurnEndedHook) { *self.turn_ended.lock().unwrap() = Some(hook); }
+    pub(crate) fn set_turn_ended(&self, hook: TurnEndedHook) { *self.turn_ended.lock().unwrap() = Some(hook); }
     pub fn given(&self, prompt: &str, chat: &str) { self.state.lock().unwrap().parts.insert(prompt.to_owned(), chat.to_owned()); }
-    pub fn made_in_folder(&self, bot: &str) -> Option<FolderMaker> { self.state.lock().unwrap().running.get(bot).map(|r| r.made.clone()) }
+    pub(crate) fn made_in_folder(&self, bot: &str) -> Option<FolderMaker> { self.state.lock().unwrap().running.get(bot).map(|r| r.made.clone()) }
 
     pub async fn heard(&self, source: &dyn SessionSource, event: Event) {
         let Some(id) = event.data.get("sessionID").and_then(Value::as_str) else { return };
@@ -465,7 +465,7 @@ impl Recorder {
     }
 }
 
-pub fn attached_paths(payload: &Value) -> Vec<String> {
+pub(crate) fn attached_paths(payload: &Value) -> Vec<String> {
     let (mut paths, mut seen) = (Vec::new(), HashSet::new());
     for file in payload.get("files").and_then(Value::as_array).into_iter().flatten() {
         let addr = file.pointer("/source/uri").or_else(|| file.get("uri")).or_else(|| file.get("url")).and_then(Value::as_str);

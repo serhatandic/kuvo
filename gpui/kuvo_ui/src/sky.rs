@@ -87,12 +87,18 @@ pub fn sky(hour: f32, cx: &App) -> impl IntoElement {
                             cache.0 = Some(key);
                         }
                         let (ox, oy) = (bounds.origin.x, bounds.origin.y);
-                        for dot in &cache.1 {
-                            window.paint_quad(
-                                fill(Bounds::new(point(ox + px(dot.x), oy + px(dot.y)), size(px(dot.size), px(dot.size))), dot.color)
-                                    .corner_radii(px(dot.size / 2.)),
-                            );
-                        }
+                        // The dots never overlap (at most 8.4px across, rows 8.66px
+                        // apart). Give GPUI one layer so its spatial tree doesn't
+                        // have to work out a draw order for tens of thousands of
+                        // individual dots on every repaint.
+                        window.paint_layer(|window| {
+                            for dot in &cache.1 {
+                                window.paint_quad(
+                                    fill(Bounds::new(point(ox + px(dot.x), oy + px(dot.y)), size(px(dot.size), px(dot.size))), dot.color)
+                                        .corner_radii(px(dot.size / 2.)),
+                                );
+                            }
+                        });
                     });
                 },
             )

@@ -309,9 +309,7 @@ fn at_home(command: AtHome<'_>) -> Outcome {
             Ok(())
         }),
         AtHome::ResidentInfo(pid) => block_on(async {
-            let reply = kuvo_keeper::resident_info(home.root(), pid)
-                .await?
-                .ok_or("The resident has not answered for this start")?;
+            let reply = kuvo_keeper::resident_info_diagnostic(home.root(), pid).await?;
             println!("{reply}");
             Ok(())
         }),

@@ -137,7 +137,7 @@ fn merge_marketplace(main: Option<&Value>, offered: &Value) -> Result<Value, Err
     let mut main = parse_installations(main).map_err(bad)?;
     let offered = parse_installations(Some(offered)).map_err(bad)?;
     for app in offered.apps {
-        if !main.apps.iter().any(|old| old.id == app.id) {
+        if !main.removed_apps.contains(&app.id) && !main.apps.iter().any(|old| old.id == app.id) {
             main.apps.push(app);
         }
     }

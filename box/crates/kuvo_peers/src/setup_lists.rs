@@ -1479,16 +1479,43 @@ mod announced_tests {
         assert!(Arc::ptr_eq(&away, &resident.view.reach), "the same reach");
     }
 
-    /// Notices judge a computer by their own copy's age: what's shown of it can change when that
-    /// copy goes quiet, with no list copy at all (#5276).
+    /// An old notice publication is not evidence that an otherwise answering computer is away.
     #[test]
-    fn a_notice_copy_going_quiet_is_a_shown_change() {
+    fn a_notice_copy_goes_away_only_when_its_computer_goes_quiet() {
         let run = tempfile::tempdir().unwrap();
         let mut view = Resident::load(run.path().to_owned(), other_computer(), false, None).view;
         assert_eq!(view.next_shown_change(1_000), None);
-        let notices = History { notices: vec![], telling: false };
+        let row = |version: &str, at: i64| serde_json::from_value(json!({
+            "id": format!("codex-available-{version}"), "at": at,
+            "notice": { "category": "update", "title": "Codex update", "data": {
+                "notice": format!("codex-available-{version}"), "pending": "1",
+                "service": "codex", "version": version, "update": "available"
+            } }
+        })).unwrap();
+        let notices = History { notices: vec![row("0.172.0", 999), row("0.173.0", 1_000), row("0.173.0", 1_000)], telling: true };
         view.notice_copies.insert([7; 32], Arc::new(Copy { at: 1_000, seen: 1_000, value: notices }));
-        assert_eq!(view.next_shown_change(1_000), Some(1_000 + crate::reach::COPY_QUIET_AFTER + 1));
+        let now = 1_000 + crate::reach::COPY_QUIET_AFTER + 1;
+        let key = encode(&[7; 32]);
+        Arc::make_mut(&mut view.announced).insert(key.clone(), Announcement {
+            at: now, heard: Some(now), ..Announcement::default()
+        });
+        let other = || view.merged_notices(now).origins.into_iter().find(|o| o.computer.name == "Other").unwrap();
+        assert!(!other().away, "another message from the computer proves it is answering");
+        assert!(other().telling);
+        let rows = view.merged_notices(now).notices;
+        assert_eq!(rows.len(), 1, "only the newest notice of the answering computer");
+        assert_eq!(rows[0].notice.data.as_ref().unwrap()["version"], "0.173.0");
+        assert_eq!(rows[0].notice.subtitle.as_deref(), Some("Other"));
+        assert!(!rows[0].away);
+        assert!(!rows[0].notice.data.as_ref().unwrap().contains_key("awayReason"));
+        assert_eq!(view.next_shown_change(now), Some(now + 30 * 60_000 + 1));
+        Arc::make_mut(&mut view.reach).unreachable(run.path(), &key, now).unwrap();
+        let away = view.merged_notices(now + 60_001).origins.into_iter().find(|o| o.computer.name == "Other").unwrap();
+        assert!(away.away);
+        assert!(!away.telling);
+        let rows = view.merged_notices(now + 60_001).notices;
+        assert!(rows[0].away);
+        assert_eq!(rows[0].notice.data.as_ref().unwrap()["awayReason"], "It may be asleep or offline.");
     }
 
     /// Letters wait on the view and on what was told of this computer's agents. That telling

@@ -59,7 +59,7 @@ pub fn menu(help: Option<&Help>, workspace: WeakEntity<Workspace>, cx: &mut App)
 
 /// The open menu, beside the rail's foot, its foot level with the rail's: drawn as a child of
 /// the foot.
-pub fn menu_popover(handle: &PopoverMenuHandle) -> Option<AnyElement> {
+pub(crate) fn menu_popover(handle: &PopoverMenuHandle) -> Option<AnyElement> {
     let menu = handle.view()?;
     let card = div().pl(space::S2).child(menu);
     Some(Popover::new("help-menu-motion", Placement::beside().align_end().flush(), card).into_any_element())
