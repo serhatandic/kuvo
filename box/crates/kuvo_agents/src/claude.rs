@@ -405,18 +405,29 @@ impl Agent for Claude {
                     .or_else(|| value.as_str()?.trim().parse::<f64>().ok())
                     .filter(|v| v.is_finite())
             };
+            let mut malformed = false;
             let mut add = |id: &str, v: &Value, minutes: u32, model: Option<String>| {
+                if v.is_null() {
+                    return;
+                }
                 if let Some(used) = number(&v["utilization"]).or_else(|| number(&v["percent"])) {
                     if windows.iter().any(|w: &LimitWindow| w.id == id) {
+                        return;
+                    }
+                    let resets_at = timestamp(&v["resets_at"]);
+                    if !v["resets_at"].is_null() && resets_at.is_none() {
+                        malformed = true;
                         return;
                     }
                     windows.push(LimitWindow {
                         id: id.into(),
                         used: used / 100.0,
                         minutes: Some(minutes),
-                        resets_at: timestamp(&v["resets_at"]),
+                        resets_at,
                         model,
                     });
+                } else {
+                    malformed = true;
                 }
             };
             add("five_hour", &rate["five_hour"], 300, None);
@@ -458,6 +469,14 @@ impl Agent for Claude {
                 10080,
                 Some("Opus".into()),
             );
+            let invalid_scopes = ["limits", "model_scoped"].into_iter().any(|name| {
+                !rate[name].is_null() && !rate[name].is_array()
+            });
+            if answer["rate_limits_available"] != false
+                && (malformed || invalid_scopes || windows.is_empty() && rate["extra_usage"]["is_enabled"] != true)
+            {
+                return Ok(Some(DirectPlanReading::failed(mark, DirectPlanStatus::Changed)));
+            }
             let mut direct = DirectPlanReading::windows(PlanLimitReading {
                 windows,
                 sign_in: Some(mark.clone()),

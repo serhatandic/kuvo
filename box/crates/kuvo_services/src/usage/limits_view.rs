@@ -1180,7 +1180,7 @@ pub(super) fn merged_facts(members: &[Member]) -> crate::usage::plan_facts::Fact
             .filter(|m| m.entry.facts.plan.is_some())
             .max_by_key(|m| {
                 let facts = &m.entry.facts;
-                (facts.values_read.or_else(|| facts.problem.is_none().then_some(facts.checked).flatten())
+                (facts.plan_read.or(facts.values_read).or_else(|| facts.problem.is_none().then_some(facts.checked).flatten())
                     .or(facts.window_set_read),
                  facts.problem.is_none())
             })
@@ -1260,6 +1260,7 @@ pub(super) fn merged_facts(members: &[Member]) -> crate::usage::plan_facts::Fact
         });
     Facts {
         plan,
+        plan_read: members.iter().filter_map(|m| m.entry.facts.plan_read).max(),
         window_set_read: members.iter().filter_map(|m| m.entry.facts.window_set_read).max(),
         go_entitlement,
         no_allowance: order.iter().find_map(|m| m.entry.facts.no_allowance),

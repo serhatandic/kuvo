@@ -388,6 +388,13 @@ impl Service {
                         facts.values_read = entry.facts.meter_read();
                     }
                 }
+                if entry.account.service == Provider::Claude {
+                    facts.plan_read = if facts.plan.is_some() {
+                        facts.checked
+                    } else {
+                        entry.facts.plan_read.or(entry.facts.meter_read())
+                    };
+                }
                 if facts.plan.is_none() && !entry.no_allowance() {
                     facts.plan = entry.facts.plan.clone();
                 }

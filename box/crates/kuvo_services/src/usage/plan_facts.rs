@@ -185,6 +185,8 @@ pub struct Facts {
     pub go_entitlement: Option<GoEntitlement>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
+    #[serde(default, rename = "planRead", skip_serializing_if = "Option::is_none")]
+    pub plan_read: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub balance: Option<Balance>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
