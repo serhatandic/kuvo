@@ -67,8 +67,12 @@ pub struct Pick {
     pub record: bool,
 }
 
-/// Add a Machine… was picked under your computers: the window goes to the Computers area's.
+/// Add a Computer… was picked under your computers: the window goes to the Computers area's.
 pub struct AddMachine;
+
+/// A place in Computers was asked for from Settings › Account: Plans (`plans`) or a sandbox's
+/// page (`computer:<key>`).
+pub struct ShowInComputers(pub String);
 
 /// Marketplace › Apps › Your Servers was asked for, for the computer shown (its key; none: the
 /// window's).
@@ -149,6 +153,9 @@ struct Confirm {
 
 /// The Settings area: its sidebars and its pages.
 pub struct SettingsView {
+    /// Settings › Account (#5112), drawn from the setup's account.
+    account: Option<Entity<crate::plans::account::AccountView>>,
+    _subscriptions_account: Option<gpui::Subscription>,
     /// A computer's settings, under Computers › that computer (the user's pick, 2026-11-23: each
     /// computer's settings live with it). Settings itself has your own alone.
     /// The window's box: your computers are its list, and other boxes are reached from it.
@@ -332,6 +339,7 @@ impl Item {
 
 impl EventEmitter<Pick> for SettingsView {}
 impl EventEmitter<AddMachine> for SettingsView {}
+impl EventEmitter<ShowInComputers> for SettingsView {}
 impl EventEmitter<OpenMarketplace> for SettingsView {}
 impl EventEmitter<Opened> for SettingsView {}
 
@@ -359,6 +367,8 @@ impl SettingsView {
             TextFieldEvent::Submit(_) => {}
         });
         let mut view = SettingsView {
+            account: None,
+            _subscriptions_account: None,
             client: Some(client.clone()),
             home: client,
             live,
@@ -478,6 +488,22 @@ impl SettingsView {
             Side::Yours => &self.yours,
             Side::Computer => &self.section,
         }
+    }
+
+    /// The setup's account: Settings › Account draws it.
+    pub fn set_account(&mut self, account: Entity<crate::plans::Account>, cx: &mut Context<Self>) {
+        let view = cx.new(|cx| crate::plans::account::AccountView::new(account, cx));
+        self._subscriptions_account = Some(cx.subscribe(&view, |_: &mut SettingsView, _, event: &crate::plans::account::AccountEvent, cx| match event {
+            crate::plans::account::AccountEvent::SeePlans => cx.emit(ShowInComputers("plans".into())),
+            crate::plans::account::AccountEvent::Show(key) => cx.emit(ShowInComputers(format!("computer:{key}"))),
+        }));
+        self.account = Some(view);
+        cx.notify();
+    }
+
+    /// Settings › Account, where it's the page open.
+    pub fn account_page(&self) -> Option<&Entity<crate::plans::account::AccountView>> {
+        self.account.as_ref().filter(|_| self.side() == Side::Yours && self.section() == "account" && !self.is_searching())
     }
 
     /// The open page's name, for the window's title.
@@ -1396,6 +1422,10 @@ impl SettingsView {
     fn read_shown(&mut self, cx: &mut Context<Self>) {
         self.stop_unshown_follows();
         let open = self.section().to_owned();
+        // Account: the setup's account, read again as it opens (a purchase made anywhere shows).
+        if let Some(account) = self.account_page().cloned() {
+            account.update(cx, |account, cx| account.shown(cx));
+        }
         if let Some(entry) = self.entries(self.side).into_iter().find(|entry| entry.id == open) {
             for section in entry.sections {
                 self.read_entry(&section, cx);

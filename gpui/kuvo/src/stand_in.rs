@@ -21,6 +21,7 @@ pub mod areas;
 mod bell;
 pub mod bots;
 pub mod browser;
+pub mod cloud;
 pub mod first_run;
 pub mod permissions;
 pub mod git;
@@ -1094,6 +1095,28 @@ impl StandIn {
     /// Its list of computers has this computer alone.
     pub fn computers_alone(&self) {
         self.state().areas.computers_alone = true;
+    }
+
+    /// The setup's account (#5112), as the box holds it.
+    pub fn cloud(&self, cloud: cloud::Cloud) {
+        self.state().areas.cloud = Some(cloud);
+    }
+
+    /// The setup's account as it is now (what a test asked of it).
+    pub fn cloud_now(&self) -> Option<cloud::Cloud> {
+        self.state().areas.cloud.clone()
+    }
+
+    /// Every checkout reads as `state` from now on (`pending`, `paid`, `declined`…).
+    pub fn checkout_becomes(&self, state: &'static str) {
+        if let Some(cloud) = self.state().areas.cloud.as_mut() {
+            cloud.checkout = state;
+        }
+    }
+
+    /// The setup's one update, as the box says it with your computers.
+    pub fn setup_update(&self, update: Value) {
+        self.state().areas.setup_update = Some(update);
     }
 
     /// `more` machines listed after the sample's (a long list).
@@ -2996,7 +3019,8 @@ impl StandIn {
         let added = areas::adding(&mut state.areas, method, route, &request.body.clone().unwrap_or(Value::Null));
         let body = request.body.clone().unwrap_or(Value::Null);
         let setup = areas::setup(&mut state.areas, method, route, &body);
-        if let Some(((status, value), changed)) = setup.or(added).or_else(|| areas::manage(&mut state.areas, method, route, &body)) {
+        let account = state.areas.cloud.as_mut().and_then(|cloud| cloud.answer(method, route, &body));
+        if let Some(((status, value), changed)) = setup.or(added).or(account).or_else(|| areas::manage(&mut state.areas, method, route, &body)) {
             // Those following your computers hear the list as it is now.
             if changed && let Some((_, now)) = state.area("GET", "kuvo/computers") {
                 let line = now.to_string();
@@ -3238,6 +3262,7 @@ impl StandIn {
                 if !state.before_update_here { features.push("computers.update.here"); }
                 if !state.before_previews { features.push(kuvo_box::attachments::PREVIEW_FEATURE); }
                 if state.areas.fleet.is_some() { features.push(crate::fleet::FEATURE); }
+                if state.areas.cloud.is_some() { features.push(kuvo_box::plans::FEATURE); }
                 // (A machine's box shows its browser live; a Mac's has none of its own.)
                 if state.elsewhere { features.push(kuvo_box::browser_view::FEATURE); }
                 if state.delivery_enabled { features.push(kuvo_box::queue::DELIVERY_FEATURE); }
