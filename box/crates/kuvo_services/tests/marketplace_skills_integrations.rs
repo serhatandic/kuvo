@@ -176,7 +176,9 @@ async fn marketplace_app_token_vault_projection_and_removal_clean_credentials() 
     assert_eq!(st, 200);
     assert_eq!(card["auth"], "token");
     assert_eq!(dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/github/add", None).await.0, 200);
-    // Vault is still locked in Resident -> connection is "locked" and connect returns 423
+    // Vault is actually locked: both detail and fleet report that, not just a missing vault.
+    assert_eq!(dispatch_json(&disp, Method::GET, "kuvo/marketplace/apps/github", None).await.1["connection"], "locked");
+    assert_eq!(dispatch_json(&disp, Method::GET, "kuvo/marketplace/apps/github/connections", None).await.1["computers"][0]["state"], "locked");
     let (c_st, _) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/github/connect", Some(json!({ "token": "ghp_secret123456" }))).await;
     assert_eq!(c_st, 423);
 

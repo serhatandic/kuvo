@@ -7,7 +7,7 @@ use serde_json::json;
 use std::error::Error;
 
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
-    let computer = json!({"object":{"key":"string","name":"string","state":"string","signedInAt?":"number","skipped?":"bool"}});
+    let computer = json!({"object":{"key":"string","name":"string","state":"string","signedInAt?":"number","skipped?":"bool","problem?":"string"}});
     let connections = json!({"object":{"computers":{"list":computer},"offered":{"list":"string"}}});
     let progress = json!({"object":{"attempt":"string","state":"string","computers":{"list":computer},
         "current?":{"object":{"computer":"string","signIn?":{"object":{"attempt":"string","opens":"string","title":"string","callbackLabel":"string","submit":"string"}}}},"cancelPending?":"string"}});
