@@ -628,7 +628,7 @@ async function twoComputers(t, host, remote) {
   const remoteRun=there.start(),remoteRecord=await remoteRun.ready();
   const log=()=>hostRun.log()+"\n"+remoteRun.log();
   await until(async()=>(await ask("GET","kuvo/groups/joinable")).json?.bots?.some(bot=>bot.id==="bot_ben"),()=>"The remote bot was never joinable. "+log(),90000,500);
-  return {here,there,ask,hostRecord,remoteRecord,log};
+  return {here,there,ask,hostRun,remoteRun,hostRecord,remoteRecord,log};
 }
 
 async function seedBot(here,id,name,{model,messages,thread}={}){
@@ -679,6 +679,195 @@ test("a bot on another computer answers its group from its own conversation, wit
   const sessions=fs.readdirSync(path.join(there.home,"agents/sessions")).filter(id=>fs.existsSync(saved(id)));
   assert.deepEqual(sessions.filter(id=>readJSON(saved(id)).metadata?.kuvo?.seat),[]);
   assert.equal((await ask("DELETE",route)).status,200);
+});
+
+// A remote bot may finish while the computer hosting its group is stopped. The
+// host must reattach to that exact turn, including an answer already in the peer's journal.
+test("a confirmed remote group turn survives the host's crash and is posted once",{
+  timeout:90000,skip:ownOnly||process.platform==="win32"
+},async t=>{
+  const words="What comes after the crash?";
+  const answer="The journal keeps our answer.";
+  const {here,there,ask,hostRun,remoteRun,log}=await twoComputers(t,async here=>{
+    await seedBot(here,"bot_ada","Ada");
+    here.agents.script(words,says("PASS"));
+  },async there=>{
+    await seedBot(there,"bot_ben","Ben");
+    there.agents.script(words,[{until:"release-group-answer"},...says(answer)]);
+  });
+  const made=await ask("POST","kuvo/groups",{name:"Team",members:["bot_ben","bot_ada"]});
+  assert.equal(made.status,201,made.text);
+  const group=made.json.group.id,route="kuvo/groups/"+group;
+  assert.equal((await ask("POST",route,{text:words})).status,200);
+  await until(()=>there.agents.prompts().some(prompt=>prompt.includes(words)),()=> "Ben never received the turn. "+log(),20000,100);
+  const recordFile=path.join(here.home,"groups",group,"group.json");
+  const before=readJSON(recordFile),turn=before.remoteTurning?.turn;
+  assert.ok(turn?.id,"The confirmed send must have kept the remote turn ID before asking.");
+  assert.equal(turn.recoverable,true,"Both computers support durable remote turns.");
+  hostRun.child.kill("SIGKILL");
+  assert.equal((await hostRun.exited).signal,"SIGKILL");
+  there.agents.go("release-group-answer");
+  const journal=path.join(there.home,"groups/peer-turns.json");
+  await until(()=>fs.existsSync(journal)&&readJSON(journal)[turn.id]?.result?.text===answer,()=> "The remote answer wasn't kept. "+log(),20000,100);
+  // Same disk image as a long outage: the peer must not expire an answer
+  // whose hosting computer never settled it.
+  remoteRun.child.kill("SIGKILL");
+  await remoteRun.exited;
+  const peerTurns=readJSON(journal),old=Date.now()-2*24*60*60*1000;
+  assert.equal(peerTurns[turn.id].recoverable,true);
+  assert.notEqual(peerTurns[turn.id].settled,true);
+  peerTurns[turn.id].at=old;
+  peerTurns[turn.id].ended=old;
+  write(journal,JSON.stringify(peerTurns));
+  const remoteRestart=there.start(),remoteAfter=await remoteRestart.ready();
+  const restart=here.start(),record=await restart.ready();
+  const get=()=>request(record,"GET",route,undefined,headers,30000);
+  const kept=await until(async()=>{
+    const read=await get();
+    return read.json?.messages?.some(message=>message.text===answer)&&read.json;
+  },()=> "The restarted host never recovered the answer. "+log()+"\n"+remoteRestart.log()+"\n"+restart.log(),35000,100);
+  assert.deepEqual(kept.messages.map(message=>[message.author??null,message.text]),[[null,words],["bot_ben",answer]]);
+  assert.equal(there.agents.prompts().filter(prompt=>prompt.includes(words)).length,1);
+  await until(()=>!readJSON(recordFile).remoteTurning,"The answer was shown before its pending turn could retire.",5000,100);
+  const posted=await until(async()=>{
+    const rows=await there.agents.rows(remoteAfter,"ses_ben");
+    return rows.find(row=>row.type==="assistant"&&row.content?.some(block=>block.text===answer))?.metadata?.kuvo?.posted;
+  },"The recovered answer was not marked as posted in Ben's conversation.",10000,100);
+  assert.deepEqual(posted,{group,title:"Team"});
+  restart.child.kill("SIGKILL");
+  await restart.exited;
+  // Recreate the cut immediately after the durable transcript append but
+  // before the host could retire its pending request. Recovery must use the
+  // already-posted turn ID instead of asking for another answer.
+  write(recordFile,JSON.stringify(before));
+  const again=here.start(),againRecord=await again.ready();
+  const read=await request(againRecord,"GET",route,undefined,headers,30000);
+  assert.equal(read.status,200,read.text);
+  await until(()=>!readJSON(recordFile).remoteTurning,"The already posted turn was not retired.",5000,100);
+  assert.deepEqual(read.json.messages.map(message=>[message.author??null,message.text]),[[null,words],["bot_ben",answer]]);
+  assert.equal(there.agents.prompts().filter(prompt=>prompt.includes(words)).length,1);
+});
+
+// Stop is an obligation, even if the computer owning the group died after
+// keeping its decision and before sending any cancellation. Stop arriving before
+// its Turn must leave a durable tombstone, not start a delayed prompt.
+test("a stopped remote group turn cannot be dispatched after either computer restarts",{
+  timeout:120000,skip:ownOnly||process.platform==="win32"
+},async t=>{
+  const text="Never start this delayed turn.";
+  const {here,there,ask,hostRun,remoteRun,remoteRecord,log}=await twoComputers(t,async here=>{
+    await seedBot(here,"bot_ada","Ada");
+  },async there=>{
+    await seedBot(there,"bot_ben","Ben");
+    there.agents.script(text,says("It should never run."));
+  });
+  const made=await ask("POST","kuvo/groups",{name:"Team",members:["bot_ben","bot_ada"]});
+  assert.equal(made.status,201,made.text);
+  const group=made.json.group.id,route="kuvo/groups/"+group;
+  const peer=await request(remoteRecord,"GET","kuvo/setup",undefined,headers,30000);
+  assert.equal(peer.status,200,peer.text);
+  const id="trn_delayedgroupstop",time=new Date().toISOString(),message="gm_stopfixture";
+  const recordFile=path.join(here.home,"groups",group,"group.json");
+  hostRun.child.kill("SIGKILL");await hostRun.exited;
+  const prior={...readJSON(recordFile),talking:true,remoteTurning:{
+    peer:peer.json.you.key,sent:Date.now(),heard:message,stopping:true,
+    turn:{id,bot:"bot_ben",kind:"turn",text,card:text,recoverable:true,
+      chat:{id:group,name:"Team",members:[{id:"bot_ben",name:"Ben",job:""},{id:"bot_ada",name:"Ada",job:""}],lead:"bot_ben"}}
+  }};
+  write(recordFile,JSON.stringify(prior));
+  write(path.join(here.home,"groups",group,"messages.json"),JSON.stringify([{id:message,kind:"message",text,time}]));
+  const restartedHost=here.start();await restartedHost.ready();
+  const journal=path.join(there.home,"groups/peer-turns.json");
+  await until(()=>fs.existsSync(journal)&&readJSON(journal)[id]?.settled===true,
+    ()=>"The pending Stop was never acknowledged by the peer. "+log()+restartedHost.log(),85000,100);
+  assert.equal(readJSON(journal)[id].stop_requested,true);
+  assert.equal(there.agents.prompts().filter(prompt=>prompt.includes(text)).length,0);
+  await until(()=>!readJSON(recordFile).remoteTurning&&
+    !fs.existsSync(path.join(here.home,"run/outbox/sending","stop-"+id+".json")),"Stop was not retired.",10000,100);
+
+  // Simulate the other end of an interrupted, reordered exchange: a delayed
+  // Turn for the same ID is followed on the restarted host, after the restarted
+  // peer has already confirmed its cancellation.
+  restartedHost.child.kill("SIGKILL");await restartedHost.exited;
+  remoteRun.child.kill("SIGKILL");await remoteRun.exited;
+  delete prior.remoteTurning.stopping;
+  write(recordFile,JSON.stringify(prior));
+  const restartedPeer=there.start();await restartedPeer.ready();
+  const delayedHost=here.start(),record=await delayedHost.ready();
+  const final=await until(async()=>{
+    const read=await request(record,"GET",route,undefined,headers,30000);
+    return read.json?.messages?.some(row=>row.kind==="note"&&row.text.includes("it was stopped"))&&read.json;
+  },()=> "The delayed turn was not recognized as stopped. "+restartedPeer.log()+delayedHost.log(),35000,100);
+  assert.equal(final.messages.length,2);
+  assert.equal(final.messages[0].text,text);
+  assert.equal(there.agents.prompts().filter(prompt=>prompt.includes(text)).length,0);
+});
+
+// A PASS has no answer row to prove it was handled. Its saved settlement
+// must be replayed as a receipt, not as a new turn. A different interrupted
+// request may have a bot reset before retry; it must never enter the new chat.
+test("group recovery settles a silent turn and refuses an interrupted turn from an old bot session",{
+  timeout:90000,skip:ownOnly||process.platform==="win32"
+},async t=>{
+  const text="Do not send this prompt again.";
+  const {here,there,ask,hostRun,remoteRun,remoteRecord,log}=await twoComputers(t,async here=>{
+    await seedBot(here,"bot_ada","Ada");
+  },async there=>{
+    await seedBot(there,"bot_ben","Ben");
+    there.agents.script(text,says("It should never run."));
+  });
+  const owner=await ask("GET","kuvo/setup");
+  const peer=await request(remoteRecord,"GET","kuvo/setup",undefined,headers,30000);
+  assert.equal(owner.status,200,owner.text);
+  assert.equal(peer.status,200,peer.text);
+  const groups=[];
+  for(const name of ["Silent","Reset","Absent"]){
+    const made=await ask("POST","kuvo/groups",{name,members:["bot_ben","bot_ada"]});
+    assert.equal(made.status,201,made.text);
+    groups.push({id:made.json.group.id,name});
+  }
+  hostRun.child.kill("SIGKILL");await hostRun.exited;
+  remoteRun.child.kill("SIGKILL");await remoteRun.exited;
+  const time=new Date().toISOString(),sent=Date.now();
+  const silent="trn_silentsettlement",reset="trn_resetconversation",absent="trn_deletedbeforearrival";
+  for(const [i,group] of groups.entries()){
+    const recordFile=path.join(here.home,"groups",group.id,"group.json");
+    const message="gm_"+i;
+    const pending={peer:peer.json.you.key,sent,heard:message,
+      turn:{id:[silent,reset,absent][i],bot:i===2?"bot_missing":"bot_ben",kind:"turn",text,card:text,recoverable:true,
+        chat:{id:group.id,name:group.name,members:[{id:"bot_ben",name:"Ben",job:""},{id:"bot_ada",name:"Ada",job:""}],lead:"bot_ben"}}};
+    if(i===0) pending.settlement={kind:"finished"};
+    write(recordFile,JSON.stringify({...readJSON(recordFile),talking:true,remoteTurning:pending}));
+    write(path.join(here.home,"groups",group.id,"messages.json"),JSON.stringify([{id:message,kind:"message",text,time}]));
+  }
+  const journal=path.join(there.home,"groups/peer-turns.json");
+  // The first result can already have been settled and aged out. The second
+  // is a reservation from a conversation that no longer belongs to this bot.
+  write(journal,JSON.stringify({[reset]:{host:owner.json.you.key,at:sent,bot:"bot_ben",session:"ses_old_ben",
+    prompt:"msg_old_ben_group",sent,recoverable:true}}));
+  const restartedPeer=there.start();await restartedPeer.ready();
+  const restartedHost=here.start(),record=await restartedHost.ready();
+  const get=group=>request(record,"GET","kuvo/groups/"+group.id,undefined,headers,30000);
+  const final=await until(async()=>{
+    const read=await get(groups[1]);
+    return read.json?.messages?.some(row=>row.kind==="note"&&row.text.includes("conversation changed"))&&read.json;
+  },()=> "The old session wasn't refused. "+log()+restartedPeer.log()+restartedHost.log(),35000,100);
+  assert.equal(final.messages.length,2);
+  const absentChat=await until(async()=>{
+    const read=await get(groups[2]);
+    return read.json?.messages?.some(row=>row.kind==="note"&&row.text.includes("doesn’t live on this computer"))&&read.json;
+  },()=> "A deleted bot was not refused. "+restartedPeer.log()+restartedHost.log(),35000,100);
+  assert.equal(absentChat.messages.length,2);
+  await until(()=>groups.every(group=>!readJSON(path.join(here.home,"groups",group.id,"group.json")).remoteTurning)
+    &&![silent,reset,absent].some(id=>fs.existsSync(path.join(here.home,"run/outbox/sending","settled-"+id+".json"))),
+    "The terminal settlements weren't retired.",35000,100);
+  const quiet=await get(groups[0]);assert.equal(quiet.status,200,quiet.text);
+  assert.deepEqual(quiet.json.messages.map(row=>row.text),[text]);
+  assert.equal(there.agents.prompts().filter(prompt=>prompt.includes(text)).length,0);
+  assert.equal(readJSON(journal)[silent],undefined,"A silent settlement must not recreate a turn.");
+  assert.equal(readJSON(journal)[reset].settled,true);
+  assert.equal(readJSON(journal)[absent].recoverable,true,"A terminal failure before reservation must retain its result until settlement too.");
+  assert.equal(readJSON(journal)[absent].settled,true);
 });
 
 // #5243: the model a bot's chat shows is the one it answers its groups on.

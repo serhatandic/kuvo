@@ -248,29 +248,22 @@ impl Resident {
                 .then(|| caller.always_for(&self.broker.account))
                 .flatten();
             let allowed = if let Some(who) = who {
-                local
-                    .vault
-                    .set_grant(&item.id, who, Some(How::Own), millis())?;
-                local.note_agent(
-                    Action::Granted,
-                    Some(item),
-                    caller,
-                    &Where::default(),
-                    Some("own"),
-                    answer.by.as_deref(),
+                let now = millis();
+                let granted = Entry::agent(
+                    Action::Granted, Some(item), caller, &Where::default(),
+                    Some("own"), answer.by.as_deref(), now,
                 )?;
+                let allowed = Entry::agent(
+                    Action::Allowed, Some(item), caller, place,
+                    Some(Allowed::Always.as_str()), answer.by.as_deref(), now,
+                )?;
+                local.vault.set_grant(&item.id, who, Some(How::Own), now, vec![granted, allowed])?;
                 Allowed::Always
             } else {
+                local.note_agent(Action::Allowed, Some(item), caller, place,
+                    Some(Allowed::Once.as_str()), answer.by.as_deref())?;
                 Allowed::Once
             };
-            local.note_agent(
-                Action::Allowed,
-                Some(item),
-                caller,
-                place,
-                Some(allowed.as_str()),
-                answer.by.as_deref(),
-            )?;
             Ok(Ok(allowed))
         })
     }

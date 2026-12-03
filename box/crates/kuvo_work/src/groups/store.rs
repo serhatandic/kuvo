@@ -136,6 +136,33 @@ pub struct Turning {
     pub wrap_up: Option<bool>,
 }
 
+/// The exact peer request, published before any mail is sent. A restarted
+/// host asks for this same turn, never reconstructs it from today's chat.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteTurning {
+    pub peer: String,
+    pub turn: super::peer::Turn,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<String>,
+    pub sent: i64,
+    #[serde(default, skip_serializing_if = "false_value")]
+    pub stopping: bool,
+    /// Set before publishing the settlement letter. PASS has no transcript
+    /// row, so this marker is its durable terminal disposition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settlement: Option<RemoteSettlement>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", content = "posted", rename_all = "camelCase")]
+pub enum RemoteSettlement {
+    Finished,
+    Posted(super::voice::Posted),
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ReviewDecision {
@@ -195,6 +222,8 @@ pub struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turning: Option<Turning>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_turning: Option<RemoteTurning>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_undo: Option<PendingUndo>,
     #[serde(flatten)]
     pub other: BTreeMap<String, Value>,
@@ -212,6 +241,7 @@ impl Record {
             talking: false,
             paused: false,
             turning: None,
+            remote_turning: None,
             pending_undo: None,
             other: BTreeMap::new(),
         }
@@ -316,7 +346,11 @@ impl Store {
     /// finish the pending transcript publication.
     pub fn read_owner(&self, id: &str) -> io::Result<Option<Kept>> {
         let Some(mut kept) = self.read(id)? else { return Ok(None) };
-        files::seal_file(&self.folder(id)?.join("group.json"))?;
+        let folder = self.folder(id)?;
+        files::seal_file(&folder.join("group.json"))?;
+        // A previous failed barrier may have left the answer visibly present.
+        // The actor can retire its pending turn only after both files are sealed.
+        files::seal_file(&folder.join("messages.json"))?;
         self.recover_undo(&mut kept)?;
         Ok(Some(kept))
     }
@@ -472,6 +506,7 @@ impl Store {
             reviewed.record.group.meeting = None;
         }
         reviewed.record.turning = None;
+        reviewed.record.remote_turning = None;
         reviewed.record.talking = false;
         reviewed.record.paused = false;
         reviewed.record.restore_review = false;

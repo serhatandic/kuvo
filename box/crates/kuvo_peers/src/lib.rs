@@ -41,3 +41,4 @@ pub const WORK_QUEUE_MOVE: &str = "work-queue.move";
 /// A computer whose bots answer group chats held elsewhere in their own conversations (earlier
 /// ones made each a separate seat).
 pub const GROUPS_OWN_TURNS: &str = "groups.own";
+pub const GROUPS_DURABLE_TURNS: &str = "groups.durable-turns";

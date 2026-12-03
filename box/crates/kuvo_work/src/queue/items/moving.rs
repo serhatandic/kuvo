@@ -145,8 +145,17 @@ fn queue_contents(store: &Store, known: &Mutex<Option<(String, String)>>) -> Str
 
 /// A rollback may have changed the queue files that were set aside. Do not archive those
 /// later changes when the computer becomes standalone or takes over.
-pub(in crate::queue) fn moved_contents_unchanged(store: &Store) -> bool {
-    read_moved(store).is_some_and(|moved| moved.stamp == queue_contents(store, &Mutex::default()))
+pub(in crate::queue) fn moved_contents_unchanged_checked(store: &Store) -> Result<Option<bool>, Error> {
+    let Some(record) = MOVED.read(&moved_path(store))? else { return Ok(None) };
+    let moved: Moved = serde_json::from_value(Value::Object(record.fields)).map_err(io::Error::other)?;
+    let paths = store::queue_files_checked(&store.root.join("queues"))?;
+    let mut contents = Vec::new();
+    for path in paths {
+        let name = path.file_name().and_then(|name| name.to_str())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Work Queue file name is unreadable"))?;
+        contents.push(json!([name, String::from_utf8_lossy(&fs::read(&path)?)]));
+    }
+    Ok(Some(moved.stamp == key(json!(contents))))
 }
 
 fn move_id(setup: &str, here: &str, stamp: &str) -> String {
