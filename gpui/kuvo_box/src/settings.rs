@@ -85,6 +85,10 @@ pub struct NoticeAvailability {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct UsageSettings {
     pub notices: UsageNotices,
+    /// Archive a session after this many days without activity (7, 14, 30 or 90); none: off.
+    pub auto_archive_days: Option<u32>,
+    /// Archive a session once its pull request is merged.
+    pub auto_archive_merged: bool,
     /// The notices part's version (`None`: never set), sent back as what a change is based on.
     pub version: Option<String>,
     pub unavailable: Vec<NoticeAvailability>,
@@ -139,6 +143,19 @@ impl BoxClient {
         Ok(usage_settings(&answer))
     }
 
+    /// Sets after how many days without activity sessions are archived by themselves (`None`: they
+    /// aren't), for all your computers: answered as it stands then.
+    pub fn set_auto_archive_days(&self, days: Option<u32>) -> Result<UsageSettings> {
+        let answer: Value = self.value(&with_method("PUT", "kuvo/agents/api/kuvo/usage/settings", json!({ "autoArchiveDays": days })))?;
+        Ok(usage_settings(&answer))
+    }
+
+    /// Sets whether a session is archived by itself once its pull request is merged.
+    pub fn set_auto_archive_merged(&self, on: bool) -> Result<UsageSettings> {
+        let answer: Value = self.value(&with_method("PUT", "kuvo/agents/api/kuvo/usage/settings", json!({ "autoArchiveMerged": on })))?;
+        Ok(usage_settings(&answer))
+    }
+
     /// Turns the usage notices on and off, as one part, from the version read.
     pub fn set_usage_notices(&self, notices: UsageNotices, based: Option<&str>) -> Result<UsageSettings> {
         let body = json!({ "notifications": notices, "based": { "notifications": based } });
@@ -156,12 +173,24 @@ fn usage_settings(answer: &Value) -> UsageSettings {
         .and_then(Value::as_array)
         .map(|list| list.iter().filter_map(|item| serde_json::from_value::<NoticeAvailability>(item.clone()).ok()).filter(|item| !item.available).collect())
         .unwrap_or_default();
-    UsageSettings { notices, version, unavailable }
+    let auto_archive_days = data.pointer("/settings/autoArchiveDays").and_then(Value::as_u64).map(|days| days as u32);
+    let auto_archive_merged = data.pointer("/settings/autoArchiveMerged").and_then(Value::as_bool).unwrap_or(false);
+    UsageSettings { notices, auto_archive_days, auto_archive_merged, version, unavailable }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_settings_read_the_archive_choices_off_by_default() {
+        let read = usage_settings(&json!({ "data": { "settings": { "autoArchiveDays": 30, "autoArchiveMerged": true }, "versions": {} } }));
+        assert_eq!((read.auto_archive_days, read.auto_archive_merged), (Some(30), true));
+        let never_set = usage_settings(&json!({ "data": { "settings": {}, "versions": {} } }));
+        assert_eq!((never_set.auto_archive_days, never_set.auto_archive_merged), (None, false));
+        let off = usage_settings(&json!({ "data": { "settings": { "autoArchiveDays": null }, "versions": {} } }));
+        assert_eq!(off.auto_archive_days, None);
+    }
 
     #[test]
     fn usage_settings_read_the_notices_part_and_its_version() {

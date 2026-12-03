@@ -1415,6 +1415,33 @@ fn usage_notices_change_as_one_part_from_the_version_read(cx: &mut TestAppContex
     assert_eq!(bodies(&stand_in, "PUT", "kuvo/agents/api/kuvo/usage/settings").last().and_then(|body| body.pointer("/based/notifications").cloned()), Some(json!("4/mac")));
 }
 
+/// #5509: sessions archive by themselves after N days without activity, or once their PR is merged,
+/// both off until chosen, each sent on its own to the box's usage settings.
+#[gpui::test]
+fn auto_archive_is_two_rows_off_by_default_each_sent_alone(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    cx.simulate_resize(size(px(1280.), px(2400.)));
+    cx.run_until_parked();
+    section(&workspace, cx, "Usage");
+    assert!(shown(cx, "auto-archive-days") && shown(cx, "auto-archive-merged-switch"));
+    assert!(shown(cx, "auto-archive-days-menu"), "a menu of the days, showing Off");
+    click(cx, "auto-archive-days-menu");
+    for choice in ["Off", "7 days", "14 days", "30 days", "90 days"] {
+        assert!(shown(cx, &format!("menu-item-{choice}")), "{choice}");
+    }
+    click(cx, "menu-item-30 days");
+    click(cx, "auto-archive-merged-switch");
+    assert_eq!(
+        bodies(&stand_in, "PUT", "kuvo/agents/api/kuvo/usage/settings"),
+        vec![json!({ "autoArchiveDays": 30 }), json!({ "autoArchiveMerged": true })]
+    );
+    // What the box answered is what's shown.
+    click(cx, "auto-archive-days-menu");
+    click(cx, "menu-item-Off");
+    assert_eq!(bodies(&stand_in, "PUT", "kuvo/agents/api/kuvo/usage/settings").last(), Some(&json!({ "autoArchiveDays": null })));
+}
+
 #[gpui::test]
 fn the_browsers_settings_change_through_the_box(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

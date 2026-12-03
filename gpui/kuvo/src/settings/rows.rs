@@ -100,6 +100,10 @@ pub enum Act {
     /// A model setting at a path in the engine's settings, from what was read there.
     SetModel { path: &'static [&'static str], model: Option<String>, was: Option<String> },
     SetNotice(Notice, bool),
+    /// Sessions archived by themselves after this many days without activity (none: never).
+    SetAutoArchiveDays(Option<u32>),
+    /// Sessions archived by themselves once their pull request is merged.
+    SetAutoArchiveMerged(bool),
     /// One of your own settings changed, kept on this device.
     Yours(crate::yours::Change),
     /// The app's own updates (`crate::updates`).
@@ -805,6 +809,30 @@ fn usage(facts: &Facts) -> Vec<Block> {
                 row("notice-run-out", "Will Run Out", "When a limit is on pace to run out before it starts over.", notices.close_to_running_out, |on| Act::SetNotice(Notice::WillRunOut, on)),
             ];
             blocks.push(Block::Group("Notices".into(), format!("Sent by {}, to every app that connects to it.", facts.this_box), rows));
+            // Sessions archived by themselves: never one that's working, asking, queued or pinned.
+            let days = usage.auto_archive_days;
+            let day_words = |days: Option<u32>| days.map_or("Off".to_owned(), |days| format!("{days} days"));
+            let waiting = facts.group_busy("auto-archive-");
+            let archive_days = Row::new(
+                "auto-archive-days",
+                "Auto-archive inactive sessions",
+                "After this many days without activity. Never a session that’s working, waiting on you or pinned.",
+                facts.busy("auto-archive-days").unwrap_or(Control::Menu {
+                    shown: Some(day_words(days)),
+                    choices: [None, Some(7), Some(14), Some(30), Some(90)]
+                        .into_iter()
+                        .map(|choice| (day_words(choice), None, None, (!waiting).then_some(Act::SetAutoArchiveDays(choice)), choice == days))
+                        .collect(),
+                }),
+            );
+            let merged = usage.auto_archive_merged;
+            let archive_merged = Row::new(
+                "auto-archive-merged",
+                "Auto-archive after PR is merged",
+                "Once a session’s pull request is merged.",
+                facts.busy("auto-archive-merged").unwrap_or(Control::Switch { on: merged, act: (!waiting).then_some(Act::SetAutoArchiveMerged(!merged)) }),
+            );
+            blocks.push(Block::Group("Sessions".into(), format!("Done by {}, for sessions on every computer. Archived sessions can be restored.", facts.this_box), vec![archive_days, archive_merged]));
             for (ix, unavailable) in usage.unavailable.iter().enumerate() {
                 blocks.push(note(&format!("note-unavailable-{ix}"), unavailable.message.clone(), false));
             }
