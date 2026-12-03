@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     hold::{Controller, Directory, Metadata},
-    rpc::{Failure, Framing, Incoming, Options, Rpc, RpcError},
+    rpc::{Framing, Incoming, Options, Rpc, RpcError},
 };
 
 use super::{
@@ -88,11 +88,6 @@ impl Server {
             .await
         {
             Ok(_) => previous.current = Some(roots),
-            Err(Failure::Refused(error)) if error.code == -32601 && roots.is_empty()
-                && previous.current.is_none() && previous.kept.is_empty() => {
-                // Older app-servers without extra roots can still run with no Kuvo skills.
-                previous.current = Some(Vec::new());
-            }
             Err(error) => return Err(error.into()),
         }
         Ok(())
@@ -559,8 +554,11 @@ impl Shared {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
-        let kept_skills = controller.welcome.meta.get("codexSkills").cloned()
+        let kept_skills: BTreeSet<PathBuf> = controller.welcome.meta.get("codexSkills").cloned()
             .and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default();
+        // A fresh (or pre-delivery) Rust holder has no extra roots. Otherwise
+        // tell the adopted server again, including clearing its old roots.
+        let current_roots = kept_skills.is_empty().then(Vec::new);
         let (rpc, mut incoming) = Rpc::over(
             controller,
             Options {
@@ -577,7 +575,7 @@ impl Shared {
         let server = Arc::new(Server {
             id: self.next.fetch_add(1, Ordering::Relaxed) + 1,
             rpc,
-            skill_roots: Mutex::new(SkillRoots { current: None, kept: kept_skills }),
+            skill_roots: Mutex::new(SkillRoots { current: current_roots, kept: kept_skills }),
             stopping: AtomicBool::new(false),
             signed_in_as: Plain::new(identity),
             compaction,
