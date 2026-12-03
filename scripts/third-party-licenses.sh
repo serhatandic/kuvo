@@ -22,8 +22,8 @@ own license.
 OpenCode is installed separately from its own releases. Its license is included below.
 HEADER
 
-    section OpenUsage "(provider icons)" https://github.com/robinebers/openusage \
-        "Provider icons in gpui/assets/marks, unchanged." \
+    section OpenUsage "(provider icons and usage readers)" https://github.com/robinebers/openusage \
+        "Provider icons in gpui/assets/marks, unchanged; provider usage mapping and refresh logic adapted in box/crates/kuvo_services/src/usage and Codex window selection in box/crates/kuvo_agents/src/codex.rs." \
         Licenses/openusage.txt
     section browser-use 0.4.2 https://github.com/browser-use/browser-use \
         "box/src/browser/buildDomTree.js, unchanged." \

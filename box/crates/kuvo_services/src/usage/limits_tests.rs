@@ -435,6 +435,110 @@ mod notice_and_peer_tests {
         assert_eq!(rows[0]["title"], "Codex", "{answer}");
         assert_eq!(answer["data"]["rail"][0]["title"], "Codex", "{answer}");
     }
+    #[test]
+    fn a_newer_direct_snapshot_within_the_same_window_wins_even_when_usage_falls() {
+        let at = START + 2 * MIN;
+        let mut old = weekly(at - MIN, 0.8);
+        old.source = Source::Usage;
+        let mut new = weekly(at, 0.4);
+        new.source = Source::Usage;
+        let key = old.limit_key();
+        let mut agreed = BTreeMap::new();
+        reconcile_account_trails(
+            &mut agreed,
+            &mut BTreeMap::from([(
+                key.clone(),
+                vec![Trail::new(old).unwrap(), Trail::new(new).unwrap()],
+            )]),
+            at,
+        );
+        assert_eq!(agreed[&key].current.used, 0.4);
+    }
+
+    #[tokio::test]
+    async fn duplicate_sign_ins_keep_the_freshest_window_on_two_and_three_computers() {
+        use crate::usage::plan_facts::Facts;
+        let home = tempfile::tempdir().unwrap();
+        let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+            .await
+            .unwrap()
+            .start(None)
+            .unwrap();
+        let service = Service::new(
+            home.path().to_owned(),
+            settings::Service::new(home.path().to_owned(), setup.handle()),
+            Default::default(),
+            "Mini".into(),
+            "mini".into(),
+        );
+        let at = START + 120 * MIN;
+        let local = account();
+        service
+            .observe(local.clone(), vec![weekly(at - 5 * MIN, 0.4)], at - 5 * MIN)
+            .unwrap();
+        let mail = |provider: &str, read: u64, used: f64| AccountMail {
+            provider: provider.into(),
+            service: Provider::Claude,
+            account: Some(provider.into()),
+            agent: Some(Provider::Claude),
+            identity: local.identity.clone(),
+            label: None,
+            facts: Facts {
+                checked: Some(read),
+                ..Default::default()
+            },
+            windows: vec![weekly(read, used)],
+            notices: vec![],
+            notice_state: BTreeMap::new(),
+            agents_reset: false,
+        };
+        let roster = BTreeMap::from([
+            ("laptop".into(), "Laptop".into()),
+            ("server".into(), "Server".into()),
+        ]);
+        service.peer_roster(&roster, None, at);
+        let deliver = |key: &str, accounts: Vec<AccountMail>| {
+            let reading = Reading {
+                at,
+                accounts,
+                ask: false,
+                refresh: vec![],
+                notice_setup: None,
+            };
+            service.take_peer(
+                key,
+                &roster[key],
+                Reading::from(&reading.wire(), at, None).unwrap(),
+                at,
+            );
+        };
+        let assert_read = |used: f64| {
+            let answer = service.answer(at);
+            let rows = answer["data"]["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 1, "{answer}");
+            assert_eq!(rows[0]["windows"][0]["used"], used, "{answer}");
+            assert_eq!(rows[0]["usage"]["meters"][0]["share"], used, "{answer}");
+        };
+        deliver(
+            "laptop",
+            vec![
+                mail("claude-code", at, 0.8),
+                mail("claude-code@old", at - 10 * MIN, 0.3),
+            ],
+        );
+        assert_read(0.8);
+        deliver("server", vec![mail("claude-code", at - MIN, 0.7)]);
+        assert_read(0.8);
+        deliver(
+            "laptop",
+            vec![
+                mail("claude-code@old", at - 10 * MIN, 0.3),
+                mail("claude-code", at, 0.8),
+            ],
+        );
+        assert_read(0.8);
+    }
+
     /// Two Claude accounts: this computer's own, and one signed in only on mini-local.
     /// Both are rows of the agent's one circle, with account names distinct from the computer that
     /// holds each one.
@@ -456,8 +560,14 @@ mod notice_and_peer_tests {
         );
         let at = now();
         let max = account();
-        service.observe(max.clone(), vec![weekly(at, 0.08)], at).unwrap();
-        service.peer_roster(&BTreeMap::from([("peer".into(), "mini-local".into())]), None, at);
+        service
+            .observe(max.clone(), vec![weekly(at, 0.08)], at)
+            .unwrap();
+        service.peer_roster(
+            &BTreeMap::from([("peer".into(), "mini-local".into())]),
+            None,
+            at,
+        );
         let mail = |provider: &str, identity: &str, used: f64| AccountMail {
             provider: provider.into(),
             service: Provider::Claude,
@@ -465,7 +575,10 @@ mod notice_and_peer_tests {
             agent: Some(Provider::Claude),
             identity: Some(identity.into()),
             label: None,
-            facts: Facts { checked: Some(at), ..Default::default() },
+            facts: Facts {
+                checked: Some(at),
+                ..Default::default()
+            },
             windows: vec![weekly(at, used)],
             notices: vec![],
             notice_state: BTreeMap::new(),
@@ -487,15 +600,31 @@ mod notice_and_peer_tests {
         let rail = answer["data"]["rail"].as_array().unwrap();
         assert_eq!(rail.len(), 1, "{answer}");
         assert_eq!(rail[0]["key"], "claude");
-        assert_eq!(rail[0]["strip"].as_array().map(Vec::len), Some(2), "{answer}");
+        assert_eq!(
+            rail[0]["strip"].as_array().map(Vec::len),
+            Some(2),
+            "{answer}"
+        );
         let rows = answer["data"]["rows"].as_array().unwrap();
-        let names = rows.iter().map(|row| row["card"]["name"].as_str().unwrap()).collect::<BTreeSet<_>>();
+        let names = rows
+            .iter()
+            .map(|row| row["card"]["name"].as_str().unwrap())
+            .collect::<BTreeSet<_>>();
         assert_eq!(names, BTreeSet::from(["Claude 1", "Claude 2"]));
-        let remote = rows.iter().find(|row| row["provider"] == "claude-code@dc31da4f").unwrap();
+        let remote = rows
+            .iter()
+            .find(|row| row["provider"] == "claude-code@dc31da4f")
+            .unwrap();
         assert!(remote["title"].as_str().unwrap().contains("mini-local"));
         assert!(rail[0]["rows"].as_array().unwrap().contains(&remote["id"]));
         // (Its row's tooltip names where it's signed in.)
-        assert!(remote["card"]["tip"][0]["text"].as_str().unwrap().contains("mini-local"), "{remote}");
+        assert!(
+            remote["card"]["tip"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("mini-local"),
+            "{remote}"
+        );
     }
     /// One Codex account, read on three computers: one of them through an earlier sign-in still
     /// on the week before a reset was used (99% used), the others on the current week (41%). The
@@ -636,7 +765,9 @@ mod notice_and_peer_tests {
             "fixture-local".into(),
         );
         let at = now();
-        service.observe(account(), vec![weekly(at, 0.41)], at).unwrap();
+        service
+            .observe(account(), vec![weekly(at, 0.41)], at)
+            .unwrap();
         let row = account().row(&service.key);
         let reads = Arc::new(AtomicUsize::new(0));
         let counted = reads.clone();
@@ -658,15 +789,24 @@ mod notice_and_peer_tests {
             service.local_refresh.send(vec![row.clone()]).unwrap();
         }
         for _ in 0..8 {
-            service.local_refresh.send(vec!["claude#elsewhere".into()]).unwrap();
+            service
+                .local_refresh
+                .send(vec!["claude#elsewhere".into()])
+                .unwrap();
         }
         settle().await;
-        assert!(!listener.is_finished(), "the listener survives falling behind");
+        assert!(
+            !listener.is_finished(),
+            "the listener survives falling behind"
+        );
         let after_overflow = reads.load(SeqCst);
         assert!(after_overflow >= 1, "the lost asks still read");
         service.local_refresh.send(vec![row.clone()]).unwrap();
         settle().await;
-        assert!(reads.load(SeqCst) > after_overflow, "a later ask is still heard");
+        assert!(
+            reads.load(SeqCst) > after_overflow,
+            "a later ask is still heard"
+        );
         listener.abort();
     }
     #[tokio::test]
@@ -706,7 +846,9 @@ mod notice_and_peer_tests {
         second.identity = Some("0123456789abcdef".into());
         second.sign_in = "second".into();
         // A verified turn may arrive before the account watcher has admitted B.
-        limits.observe(second.clone(), vec![weekly(at + 2, 0.03)], at + 2).unwrap();
+        limits
+            .observe(second.clone(), vec![weekly(at + 2, 0.03)], at + 2)
+            .unwrap();
         limits.observe_logged(&second.provider, vec![weekly(at + 3, 0.99)], at + 3);
         assert_eq!(used(&limits, at + 3), Some(0.03));
         // A sign-out before restart must not forget that the folder once held A.
@@ -801,6 +943,7 @@ mod notice_and_peer_tests {
                 checked: Some(at),
                 problem: Some(Problem {
                     kind: ProblemKind::RateLimited,
+                    reason: None,
                     message: "Held".into(),
                     until,
                     unknown: false,
@@ -820,9 +963,9 @@ mod notice_and_peer_tests {
                 .unwrap()
         };
         let first = hold(at, None);
-        assert_eq!(first, at + 60 * MIN);
+        assert_eq!(first, at + 5 * MIN);
         let second = hold(first + 1, None);
-        assert_eq!(second, first + 1 + 120 * MIN);
+        assert_eq!(second, first + 1 + 10 * MIN);
         let told = second + 61_000;
         assert_eq!(hold(second + 1, Some(told)), told);
         service
@@ -837,7 +980,7 @@ mod notice_and_peer_tests {
                 told + 1,
             )
             .unwrap();
-        assert_eq!(hold(told + 2, None), told + 2 + 60 * MIN);
+        assert_eq!(hold(told + 2, None), told + 2 + 5 * MIN);
     }
     /// Antigravity's limits kept from when they were read, and shared by another computer, are
     /// not shown while the switch is off: no row, ring, card, notice, tool line or share.
