@@ -5,11 +5,11 @@
 //! The rings are their own view ([`Rings`]): a limits update redraws only the rings.
 
 use kuvo_ui::anchor::{Placement, Popover};
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Bounds, Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Task, Window, canvas, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::areas::{Account, BotState, Waiting, Card, CardAction, CardInsight, CardLine, CardResets, CardTone, CardWord, Level, RailItem, UsageSnapshot};
 use kuvo_box::error::Offered;
@@ -224,6 +224,9 @@ pub struct Rings {
     rail: Option<Vec<RailItem>>,
     /// The accounts opened in place in an agent's card (their rows' ids): several start closed.
     opened: Vec<String>,
+    /// Where the ring whose card is open was last drawn: an agent's card is placed from it, and
+    /// its rows scroll in the room under it, so opening an account never moves the card (#5502).
+    anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The account whose card asks before using a reset, the reset being used, and what the box said
     /// where it wasn't.
     confirming: Option<String>,
@@ -258,7 +261,7 @@ pub struct Rings {
 
 impl Rings {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> Rings {
-        let mut rings = Rings { client, live, accounts: None, rail: None, opened: Vec::new(), confirming: None, resetting: None, reset_said: None, agents: None, trying: None, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0 };
+        let mut rings = Rings { client, live, accounts: None, rail: None, opened: Vec::new(), anchor: Rc::default(), confirming: None, resetting: None, reset_said: None, agents: None, trying: None, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0 };
         if live {
             if rings.client.streams() {
                 let follow = rings.client.follow_usage();
@@ -617,8 +620,8 @@ impl Render for Rings {
         let card = self.card;
         // (Restarting: each card says so, in the box's words, under what was last read.)
         let updating = self.agents.as_ref().filter(|_| restarting).map(|state| state.message.clone());
-        let room = (window.viewport_size().height - CARD_CHROME).max(ROW_HEIGHT * 4.);
-        let state = CardState { opened: self.opened.clone(), room, confirming: self.confirming.clone(), resetting: self.resetting.is_some(), said: self.reset_said.clone() };
+        let (room, raised) = card_room(self.anchor.get(), window.viewport_size().height);
+        let state = CardState { opened: self.opened.clone(), anchor: self.anchor.clone(), room, raised, confirming: self.confirming.clone(), resetting: self.resetting.is_some(), said: self.reset_said.clone() };
         let mut rings: Vec<AnyElement> = accounts.iter().take(most).enumerate().map(|(ix, shown)| ring_button(ix, shown, now, card == Some(ix), updating.clone(), &state, cx)).collect();
         // Past the rail's room: "+N", opening the rest beside it, laid out as the rail lays them
         // out; each opens its card as a rail ring does.
@@ -880,7 +883,12 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
             this.close_card(cx);
             window.dispatch_action(Box::new(filter.clone()), cx);
         }))
-        .when(open, |ring| ring.child(card_beside(shown, now, updating, state, cx)))
+        // (Measured while its card is open: where the card is placed from.)
+        .when(open, |ring| {
+            let anchor = state.anchor.clone();
+            ring.child(canvas(move |bounds, _, _| anchor.set(Some(bounds)), |_, _, _, _| {}).absolute().size_full())
+                .child(card_beside(shown, now, updating, state, cx))
+        })
         .into_any_element()
 }
 
@@ -906,7 +914,10 @@ fn card_beside(shown: &Shown, now: f64, updating: Option<String>, state: &CardSt
         .pl(space::S2)
         .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.card_hovered(*hovered, cx)))
         .child(framed);
-    Popover::new(SharedString::from(format!("ring-card-motion-{key}")), Placement::beside().flush(), content)
+    // (An agent's many, which open in place, keep one edge where it is: its head level with the
+    // ring's, or, from a ring too low for the rows under it, its foot: #5502.)
+    let placement = if state.raised { Placement::beside().align_end().flush() } else { Placement::beside().flush() };
+    Popover::new(SharedString::from(format!("ring-card-motion-{key}")), placement, content)
 }
 
 /// How a ring's arcs are named in tests: the account's service and label.
@@ -985,8 +996,13 @@ struct Shown {
 /// confirm open, a reset under way, and what the box said of one that wasn't used.
 struct CardState {
     opened: Vec<String>,
-    /// How tall an agent's rows may be before they scroll: the window's room for them.
+    /// Where the open card's ring is drawn (see [`Rings`]'s).
+    anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// How tall an agent's rows may be before they scroll: the room for them.
     room: Pixels,
+    /// Whether the card sits with its foot level with its ring's (a ring too low for rows under
+    /// it) rather than its head: either way, what's opened in it never moves it.
+    raised: bool,
     confirming: Option<String>,
     resetting: bool,
     said: Option<(String, String)>,
@@ -1154,6 +1170,24 @@ const PERCENT_WIDTH: Pixels = px(40.);
 const WHEN_WIDTH: Pixels = px(72.);
 /// The window's height an agent's card leaves its rows: less its head, foot and the rail's edges.
 const CARD_CHROME: Pixels = px(220.);
+/// What an agent's card takes besides its rows under its ring: head, foot, padding and the window's edge.
+const CARD_BODY: Pixels = px(190.);
+
+/// How tall an agent's rows may be, and whether its card sits raised, from where its ring was
+/// drawn: with room under the ring for a few rows, the card starts at the ring's top and its rows
+/// scroll in that room, so it never outgrows the window and is never moved up to fit (#5502: it
+/// left the pointer, which closed it); from a ring too low for that, it's raised from the start
+/// and its rows scroll in the window's room.
+fn card_room(ring: Option<Bounds<Pixels>>, window: Pixels) -> (Pixels, bool) {
+    let whole = (window - CARD_CHROME).max(ROW_HEIGHT * 4.);
+    match ring {
+        Some(ring) => {
+            let under = window - ring.top() - CARD_BODY;
+            if under >= ROW_HEIGHT * 5. { (under.min(whole), false) } else { (whole, true) }
+        }
+        None => (whole, false),
+    }
+}
 
 /// A column's width, or the row's height, at the text size picked.
 fn sized(size: Pixels) -> Pixels {
