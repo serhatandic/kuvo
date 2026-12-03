@@ -153,6 +153,7 @@ pub(super) fn models(
             .map(|listed| Model {
                 context: Some(context(&listed.id)),
                 efforts: listed.efforts,
+                default_effort: listed.effort,
                 name: name(&listed.name),
                 id: listed.id,
                 ..Model::default()

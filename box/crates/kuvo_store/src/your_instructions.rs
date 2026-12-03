@@ -14,20 +14,21 @@ pub const MOST: usize = 20_000;
 
 /// Your instructions as kept here (none: an empty text).
 pub fn read(home: &Path) -> String {
-    super::files::text_of(&home.join(FILE))
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|kept| kept["text"].as_str().map(str::to_owned))
-        .unwrap_or_default()
+    read_for_change(home).unwrap_or_default()
+}
+
+pub fn read_for_change(home: &Path) -> io::Result<String> {
+    let Some(bytes) = super::files::read(&home.join(FILE))? else { return Ok(String::new()) };
+    let kept: Value = serde_json::from_slice(&bytes)?;
+    kept["text"].as_str().map(str::to_owned)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid saved instructions"))
 }
 
 /// Keeps `text` as your instructions here (an empty one takes the file away).
 pub fn write(home: &Path, text: &str) -> io::Result<()> {
     let file = home.join(FILE);
     if text.trim().is_empty() {
-        return match std::fs::remove_file(&file) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        };
+        return super::files::remove_file_synced(&file);
     }
     super::files::write_atomic(&file, &serde_json::to_vec(&json!({ "text": text }))?)
 }

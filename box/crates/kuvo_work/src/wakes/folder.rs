@@ -4,7 +4,6 @@
 
 use std::{
     collections::BTreeSet,
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -96,13 +95,17 @@ pub fn letters(value: &str) -> bool {
 
 /// A folder's entries by name, sorted, dot-files left out; none when it isn't there.
 pub fn names(folder: &Path) -> Vec<String> {
-    let mut names: Vec<String> = kuvo_store::files::list_of(folder)
+    names_checked(folder).unwrap_or_default()
+}
+
+pub(super) fn names_checked(folder: &Path) -> std::io::Result<Vec<String>> {
+    let mut names: Vec<String> = kuvo_store::files::list_checked(folder)?
         .into_iter()
         .filter_map(|name| name.into_string().ok())
         .filter(|name| !name.starts_with('.'))
         .collect();
     names.sort();
-    names
+    Ok(names)
 }
 
 /// A file's text, empty when it can't be read.
@@ -358,27 +361,35 @@ pub fn moving(folder: &Path) -> bool {
 
 /// What's in `paused`, when it's there.
 pub fn hold(folder: &Path) -> Option<String> {
-    fs::read(folder.join("paused"))
-        .ok()
-        .map(|raw| String::from_utf8_lossy(&raw).into_owned())
+    hold_for_change(folder).ok().flatten()
+}
+
+pub(super) fn hold_for_change(folder: &Path) -> std::io::Result<Option<String>> {
+    kuvo_store::files::read(&folder.join("paused"))
+        .map(|raw| raw.map(|raw| String::from_utf8_lossy(&raw).into_owned()))
 }
 
 /// A conversation archived (or brought back): its own wake-ups wait while it's archived and come
 /// back with it. A hold of your own stays; a move's becomes archiving's.
-pub fn hold_archived(sessions: &Path, session: &str, archived: bool) {
+pub fn hold_archived(sessions: &Path, session: &str, archived: bool) -> std::io::Result<()> {
     if !session_id(session) {
-        return;
+        return Ok(());
     }
     let folder = sessions.join(session);
     let file = folder.join("paused");
-    let held = hold(&folder);
+    let held = hold_for_change(&folder)?;
     if archived {
         if folder.exists() && held.as_deref().is_none_or(|held| held == "moving") {
-            let _ = std::fs::write(&file, "archived");
+            kuvo_store::files::write_atomic(&file, b"archived")?;
+        } else if folder.is_dir() {
+            kuvo_store::files::seal_state(&file)?;
         }
     } else if matches!(held.as_deref(), Some("archived" | "")) {
-        let _ = std::fs::remove_file(&file);
+        kuvo_store::files::remove_file_synced(&file)?;
+    } else if folder.is_dir() {
+        kuvo_store::files::seal_state(&file)?;
     }
+    Ok(())
 }
 
 #[cfg(test)]

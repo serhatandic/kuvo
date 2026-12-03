@@ -202,6 +202,10 @@ fn mac_profile(command: &str, profile: &str) -> bool {
     assignment(command, "GEMINI_HOME=", profile, false)
         || assignment(command, "--app_data_dir=", profile, true)
         || assignment(command, "--app_data_dir ", profile, true)
+        || assignment(command, "--gemini-dir=", profile, true)
+        || assignment(command, "--gemini-dir ", profile, true)
+        || assignment(command, "--gemini_dir=", profile, true)
+        || assignment(command, "--gemini_dir ", profile, true)
 }
 #[cfg(target_os = "macos")]
 fn mac_listening_ports(sockets: &str) -> BTreeSet<u16> {
@@ -435,6 +439,7 @@ mod mac_fixture {
             ),
             format!("/fixture/language_server --app_data_dir={profile} --csrf_token fixture"),
             format!("/fixture/language_server --app_data_dir \"{profile}\" --csrf_token fixture"),
+            format!("/fixture/agy acp --gemini-dir \"{profile}\" --app-data-dir antigravity-acp"),
         ] {
             assert!(mac_profile(&full, profile), "{full}");
         }

@@ -51,10 +51,8 @@ pub fn stamp() -> String {
 
 pub fn project_job(folder: &Path, job: &Job) -> std::io::Result<()> {
     let file = folder.join(JOB_FILE);
-    let fresh = folder.join(format!("{JOB_FILE}.new"));
     let value = json!({ "line": job.line, "details": job.details, "updated": stamp() });
-    std::fs::write(&fresh, serde_json::to_vec_pretty(&value)?)?;
-    std::fs::rename(&fresh, file)
+    kuvo_store::files::write_atomic(&file, &serde_json::to_vec_pretty(&value)?)
 }
 
 pub fn write_job(here: &BotHere, job: &Job) -> std::io::Result<()> {

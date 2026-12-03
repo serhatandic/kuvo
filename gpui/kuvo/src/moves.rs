@@ -701,7 +701,7 @@ fn receipt_problem(error: &Error) -> (&'static str, bool) {
 fn words(error: &Error, fallback: &str) -> String {
     error
         .refusal()
-        .filter(|refusal| !refusal.message.starts_with("It said no ("))
+        .filter(|refusal| refusal.has_words())
         .map(|refusal| refusal.message.clone())
         .unwrap_or_else(|| fallback.to_owned())
 }

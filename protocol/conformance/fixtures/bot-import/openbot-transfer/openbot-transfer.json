@@ -1,0 +1,80 @@
+{
+  "format": "openbot-instance-transfer",
+  "version": 1,
+  "source": {
+    "appVersion": "0.3.0",
+    "exportedAt": "2026-11-17T00:00:00Z"
+  },
+  "agents": [
+    {
+      "key": "ob-one",
+      "name": "OpenBot Garden",
+      "title": "Review garden notes.",
+      "description": "Keep garden logs clear.",
+      "avatarSeed": "garden",
+      "avatarHue": null,
+      "avatar": null,
+      "provider": "openai",
+      "model": "model",
+      "reasoningEffort": "medium",
+      "notifications": true,
+      "skills": [
+        "agents/ob-one/skills/plain"
+      ],
+      "files": null,
+      "routines": [
+        {
+          "key": "r-one",
+          "name": "Garden round",
+          "instruction": "Review garden notes each hour.",
+          "active": true,
+          "timezone": "UTC",
+          "schedule": {
+            "kind": "interval",
+            "amount": 1,
+            "unit": "hours",
+            "anchorAt": "2026-11-17T00:00:00Z"
+          }
+        }
+      ],
+      "memories": [
+        {
+          "text": "The garden is watered on Tuesdays."
+        }
+      ]
+    }
+  ],
+  "settings": {
+    "mcpServers": [
+      {
+        "id": "mcp-garden",
+        "name": "garden",
+        "transport": "stdio",
+        "enabled": true,
+        "command": "notes-mcp",
+        "args": [],
+        "env": [
+          {
+            "key": "GARDEN_TOKEN",
+            "value": ""
+          }
+        ],
+        "envPassthrough": [],
+        "workingDirectory": "",
+        "url": "",
+        "headers": []
+      }
+    ],
+    "customProviders": [],
+    "sidebarSections": [],
+    "routineFlows": []
+  },
+  "shared": null,
+  "signedIn": [],
+  "channels": [
+    {
+      "key": "garden-chat",
+      "name": "Garden chat"
+    }
+  ]
+}

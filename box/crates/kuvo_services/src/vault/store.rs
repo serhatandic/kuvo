@@ -1,14 +1,17 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use kuvo_store::files;
+use zeroize::Zeroizing;
 
 use super::{
     Encrypted, Error, File, Generation, Item, Result, Secret, Signed, TAMPERED, Values, check_id,
-    crypto::Key, items, signed::Writer,
+    crypto::{self, Key}, items, signed::Writer,
 };
 
 pub struct Vault {
@@ -51,6 +54,60 @@ struct Pause {
     all: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bots: Option<BTreeMap<String, String>>,
+}
+
+/// One encrypted redo record covers the external value store and signed metadata.
+/// It is published before either changes, and removed only after both are durable.
+const TRANSACTION: &str = "box/vault/transaction-v1";
+const TRANSACTION_AAD: &str = "kuvo-vault-transaction-v1";
+
+#[derive(Serialize, Deserialize, Default)]
+struct Transaction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    items: Option<Plan<Vec<Item>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grants: Option<Plan<Vec<Grant>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pause: Option<Plan<Pause>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    values: Option<ValueChange>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Plan<T> {
+    before: Generation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before_hash: Option<String>,
+    after: Generation,
+    data: T,
+}
+
+impl Transaction {
+    fn first_generations(&self) -> BTreeSet<File> {
+        [(File::Items, self.items.as_ref().map(|plan| plan.before)),
+         (File::Grants, self.grants.as_ref().map(|plan| plan.before)),
+         (File::Paused, self.pause.as_ref().map(|plan| plan.before))]
+            .into_iter().filter_map(|(file, before)| (before == Some(0)).then_some(file)).collect()
+    }
+}
+
+fn digest(value: &Value) -> String {
+    hex::encode(Sha256::digest(super::signed::stringify(value).as_bytes()))
+}
+
+#[derive(Serialize, Deserialize)]
+enum ValueChange {
+    Put {
+        id: String,
+        #[serde(serialize_with = "serialize_values")]
+        values: Values,
+    },
+    Remove { id: String },
+}
+
+fn serialize_values<S: serde::Serializer>(values: &Values, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    values.iter().map(|(field, secret)| (field.as_str(), secret.expose()))
+        .collect::<BTreeMap<_, _>>().serialize(serializer)
 }
 
 #[derive(Serialize)]
@@ -133,10 +190,15 @@ impl Vault {
         matches!(&self.backend, Backend::Encrypted(store) if store.proves_unlock(tag, nonce, proof))
     }
 
-    pub fn prime(&mut self) {
-        if let Backend::Keychain(store) = &mut self.backend {
-            store.prime(&mut self.signed);
+    pub fn prime(&mut self) -> Result<()> {
+        if self.on_host() {
+            let pending_first = self.read_transaction()?
+                .map(|transaction| transaction.first_generations()).unwrap_or_default();
+            if let Backend::Keychain(store) = &mut self.backend {
+                store.prime(&mut self.signed, &pending_first);
+            }
         }
+        Ok(())
     }
 
     fn file_key(&self) -> Option<Key> {
@@ -146,11 +208,25 @@ impl Vault {
         }
     }
 
-    pub fn values(&self, id: &str) -> Result<Values> {
+    fn backend_values(&self, id: &str) -> Result<Values> {
         match &self.backend {
             Backend::Encrypted(store) => store.values(id),
             Backend::Keychain(store) => store.values(id),
         }
+    }
+
+    pub fn values(&mut self, id: &str) -> Result<Values> {
+        let _writer = Writer::acquire(&self.home)?;
+        self.recover_locked()?;
+        let items: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
+        let item = items.iter().find(|item| item.id == id).ok_or_else(missing)?;
+        let values = self.backend_values(id)?;
+        if item.fields.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>()
+            != values.keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>()
+        {
+            return Err(Error::refused(409, "This item's stored values don't match its metadata."));
+        }
+        Ok(values)
     }
 
     fn put_values(&self, id: &str, values: &Values) -> Result<()> {
@@ -167,25 +243,144 @@ impl Vault {
         }
     }
 
+    fn require_file_key(&self) -> Result<Key> {
+        if let Backend::Keychain(store) = &self.backend && !store.primed() {
+            return Err(Error::refused(503, store.waiting().unwrap_or("This Mac's vault is starting.").to_owned()));
+        }
+        self.file_key().ok_or_else(|| if self.on_host() {
+            Error::refused(503, "Kuvo Code on this Mac didn't give its vault its key. Quit Kuvo Code and open it again.")
+        } else {
+            Error::refused(423, super::LOCKED)
+        })
+    }
+
+    fn read_for_change<T: serde::de::DeserializeOwned>(&mut self, file: File) -> Result<Option<T>> {
+        let key = self.require_file_key()?;
+        self.signed.read_for_change(file, &key)
+    }
+
+    fn start_transaction(&mut self, transaction: &Transaction) -> Result<()> {
+        self.keep_transaction(transaction)?;
+        self.apply_transaction(transaction)
+    }
+
+    fn keep_transaction(&self, transaction: &Transaction) -> Result<()> {
+        let key = self.require_file_key()?;
+        let mut plain = Zeroizing::new(Vec::new());
+        serde_json::to_writer(&mut *plain, transaction)
+            .map_err(|_| Error::refused(503, "Couldn't encode the vault transaction."))?;
+        let encoded = crypto::seal(&key, plain, TRANSACTION_AAD)?;
+        files::write_secret(&self.home.join(TRANSACTION), encoded.as_bytes())
+            .map_err(|error| Error::disk("Couldn't keep the vault transaction.", error))
+    }
+
+    fn read_transaction(&self) -> Result<Option<Transaction>> {
+        let raw = files::read(&self.home.join(TRANSACTION))
+            .map_err(|error| Error::disk("Couldn't read the vault transaction.", error))?;
+        let Some(raw) = raw else { return Ok(None) };
+        let key = self.file_key().ok_or_else(|| Error::refused(423, super::LOCKED))?;
+        let plain = std::str::from_utf8(&raw).ok()
+            .and_then(|encoded| crypto::open(&key, encoded, TRANSACTION_AAD))
+            .ok_or_else(|| Error::refused(409, "The kept vault transaction can't be verified."))?;
+        serde_json::from_slice(&plain).map(Some)
+            .map_err(|_| Error::refused(409, "The kept vault transaction can't be read."))
+    }
+
+    /// Call under the one writer lock. Re-seal visible intent or absence
+    /// before applying it or starting any later transaction.
+    fn recover_locked(&mut self) -> Result<()> {
+        let path = self.home.join(TRANSACTION);
+        let Some(transaction) = self.read_transaction()? else {
+            return files::seal_state(&path).map_err(|error| Error::disk("Couldn't settle the vault transaction.", error));
+        };
+        files::seal_file(&path).map_err(|error| Error::disk("Couldn't seal the vault transaction.", error))?;
+        self.apply_transaction(&transaction)
+    }
+
+    fn recover_if_pending(&mut self) -> Result<()> {
+        if self.file_key().is_some() && self.read_transaction()?.is_some() {
+            let _writer = Writer::acquire(&self.home)?;
+            self.recover_locked()?;
+        }
+        Ok(())
+    }
+
+    fn plan<T>(&mut self, file: File, data: T) -> Result<Plan<T>> {
+        let prior: Option<Value> = self.read_for_change(file)?;
+        let before = self.signed.newest(file).unwrap_or_default();
+        let after = before.checked_add(1)
+            .ok_or_else(|| Error::refused(409, "The vault's generation is out of range."))?;
+        Ok(Plan { before, before_hash: prior.as_ref().map(digest), after, data })
+    }
+
+    /// Verify *every* affected generation before any backend side effects.
+    /// An intent recovered at its target is a retry, not a new generation.
+    fn verify_plan<T: Serialize>(&mut self, file: File, plan: &Plan<T>) -> Result<bool> {
+        let current: Option<Value> = self.read_for_change(file)?;
+        let generation = self.signed.newest(file).unwrap_or_default();
+        if plan.before.checked_add(1) != Some(plan.after) {
+            return Err(Error::refused(409, "Invalid vault transaction generation."));
+        }
+        let target = serde_json::to_value(&plan.data)
+            .map_err(|_| Error::refused(503, "Couldn't encode the vault's metadata."))?;
+        if generation == plan.after && current.as_ref() == Some(&target) {
+            return Ok(true);
+        }
+        if generation == plan.before && current.as_ref().map(digest) == plan.before_hash {
+            return Ok(false);
+        }
+        Err(Error::refused(409, "The kept vault transaction conflicts with newer metadata."))
+    }
+
+    fn publish_plan<T: Serialize>(&mut self, file: File, plan: &Plan<T>, applied: bool) -> Result<()> {
+        if applied {
+            self.signed.seal(file)?;
+        } else {
+            let key = self.require_file_key()?;
+            self.signed.publish_generation(file, &key, plan.after, &plan.data)?;
+        }
+        if let Backend::Keychain(store) = &mut self.backend {
+            store.remember(file, plan.after)?;
+        }
+        Ok(())
+    }
+
+    fn apply_transaction(&mut self, transaction: &Transaction) -> Result<()> {
+        let items = transaction.items.as_ref().map(|plan| self.verify_plan(File::Items, plan)).transpose()?;
+        let grants = transaction.grants.as_ref().map(|plan| self.verify_plan(File::Grants, plan)).transpose()?;
+        let pause = transaction.pause.as_ref().map(|plan| self.verify_plan(File::Paused, plan)).transpose()?;
+        if transaction.values.is_some() && items.is_none() {
+            return Err(Error::refused(409, "The kept vault transaction has no item metadata."));
+        }
+        // Values precede their references; removal follows both durable
+        // signed records. Replay repeats the same value operation and exact
+        // generations, never overwrites newer signed records.
+        if let Some((plan, applied)) = transaction.pause.as_ref().zip(pause) {
+            self.publish_plan(File::Paused, plan, applied)?;
+        }
+        if let Some(ValueChange::Put { id, values }) = &transaction.values {
+            self.put_values(id, values)?;
+        }
+        if let Some((plan, applied)) = transaction.items.as_ref().zip(items) {
+            self.publish_plan(File::Items, plan, applied)?;
+        }
+        if let Some((plan, applied)) = transaction.grants.as_ref().zip(grants) {
+            self.publish_plan(File::Grants, plan, applied)?;
+        }
+        if let Some(ValueChange::Remove { id }) = &transaction.values {
+            self.delete_values(id)?;
+        }
+        files::remove_file_synced(&self.home.join(TRANSACTION))
+            .map_err(|error| Error::disk("Couldn't retire the vault transaction.", error))
+    }
+
     fn read<T: serde::de::DeserializeOwned>(&mut self, file: File) -> Result<Option<T>> {
         let key = self.file_key();
         self.signed.read(file, key.as_ref())
     }
 
-    fn write(&mut self, file: File, value: &impl Serialize) -> Result<()> {
-        let key = self.file_key().ok_or_else(|| if self.on_host() {
-            Error::refused(503, "Kuvo Code on this Mac didn't give its vault its key. Quit Kuvo Code and open it again.")
-        } else {
-            Error::refused(423, super::LOCKED)
-        })?;
-        let generation = self.signed.write(file, &key, value)?;
-        if let Backend::Keychain(store) = &mut self.backend {
-            store.remember(file, generation);
-        }
-        Ok(())
-    }
-
     pub fn items(&mut self) -> Result<Vec<Item>> {
+        self.recover_if_pending()?;
         Ok(self.read(File::Items)?.unwrap_or_default())
     }
 
@@ -209,74 +404,90 @@ impl Vault {
     }
 
     pub fn add(&mut self, mut given: Map<String, Value>, now: u64) -> Result<Item> {
-        if !self.signed.exists(File::Paused) {
-            let _writer = Writer::acquire(&self.home)?;
-            if !self.signed.exists(File::Paused) {
-                self.write(File::Paused, &Pause::default())?;
+        let _writer = Writer::acquire(&self.home)?;
+        self.recover_locked()?;
+        let roster: Option<Vec<Item>> = self.read_for_change(File::Items)?;
+        if roster.is_none() && !self.on_host() {
+            match std::fs::read_dir(self.home.join("box/vault/values")) {
+                Ok(mut entries) => {
+                    if entries.next().is_some() { return Err(Error::refused(409, TAMPERED)); }
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+                Err(error) => return Err(Error::disk("Couldn't read the vault's values.", error)),
             }
         }
-        let mut item = Item::new(&given, &self.items()?, now)?;
+        let mut current = roster.unwrap_or_default();
+        let pause: Option<Pause> = self.read_for_change(File::Paused)?;
+        let pause = if pause.is_none() {
+            if !current.is_empty() { return Err(Error::refused(409, TAMPERED)); }
+            Some(self.plan(File::Paused, Pause::default())?)
+        } else { None };
+        let mut item = Item::new(&given, &current, now)?;
         let mut values = Values::new();
         items::merge(&mut values, items::changes(given.remove("values"), false)?);
         item.fields = values.keys().cloned().collect();
-        self.put_values(&item.id, &values)?;
-        let _writer = Writer::acquire(&self.home)?;
-        let mut current = self.items()?;
         current.push(item.clone());
-        self.write(File::Items, &current)?;
+        let transaction = Transaction { items: Some(self.plan(File::Items, current)?), pause,
+            values: Some(ValueChange::Put { id: item.id.clone(), values }), ..Default::default() };
+        self.start_transaction(&transaction)?;
         Ok(item)
     }
 
     pub fn change(&mut self, id: &str, mut given: Map<String, Value>, now: u64) -> Result<Item> {
         check_id(id)?;
-        let current = self.items()?;
-        let previous = current
-            .iter()
-            .find(|item| item.id == id)
-            .ok_or_else(missing)?;
+        let _writer = Writer::acquire(&self.home)?;
+        self.recover_locked()?;
+        let mut current: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
+        let previous = current.iter().find(|item| item.id == id).ok_or_else(missing)?.clone();
         let mut item = previous.clone().apply(&given, &current, now)?;
         let changes = items::changes(given.remove("values"), true)?;
+        let mut edit = None;
         if !changes.is_empty() {
-            let mut values = self.values(id)?;
+            let mut values = self.backend_values(id)?;
+            if previous.fields.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>()
+                != values.keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>()
+            {
+                return Err(Error::refused(409, "This item's stored values don't match its metadata."));
+            }
             items::merge(&mut values, changes);
-            self.put_values(id, &values)?;
             item.fields = values.keys().cloned().collect();
+            edit = Some(ValueChange::Put { id: id.into(), values });
         }
-        let _writer = Writer::acquire(&self.home)?;
-        let mut current = self.items()?;
-        if let Some(kept) = current.iter_mut().find(|item| item.id == id) {
-            let used = kept.used;
-            *kept = item.clone();
-            kept.used = used;
-        }
-        self.write(File::Items, &current)?;
+        *current.iter_mut().find(|kept| kept.id == id).expect("known item") = item.clone();
+        let transaction = Transaction { items: Some(self.plan(File::Items, current)?), values: edit, ..Default::default() };
+        self.start_transaction(&transaction)?;
         Ok(item)
     }
 
     pub fn remove(&mut self, id: &str) -> Result<Item> {
         check_id(id)?;
-        let item = self.item(id)?.ok_or_else(missing)?;
-        self.delete_values(id)?;
         let _writer = Writer::acquire(&self.home)?;
-        let mut items = self.items()?;
+        self.recover_locked()?;
+        let mut items: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
+        let item = items.iter().find(|item| item.id == id).cloned().ok_or_else(missing)?;
         items.retain(|item| item.id != id);
-        self.write(File::Items, &items)?;
-        let mut grants = self.grants()?;
+        let mut grants: Vec<Grant> = self.read_for_change(File::Grants)?.unwrap_or_default();
         grants.retain(|grant| grant.item != id);
-        self.write(File::Grants, &grants)?;
+        let transaction = Transaction { items: Some(self.plan(File::Items, items)?),
+            grants: Some(self.plan(File::Grants, grants)?),
+            values: Some(ValueChange::Remove {id: id.into()}), ..Default::default() };
+        self.start_transaction(&transaction)?;
         Ok(item)
     }
 
     pub fn note_used(&mut self, id: &str, now: u64) -> Result<()> {
         let _writer = Writer::acquire(&self.home)?;
-        let mut items = self.items()?;
+        self.recover_locked()?;
+        let mut items: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
         if let Some(item) = items.iter_mut().find(|item| item.id == id) {
             item.used = Some(now);
         }
-        self.write(File::Items, &items)
+        let transaction = Transaction { items: Some(self.plan(File::Items, items)?), ..Default::default() };
+        self.start_transaction(&transaction)
     }
 
     pub fn grants(&mut self) -> Result<Vec<Grant>> {
+        self.recover_if_pending()?;
         Ok(self.read(File::Grants)?.unwrap_or_default())
     }
 
@@ -289,8 +500,10 @@ impl Vault {
     ) -> Result<Vec<Grant>> {
         check_id(id)?;
         let _writer = Writer::acquire(&self.home)?;
-        self.item(id)?.ok_or_else(missing)?;
-        let mut grants = self.grants()?;
+        self.recover_locked()?;
+        let items: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
+        items.iter().find(|item| item.id == id).ok_or_else(missing)?;
+        let mut grants: Vec<Grant> = self.read_for_change(File::Grants)?.unwrap_or_default();
         grants.retain(|grant| grant.item != id || grant.who != who);
         if let Some(how) = how {
             grants.push(Grant {
@@ -300,7 +513,8 @@ impl Vault {
                 at: now,
             });
         }
-        self.write(File::Grants, &grants)?;
+        let transaction = Transaction { grants: Some(self.plan(File::Grants, grants.clone())?), ..Default::default() };
+        self.start_transaction(&transaction)?;
         Ok(grants)
     }
 
@@ -323,7 +537,8 @@ impl Vault {
 
     pub fn set_paused(&mut self, paused: bool, who: Option<&str>, why: &str) -> Result<()> {
         let _writer = Writer::acquire(&self.home)?;
-        let mut now: Pause = self.read(File::Paused)?.unwrap_or_default();
+        self.recover_locked()?;
+        let mut now: Pause = self.read_for_change(File::Paused)?.unwrap_or_default();
         if let Some(who) = who.filter(|who| !who.is_empty()) {
             let bots = now.bots.get_or_insert_with(BTreeMap::new);
             if paused {
@@ -334,10 +549,12 @@ impl Vault {
         } else {
             now.all = Some(paused);
         }
-        self.write(File::Paused, &now)
+        let transaction = Transaction { pause: Some(self.plan(File::Paused, now)?), ..Default::default() };
+        self.start_transaction(&transaction)
     }
 
     pub fn paused_for(&mut self, bot: Option<&str>, root: Option<&str>) -> Result<Option<String>> {
+        self.recover_if_pending()?;
         if let Backend::Keychain(store) = &self.backend
             && let Some(why) = store.waiting()
         {
@@ -366,6 +583,7 @@ impl Vault {
     }
 
     pub fn state(&mut self, agents: bool) -> Result<State> {
+        self.recover_if_pending()?;
         let pause = self.pause()?;
         Ok(State {
             made: self.made(),
@@ -387,4 +605,82 @@ impl Vault {
 
 pub(crate) fn missing() -> Error {
     Error::refused(404, "That item isn't in this vault.")
+}
+
+#[cfg(test)]
+mod durability_scenarios {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn vault_replays_values_and_metadata_after_interrupted_transaction() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let mut vault = Vault::open(root, false, super::super::helper::Launch::default());
+        let key = vault.make().unwrap();
+        let given = json!({"kind":"login","name":"First","sites":["example.test"],"values":{"password":"initial"}});
+        let item = vault.add(given.as_object().unwrap().clone(), 1).unwrap();
+        let mut replacement = item.clone();
+        replacement.fields = vec!["token".into()];
+        let transaction = Transaction {
+            items: Some(vault.plan(File::Items, vec![replacement]).unwrap()),
+            values: Some(ValueChange::Put {
+                id: item.id.clone(),
+                values: BTreeMap::from([("token".into(), Secret::new("changed".into()))]),
+            }),
+            ..Default::default()
+        };
+        // Exact cut: the encrypted intent and new values are durable, but
+        // the signed item index still names the old fields.
+        {
+            let _writer = Writer::acquire(root).unwrap();
+            vault.keep_transaction(&transaction).unwrap();
+            let Some(ValueChange::Put { id, values }) = &transaction.values else { unreachable!() };
+            vault.put_values(id, values).unwrap();
+        }
+        let old_intent = std::fs::read(root.join(TRANSACTION)).unwrap();
+        assert!(!old_intent.windows(7).any(|part| part == b"changed"));
+        drop(vault);
+        let mut restarted = Vault::open(root, false, super::super::helper::Launch::default());
+        assert!(restarted.unlock(key.expose()));
+        let visible = restarted.items().unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].fields, ["token"]);
+        let values = restarted.values(&item.id).unwrap();
+        assert_eq!(values.len(), 1);
+        assert_eq!(values["token"].expose(), "changed");
+        assert!(!root.join(TRANSACTION).exists());
+        assert_eq!(restarted.signed.newest(File::Items), Some(2));
+
+        // A resurrected old intent must never overwrite a later confirmed edit.
+        restarted.change(&item.id, json!({"name":"Later edit"}).as_object().unwrap().clone(), 3).unwrap();
+        let index = root.join("box/vault/items.json");
+        let later_index = std::fs::read(&index).unwrap();
+        files::write_secret(&root.join(TRANSACTION), &old_intent).unwrap();
+        assert!(restarted.items().is_err());
+        assert_eq!(std::fs::read(&index).unwrap(), later_index);
+        files::remove_file_synced(&root.join(TRANSACTION)).unwrap();
+        assert_eq!(restarted.item(&item.id).unwrap().unwrap().name, "Later edit");
+
+        // Exact cut after the item and grants stopped referring to the
+        // values, but before reclaim. Restart completes the deletion.
+        {
+            let _writer = Writer::acquire(root).unwrap();
+            let remove = Transaction { items: Some(restarted.plan(File::Items, vec![]).unwrap()),
+                grants: Some(restarted.plan(File::Grants, vec![]).unwrap()),
+                values: Some(ValueChange::Remove {id: item.id.clone()}), ..Default::default() };
+            restarted.keep_transaction(&remove).unwrap();
+            restarted.publish_plan(File::Items, remove.items.as_ref().unwrap(), false).unwrap();
+            restarted.publish_plan(File::Grants, remove.grants.as_ref().unwrap(), false).unwrap();
+        }
+        drop(restarted);
+        let mut again = Vault::open(root, false, super::super::helper::Launch::default());
+        assert!(again.unlock(key.expose()));
+        assert!(again.items().unwrap().is_empty());
+        assert!(again.grants().unwrap().is_empty());
+        assert_eq!(again.signed.newest(File::Items), Some(4));
+        assert_eq!(again.signed.newest(File::Grants), Some(1));
+        assert!(!root.join("box/vault/values").join(&item.id).exists());
+        assert!(!root.join(TRANSACTION).exists());
+    }
 }

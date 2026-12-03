@@ -111,6 +111,38 @@ impl Writer {
         });
     }
 
+    async fn note_arguments(&self, mut args: Value) -> Result<Value, Refusal> {
+        let edit = args.get("edit_note");
+        let delete = args.get("delete_note");
+        if edit.is_none() && delete.is_none() {
+            super::notes::validate(&args)?;
+            return Ok(args);
+        }
+        if edit.is_some() && delete.is_some() || args.as_object().is_none_or(|fields| {
+            fields.keys().any(|key| !matches!(key.as_str(), "item" | "edit_note" | "delete_note" | "note"))
+        }) || delete.is_some() && args.get("note").is_some() {
+            return Err(bad("Edit or delete one note at a time, separately from other item changes."));
+        }
+        let number = edit.or(delete).and_then(Value::as_u64)
+            .filter(|number| *number > 0)
+            .ok_or_else(|| bad("Name the note by its number in queue_show."))?;
+        let reference = self.tool_item_reference(&args["item"])?;
+        let detail = self.reads.item_for_tool(reference).await?;
+        let item = &detail["item"];
+        let id = store::array(item.get("notes")).iter().find(|note| note["number"].as_u64() == Some(number))
+            .and_then(|note| note["id"].as_str())
+            .ok_or_else(|| bad("That note isn't there any more. Read the item again."))?;
+        let editing = edit.is_some();
+        let change = if editing {
+            json!({"id":id,"text":args["note"]})
+        } else {
+            json!({"id":id})
+        };
+        args = json!({"item":item["id"]});
+        args[if editing { "noteEdit" } else { "noteDelete" }] = change;
+        Ok(args)
+    }
+
     pub(super) async fn run_tool(
         &self,
         name: &str,
@@ -143,6 +175,11 @@ impl Writer {
                     .join(", ")
             )));
         }
+        let args = if name == "queue_update" {
+            self.note_arguments(args).await?
+        } else {
+            args
+        };
         // Another computer is the main: it makes the change (#5340).
         if let Some(answer) = self.tool_to_main(name, &args, &caller, operation.as_deref()).await? {
             return Ok(answer);
@@ -301,7 +338,7 @@ impl Writer {
             let _guard = guard;
             let now = Timestamp::now().as_millisecond();
             let (all, compaction) = writer.changes(now)?;
-            if let Some(kept) = operation.as_deref().and_then(|operation| receipt::kept(&all, operation)) {
+            if let Some(kept) = operation.as_deref().map(|operation| receipt::kept(&writer.store, &all, operation)).transpose()?.flatten() {
                 compaction.finish(&writer, now)?;
                 return Ok(kept);
             }
@@ -363,8 +400,8 @@ impl Writer {
             let item = Item::read(&owner, &row).expect("new GitHub queue item");
             row["mentionIndex"] = json!(Index::rebuild(&writer.refs.mentions, &item, &all, None));
             writer.document(&mut docs, &owner, now)?.items.push(row);
-            docs.remove(&owner).expect("new item's queue").save(&writer.store).map_err(storage_refusal)?;
             published.commit();
+            docs.remove(&owner).expect("new item's queue").save(&writer.store).map_err(storage_refusal)?;
             for document in docs.into_values() {
                 document.save(&writer.store).map_err(storage_refusal)?;
             }
@@ -563,10 +600,7 @@ impl Writer {
                     ),
                     20_000,
                 );
-                let mut notes = item.notes.clone();
-                notes.push(json!({"at":now,"by":who,"text":text}));
-                notes.drain(..notes.len().saturating_sub(200));
-                row["notes"] = notes.into();
+                super::append_note(&mut row, json!({"at":now,"by":who,"text":text}));
             }
         }
         Ok(row)

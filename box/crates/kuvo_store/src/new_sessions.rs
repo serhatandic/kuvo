@@ -32,22 +32,34 @@ pub struct NewSessions {
 
 /// As kept here (nothing kept, or unreadable: nothing chosen).
 pub fn read(home: &Path) -> NewSessions {
-    super::files::text_of(&home.join(FILE))
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    read_for_change(home).unwrap_or_default()
+}
+
+/// Absent settings have defaults; unreadable settings must not be overwritten by an edit.
+pub fn read_for_change(home: &Path) -> io::Result<NewSessions> {
+    match super::files::read(&home.join(FILE))? {
+        Some(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+        None => Ok(NewSessions::default()),
+    }
 }
 
 /// Keeps `chosen` here (nothing chosen takes the file away).
 pub fn write(home: &Path, chosen: &NewSessions) -> io::Result<()> {
     let file = home.join(FILE);
     if chosen == &NewSessions::default() {
-        return match std::fs::remove_file(&file) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        };
+        return super::files::remove_file_synced(&file);
     }
     let text = serde_json::to_string_pretty(chosen).map_err(io::Error::other)?;
     super::files::write_atomic(&file, text.as_bytes())
+}
+
+/// Change one default under the same writer lock; unreadable records stay untouched.
+pub fn change(home: &Path, edit: impl FnOnce(&mut NewSessions)) -> io::Result<()> {
+    super::files::create_private_dirs(&home.join("box"))?;
+    let _guard = super::locks::file_lock(&home.join("box/.new-sessions.lock"))?;
+    let mut chosen = read_for_change(home)?;
+    edit(&mut chosen);
+    write(home, &chosen)
 }
 
 /// The model's thinking level for `level`, of the ones it offers (`efforts`, least first): the
@@ -98,6 +110,9 @@ pub fn change_approvals<T>(home: &Path, change: impl FnOnce(&mut Map<String, Val
     if kept != before {
         let text = serde_json::to_string_pretty(&kept).map_err(io::Error::other)?;
         super::files::write_secret(&file, text.as_bytes())?;
+    } else if super::files::read(&file)?.is_some() {
+        // An equal value may be a retry after a failed publication barrier.
+        super::files::seal_file(&file)?;
     }
     Ok(made)
 }
@@ -125,6 +140,18 @@ pub fn forget_mode(home: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_defaults_are_not_replaced_by_an_edit() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(FILE);
+        super::super::files::write_atomic(&file, b"{unreadable").unwrap();
+        assert!(change(home.path(), |chosen| chosen.agent = Some("codex-cli".into())).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"{unreadable");
+        write(home.path(), &NewSessions { agent: Some("codex-cli".into()), thinking: Some("high".into()) }).unwrap();
+        change(home.path(), |chosen| chosen.thinking = Some("low".into())).unwrap();
+        assert_eq!(read(home.path()), NewSessions { agent: Some("codex-cli".into()), thinking: Some("low".into()) });
+    }
 
     #[test]
     fn chosen_is_kept_and_nothing_chosen_takes_the_file_away() {

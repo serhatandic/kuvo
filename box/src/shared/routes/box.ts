@@ -1,6 +1,7 @@
 // The box itself (PROTOCOL.md, "This computer's box" and "Updates"): what it is and runs, its
 // updates, the phones paired with it, whether you're at a computer, and who `&` can name.
 
+import { COMPUTER_SANDBOX } from "./account";
 import { FEATURES } from "../features";
 import { any, bool, BYTES, type Infer, list, literal, map, NOTHING, nullable, number, object, oneOf, type RouteShape, string, words } from "../shape";
 import { PENDING_COMPUTERS } from "./list-computers";
@@ -189,7 +190,7 @@ export const BOX_APP = object({
 /** One of an account's rings as `kuvo/box/at-work` says it: how much of its window is gone (0 to 1),
  * and how close that is (`calm`, `near`, `over`); the card tone (`calm`, `warning`, `danger`,
  * `unknown`) and formatted reset time, when known. */
-const AT_WORK_RING = object({ used: number, level: string, "tone?": string, "reset?": string });
+const AT_WORK_RING = object({ used: number, level: string, "tone?": string, "reset?": string, "state?": string, "readAt?": number, "freshUntil?": number });
 
 /** An account's rings, by its service's id and its name as the box names it; its card tone
  * and the reset of the ring needing attention (short first on equal tone), when known. */
@@ -203,7 +204,7 @@ const AT_WORK_ACCOUNT = object({ service: string, title: string, "short?": AT_WO
  * signed in there. */
 const AT_WORK_COMPUTER = object({
   key: string, name: string, kind: words("mac", "machine"), "here?": literal(true), reach: words("connected", "connecting", "away"),
-  "working?": number, sessions: list(object({ id: string, "title?": string, "project?": string, "bot?": string })),
+  "working?": number, sessions: list(object({ id: string, "title?": string, "project?": string, "bot?": string, "botId?": string, "agent?": string, "since?": number, "waiting?": bool })),
   "waiting?": number, asking: list(object({ id: string, "title?": string, "project?": string, "bot?": string, "asks?": string })),
   rings: list(AT_WORK_ACCOUNT),
 });
@@ -220,7 +221,7 @@ const AT_WORK_COMPUTER = object({
 export const AT_WORK = object({
   applies: bool,
   working: number,
-  sessions: list(object({ id: string, "title?": string, "project?": string, "bot?": string })),
+  sessions: list(object({ id: string, "title?": string, "project?": string, "bot?": string, "botId?": string, "agent?": string, "since?": number, "waiting?": bool })),
   asking: list(object({ id: string, "title?": string, "project?": string, "bot?": string, "asks?": string })),
   waiting: object({ sessions: number, bots: number, queue: number }),
   background: number,
@@ -477,11 +478,12 @@ export const LISTED_COMPUTER = object({
   title: string, reachTitles: map(string), "detail?": string, "notice?": object({ title: string, detail: string }), "settingsNotice?": object({ title: string, detail: string }), "workingTitle?": string,
   reach: words("connected", "connecting", "away"),
   "version?": string, "kuvo?": string, "engine?": string, "system?": string, "features?": list(string), "compatibility?": COMPATIBILITY,
+  "systemType?": words("mac", "linux", "windows", "unknown"), "lastSeen?": number, "sandbox?": COMPUTER_SANDBOX,
   // How its coding agents stand, as it says (PROTOCOL.md, "The coding agents' state"): a fact, not
   // words to show.
   "agents?": object({ state: words("running", "restarting", "down"), "why?": string }),
   via: words("here", "relay"), "address?": string, "relay?": string, "ssh?": list(string), "sshDistro?": string, "wsl?": WSL_FACTS,
-  "working?": number, "atWork?": list(object({ id: string, "title?": string, "project?": string, "bot?": string })), limits: list(string), limitServices: list(object({ id: string, title: string })),
+  "working?": number, "atWork?": list(object({ id: string, "title?": string, "project?": string, "bot?": string, "botId?": string, "agent?": string, "since?": number, "waiting?": bool })), limits: list(string), limitServices: list(object({ id: string, title: string })),
   actions: list(COMPUTER_ACTION),
   "update?": COMPUTER_UPDATE,
   "fleetUpdate?": FLEET_UPDATE,
@@ -494,8 +496,11 @@ export const LISTED_COMPUTER = object({
   // `trying` (its next try is under way); `tries` so far. The row's `title` and `detail` say it.
   "joining?": object({ state: words("starting", "waiting", "trying"), reason: words("busy", "failed"), since: number, "tries?": number, "next?": number }),
 });
+const LISTED_COMPUTER_NAME = object({ key: string, name: string });
 const WIPE_NEXT_ACTION = words("choose-export", "revise-export", "cancel-wipe");
-export const COMPUTERS = object({ "fleetUpdate?": FLEET_SUMMARY,
+export const COMPUTERS = object({ "fleetUpdate?": FLEET_SUMMARY, "mainComputer?": string, "offerSandbox?": bool,
+  // Computers' single setup-wide update indicator; the older per-computer update fields remain for older clients only.
+  "setupUpdate?": object({ state: words("up-to-date", "ready", "updating", "needs-attention", "unknown"), "version?": string, away: list(LISTED_COMPUTER_NAME), behind: list(LISTED_COMPUTER_NAME) }),
   // Machines this box is bringing in that aren't among `computers` yet, each with its `joining`.
   "joining?": list(LISTED_COMPUTER),
   "wipePending?": list(object({ key: string, name: string, operation: string, "error?": string, "nextAction?": WIPE_NEXT_ACTION, "unresolved?": list(string) })),

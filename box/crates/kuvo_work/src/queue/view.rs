@@ -747,12 +747,17 @@ pub(super) fn detail(
     );
     let index = item.saved.get("mentionIndex").unwrap_or(&Value::Null);
     row["body"] = json!(item.body);
+    let mut notes = item.notes.clone();
+    super::items::notes::identify(
+        &item.id,
+        &mut notes,
+        item.saved.get("noteSequence").and_then(Value::as_u64).unwrap_or(0),
+    );
     row["notes"] = json!(
-        item.notes
-            .iter()
+        notes
+            .into_iter()
             .enumerate()
-            .map(|(at, note)| {
-                let mut note = note.clone();
+            .map(|(at, mut note)| {
                 note["mentions"] = json!(bound_mentions(&index["notes"][at]));
                 note
             })
@@ -765,6 +770,9 @@ pub(super) fn detail(
     row["itemRelations"] = json!(related::once(refs::relations(item, all, far)));
     row["bodyMentions"] = json!(bound_mentions(&index["body"]));
     row["canLinkItems"] = (item.removed.is_none() && row.get("handing").is_none()).into();
+    row["canEditNotes"] = (item.removed.is_none()
+        && row.get("handing").is_none()
+        && item.saved.get("waitingFixed") != Some(&Value::Bool(true))).into();
     json!({"item": row})
 }
 

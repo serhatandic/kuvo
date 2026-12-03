@@ -8,6 +8,7 @@ pub(super) fn advertised(
     // Advertise only the capabilities actually implemented.
     let mut features = vec![
         "info",
+        super::account_plans::FEATURE,
         "line",
         "engine.restart",
         "box.backups.status",
@@ -19,6 +20,7 @@ pub(super) fn advertised(
         "help",
         kuvo_setup::ANALYTICS_FEATURE,
         kuvo_setup::INSTRUCTIONS_FEATURE,
+        kuvo_setup::WHATS_NEW_FEATURE,
         super::found::FEATURE,
     ];
     features.push("browser");
@@ -187,6 +189,7 @@ pub(super) fn advertised(
         "sessions.needsYou",
         "sessions.read",
         "sessions.read.project",
+        kuvo_protocol::session_unread::FEATURE,
         "sessions.start",
         "sessions.start.empty",
         "waiting",
@@ -229,6 +232,7 @@ pub(super) fn advertised(
         "work-queue.edit",
         "work-queue.preferences",
         "work-queue.lifecycle",
+        "work-queue.notes.edit",
     ]);
     // move protocol (kuvo_peers/moves/listing.rs and transfer).
     features.extend(["moves", "moves.check", "moves.two-computers"]);

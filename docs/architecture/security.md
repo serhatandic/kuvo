@@ -12,7 +12,7 @@ container caps, backups) live in `relay/nginx/`, `account/nginx/` and the compos
 | **Health** (`/health`) | Anyone: polling | Little | Answers `ok`, no state; nginx rate limit. |
 | **Account service** (`account/`, `api.kuvo.run`) | Anyone: code guessing, mail bombing, waitlist spam, forged or replayed webhooks; a stolen admin key | Accounts, sessions, payments state, people's emails | 8-character codes, 5 wrong tries, 10 minutes (`account/src/crypto.ts:16`, `account/src/signin.ts:12-14`); per-email, per-inbox-a-day and per-IP limits (`account/src/rate-limits.ts:10-19`); sessions stored hashed (`account/src/sessions.ts:34`); Creem webhooks HMAC-checked, repeats ignored, state only read back from Creem, one read-back per subscription at a time (`account/src/creem.ts:195`, `account/src/billing.ts:432`); admin by a constant-time bearer key (`account/src/app.ts:74`); 64 KB bodies, JSON only as JSON (`account/src/http.ts:7`, `account/src/app.ts:62`); nginx: Cloudflare only, per-route limits (`account/nginx/kuvo-account.conf`). Mail goes out through Resend from `mail.kuvo.run`. |
 | **The server** (one VPS, shared with other production apps) | Anyone: floods at its address, scans; anyone who breaks into one container | The other apps; every service's data | SSH only over the VPN. Each Kuvo service in its own container: no capabilities, no new privileges, read-only root, capped CPU, memory and processes, no host port (`relay/docker-compose.yml`, `account/docker-compose.yml`). Account database backed up daily, age-encrypted, off the machine. |
-| **Each computer's box** (Rust, `box/crates/`) | Someone with a join code or a pairing link; someone on the network path of an SSH add; someone who controls the update feed; a local process | Everything on that computer, and the setup | Join codes: 192-bit, only the hash kept, 15 minutes (`box/crates/kuvo_setup/src/installer.rs:64,175`). Pairing: a box answers only keys it paired (`box/crates/kuvo_peers/src/session.rs:293`). SSH add: a new host's fingerprint shown and trusted only on the person's word, a changed key refused (`box/crates/kuvo_setup/src/ssh/connect.rs:146-170`). Updates: Ed25519 over the manifest with a pinned key (`box/crates/kuvo_keeper/src/manifest.rs:16,111-133`), every file by SHA-256 (`box/crates/kuvo_keeper/src/staging.rs:109`), only a newer version taken, from the feed or a peer (`box/crates/kuvo-box/src/updates.rs:764,874`). The app's line: loopback only (`box/crates/kuvo_server/src/resident.rs:74`), a constant-time token in a private file (`box/crates/kuvo_server/src/local.rs:173`), 64 MB bodies (`:40`). Paired devices reach routes only under a pairing that's still current (`box/crates/kuvo_peers/src/session.rs:293`); computers' mail opens only with a roster key (`box/crates/kuvo_peers/src/relay.rs:619`). |
+| **Each computer's box** (Rust, `box/crates/`) | Someone with a join code or a pairing link; someone on the network path of an SSH add; someone who controls the update feed; a local process | Everything on that computer, and the setup | Join codes: 192-bit, only the hash kept, 15 minutes (`box/crates/kuvo_setup/src/installer.rs:64,175`). Pairing: a box answers only keys it paired (`box/crates/kuvo_peers/src/session.rs:293`). SSH add: a new host's fingerprint shown and trusted only on the person's word, a changed key refused (`box/crates/kuvo_setup/src/ssh/connect.rs:146-170`). Updates: Ed25519 over the manifest with pinned keys (`box/crates/kuvo_keeper/src/manifest.rs:16,111-133`), every file by SHA-256 (`box/crates/kuvo_keeper/src/staging.rs:109`), only a newer version taken, from the feed or a peer (`box/crates/kuvo-box/src/updates.rs:764,874`). The app's line: loopback only (`box/crates/kuvo_server/src/resident.rs:74`), a constant-time token in a private file (`box/crates/kuvo_server/src/local.rs:173`), 64 MB bodies (`:40`). Paired devices reach routes only under a pairing that's still current (`box/crates/kuvo_peers/src/session.rs:293`); computers' ordinary mail requires the roster address and its matching key (`box/crates/kuvo_peers/src/relay.rs`). |
 | **Paid VMs** (#5065, being designed) | A customer: from inside their own VM | Other customers' VMs, the control service, the relay host | Nothing yet: see the gaps. |
 | **Website and downloads** (`www.kuvo.run` on Vercel; downloads from GitHub Releases) | Someone who takes over the GitHub or Vercel account, or the domain | Everyone who installs | Account security of those three; the box's own updates are separately signed (above). |
 
@@ -28,7 +28,7 @@ container caps, backups) live in `relay/nginx/`, `account/nginx/` and the compos
 | 12 | Account restore copied the database in as root; the service (uid 1000) couldn't write it | Low | Restore as the container's user; drilled in `account/test/ops.test.ts` | Done |
 | 13 | Box: SSH add trusts a new host's key on first use | Low | Already so: `accept-new` only probes into a scratch file; the add shows the fingerprint and waits for Trust (conformance `ssh-adding`) | Done |
 | 14 | Box: the app's line read a whole body with no size cap; needs the token | Low | 64 MB, refused with why (413) before or while reading | Done; the TypeScript box has it too (`box/src/link/server/serve.ts:57`), until 0.8 |
-| 15 | Updates: one pinned signing key for every computer | Medium | A second, offline key pinned now (below) | Designed; the code waits for the update rehearsal's `kuvo_keeper` work |
+| 15 | Updates: one pinned signing key for every computer | Medium | A second, offline key pinned now (below) | Code ready; offline public key must be filled before release |
 | 16 | Paid VMs: nothing yet keeps one customer's VM from another's, the control service or the relay host; VMs egressing through the relay host's address would share one per-address limit and be exempt from the setup limit (`LEASE_RELAY_HOST_IPS`) | High (design) | Each VM in its own network with no route to the others or to the control service's private side; egress through addresses not on the lease exemption list; reach the relay and account service only by their public names | Next part (#5065) |
 | 17 | Downloads: GitHub and Vercel accounts are the root of trust for a first install | Medium | Hardware-key 2FA on both, and on the domain registrar; signed or notarized installers on every system; checksums signed with the release key | Open |
 | 18 | Relay: push kinds stay open for the retired phone app | Low | Closed (user 11-28): dropped unread, never kept or answered; APNs settings gone | Done |
@@ -39,24 +39,28 @@ container caps, backups) live in `relay/nginx/`, `account/nginx/` and the compos
 | 23 | Account: a trialing subscription made a sandbox before any payment | Low | A sandbox only once Creem says `active` | Done |
 | 24 | Account: JSON was read whatever its type, so any site's form could post a join; its pages could be framed | Low | `application/json` only; pages with a strict CSP and no referrer | Done |
 | 25 | Account: sessions never expire; Turnstile is optional | Low | An idle expiry; require `TURNSTILE_SECRET` in production | User's decision |
-| 26 | Box: junk mail from an unknown address is tried against every roster key (`box/crates/kuvo_peers/src/relay.rs:619-626`): up to 65 Noise opens each, for anyone who knows the address | Low | Try the sender address's key only, or limit failed opens per sender | Open |
+| 26 | Box: junk mail from an unknown address was tried against every roster key | Low | Address-indexed lookup in `kuvo_peers/src/relay.rs`: no roster key trials for unknown addresses, one for known addresses. A released beta.1 direct enroller may have no address yet; only those keys get a shared probe at most once a second, until their address is learned. Learned addresses are removed with the enrollment. | Done |
 | 27 | Account: single opt-in (user 12-01): anyone can put a stranger's address on a list, which then gets that list's one mail (with an unsubscribe link), or the sandbox waitlist's room mail. The unsubscribe link holds the address (encoded) and is signed with `SIGNIN_SECRET` | Low | Turnstile and 10 joins per IP every 15 minutes; one mail per list; nginx keeps no log of `/v1/unsubscribe` | Accepted |
 
 ## A second update key (gap 15)
 
-Every box pins one Ed25519 key (`UPDATE_KEY`, `box/crates/kuvo_keeper/src/manifest.rs:16`) and
-hands only it to `SignedRelease::verify`, which already takes a list. Lose or leak that key, and a
-new one reaches computers only through a release the old one signed, or a reinstall by hand.
+Every Rust box checks a list of pinned Ed25519 keys (`UPDATE_KEYS`,
+`box/crates/kuvo_keeper/src/manifest.rs`). An empty `OFFLINE_UPDATE_KEY` slot is not a trusted key;
+fill it with the user's offline public key before 0.8 ships. Lose or leak the release key, and the
+offline key lets a newer release replace it without a reinstall.
 
 - **The key:** the user makes a second key on a computer that never goes online (or a hardware
   key), keeps the private half offline in two places, and hands over only the public half.
-- **Pinning:** `UPDATE_KEYS = [release key, offline key]` replaces `UPDATE_KEY` in every verify
-  (`kuvo_keeper`: `manifest.rs`, `prepare_command.rs`, `staging.rs`, `fleet.rs`; `kuvo-box`:
-  `install_*.rs`, `main.rs`, `updates.rs`). The envelope names its key, so the feed is unchanged.
-  Tests sign with throwaway keys.
+- **Pinning:** all Rust release verification paths use the same pins, including offline media,
+  repair, the feed, peer offers and SSH installation. The envelope names its key, so the feed is
+  unchanged. Tests sign with throwaway keys. The frozen TypeScript bridge keeps its original key;
+  finish the switch to Rust using that key before relying on offline rotation.
 - **Use:** releases stay signed with the release key. The offline key signs only a rotation: a
   newer release pinning a new release key beside the offline key. A new offline key is pinned the
-  same way, signed by the old one.
+  same way, signed by the old one. Keep the old offline pin alongside the new one during this
+  transition: the installed release's own signature must remain verifiable for repair and SSH
+  installation. The next newer release, signed by the new offline key, removes the old pin.
+  Removing a pin is how a rotation revokes it; do not reuse a version number.
 - **Limits:** a leaked release key still works on a computer until the rotation reaches it, so a
   rotation ships at once.
 

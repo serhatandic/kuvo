@@ -183,6 +183,9 @@ impl Writer {
         };
         let people = Assignees::read(&self.store);
         let fields = self.normalize_edit(&edit, &people)?;
+        if history.missing_note(&fields) {
+            return Err(bad("That note isn't there any more. Read the item again."));
+        }
         let merged = self.revisions.merge(
             &history,
             &edit.operation,
@@ -445,8 +448,8 @@ impl Writer {
             Vec::new(),
         );
         row["offlineEdits"] = json!(history);
-        self.save_edit_row(owner, &item.id, row, now)?;
         published.commit();
+        self.save_edit_row(owner, &item.id, row, now)?;
         Ok(decision)
     }
 }

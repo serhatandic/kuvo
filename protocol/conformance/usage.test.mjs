@@ -456,6 +456,7 @@ test('engine credential plans are read with their own sign-ins and display bound
   const replies={
     '/chatgpt':{plan_type:'plus',rate_limit:{primary_window:{used_percent:30,limit_window_seconds:18000,reset_at:reset}},credits:{has_credits:true,balance:'821.9'},rate_limit_reset_credits:{available_count:0}},
     '/grok':{config:{currentPeriod:{start:new Date(now-3*86400000).toISOString(),end:new Date(now+4*86400000).toISOString()},creditUsagePercent:64}},
+    '/grokSettings':{subscription_tier_display:'SuperGrok Heavy'},
     '/copilot':{login:'Ada-L',copilot_plan:'individual_pro',quota_reset_date:new Date(now+86400000).toISOString(),quota_snapshots:{premium_interactions:{entitlement:300,remaining:120,percent_remaining:40}}},
     '/openrouterKey':{data:{limit:null,is_free_tier:false}},
     '/openrouterCredits':{data:{total_credits:20,total_usage:7.5}},
@@ -495,7 +496,7 @@ test('engine credential plans are read with their own sign-ins and display bound
   assert.equal(accounts.openai.plan,'Plus');
   assert.equal(accounts.openai.windows[0].used,0.3);
   assert.deepEqual(accounts.openai.extras,[{kind:'left',id:'credits',name:'Extra Usage',amount:821,unit:'credits'},{kind:'resets',id:'resets',name:'Rate Limit Resets',count:0,usable:false}]);
-  assert.equal(accounts.xai.windows[0].used,0.64);
+  assert.equal(accounts.xai.windows[0].used,0.64);assert.equal(accounts.xai.plan,'SuperGrok Heavy');
   assert.equal(accounts.xai.windows[0].minutes,10080);assert.equal(accounts.xai.windows[0].resetsAt,now+4*86400000);
   assert.deepEqual(Object.fromEntries(Object.entries(accounts).map(([id,a])=>[id,a.service])),{openai:'codex',xai:'grok','github-copilot':'copilot',openrouter:'openrouter','zai-coding-plan':'zai','opencode-go':'opencode'});
   assert.deepEqual(accounts['github-copilot'].windows[0].amount,{used:180,limit:300,unit:'requests'});
@@ -952,7 +953,12 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     for(const peer of Object.values(peers.peers))for(const account of peer.accounts){
       if(account.service==='cursor')account.plan='Free';else if(account.service==='grok')delete account.plan;else continue;
       delete account.noAllowance;for(const window of account.windows)window.used=0;
-      for(const trail of Object.values(peer.trails[account.service+'#'+account.identity]??{})){
+      const oldKey=account.service+'#'+account.identity,newKey=oldKey+'/'+account.provider;
+      // Simulate the previous cache on disk, whose trails were keyed by
+      // account instead of the separate sign-in evidence.
+      const trails=peer.trails[newKey]??peer.trails[oldKey]??{};
+      delete peer.trails[newKey];peer.trails[oldKey]=trails;
+      for(const trail of Object.values(trails)){
         trail.current.used=0;for(const sample of trail.samples)sample.used=0;
       }
     }
@@ -1127,6 +1133,31 @@ test('Insights decodes only changed SQLite transcript projections (Rust writer)'
   assert.equal(after.decoded,1);
   const view=await request(listener,'GET','kuvo/agents/api/kuvo/insights?period=7&zone=UTC');
   assert.equal(view.json.data.totals.tokens,before.json.data.totals.tokens+13);
+  // A new incomplete step advances the transcript revision but contributes no usage.
+  // It must not dirty the durable index; its completion still advances the checkpoint.
+  const pending={id:'step_pending',type:'assistant',time:{created:Date.now()},model:{providerID:'codex-cli',id:'gpt-test'},content:[]};
+  const change=(message,insert)=>{
+    const db=new DatabaseSync(transcript);
+    try{
+      const body=JSON.stringify(message);
+      if(insert)db.prepare('INSERT INTO message(position,id,body,insight) VALUES((SELECT MAX(position)+1 FROM message),?,?,?)').run(message.id,body,body);
+      else db.prepare('UPDATE message SET body=?,insight=? WHERE id=?').run(body,body,message.id);
+      return db.prepare('SELECT revision FROM insight_revision WHERE id=1').get().revision;
+    }finally{db.close();}
+  };
+  const scanned=view.json.data.coverage[0].scanned;
+  const pendingRevision=change(pending,true);
+  assert.ok(pendingRevision>newRevision);
+  await until(async()=>{
+    const r=await request(listener,'GET','kuvo/agents/api/kuvo/insights?period=7&zone=UTC');
+    return r.json.data.coverage[0].scanned>scanned&&r.json.data.totals.calls===view.json.data.totals.calls;
+  },'The incomplete step was not observed');
+  assert.equal(checkpoint().cursor.revision,newRevision,'An incomplete step unnecessarily wrote a durable checkpoint');
+  const completeRevision=change({...pending,time:{...pending.time,completed:Date.now()},tokens:{input:20,output:10,cache:{read:0,write:0}}},false);
+  await until(()=>checkpoint()?.cursor?.revision===completeRevision,'The completed step was not counted after a no-op revision');
+  const complete=await request(listener,'GET','kuvo/agents/api/kuvo/insights?period=7&zone=UTC');
+  assert.equal(complete.json.data.totals.calls,view.json.data.totals.calls+1);
+  assert.equal(complete.json.data.totals.tokens,view.json.data.totals.tokens+30);
 });
 
 test('native Claude calls replace portable estimates without counting private logs or replays', async t => {
@@ -2172,9 +2203,11 @@ test('Antigravity reads only its running profile’s owned loopback TLS server w
   assert.equal(cloudCalls.length,0);
   fs.rmSync(path.join(proc,'102'),{recursive:true});
   const stopped=await refresh(r=>r.problem?.kind==='failed');
-  assert.equal(stopped.problem.message,'Antigravity says its usage while it runs on this computer. Start a conversation with it to see it.');
+  assert.equal(stopped.problem.message,"Antigravity's usage isn't readable on this computer yet.");assert.equal(stopped.problem.reason,'no-source');
   assert.equal(cloudCalls.length,0);
   add(102,profile,'fixture-csrf',102,server.address().port);
+  // The prior OAuth source is admitted only without an agy's newer marker.
+  fs.rmSync(path.join(profile,'antigravity-acp','kuvo-sign-in.json'));
   write(path.join(profile,'antigravity-acp','acp_token.json'),JSON.stringify({access_token:'fixture-cloud-token',expires_at:Math.floor(at/1000)+3600}));
   localStatus=403;const before=methods.length;
   const fallback=await refresh(r=>r.rings.short?.used===0.5);assert.equal(fallback.problem,undefined);
@@ -2187,6 +2220,7 @@ test('Antigravity reads only its running profile’s owned loopback TLS server w
   // Authless agy has no credential to blacklist. It is retried when the
   // language server answers again, with no invented sign-in or cloud call.
   fs.rmSync(path.join(profile,'antigravity-acp','acp_token.json'));
+  write(path.join(profile,'antigravity-acp','kuvo-sign-in.json'),JSON.stringify({id:'fixture-new-agy-sign-in'}));
   write(path.join(proc,'102','cmdline'),'/bin/agy\0');
   localCsrf='';let authless=methods.length,cloudBefore=cloudCalls.length;
   await refresh(r=>r.problem?.kind==='failed');assert.ok(methods.length>authless);
@@ -2194,6 +2228,8 @@ test('Antigravity reads only its running profile’s owned loopback TLS server w
   await refresh(r=>r.rings.short?.used===0.8&&r.problem===undefined);
   assert.ok(methods.length>authless);assert.equal(cloudCalls.length,cloudBefore);
   // The optional plan status can be held without poisoning usable local quotas.
+  // Switch back to the earlier OAuth source for its cloud fallback.
+  fs.rmSync(path.join(profile,'antigravity-acp','kuvo-sign-in.json'));
   write(path.join(profile,'antigravity-acp','acp_token.json'),JSON.stringify({access_token:'fixture-cloud-token',expires_at:Math.floor(at/1000)+3600}));
   cloudStatus=503;statusHeld=true;localRemaining=.25;
   const usable=await refresh(r=>r.rings.short?.used===.75);assert.equal(usable.problem,undefined);
@@ -2751,12 +2787,14 @@ test('a malformed SuperGrok answer retains the previous window, but an ended pla
   let mode='active';
   const now=Date.now(),start=new Date(now-3*86400000).toISOString(),end=new Date(now+4*86400000).toISOString();
   const jwt=['e30',Buffer.from(JSON.stringify({sub:'fixture-grok'})).toString('base64url'),'fixture'].join('.');
-  const {refresh}=await engineQuotaFixture(t,'GrokEnded',()=>({body:{config:mode==='active'?{currentPeriod:{start,end},creditUsagePercent:40}:mode==='malformed'?{current_period:{start,end},creditUsagePercent:20}:{isUnifiedBillingUser:true}}}),[engineSign('xai',{type:'oauth',access:jwt,expires:now+3600000})]);
+  const {refresh}=await engineQuotaFixture(t,'GrokEnded',()=>mode==='team'?{status:412,body:{error:'No personal team'}}:({body:{config:mode==='active'?{currentPeriod:{start,end},creditUsagePercent:40}:mode==='malformed'?{current_period:{start,end},creditUsagePercent:20}:{isUnifiedBillingUser:true}}}),[engineSign('xai',{type:'oauth',access:jwt,expires:now+3600000})]);
   let data=await refresh();
   assert.equal(data.rows.find(r=>r.provider==='xai').rings.long.used,0.4);const completed=data.refreshCompletedAt;assert.ok(completed);
   mode='malformed';data=await refresh();
   assert.equal(data.accounts[0].problem.kind,'failed');
   assert.equal(data.rows.find(r=>r.provider==='xai').rings.long.used,0.4);
+  mode='team';data=await refresh();
+  assert.equal(data.accounts[0].problem.reason,'no-source');assert.deepEqual(data.accounts[0].windows,[]);assert.ok(!data.rail.some(r=>r.key==='grok'));
   mode='ended';data=await refresh();
   const row=data.rows.find(r=>r.provider==='xai');
   assert.equal(row.ended,true);
@@ -2775,8 +2813,11 @@ test('a turned-away engine OAuth sign-in waits for renewal of that credential, t
   const now=Date.now();
   const claim=Buffer.from(JSON.stringify({sub:'fixture-renewing-grok'})).toString('base64url');
   const sign=signature=>({type:'oauth',access:['e30',claim,signature].join('.'),expires:now+3600000});
-  let allowed=false,reads=0;
+  let allowed=false,reads=0,settings=0;
   const maker=http.createServer((req,res)=>{
+    if(req.url==='/grokSettings'){
+      settings++;res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({subscription_tier_display:'SuperGrok'}));return;
+    }
     reads++;
     const body=allowed?{config:{currentPeriod:{start:new Date(now-3*86400000).toISOString(),end:new Date(now+4*86400000).toISOString()},creditUsagePercent:37}}:{};
     res.writeHead(allowed?200:401,{'Content-Type':'application/json'});res.end(JSON.stringify(body));
@@ -2810,6 +2851,8 @@ test('a turned-away engine OAuth sign-in waits for renewal of that credential, t
   assert.equal(account.problem,undefined);
   assert.equal(account.windows[0].used,0.37);
   assert.equal(reads,2);
+  assert.equal(settings,1);
+  assert.equal(account.plan,'SuperGrok');
 });
 
 test('a connected menu borrows a fresh account reading from another computer without asking the maker again',{timeout:120000},async t=>{
@@ -3351,7 +3394,9 @@ test('Cursor plan meters match the shared subscription, team, credit and Grok Bo
       assert.deepEqual(reading.windows,[],each.name);continue;
     }
     assert.equal(reading.plan,want.plan,each.name);
-    const windows=want.lines.filter(l=>l.used!==undefined);
+    // Current OpenUsage gives bounded on-demand its actual billing-cycle
+    // reset; the older shared corpus left this pair absent.
+    const windows=want.lines.filter(l=>l.used!==undefined).map(l=>l.label==='On-demand'&&l.periodMs===null?{...l,resetsAt:Number(each.args.usage.billingCycleEnd),periodMs:Number(each.args.usage.billingCycleEnd)-Number(each.args.usage.billingCycleStart)}:l);
     assert.deepEqual(reading.windows.map(w=>w.name),windows.map(w=>w.label),each.name);
     for(const [i,line] of windows.entries()){
       const w=reading.windows[i];assert.equal(w.used,line.used/line.limit,each.name+': '+line.label);
@@ -3881,7 +3926,7 @@ test('each Claude account refreshes its own plan without passing tokens and keep
   fs.unlinkSync(path.join(other,'claude-usage.json'));
   const failed=await ask();const kept=byProvider(failed)['claude-code@a1'];assert.equal(failed.refreshFailed,false,'The other account succeeded');assert.equal(kept.problem?.kind,'failed',JSON.stringify(kept));
   assert.deepEqual(kept.windows,accounts['claude-code@a1'].windows);assert.deepEqual(kept.extras,accounts['claude-code@a1'].extras);
-  const workAfter=failed.rows.find(r=>r.provider==='claude-code@a1');assert.equal(workAfter.rings.short.used,.71);assert.deepEqual(workAfter.card.lines,workBefore.card.lines);
+  const workAfter=failed.rows.find(r=>r.provider==='claude-code@a1');assert.equal(workAfter.rings.short.used,.71);assert.deepEqual(workAfter.card.lines.map(({stale,...line})=>line),workBefore.card.lines);assert.ok(workAfter.card.lines.every(line=>line.stale===true));assert.equal(workAfter.rings.short.state,'stale');
   const readTimes=r=>r.usage.meters.map(m=>m.readAt);
   assert.deepEqual(readTimes(workAfter),readTimes(workBefore));
   assert.equal(workAfter.usage.meters.find(m=>m.title==='Extra Usage').freshForMs,0);
@@ -4651,7 +4696,7 @@ test('Antigravity renews a refused access once with its own OAuth metadata and r
       let raw='';req.on('data',c=>raw+=c);req.on('end',()=>{forms.push(Object.fromEntries(new URLSearchParams(raw)));send(200,{access_token:'fixture-renewed-'+serial,expires_in:3600});});return;
     }
     calls.push(req.headers.authorization);
-    if(req.headers.authorization!=='Bearer fixture-renewed-'+serial){send(403,{});return;}
+    if(req.headers.authorization!=='Bearer fixture-renewed-'+serial){send(401,{});return;}
     if(req.url.includes('loadCodeAssist')){send(200,{paidTier:{id:'g1-pro-tier'}});return;}
     send(200,{groups:[{buckets:['gemini-5h','gemini-weekly','3p-5h','3p-weekly'].map(bucketId=>({bucketId,remainingFraction:.7,resetTime:new Date(at+7200000).toISOString()}))}]});
   });
@@ -4789,8 +4834,8 @@ test('Cursor shares the plan and history exchange, renews a page once and holds 
   const beforeMalformed=calls.length;write(auth,'{');
   const unreadable=await refresh();assert.equal(unreadable.id,plan.id);assert.deepEqual(unreadable.windows,plan.windows);assert.equal(calls.length,beforeMalformed);
   write(auth,JSON.stringify({apiKey:key}));
-  mode='optional-hold';const before=calls.length;const held=await refresh();assert.equal(held.problem.kind,'rate-limited');assert.deepEqual(held.windows,plan.windows);
-  assert.deepEqual(calls.slice(before),['/cursor/GetCurrentPeriodUsage','/cursor/GetPlanInfo']);
+  await resident.stop();mode='optional-hold';resident=box.start();call=box.connect(await resident.ready());const before=calls.length;const held=await refresh();assert.equal(held.problem,undefined);assert.ok(held.holdUntil>Date.now());assert.equal(held.windows[0].used,plan.windows[0].used);assert.ok(held.windows[0].read>=plan.windows[0].read);
+  assert.ok(calls.includes('/cursor/GetPlanInfo'));assert.ok(!calls.slice(before).some(url=>url==='/cursor/GetCreditGrantsBalance'||url==='/cursor/GetSandUsageStatus'));
   assert.equal((await call('POST',usage+'/refresh?zone=UTC',{})).status,200);
   const sent=calls.length;await refresh();assert.equal(calls.length,sent);
   await resident.stop();
@@ -4800,7 +4845,7 @@ test('Cursor shares the plan and history exchange, renews a page once and holds 
   assert.ok(!(await call('GET',limits)).json.data.rows.some(r=>r.provider==='cursor'));await call('POST',limits+'/refresh',{});await until(async()=>!(await read()),'Signed-out history stayed live');assert.equal(calls.length,sent);
   await resident.stop();key='fixture-no-retry-header';user='fixture-no-header-user';mode='no-header';write(auth,JSON.stringify({apiKey:key}));
   resident=box.start(undefined,{KUVO_TEST_CURSOR_HISTORY:''});call=box.connect(await resident.ready());
-  const atHold=Date.now();const noHeader=await refresh();assert.equal(noHeader.problem.kind,'rate-limited');assert.ok(noHeader.problem.until>=atHold+3600000-2000&&noHeader.problem.until<=Date.now()+3600000+2000,JSON.stringify(noHeader.problem));
+  const atHold=Date.now();const noHeader=await refresh();assert.equal(noHeader.problem.kind,'rate-limited');assert.ok(noHeader.problem.until>=atHold+300000-2000&&noHeader.problem.until<=Date.now()+300000+2000,JSON.stringify(noHeader.problem));
   await resident.stop();mode='exchange-hold';key='fixture-exchange-held';user='fixture-exchange-held-user';write(auth,JSON.stringify({apiKey:key}));
   const beforeExchange=exchange;resident=box.start();call=box.connect(await resident.ready());
   const heldExchange=await refresh();assert.equal(heldExchange.problem.kind,'rate-limited');assert.equal(exchange,beforeExchange+1);
@@ -5178,3 +5223,129 @@ for(const viewFrom of ['current','old','manual-old','remote'])test(viewFrom==='c
 import "./usage-cards.test.mjs";
 import "./usage-go-regression.test.mjs";
 import "./usage-grok-regressions.test.mjs";
+
+test('OpenUsage-shaped Codex readings use explicit duration and the header only when the value is missing', async t=>{
+  if(boxBinary().typescript)return t.skip('Rust WHAM reader.');
+  const at=Date.now(),reset=Math.floor(at/1000)+86400;
+  const {refresh}=await engineQuotaFixture(t,'CodexSlots',()=>({
+    headers:{'x-codex-primary-used-percent':'23','x-codex-secondary-used-percent':'90'},
+    body:{plan_type:'plus',rate_limit:{
+      primary_window:{limit_window_seconds:604800,reset_at:reset},
+      secondary_window:{limit_window_seconds:18000,used_percent:17,reset_at:reset},
+    }}
+  }),[engineSign('openai',{type:'oauth',access:'fixture-slots',expires:at+3600000,metadata:{accountID:'fixture-account'}})]);
+  const row=(await refresh()).rows.find(r=>r.provider==='openai');
+  assert.deepEqual(row.windows.map(w=>[w.id,w.minutes,w.used]),[['primary',300,.17],['secondary',10080,.23]]);
+  assert.equal(row.rings.short.used,.17);
+  assert.equal(row.rings.long.used,.23);
+});
+
+test('OpenUsage-shaped Go rolling windows omit only the untouched full-period reset',async t=>{
+  if(boxBinary().typescript)return t.skip('Rust Go mapper.');
+  const at=Math.floor(Date.now()/1000)*1000,period=5*3600000;
+  let percent=0,age=0;
+  const {refresh}=await engineQuotaFixture(t,'GoRolling',()=>({
+    headers:{Date:new Date(at).toUTCString()},
+    body:{usage:{rolling:{percent,resetsAt:new Date(at+period-age).toISOString()},weekly:{percent:1,resetsAt:new Date(at+3*86400000).toISOString()},monthly:{percent:0,resetsAt:new Date(at+20*86400000).toISOString()}}}
+  }),[engineSign('opencode-go',{type:'api',key:'fixture-rolling'})]);
+  const rolling=async()=> (await refresh()).rows.find(r=>r.service==='opencode').windows.find(w=>w.id==='rolling');
+  assert.equal((await rolling()).resetsAt,undefined);
+  age=30000;
+  assert.equal((await rolling()).resetsAt,at+period-age);
+  percent=2;
+  assert.equal((await rolling()).resetsAt,at+period-age);
+});
+
+test('OpenUsage-shaped Antigravity quota uses its own project and prefers the daily host',async t=>{
+  if(boxBinary().typescript)return t.skip('Rust Antigravity reader.');
+  const http=await import('node:http'),{computer}=await bench(t);
+  const at=Date.now(),calls=[];
+  const maker=http.createServer((req,res)=>{
+    let raw='';req.on('data',c=>raw+=c);req.on('end',()=>{
+      assert.equal(req.headers.authorization,'Bearer fixture-project-access');
+      calls.push([req.url,JSON.parse(raw)]);
+      let body;
+      if(req.url.endsWith('loadCodeAssist'))body={cloudaicompanionProject:'fixture-project',currentTier:{name:'Antigravity Starter Quota'}};
+      else {
+        assert.deepEqual(JSON.parse(raw),{project:'fixture-project'});
+        body={groups:[{buckets:['gemini-5h','gemini-weekly','3p-5h','3p-weekly'].map(bucketId=>({bucketId,remainingFraction:req.url.includes('/daily/')?.7:.99,resetTime:new Date(at+86400000).toISOString()}))}]};
+      }
+      res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(body));
+    });
+  });
+  await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
+  const box=await computer('AntigravityProject',undefined,folder=>({...antigravityOn(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'}));
+  const profile=path.join(box.home,'agents','antigravity','profile','antigravity-acp');
+  write(path.join(profile,'acp_token.json'),JSON.stringify({access_token:'fixture-project-access',expires_at:at/1000+3600}));
+  const call=box.connect(await box.start().ready()),base='kuvo/agents/api/kuvo/limits';
+  const refresh=async()=>{
+    assert.equal((await call('POST',base+'/refresh',{})).status,200);
+    return until(async()=>{const d=(await call('GET',base)).json.data;return !d.refreshPending&&d.rows.find(r=>r.provider==='antigravity');},'Antigravity project reading did not settle');
+  };
+  const first=await refresh();assert.equal(first.windows.length,4);assert.equal(first.windows[0].used,.3);
+  assert.ok(calls[0][0].includes('/main/')&&calls[0][0].endsWith('loadCodeAssist'));
+  assert.ok(calls[1][0].includes('/daily/')&&calls[1][0].endsWith('retrieveUserQuotaSummary'));
+  assert.equal(calls.length,2,'No production quota read once daily answered completely');
+  await refresh();assert.equal(calls.filter(([url])=>url.endsWith('loadCodeAssist')).length,1);
+  // A new agy sign-in is not the earlier OAuth credential, even if an old file
+  // is left behind. No quota source is guessed when agy has no local endpoint.
+  write(path.join(profile,'kuvo-sign-in.json'),JSON.stringify({id:'agy_fixture'}));
+  const count=calls.length,missing=await refresh();
+  assert.equal(missing.problem.reason,'no-source');
+  assert.equal(missing.card.note,"Antigravity's usage isn't readable on this computer yet.");
+  assert.equal(calls.length,count);
+});
+
+test('Cursor displays unified plan usage and keeps different failure reasons in the card and Ledger',async t=>{
+  if(boxBinary().typescript)return t.skip('Rust Cursor reader.');
+  const http=await import('node:http'),{computer}=await bench(t);
+  const at=Date.now(),calls=[];let mode='unified';
+  const access=['e30',Buffer.from(JSON.stringify({sub:'auth0|fixture-user',exp:Math.floor(at/1000)+3600})).toString('base64url'),'fixture'].join('.');
+  const maker=http.createServer((req,res)=>{
+    calls.push(req.url);
+    const send=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(body));};
+    if(req.url==='/cursor/exchange'){
+      if(mode==='expired'){send(401,{});return;}
+      send(200,{accessToken:access});return;
+    }
+    if(req.url==='/cursor/GetCurrentPeriodUsage'){
+      if(mode==='connection'){req.socket.destroy();return;}
+      if(mode==='refused'){send(503,{});return;}
+      if(mode==='changed'){send(200,{unexpected:true});return;}
+      send(200,{enabled:true,billingCycleStart:String(at-60000),billingCycleEnd:String(at+7*86400000-60000),planUsage:{totalPercentUsed:23,autoPercentUsed:23}});return;
+    }
+    if(req.url==='/cursor/GetPlanInfo'){send(200,{isMerged:true,planInfo:{planName:'Ultra'}});return;}
+    if(req.url==='/cursor/GetComplatCreditBalance'){send(200,{usdRemainingCents:2345});return;}
+    if(req.url==='/cursor/dashboard/v2/usage-status?scope=user'){send(200,{availability:'available',monthlyUsage:{usedCents:25,limitCents:500,periodStart:new Date(at-86400000).toISOString(),resetsAt:new Date(at+29*86400000).toISOString()}});return;}
+    send(404,{});
+  });
+  await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
+  const box=await computer('CursorReading',undefined,folder=>({...isolated(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'}));
+  const auth=path.join(box.home,'agents','cursor','auth.json');
+  write(auth,JSON.stringify({apiKey:'fixture-unified'}));
+  const call=box.connect(await box.start().ready()),base='kuvo/agents/api/kuvo/limits';
+  const refresh=async()=>{
+    assert.equal((await call('POST',base+'/refresh',{})).status,200);
+    return until(async()=>{const d=(await call('GET',base)).json.data;return !d.refreshPending&&d.rows.find(r=>r.provider==='cursor');},'Cursor reading did not settle');
+  };
+  const row=await refresh();assert.deepEqual(row.windows.map(w=>w.id),['total','on_demand']);assert.equal(row.balance.left,23.45);
+  assert.equal(row.windows[1].amount.limit,5);
+  assert.ok(!calls.some(url=>url.includes('GetSandUsageStatus')||url.includes('GetCreditGrantsBalance')));
+  await refresh();assert.equal(calls.filter(url=>url==='/cursor/GetPlanInfo').length,1);
+  for(const [kind,reason,words] of [
+    ['connection','connection',"Couldn't reach Cursor's usage reader."],
+    ['refused','request-refused','HTTP 503'],
+    ['changed','invalid-response',"Cursor's usage reader returned an answer Kuvo couldn't read."],
+  ]){
+    mode=kind;const result=await refresh();
+    assert.equal(result.problem.reason,reason,JSON.stringify(result));
+    assert.ok(result.card.note.includes(words),JSON.stringify(result.card));
+    assert.equal(result.usage.status.words,result.card.note);
+    assert.equal(result.windows[0].used,.23);
+  }
+  mode='expired';write(auth,JSON.stringify({apiKey:'fixture-expired'}));
+  const expired=await refresh();
+  assert.equal(expired.problem.kind,'expired');
+  assert.equal(expired.usage.problemOn.name,'CursorReading');
+  assert.ok(expired.card.note.includes('Sign-in expired on CursorReading'));
+});

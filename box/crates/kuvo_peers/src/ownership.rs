@@ -2,7 +2,7 @@
 //! The engine owns request bodies and its durable submission receipts.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     io,
     pin::Pin,
     sync::Arc,
@@ -270,6 +270,10 @@ impl Handle {
             relay.delivery_pending(pending);
         }
     }
+    pub fn read_excluded(&self) -> BTreeSet<String> {
+        self.reader.view().read_excluded()
+    }
+
     pub fn changes(&self) -> impl futures_util::Stream<Item = ()> + Send + 'static {
         let handle = self.clone();
         let changes = handle.setup_changes.as_ref().map(|subscribe| subscribe());

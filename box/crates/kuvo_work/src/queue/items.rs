@@ -5,6 +5,7 @@ mod edit;
 mod fences;
 mod importing;
 mod main_writes;
+pub(super) mod notes;
 pub(in crate::queue) use main_writes::AREA as MAIN_AREA;
 pub(in crate::queue) mod moving;
 pub(in crate::queue) use moving::{FEATURE as MOVE_FEATURE, moved_path, moved_contents_unchanged};
@@ -908,8 +909,8 @@ impl Writer {
                 "operation":operation, "digest":digest, "answer":{"status":200,"value":answer}
             });
             document.items.push(item);
-            document.save(&writer.store).map_err(storage_refusal)?;
             published.commit();
+            document.save(&writer.store).map_err(storage_refusal)?;
             compaction.finish(&writer, now)?;
             Ok(answer)
         })
@@ -1011,7 +1012,7 @@ impl Writer {
                 return Err(Refusal::new(StatusCode::NOT_FOUND, "There's no such item."));
             };
             let (all, compaction) = writer.changes(now)?;
-            if let Some(answer) = operation.as_deref().and_then(|operation| tools::kept_answer(&all, operation)) {
+            if let Some(answer) = operation.as_deref().map(|operation| tools::kept_answer(&writer.store, &all, operation)).transpose()?.flatten() {
                 compaction.finish(&writer, now)?;
                 return Ok(answer);
             }
@@ -1250,6 +1251,8 @@ impl Writer {
 
     fn receipt(&self, all: &[Item], id: &str) -> Result<Option<Value>, Refusal> {
         if let Some(item) = self.refs.find(all, &Reference::Id(id)) {
+            files::seal_file(&self.store.root.join("queues").join(format!("{}.json", item.owner)))
+                .map_err(Error::from).map_err(storage_refusal)?;
             return Ok(Some(
                 item.saved
                     .get("creationReceipt")
@@ -1259,6 +1262,7 @@ impl Writer {
         }
         for family in [Fence::Deleted, Fence::Departed] {
             if let Some(record) = self.fence(family, id)? {
+                files::seal_file(&family.path(&self.store, id)).map_err(Error::from).map_err(storage_refusal)?;
                 return Ok(Some(
                     record
                         .get("creationReceipt")
@@ -1438,6 +1442,12 @@ fn event(item: &mut Value, now: i64, kind: &str) {
 pub(super) fn append_note(item: &mut Value, note: Value) {
     let mut notes = store::array(item.get("notes")).to_vec();
     notes.push(note);
+    let high = notes::identify(
+        item["id"].as_str().unwrap_or_default(),
+        &mut notes,
+        item["noteSequence"].as_u64().unwrap_or(0),
+    );
+    item["noteSequence"] = high.into();
     notes.drain(..notes.len().saturating_sub(200));
     item["notes"] = notes.into();
 }

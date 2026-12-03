@@ -185,27 +185,29 @@ impl MarketplaceService {
             return no(400, "Enter a valid name and address.");
         }
         let catalog_taken = self.catalog.catalog().apps.iter().any(|a| a.id == id);
-        let installed_taken = if check || new_flow {
-            match self.read_state() {
-                Ok(state) => state.apps.iter().any(|a| a.id == id),
-                Err(e) => return e,
-            }
-        } else {
-            false
-        };
+        let state = match self.read_state() { Ok(state) => state, Err(e) => return e };
+        let installed = state.apps.iter().find(|a| a.id == id);
+        let installed_taken = installed.is_some();
+        let same = installed.filter(|a| duplicates::same_endpoint(&a.url,&app.url));
+        let (mut duplicates, unchecked) = self.endpoint_duplicates(&app, &state).await;
+        // Legacy callers can repeat their original add; new Add Integration
+        // calls must explicitly use the existing app when its suggested ID matches.
+        if (new_flow || body["duplicateAction"].is_string()) && let Some(existing) = same {
+            duplicates.push(json!({"id":existing.id,"title":existing.title,"kind":"web","revision":duplicates::app_revision(existing)}));
+            duplicates.sort_by(|a,b| a["id"].as_str().cmp(&b["id"].as_str()));
+        }
         if check {
-            return (
-                200,
-                json!({"kind":"web","ready":true,"title":title,"id":id,"url":app.url,
-                    "nameTaken":catalog_taken || installed_taken}),
-            );
+            let mut value = json!({"kind":"web","ready":true,"title":title,"id":id,"url":app.url,
+                "nameTaken":catalog_taken || installed_taken});
+            if !duplicates.is_empty() { value["duplicates"] = json!(duplicates); }
+            if !unchecked.is_empty() { value["uncheckedComputers"] = json!(unchecked); }
+            return (200,value);
         }
-        if catalog_taken {
-            return no(409, "A catalog app already uses that name.");
-        }
-        if installed_taken {
-            return no(409, "An app already uses that name.");
-        }
+        if let Err(answer) = self.confirm_duplicates(body,&duplicates,&unchecked) { return answer; }
+        let reuse = same.is_some() && body["duplicateAction"] == "replace";
+        if catalog_taken && !reuse { return no(409, "A catalog app already uses that name."); }
+        if installed_taken && new_flow && !reuse { return no(409, "An app already uses that name."); }
+        if reuse { app = same.unwrap().clone(); }
         // The extra fields are understood only by the new projection. Don't save fields
         // an older main computer could silently discard, or project a keyed link there
         // without its headers.
@@ -224,20 +226,20 @@ impl MarketplaceService {
                 ),
             );
         }
-        if new_flow && !has_authorization(&app) {
+        if new_flow && !reuse && !has_authorization(&app) {
             match self.connections.asks_sign_in(&app).await {
                 Ok(true) => app.auth = "oauth".into(),
                 Ok(false) => (),
                 Err(e) => return conn_pair(e),
             }
         }
-        let (status, mut value) = self.save("save-app", json!({"app":app,"rejectTaken":new_flow}), &[]).await;
+        let (status, mut value) = self.save_web_app(&app,&duplicates,&unchecked,new_flow && !reuse).await;
         if let Some(out) = value.as_object_mut() {
             out.insert("id".into(), json!(id));
         }
         if status == 200 && new_flow {
             value["kind"] = json!("web");
-            if app.auth == "oauth" {
+            if app.auth == "oauth" && body["signInAll"] != true && !reuse {
                 match self.connections.start_sign_in(&app).await {
                     Ok(flow) => value["signIn"] = flow,
                     Err(e) => value["signInError"] = json!(e.message),

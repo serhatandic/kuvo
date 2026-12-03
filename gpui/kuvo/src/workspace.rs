@@ -315,7 +315,10 @@ pub struct Workspace {
     listing: Listing,
     /// The conversation open in Sessions as last told read on its computer, and up to which
     /// turn end (`tell_read`).
-    read_told: Option<(String, f64)>,
+    read_told: Option<(Option<String>, String, f64)>,
+    /// Read receipts from older computers, until their inventories catch up. The computer's
+    /// reply, not an optimistic UI change, covers exactly the unread turn we asked it to read.
+    read_confirmed: HashMap<(Option<String>, String), f64>,
     lists: Lists,
     open: Open,
     landing: Entity<Composer>,
@@ -648,6 +651,7 @@ impl Workspace {
             box_state: BoxState::Connecting,
             listing: Listing::new(),
             read_told: None,
+            read_confirmed: HashMap::new(),
             lists: Lists::Loading,
             open: Open::Landing,
             landing,
@@ -1171,7 +1175,8 @@ impl Workspace {
     /// What the box's session lists say, shown.
     pub fn take_list(&mut self, update: ListUpdate, cx: &mut Context<Self>) {
         match update {
-            ListUpdate::Listing(listing) => {
+            ListUpdate::Listing(mut listing) => {
+                self.read_confirmed.retain(|(computer, session), unread| listing.confirm_read(session, computer.as_deref(), *unread));
                 // (The box updated meanwhile, its server new: what it is now, read again.)
                 // (Not before the first read is back: that one's still on its way.)
                 if self.gate_seen != kuvo_box::gate::Gate::Unknown && self.client.gate() != self.gate_seen && self.client.gate() != kuvo_box::gate::Gate::Unknown {
@@ -2109,31 +2114,45 @@ impl Workspace {
             return;
         }
         let Some(unread) = self.listing.facts(session).and_then(|facts| facts.unread) else { return };
-        let told = (session.clone(), unread);
+        let computer = self.listing.computer_of(session).map(|on| on.id.clone());
+        let told = (computer.clone(), session.clone(), unread);
         if self.read_told.as_ref() == Some(&told) {
             return;
         }
         let Some(client) = self.client_for(session) else { return };
         self.read_told = Some(told.clone());
-        let id = told.0.clone();
-        if !self.live {
-            if client.read_session(&id).is_err() {
-                self.read_told = None;
+        let id = told.1.clone();
+        let read = move || {
+            client.read_session(&id)?;
+            Ok::<bool, kuvo_box::Error>(!client.advertises(kuvo_box::session_actions::READ_ALL))
+        };
+        let done = move |this: &mut Self, answer: kuvo_box::Result<bool>, cx: &mut Context<Self>| {
+            match answer {
+                Ok(true) => this.confirm_read(computer, told.1, told.2, cx),
+                Ok(false) => {}
+                Err(_) if this.read_told.as_ref() == Some(&told) => this.read_told = None,
+                Err(_) => {}
             }
+        };
+        if !self.live {
+            let answer = read();
+            done(self, answer, cx);
             return;
         }
         cx.spawn(async move |this, cx| {
-            let answer = cx.background_executor().spawn(async move { client.read_session(&id) }).await;
-            if answer.is_err() {
-                this.update(cx, |this, _| {
-                    if this.read_told.as_ref() == Some(&told) {
-                        this.read_told = None;
-                    }
-                })
-                .ok();
-            }
+            let answer = cx.background_executor().spawn(async move { read() }).await;
+            this.update(cx, |this, cx| done(this, answer, cx)).ok();
         })
         .detach();
+    }
+
+    /// Draw a confirmed read from an older computer. Keep the receipt only while its latest
+    /// inventory still shows the exact same unread turn; later turns still show their own marks.
+    pub(crate) fn confirm_read(&mut self, computer: Option<String>, session: String, unread: f64, cx: &mut Context<Self>) {
+        if self.listing.confirm_read(&session, computer.as_deref(), unread) {
+            self.read_confirmed.insert((computer, session), unread);
+            cx.notify();
+        }
     }
 
     /// Keeps where `session`'s conversation is read up to as it's scrolled: once it's moved on a
@@ -3483,6 +3502,11 @@ impl Workspace {
             self.open_settings(window, cx);
             return;
         }
+        // When the Sessions rail has unread work but none of its rows show a new-reply mark
+        // (folded, paged out, or filtered), use the first target named by the box.
+        if area == Area::Sessions && self.waiting().sessions == 0 && self.open_hidden_unread(window, cx) {
+            return;
+        }
         if area != self.area {
             self.show_area(area, window, cx);
             return;
@@ -3492,6 +3516,33 @@ impl Workspace {
             crate::yours::change(crate::yours::Change::QueueOpened(self.queue_computer(), at, self.queue_needs_you_count()), cx);
         }
         self.toggle_sidebar(window, cx);
+    }
+
+    fn open_hidden_unread(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(targets) = self.listing.unread_sessions() else { return false };
+        let Some(first) = targets.first().cloned() else { return false };
+        if self.area == Area::Sessions && self.sidebar_shown() && sidebar::lines(self, cx).iter().any(|line| match line {
+            sidebar::Line::Session { id, .. } => self.listing.session_unread(id)
+                && self.opened() != Some(id.as_str())
+                && !self.is_unsent(id)
+                && self.listing.facts(id).is_some_and(|facts| !facts.is_running() && facts.asked.is_none()),
+            _ => false,
+        }) {
+            return false;
+        }
+        if self.area != Area::Sessions {
+            self.show_area(Area::Sessions, window, cx);
+        }
+        self.bring_out_sidebar(window);
+        if let Some(project) = first.project.as_deref() {
+            if self.is_collapsed(project) {
+                self.toggle_project(project, cx);
+            }
+        } else if self.is_collapsed(sidebar::CHATS) {
+            self.toggle_project(sidebar::CHATS, cx);
+        }
+        self.open_session(&first.session, window, cx);
+        true
     }
 
     /// Folds the open area's sidebar away, or brings it back (its rail button pressed again, or
@@ -4471,6 +4522,12 @@ impl Workspace {
 
     pub(crate) fn refresh_list_after_action(&mut self, cx: &mut Context<Self>) {
         if !self.live {
+            #[cfg(feature = "stand-in")]
+            {
+                let update = self.read_list_at_once();
+                self.take_list(update, cx);
+            }
+            #[cfg(not(feature = "stand-in"))]
             self.refresh_list_now(cx);
             return;
         }

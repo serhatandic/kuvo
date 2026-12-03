@@ -191,7 +191,7 @@ test("existing item details, history, saved mentions and links reopen together",
     assert.equal(detail.status, 200, detail.text);
     assert.equal(detail.json.item.id, origin);
     assert.deepEqual(detail.json.item.bodyMentions, [mention]);
-    assert.deepEqual(detail.json.item.notes, [{ ...stamp, id: "note-1", text: "See #7", mentions: [mention] }]);
+    assert.deepEqual(detail.json.item.notes, [{ ...stamp, id: "note-1", ...(!boxBinary().typescript ? {number:1} : {}), text: "See #7", mentions: [mention] }]);
     // (The Rust box lists an item once: a mention of one that's linked too is left out, #5247.)
     const once = !boxBinary().typescript;
     assert.deepEqual(detail.json.item.itemRelations, [
@@ -1025,6 +1025,129 @@ async function mainAndMember(t, { agents = false, handover = false, sessions = [
   const studioAddress = relayAddress(Buffer.from(readJSON(path.join(studio.home, "run", "link.json")).secret, "base64url"));
   return { studio, lab, primary, main, member, setup: setup.json, studioKey, labKey, relay, studioAddress };
 }
+
+test("notes edited and deleted by their author on a member and by the user on either computer", {
+  timeout: 120000, skip: onMainSkip,
+}, async t => {
+  const editor = { id: "ses_LabNoteEditor", title: "Lab editor", time: { created: 1, updated: 2 } };
+  const other = { id: "ses_LabOtherWriter", title: "Other writer", time: { created: 1, updated: 2 } };
+  const { lab, main, member } = await mainAndMember(t, { agents: true, sessions: [editor, other] });
+  const app = { "x-kuvo-from": "app" };
+  const items = "kuvo/work-queue/items";
+  const added = await main("POST", items, { operation: "editable-notes", title: "Notes" }, app);
+  assert.equal(added.status, 200, added.text);
+  const item = added.json.item.id;
+  const route = items + "/" + item;
+  const detail = async ask => {
+    const answer = await ask("GET", route, undefined, app);
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json.item;
+  };
+  const sync = texts => until(async () => {
+    const result = await detail(member);
+    return JSON.stringify(result.notes.map(note => note.text)) === JSON.stringify(texts);
+  }, "Lab's copy did not reflect the notes.", 15000, 100);
+  const tool = async (author, name, args, operation) => {
+    args = { item, ...args };
+    await lab.agents.holdTurn(author.id, { name, args });
+    const result = await member("POST", "kuvo/work-queue/tools", { name, session: author.id, arguments: args, ...(operation ? {operation} : {}) });
+    assert.equal(result.status, 200, result.text);
+    return result.json;
+  };
+  const update = async (author, args) => {
+    const result = await tool(author, "queue_update", args);
+    assert.equal(result.isError, false, result.text);
+  };
+  await sync([]);
+  await update(editor, { note: "Incorrect words" });
+  await update(other, { note: "Other author's note" });
+  await sync(["Incorrect words", "Other author's note"]);
+  assert.match((await tool(editor, "queue_show", {})).text, /1\..*Incorrect words/);
+  const offered = await member("GET", "kuvo/work-queue/tools");
+  assert.equal(offered.status, 200, offered.text);
+  const properties = offered.json.tools.find(tool => tool.name === "queue_update").inputSchema.properties;
+  assert.equal(properties.edit_note.type, "integer");
+  assert.equal(properties.delete_note.type, "integer");
+  const original = (await detail(main)).notes[0];
+  const revisionView = () => main("GET", "kuvo/data/edits?kind=queueItems&id=" + item + "&queue=usr_you", undefined, app);
+  const base = await revisionView();
+  assert.equal(base.status, 200, base.text);
+  const field = "note:" + original.id;
+  assert.equal(base.json.fields[field], "Incorrect words");
+  const submit = async (operation, words) => {
+    const response = await main("POST", "kuvo/data/edits", {
+      ref: { kind: "queueItems", id: item, queue: "usr_you" },
+      operation, baseRevision: base.json.revision, fields: { [field]: words }
+    }, app);
+    if (response.status !== 202) return response.json;
+    return until(async () => {
+      const kept = await main("GET", "kuvo/data/edits/" + response.json.operation, undefined, app);
+      return kept.json?.receipt && kept.json.receipt.status !== "pending" && kept.json.receipt;
+    }, "The note draft did not settle.", 20000, 100);
+  };
+  assert.equal((await tool(editor, "queue_update", { delete_note: 2 })).isError, true);
+  assert.equal((await tool(editor, "queue_update", { edit_note: 2, note: "Not mine" })).isError, true);
+  await update(editor, { edit_note: 1, note: "Correct words" });
+  let row = await detail(main);
+  assert.deepEqual(row.notes.map(note => note.text), ["Correct words", "Other author's note"]);
+  assert.equal(row.notes[0].id, original.id);
+  assert.equal(row.notes[0].number, 1);
+  assert.deepEqual(row.notes[0].by, original.by);
+  assert.equal(row.notes[0].at, original.at);
+  assert.equal(row.events.at(-1).kind, "note-edited");
+  assert.doesNotMatch(JSON.stringify(row.events), /Incorrect words/);
+  await sync(["Correct words", "Other author's note"]);
+  assert.equal((await submit("conflicting-note-draft", "Wrong words")).status, "choice");
+  const conflict = await revisionView();
+  assert.equal(conflict.json.choices.length, 1);
+  const mutations = path.join(lab.home, "run", "owned-data", "mutations");
+  const beforeReceipts = jsonFiles(mutations);
+  const deletion = await tool(editor, "queue_update", { delete_note: 1 }, "delete-first-note");
+  assert.equal(deletion.isError, false, deletion.text);
+  row = await detail(main);
+  assert.deepEqual(row.notes.map(note => note.text), ["Other author's note"]);
+  assert.equal(row.events.at(-1).kind, "note-deleted");
+  assert.doesNotMatch(JSON.stringify(row), /Correct words|Incorrect words/);
+  const afterDelete = await revisionView();
+  assert.equal(afterDelete.json.fields[field], undefined);
+  assert.deepEqual(afterDelete.json.choices, []);
+  assert.equal((await submit("late-note-draft", "Stale words")).status, "interrupted");
+  assert.deepEqual((await revisionView()).json.choices, []);
+  await sync(["Other author's note"]);
+  // The member lost its local answer after the main saved the deletion. Its
+  // copied receipt, not a now-absent note number, must answer the same call.
+  const addedReceipts = jsonFiles(mutations).filter(file => !beforeReceipts.includes(file));
+  assert.equal(addedReceipts.length, 1);
+  const receiptFile = path.join(mutations, addedReceipts[0]);
+  const receipt = readJSON(receiptFile);
+  delete receipt.answer;
+  write(receiptFile, JSON.stringify(receipt));
+  assert.deepEqual(await tool(editor, "queue_update", { delete_note: 1 }, "delete-first-note"), deletion);
+  assert.equal((await detail(main)).events.filter(event => event.kind === "note-deleted").length, 1);
+  const note = row.notes[0];
+  assert.equal(note.number, 2);
+  assert.match((await tool(other, "queue_show", {})).text, /2\..*Other author/);
+  await update(other, { edit_note: 2, note: "Other author corrected" });
+  await sync(["Other author corrected"]);
+  const edited = await member("PATCH", route, { noteEdit: { id: note.id, text: "User correction" } }, app);
+  assert.equal(edited.status, 200, edited.text);
+  assert.equal((await detail(main)).notes[0].text, "User correction");
+  await sync(["User correction"]);
+  const denied = await member("PATCH", route, { noteDelete: { id: note.id } });
+  assert.equal(denied.status, 403, denied.text);
+  const deleted = await main("PATCH", route, { noteDelete: { id: note.id } }, app);
+  assert.equal(deleted.status, 200, deleted.text);
+  assert.deepEqual((await detail(main)).notes, []);
+  await sync([]);
+  assert.equal((await main("PATCH", route, { comment: { text: "User note" } }, app)).status, 200);
+  await sync(["User note"]);
+  const userNote = (await detail(main)).notes[0];
+  assert.equal(userNote.number, 3);
+  assert.equal((await tool(editor, "queue_update", { delete_note: 1 })).isError, true);
+  assert.equal((await tool(other, "queue_update", { delete_note: 3 })).isError, true);
+  assert.equal((await member("PATCH", route, { noteDelete: { id: userNote.id } }, app)).status, 200);
+  await sync([]);
+});
 
 test("the main's read copy pages all matching items and counts unselected statuses", {
   timeout: 120000, skip: onMainSkip,
@@ -2357,6 +2480,20 @@ test("an agent removes a kept file and a web link from an item", { timeout: 4500
   const route = "kuvo/work-queue/items/" + id;
   const saved = path.join(studio.home, "run", "work-queue", "files", id, "review.txt");
   assert.equal(readFileSync(saved, "utf8"), "Review notes");
+  if (!boxBinary().typescript && process.platform !== "win32" && process.getuid?.() !== 0) {
+    // Refuse the owner-document replacement, but leave the attachment directory writable.
+    // An unsuccessful edit must never delete bytes referenced by the old confirmed row.
+    const queues = path.join(studio.home, "run", "work-queue", "queues");
+    chmodSync(queues, 0o500);
+    try {
+      const failed = await apply("queue_update", { item: id, remove: ["review.txt", address] }, "remove-unwritable-owner");
+      assert.equal(failed.json.isError, true, failed.text);
+      assert.equal(readFileSync(saved, "utf8"), "Review notes");
+    } finally {
+      chmodSync(queues, 0o700);
+    }
+    assert.equal((await ask("GET", route + "/files/review.txt")).text, "Review notes");
+  }
   const changed = await apply("queue_update", { item: id, remove: ["review.txt", address] }, "remove-kept-file");
   assert.equal(changed.json.isError, false, changed.text);
   const detail = (await ask("GET", route)).json.item;
@@ -3651,6 +3788,15 @@ test("reviewing held Work Queue items saves one decision and does not revive a d
   assert.equal(listed.status, 200, listed.text);
   assert.deepEqual(Object.fromEntries(listed.json.queueItems.map(item => [item.id, item.canKeep])), { [ids[0]]: true, [ids[1]]: true, [ids[2]]: false, [ids[3]]: true });
   const decide = (id, operation, decision) => ask("POST", route, { kind: "queueItem", id, operation, decision }, app);
+  if (!boxBinary().typescript) {
+    // An incomplete recovered item is not a license to erase its attachment
+    // reference. Keep the review pending until its missing bytes are available.
+    const refused = await decide(ids[0], "keep-held", "keep");
+    assert.notEqual(refused.status, 200, refused.text);
+    assert.equal((await ask("GET", "kuvo/work-queue/items/" + ids[0])).status, 404);
+    assert.equal(readFileSync(path.join(recovered, "home", "run", "work-queue", "files", ids[0], "note.txt"), "utf8"), "note");
+    write(path.join(recovered, "home", "run", "work-queue", "files", ids[0], "missing.txt"), "ok");
+  }
   const kept = await decide(ids[0], "keep-held", "keep");
   assert.equal(kept.status, 200, kept.text);
   assert.deepEqual(kept.json, { id: ids[0], operation: "keep-held", decision: "keep", status: "committed" });
@@ -3664,8 +3810,9 @@ test("reviewing held Work Queue items saves one decision and does not revive a d
   assert.equal(detail.status, 200, detail.text);
   assert.equal(detail.json.item.number, 80);
   assert.equal(detail.json.item.handing, undefined);
-  assert.deepEqual(detail.json.item.files.map(file => file.name), ["note.txt"]);
+  assert.deepEqual(detail.json.item.files.map(file => file.name), boxBinary().typescript ? ["note.txt"] : ["note.txt", "missing.txt"]);
   assert.equal((await ask("GET", "kuvo/work-queue/items/" + ids[0] + "/files/note.txt")).text, "note");
+  if (!boxBinary().typescript) assert.equal((await ask("GET", "kuvo/work-queue/items/" + ids[0] + "/files/missing.txt")).text, "ok");
   assert.equal((await decide(ids[1], "discard-held", "discard")).status, 200);
   assert.notEqual((await decide(ids[2], "keep-deleted", "keep")).status, 200);
   const collision = await decide(ids[3], "keep-conflicting-file", "keep");
@@ -4818,6 +4965,18 @@ test("a not-planned GitHub issue is Done with every local setting held until reo
   item = await view();
   assert.deepEqual([item.status, item.seen.state], ["done", "not_planned"]);
   assert.equal(readFileSync(file, "utf8"), bytes);
+  if (!boxBinary().typescript) {
+    // A GitHub closure protects its status and description, not its Kuvo notes.
+    assert.equal((await tool("queue_update", { item: ref, note: "Review complete" })).isError, false);
+    const detail = (await ask("GET", route)).json.item;
+    assert.equal(detail.canEditNotes, true);
+    const note = detail.notes[0];
+    assert.equal((await ask("PATCH", route, { noteEdit: { id: note.id, text: "Review corrected" } }, app)).status, 200);
+    assert.equal((await ask("GET", route)).json.item.notes[0].text, "Review corrected");
+    assert.equal((await ask("PATCH", route, { noteDelete: { id: note.id } }, app)).status, 200);
+    assert.deepEqual((await ask("GET", route)).json.item.notes, []);
+    assert.equal((await view()).status, "done");
+  }
 });
 
 test("an agent names the latest GitHub title when adding or editing work that already exists", { timeout: 45000 }, async t => {

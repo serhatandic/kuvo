@@ -234,6 +234,14 @@ impl Models {
 }
 
 impl AgentModelSource for Models {
+    fn plan_limit_reset(&self, provider: &str, model: &str, stopped_at: u64, model_scoped: bool) -> Option<u64> {
+        self.limits.as_ref()?.plan_limit_reset(provider, model, stopped_at, model_scoped)
+    }
+
+    fn plan_limit_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.limits.as_ref()?.subscribe())
+    }
+
     fn signed_out_name<'a>(&'a self, provider: &'a str) -> CatalogRead<'a, Option<String>> {
         Box::pin(async move {
             let Some(provider) = Provider::of_model(provider) else {
@@ -315,6 +323,7 @@ impl AgentModelSource for Models {
                             name: model.name,
                             aliases: model.aliases,
                             efforts: model.efforts,
+                            default_effort: model.default_effort,
                             hidden: model.hidden,
                             retiring: model.retiring,
                             provisional: model.provisional,
@@ -331,6 +340,21 @@ impl AgentModelSource for Models {
                     }));
             }
             Ok(catalog)
+        })
+    }
+
+    fn session_effort<'a>(&'a self, session: &'a str, provider: &'a str, model: &'a str) -> CatalogRead<'a, Option<String>> {
+        Box::pin(async move {
+            if !Provider::of_model(provider).is_some_and(|provider| provider.kind == AgentKind::Codex) {
+                return Ok(None);
+            }
+            let Some(state) = self.runtime.sessions().saved_state(session, provider).await? else { return Ok(None) };
+            let effort = state.get("codexEffectiveEffort")
+                .filter(|effort| effort["model"] == model)
+                .and_then(|effort| effort["effort"].as_str())
+                .filter(|effort| !effort.trim().is_empty())
+                .map(str::to_owned);
+            Ok(effort)
         })
     }
 

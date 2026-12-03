@@ -17,8 +17,16 @@ impl ArtifactIndex {
     pub fn open(log: PathBuf, file: &Path) -> io::Result<Self> {
         ensure_private_file(file)?;
         let db = Connection::open(file).map_err(io::Error::other)?;
+        db.busy_timeout(std::time::Duration::from_secs(3)).map_err(io::Error::other)?;
+        // The journal is authoritative and the index is open for the resident's
+        // lifetime. Keep each committed page in the WAL until a batched checkpoint,
+        // rather than rewriting it and its rollback journal on every output.
+        let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0)).map_err(io::Error::other)?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(io::Error::other(format!("Outputs index did not enter WAL mode: {mode}")));
+        }
         db.execute_batch(
-            "PRAGMA busy_timeout = 3000; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -1024; PRAGMA temp_store = FILE;
+            "PRAGMA synchronous = FULL; PRAGMA cache_size = -1024; PRAGMA temp_store = FILE;
              CREATE TABLE IF NOT EXISTS state (stamp TEXT NOT NULL, lines INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS artifact (id TEXT PRIMARY KEY, pinned INTEGER NOT NULL, updated TEXT NOT NULL, body TEXT NOT NULL);
              CREATE INDEX IF NOT EXISTS artifact_order ON artifact(pinned DESC, updated DESC, id DESC);

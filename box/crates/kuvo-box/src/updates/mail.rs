@@ -83,11 +83,11 @@ impl PendingChecks {
 pub(super) struct Mail {
     relay: RelayHandle,
     reader: Reader,
-    key: String,
+    key: Vec<String>,
 }
 
 impl Mail {
-    pub(super) fn new(relay: RelayHandle, reader: Reader, key: String) -> Self {
+    pub(super) fn new(relay: RelayHandle, reader: Reader, key: Vec<String>) -> Self {
         Self { relay, reader, key }
     }
 
@@ -436,7 +436,7 @@ impl Mail {
 fn answer(
     value: &Value,
     home: &Home,
-    key: &str,
+    key: &[String],
     held: &mut Option<HeldPack>,
 ) -> io::Result<Option<Value>> {
     let hash = value["sha256"].as_str();

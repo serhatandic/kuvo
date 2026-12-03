@@ -10,7 +10,7 @@ use std::{
 
 use kuvo_keeper::{
     mac_helper::LaunchAgent,
-    manifest::{SignedRelease, UPDATE_KEY},
+    manifest::{SignedRelease, update_keys},
     staging::{self, MAX_ENVELOPE},
 };
 use kuvo_move::install::{self, Verb, Verdict};
@@ -138,7 +138,7 @@ fn move_app(
             .then(|| std::env::var("KUVO_TEST_RELEASE_KEY").ok())
             .flatten();
         let envelope = staging::read_release(&source.join("boxes.json"), MAX_ENVELOPE)?;
-        let signed = SignedRelease::verify(&envelope, &[key.as_deref().unwrap_or(UPDATE_KEY)])?;
+        let signed = SignedRelease::verify(&envelope, &update_keys(key.as_deref()))?;
         Ok((signed, envelope))
     };
     if restart && before.verdict == Verdict::Ours {

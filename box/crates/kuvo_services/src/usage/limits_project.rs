@@ -40,7 +40,7 @@ impl Service {
             .into_iter()
             .filter_map(|entry| {
                 entry.borrowed_until?;
-                let peer = book.freshest(&entry.account)?;
+                let peer = book.freshest(&entry.account, now)?;
                 (peer.facts.checked > entry.facts.checked)
                     .then(|| (entry.account.provider.clone(), peer.clone()))
             })
@@ -232,17 +232,13 @@ impl Service {
         peers.sort_by(|(a, x), (b, y)| x.name.cmp(&y.name).then(a.cmp(b)));
         for (key, peer) in peers {
             for account in &peer.accounts {
-                let trails = peer
-                    .trails
-                    .get(&account.row(key))
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        account
-                            .windows
-                            .iter()
-                            .filter_map(|w| Trail::new(w.clone()).map(|t| (w.id.clone(), t)))
-                            .collect()
-                    });
+                let trails = peer.trails_for(key, account).cloned().unwrap_or_else(|| {
+                    account
+                        .windows
+                        .iter()
+                        .filter_map(|w| Trail::new(w.clone()).map(|t| (w.id.clone(), t)))
+                        .collect()
+                });
                 let entry = Entry {
                     account: account.account(),
                     facts: account.facts.clone(),
@@ -327,15 +323,39 @@ impl Service {
                 if group.entry.account.service == Provider::Codex {
                     recover_empty_codex_week(agreed, &group.members, now);
                 }
-                group.entry.window_order = group
-                    .order
-                    .iter()
-                    .filter_map(|key| agreed.get(key).map(|t| t.current.id.clone()))
-                    .collect();
-                group.entry.trails = agreed
-                    .values()
-                    .map(|trail| (trail.current.id.clone(), trail.clone()))
-                    .collect();
+                // A former version may put the weekly limit in the primary
+                // slot. Distinct semantic windows must never collide in the
+                // compatibility map keyed by the maker's ID.
+                group.entry.window_order.clear();
+                group.entry.trails.clear();
+                for semantic in &group.order {
+                    let Some(trail) = agreed.get(semantic) else {
+                        continue;
+                    };
+                    let mut trail = trail.clone();
+                    if group.entry.account.service == Provider::Codex {
+                        let id = trail.current.id.as_str();
+                        let canonical = match trail.current.minutes {
+                            Some(300) => Some("primary"),
+                            Some(10080) => Some("secondary"),
+                            _ => None,
+                        };
+                        if let Some(slot) = canonical {
+                            if matches!(id, "primary" | "secondary") {
+                                trail.current.id = slot.into();
+                            } else if let Some((prefix, old)) = id.rsplit_once('.')
+                                && matches!(old, "primary" | "secondary")
+                            {
+                                trail.current.id = format!("{prefix}.{slot}");
+                            }
+                        }
+                    }
+                    if group.entry.trails.contains_key(&trail.current.id) {
+                        trail.current.id = format!("{}:{}", trail.current.id, semantic);
+                    }
+                    group.entry.window_order.push(trail.current.id.clone());
+                    group.entry.trails.insert(trail.current.id.clone(), trail);
+                }
             }
         }
         if before != serde_json::to_vec(&book.groups).ok() {
@@ -362,7 +382,26 @@ impl Service {
             if group.boxes.iter().all(|b| b["away"] == true) {
                 row["away"] = json!(true);
             }
-            row["usage"] = view::display(&group.entry, &group.members, now);
+            let usage = view::display(&group.entry, &group.members, now);
+            for ring in row["rings"]
+                .as_object_mut()
+                .into_iter()
+                .flat_map(|rings| rings.values_mut())
+            {
+                if let Some(meter) = usage["meters"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|meter| meter["window"] == ring["window"])
+                {
+                    ring["state"] = meter["state"].clone();
+                    ring["readAt"] = meter["readAt"].clone();
+                    if let Some(until) = meter.get("freshUntil") {
+                        ring["freshUntil"] = until.clone();
+                    }
+                }
+            }
+            row["usage"] = usage;
             for fact in notices
                 .iter_mut()
                 .filter(|n| row["id"].as_str() == Some(&n.row))
@@ -716,10 +755,14 @@ pub(super) fn project(entry: &Entry, key: &str, name: &str, now: u64) -> (Value,
         local.as_object_mut().expect("account").extend(facts);
     }
     if acc.service == Provider::Opencode
-        && entry.facts.go_entitlement().is_some_and(|entitlement| entitlement.ended)
+        && entry
+            .facts
+            .go_entitlement()
+            .is_some_and(|entitlement| entitlement.ended)
     {
         local["problem"] = json!(super::super::plan_facts::Problem::new(
-            super::super::plan_facts::ProblemKind::Ended, "Subscription ended",
+            super::super::plan_facts::ProblemKind::Ended,
+            "Subscription ended",
         ));
     }
     let mut box_record = json!({"key":key,"name":name,"provider":acc.provider,"here":true});
@@ -813,7 +856,10 @@ pub(super) fn project(entry: &Entry, key: &str, name: &str, now: u64) -> (Value,
     }
     if entry.facts.subscription_ended()
         || acc.service == Provider::Opencode
-            && entry.facts.go_entitlement().is_some_and(|entitlement| entitlement.ended)
+            && entry
+                .facts
+                .go_entitlement()
+                .is_some_and(|entitlement| entitlement.ended)
     {
         row["ended"] = json!(true);
         row["windows"] = json!([]);
