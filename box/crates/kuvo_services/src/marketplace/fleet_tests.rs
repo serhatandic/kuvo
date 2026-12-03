@@ -297,7 +297,6 @@ async fn computer(
     let skills = Arc::new(SkillStore::for_home(&home, &account));
     let library = Arc::new(SkillLibrary::for_store(&skills));
     let vault = VaultResident::new_fixture(&home, account.clone(), &account, Some(name.into()));
-    vault.with_vault(|v| v.make()).unwrap();
     let installs = Arc::new(InstallationsStore::new(
         &home,
         &account,
@@ -368,6 +367,54 @@ async fn ask(
         kuvo_protocol::check_shape(shape, Some(&value)).unwrap();
     }
     (status, value)
+}
+
+#[tokio::test]
+async fn marketplace_custom_add_does_not_sign_in_on_the_coordinator_when_another_computer_was_selected() {
+    let root = tempfile::tempdir().unwrap();
+    let network = Arc::new(Network {
+        computers: Default::default(),
+        lab_away: AtomicBool::new(true),
+        legacy_lab: AtomicBool::new(false),
+        keys: Default::default(),
+        removal_reply: Default::default(),
+    });
+    let (provider, client, server) = provider().await;
+    let (a, a_vault, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (b, b_vault, b_relay) = computer(root.path(), "Desk", network, client, None).await;
+    let (status, added) = ask(&a, http::Method::POST, "custom", Some(json!({
+        "input":format!("{}/mcp",provider.origin),"title":"Example","computer":"Desk"
+    }))).await;
+    assert_eq!(status, 200, "{added}");
+    assert!(added.get("signIn").is_none(), "The coordinator must never start its own sign-in instead.");
+    assert!(added["signInError"].as_str().is_some_and(|s| s.contains("Desk")), "{added}");
+    let (status, refused) = ask(&a, http::Method::POST, "example/connect", Some(json!({"computer":"Desk"}))).await;
+    assert_eq!(status, 409, "{refused}");
+    assert!(refused["message"].as_str().is_some_and(|s| s.contains("Desk")));
+    assert!(!a_vault.with_vault(|v| Ok(v.made())).unwrap());
+    assert!(!b_vault.with_vault(|v| Ok(v.made())).unwrap());
+    let app = a.require_app("example").unwrap();
+    assert_eq!(b.shared_mutation("save-app", &json!({"app":app})).await.0, 200);
+    // Simulate a damaged, unmade target vault. The addressed request must fail
+    // before opening OAuth, not save the sign-in on the coordinator.
+    std::fs::create_dir_all(root.path().join("Desk/box/vault/values")).unwrap();
+    let (status, reason) = ask(&b, http::Method::POST, "example/connect", Some(json!({"computer":"Desk"}))).await;
+    assert_eq!(status, 409, "{reason}");
+    assert!(reason["message"].as_str().is_some_and(|s| s.contains("vault")));
+    assert!(provider.issued.lock().unwrap().is_empty());
+    assert!(!a_vault.with_vault(|v| Ok(v.made())).unwrap());
+    let (_, flow) = ask(&a, http::Method::POST, "example/sign-in-all", Some(json!({"action":"start"}))).await;
+    assert_eq!(flow["current"]["computer"], "Studio");
+    let (_, next) = ask(&a, http::Method::POST, "example/sign-in-all", Some(json!({
+        "action":"skip","attempt":flow["attempt"],"computer":"Studio"
+    }))).await;
+    assert_eq!(next["state"], "finished");
+    assert_eq!(next["computers"][1]["state"], "unavailable");
+    assert!(next["computers"][1]["problem"].as_str().is_some_and(|s| s.contains("vault")));
+    assert!(provider.issued.lock().unwrap().is_empty());
+    a_relay.stop().await;
+    b_relay.stop().await;
+    server.abort();
 }
 
 #[tokio::test]
@@ -652,6 +699,38 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     assert_eq!(status["computers"][0]["state"], "connected");
     assert_eq!(status["computers"][1]["state"], "not-signed-in");
     assert_eq!(status["computers"][2]["state"], "not-signed-in");
+    let (_, detail) = ask(&b, http::Method::GET, "example", None).await;
+    assert_eq!(detail["connection"], "sign-in");
+    assert!(!b_vault.with_vault(|v| Ok(v.made())).unwrap());
+    // Old local settings entry discovered after the shared installation arrived.
+    let old = json!({"type":"remote","url":app.url});
+    assert!(matches!(b.config.change_settings(&json!([
+        {"path":["mcp","servers","Old-Example"],"value":old},
+        {"path":["mcp","servers","Other"],"value":{"type":"remote","url":format!("{}/other",provider.origin)}},
+        {"path":["mcp","servers","OtherAccount"],"value":{"type":"remote","url":app.url,"headers":{"X-Account":"another"}}},
+        {"path":["mcp","servers","OldSignedIn"],"value":{"type":"remote","url":app.url}},
+        {"path":["mcp","servers","OldDisabled"],"value":{"type":"remote","url":app.url,"disabled":true}},
+        {"path":["mcp","servers","OldEditedNative"],"value":{"type":"remote","url":app.url}}
+    ])), SettingsChanged::Ok(_)));
+    let desk = root.path().join("Desk");
+    let refused_id = kuvo_agents::tool_relay::sign_ins::integration_id("Old-Example", &app.url);
+    kuvo_agents::tool_relay::sign_ins::mark_turned_down(&desk, &refused_id);
+    use kuvo_agents::mcp_oauth::{FileStore, Grant, SignInStore};
+    let old_id = kuvo_agents::tool_relay::sign_ins::integration_id("OldSignedIn", &app.url);
+    FileStore::new(&desk).put(&old_id, &Grant {
+        server:app.url.clone(), access:"legacy-fixture-credential".into(), signed_at:1, ..Grant::default()
+    }).unwrap();
+    let desk_relay = ToolRelay::with_host(None, Arc::new(ToolPlaces::default()),
+        Arc::new(SettingsServers::new(desk.clone(), Arc::new(Engine)))).unwrap();
+    desk_relay.set_native(Arc::new(crate::browser::tools::ToolServer::new(desk.clone(), false).unwrap()));
+    kuvo_store::settings::project_opencode(&desk).unwrap();
+    let native = desk.join("config/opencode/opencode.json");
+    let mut native_settings: Value = serde_json::from_slice(&std::fs::read(&native).unwrap()).unwrap();
+    native_settings["mcp"]["servers"]["OldEditedNative"]["url"] = json!(format!("{}/elsewhere", provider.origin));
+    std::fs::write(&native, native_settings.to_string()).unwrap();
+    // A predecessor may not yet have tracked its projected names.
+    std::fs::remove_file(desk.join("box/opencode-projected-mcp-v1.json")).unwrap();
+    assert!(desk_relay.computer_servers(&desk).await.servers.iter().any(|s| s.name == "Old-Example"));
     let (_, flow) = ask(
         &a,
         http::Method::POST,
@@ -669,7 +748,42 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     )
     .await;
     assert_eq!(waiting, flow);
-    finish(&b, &flow["current"]["signIn"], &client).await;
+    let remote = &flow["current"]["signIn"];
+    let response = client.get(remote["opens"].as_str().unwrap()).send().await.unwrap();
+    let address = response.headers()["location"].to_str().unwrap();
+    let body = json!({"attempt":remote["attempt"],"address":address});
+    assert_eq!(ask(&a, http::Method::POST, "example/finish", Some(body.clone())).await.0, 404);
+    let (code, result) = ask(&b, http::Method::POST, "example/finish", Some(body)).await;
+    assert_eq!(code, 200, "{result}");
+    assert_eq!(result["problems"], json!([]));
+    assert!(b_vault.with_vault(|v| Ok(v.made())).unwrap());
+    // A fresh session on Desk has the shared integration and no old duplicate.
+    let found = desk_relay.computer_servers(&desk).await;
+    assert!(!found.servers.iter().any(|s| s.name == "Old-Example"));
+    let SettingsRead::Ok(settings) = b.config.read_settings() else { panic!("settings") };
+    assert_eq!(settings["mcp"]["servers"]["OldDisabled"]["disabled"], true);
+    let native_after: Value = serde_json::from_slice(&std::fs::read(&native).unwrap()).unwrap();
+    assert_eq!(native_after["mcp"]["servers"]["OldEditedNative"]["url"], native_settings["mcp"]["servers"]["OldEditedNative"]["url"]);
+    kuvo_store::settings::project_opencode(&desk).unwrap();
+    assert!(!std::fs::read_to_string(desk.join("config/opencode/opencode.json")).unwrap().contains("Old-Example"));
+    assert!(found.servers.iter().any(|s| s.name == "Other"));
+    let holder = desk_relay.allocate_holder();
+    let names = desk_relay.relayed_servers("ses_new", holder, &desk, &found, false).await.unwrap();
+    let mut names = names.iter().map(|s| s.name.as_str()).collect::<Vec<_>>();
+    names.sort_unstable();
+    assert_eq!(names, vec!["OldEditedNative", "OldSignedIn", "Other", "OtherAccount"]);
+    let AgentTools::Http {url, headers, ..} = desk_relay.agent_tools("ses_new", holder, false).await.unwrap().unwrap() else {panic!("Expected HTTP tools")};
+    let answer = client.post(&url).header("Authorization", &headers[0].1)
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"stand-in","version":"1"}}})).send().await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    let session_id = answer.headers()["mcp-session-id"].to_str().unwrap().to_owned();
+    let answer = client.post(&url).header("Authorization", &headers[0].1).header("Mcp-Session-Id", &session_id)
+        .json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})).send().await.unwrap().json::<Value>().await.unwrap();
+    assert!(named(&answer["result"], "integration_example__lookup"), "{answer}");
+    let answer = client.post(&url).header("Authorization", &headers[0].1).header("Mcp-Session-Id", &session_id)
+        .json(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"integration_example__lookup","arguments":{}}})).send().await.unwrap().json::<Value>().await.unwrap();
+    assert_eq!(answer["result"]["content"][0]["text"], "example result");
+    desk_relay.shutdown().await;
     let (_, flow) = ask(
         &a,
         http::Method::POST,
@@ -778,6 +892,7 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
     let (_, status) = ask(&a, http::Method::GET, "example/connections", None).await;
     assert_eq!(status["computers"][1]["state"], "refused");
+    assert_eq!(ask(&b, http::Method::GET, "example", None).await.1["connection"], "sign-in");
     assert_eq!(
         status["computers"][1]["signedInAt"],
         done["computers"][1]["signedInAt"]

@@ -44,8 +44,14 @@ conversation's authenticated loopback HTTP connection.
   original Marketplace server or tool name still apply, including calls through the generic tool.
 - Marketplace's former settings projection is retired only if the entry matches the recorded
   value it wrote (including OpenCode's resolved file references). Unrelated settings servers,
-  independently edited entries and agents' own configuration are not taken over. The
-  normal per-server relay is still used for computer/project MCPs outside Marketplace.
+  independently edited entries and agents' own configuration are not taken over.
+  Once a shared OAuth integration is signed in on a computer, the computer also retires
+  its enabled old settings OAuth entries for the same normalized endpoint with no
+  usable separate grant, custom headers or separately configured OAuth client, using
+  compare-and-set on the old entry. An exact OpenCode projection of that entry is retired
+  too. A usable separate grant, uncertain credential status, independently edited native
+  entry or unrelated endpoint is left alone for explicit duplicate resolution. Until the shared sign-in exists, the older
+  local entry is kept. The normal per-server relay is still used for computer/project MCPs outside Marketplace.
   An agent already connected to an old version's per-app MCP server can retain its old
   catalog until it refreshes or resumes; new sessions receive only the shared server.
 
