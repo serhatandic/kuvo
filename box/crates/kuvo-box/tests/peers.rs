@@ -2237,7 +2237,7 @@ async fn kept_activity_and_notices_keep_their_origin_and_dock_deduplicates_a_bot
             "at":seen,"seen":seen,"telling":true,"notices":[{"id":"ntc_fixed","at":seen,"notice":{"category":"question"}}]
         }));
         write(home.path(), &format!("run/activity/{key}.json"), json!({
-            "at":seen,"heard":seen,"rows":[{"session":SESSION,"line":[ROOT_SESSION],"title":"Delegated","state":"working","subagent":true}],
+            "at":seen,"heard":seen,"rows":[{"session":SESSION,"line":[ROOT_SESSION],"title":"Delegated","state":"working","subagent":true,"provider":"codex-cli"}],
         }));
         write(home.path(), "run/peer-reach.json", json!({(&key):seen}));
         // Keep relay traffic out of this scenario so the fixture stays stable.
@@ -2265,7 +2265,7 @@ async fn kept_activity_and_notices_keep_their_origin_and_dock_deduplicates_a_bot
         let view = peers.reader().view();
         assert_eq!(serde_json::to_value(view.activity(Some(ROOT_SESSION), None, true, now)).unwrap(), json!({
             "working":0,"asking":0,"sessions":[],"lastSeenSessions":[
-                {"session":SESSION,"title":"Delegated","state":"working","computer":key,"subagent":true,"lastSeen":seen}
+                {"session":SESSION,"title":"Delegated","state":"working","computer":key,"subagent":true,"lastSeen":seen,"provider":"codex-cli"}
             ],
         }));
     }).await.expect("kept views stream immediately");
