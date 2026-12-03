@@ -33,6 +33,7 @@ use command::{AtHome, Command, Refusal, Rehome};
 use kuvo_store::home::Home;
 
 fn main() -> ExitCode {
+    kuvo_os::process::raise_open_files();
     match run() {
         Ok(status) => status,
         Err(error) => {

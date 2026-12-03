@@ -369,7 +369,7 @@ mod quiet_index {
             })).collect::<Vec<_>>();
             std::fs::write(folder.join("messages.json"), json!(rows).to_string()).unwrap();
         }
-        let scanned = || get(&service.open().unwrap(), "rust-local-scan").unwrap();
+        let scanned = || service.counted(&service.open().unwrap()).unwrap();
         let mut index = service.subscribe_index();
         index.borrow_and_update();
         let (notices, taken) = tokio::sync::mpsc::unbounded_channel();
@@ -445,7 +445,7 @@ mod quiet_index {
             assert!(turns < 10, "a new turn never reached the index");
         }
         index.borrow_and_update();
-        let scanned = || get(&service.open().unwrap(), "rust-local-scan").unwrap();
+        let scanned = || service.counted(&service.open().unwrap()).unwrap();
         // Then only read: SQLite's shared memory beside the transcript, and the header written
         // again as it was.
         for round in 0..3 {

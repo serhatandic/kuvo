@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "garden": {
+      "command": "notes-mcp",
+      "env": {
+        "GARDEN_TOKEN": "fixture-only-secret-92"
+      }
+    }
+  }
+}

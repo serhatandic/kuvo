@@ -7,7 +7,7 @@ use kuvo_agents::{
 };
 use kuvo_services::usage::{
     limits::{self, Account, Service},
-    readings::{Milestone, Source, Window},
+    readings::{Milestone, REFRESH_INTERVAL_MS, Source, Window},
 };
 use kuvo_work::notices::{Notice, Notices};
 use serde_json::{Value, json};
@@ -140,7 +140,7 @@ pub async fn refresh(
                 if provider.kind == AgentKind::Claude {
                     15 * 60_000
                 } else {
-                    10 * 60_000
+                    REFRESH_INTERVAL_MS
                 },
             )
         {
@@ -209,7 +209,7 @@ fn direct_facts(
             at + if kind == AgentKind::Claude {
                 15 * 60_000
             } else {
-                10 * 60_000
+                REFRESH_INTERVAL_MS
             },
         ),
         ..Default::default()
@@ -217,10 +217,21 @@ fn direct_facts(
     use kuvo_agents::session::DirectPlanStatus;
     facts.problem = match direct.status {
         DirectPlanStatus::Ready => None,
-        DirectPlanStatus::Failed => Some(Problem::new(
-            ProblemKind::Failed,
-            format!("{} didn't answer about its plan.", kind.display_name()),
+        DirectPlanStatus::Failed => Some(Problem::failed(
+            kuvo_services::usage::plan_facts::ProblemReason::RequestRefused,
+            format!(
+                "{} didn't answer about its plan. Try again.",
+                kind.display_name()
+            ),
         )),
+        DirectPlanStatus::TimedOut => Some(Problem::failed(
+            kuvo_services::usage::plan_facts::ProblemReason::Timeout,
+            format!(
+                "{} took too long to answer about its plan. Try again.",
+                kind.display_name()
+            ),
+        )),
+        DirectPlanStatus::Changed => Some(Problem::changed(kind.display_name())),
         DirectPlanStatus::NoPlan => Some(Problem::new(
             ProblemKind::None,
             "Not signed in to a plan here.",
@@ -340,7 +351,8 @@ pub async fn refresh_engine(
             kuvo_services::usage::engine_readers::admitted_accounts(&credentials)
     {
         for account in accounts {
-            if !held.contains(&account.provider) && service.defer_passive(&account, at, 10 * 60_000)
+            if !held.contains(&account.provider)
+                && service.defer_passive(&account, at, REFRESH_INTERVAL_MS)
             {
                 held.insert(account.provider);
             }

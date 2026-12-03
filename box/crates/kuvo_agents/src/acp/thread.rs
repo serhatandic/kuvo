@@ -2221,7 +2221,7 @@ impl Actor {
         }
         active.carried_on += 1;
         let text = format!(
-            "<system-reminder>Kuvo Code didn't allow {refused}: the user's settings (Settings › Permissions, the session's agent, or Plan mode) don't allow it here. The user didn't stop you. Carry on with the task without it, or say what you'd need.</system-reminder>"
+            "<system-reminder>Kuvo Code didn't allow {refused}: the user's settings (Settings › Permissions, the session's agent, or read-only permissions) don't allow it here. The user didn't stop you. Carry on with the task without it, or say what you'd need.</system-reminder>"
         );
         Box::pin(self.prompt(vec![json!({"type": "text", "text": text})])).await?;
         Ok(true)

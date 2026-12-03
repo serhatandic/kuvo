@@ -13,7 +13,6 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MIN: u64 = 60_000;
-const TEN_MIN: u64 = 10 * MIN;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Integration {
     Openai,
@@ -332,6 +331,7 @@ pub enum Endpoint {
     ChatgptResets,
     ChatgptConsume,
     Grok,
+    GrokSettings,
     Copilot,
     GithubOrgs,
     GithubBilling,
@@ -349,6 +349,7 @@ impl Endpoint {
                 "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume"
             }
             Self::Grok => "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+            Self::GrokSettings => "https://cli-chat-proxy.grok.com/v1/settings",
             Self::Copilot => "https://api.github.com/copilot_internal/user",
             Self::GithubOrgs => "https://api.github.com/user/orgs?per_page=100",
             Self::GithubBilling => "https://api.github.com/orgs",
@@ -361,7 +362,7 @@ impl Endpoint {
     fn maker(self) -> &'static str {
         match self {
             Self::Chatgpt | Self::ChatgptResets | Self::ChatgptConsume => "ChatGPT",
-            Self::Grok => "xAI",
+            Self::Grok | Self::GrokSettings => "Grok",
             Self::Copilot | Self::GithubOrgs | Self::GithubBilling => "GitHub",
             Self::OpenrouterKey | Self::OpenrouterCredits => "OpenRouter",
             Self::Zai => "Z.ai",
@@ -374,6 +375,7 @@ impl Endpoint {
             Self::ChatgptResets => "chatgpt/resets",
             Self::ChatgptConsume => "chatgpt/resets/consume",
             Self::Grok => "grok",
+            Self::GrokSettings => "grokSettings",
             Self::Copilot => "copilot",
             Self::GithubOrgs => "githubOrgs",
             Self::GithubBilling => "githubBilling",
@@ -400,6 +402,7 @@ pub struct Reader {
     client: reqwest::Client,
     test_base: Option<url::Url>,
     orgs: std::sync::Arc<tokio::sync::Mutex<BTreeMap<String, Organization>>>,
+    grok_plans: std::sync::Arc<tokio::sync::Mutex<BTreeMap<String, (u64, Option<String>)>>>,
 }
 #[derive(Clone)]
 struct Organization {
@@ -416,6 +419,7 @@ impl Reader {
                 .build()?,
             test_base: None,
             orgs: Default::default(),
+            grok_plans: Default::default(),
         })
     }
     /// An isolated provider fixture can stand in for every maker. There is no production
@@ -441,6 +445,17 @@ impl Reader {
         headers: Vec<(&str, String)>,
         now: u64,
     ) -> Result<Value, Problem> {
+        self.get_captured(endpoint, url, headers, now)
+            .await
+            .map(|(body, _)| body)
+    }
+    async fn get_captured(
+        &self,
+        endpoint: Endpoint,
+        url: Option<String>,
+        headers: Vec<(&str, String)>,
+        now: u64,
+    ) -> Result<(Value, u64), Problem> {
         let url = url.unwrap_or_else(|| self.url(endpoint));
         let maker = endpoint.maker();
         let mut request = self.client.get(url).header("Accept", "application/json");
@@ -450,8 +465,16 @@ impl Reader {
         let response = request
             .send()
             .await
-            .map_err(|_| Problem::new(ProblemKind::Failed, format!("Couldn't reach {maker}.")))?;
+            .map_err(|error| Problem::transport(maker, &error))?;
         let status = response.status().as_u16();
+        let captured = response
+            .headers()
+            .get("date")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| httpdate::parse_http_date(v).ok())
+            .and_then(|v| v.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|v| u64::try_from(v.as_millis()).ok())
+            .unwrap_or_else(super::limits::now);
         if status == 429
             || (status == 403
                 && endpoint.maker() == "GitHub"
@@ -468,6 +491,7 @@ impl Reader {
                 .and_then(|s| super::plan_facts::retry_at(s, now));
             return Err(Problem {
                 kind: ProblemKind::RateLimited,
+                reason: None,
                 message: format!("{maker} is turning away reads of the limits for now."),
                 until,
                 unknown: false,
@@ -495,18 +519,57 @@ impl Reader {
             };
             return Err(problem);
         }
-        if !(200..300).contains(&status) {
-            return Err(Problem::new(
-                ProblemKind::Failed,
-                format!("{maker} answered {status}."),
-            ));
+        if status == 412 && endpoint == Endpoint::Grok {
+            let body: Value = response.json().await.unwrap_or_default();
+            if body["error"]
+                .as_str()
+                .is_some_and(|text| text.to_ascii_lowercase().contains("no personal team"))
+            {
+                return Err(Problem::failed(
+                    super::plan_facts::ProblemReason::NoSource,
+                    "Grok team accounts have no personal quota.",
+                ));
+            }
+            return Err(Problem::refused(maker, status));
         }
-        response.json().await.map_err(|_| {
-            Problem::new(
-                ProblemKind::Failed,
-                format!("{maker}'s answer wasn't what Kuvo Code reads."),
-            )
-        })
+        if !(200..300).contains(&status) {
+            return Err(Problem::refused(maker, status));
+        }
+        // WHAM may carry percentages in headers when the matching body field
+        // is absent. Read them before consuming the response body.
+        let percentages = ["primary", "secondary"].map(|slot| {
+            response
+                .headers()
+                .get(format!("x-codex-{slot}-used-percent"))
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+        });
+        let mut body: Value = response
+            .json()
+            .await
+            .map_err(|error| Problem::transport(maker, &error))?;
+        if !body.is_object() && !(endpoint == Endpoint::GithubOrgs && body.is_array()) {
+            return Err(Problem::changed(maker));
+        }
+        if endpoint == Endpoint::Chatgpt {
+            for (slot, percentage) in ["primary", "secondary"].into_iter().zip(percentages) {
+                let Some(percentage) = percentage else {
+                    continue;
+                };
+                let key = format!("{slot}_window");
+                if number(&body["rate_limit"][&key]["used_percent"]).is_none() {
+                    if !body["rate_limit"].is_object() {
+                        body["rate_limit"] = json!({});
+                    }
+                    if !body["rate_limit"][&key].is_object() {
+                        body["rate_limit"][&key] = json!({});
+                    }
+                    body["rate_limit"][&key]["used_percent"] = json!(percentage);
+                }
+            }
+        }
+        Ok((body, captured))
     }
     pub async fn read(
         &self,
@@ -548,10 +611,13 @@ impl Reader {
                 Err(problem) if problem.kind == ProblemKind::None => continue,
                 Err(mut problem) => {
                     if problem.kind == ProblemKind::Expired && !sign_in.oauth() {
-                        problem.kind = ProblemKind::Failed;
-                        problem.message = problem
-                            .message
-                            .replace("the sign-in away: sign in again", "the key away: check it");
+                        problem = Problem::failed(
+                            super::plan_facts::ProblemReason::RequestRefused,
+                            format!(
+                                "{} rejected the key. Check it under Accounts.",
+                                kind.provider().name()
+                            ),
+                        );
                     }
                     (
                         vec![],
@@ -568,7 +634,7 @@ impl Reader {
                     .problem
                     .as_ref()
                     .and_then(|p| p.until)
-                    .unwrap_or(now + TEN_MIN),
+                    .unwrap_or(now + super::readings::REFRESH_INTERVAL_MS),
             );
             providers.push(account.provider.clone());
             returned.push(ReadPlan {
@@ -601,6 +667,13 @@ impl Reader {
                 }
                 let body = self.get(Endpoint::Chatgpt, None, headers, now).await?;
                 let (windows, mut facts, who) = chatgpt(&body, now);
+                if windows.is_empty() && facts.extras.is_empty() {
+                    if super::plan_facts::free_plan(facts.plan.as_deref()) {
+                        facts.no_allowance = Some(true);
+                    } else {
+                        return Err(Problem::changed("ChatGPT"));
+                    }
+                }
                 if body["rate_limit_reset_credits"]["available_count"]
                     .as_f64()
                     .is_some_and(|n| n > 0.)
@@ -616,8 +689,51 @@ impl Reader {
             Integration::Xai => {
                 let mut headers = auth();
                 headers.push(("X-XAI-Token-Auth", "xai-grok-cli".into()));
-                let body = self.get(Endpoint::Grok, None, headers, now).await?;
-                grok(&body, now)
+                let body = match self.get(Endpoint::Grok, None, headers.clone(), now).await {
+                    Err(problem)
+                        if problem.reason == Some(super::plan_facts::ProblemReason::NoSource) =>
+                    {
+                        return Ok((
+                            vec![],
+                            Facts {
+                                no_allowance: Some(true),
+                                values_read: Some(now),
+                                problem: Some(problem),
+                                ..Default::default()
+                            },
+                            None,
+                        ));
+                    }
+                    result => result?,
+                };
+                let (windows, mut facts, identity) = grok(&body, now)?;
+                if facts.plan.is_none() && !windows.is_empty() {
+                    let key = fingerprint(secret);
+                    let cached = self.grok_plans.lock().await.get(&key).cloned();
+                    if let Some((at, plan)) = &cached
+                        && now.saturating_sub(*at) < 60 * MIN
+                    {
+                        facts.plan = plan.clone();
+                    } else {
+                        let plan = self
+                            .get(Endpoint::GrokSettings, None, headers, now)
+                            .await
+                            .ok()
+                            .and_then(|body| {
+                                body["subscription_tier_display"]
+                                    .as_str()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_owned)
+                            })
+                            .or_else(|| cached.and_then(|(_, plan)| plan));
+                        let mut plans = self.grok_plans.lock().await;
+                        plans.retain(|_, (at, _)| now.saturating_sub(*at) < 60 * MIN);
+                        plans.insert(key, (now, plan.clone()));
+                        facts.plan = plan;
+                    }
+                }
+                Ok((windows, facts, identity))
             }
             Integration::Copilot => {
                 let body = self
@@ -665,7 +781,10 @@ impl Reader {
                 Ok((windows, facts, identity))
             }
             Integration::Zai => zai(&self.get(Endpoint::Zai, None, auth(), now).await?, now),
-            Integration::Go => go(&self.get(Endpoint::Go, None, auth(), now).await?, now),
+            Integration::Go => {
+                let (body, captured) = self.get_captured(Endpoint::Go, None, auth(), now).await?;
+                go(&body, now, captured)
+            }
         }
     }
     pub async fn choose_reset(
@@ -850,14 +969,17 @@ impl Reader {
 fn chatgpt(body: &Value, now: u64) -> (Vec<Window>, Facts, Option<String>) {
     let mut windows = vec![];
     let mut add = |limit: &Value, prefix: &str, model: Option<&str>| {
-        for which in ["primary", "secondary"] {
-            let w = &limit[format!("{which}_window")];
+        let slots = ["primary", "secondary"].map(|slot| &limit[format!("{slot}_window")]);
+        let durations = slots.map(|w| {
+            number(&w["limit_window_seconds"])
+                .filter(|n| *n > 0.0)
+                .map(|n| (n / 60.0).round() as u32)
+        });
+        for (slot, index, minutes) in kuvo_agents::codex::usage_window_slots(durations) {
+            let w = slots[index];
             let Some(used) = number(&w["used_percent"]) else {
                 continue;
             };
-            let minutes = number(&w["limit_window_seconds"])
-                .filter(|n| *n > 0.0)
-                .map(|n| (n / 60.0).round() as u32);
             let reset = number(&w["reset_at"])
                 .map(|n| (n * 1000.0) as u64)
                 .or_else(|| {
@@ -865,9 +987,9 @@ fn chatgpt(body: &Value, now: u64) -> (Vec<Window>, Facts, Option<String>) {
                         .map(|n| now.saturating_add((n * 1000.0) as u64))
                 });
             windows.push(window(
-                &format!("{prefix}{which}"),
+                &format!("{prefix}{slot}"),
                 used / 100.0,
-                minutes,
+                Some(minutes),
                 reset,
                 None,
                 model,
@@ -947,10 +1069,7 @@ pub(super) fn grok(
             None => return no_plan(),
         },
         Some(_) => {
-            return Err(Problem::new(
-                ProblemKind::Failed,
-                "xAI's answer wasn't what Kuvo Code reads.",
-            ));
+            return Err(Problem::changed("Grok"));
         }
     };
     let config = &body["config"];
@@ -971,10 +1090,7 @@ pub(super) fn grok(
     let start = date(&config["currentPeriod"]["start"]);
     let end = date(&config["currentPeriod"]["end"]);
     let Some((start, end)) = start.zip(end).filter(|(a, b)| b > a) else {
-        return Err(Problem::new(
-            ProblemKind::Failed,
-            "xAI's answer wasn't what Kuvo Code reads.",
-        ));
+        return Err(Problem::changed("Grok"));
     };
     // Protobuf JSON can omit the default numeric zero. A known paid subscription and
     // a valid billing period establish the allowance independently of that
@@ -982,7 +1098,11 @@ pub(super) fn grok(
     let paid = tier.and_then(Value::as_str).is_some_and(|tier| {
         matches!(
             tier.trim().to_ascii_lowercase().as_str(),
-            "supergrok" | "supergrok_lite" | "supergrok_plus" | "supergrok_heavy" | "x_premium_plus"
+            "supergrok"
+                | "supergrok_lite"
+                | "supergrok_plus"
+                | "supergrok_heavy"
+                | "x_premium_plus"
         )
     });
     let reported = config.get("creditUsagePercent");
@@ -991,10 +1111,7 @@ pub(super) fn grok(
         None if reported.is_none() && paid => 0.,
         None if plan.is_none() && reported.is_none_or(Value::is_null) => return no_plan(),
         None => {
-            return Err(Problem::new(
-                ProblemKind::Failed,
-                "xAI's answer had no usage reading.",
-            ));
+            return Err(Problem::changed("Grok"));
         }
     };
     Ok((
@@ -1276,19 +1393,23 @@ fn zai(body: &Value, now: u64) -> Result<(Vec<Window>, Facts, Option<String>), P
     }
     Ok((windows, Facts::default(), None))
 }
-fn go(body: &Value, now: u64) -> Result<(Vec<Window>, Facts, Option<String>), Problem> {
+fn go(
+    body: &Value,
+    now: u64,
+    captured: u64,
+) -> Result<(Vec<Window>, Facts, Option<String>), Problem> {
     let usage = &body["usage"];
     if !usage.is_object() {
-        return Err(Problem::new(
-            ProblemKind::None,
-            "No OpenCode Go plan on this key.",
-        ));
+        return Err(Problem::changed("OpenCode Go"));
     }
     let mut windows = vec![];
     for (id, minutes) in [("rolling", 300), ("weekly", 10080), ("monthly", 43200)] {
         if let Some(percent) = number(&usage[id]["percent"]) {
-            let reset =
-                date(&usage[id]["resetsAt"]).filter(|at| id != "rolling" || *at < now + 299 * MIN);
+            let reset = date(&usage[id]["resetsAt"]).filter(|at| {
+                id != "rolling"
+                    || percent != 0.0
+                    || at.abs_diff(captured.saturating_add(300 * MIN)) > 2_000
+            });
             windows.push(window(
                 id,
                 percent / 100.0,
@@ -1300,6 +1421,9 @@ fn go(body: &Value, now: u64) -> Result<(Vec<Window>, Facts, Option<String>), Pr
                 now,
             ));
         }
+    }
+    if windows.is_empty() {
+        return Err(Problem::changed("OpenCode Go"));
     }
     Ok((
         windows,

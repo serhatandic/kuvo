@@ -308,10 +308,21 @@ impl Agent for Claude {
                 Ok(answer) => answer,
                 Err(error) => {
                     eprintln!("Could not refresh Claude Code limits: {error}");
-                    return Ok(Some(DirectPlanReading::failed(mark)));
+                    let status = if error.kind() == io::ErrorKind::TimedOut {
+                        DirectPlanStatus::TimedOut
+                    } else {
+                        DirectPlanStatus::Failed
+                    };
+                    return Ok(Some(DirectPlanReading::failed(mark, status)));
                 }
             };
             let rate = &answer["rate_limits"];
+            if !rate.is_object() && answer["rate_limits_available"] != false {
+                return Ok(Some(DirectPlanReading::failed(
+                    mark,
+                    DirectPlanStatus::Changed,
+                )));
+            }
             let mut windows = vec![];
             let timestamp = |value: &Value| {
                 value
@@ -597,7 +608,10 @@ impl Agent for Claude {
                 .open
                 .get(&session)
                 .is_some_and(|thread| thread.keeps_working())
-                || threads.held.get(&session).is_some_and(|held| !held.is_idle()))
+                || threads
+                    .held
+                    .get(&session)
+                    .is_some_and(|held| !held.is_idle()))
         })
     }
 

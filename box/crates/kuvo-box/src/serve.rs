@@ -93,6 +93,24 @@ pub async fn run(
         .or(bootstrap.relay)
         .map(Relay::start);
     prepared.record_build(VERSION)?;
+    let (tools, browser_tools) =
+        agents::tools::relay(home, engine.clone(), kind == ComputerKind::Mac).await?;
+    kuvo_agents::login_path::refresh(home).await;
+    let feed = kuvo_agents::feed::Feed::default();
+    let opencode = agents::opencode_server(home, std::env::vars_os().collect(), Some(&tools));
+    // Read the existing OpenCode server only if there is one; otherwise import the file.
+    if !home.join(kuvo_store::subagents::FILE).is_file() {
+        let listed = match &opencode {
+            Some(server) => match server.use_running().await {
+                Some(used) => used.call(http::Method::GET, "api/agent", None, None).await.ok(),
+                None => None,
+            },
+            None => None,
+        };
+        if let Err(error) = kuvo_store::subagents::initialize(home, kind == ComputerKind::Mac, listed) {
+            eprintln!("Kuvo could not import subagents: {error}");
+        }
+    }
     let setup = prepared.start(relay.as_ref().map(Relay::handle))?;
     steps.push(("link", std::time::Instant::now()));
     let devices = if managed {
@@ -100,11 +118,6 @@ pub async fn run(
     } else {
         bootstrap.devices
     };
-    let (tools, browser_tools) =
-        agents::tools::relay(home, engine.clone(), kind == ComputerKind::Mac).await?;
-    kuvo_agents::login_path::refresh(home).await;
-    let feed = kuvo_agents::feed::Feed::default();
-    let opencode = agents::opencode_server(home, std::env::vars_os().collect(), Some(&tools));
     let factories = agents::factories(home, &tools, &feed, opencode.clone()).await;
     let resident_agents = if factories.is_empty() {
         None
@@ -121,7 +134,6 @@ pub async fn run(
                         } else {
                             kuvo_agents::permissions::ConfigLocation::Machine
                         },
-                        Arc::new(agents::tools::EnginePort(engine.clone())),
                     ),
                 );
                 agents.follow_sign_ins();

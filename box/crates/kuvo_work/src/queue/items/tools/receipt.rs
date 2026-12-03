@@ -61,7 +61,7 @@ impl Operation {
     pub fn claim(&self, store: &Store) -> Result<Option<Value>, Refusal> {
         let _lock = lock(store).map_err(storage_refusal)?;
         let path = self.path(store);
-        if let Some(previous) = RECEIPT.read(&path).map_err(Error::from).map_err(storage_refusal)?.map(|record| record.fields) {
+        if let Some(mut previous) = RECEIPT.read(&path).map_err(Error::from).map_err(storage_refusal)?.map(|record| record.fields) {
             if previous.get("digest").and_then(Value::as_str) != Some(&self.digest) {
                 return Err(Refusal::new(
                     StatusCode::CONFLICT,
@@ -80,7 +80,18 @@ impl Operation {
                 }
                 return Ok(Some(answer["value"].clone()));
             }
-            return kept_answer(store, &store.kept().map_err(storage_refusal)?, &self.id);
+            let mut kept = kept_answer(store, &store.kept().map_err(storage_refusal)?, &self.id)?;
+            if kept.is_none() {
+                // The main may have completed a member's call just before it
+                // lost its connection. Its receipt comes back in the read copy.
+                kept = kept_answer(store, &store.copy_items().map_err(storage_refusal)?, &self.id)?;
+            }
+            if let Some(answer) = &kept {
+                previous.insert("answer".into(), json!({"status":200,"value":answer}));
+                previous.insert("at".into(), Timestamp::now().as_millisecond().into());
+                store::write(&path, RECEIPT, previous).map_err(|error| storage_refusal(error.into()))?;
+            }
+            return Ok(kept);
         }
         let fields = Fields::from_iter([("digest".into(), self.digest.clone().into())]);
         store::write(&path, RECEIPT, fields).map_err(|error| storage_refusal(error.into()))?;
@@ -119,7 +130,12 @@ pub(in crate::queue::items) fn kept_answer(store: &Store, items: &[Item], operat
 pub(super) fn kept(store: &Store, items: &[Item], operation: &str) -> Result<Option<(Value, String)>, Refusal> {
     for item in items {
         if let Some(answer) = item.saved.get("toolReplies").and_then(|replies| replies.get(operation)) {
-            files::seal_file(&store.root.join("queues").join(format!("{}.json", item.owner)))
+            let folder = if item.on_main {
+                crate::queue::copies::files::copy_queues(store)
+            } else {
+                store.root.join("queues")
+            };
+            files::seal_file(&folder.join(format!("{}.json", item.owner)))
                 .map_err(Error::from).map_err(storage_refusal)?;
             return Ok(Some((answer.clone(), item.id.clone())));
         }

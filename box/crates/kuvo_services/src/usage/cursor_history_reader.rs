@@ -72,10 +72,13 @@ impl Readers {
             .filter(|id| id == "cursor" || id.starts_with("cursor@"))
             .collect::<BTreeSet<_>>();
         for source in found {
-            let Credential::Cursor { key } = &source.credential else {
+            let Credential::Cursor { key, expires_at } = &source.credential else {
                 continue;
             };
             providers.insert(source.account.provider.clone());
+            if expires_at.is_some_and(|end| end <= at) {
+                continue;
+            }
             let service = index.clone();
             let provider = source.account.provider.clone();
             let mark = source.account.sign_in.clone();
