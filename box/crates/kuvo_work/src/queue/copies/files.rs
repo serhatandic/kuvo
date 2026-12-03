@@ -2,8 +2,8 @@
 //! copy of the main's items (`copy/queues/<owner>.json`, in the queue files' own format) and how
 //! far it goes (`copy/state.json`).
 
-use crate::queue::store::{self, Error, QUEUE, Store, queue_files, queue_files_checked};
-use kuvo_store::format::{Fields, ObjectFormat};
+use crate::queue::store::{self, Error, QUEUE, Store, queue_files_checked};
+use kuvo_store::{files as disk, format::{Fields, ObjectFormat}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -70,9 +70,9 @@ fn own_queues(store: &Store) -> PathBuf {
     store.root.join("queues")
 }
 
-fn read_state<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
-    let fields = store::read(path, STATE).ok()??;
-    serde_json::from_value(Value::Object(fields)).ok()
+fn read_state<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, Error> {
+    let Some(record) = STATE.read(path)? else { return Ok(None) };
+    Ok(Some(serde_json::from_value(Value::Object(record.fields)).map_err(io::Error::other)?))
 }
 
 fn write_state<T: Serialize>(path: &Path, value: &T) -> Result<(), Error> {
@@ -85,6 +85,10 @@ fn write_state<T: Serialize>(path: &Path, value: &T) -> Result<(), Error> {
 }
 
 pub fn read_mark(store: &Store) -> Option<Mark> {
+    checked_mark(store).ok().flatten()
+}
+
+pub fn checked_mark(store: &Store) -> Result<Option<Mark>, Error> {
     read_state(&copy_folder(store).join("state.json"))
 }
 
@@ -93,6 +97,10 @@ pub fn write_mark(store: &Store, mark: &Mark) -> Result<(), Error> {
 }
 
 pub fn read_main(store: &Store) -> Option<MainMark> {
+    checked_main(store).ok().flatten()
+}
+
+pub fn checked_main(store: &Store) -> Result<Option<MainMark>, Error> {
     read_state(&store.root.join("main.json"))
 }
 
@@ -101,10 +109,8 @@ pub fn write_main(store: &Store, mark: &MainMark) -> Result<(), Error> {
 }
 
 pub fn remove_main(store: &Store) -> Result<(), Error> {
-    match fs::remove_file(store.root.join("main.json")) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
-        _ => Ok(()),
-    }
+    disk::remove_file_synced(&store.root.join("main.json"))?;
+    Ok(())
 }
 
 /// Every item in a folder of queue files, as saved.
@@ -145,12 +151,13 @@ fn save(
                     ("items".into(), items.clone().into()),
                 ]),
             )?,
-            None => match fs::remove_file(&path) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-                _ => store::wrote(),
-            },
+            None => {
+                disk::remove_file_synced(&path)?;
+                store::wrote();
+            }
         }
     }
+    disk::sync_folder_through(folder, folder.parent().expect("queue folder parent"))?;
     Ok(())
 }
 
@@ -190,6 +197,14 @@ pub fn copy_rows(store: &Store) -> Result<Vec<Row>, Error> {
 /// already there only if it changed later (two computers' copies merged); otherwise the given row
 /// is the truth (the main's change).
 fn put(folder: &Path, rows: Vec<Row>, gone: &[String], newer: bool) -> Result<(), Error> {
+    let changes = put_plan(folder, rows, gone, newer)?;
+    let changed = changes.keys().cloned().collect();
+    save(folder, &changes, &changed)
+}
+
+type Changes = BTreeMap<String, Vec<Value>>;
+
+fn put_plan(folder: &Path, rows: Vec<Row>, gone: &[String], newer: bool) -> Result<Changes, Error> {
     let mut queues = load(folder)?;
     let mut at: HashMap<String, String> = HashMap::new();
     for (owner, items) in &queues {
@@ -234,18 +249,32 @@ fn put(folder: &Path, rows: Vec<Row>, gone: &[String], newer: bool) -> Result<()
         queues.entry(row.owner).or_default().push(row.item);
     }
     changed.extend(changed_owners);
-    save(folder, &queues, &changed)
+    Ok(changed.into_iter().map(|owner| {
+        let items = queues.remove(&owner).unwrap_or_default();
+        (owner, items)
+    }).collect())
 }
 
 /// The main's change, kept in the copy.
+#[cfg(test)]
 pub fn apply(store: &Store, rows: Vec<Row>, gone: &[String]) -> Result<(), Error> {
     put(&copy_queues(store), rows, gone, false)
 }
 
 /// The main's whole queue, in place of the copy.
+#[cfg(test)]
 pub fn replace(store: &Store, rows: Vec<Row>) -> Result<(), Error> {
-    let folder = copy_queues(store);
-    let before: BTreeSet<String> = load(&folder)?.into_keys().collect();
+    replace_at(&copy_queues(store), rows)
+}
+
+fn replace_at(folder: &Path, rows: Vec<Row>) -> Result<(), Error> {
+    let changes = replace_plan(folder, rows)?;
+    let changed = changes.keys().cloned().collect();
+    save(folder, &changes, &changed)
+}
+
+fn replace_plan(folder: &Path, rows: Vec<Row>) -> Result<Changes, Error> {
+    let before: BTreeSet<String> = load(folder)?.into_keys().collect();
     let mut queues: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut ids = std::collections::HashSet::new();
     for row in rows {
@@ -253,41 +282,275 @@ pub fn replace(store: &Store, rows: Vec<Row>) -> Result<(), Error> {
             queues.entry(row.owner).or_default().push(row.item);
         }
     }
-    let changed = before.into_iter().chain(queues.keys().cloned()).collect();
-    save(&folder, &queues, &changed)
+    for owner in before {
+        queues.entry(owner).or_default();
+    }
+    Ok(queues)
+}
+
+pub fn apply_marked(store: &Store, mark: Mark, rows: Vec<Row>, gone: &[String]) -> Result<(), Error> {
+    validate_rows(&rows)?;
+    let changes = put_plan(&copy_queues(store), rows, gone, false)?;
+    begin_transition(store, &Transition::Copy { mark, changes, gone: gone.to_vec() })
+}
+
+pub fn replace_marked(store: &Store, mark: Mark, rows: Vec<Row>) -> Result<(), Error> {
+    validate_rows(&rows)?;
+    let changes = replace_plan(&copy_queues(store), rows)?;
+    begin_transition(store, &Transition::Copy { mark, changes, gone: Vec::new() })
+}
+
+/// Authority changes are rare. Keep their exact final rows until both the
+/// replacement and source retirement are durable. A replay cannot re-merge a
+/// partially rewritten copy or resurrect a row removed by a newer main.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind")]
+enum Transition {
+    StepDown { mark: Mark, rows: Vec<Row> },
+    TakeOver { main: MainMark, rows: Vec<Row>, moved: bool, aside: Option<String> },
+    Copy { mark: Mark, changes: Changes, #[serde(default)] gone: Vec<String> },
+    OwnChanges { changes: Changes },
+}
+
+fn transition_path(store: &Store) -> PathBuf {
+    store.root.join("copy-transition.json")
+}
+
+pub fn transition_pending(store: &Store) -> Result<bool, Error> {
+    match fs::symlink_metadata(transition_path(store)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub fn merged_rows(kept: Vec<Row>, incoming: Vec<Row>) -> Vec<Row> {
+    let mut positions = HashMap::<String, usize>::new();
+    let mut merged: Vec<Row> = Vec::new();
+    for row in kept.into_iter().chain(incoming) {
+        let Some(id) = row.id().map(str::to_owned) else { continue };
+        if let Some(index) = positions.get(&id).copied() {
+            if row.changed_at() > merged[index].changed_at() {
+                merged[index] = row;
+            }
+        } else {
+            positions.insert(id, merged.len());
+            merged.push(row);
+        }
+    }
+    merged
+}
+
+fn begin_transition(store: &Store, transition: &Transition) -> Result<(), Error> {
+    let bytes = serde_json::to_vec(transition).map_err(io::Error::other)?;
+    disk::write_atomic(&transition_path(store), &bytes)?;
+    recover_transition(store)
+}
+
+/// Called under the writer lock, before the caller reads or changes either
+/// authority. The old-format files remain the published representation.
+pub fn recover_transition(store: &Store) -> Result<(), Error> {
+    let path = transition_path(store);
+    let Some(bytes) = disk::read(&path)? else { return Ok(()) };
+    let _transition = store.transition_guard();
+    disk::sync_file_through(&path, &store.root)?;
+    store::wrote();
+    let transition: Transition = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    match transition {
+        Transition::StepDown { mark, rows } => {
+            validate_rows(&rows)?;
+            replace_at(&copy_queues(store), rows)?;
+            write_mark(store, &mark)?;
+            for file in queue_files_checked(&own_queues(store))? {
+                disk::remove_file_synced(&file)?;
+            }
+            remove_main(store)?;
+        }
+        Transition::TakeOver { main, rows, moved, aside } => {
+            validate_rows(&rows)?;
+            if let Some(aside) = aside {
+                archive_moved(store, &aside)?;
+            }
+            if moved {
+                disk::remove_file_synced(&crate::queue::items::moved_path(store))?;
+            }
+            replace_at(&own_queues(store), rows)?;
+            write_main(store, &main)?;
+            remove_copy(store)?;
+            disk::remove_file_synced(&merge_path(store, &main.setup))?;
+        }
+        Transition::Copy { mark, changes, gone } => {
+            save_changes(&copy_queues(store), changes)?;
+            write_mark(store, &mark)?;
+            settle_merges(store, &mark.setup, &gone)?;
+        }
+        Transition::OwnChanges { changes } => save_changes(&own_queues(store), changes)?,
+    }
+    disk::remove_file_synced(&path)?;
+    store::wrote();
+    Ok(())
 }
 
 /// A computer taking over as main: the furthest copy it caught up from another computer (or, with
 /// none further, its own copy), merged into its own queue, each item as it changed last. Its copy
 /// is then gone. (A copy given takes the place of its own older one: an item the main dropped since
 /// isn't brought back from it.)
-pub fn take_over(store: &Store, setup: &str, given: Option<Vec<Row>>) -> Result<(), Error> {
-    set_aside_moved(store)?;
+pub fn take_over(store: &Store, main: &MainMark, given: Option<Vec<Row>>) -> Result<(), Error> {
+    recover_transition(store)?;
+    let kept = checked_mark(store)?;
+    checked_main(store)?;
+    let moved = crate::queue::items::moved_contents_unchanged_checked(store)?;
+    let pending = pending_merges(store, &main.setup)?;
+    // The first main (or an already-authoritative computer starting a new
+    // term) has no copy to retire. Its own files are already authoritative;
+    // don't rewrite them or fence ordinary startup reads.
+    if given.is_none() && kept.is_none() && moved.is_none() && pending.is_empty() {
+        match fs::symlink_metadata(copy_folder(store)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return write_main(store, main),
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
+        }
+    }
+    // Check every owner before retiring even a copy of them.
+    let own = own_rows(store)?;
+    let aside = if moved == Some(true) && own_queues(store).is_dir() {
+        let mut at = jiff::Timestamp::now().as_millisecond();
+        loop {
+            let name = format!("moved-{at}");
+            match fs::symlink_metadata(store.root.join("aside").join(&name)) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => break Some(name),
+                Ok(_) => at += 1,
+                Err(error) => return Err(error.into()),
+            }
+        }
+    } else { None };
     let base = match given {
-        Some(rows) => rows,
-        None if read_mark(store).is_some_and(|mark| mark.setup == setup) => copy_rows(store)?,
+        Some(rows) => { validate_rows(&rows)?; rows },
+        None if kept.is_some_and(|mark| mark.setup == main.setup) => copy_rows(store)?,
         None => Vec::new(),
     };
-    put(&own_queues(store), base, &[], true)?;
-    remove_copy(store)
+    let rows = merged_rows(
+        if aside.is_some() { Vec::new() } else { own },
+        merged_rows(base, pending),
+    );
+    let mut live = Vec::with_capacity(rows.len());
+    for row in rows {
+        if !crate::queue::items::has_deleted_receipt(store, row.id().expect("valid row"))? {
+            live.push(row);
+        }
+    }
+    let rows = live;
+    begin_transition(store, &Transition::TakeOver { main: main.clone(), rows, moved: moved.is_some(), aside })
 }
 
-/// A computer that moved its own items to the main and now takes over: the queue files it set
-/// aside then go to `aside/`, out of the way of the main's queue it starts from.
-fn set_aside_moved(store: &Store) -> Result<(), Error> {
-    let marker = crate::queue::items::moved_path(store);
-    if !marker.exists() {
-        return Ok(());
+/// Archive the old, already transferred local queue under the name chosen in
+/// the journal. A retry after the rename must reseal both parents, not move a
+/// newly published replacement into the archive a second time.
+fn archive_moved(store: &Store, name: &str) -> Result<(), Error> {
+    if !name.strip_prefix("moved-").is_some_and(|tail| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit())) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid moved queue archive name").into());
     }
     let folder = own_queues(store);
-    if folder.exists() && crate::queue::items::moved_contents_unchanged(store) {
-        let at = jiff::Timestamp::now().as_millisecond();
-        let aside = store.root.join("aside").join(format!("moved-{at}"));
-        fs::create_dir_all(&aside)?;
-        fs::rename(&folder, aside.join("queues"))?;
+    let aside = store.root.join("aside").join(name);
+    let target = aside.join("queues");
+    disk::create_private_dirs(&aside)?;
+    match fs::symlink_metadata(&target) {
+        Ok(meta) if meta.is_dir() => {},
+        Ok(_) => return Err(io::Error::from(io::ErrorKind::NotADirectory).into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => disk::replace_synced(&folder, &target)?,
+        Err(error) => return Err(error.into()),
     }
-    fs::remove_file(marker)?;
-    store::wrote();
+    disk::sync_folder_through(&aside, &store.root)?;
+    Ok(())
+}
+
+fn validate_rows(rows: &[Row]) -> Result<(), Error> {
+    let mut seen = BTreeSet::new();
+    if rows.iter().any(|row| !store::owner_id(&row.owner) ||
+        !row.id().is_some_and(|id| store::item_id(id) && seen.insert(id)) || !row.item["title"].is_string()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid saved Work Queue row").into());
+    }
+    Ok(())
+}
+
+fn save_changes(folder: &Path, changes: Changes) -> Result<(), Error> {
+    if changes.keys().any(|owner| !store::owner_id(owner)) ||
+        changes.values().flatten().any(|item| !item["id"].as_str().is_some_and(store::item_id) || !item["title"].is_string()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid saved Work Queue changes").into());
+    }
+    let changed = changes.keys().cloned().collect();
+    save(folder, &changes, &changed)
+}
+
+/// Rows from an earlier main are only retired when the current main's durable
+/// copy shows the same row (or a later edit). The file is scoped to the setup:
+/// another setup must neither see nor send these rows.
+fn merge_path(store: &Store, setup: &str) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    store.root.join("copy-merges").join(hex::encode(Sha256::digest(setup.as_bytes())) + ".json")
+}
+
+pub fn pending_merges(store: &Store, setup: &str) -> Result<Vec<Row>, Error> {
+    let path = merge_path(store, setup);
+    let Some(bytes) = disk::read(&path)? else { return Ok(Vec::new()) };
+    let rows: Vec<Row> = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    validate_rows(&rows)?;
+    Ok(rows)
+}
+
+pub fn keep_merges(store: &Store, setup: &str, rows: Vec<Row>) -> Result<(), Error> {
+    if rows.is_empty() { return Ok(()) }
+    let rows = merged_rows(pending_merges(store, setup)?, rows);
+    validate_rows(&rows)?;
+    let bytes = serde_json::to_vec(&rows).map_err(io::Error::other)?;
+    disk::write_atomic(&merge_path(store, setup), &bytes)?;
+    Ok(())
+}
+
+fn settle_merges(store: &Store, setup: &str, gone: &[String]) -> Result<(), Error> {
+    let pending = pending_merges(store, setup)?;
+    if pending.is_empty() { return Ok(()) }
+    let copy = copy_rows(store)?;
+    let by_id: HashMap<_, _> = copy.iter().filter_map(|row| Some((row.id()?, row))).collect();
+    let remaining: Vec<_> = pending.iter().filter(|row| {
+        !row.id().is_some_and(|id| gone.iter().any(|gone| gone == id) ||
+            by_id.get(id).is_some_and(|kept| kept.changed_at() >= row.changed_at()))
+    }).collect();
+    if remaining.is_empty() {
+        disk::remove_file_synced(&merge_path(store, setup))?;
+    } else if remaining.len() != pending.len() {
+        disk::write_atomic(&merge_path(store, setup), &serde_json::to_vec(&remaining).map_err(io::Error::other)?)?;
+    }
+    Ok(())
+}
+
+/// An ID already permanently retired on the main must not be reintroduced
+/// by a delayed merge retry. The exact row digest prevents a stale receipt
+/// from dropping a different pending row.
+#[derive(Serialize, Deserialize)]
+pub struct RetiredMerge {
+    id: String,
+    digest: String,
+}
+
+fn row_digest(row: &Row) -> String {
+    kuvo_wire::keys::encode(&kuvo_wire::json::digest(&json!(row)))
+}
+
+pub fn retire_merges(store: &Store, setup: &str, retired: &[RetiredMerge]) -> Result<(), Error> {
+    let pending = pending_merges(store, setup)?;
+    if pending.is_empty() { return Ok(()) }
+    let remaining: Vec<_> = pending.iter().filter(|row|
+        !retired.iter().any(|receipt| row.id() == Some(receipt.id.as_str()) && row_digest(row) == receipt.digest)
+    ).collect();
+    if remaining.len() != pending.len() {
+        if remaining.is_empty() {
+            disk::remove_file_synced(&merge_path(store, setup))?;
+        } else {
+            disk::write_atomic(&merge_path(store, setup), &serde_json::to_vec(&remaining).map_err(io::Error::other)?)?;
+        }
+        store::wrote();
+    }
     Ok(())
 }
 
@@ -311,32 +574,48 @@ pub fn replace_own(store: &Store, rows: Vec<Row>) -> Result<(), Error> {
 }
 
 /// Rows put into this computer's own queue, each kept as it changed last.
-pub fn merge_own(store: &Store, rows: Vec<Row>) -> Result<(), Error> {
-    put(&own_queues(store), rows, &[], true)
+pub fn merge_own(store: &Store, rows: Vec<Row>) -> Result<Vec<RetiredMerge>, Error> {
+    validate_rows(&rows)?;
+    let mut live = Vec::new();
+    let mut retired = Vec::new();
+    for row in rows {
+        let id = row.id().expect("validated row");
+        if crate::queue::items::has_deleted_receipt(store, id)? {
+            retired.push(RetiredMerge { id: id.into(), digest: row_digest(&row) });
+        } else {
+            live.push(row);
+        }
+    }
+    if !live.is_empty() {
+        let changes = put_plan(&own_queues(store), live, &[], true)?;
+        begin_transition(store, &Transition::OwnChanges { changes })?;
+    }
+    Ok(retired)
 }
 
 /// A main that's no longer the main: its queue becomes its read copy (merged with any copy it has),
 /// to be brought up to date by the new main.
 pub fn step_down(store: &Store, mark: Mark) -> Result<(), Error> {
-    let own = own_rows(store)?;
-    put(&copy_queues(store), own, &[], true)?;
-    let folder = own_queues(store);
-    for file in queue_files(&folder) {
-        fs::remove_file(file)?;
-    }
-    store::wrote();
-    write_mark(store, &mark)?;
-    remove_main(store)
+    recover_transition(store)?;
+    let rows = merged_rows(copy_rows(store)?, own_rows(store)?);
+    begin_transition(store, &Transition::StepDown { mark, rows })
 }
 
 pub fn remove_copy(store: &Store) -> Result<(), Error> {
-    match fs::remove_dir_all(copy_folder(store)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
-        _ => {
-            store::wrote();
-            Ok(())
-        }
+    let _transition = store.transition_guard();
+    // Retire the namespace in one move: recursive removal could otherwise
+    // leave a surviving state.json naming a partially deleted copy.
+    let copy = copy_folder(store);
+    let retired = store.root.join(".copy-retired");
+    disk::remove_tree_synced(&retired)?;
+    match fs::symlink_metadata(&copy) {
+        Ok(_) => disk::replace_synced(&copy, &retired)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+        Err(error) => return Err(error.into()),
     }
+    disk::remove_tree_synced(&retired)?;
+    store::wrote();
+    Ok(())
 }
 
 /// Rows in pages of about `bytes` each, for mail.
@@ -395,7 +674,7 @@ mod tests {
         put(&own_queues(&store), vec![row("usr_you", "a", 9, "Own newer"), row("usr_you", "c", 1, "Own only")], &[], false).unwrap();
         apply(&store, vec![row("usr_you", "a", 3, "Copy older"), row("usr_you", "b", 4, "Copy only")], &[]).unwrap();
         write_mark(&store, &Mark { setup: "lab".into(), ..Default::default() }).unwrap();
-        take_over(&store, "lab", None).unwrap();
+        take_over(&store, &MainMark { setup: "lab".into(), term: 2, ready: true, ..Default::default() }, None).unwrap();
         merge_own(&store, vec![row("usr_you", "b", 8, "Caught up")]).unwrap();
         assert_eq!(
             titles(&own_rows(&store).unwrap()),
@@ -412,13 +691,136 @@ mod tests {
     }
 
     #[test]
+    fn step_down_does_not_retire_own_rows_before_the_copy_mark_commits() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        replace_own(&store, vec![row("usr_you", "a", 1, "Confirmed")]).unwrap();
+        let mark = Mark { setup: "lab".into(), main: "other".into(), term: 1, seq: 2 };
+        write_main(&store, &MainMark { setup: "lab".into(), term: 1, seq: 2, ready: true }).unwrap();
+        let blocked = copy_folder(&store).join("state.json");
+        fs::create_dir_all(&blocked).unwrap();
+        assert!(step_down(&store, mark.clone()).is_err());
+        assert_eq!(own_rows(&store).unwrap().len(), 1, "the former main still owes its rows");
+        assert!(read_main(&store).is_some());
+        assert!(transition_pending(&store).unwrap());
+        assert!(store.items().is_err(), "no partially rewritten authority is shown");
+        fs::remove_dir(&blocked).unwrap();
+        let store = Store::new(home.path());
+        recover_transition(&store).unwrap();
+        assert!(!transition_pending(&store).unwrap());
+        assert_eq!(titles(&copy_rows(&store).unwrap()), [("usr_you".into(), "Confirmed".into())]);
+        assert_eq!(read_mark(&store), Some(mark));
+        assert!(read_main(&store).is_none());
+        assert!(own_rows(&store).unwrap().is_empty());
+    }
+
+    #[test]
+    fn takeover_rolls_forward_the_saved_whole_after_a_partial_copy() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let old = row("usr_you", "a", 1, "Before");
+        let new = row("ses_other", "a", 2, "After");
+        let another = row("usr_you", "b", 1, "Another");
+        replace_own(&store, vec![old.clone(), another.clone()]).unwrap();
+        replace(&store, vec![new.clone()]).unwrap();
+        write_mark(&store, &Mark { setup: "lab".into(), ..Default::default() }).unwrap();
+        disk::write_atomic(&transition_path(&store), &serde_json::to_vec(&Transition::TakeOver {
+            main: MainMark { setup: "lab".into(), term: 2, ready: true, ..Default::default() },
+            rows: vec![new.clone(), another.clone()], moved: false, aside: None,
+        }).unwrap()).unwrap();
+        // The old owner was rewritten, but the new owner wasn't yet placed.
+        replace_at(&own_queues(&store), vec![another]).unwrap();
+        assert!(store.items().is_err());
+        let store = Store::new(home.path());
+        recover_transition(&store).unwrap();
+        recover_transition(&store).unwrap();
+        assert_eq!(titles(&own_rows(&store).unwrap()), [("ses_other".into(), "After".into()), ("usr_you".into(), "Another".into())]);
+        assert!(!copy_folder(&store).exists());
+        assert!(!transition_pending(&store).unwrap());
+    }
+
+    #[test]
+    fn a_confirmed_later_row_is_held_until_the_new_main_copies_it_back() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let later = row("usr_you", "a", 9, "Confirmed later");
+        let mark = Mark { setup: "lab".into(), main: "new".into(), term: 2, seq: 1 };
+        replace(&store, vec![later.clone()]).unwrap();
+        write_mark(&store, &Mark { setup: "lab".into(), main: "old".into(), term: 1, seq: 10 }).unwrap();
+        keep_merges(&store, "lab", vec![later.clone()]).unwrap();
+        replace_marked(&store, mark.clone(), vec![row("usr_you", "a", 1, "Older")]).unwrap();
+        // A former main can crash, or the copyMerge mail can be lost entirely.
+        let store = Store::new(home.path());
+        assert_eq!(pending_merges(&store, "lab").unwrap(), [later.clone()]);
+        assert_eq!(store.copy_items().unwrap()[0].title, "Confirmed later");
+        apply_marked(&store, Mark { seq: 2, ..mark }, vec![later], &[]).unwrap();
+        assert!(pending_merges(&store, "lab").unwrap().is_empty());
+        assert_eq!(store.copy_items().unwrap()[0].title, "Confirmed later");
+    }
+
+    #[test]
+    fn a_copy_delta_crossing_owners_is_replayed_before_its_position_is_held() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let mark = Mark { setup: "lab".into(), main: "new".into(), term: 2, seq: 1 };
+        let old = row("usr_you", "a", 1, "Before");
+        let moved = row("ses_other", "a", 2, "After");
+        replace_marked(&store, mark.clone(), vec![old]).unwrap();
+        let blocked = copy_folder(&store).join("state.json");
+        fs::remove_file(&blocked).unwrap();
+        fs::create_dir(&blocked).unwrap();
+        let next = Mark { seq: 2, ..mark };
+        assert!(apply_marked(&store, next.clone(), vec![moved.clone()], &[]).is_err());
+        assert!(store.items().is_err());
+        fs::remove_dir(&blocked).unwrap();
+        let store = Store::new(home.path());
+        recover_transition(&store).unwrap();
+        assert_eq!(copy_rows(&store).unwrap(), [moved]);
+        assert_eq!(checked_mark(&store).unwrap(), Some(next));
+        assert!(!transition_pending(&store).unwrap());
+    }
+
+    #[test]
+    fn a_delayed_merge_cannot_recreate_a_permanently_deleted_item() {
+        let home = tempfile::tempdir().unwrap();
+        let main = Store::new(home.path());
+        let other_home = tempfile::tempdir().unwrap();
+        let member = Store::new(other_home.path());
+        let old = row("usr_you", "a", 1, "Gone");
+        let id = old.id().unwrap();
+        let fence = main.root.parent().unwrap().join("owned-data/edit-deletions")
+            .join(format!("{}.json", kuvo_wire::keys::encode(&kuvo_wire::json::digest(&json!([id])))));
+        disk::write_atomic(&fence, &serde_json::to_vec(&json!({"formatVersion":1,"id":id,"queue":"usr_you","at":2})).unwrap()).unwrap();
+        keep_merges(&member, "lab", vec![old.clone()]).unwrap();
+        let retired = merge_own(&main, vec![old]).unwrap();
+        assert_eq!(retired.len(), 1);
+        assert!(own_rows(&main).unwrap().is_empty());
+        retire_merges(&member, "lab", &retired).unwrap();
+        assert!(pending_merges(&member, "lab").unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_moved_marker_does_not_retire_a_copy_or_unhide_old_rows() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        replace_own(&store, vec![row("usr_you", "a", 1, "Already transferred")]).unwrap();
+        replace(&store, vec![row("usr_you", "b", 2, "Confirmed copy")]).unwrap();
+        write_mark(&store, &Mark { setup: "lab".into(), ..Default::default() }).unwrap();
+        let moved = crate::queue::items::moved_path(&store);
+        disk::write_atomic(&moved, b"not json").unwrap();
+        assert!(take_over(&store, &MainMark { setup: "lab".into(), term: 2, ready: true, ..Default::default() }, None).is_err());
+        assert_eq!(fs::read(moved).unwrap(), b"not json");
+        assert_eq!(copy_rows(&store).unwrap().len(), 1);
+    }
+
+    #[test]
     fn a_released_computer_does_not_take_its_old_setups_copy() {
         let home = tempfile::tempdir().unwrap();
         let store = Store::new(home.path());
         replace_own(&store, vec![row("usr_you", "a", 1, "Own")]).unwrap();
         replace(&store, vec![row("usr_you", "b", 1, "Old main")]).unwrap();
         write_mark(&store, &Mark { setup: "old".into(), ..Default::default() }).unwrap();
-        take_over(&store, "new", None).unwrap();
+        take_over(&store, &MainMark { setup: "new".into(), term: 2, ready: true, ..Default::default() }, None).unwrap();
         assert_eq!(titles(&own_rows(&store).unwrap()), [("usr_you".into(), "Own".into())]);
         assert!(!copy_folder(&store).exists());
     }
@@ -428,7 +830,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let store = Store::new(home.path());
         apply(&store, vec![row("usr_you", "a", 1, "Dropped by the main since")], &[]).unwrap();
-        take_over(&store, "lab", Some(vec![row("usr_you", "b", 2, "Given")])).unwrap();
+        take_over(&store, &MainMark { setup: "lab".into(), term: 2, ready: true, ..Default::default() }, Some(vec![row("usr_you", "b", 2, "Given")])).unwrap();
         assert_eq!(titles(&own_rows(&store).unwrap()), [("usr_you".into(), "Given".into())]);
         let mine = vec![row("usr_you", "a", 5, "Changed later here"), row("usr_you", "b", 1, "Older here"), row("usr_you", "c", 1, "Only here")];
         let theirs = vec![row("usr_you", "a", 4, "Main's"), row("usr_you", "b", 3, "Main's newer")];

@@ -8,7 +8,7 @@ mod main_writes;
 pub(super) mod notes;
 pub(in crate::queue) use main_writes::AREA as MAIN_AREA;
 pub(in crate::queue) mod moving;
-pub(in crate::queue) use moving::{FEATURE as MOVE_FEATURE, moved_path, moved_contents_unchanged};
+pub(in crate::queue) use moving::{FEATURE as MOVE_FEATURE, moved_path, moved_contents_unchanged_checked};
 mod offline;
 mod peer_actions;
 mod review;
@@ -142,8 +142,8 @@ pub(super) fn register(
         sessions,
         ..
     } = &reads;
-    let root = store.root.clone();
-    let copies = Copies::new(store.clone(), setup.clone(), peers.clone(), relay.clone(), move || lock_queue(&root));
+    let locked_store = store.clone();
+    let copies = Copies::new(store.clone(), setup.clone(), peers.clone(), relay.clone(), move || lock_queue(&locked_store));
     let writer = Writer {
         copies,
         waiting_changed: Default::default(),
@@ -432,6 +432,11 @@ impl Writer {
         relay: Option<&RelayHandle>,
         exchange: &mut Exchange,
     ) -> Result<Option<i64>, Error> {
+        let store = self.store.clone();
+        if tokio::task::spawn_blocking(move || crate::queue::copies::files::transition_pending(&store))
+            .await.map_err(io::Error::other)?? {
+            let _guard = self.lock().await.map_err(|_| io::Error::other("The Work Queue is busy."))?;
+        }
         if let Some(setup) = self.setup.queue_setup()
             && let Some(accepted) = setup.labels
         {
@@ -740,14 +745,8 @@ impl Writer {
     }
 
     async fn number_waiting(&self, received: Option<Grant>) -> Result<(), Error> {
-        let root = self.store.root.clone();
-        let guard = tokio::task::spawn_blocking(move || {
-            migration::migrate(&root)?;
-            Ok::<_, Error>(store::exclusive(
-                &root.join(".lock"),
-                Duration::from_secs(3),
-            )?)
-        })
+        let store = self.store.clone();
+        let guard = tokio::task::spawn_blocking(move || lock_queue(&store))
         .await
         .map_err(io::Error::other)??;
         let writer = self.clone();
@@ -1151,12 +1150,12 @@ impl Writer {
     }
 
     async fn lock(&self) -> Result<OwnedLock, Refusal> {
-        let root = self.store.root.clone();
-        blocking(move || lock_queue(&root)).await
+        let store = self.store.clone();
+        blocking(move || lock_queue(&store)).await
     }
 
     fn lock_here(&self) -> Result<OwnedLock, Refusal> {
-        lock_queue(&self.store.root).map_err(storage_refusal)
+        lock_queue(&self.store).map_err(storage_refusal)
     }
 
     fn strict_items(&self, now: i64) -> Result<(Vec<String>, Vec<Item>), Refusal> {
@@ -1366,13 +1365,12 @@ impl Document {
     }
 }
 
-fn lock_queue(root: &Path) -> Result<OwnedLock, Error> {
-    files::create_private_dirs(root)?;
-    migration::migrate(root)?;
-    Ok(store::exclusive(
-        &root.join(".lock"),
-        Duration::from_secs(3),
-    )?)
+fn lock_queue(queue: &Store) -> Result<OwnedLock, Error> {
+    files::create_private_dirs(&queue.root)?;
+    migration::migrate(&queue.root)?;
+    let lock = store::exclusive(&queue.root.join(".lock"), Duration::from_secs(3))?;
+    crate::queue::copies::files::recover_transition(queue)?;
+    Ok(lock)
 }
 
 fn nonce<'a>(headers: &'a HeaderMap, body: &'a Value) -> Result<&'a str, Refusal> {
@@ -1399,6 +1397,10 @@ fn nonce<'a>(headers: &'a HeaderMap, body: &'a Value) -> Result<&'a str, Refusal
                     .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'-'))
         })
         .ok_or_else(invalid)
+}
+
+pub(in crate::queue) fn has_deleted_receipt(store: &Store, id: &str) -> Result<bool, Error> {
+    Ok(RECEIPT.read(&Fence::Deleted.path(store, id))?.is_some())
 }
 
 fn key(value: Value) -> String {
