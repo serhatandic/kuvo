@@ -46,7 +46,7 @@ pub enum PopoverAnchor {
 }
 
 /// Extracts the session ID from a sidebar row key (`session-*:<id>`, `found:<id>`, `needs:<id>`).
-pub fn session_from_row_key(key: &str) -> Option<&str> {
+pub(crate) fn session_from_row_key(key: &str) -> Option<&str> {
     let (prefix, id) = key.split_once(':')?;
     (prefix.starts_with("session-") || prefix == "found" || prefix == "needs").then_some(id)
 }
@@ -88,11 +88,11 @@ impl ActivePopover {
         }
     }
 
-    pub fn is_at_row(&self, row_key: &str) -> bool {
+    pub(crate) fn is_at_row(&self, row_key: &str) -> bool {
         matches!(self.anchor(), PopoverAnchor::Row(key) if key == row_key)
     }
 
-    pub fn is_at_title_bar(&self) -> bool {
+    pub(crate) fn is_at_title_bar(&self) -> bool {
         matches!(self.anchor(), PopoverAnchor::TitleBar)
     }
 }
@@ -111,7 +111,7 @@ pub struct SessionMenu {
 }
 
 impl SessionMenu {
-    pub fn row_menu_handle(&mut self, key: &str) -> PopoverMenuHandle {
+    pub(crate) fn row_menu_handle(&mut self, key: &str) -> PopoverMenuHandle {
         self.row_menus.entry(key.to_owned()).or_default().clone()
     }
 
@@ -119,7 +119,7 @@ impl SessionMenu {
         self.row_actions.get(session).and_then(|entry| entry.actions.as_ref())
     }
 
-    pub fn cache_actions(&mut self, session: &str, actions: Actions) {
+    pub(crate) fn cache_actions(&mut self, session: &str, actions: Actions) {
         self.row_actions.insert(
             session.to_owned(),
             RowActions {
@@ -172,16 +172,16 @@ impl SessionMenu {
         }
     }
 
-    pub fn remove_actions(&mut self, session: &str) {
+    pub(crate) fn remove_actions(&mut self, session: &str) {
         self.row_actions.remove(session);
     }
 
-    pub fn clear_actions(&mut self) {
+    pub(crate) fn clear_actions(&mut self) {
         self.actions_epoch = self.actions_epoch.wrapping_add(1);
         self.row_actions.clear();
     }
 
-    pub fn mark_changed_actions(&mut self, previous: &Listing, current: &Listing) {
+    pub(crate) fn mark_changed_actions(&mut self, previous: &Listing, current: &Listing) {
         self.row_actions.retain(|id, _| current.facts(id).is_some());
         for (id, entry) in &mut self.row_actions {
             if previous.facts(id) != current.facts(id) {
@@ -300,7 +300,7 @@ fn shortcut_for(id: &str) -> Option<&'static str> {
 }
 
 /// Builds a [`Menu`] immediately from an already-fetched `GET kuvo/sessions/<id>/actions` result.
-pub fn menu_from_actions(
+pub(crate) fn menu_from_actions(
     result: kuvo_box::Result<Actions>,
     session_id: String,
     anchor: PopoverAnchor,
@@ -321,7 +321,7 @@ pub fn menu_from_actions(
 
 /// Opens a box-driven [`Menu`] for `session_id`: immediately in tests/shots (`!live`), or
 /// loading and updating in place when `live`.
-pub fn open_actions_menu(
+pub(crate) fn open_actions_menu(
     client: BoxClient,
     live: bool,
     session_id: String,
@@ -371,13 +371,13 @@ pub fn open_actions_menu(
 
 /// A session's popover (rename, delete) under its sidebar row, at its leading edge. Make it a
 /// child of the row.
-pub fn row_anchored_popover(popover: AnyElement) -> AnyElement {
+pub(crate) fn row_anchored_popover(popover: AnyElement) -> AnyElement {
     Popover::new("session-popover-motion", Placement::below(), popover).into_any_element()
 }
 
 /// A session's popover under the title bar's "•••" button (or the update chip's card under the
 /// chip), lined up with its trailing edge, as it's at the bar's end. Make it a child of the button.
-pub fn title_anchored_popover(popover: AnyElement) -> AnyElement {
+pub(crate) fn title_anchored_popover(popover: AnyElement) -> AnyElement {
     Popover::new("session-popover-motion", Placement::below().align_end(), popover).into_any_element()
 }
 

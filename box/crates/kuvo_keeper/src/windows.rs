@@ -226,7 +226,7 @@ pub fn stage_local_release(home: &Path, executable: &Path) -> io::Result<()> {
 }
 
 /// The record of the release a program came from: `<release>/box.json` for `<release>/bin/<it>`.
-pub fn release_record(program: &Path) -> Option<PathBuf> {
+pub(crate) fn release_record(program: &Path) -> Option<PathBuf> {
     Some(program.parent()?.parent()?.join("box.json"))
 }
 

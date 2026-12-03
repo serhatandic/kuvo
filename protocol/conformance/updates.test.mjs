@@ -15,8 +15,10 @@ import { gzipSync } from "node:zlib";
 
 import { boxBinary, boxCommand, helperFixtureKeeper, isolatedEnv, launch, localRelay, openLine, readJSON, relayAddress, request, scratch, startBox, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { askFirst, canUse, claudeEnvironment, headers, heldClaude, result, seedSession, stopFixtureHolders, stopPids, transcript } from "./claude.mjs";
+import { askFirst, canUse, claudeEnvironment, headers, heldClaude, holderRecords, result, seedSession, stopFixtureHolders, stopPids, transcript } from "./claude.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
+import { seedCodexSession, standInCodex } from "./codex.mjs";
+import { seedLongOutputHistory } from "./output-history.mjs";
 import { sessionOf } from "./engine.mjs";
 import "./update-helper.mjs";
 import { digest, encode, engineFeed, envelope, keypair, linuxInstallMedia, target, targets } from "./install-media.mjs";
@@ -3004,6 +3006,178 @@ test("the deployed beta back while the Rust main is away waits, then takes the b
 test("the deployed beta refuses a direct Rust pack", { timeout: failoverTestMs }, t => fleetRun(t, { returningTypescript: true, expectRefusal: true }));
 test("the deployed beta takes the bridge before joining a Rust fleet", { timeout: bridgeTestMs }, t => fleetRun(t, { returningTypescript: true, bridgeBeta: true }));
 
+// Rehearse a real predecessor-to-candidate switch with held agents and a sizeable
+// pre-main queue. The native keeper publishes the same handover marker as the
+// shell updater (a bare manual stop --switch would not publish that marker).
+test("a member starts after switching releases with a large older Work Queue", { timeout: 240000 }, async t => {
+  const binary = boxBinary();
+  const predecessor = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+  if (binary.typescript || process.platform === "win32" || !predecessor) {
+    return t.skip("Supply the previous Rust release executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.");
+  }
+  const { computer, relay } = await bench(t);
+  const main = await computer("Studio", binary, () => ({
+    PATH: "/usr/bin:/bin", KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_PRICE_FEEDS: "off",
+    KUVO_TEST_RELEASE_FEED: "http://127.0.0.1:9/boxes.json",
+  }));
+  const member = await computer("Lab", boxBinary(predecessor), () => ({}), { canonical: true });
+  seedPeerSetup(main.home, relay.url, 1);
+  seedPeerSetup(member.home, relay.url, 2);
+  const home = member.home;
+  // Stress above the Mini's 5,905 versions so the old quadratic replay
+  // can also exhaust the real trial deadline on a faster or less busy host.
+  const { id: artifact, updated, longest } = seedLongOutputHistory(home, { longest: 9000 });
+  const run = path.join(home, "run");
+  const old = "versions/0.8.0-beta.56-111111111111/bin";
+  const next = "versions/0.8.0-beta.57-222222222222/bin";
+  for (const [relative, version, program] of [[old, "0.8.0-beta.56", predecessor], [next, "0.8.0-beta.57", binary.file]]) {
+    const bin = path.join(home, relative);
+    write(path.join(bin, "kuvo-start"), fs.readFileSync(new URL("../../box/src/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", "2.2.6"), { mode: 0o700 });
+    write(path.join(bin, "kuvo-setsid"), fs.readFileSync(new URL("../../box/src/keeper/kuvo-setsid", import.meta.url)), { mode: 0o700 });
+    fs.copyFileSync(program, path.join(bin, "kuvo-box"));
+    fs.chmodSync(path.join(bin, "kuvo-box"), 0o700);
+    write(path.join(bin, "box-version"), version + "\n");
+    write(path.join(bin, "../box.json"), JSON.stringify({ kuvo: "box/1", launch: "rust", version, engine: "2.2.6" }));
+    fs.mkdirSync(path.join(bin, "opencode-plugins"));
+  }
+  write(path.join(home, "active-release"), old);
+  const stamp = { at: 1760000000000, by: { user: true } };
+  const rows = Array.from({ length: 1186 }, (_, n) => ({
+    id: "wqi_" + String(n).padStart(20, "0"), title: "Old item " + n, owner: "usr_you",
+    status: "todo", order: n, created: stamp, updated: stamp, body: "Notes from earlier work. ".repeat(100),
+  }));
+  // The Mini's old queue also had about 120 MiB of attachments. Use generated
+  // bytes, never a copy of the user's saved queue or files.
+  for (let n = 0; n < 272; n++) {
+    const name = "attachment.bin", size = n === 0 ? 12852400 : 420000;
+    const row = rows[n];
+    row.files = [{ name, size, type: "application/octet-stream", at: stamp.at }];
+    write(path.join(run, "work-queue/files", row.id, name), Buffer.alloc(size, n % 251));
+  }
+  write(path.join(run, "work-queue/model.json"), JSON.stringify({ formatVersion: 1, model: 2 }));
+  write(path.join(run, "work-queue/queues/usr_you.json"), JSON.stringify({ formatVersion: 1, owner: "usr_you", items: rows }));
+  const tools = path.join(member.env.HOME, "tools");
+  for (const name of ["launchctl", "caffeinate"]) write(path.join(tools, name), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  const codexBin = standInCodex(member.env.HOME);
+  const codexSession = "ses_codex_large_queue";
+  const claudeSession = "ses_claude_large_queue";
+  seedCodexSession(home, codexSession, { permissions: askFirst });
+  seedSession(home, claudeSession);
+  write(path.join(member.env.HOME, "codex-script.json"), JSON.stringify({ "wait across update": [
+    ["item/started", { item: { type: "commandExecution", id: "c1", command: "make" } }],
+    { ask: ["item/commandExecution/requestApproval", { itemId: "c1", command: "make" }] },
+    ["item/completed", { item: { type: "commandExecution", id: "c1", command: "make", status: "completed", exitCode: 0 } }],
+  ] }));
+  const questions = [{ question: "Tea or coffee?", header: "Drink", options: [{ label: "Tea" }, { label: "Coffee" }], multiSelect: false }];
+  write(path.join(member.env.HOME, "claude-script.json"), JSON.stringify({ "wait across update": [
+    canUse("q1", "AskUserQuestion", { questions }, "toolu_q1"),
+    { reply: "q1", allow: [result(["$UUID"])] },
+  ] }));
+  const claude = claudeEnvironment(binary, home, member.env, { turns: true });
+  const env = { ...claude, PATH: [tools, codexBin, claude.PATH].join(":"), KUVO_HOME: home,
+    CODEX_HOME: path.join(member.env.HOME, ".codex"), KUVO_CODEX_ROOT: member.env.HOME,
+    KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_PRICE_FEEDS: "off",
+    KUVO_TEST_RELAY: relay.url, KUVO_RELAY_URL: relay.url, KUVO_TEST_KEEP_ROUND: "1",
+    KUVO_TEST_RELEASE_FEED: "http://127.0.0.1:9/boxes.json" };
+  const keeper = launch(binary.file, ["keep"], env, home);
+  const log = () => keeper.log() + "\n" + (fs.existsSync(path.join(run, "serve.log")) ? fs.readFileSync(path.join(run, "serve.log"), "utf8").slice(-3000) : "");
+  const ready = before => until(async () => {
+    if (before && fs.existsSync(path.join(run, "update-cannot"))) {
+      throw new Error("The trial rolled back: " + fs.readFileSync(path.join(run, "update-cannot"), "utf8") + "\n" + log());
+    }
+    try {
+      const record = readJSON(path.join(run, "serve.json"));
+      if (record.pid === before) return;
+      return (await request(record, "GET", "kuvo/info", undefined, {}, 2000)).status === 200 && record;
+    } catch {}
+  }, () => "member did not start\n" + log(), keeperTrialMs + 15000);
+  const control = (...args) => spawnSync(binary.file, ["keep", ...args], { env, cwd: home, encoding: "utf8", timeout: 30000 });
+  try {
+    const first = await ready();
+    const oldOutput = await request(first, "GET", "kuvo/artifacts/" + artifact, undefined, headers);
+    assert.equal(oldOutput.status, 200, oldOutput.text);
+    assert.equal(oldOutput.json.versions.length, longest);
+    const route = session => "kuvo/agents/api/session/" + session;
+    for (const session of [codexSession, claudeSession]) {
+      const asked = await request(first, "POST", route(session) + "/prompt", { id: "msg_" + session, text: "wait across update" }, headers);
+      assert.equal(asked.status, 200, asked.text);
+    }
+    const asks = async record => {
+      const codex = (await request(record, "GET", route(codexSession) + "/permission", undefined, headers)).json?.data?.[0];
+      const claude = (await request(record, "GET", route(claudeSession) + "/form", undefined, headers)).json?.data?.[0];
+      return codex && claude && [codex.id, claude.id];
+    };
+    const initialAsks = await until(() => asks(first), "Both held turns must be awaiting an answer");
+    const initialHolders = holderRecords(home).map(row => row.pid).sort();
+    assert.equal(initialHolders.length, 2);
+    const primary = main.start();
+    const mainRecord = await primary.ready();
+    assert.equal((await request(mainRecord, "GET", "kuvo/info")).status, 200);
+    const switched = control("select", next);
+    assert.equal(switched.status, 0, switched.stderr);
+    const began = performance.now();
+    const second = await ready(first.pid);
+    await until(() => !fs.existsSync(path.join(run, "previous")), () => "keeper didn't confirm\n" + log(), keeperTrialMs);
+    assert.equal(fs.readFileSync(path.join(home, "active-release"), "utf8").trim(), next);
+    assert.equal(fs.existsSync(path.join(run, "update-cannot")), false);
+    const elapsed = Math.round(performance.now() - began);
+    assert.ok(elapsed < 60000, "The trial must not spend " + elapsed + " ms replaying a long Outputs history");
+    const newOutput = await request(second, "GET", "kuvo/artifacts/" + artifact, undefined, headers);
+    assert.equal(newOutput.status, 200, newOutput.text);
+    assert.equal(newOutput.json.versions.length, longest);
+    assert.equal(newOutput.json.versions[0].edits, 2);
+    assert.equal(newOutput.json.versions.at(-1).n, longest);
+    assert.equal(newOutput.json.updated, Date.parse(updated) / 1000);
+    const milestone = fs.readFileSync(path.join(run, "update-startup-progress"), "utf8").trim().split("\n");
+    assert.deepEqual(milestone, [String(second.pid), next, second.generation, "Serving local health requests"]);
+    assert.deepEqual(await until(() => asks(second), () => "Both held turns must survive the switch\n" + log(), 30000), initialAsks);
+    assert.deepEqual(holderRecords(home).map(row => row.pid).sort(), initialHolders);
+    await until(() => log().includes("Work Queue: sending this computer's 1186 items"), () => "member did not begin the migration\n" + log(), 30000);
+    t.diagnostic("new resident confirmed in " + elapsed + " ms, PID " + second.pid + "\n" + log());
+  } finally {
+    control("off");
+    await keeper.stop();
+    await stopFixtureHolders(home);
+  }
+});
+
+test("resident-info explains which step a non-answering release reached", async t => {
+  const binary = boxBinary();
+  if (binary.typescript) return t.skip("The Rust keeper checks its resident's generation.");
+  const root = scratch();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = isolatedEnv(root);
+  const home = path.join(root, "box");
+  privateWindowsHome(home);
+  const server = createServer(() => {}); // The listening port does not answer HTTP.
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const selected = "versions/0.8.0-beta.57-222222222222/bin";
+  const generation = "476637ce-e01a-4bcf-8370-a997775021b6";
+  const pid = process.pid;
+  write(path.join(home, "active-release"), selected);
+  write(path.join(home, "run/serve.json"), JSON.stringify({
+    formatVersion: 1, pid, port: server.address().port, password: "fixture", kept: false,
+    startedAt: Date.now(), generation,
+  }));
+  write(path.join(home, "run/link.version"), "0.8.0");
+  const milestone = path.join(home, "run/update-startup-progress");
+  write(milestone, [pid, selected, generation, "Opening the Work Queue", ""].join("\n"));
+  const probe = () => spawnSync(binary.file, ["resident-info", String(pid)], {
+    cwd: home, env: { ...env, KUVO_HOME: home }, encoding: "utf8", timeout: 10000,
+  });
+  const failed = probe();
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.match(failed.stderr, /No resident answered the local health request; last startup step: Opening the Work Queue/);
+  // A stale milestone with the same PID but a different generation is not evidence.
+  write(milestone, [pid, selected, "376637ce-e01a-4bcf-8370-a997775021b6", "Old startup", ""].join("\n"));
+  const stale = probe();
+  assert.equal(stale.status, 1, stale.stderr);
+  assert.match(stale.stderr, /No resident answered the local health request/);
+  assert.doesNotMatch(stale.stderr, /last startup step/);
+});
+
 test("the shell keeper records a failed first Rust launch without selecting TypeScript again", async t => {
   if (boxBinary().typescript || process.platform === "win32") {
     return t.skip("This boundary is the Unix keeper's one-time Rust switch.");
@@ -3023,6 +3197,7 @@ test("the shell keeper records a failed first Rust launch without selecting Type
   fs.symlinkSync(selected, path.join(home, "bin"));
   const keep = path.join(home, "bin/kuvo-start");
   write(path.join(home, "run/previous"), previous + "\n");
+  write(path.join(home, "run/serve.log"), "Synthetic failure from the trial\n");
   const tools = path.join(root, "tools");
   write(path.join(tools, "date"), `#!/bin/sh
 if [ -e "$KUVO_FIXTURE_CLOCK" ]; then echo 1121; else touch "$KUVO_FIXTURE_CLOCK"; echo 1000; fi
@@ -3042,6 +3217,9 @@ if [ -e "$KUVO_FIXTURE_CLOCK" ]; then echo 1121; else touch "$KUVO_FIXTURE_CLOCK
     assert.equal(judged.status, 1, judged.error?.message ?? judged.stdout + judged.stderr);
     assert.equal(fs.readlinkSync(path.join(home, "bin")), selected);
     assert.equal(fs.readFileSync(path.join(home, "run/update-cannot"), "utf8"), "1121 0.8.0 123456789abc\n");
+    assert.match(fs.readFileSync(path.join(home, "run/update-cannot-reason"), "utf8"), /0\.8\.0 123456789abc.*120 seconds.*no resident answered/is);
+    assert.equal(fs.readFileSync(path.join(home, "run/update-cannot-log"), "utf8"),
+      "1121 0.8.0 123456789abc\nSynthetic failure from the trial\n");
     assert.equal(fs.existsSync(path.join(home, "run/previous")), false);
   } finally {
     await keeper.stop();

@@ -139,7 +139,7 @@ impl Bots {
     }
 
     /// Let the groups' owner remove a deleted bot before its cleanup receipt closes.
-    pub fn attach_group_cleanup(&self, cleanup: GroupCleanup) {
+    pub(crate) fn attach_group_cleanup(&self, cleanup: GroupCleanup) {
         let _ = self.inner.group_cleanup.set(cleanup);
     }
 
@@ -224,7 +224,7 @@ impl Bots {
 
     /// Group meetings follow the setup's current clock independently of
     /// the permissions and personality kit.
-    pub fn group_zone(&self) -> Option<String> {
+    pub(crate) fn group_zone(&self) -> Option<String> {
         self.inner.setup.time_zone().map(|(zone, _)| zone)
     }
 
@@ -289,7 +289,7 @@ impl Bots {
 
     /// The bots here, each with what it's doing now (`now`), and when the first may change state
     /// with nothing else changing.
-    pub fn with_now(&self) -> (Vec<Map<String, Value>>, Option<i64>) {
+    pub(crate) fn with_now(&self) -> (Vec<Map<String, Value>>, Option<i64>) {
         let at = jiff::Timestamp::now().as_millisecond();
         let arriving = list::arriving(&self.inner.run);
         let listed: Vec<_> = list::list(&self.place())

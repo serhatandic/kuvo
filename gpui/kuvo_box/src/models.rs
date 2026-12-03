@@ -279,11 +279,6 @@ pub const MODEL_START_CHOICE: &str = "models.offered.choice";
 pub const MODEL_DEFAULTS: &str = "models.offered.defaults";
 
 impl Offered {
-    /// `provider`'s name, as its side names it (its id where the box names none).
-    pub fn provider_name(&self, provider: &str) -> String {
-        self.providers.iter().find(|each| each.id == provider).map(|each| each.name.clone()).unwrap_or_else(|| provider.to_owned())
-    }
-
     /// Whether both sides could say their models.
     pub fn is_whole(&self) -> bool {
         self.known.engine && self.known.agents && self.unavailable.is_empty()

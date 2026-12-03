@@ -202,7 +202,7 @@ impl Pricing {
             .or_else(|| self.primary.get(name))
             .or_else(|| self.secondary.get(name))
     }
-    pub fn fallback_choices(&self, provider: &str) -> Vec<String> {
+    pub(crate) fn fallback_choices(&self, provider: &str) -> Vec<String> {
         self.fallback
             .get(provider)
             .into_iter()

@@ -33,7 +33,7 @@ pub struct Kind(pub String);
 
 impl Kind {
     /// A project's session.
-    pub fn is_project(&self) -> bool {
+    pub(crate) fn is_project(&self) -> bool {
         self.0 == "project"
     }
     /// A conversation of no project.
@@ -622,7 +622,7 @@ pub fn project_name(directory: &str, projects: &HashMap<String, Project>) -> Str
 }
 
 /// Finder's order for names: case-insensitive, numbers by their value ("web2" before "web10").
-pub fn finder_order(a: &str, b: &str) -> Ordering {
+pub(crate) fn finder_order(a: &str, b: &str) -> Ordering {
     let (mut left, mut right) = (a.chars().peekable(), b.chars().peekable());
     loop {
         match (left.peek().copied(), right.peek().copied()) {

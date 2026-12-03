@@ -2072,6 +2072,44 @@ async fn a_busy_computer_does_not_write_usage_for_unchanged_progress() {
     }).await.expect("the progress updates reached Insights");
 }
 
+/// A restart can find a transcript or native reader already busy writing. A
+/// client should still read the last committed usage while that write is held.
+#[tokio::test]
+async fn insights_reads_the_seeded_index_within_one_second_of_restart() {
+    let home = tempfile::tempdir().unwrap();
+    fixture(home.path(), "", 1, None);
+    let at = system_clock() - 1000;
+    let id = "ses_usage_restart";
+    write(home.path(), &format!("agents/sessions/{id}/session.json"), json!({
+        "id":id,"title":"Fixture","model":{"providerID":"codex-cli","id":"fixture-model"},
+        "time":{"created":at,"updated":at},"location":{"directory":"/scratch/project"}
+    }));
+    write(home.path(), &format!("agents/sessions/{id}/messages.json"), json!([
+        {"type":"assistant","id":"step_fixture","time":{"created":at,"completed":at},
+         "model":{"providerID":"codex-cli","id":"fixture-model"},
+         "tokens":{"input":100,"output":50,"cache":{"read":500,"write":2}},"content":[]}
+    ]));
+    let env = [("KUVO_TEST_NO_PEERS", "1"), ("KUVO_TEST_PRICE_FEEDS", "off")];
+    let (mut resident, record) = start_with(home.path(), &env).await;
+    let (status, initial) = request(&record, "GET", "kuvo/agents/api/kuvo/insights?period=7&zone=UTC", None, true).await;
+    assert_eq!(status, 200, "{initial}");
+    assert_eq!(initial["data"]["totals"]["processed"], 652);
+    resident.kill().await.unwrap();
+
+    // Hold a real SQLite writer open across the next process's startup. WAL
+    // readers can read its committed state, but another writer must wait.
+    let db = rusqlite::Connection::open(home.path().join("agents/usage/insights.sqlite")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (_restarted, record) = start_with(home.path(), &env).await;
+    let (status, answer) = time::timeout(Duration::from_secs(1),
+        request(&record, "GET", "kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC", None, true)
+    ).await.expect("the committed index answers within a second, even during catch-up");
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["data"]["state"], "ready");
+    assert_eq!(answer["data"]["totals"]["tokens"], 652);
+    db.execute_batch("ROLLBACK").unwrap();
+}
+
 /// How long a computer shaped like the Mini takes to start, and to answer what the app asks most.
 /// A measurement, run by hand (`--ignored --nocapture`), against any build (`KUVO_TEST_BIN`).
 #[cfg(unix)]
@@ -4426,7 +4464,7 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
         let prompt = if name == "opt_out" { "Do not use the Work Queue." } else if name == "success" { "finish" } else { "wait for interrupt" };
         let (code, reply) = request(&record, "POST", &format!("{route}/prompt"), Some(json!({"id":format!("msg_queue_{name}"),"text":prompt})), true).await;
         assert_eq!(code, 200, "{reply}");
-        let moves = matches!(name, "todo" | "backlog" | "waiting" | "agent_moved" | "shared" | "manual_review" | "legacy_review" | "trimmed_review");
+        let moves = matches!(name, "todo" | "backlog" | "waiting" | "agent_moved" | "shared" | "manual_review");
         if !matches!(name, "success" | "opt_out") {
             time::timeout(Duration::from_secs(8), async {
                 loop {
@@ -4467,12 +4505,11 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
                 if response["data"].as_array().unwrap().last().is_some_and(|row| row["type"] == "idle") { break; }
                 tokio::task::yield_now().await;
             }
-            if matches!(name, "todo" | "backlog" | "waiting" | "success" | "manual_review" | "legacy_review" | "trimmed_review") {
+            if matches!(name, "todo" | "backlog" | "waiting" | "success" | "manual_review") {
                 loop {
                     let item = read_item().await;
-                    if item["status"] == "in-review" {
-                        assert_eq!(item["notes"][0]["text"], format!("Session \"Queue {name}\" ended its turn."));
-                        assert_eq!(item["notes"].as_array().unwrap().len(), 1);
+                    if item["status"] == "in-progress" {
+                        assert_eq!(item["notes"], json!([]));
                         break;
                     }
                     tokio::task::yield_now().await;
@@ -4526,14 +4563,7 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
                         tokio::task::yield_now().await;
                     }
                     if moves {
-                        loop {
-                            let after = read_item().await;
-                            if after["status"] == "in-review" {
-                                assert_eq!(after["notes"].as_array().unwrap().len(), 1);
-                                break;
-                            }
-                            tokio::task::yield_now().await;
-                        }
+                        assert_eq!(read_item().await["status"], "in-progress");
                     } else {
                         let after = read_item().await;
                         for field in ["status", "updated", "notes", "events"] {
@@ -4554,41 +4584,23 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
     assert_eq!(request(&record, "POST", &route, None, true).await.0, 200);
     time::timeout(Duration::from_secs(8), async {
         loop {
-            let (_, reply) = request(&record, "GET", &item, None, true).await;
-            if reply["item"]["status"] == "in-review" {
-                assert_eq!(reply["item"]["notes"][0]["text"], "Session \"Queue helper\" ended its turn.");
-                break;
-            }
+            let (_, response) = request(&record, "GET", &format!("kuvo/agents/api/session/{helper}/message?order=asc"), None, true).await;
+            if response["data"].as_array().unwrap().last().is_some_and(|row| row["type"] == "idle") { break; }
             tokio::task::yield_now().await;
         }
     }).await.expect("The last linked session stopped working");
-    let route = "kuvo/agents/api/session/ses_queueshared";
-    assert_eq!(request(&record, "POST", &format!("{route}/prompt"), Some(json!({"id":"msg_shared_again","text":"wait for interrupt"})), true).await.0, 200);
-    time::timeout(Duration::from_secs(8), async {
-        loop {
-            let (_, reply) = request(&record, "GET", &item, None, true).await;
-            if reply["item"]["status"] == "in-progress" { break; }
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(request(&record, "POST", &format!("{route}/interrupt"), None, true).await.0, 200);
-        loop {
-            let (_, reply) = request(&record, "GET", &item, None, true).await;
-            if reply["item"]["status"] == "in-review" {
-                assert_eq!(reply["item"]["notes"].as_array().unwrap().len(), 2);
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    }).await.expect("Either linked session can resume an automatically reviewed item");
+    let (_, reply) = request(&record, "GET", &item, None, true).await;
+    assert_eq!(reply["item"]["status"], "in-progress");
+    assert_eq!(reply["item"]["notes"], json!([]));
     let manual = cases.iter().position(|(name, _)| *name == "manual_review").unwrap();
     let (_, reply) = request(&record, "GET", &format!("kuvo/work-queue/items/wqi_{manual:020}"), None, true).await;
     assert_eq!(reply["item"]["status"], "in-review");
-    assert_eq!(reply["item"]["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(reply["item"]["notes"], json!([]));
     assert_eq!(reply["item"]["updated"]["by"], json!({"user":true}));
     let moved = cases.iter().position(|(name, _)| *name == "agent_moved").unwrap();
     let (_, reply) = request(&record, "GET", &format!("kuvo/work-queue/items/wqi_{moved:020}"), None, true).await;
-    assert_eq!(reply["item"]["status"], "in-review");
-    assert_eq!(reply["item"]["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(reply["item"]["status"], "in-progress");
+    assert_eq!(reply["item"]["notes"], json!([]));
     for (i, (name, original)) in cases.iter().enumerate() {
         if matches!(*name, "hidden" | "disabled" | "done" | "review" | "needs_you" | "canceled" | "opt_out") {
             let path = format!("kuvo/work-queue/items/wqi_{i:020}");
@@ -4654,13 +4666,13 @@ async fn linked_work_on_a_member_changes_the_main_queue() {
         // Stop as soon as the main took the start, even if the member has not yet copied it.
         assert_eq!(request(&b, "POST", &format!("{route}/interrupt"), None, true).await.0, 200);
         loop {
-            let (_, reply) = request(&a, "GET", &item, None, true).await;
-            if reply["item"]["status"] == "in-review" {
-                assert_eq!(reply["item"]["notes"][0]["text"], "Session \"Member work\" ended its turn.");
-                break;
-            }
+            let (_, response) = request(&b, "GET", &format!("{route}/message?order=asc"), None, true).await;
+            if response["data"].as_array().unwrap().last().is_some_and(|row| row["type"] == "idle") { break; }
             tokio::task::yield_now().await;
         }
+        let (_, reply) = request(&a, "GET", &item, None, true).await;
+        assert_eq!(reply["item"]["status"], "in-progress");
+        assert_eq!(reply["item"]["notes"], json!([]));
         assert!(!member.join("run/work-queue/queues/usr_you.json").is_file());
     }).await.expect("linked work on a member reached its main computer");
 }

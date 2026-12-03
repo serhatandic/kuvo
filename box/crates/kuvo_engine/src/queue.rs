@@ -2385,12 +2385,6 @@ async fn acknowledge(
 }
 
 impl Engine {
-    /// Stop an OpenCode turn on behalf of the conversation that started it.
-    /// The owner of background work also stops its watches, wake-ups and shells.
-    pub async fn stop_for_starter(&self, session: &str) -> Result<(), Refusal> {
-        self.stop_work(session, false, Vec::new()).await.map(drop)
-    }
-
     /// Stop for a session someone started: what waits held and its turn stopped; `holds` (the
     /// user's Stop, or a turn that was under way) pauses its queue too, as Stop does, `items` the
     /// messages sent as it came. The queue as it's left.

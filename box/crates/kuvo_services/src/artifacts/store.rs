@@ -38,10 +38,10 @@ use super::{
 type HmacSha256 = Hmac<Sha256>;
 
 const ARTIFACT_INDEX_FORMAT: ObjectFormat = ObjectFormat::additive("Artifact index");
-pub const ARTIFACT_SETTINGS_FORMAT: ObjectFormat =
+pub(crate) const ARTIFACT_SETTINGS_FORMAT: ObjectFormat =
     ObjectFormat::additive("Artifact storage settings");
-pub const COPY_LIMIT: u64 = 25 * 1024 * 1024;
-pub const DEFAULT_BUDGET: u64 = 1024 * 1024 * 1024;
+pub(crate) const COPY_LIMIT: u64 = 25 * 1024 * 1024;
+pub(crate) const DEFAULT_BUDGET: u64 = 1024 * 1024 * 1024;
 const LINE_LIMIT: usize = 1024 * 1024;
 const PATCH_LIMIT: usize = 100_000;
 const OUTSIDE_WINDOW_MS: i64 = 5 * 60_000;
@@ -294,7 +294,7 @@ impl ArtifactStore {
     pub fn set_budget(&self, bytes: u64, confirmed: bool) -> Result<Option<String>, StoreError> {
         self.inner()?.lock().unwrap().set_budget(bytes, confirmed)
     }
-    pub fn clear_older(&self, before: Option<&str>) -> Result<usize, StoreError> { Ok(self.inner()?.lock().unwrap().clear_older(before)?) }
+    pub(crate) fn clear_older(&self, before: Option<&str>) -> Result<usize, StoreError> { Ok(self.inner()?.lock().unwrap().clear_older(before)?) }
 
     pub fn resolve_files(&self) {
         if let Some(inner) = self.history() { resolve_files(&mut inner.lock().unwrap()); }

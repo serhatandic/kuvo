@@ -1208,7 +1208,7 @@ fn feed_events(runs: &SessionRuns, store: SessionStore) -> AgentEventHub {
     hub
 }
 
-pub(crate) fn register_reads(inventory: Inventory, routes: &mut Registry) {
+pub(crate) fn register_reads(inventory: Inventory, list: kuvo_engine::LocalSessions, routes: &mut Registry) {
     let running = inventory.clone();
     routes.register::<active::Spec, _, _>(Access::Any, move |call| {
         let inventory = running.clone();
@@ -1241,6 +1241,7 @@ pub(crate) fn register_reads(inventory: Inventory, routes: &mut Registry) {
     let reading = inventory.clone();
     routes.register::<read::Spec, _, _>(Access::Any, move |call| {
         let inventory = reading.clone();
+        let list = list.clone();
         async move {
             let given = call.param("id").unwrap_or_default();
             let id = percent_decode_str(given)
@@ -1265,7 +1266,16 @@ pub(crate) fn register_reads(inventory: Inventory, routes: &mut Registry) {
                     .await
                     .map_err(super::refuse)?
             };
-            let session = session.ok_or_else(|| missing(&id))?;
+            let mut session = session.ok_or_else(|| missing(&id))?;
+            let catalog = list.catalog();
+            if let Some(row) = catalog.row(&id) {
+                for field in ["branch", "pull"] {
+                    if let Some(value) = row.fact(field) {
+                        session.insert(field.into(), value.clone());
+                    }
+                }
+            }
+
             Ok(RouteReply::json::<200>(read::Status200 {
                 data: Value::Object(session),
             }))

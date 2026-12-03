@@ -200,7 +200,7 @@ impl Client {
 
     /// Only the isolated relay fixture has a clock file. Its actual offset,
     /// not an unrelated directory notification, advances the lease deadline.
-    pub fn test_clock_offset(&self) -> Option<i64> {
+    pub(crate) fn test_clock_offset(&self) -> Option<i64> {
         self.clock.test_offset()
     }
 
@@ -216,7 +216,7 @@ impl Client {
             })
     }
 
-    pub fn needs_number_reserve(&self, files: &Files, link: &Link) -> bool {
+    pub(crate) fn needs_number_reserve(&self, files: &Files, link: &Link) -> bool {
         let Ok(setup) = link.setup() else {
             return false;
         };
@@ -230,7 +230,7 @@ impl Client {
         seen.high < NUMBER_MAX && (requested > seen.high || known.saturating_add(50) > seen.high)
     }
 
-    pub fn roster_current(&self, link: &Link) -> bool {
+    pub(crate) fn roster_current(&self, link: &Link) -> bool {
         let digest = roster_digest(link).ok();
         self.seen.as_ref().is_some_and(|seen| {
             seen.setup
@@ -245,7 +245,7 @@ impl Client {
     /// Wake for renewal twenty seconds before expiry, for the activation of a transferred
     /// grant, or for takeover at the relay's earliest allowed time. Do not trust another
     /// computer's claimed expiration; its mail only asks us to observe the relay again.
-    pub fn next_observation(&self, holder: bool, takeover_in: u64) -> Duration {
+    pub(crate) fn next_observation(&self, holder: bool, takeover_in: u64) -> Duration {
         let Some(seen) = &self.seen else {
             return Duration::from_secs(2);
         };
@@ -265,7 +265,7 @@ impl Client {
         Duration::from_millis(millis.max(500))
     }
 
-    pub fn can_promote(&self, identity: &Identity) -> bool {
+    pub(crate) fn can_promote(&self, identity: &Identity) -> bool {
         self.observed_here
             && self.seen.as_ref().is_some_and(|lease| {
                 lease.holder == identity.public

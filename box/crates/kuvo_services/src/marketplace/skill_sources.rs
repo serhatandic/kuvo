@@ -12,7 +12,7 @@ use crate::{
     skills::{names::{is_skill_folder, skill_about, skill_trash_entry}, store::{MARKETPLACE_SKILL, now_secs}},
 };
 
-pub const AGENT_PLACES: &[&str] = &[".claude", ".codex", ".agents", ".cursor", ".grok", ".gemini", ".opencode"];
+pub(crate) const AGENT_PLACES: &[&str] = &[".claude", ".codex", ".agents", ".cursor", ".grok", ".gemini", ".opencode"];
 
 #[derive(Debug, Clone)]
 pub struct FolderSkill { pub id: String, pub title: String, pub summary: String, pub folder: PathBuf, pub text: String }
@@ -25,7 +25,7 @@ pub struct BuiltinOffer { pub skill: BuiltinSkill, pub text: Option<String> }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchivedSkill { pub name: String, pub key: String, pub folder: String, pub managed: bool }
 
-pub fn builtin_path(place: &str) -> bool { place.starts_with("skill://") || place.starts_with("/builtin/") }
+pub(crate) fn builtin_path(place: &str) -> bool { place.starts_with("skill://") || place.starts_with("/builtin/") }
 fn trash_record(trash_dir: &Path, id: &str) -> PathBuf { trash_dir.join(format!(".{id}.json")) }
 
 fn expand_tilde(raw: &str, account_home: &Path) -> Option<PathBuf> {
@@ -53,7 +53,7 @@ fn native_agent_skill_roots(home: &Path) -> Vec<PathBuf> {
 
 /// The folders every agent finds skills in wherever it works: the agents' own homes and yours
 /// (not a project's, nor places you added).
-pub fn global_skill_roots(home: &Path, account_home: &Path) -> Vec<PathBuf> {
+pub(crate) fn global_skill_roots(home: &Path, account_home: &Path) -> Vec<PathBuf> {
     let mut roots = native_agent_skill_roots(home);
     roots.extend(AGENT_PLACES.iter().map(|agent| account_home.join(agent).join("skills")));
     for var in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME"] {
@@ -62,7 +62,7 @@ pub fn global_skill_roots(home: &Path, account_home: &Path) -> Vec<PathBuf> {
     roots
 }
 
-pub fn skill_roots(home: &Path, account_home: &Path, skills_dir: &Path, config: &ConfigPaths) -> (Vec<PathBuf>, Vec<PathBuf>) {
+pub(crate) fn skill_roots(home: &Path, account_home: &Path, skills_dir: &Path, config: &ConfigPaths) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut roots = vec![skills_dir.to_path_buf()];
     roots.extend(native_agent_skill_roots(home));
     let mut bases = vec![account_home.to_path_buf()];
@@ -110,7 +110,7 @@ fn discovered_folder(file: &str) -> Option<PathBuf> {
     parts.iter().enumerate().any(|(i, part)| part == "skills" && i > 0 && i + 1 < parts.len() && AGENT_PLACES.contains(&parts[i - 1].as_str())).then_some(folder)
 }
 
-pub async fn engine_skill_offers(engine: &EngineClient, places: &[PathBuf]) -> (Vec<BuiltinOffer>, Vec<PathBuf>) {
+pub(crate) async fn engine_skill_offers(engine: &EngineClient, places: &[PathBuf]) -> (Vec<BuiltinOffer>, Vec<PathBuf>) {
     let (mut builtins, mut folders) = (Vec::new(), Vec::new());
     let Some(t) = engine.target().await else { return (builtins, folders) };
     let _ = engine.call(&t, reqwest::Method::GET, "/api/provider", None).await;
@@ -132,7 +132,7 @@ pub async fn engine_skill_offers(engine: &EngineClient, places: &[PathBuf]) -> (
     (builtins, folders)
 }
 
-pub fn folder_skills(home: &Path, account_home: &Path, skills_dir: &Path, config: &ConfigPaths, discovered: &[PathBuf], only: Option<&HashSet<String>>) -> Vec<FolderSkill> {
+pub(crate) fn folder_skills(home: &Path, account_home: &Path, skills_dir: &Path, config: &ConfigPaths, discovered: &[PathBuf], only: Option<&HashSet<String>>) -> Vec<FolderSkill> {
     let (mut found, mut seen) = (BTreeMap::new(), HashSet::new());
     fn visit(folder: &Path, depth: usize, only: Option<&HashSet<String>>, seen: &mut HashSet<PathBuf>, found: &mut BTreeMap<PathBuf, FolderSkill>) {
         let (Some(parent), Some(base)) = (folder.parent(), folder.file_name()) else { return };
@@ -167,11 +167,11 @@ pub fn folder_skills(home: &Path, account_home: &Path, skills_dir: &Path, config
     found.into_values().collect()
 }
 
-pub fn archived_skill(trash_dir: &Path, id: &str) -> Option<ArchivedSkill> {
+pub(crate) fn archived_skill(trash_dir: &Path, id: &str) -> Option<ArchivedSkill> {
     archived_skill_checked(trash_dir, id).ok().flatten()
 }
 
-pub fn archived_skill_checked(trash_dir: &Path, id: &str) -> io::Result<Option<ArchivedSkill>> {
+pub(crate) fn archived_skill_checked(trash_dir: &Path, id: &str) -> io::Result<Option<ArchivedSkill>> {
     let Some(entry) = skill_trash_entry(id) else { return Ok(None) };
     let Some(raw) = files::read(&trash_record(trash_dir, id))? else { return Ok(None) };
     let parsed: ArchivedSkill = serde_json::from_slice(&raw).map_err(io::Error::other)?;
@@ -361,7 +361,7 @@ fn finish_move(trash: &Path, id: &str, mut intent: ArchiveMove) -> io::Result<()
 
 /// Restore unfinished namespace changes before discovering/projecting skills.
 /// An unreadable intent is not an empty set of moves.
-pub fn recover_archives(trash: &Path) -> io::Result<()> {
+pub(crate) fn recover_archives(trash: &Path) -> io::Result<()> {
     for name in files::list_checked(trash)? {
         let Some(name) = name.to_str() else { continue };
         let Some(id) = name.strip_prefix('.').and_then(|s| s.strip_suffix(".move.json")) else { continue };
@@ -373,7 +373,7 @@ pub fn recover_archives(trash: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub fn archive_skill(trash_dir: &Path, folder: &Path, name: &str, key: &str) -> io::Result<()> {
+pub(crate) fn archive_skill(trash_dir: &Path, folder: &Path, name: &str, key: &str) -> io::Result<()> {
     files::create_private_dirs(trash_dir)?;
     let mut when = now_secs();
     let mut id = format!("{name}-{when}");
@@ -390,7 +390,7 @@ pub fn archive_skill(trash_dir: &Path, folder: &Path, name: &str, key: &str) -> 
     finish_move(trash_dir, &id, intent)
 }
 
-pub fn restore_archive(trash_dir: &Path, id: &str, rec: &ArchivedSkill) -> io::Result<()> {
+pub(crate) fn restore_archive(trash_dir: &Path, id: &str, rec: &ArchivedSkill) -> io::Result<()> {
     let dest = Path::new(&rec.folder);
     if exists(dest)? {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("A skill folder already exists at {}.", rec.folder)));

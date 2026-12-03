@@ -14,10 +14,10 @@ use super::host::{HostAddress, HostInterface, KeysUnavailable, NOT_ANSWERING};
 
 pub const FEATURES: &[&str] = &["keys"];
 
-pub fn is_stored_key(name: &str) -> bool {
+pub(crate) fn is_stored_key(name: &str) -> bool {
     name.strip_prefix("KUVO_KEY_").is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'))
 }
-pub fn is_bot_key(name: &str) -> bool {
+pub(crate) fn is_bot_key(name: &str) -> bool {
     name.split_once("__BOT_").is_some_and(|(h, t)| is_stored_key(h) && !t.is_empty() && t.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
 }
 
@@ -67,7 +67,7 @@ impl KeyStore {
         Ok(kuvo_store::files::text_of(&self.box_keys.join(name)))
     }
 
-    pub async fn write_key(&self, name: &str, value: &str) -> Result<(), KeysUnavailable> {
+    pub(crate) async fn write_key(&self, name: &str, value: &str) -> Result<(), KeysUnavailable> {
         self.check_name(name)?;
         if let Some(host) = self.key_host()? {
             let _l = self.host.writes_key_files().then(|| OwnedLock::acquire(&self.key_files_lock, Duration::from_secs(15)).map_err(|e| KeysUnavailable(e.to_string()))).transpose()?;
@@ -78,7 +78,7 @@ impl KeyStore {
         self.write_key_file(name, value)
     }
 
-    pub async fn delete_key(&self, name: &str) -> Result<(), KeysUnavailable> {
+    pub(crate) async fn delete_key(&self, name: &str) -> Result<(), KeysUnavailable> {
         self.check_name(name)?;
         if let Some(host) = self.key_host()? {
             let _l = self.host.writes_key_files().then(|| OwnedLock::acquire(&self.key_files_lock, Duration::from_secs(15)).map_err(|e| KeysUnavailable(e.to_string()))).transpose()?;

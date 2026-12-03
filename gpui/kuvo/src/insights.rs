@@ -312,7 +312,7 @@ impl InsightsView {
     }
 
     pub(crate) fn read_again(&mut self, cx: &mut Context<Self>) {
-        self.load(cx);
+        if !self.reading { self.load(cx); }
     }
 
     /// Counts "Updated … ago" from `now` (tests and shots, so they read the same each time).
@@ -335,7 +335,7 @@ impl InsightsView {
             self.survey = None;
             return;
         }
-        if self.summary.is_none() { self.load(cx); }
+        if !self.reading { self.load(cx); }
         self.keep_reading(cx);
     }
 
@@ -404,6 +404,7 @@ impl InsightsView {
 
     /// `recount`: the box counts again first (`refresh=1`; an older box reads it again as it is).
     fn read(client: &BoxClient, query: String, recount: bool) -> kuvo_box::Result<Summary> {
+        if client.gate() == kuvo_box::Gate::Unknown { client.connect()?; }
         if client.advertises(SUMMARY) {
             let recount = if recount { "&refresh=1" } else { "" };
             client.get::<Answer<Summary>>(&format!("{ROUTE}/summary{query}{recount}")).map(|answer| answer.data)
@@ -421,22 +422,24 @@ impl InsightsView {
     }
 
     fn read_now(&mut self, recount: bool, cx: &mut Context<Self>) {
-        if !self.client.gate().has("usage.insights") {
-            self.reading = false;
-            self.refreshing = None;
-            self.problem = None;
-            return;
-        }
-        self.reading = true;
-        let client = self.client.clone();
         let query = self.query();
         let days = self.period.days();
-        // (What's chosen now, as the box last answered it, at once, while it's read afresh.)
+        // Restore the last copy even if the server has not negotiated its features yet.
         if self.shown_for.as_ref().is_none_or(|(shown, _)| *shown != query) && let Some(kept) = self.kept.get(&query) {
             self.summary = Some(kept.clone());
             self.shown_for = Some((query.clone(), days));
             self.waiting = false;
         }
+        if !self.client.drawn_gate().has("usage.insights") {
+            self.reading = false;
+            self.refreshing = None;
+            self.problem = None;
+            self.waiting = true;
+            cx.notify();
+            return;
+        }
+        self.reading = true;
+        let client = self.client.clone();
         let asked = query.clone();
         let read = cx.background_executor().spawn(async move { Self::read(&client, asked, recount) });
         self.task = Some(cx.spawn(async move |this, cx| {
@@ -470,7 +473,22 @@ impl InsightsView {
                         this.shown_for = Some((query, days));
                         this.problem = None;
                     }
-                    Err(error) => this.problem = Some(Self::error_words(&error, this.ring.as_deref())),
+                    Err(error) => {
+                        // A computer that is restarting doesn't erase its last answer or
+                        // turn that answer into a failed page. Keep polling for its return.
+                        let restarting = matches!(&error, kuvo_box::Error::NotRunning(_) | kuvo_box::Error::Unreachable(_));
+                        if restarting && this.summary.as_ref().is_some_and(|summary| summary.state != "loading") {
+                            if !this.waiting && this.visible {
+                                this.waiting = true;
+                                this.keep_reading(cx);
+                            }
+                            this.waiting = true;
+                            this.problem = None;
+                        } else {
+                            this.waiting = false;
+                            this.problem = Some(Self::error_words(&error, this.ring.as_deref()));
+                        }
+                    }
                 }
                 cx.notify();
             }).ok();
@@ -529,7 +547,7 @@ impl InsightsView {
         // (Quiet, beside the periods: what's below is another's, read afresh for this one now.)
         let refreshing = self.refreshing.is_some();
         let updating = !refreshing && self.summary.as_ref().is_some_and(|summary| summary.state != "loading"
-            && (summary.as_of.is_some() || self.shown_for.as_ref().is_some_and(|(shown, _)| *shown != self.query())));
+            && (self.reading || self.waiting || summary.as_of.is_some() || self.shown_for.as_ref().is_some_and(|(shown, _)| *shown != self.query())));
         // (When the box last counted what's shown, as it says; quiet, and not while "Updating…" is.)
         let counted = self.summary.as_ref().filter(|_| !updating).and_then(|summary| summary.counted_at).map(|at| {
             let now = self.now.unwrap_or_else(crate::time::now_ms);

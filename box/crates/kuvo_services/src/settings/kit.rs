@@ -192,7 +192,7 @@ pub fn group(id: &str, rows: Vec<Value>) -> Value {
     json!({"id":id,"rows":rows.into_iter().map(row).collect::<Vec<_>>()})
 }
 
-pub fn find_row<'a>(page: &'a Value, id: &str) -> Option<&'a Value> {
+pub(crate) fn find_row<'a>(page: &'a Value, id: &str) -> Option<&'a Value> {
     page["groups"]
         .as_array()?
         .iter()
@@ -201,7 +201,7 @@ pub fn find_row<'a>(page: &'a Value, id: &str) -> Option<&'a Value> {
         .find(|r| r["id"] == id)
 }
 
-pub fn find_action<'a>(row: &'a Value, id: &str) -> Option<&'a Value> {
+pub(crate) fn find_action<'a>(row: &'a Value, id: &str) -> Option<&'a Value> {
     row["actions"]
         .as_array()
         .into_iter()

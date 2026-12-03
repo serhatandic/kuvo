@@ -164,7 +164,7 @@ pub fn register(routes: &mut Registry, service: Service) {
             }
             tokio::task::spawn_blocking(move || {
                 service
-                    .summary(params)
+                    .summary_reply(params)
                     .map(RouteReply::json::<200>)
                     .map_err(unavailable)
             })

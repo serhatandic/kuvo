@@ -138,6 +138,25 @@ fn the_lists_switch_and_a_period_reads_again(cx: &mut TestAppContext) {
     assert!(shown(cx, "insights-on-Tokens"));
 }
 
+#[gpui::test]
+fn insights_keeps_the_last_numbers_even_when_opened_during_a_restart(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_, cx) = open(cx, stand_in.clone());
+    // The app has been connected, but the user has not opened Insights yet.
+    stand_in.set_down(true);
+    click(cx, "rail-insights");
+    assert!(shown(cx, "insights-total-cost"));
+    assert!(shown(cx, "insights-row-4"));
+    assert!(shown(cx, "insights-updating-mark"));
+    assert!(!shown(cx, "insights-said"));
+    stand_in.set_down(false);
+    stand_in.set_insights(Sample::Little);
+    cx.executor().advance_clock(std::time::Duration::from_secs(3));
+    cx.run_until_parked();
+    assert!(shown(cx, "insights-row-1") && !shown(cx, "insights-row-2"));
+    assert!(!shown(cx, "insights-updating-mark"));
+}
+
 /// Before the box has any figures: the title and one quiet line, with no periods or refresh to
 /// act on figures not there yet; they come with them.
 #[gpui::test]
@@ -179,7 +198,7 @@ fn another_period_never_shows_the_last_ones_figures_as_its_own(cx: &mut TestAppC
     // Back to 30d while the box reads it again: its last figures at once, as its own.
     stand_in.set_insights(Sample::Reading);
     click(cx, "insights-period-30d");
-    assert!(shown(cx, "insights-total-cost") && !shown(cx, "insights-updating") && !shown(cx, "insights-updating-mark"));
+    assert!(shown(cx, "insights-total-cost") && !shown(cx, "insights-updating") && shown(cx, "insights-updating-mark"));
 }
 
 #[gpui::test]

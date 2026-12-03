@@ -18,6 +18,7 @@ use std::time::Duration;
 pub use crate::time::now_ms;
 
 pub mod areas;
+mod bell;
 pub mod bots;
 pub mod browser;
 pub mod first_run;
@@ -212,6 +213,8 @@ struct State {
     areas: areas::Areas,
     /// What was handed over (`kuvo/library`).
     library: library::Library,
+    /// The setup's bell, where it keeps it (`notices.retained`).
+    bell: bell::Bell,
     /// The Marketplace: the catalog, and what the setup added (`kuvo/marketplace`).
     marketplace: marketplace::Market,
     made: Option<f64>,
@@ -772,6 +775,11 @@ impl StandIn {
     /// queue, and no narrowing by status.
     pub fn queue_before_open_counts(&self) {
         self.state().queue.before_open_counts = true;
+    }
+
+    /// A beta.57 view with an incomplete summary from an older member.
+    pub fn queue_old_peer_untold(&self, untold: usize) {
+        self.state().queue.old_peer_untold = untold;
     }
 
     /// What it says an item added with nothing said starts as.
@@ -1637,6 +1645,29 @@ impl StandIn {
     /// Those it was sent to `route` (a path without its query).
     pub fn seen_at(&self, method: &str, route: &str) -> Vec<Seen> {
         self.seen().into_iter().filter(|seen| seen.method == method && seen.path.split('?').next() == Some(route)).collect()
+    }
+
+    /// It keeps the setup's bell (`notices.retained`): these notices, oldest first, as the merged
+    /// feed says them ([`StandIn::bell_frame`]; it isn't followed here: tests hand the frames on).
+    pub fn keep_bell(&self, rows: Vec<Value>) {
+        let mut state = self.state();
+        state.bell.rows = Some(rows);
+    }
+
+    /// The bell as `kuvo/setup/notices/events` says it now.
+    pub fn bell_frame(&self) -> Value {
+        self.state().bell.frame()
+    }
+
+    /// The bell's notices told seen, and those dismissed (Clear All's too), by id.
+    pub fn bell_marks(&self) -> (Vec<String>, Vec<String>) {
+        let state = self.state();
+        let sorted = |ids: &std::collections::HashSet<String>| {
+            let mut ids: Vec<String> = ids.iter().cloned().collect();
+            ids.sort();
+            ids
+        };
+        (sorted(&state.bell.seen), sorted(&state.bell.dismissed))
     }
 
     /// A session's facts changed (as its box would say), and the list's followers hear it.
@@ -2932,6 +2963,12 @@ impl StandIn {
                 return Ok(Response { status, content_type: Some(kind.into()), body: bytes });
             }
         }
+        if route.starts_with("kuvo/setup/notices/") {
+            let body = request.body.clone().unwrap_or(Value::Null);
+            if let Some((status, value)) = state.bell.answer(method, route, &body) {
+                return answer(status, value);
+            }
+        }
         if route.starts_with("kuvo/library") {
             let asked = |name: &str| query(path, name).map(decoded);
             if let Some((status, kind, body)) = state.library.answer(method, route, &asked, made) {
@@ -3207,6 +3244,7 @@ impl StandIn {
                 if state.edits_in_place { features.push(kuvo_box::queue::EDIT_FEATURE); }
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS]); }
                 if state.names_unread_targets { features.push("sessions.unread"); }
+                if state.bell.rows.is_some() { features.push(kuvo_box::notices::RETAINED); }
                 features.push(crate::insights::SUMMARY);
                 features.push(kuvo_box::bots::MAKE_JOB);
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));

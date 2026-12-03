@@ -84,6 +84,19 @@ fn settings(folder: &Path) -> Settings {
     }
 }
 
+pub(super) fn offers_to_save(folder: &Path, host: &str) -> bool {
+    let Some(site) = site(host) else { return false };
+    let settings = settings(folder);
+    let bare = url::Url::parse(host)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned));
+    settings.offers_to_save
+        && !settings
+            .never
+            .iter()
+            .any(|never| never == &site || bare.as_ref() == Some(never))
+}
+
 fn invalid(message: impl Into<String>) -> Refusal {
     Refusal::new(StatusCode::BAD_REQUEST, message.into())
 }

@@ -13,7 +13,7 @@ mod offline;
 mod peer_actions;
 mod review;
 mod session_links;
-pub use session_links::StartLink;
+pub use session_links::{Activity, StartLink};
 mod started;
 mod tools;
 
@@ -1455,7 +1455,7 @@ pub(super) fn edited_event(before: &Value, after: &Value, fields: &[&str], now: 
 }
 
 pub(super) fn append_event(item: &mut Value, event: Value) {
-    // The latest real move's review provenance must outlive the bounded history.
+    // Older boxes still read this flag during mixed-version operation.
     if event["kind"] == "done" || (event["kind"] == "moved" && event["from"] != event["to"]) {
         if let Some(fields) = item.as_object_mut() {
             fields.remove("reviewedAutomatically");

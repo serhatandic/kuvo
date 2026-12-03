@@ -102,7 +102,6 @@ impl Projection {
     }
 
     /// The plan limits its turn hears go to `limits` (the limits ring, 5.4).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn with_limits(mut self, limits: Arc<dyn PlanLimits>) -> Self {
         self.limits = limits;
         self

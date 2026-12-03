@@ -384,7 +384,7 @@ excludes subagents and hidden runs, and fails the inventory on a missing
 source or malformed run list. Phase 4.1 supplies the coding-agent rows.
 Session start records a requested completion notice before promising it
 to the new conversation. A refused note write keeps the ordinary reply
-instructions. Phase 5.1 delivers the notice and uses `Engine::stop_for_starter`
+instructions. Phase 5.1 delivers the notice and uses `Engine::stop_work` without holding the queue
 to stop a delegated turn without pausing a queue that only holds a summary.
 On execution success, a completed standalone summary preserves the read
 marker if the preceding turn was read. In-turn summaries and later replies

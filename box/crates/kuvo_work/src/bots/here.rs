@@ -63,7 +63,7 @@ impl BotHere {
     /// The bot `id` as `read` has it, or else a folder of one whose making never finished: no
     /// description at all (one a newer Kuvo wrote isn't this), and not one being made now. Its
     /// conversation is the one its folder names, if it names one.
-    pub fn read_any(bots: &Path, id: &str) -> Option<Self> {
+    pub(crate) fn read_any(bots: &Path, id: &str) -> Option<Self> {
         if let Some(here) = Self::read(bots, id) {
             return Some(here);
         }
@@ -94,7 +94,7 @@ impl BotHere {
 
     /// Its name as a list shows it: an unfinished one's by the name its memory was begun with
     /// ("# Scout's memory"), else its id.
-    pub fn listed_name(&self) -> String {
+    pub(crate) fn listed_name(&self) -> String {
         match self.described.get("name").and_then(Value::as_str) {
             Some(name) => name.to_owned(),
             None => text(&self.folder.join("MEMORY.md"))
@@ -123,7 +123,7 @@ impl BotHere {
 pub const MOVING: &str = "It’s moving to another computer. Try again once it’s there.";
 
 /// A value as text, as JavaScript's `String` writes it.
-pub fn js_string(value: &Value) -> String {
+pub(crate) fn js_string(value: &Value) -> String {
     match value {
         Value::Null => "null".into(),
         Value::String(text) => text.clone(),
@@ -141,7 +141,7 @@ pub fn js_string(value: &Value) -> String {
 }
 
 /// A given name as one line of plain text (none given is empty).
-pub fn plain_name_of(value: Option<&Value>) -> String {
+pub(crate) fn plain_name_of(value: Option<&Value>) -> String {
     match value {
         None | Some(Value::Null) => String::new(),
         Some(value) => plain_name(&js_string(value)),

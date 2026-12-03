@@ -51,7 +51,7 @@ impl Counts {
             .saturating_add(self.cache_write_5m)
             .saturating_add(self.cache_write_1h)
     }
-    pub fn price_tokens(&self) -> super::pricing::Tokens {
+    pub(crate) fn price_tokens(&self) -> super::pricing::Tokens {
         super::pricing::Tokens {
             input: self.input,
             output: self.output,

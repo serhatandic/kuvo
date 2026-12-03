@@ -322,7 +322,7 @@ impl Roster {
             .find(|entry| entry.account.provider() == *provider)
     }
 
-    pub fn recovery_adapters(&self) -> HashMap<Provider, Arc<dyn Adoption>> {
+    pub(crate) fn recovery_adapters(&self) -> HashMap<Provider, Arc<dyn Adoption>> {
         self.entries
             .iter()
             .map(|entry| {
