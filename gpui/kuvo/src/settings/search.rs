@@ -204,7 +204,7 @@ impl SettingsView {
             for block in self.blocks(&entry) {
                 match block {
                     Block::Group(_, _, rows) => found.extend(rows.into_iter().filter(|row| !row.title.is_empty() && words.iter().all(|word| row.matches(word))).map(|row| result(format!("found-{}", row.key), &row.title, &row.detail, &place, Some(row.key.clone())))),
-                    Block::Keys(keys) => found.extend(keys.into_iter().filter(|shortcut| words.iter().all(|word| shortcut.matches(word))).map(|shortcut| result(format!("found-{}", shortcut.key), &shortcut.title, &shortcut.place, &place, Some(shortcut.key.clone())))),
+                    Block::Keys(groups) => found.extend(groups.into_iter().flat_map(|group| group.rows.into_iter().map(move |row| (group.title.clone(), row))).filter(|(_, row)| words.iter().all(|word| row.matches(word))).map(|(group, row)| result(format!("found-{}", row.key), &row.title, row.place.as_deref().unwrap_or(&group), &place, Some(row.key.clone())))),
                     Block::Note { .. } => {}
                 }
             }
@@ -293,7 +293,7 @@ impl SettingsView {
         }
         let at = self.items.iter().position(|item| match item {
             Item::Row { row, .. } => row.key == *key,
-            Item::Keys(shortcut) => shortcut.key == *key,
+            Item::Keys { row, .. } => row.key == *key,
             _ => false,
         });
         if let Some(mut ix) = at {
