@@ -67,6 +67,14 @@ pub struct Checkpoint {
     #[serde(default)]
     pub token_version: u8,
 }
+impl Checkpoint {
+    pub(super) fn current_format(&self) -> bool {
+        self.history_version == 2
+            && self.lineage_version == 1
+            && self.skills_version == 1
+            && self.token_version == 1
+    }
+}
 fn side(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);
@@ -216,10 +224,7 @@ pub fn read(
         .flatten()
         .as_ref()
         .map(signature);
-    let unchanged = previous.history_version == 2
-        && previous.lineage_version == 1
-        && previous.skills_version == 1
-        && previous.token_version == 1
+    let unchanged = previous.current_format()
         && previous.stamp.as_ref() == Some(&stamp)
         && previous.auth_revision == auth_revision;
     if unchanged && !force_headers {

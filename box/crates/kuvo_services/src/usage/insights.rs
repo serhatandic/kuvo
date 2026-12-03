@@ -27,11 +27,13 @@ mod peers;
 mod summary;
 
 /// A model ID rendered with the same words used in usage and work views.
-pub fn display_model_name(id: &str) -> String { summary::model_name(Some(id)).1 }
-#[path = "insight_scan.rs"]
-mod scan;
+pub fn display_model_name(id: &str) -> String {
+    summary::model_name(Some(id)).1
+}
 #[path = "insight_native.rs"]
 mod native;
+#[path = "insight_scan.rs"]
+mod scan;
 use native::*;
 #[path = "insight_engine.rs"]
 mod engine;
@@ -40,8 +42,8 @@ mod history;
 pub use history::register;
 #[path = "insight_views.rs"]
 mod views;
-use views::*;
 pub(crate) use views::register_views;
+use views::*;
 #[cfg(test)]
 #[path = "insights_tests.rs"]
 mod tests;
@@ -123,6 +125,13 @@ pub struct Service {
     local_counted: Arc<std::sync::atomic::AtomicI64>,
     // Recent no-op file observations, tied to the durable checkpoint they extend.
     observed_stamps: Arc<Mutex<BTreeMap<String, (TranscriptCheckpoint, TranscriptCheckpoint)>>>,
+    // A maker can stream words without new usage. Observe its cursor in memory
+    // until the next real change can commit that cursor together with its data.
+    native_observations: Arc<Mutex<native_index::Observations>>,
+    engine_observations:
+        Arc<Mutex<BTreeMap<String, (Option<Value>, super::engine_index::Checkpoint)>>>,
+    account_scans: Arc<Mutex<BTreeMap<(String, String), i64>>>,
+    peer_observations: Arc<Mutex<BTreeMap<String, (Value, Value)>>>,
     prices: Arc<Mutex<Option<PriceBook>>>,
     history: Option<HistoryContext>,
     directory: Option<kuvo_peers::setup_lists::Reader>,
@@ -160,6 +169,10 @@ impl Service {
             caught_up: Arc::default(),
             local_counted: Arc::default(),
             observed_stamps: Arc::default(),
+            native_observations: Arc::default(),
+            engine_observations: Arc::default(),
+            account_scans: Arc::default(),
+            peer_observations: Arc::default(),
             prices: Arc::default(),
             history: None,
             directory: None,
@@ -305,14 +318,23 @@ impl Service {
             && self.engine_ready.load(Acquire)
     }
     fn counted(&self, db: &Connection) -> Result<Option<i64>> {
-        let local = self.local_counted.load(std::sync::atomic::Ordering::Acquire);
+        let local = self
+            .local_counted
+            .load(std::sync::atomic::Ordering::Acquire);
         if local != 0 {
             return Ok(Some(local));
         }
         Ok(get(db, "rust-local-scan")?.and_then(|v| v.as_i64()))
     }
     fn remember_counted(&self, now: i64) {
-        self.local_counted.store(now, std::sync::atomic::Ordering::Release);
+        self.local_counted
+            .store(now, std::sync::atomic::Ordering::Release);
+    }
+    fn remember_account_scan(&self, provider: &str, source: String, now: i64) {
+        self.account_scans
+            .lock()
+            .expect("usage account scans")
+            .insert((provider.into(), source), now);
     }
     fn price_index(
         &self,
@@ -652,11 +674,8 @@ fn save_event(
             .iter()
             .any(|field| body["tokens"][*field].as_u64().is_none()));
     let previous: Option<(String, Option<String>, Option<u64>)> = db
-        .query_row(
-            "SELECT body,sender,seq FROM event WHERE key=?",
-            [key],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
+        .prepare_cached("SELECT body,sender,seq FROM event WHERE key=?")?
+        .query_row([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()?;
     if previous
         .as_ref()
@@ -664,11 +683,14 @@ fn save_event(
     {
         return Ok(());
     }
-    *seq += 1;
-    db.execute("INSERT INTO event VALUES (?1,?2,NULL,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)
+    let next = *seq + 1;
+    let changed = db.prepare_cached("INSERT INTO event VALUES (?1,?2,NULL,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)
         ON CONFLICT(key) DO UPDATE SET seq=excluded.seq,sender=NULL,received=MIN(event.received,excluded.received),at=excluded.at,session=excluded.session,computer=excluded.computer,bot=excluded.bot,bot_name=excluded.bot_name,title=excluded.title,provider=excluded.provider,account=excluded.account,model=excluded.model,agent=excluded.agent,human=excluded.human,partial=excluded.partial,cost=excluded.cost,tokens=excluded.tokens,input=excluded.input,cache_read=excluded.cache_read,cache_write=excluded.cache_write,output=excluded.output,skills=excluded.skills,body=excluded.body,supersedes=excluded.supersedes,processed=excluded.processed
-        WHERE (event.computer=excluded.computer OR (json_extract(excluded.body,'$.attributed')=1 AND COALESCE(json_extract(event.body,'$.attributed'),0)=0)) AND (event.partial=1 OR excluded.partial=0)",
-        params![key,*seq,now,body["at"].as_i64(),field("session"),field("computer"),field("bot"),field("botName"),field("title"),field("provider"),field("account"),field("model"),field("agent"),body["human"].as_bool().unwrap_or(false),partial,cost,count,input,cached,creation,output,serde_json::to_string(body.get("skills").unwrap_or(&json!([])))?,encoded,field("supersedes"),processed])?;
+        WHERE (event.computer=excluded.computer OR (json_extract(excluded.body,'$.attributed')=1 AND COALESCE(json_extract(event.body,'$.attributed'),0)=0)) AND (event.partial=1 OR excluded.partial=0)")?.execute(
+        params![key,next,now,body["at"].as_i64(),field("session"),field("computer"),field("bot"),field("botName"),field("title"),field("provider"),field("account"),field("model"),field("agent"),body["human"].as_bool().unwrap_or(false),partial,cost,count,input,cached,creation,output,serde_json::to_string(body.get("skills").unwrap_or(&json!([])))?,encoded,field("supersedes"),processed])?;
+    if changed != 0 {
+        *seq = next;
+    }
     Ok(())
 }
 fn estimate_body(body: &Value, pricing: &Pricing, now: i64) -> Option<f64> {

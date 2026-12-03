@@ -223,6 +223,7 @@ pub fn take(
     seq: &mut u64,
     repair: bool,
 ) -> Result<bool> {
+    let before = db.total_changes();
     let mut changed = false;
     for (id, node) in nodes {
         changed |= db.prepare_cached("INSERT INTO insight_line_node VALUES(?,?,?) ON CONFLICT(session,source) DO UPDATE SET body=excluded.body WHERE body<>excluded.body")?.execute(params![id,source,serde_json::to_string(node)?])? > 0;
@@ -300,7 +301,7 @@ pub fn take(
             db.execute("UPDATE event SET seq=?1,body=?2,bot=json_extract(?2,'$.bot'),bot_name=json_extract(?2,'$.botName') WHERE key=?3",params![revision,body,key])?;
         }
     }
-    Ok(true)
+    Ok(db.total_changes() != before)
 }
 pub fn line_of(db: &Connection, id: &str) -> Result<Line> {
     let saved: Option<String> = db
@@ -325,11 +326,9 @@ pub fn channel_sessions(db: &Connection, channel: &str) -> Result<Vec<String>> {
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 pub fn keep_channel(db: &Connection, channel: &str, nodes: &BTreeMap<String, Node>) -> Result<()> {
+    let mut insert = db.prepare_cached("INSERT OR IGNORE INTO insight_line_channel VALUES(?,?)")?;
     for id in nodes.keys() {
-        db.execute(
-            "INSERT OR IGNORE INTO insight_line_channel VALUES(?,?)",
-            params![channel, id],
-        )?;
+        insert.execute(params![channel, id])?;
     }
     Ok(())
 }
