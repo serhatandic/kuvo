@@ -319,9 +319,10 @@ impl BoxClient {
     pub fn subscriptions(&self) -> Result<Vec<Subscription>> {
         #[derive(Deserialize)]
         struct Answer {
-            subscriptions: Vec<Subscription>,
+            subscriptions: Vec<serde_json::Value>,
         }
-        Ok(self.get::<Answer>("kuvo/account/subscriptions")?.subscriptions)
+        // (One a newer service words in a way this can't read is left out, not the whole list.)
+        Ok(self.get::<Answer>("kuvo/account/subscriptions")?.subscriptions.into_iter().filter_map(|subscription| serde_json::from_value(subscription).ok()).collect())
     }
 
     /// Changes a subscription: a sandbox's plan and billing, or (no plan) the licence's billing.

@@ -65,8 +65,9 @@ pub struct Cloud {
     pub cancelled: Vec<String>,
     pub changed: Vec<(String, String)>,
     pub waitlisted: Vec<String>,
-    /// The code sent, and the emails it went to.
+    /// The code sent, and the emails it went to; each send's key (`idempotencyKey`).
     pub sent: Vec<String>,
+    pub keys: Vec<String>,
 }
 
 fn size(plan: &str) -> (u32, u32, u32) {
@@ -140,6 +141,12 @@ impl Cloud {
             ("GET", "me") => ((200, json!({ "account": null, "sessionId": null })), false),
             ("POST", "signin/start") => {
                 let email = body["email"].as_str().unwrap_or_default().to_owned();
+                // (As the account service checks it: 16 to 128 of letters, digits, `_` and `-`.)
+                let key = body["idempotencyKey"].as_str().unwrap_or_default().to_owned();
+                if !(16..=128).contains(&key.len()) || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                    return Some(((400, json!({ "reason": "invalid_request", "message": "The request isn’t valid." })), false));
+                }
+                self.keys.push(key);
                 if !email.contains('@') {
                     return Some(((400, json!({ "reason": "invalid_email", "message": "That doesn’t look like an email address." })), false));
                 }

@@ -13,6 +13,11 @@ pub fn message() -> String {
     format!("msg_{}", ascending())
 }
 
+/// A sign-in's own key (`idempotencyKey`): the same for retries of one send, new for each sign-in.
+pub fn sign_in() -> String {
+    format!("signin_{}", ascending())
+}
+
 pub fn browser_tab() -> String {
     format!("tab_{}", ascending())
 }

@@ -206,3 +206,82 @@ fn settings_account_shows_the_account_and_manages_it_through_the_box(cx: &mut Te
     assert!(!stand_in.cloud_now().unwrap().signed_in);
     assert!(shown(cx, "account-signed-out"));
 }
+
+/// Each sign-in sends a key the account service takes (16 to 128 letters, digits, `_` or `-`), a
+/// new one each time, so a second sign-in gets a new code rather than the first one's again.
+#[gpui::test]
+fn each_sign_in_sends_a_fresh_key_the_service_takes(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_out());
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
+    cx.run_until_parked();
+    for _ in 0..2 {
+        click(cx, "plans-pick-pro");
+        click(cx, "plans-continue");
+        assert_eq!(sheet(&page, cx), Some("sign-in"));
+        cx.simulate_input("sam@example.com");
+        click(cx, "plans-sign-in-go");
+        assert!(!shown(cx, "plans-sign-in-problem"), "the code is sent");
+        click(cx, "plans-sign-in-cancel");
+        page.update_in(cx, |page, _, cx| page.plans().cloned().unwrap().update(cx, |plans, cx| plans.pick(None, cx)));
+    }
+    let keys = stand_in.cloud_now().unwrap().keys;
+    assert_eq!(keys.len(), 2);
+    assert_ne!(keys[0], keys[1]);
+}
+
+/// Tell Me When It's Back, signed out: signing in, then on the waitlist, and nothing is bought.
+#[gpui::test]
+fn the_waitlist_signs_in_then_joins_and_buys_nothing(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut cloud = Cloud::signed_out();
+    cloud.sold_out = Some("max");
+    stand_in.cloud(cloud);
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
+    cx.run_until_parked();
+    click(cx, "plans-waitlist-max");
+    assert_eq!(sheet(&page, cx), Some("sign-in"));
+    cx.simulate_input("sam@example.com");
+    click(cx, "plans-sign-in-go");
+    cx.simulate_input("ABCD1234");
+    click(cx, "plans-sign-in-go");
+    let now = stand_in.cloud_now().unwrap();
+    assert_eq!(now.waitlisted, vec!["max".to_owned()]);
+    assert!(now.holds.is_empty(), "nothing bought");
+    assert_eq!(sheet(&page, cx), None);
+}
+
+/// A sandbox's page opened while it's getting ready follows it when it joins under its own key.
+#[gpui::test]
+fn a_sandbox_page_follows_it_when_it_joins(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_in(three(), Licence::Included));
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-computers");
+    click(cx, "computer-sandbox:sb_scratch");
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Computer("sandbox:sb_scratch".into()));
+    stand_in.sandbox_joins("scratch");
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Computer("key_sb_scratch".into()));
+    assert!(shown(cx, "computer-head") && !shown(cx, "computer-missing"));
+}
+
+/// Settings › Account reads the account again each time it opens: a sign-in made on another
+/// computer shows.
+#[gpui::test]
+fn settings_account_reads_the_account_again_as_it_opens(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_out());
+    let (workspace, _page, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/account", window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "account-signed-out"));
+    stand_in.signed_in_elsewhere();
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/general", window, cx));
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/account", window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "account-who"));
+}

@@ -1107,6 +1107,21 @@ impl StandIn {
         self.state().areas.cloud.clone()
     }
 
+    /// The sandbox `name` joined: it's ready, listed under the key it joined as.
+    pub fn sandbox_joins(&self, name: &str) {
+        if let Some(sandbox) = self.state().areas.cloud.as_mut().and_then(|cloud| cloud.sandboxes.iter_mut().find(|sandbox| sandbox.name == name)) {
+            sandbox.state = "ready";
+            sandbox.key = Some(format!("key_sb_{name}"));
+        }
+    }
+
+    /// Signed in from another of your computers.
+    pub fn signed_in_elsewhere(&self) {
+        if let Some(cloud) = self.state().areas.cloud.as_mut() {
+            cloud.signed_in = true;
+        }
+    }
+
     /// Every checkout reads as `state` from now on (`pending`, `paid`, `declined`…).
     pub fn checkout_becomes(&self, state: &'static str) {
         if let Some(cloud) = self.state().areas.cloud.as_mut() {

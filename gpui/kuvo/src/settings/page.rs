@@ -54,7 +54,8 @@ impl SettingsView {
             rows.push(div().pt(space::S2).child(SectionHeader::new("settings-computers", "Computers")).into_any_element());
         }
         let here = self.this_box().to_owned();
-        for computer in computers {
+        // (A sandbox still being made isn't a computer yet: nothing of it to open here.)
+        for computer in computers.into_iter().filter(|computer| !computer.key.starts_with("sandbox:")) {
             let key = (!computer.here).then(|| computer.key.clone());
             let is_shown = shown.as_ref() == Some(&key);
             let open = is_shown && !searching;

@@ -328,6 +328,8 @@ pub struct ComputersView {
     offer_sandbox: bool,
     /// Details open on a computer's page.
     details: bool,
+    /// The sandbox whose page is shown: its key then, and its id, kept across the key it joins as.
+    shown_sandbox: Option<(String, String)>,
     /// Where billing opens, as the box said it, until it's opened.
     portal: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     /// The address last opened in the browser (tests read it).
@@ -394,6 +396,7 @@ impl ComputersView {
             main_key: None,
             offer_sandbox: false,
             details: false,
+            shown_sandbox: None,
             portal: Default::default(),
             opened: None,
             account: None,
@@ -832,6 +835,17 @@ impl ComputersView {
         this
     }
 
+    /// A rented sandbox picked by the key it had before it joined (`sandbox:<id>`), or by the key
+    /// of a sandbox shown before, listed now under the key it joined as (the contract: selection
+    /// is kept by the sandbox's id across that change).
+    fn paired(&self, key: &str) -> Option<Computer> {
+        let id = key.strip_prefix("sandbox:").map(str::to_owned).or_else(|| self.shown_sandbox.clone().filter(|(was, _)| was == key).map(|(_, id)| id))?;
+        match &self.computers {
+            Reading::Ready(computers) => computers.iter().find(|computer| computer.sandbox.as_ref().is_some_and(|sandbox| sandbox.id == id)).cloned(),
+            _ => None,
+        }
+    }
+
     fn other(&self, key: &str) -> Option<Computer> {
         match &self.computers {
             Reading::Ready(computers) => computers.iter().find(|computer| !computer.here && computer.key == key).cloned(),
@@ -843,7 +857,12 @@ impl ComputersView {
         let mut items = match self.shown.clone() {
             Shown::All => self.all_items(cx),
             Shown::This => self.page_items(self.this(), cx),
-            Shown::Computer(key) => match self.other(&key) {
+            Shown::Computer(key) => match self.other(&key).or_else(|| self.paired(&key)) {
+                // (A sandbox that joined since: the page follows it to its new key.)
+                Some(computer) if computer.key != key => {
+                    cx.emit(ComputersEvent::Select(Some(format!("computer:{}", computer.key))));
+                    self.page_items(computer, cx)
+                }
                 Some(computer) => self.page_items(computer, cx),
                 None => self.missing_items(),
             },
@@ -897,6 +916,10 @@ impl ComputersView {
         // What the box said of a removal just asked, above the rest.
         if let Some((title, words, tone)) = &self.removed {
             items.push(Item::Notice { key: "removed".into(), tone: *tone, title: title.clone(), words: words.clone(), action: None });
+        }
+        // Where the main computer can't do its part now, in the box's words.
+        if let Some(warning) = self.leadership_warning() {
+            items.push(Item::Notice { key: "notice-leadership".into(), tone: Tone::Attention, title: warning, words: String::new(), action: None });
         }
         let count = yours.len() + self.joining.len();
         items.extend(yours.into_iter().chain(self.joining.iter().cloned()).enumerate().map(|(ix, computer)| {
@@ -1028,7 +1051,8 @@ impl ComputersView {
     /// One computer's page: who it is and how it stands, why where that's more than its line says,
     /// what's at work there (or waiting for it), its plan where it's rented, its Settings and
     /// Details, and a few quiet actions.
-    fn page_items(&self, computer: Computer, cx: &App) -> Vec<Item> {
+    fn page_items(&mut self, computer: Computer, cx: &App) -> Vec<Item> {
+        self.shown_sandbox = computer.sandbox.as_ref().map(|sandbox| (computer.key.clone(), sandbox.id.clone()));
         let name = computer.name.clone();
         let renaming = self.renaming.as_ref().is_some_and(|(key, _)| *key == computer.key);
         let line = self.head_line(&computer);
@@ -1235,16 +1259,16 @@ impl ComputersView {
             let act = |what| action.why.is_none().then(|| Manage { what, key: computer.key.clone(), confirm: action.confirm.clone(), does: None });
             let opened = |what| action.why.is_none().then(|| Manage { what, key: computer.key.clone(), confirm: None, does: None });
             let (what, label, act) = match action.id.as_str() {
-                "rename" => (What::Rename, "Rename…".to_owned(), opened(What::Rename)),
+                "rename" => (What::Rename, format!("{}…", action.label), opened(What::Rename)),
                 "connect" => (What::Connect, label, act(What::Connect)),
                 "remove" if action.removal.is_none() && action.why.is_none() => continue,
-                "remove" => (What::Remove, "Remove…".to_owned(), opened(What::Remove)),
+                "remove" => (What::Remove, format!("{}…", action.label), opened(What::Remove)),
                 "allow-devices" => (What::AllowDevices, label, act(What::AllowDevices)),
                 "setup" => (What::SetUp, label, act(What::SetUp)),
                 "uninstall" => (What::Uninstall, label, act(What::Uninstall)),
                 _ => continue,
             };
-            if Some(what.row()) == card_row || (what == What::Connect && computer.reach == "away") {
+            if Some(what.row()) == card_row {
                 continue;
             }
             let button = Quiet { key: what.row(), label, act, why: action.why.clone(), busy: busy(what.row()) };
@@ -1261,7 +1285,8 @@ impl ComputersView {
                 },
                 label: "Cancel Sandbox".into(),
             };
-            last.push(Quiet { key: What::CancelSandbox.row(), label: "Cancel Sandbox…".into(), act: Some(Manage { what: What::CancelSandbox, key: subscription, confirm: Some(confirm), does: None }), why: None, busy: busy(What::CancelSandbox.row()) });
+            let cancelling = self.busy.get(&(subscription.clone(), What::CancelSandbox.row())).map(|(words, _)| words.clone());
+            last.push(Quiet { key: What::CancelSandbox.row(), label: "Cancel Sandbox…".into(), act: Some(Manage { what: What::CancelSandbox, key: subscription, confirm: Some(confirm), does: None }), why: None, busy: cancelling });
         }
         quiet.extend(last);
         let whys = quiet.iter().filter_map(|quiet| quiet.why.clone()).collect();
@@ -1607,18 +1632,21 @@ impl ComputersView {
                 } else {
                     spinner(SharedString::from(format!("{key}-spin")), IconSize::Nav, c.text_muted).into_any_element()
                 };
+                // (What waits for a computer that's away can't be opened until it's back.)
                 card_row(key.clone(), first, last, cx)
                     .id(SharedString::from(key))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(c.hover))
                     .when(first, |d| d.rounded_t(radius::POPOVER))
                     .when(last, |d| d.rounded_b(radius::POPOVER))
                     .child(div().flex().flex_none().items_center().justify_center().size(px(20.)).child(mark))
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(space::S0_5)
                         .child(div().truncate().text_ui(TypeSize::Body).text_color(c.text).child(title))
                         .children((!line.is_empty()).then(|| div().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(line))))
-                    .child(Icon::new(IconName::ChevronRight).color(c.icon))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Open(session.clone()))))
+                    .when(!waiting, |d| {
+                        d.cursor_pointer()
+                            .hover(|d| d.bg(c.hover))
+                            .child(Icon::new(IconName::ChevronRight).color(c.icon))
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Open(session.clone()))))
+                    })
                     .into_any_element()
             }
             Item::Offer { words } => div()
@@ -1783,7 +1811,7 @@ impl ComputersView {
             let act = Manage { what: What::JoiningRetry, key: id.clone(), confirm: None, does: None };
             joining::retry_button(&id, busy, cx.listener(move |this, _, _, cx| this.manage(act.clone(), cx)))
         });
-        let what = machine.system.clone().unwrap_or_else(|| "Machine".into());
+        let what = machine.system.clone().unwrap_or_else(|| "Computer".into());
         let line = machine.detail.clone().unwrap_or_else(|| machine.title.clone());
         card_row(format!("computers-joining-{id}"), first, last, cx)
             .child(quiet_tile(machine, px(32.), cx))
