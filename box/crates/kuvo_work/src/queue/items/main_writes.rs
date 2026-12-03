@@ -397,7 +397,7 @@ impl Writer {
         let id = waiting::new_id(now).map_err(internal)?;
         let store = self.store.clone();
         // (A change to an item of this computer's own waits for its move to the main, in order.)
-        let behind = after_move || blocking(move || Ok(!waiting::entries(&store).is_empty())).await?;
+        let behind = blocking(move || Ok(!waiting::entries(&store)?.is_empty())).await? || after_move;
         let name = computer["name"].as_str().unwrap_or_default().to_owned();
         if after_move && shown.is_none() {
             // (The main doesn't have it yet, and this can't wait for it to.)
@@ -597,19 +597,24 @@ impl Writer {
         // the others go.)
         let (writer, sending) = (self.clone(), target.is_some());
         let (entries, own) = tokio::task::spawn_blocking(move || {
-            let own = if sending && writer.unmoved() {
-                crate::queue::copies::files::own_rows(&writer.store).unwrap_or_default().iter().fold(Own::default(), |mut own, row| {
-                    own.ids.extend(row.id().map(str::to_owned));
-                    own.numbers.extend(row.item["number"].as_u64());
-                    own
-                })
+            let own = if sending {
+                let rows = crate::queue::copies::files::own_rows(&writer.store)?;
+                if writer.moved() {
+                    Own::default()
+                } else {
+                    rows.iter().fold(Own::default(), |mut own, row| {
+                        own.ids.extend(row.id().map(str::to_owned));
+                        own.numbers.extend(row.item["number"].as_u64());
+                        own
+                    })
+                }
             } else {
                 Own::default()
             };
-            (waiting::entries(&writer.store), own)
+            Ok::<_, Error>((waiting::entries(&writer.store)?, own))
         })
         .await
-        .map_err(io::Error::other)?;
+        .map_err(io::Error::other)??;
         for entry in entries.into_iter().filter(|entry| !own.named(&entry.shown.item, &entry.act)) {
             let kind = if entry.act.get("name").is_some() { Kind::Tool } else { Kind::Route };
             let reply = match &target {

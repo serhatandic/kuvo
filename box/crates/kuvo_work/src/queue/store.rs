@@ -127,7 +127,7 @@ impl Store {
             }
             all
         };
-        super::copies::waiting::overlay(self, &mut all);
+        super::copies::waiting::overlay(self, &mut all)?;
         Ok(all)
     }
 
@@ -138,7 +138,7 @@ impl Store {
     ) -> Result<Arc<Vec<Item>>, Error> {
         let mut items: Vec<Option<Item>> = Vec::new();
         let mut positions: HashMap<String, usize> = HashMap::new();
-        let files = queue_files(queues);
+        let files = queue_files_checked(queues)?;
         // (Stamped before they're read: a change while reading shows as a new stamp next time.)
         let writes = WRITES.load(std::sync::atomic::Ordering::Acquire);
         let stamps = files.iter()
@@ -158,7 +158,7 @@ impl Store {
             else {
                 continue;
             };
-            let Some(fields) = read(&file, QUEUE)? else {
+            let Some(fields) = read_owner_fields(&file, owner)? else {
                 continue;
             };
             let mut seen = HashSet::new();
@@ -270,10 +270,18 @@ pub(super) struct Item {
 }
 
 impl Item {
+    /// The minimum identity without which a saved item cannot be shown or changed.
+    fn identity(value: &Value) -> Option<(&str, &str)> {
+        let fields = value.as_object()?;
+        let id = fields.get("id")?.as_str().filter(|id| item_id(id))?;
+        let title = fields.get("title")?.as_str()?;
+        Some((id, title))
+    }
+
     pub(super) fn read(owner: &str, value: &Value) -> Option<Self> {
         let saved = value.as_object()?;
-        let id = value["id"].as_str().filter(|id| item_id(id))?.to_owned();
-        let title = value["title"].as_str()?.to_owned();
+        let (id, title) = Self::identity(value)?;
+        let (id, title) = (id.to_owned(), title.to_owned());
         let number = positive_integer(&value["number"]);
         let (status, labels) = match value["status"].as_str().filter(|status| !status.is_empty()) {
             Some(status) => {
@@ -531,10 +539,40 @@ pub(super) fn limit(text: &str, units: usize) -> String {
 }
 
 pub(super) fn queue_files(folder: &Path) -> Vec<PathBuf> {
-    let mut names = files::list_of(folder);
+    queue_files_checked(folder).unwrap_or_default()
+}
+
+pub(super) fn queue_files_checked(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut names = files::list_checked(folder)?;
     names.retain(|name| name.to_str().is_some_and(|name| name.ends_with(".json")));
     names.sort();
-    names.into_iter().map(|name| folder.join(name)).collect()
+    Ok(names.into_iter().map(|name| folder.join(name)).collect())
+}
+
+/// An owner document is authoritative. Malformed and temporarily unreadable
+/// files both stay in place; neither constitutes permission to start an empty queue.
+pub(super) fn read_owner_fields(path: &Path, owner: &str) -> Result<Option<Fields>, Error> {
+    let bad = || Error::Migration(format!(
+        "{owner}'s Work Queue file can't be read, so nothing was changed. Its bytes are kept at {}; restore the file before trying again.",
+        path.display()
+    ));
+    let bytes = files::read(path).map_err(|_| Error::Migration(format!(
+        "{owner}'s Work Queue file can't be read just now, so nothing was changed: try again."
+    )))?;
+    let Some(bytes) = bytes else {
+        return Ok(None);
+    };
+    let value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+    match QUEUE.decode(value) {
+        Ok(record)
+            if record.fields.get("items").and_then(Value::as_array)
+                .is_some_and(|items| items.iter().all(|item| Item::identity(item).is_some())) =>
+        {
+            Ok(Some(record.fields))
+        }
+        Err(error @ format::Error::Unsupported { .. }) => Err(error.into()),
+        _ => Err(bad()),
+    }
 }
 
 pub(super) fn read(path: &Path, schema: ObjectFormat) -> Result<Option<Fields>, Error> {
