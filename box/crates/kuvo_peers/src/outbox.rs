@@ -26,6 +26,24 @@ struct Failure {
     said: bool,
 }
 
+/// The answer's identity survives the consumption of its tool reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct AnswerReceipt {
+    incoming: Id,
+    peer: String,
+    at: u64,
+}
+
+/// Durable input to the receiver's answer transaction, separate from
+/// the reply's unchanged legacy JSON shape.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StagedAnswer {
+    answer_receipt: AnswerReceipt,
+    #[serde(flatten)]
+    fields: Map<String, Value>,
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum FailedRecord {
@@ -203,13 +221,15 @@ impl Outbox {
             kuvo_store::files::sync_folder_through(path, run).map_err(|source| storage(path, source))?;
         }
         let writer = lock(&run.join("outbox/writer.lock"))?;
-        Ok(Self {
+        let outbox = Self {
             run: run.into(),
             sending,
             replies,
             tries: HashMap::new(),
             _writer: writer,
-        })
+        };
+        outbox.finish_answers()?;
+        Ok(outbox)
     }
 
     /// Leaves a letter only if its ID hasn't already been queued or settled.
@@ -404,9 +424,17 @@ impl Outbox {
         &mut self,
         from: &[u8; 32],
         id: &Id,
+        incoming: &Id,
         now: u64,
         reply: impl FnOnce(&Letter) -> Option<Value>,
     ) -> Result<bool, Error> {
+        self.finish_answer(id)?;
+        let peer = keys::encode(from);
+        let received = self.answered(id);
+        if let Some(saved) = read::<AnswerReceipt>(&received)? {
+            kuvo_store::files::seal_file(&received).map_err(|source| storage(&received, source))?;
+            return Ok(saved.peer == peer && &saved.incoming == incoming);
+        }
         self.settle(
             from,
             &Delivered {
@@ -423,17 +451,74 @@ impl Outbox {
         let Some(sent) = read::<Letter>(&waiting)? else {
             return Ok(false);
         };
-        if sent.sent_to.as_deref() != Some(keys::encode(from).as_str()) {
+        if sent.sent_to.as_deref() != Some(peer.as_str()) {
             return Ok(false);
         }
-        let filed = if let Some(fields) = reply(&sent) {
-            write(&self.replies.join(format!("{}.json", id.as_str())), &fields)?;
-            true
-        } else {
-            false
+        let fields = reply(&sent).and_then(|value| value.as_object().cloned()).unwrap_or_default();
+        let staged = StagedAnswer {
+            answer_receipt: AnswerReceipt { incoming: incoming.clone(), peer, at: now },
+            fields,
         };
-        remove(&waiting)?;
-        Ok(filed)
+        write(&self.answer_stage(id), &staged)?;
+        self.finish_answer(id)?;
+        Ok(true)
+    }
+
+    fn answer_stage(&self, id: &Id) -> PathBuf {
+        self.replies.join(format!("{}.answer-stage", id.as_str()))
+    }
+
+    fn answered(&self, id: &Id) -> PathBuf {
+        self.replies.join(format!("{}.answered", id.as_str()))
+    }
+
+    /// A cut before the reply's publication is replayed without another
+    /// incoming letter. A cut after publication cannot recreate its consumed
+    /// copy: the one staged payload was moved, not copied.
+    fn finish_answer(&self, id: &Id) -> Result<(), Error> {
+        let stage = self.answer_stage(id);
+        let Some(answer) = read::<StagedAnswer>(&stage)? else {
+            return Ok(());
+        };
+        kuvo_store::files::seal_file(&stage).map_err(|source| storage(&stage, source))?;
+        let received = self.answered(id);
+        let payload = self.replies.join(format!("{}.answer-reply", id.as_str()));
+        match read::<AnswerReceipt>(&received)? {
+            Some(saved) if saved != answer.answer_receipt => {
+                return Err(storage(&received, io::ErrorKind::InvalidData.into()));
+            }
+            Some(_) => {
+                // The payload was sealed before this marker. Its absence now
+                // means it was published, possibly already consumed.
+                kuvo_store::files::seal_file(&received).map_err(|source| storage(&received, source))?;
+            }
+            None => {
+                if !answer.fields.is_empty() {
+                    write(&payload, &answer.fields)?;
+                }
+                write(&received, &answer.answer_receipt)?;
+            }
+        }
+        write(&self.done(id), &answer.answer_receipt.at)?;
+        remove(&self.pending(id))?;
+        remove(&self.waiting(id))?;
+        if existing::<Map<String, Value>>(&payload)? {
+            relocate(&payload, &self.replies.join(format!("{}.json", id.as_str())))?;
+        }
+        // Also seals the payload's possibly interrupted directory barrier.
+        remove(&stage)
+    }
+
+    pub(crate) fn finish_answers(&self) -> Result<(), Error> {
+        for file in fs::read_dir(&self.replies).map_err(|source| storage(&self.replies, source))? {
+            let path = file.map_err(|source| storage(&self.replies, source))?.path();
+            if let Some(stem) = path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_suffix(".answer-stage"))
+                && let Ok(id) = Id::try_from(stem.to_owned())
+            {
+                self.finish_answer(&id)?;
+            }
+        }
+        Ok(())
     }
 
     /// Finishes terminal notices even if the previous process stopped between retiring a send
@@ -811,6 +896,73 @@ fn remove(path: &Path) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_received_answer_survives_the_cut_and_is_not_filed_again_after_consumption() {
+        let run = tempfile::tempdir().unwrap();
+        let id = Id::try_from("ltr_waited01".to_owned()).unwrap();
+        let incoming = Id::try_from("ltr_answer01".to_owned()).unwrap();
+        let peer = [8; 32];
+        let sent: Letter = serde_json::from_value(json!({
+            "to": "ses_destination", "from": "ses_source", "text": "What happened?",
+            "wait": true, "sentTo":keys::encode(&peer), "at":1
+        })).unwrap();
+
+        let mut outbox = Outbox::open(run.path()).unwrap();
+        outbox.enqueue(&id, &sent).unwrap();
+        outbox.settle(&peer, &Delivered { id:id.clone(), ok:true, why:None, retry:None, answer:None, lives:None }, 2).unwrap();
+        let marker = outbox.done(&id);
+        // A cut after keeping the reply and before retiring the waiting letter.
+        write(&outbox.answer_stage(&id), &StagedAnswer {
+            answer_receipt: AnswerReceipt { incoming:incoming.clone(), peer:keys::encode(&peer), at:2 },
+            fields: json!({"text":"Done.", "to":"ses_source"}).as_object().unwrap().clone(),
+        }).unwrap();
+        fs::create_dir(&marker).unwrap();
+        assert!(outbox.finish_answer(&id).is_err());
+        assert!(outbox.answer_stage(&id).is_file());
+        assert!(outbox.waiting(&id).is_file());
+        drop(outbox);
+        fs::remove_dir(&marker).unwrap();
+
+        let mut outbox = Outbox::open(run.path()).unwrap();
+        let reply = run.path().join("replies/ltr_waited01.json");
+        assert_eq!(read::<Value>(&reply).unwrap().unwrap()["text"], "Done.");
+        assert!(!outbox.waiting(&id).exists());
+        assert!(!outbox.answer_stage(&id).exists());
+        assert!(!outbox.enqueue(&id, &sent).unwrap());
+
+        // The tool took the reply just before another retry of that letter.
+        remove(&reply).unwrap();
+        drop(outbox);
+        let mut outbox = Outbox::open(run.path()).unwrap();
+        assert!(outbox.answer(&peer, &id, &incoming, 3, |_| panic!("already settled")).unwrap());
+        assert!(!outbox.answer(&[9;32], &id, &incoming, 3, |_| panic!("wrong sender")).unwrap());
+        assert!(!reply.exists());
+        assert!(!outbox.enqueue(&id, &sent).unwrap());
+    }
+
+    #[test]
+    fn a_received_answer_also_settles_an_unheard_delivery_receipt() {
+        let run = tempfile::tempdir().unwrap();
+        let id = Id::try_from("ltr_unheard1".to_owned()).unwrap();
+        let incoming = Id::try_from("ltr_answer02".to_owned()).unwrap();
+        let peer = [8; 32];
+        let sent: Letter = serde_json::from_value(json!({
+            "to": "ses_destination", "from": "ses_source", "text": "What happened?",
+            "wait": true, "sentTo":keys::encode(&peer), "at":1
+        })).unwrap();
+        let mut outbox = Outbox::open(run.path()).unwrap();
+        outbox.enqueue(&id, &sent).unwrap();
+        assert!(outbox.answer(&peer, &id, &incoming, 2, |_| Some(json!({"text":"Done."}))).unwrap());
+        let reply = run.path().join("replies/ltr_unheard1.json");
+        assert_eq!(read::<Value>(&reply).unwrap().unwrap()["text"], "Done.");
+        remove(&reply).unwrap();
+        drop(outbox);
+        let mut outbox = Outbox::open(run.path()).unwrap();
+        assert!(outbox.answer(&peer, &id, &incoming, 3, |_| panic!("already settled")).unwrap());
+        assert!(!reply.exists());
+        assert!(!outbox.enqueue(&id, &sent).unwrap());
+    }
 
     #[test]
     fn give_up_defers_while_pending_letter_json_is_incomplete() {
