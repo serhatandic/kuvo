@@ -73,7 +73,7 @@ pub fn whats_new(help: &Help, focus: &FocusHandle, cx: &mut Context<Workspace>) 
     let appearance = theme.appearance;
     let changelog = help.links.changelog.clone();
     let items = grouped(&help.news.highlights, cx);
-    let scrim = crate::overlay::backdrop("whats-new-scrim", cx)
+    let scrim = crate::overlay::backdrop("whats-new-scrim", crate::overlay::closing(cx, |this: &mut Workspace, _, cx| this.close_whats_new(cx)), cx)
         .debug_selector(|| "whats-new".into())
         .flex()
         .items_center()
@@ -86,7 +86,6 @@ pub fn whats_new(help: &Help, focus: &FocusHandle, cx: &mut Context<Workspace>) 
                 cx.stop_propagation();
             }
         }))
-        .on_click(cx.listener(|this, _, _, cx| this.close_whats_new(cx)))
         .child(
             div()
                 .id("whats-new")

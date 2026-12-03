@@ -2891,7 +2891,11 @@ impl MarketplaceView {
                 cx.listener(|this, _: &ClickEvent, window, cx| this.confirmed(window, cx)),
                 cx,
             );
-            return Some(crate::settings::page::sheet(card, cx));
+            let dismiss = crate::overlay::closing(cx, |this: &mut Self, _, cx| {
+                this.confirming = None;
+                cx.notify();
+            });
+            return Some(crate::settings::page::sheet(card, dismiss, cx));
         }
         let card = match &self.sheet {
             Some(Sheet::Add(_)) => self.add_sheet(cx),
@@ -2902,7 +2906,7 @@ impl MarketplaceView {
             Some(Sheet::Skill(_)) => self.skill_sheet(cx),
             None => None,
         }?;
-        Some(crate::settings::page::sheet(card, cx))
+        Some(crate::settings::page::sheet(card, crate::overlay::closing(cx, |this: &mut Self, _, cx| this.close_sheet(cx)), cx))
     }
 
     #[cfg(feature = "stand-in")]
