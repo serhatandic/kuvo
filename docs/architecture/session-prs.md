@@ -27,8 +27,29 @@ The `pull` object has:
 | `approvalCount` | Integer count of latest opinionated reviews that are approvals (including non-writers); omitted if the list is incomplete |
 | `checks` | `state` (`pending`, `failing`, `passing`) and integer counts `pending`, `failed`, `passed`; optional string arrays `failedNames`, `pendingNames` of up to three distinct names each |
 | `mergeable` | true for mergeable, false for conflicts, omitted while GitHub doesn't know |
+| `display` | Owner-chosen state, words and other active problems (see below) |
 | `headSha`, `updatedAt` | GitHub head commit OID and PR update time (ISO 8601) |
 | `additions`, `deletions` | PR size from GitHub |
+
+The owner supplies `display: { state, words, also }` whenever it finds a PR.
+Clients draw the single state and its words without choosing their own priority.
+The first applicable state wins, in this order:
+
+- `merged` or `closed`: “Merged” or “Closed”
+- `draft`: “Draft”
+- `conflicts`: “Conflicts with main” (or “Merge conflicts” without a target)
+- `failing`: “2 of 7 checks failing” (using the actual counts)
+- `changes-requested`: “Changes requested by dana” (or “Changes requested”)
+- `running`: “Checks running”
+- `approved`: “Ready to merge”
+- `waiting-review`: “Waiting for review” (also the fallback for unknown review decision)
+
+`also` is an array of words for other active problems, in the same priority
+order: conflicts, failing checks, requested changes and running checks. It
+never repeats the primary state, includes no positive status, and is empty for
+merged or closed PRs. It may be empty on any PR. Older computers may omit the
+whole display object. “Ready to merge” is a summary of the available facts,
+not a guarantee that GitHub will permit merging.
 
 Skipped and neutral checks pass; cancelled, timed out, stale and unsuccessful
 checks fail. Any failure makes the aggregate failing; otherwise a pending check

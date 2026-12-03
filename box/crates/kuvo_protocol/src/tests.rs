@@ -240,6 +240,7 @@ fn session_pr_facts_are_optional_and_typed_on_the_list_routes() {
     let pull = json!({
         "number":17,"url":"https://github.com/example/app/pull/17",
         "baseBranch":"main","reviewer":"alice","approvalCount":1,
+        "display":{"state":"failing","words":"1 of 3 checks failing","also":["Checks running"]},
         "checks":{"state":"failing","passed":1,"failed":1,"pending":1,
                   "failedNames":["build"],"pendingNames":["lint"]}
     });
@@ -262,6 +263,9 @@ fn session_pr_facts_are_optional_and_typed_on_the_list_routes() {
         };
         assert!(check(pull.clone()).is_ok(), "{path}");
         assert!(check(json!({"number":17,"url":"https://github.com/example/app/pull/17"})).is_ok(), "{path}");
+        let mut unknown = pull.clone();
+        unknown["display"]["state"] = json!("open");
+        assert!(check(unknown).is_err(), "{path}");
         let mut unknown = pull.clone();
         unknown["baseBranch"] = Value::Null;
         assert!(check(unknown).is_err(), "{path}");
