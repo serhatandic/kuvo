@@ -77,11 +77,9 @@ struct KeptSession {
     facts: WorkedIn,
 }
 
-/// This computer's sessions, as its session list keeps them (`run/lists/sessions.json`).
+/// This computer's sessions, as its session list keeps them.
 pub(crate) fn kept_sessions(box_home: &Path) -> Vec<WorkedIn> {
-    fs::read(box_home.join("run/lists/sessions.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Kept>(&bytes).ok())
+    kuvo_store::session_seed::read(&box_home.join("run"), |value| serde_json::from_value::<Kept>(value).ok())
         .map(|kept| {
             kept.sessions
                 .0

@@ -1295,6 +1295,21 @@ test("session list cursors carry changes and tombstones, then read whole after a
     assert.deepEqual(Object.keys(whole.sessions), [kept]);
     assert.equal(whole.gone, undefined);
   }
+  if (!boxBinary().typescript) {
+    // The current resident keeps changes and tombstones without replacing its
+    // whole rollback seed. Wait for the durable revision, not a wall-clock sleep.
+    const revision = Number(removed.at.split(".").at(-1));
+    const index = path.join(here.home, "run", "lists", "sessions-v1.sqlite");
+    await until(() => {
+      if (readJSON(savedList).seq >= revision) return true;
+      if (!fs.existsSync(index)) return false;
+      const db = new DatabaseSync(index, { readOnly: true });
+      try {
+        return JSON.parse(db.prepare("SELECT facts FROM seed WHERE id=1").get()?.facts ?? "{}").seq >= revision;
+      } finally { db.close(); }
+    }, "the renamed conversation and removal to be kept");
+    assert.equal(fs.readFileSync(savedList, "utf8"), keptBytes, "changing one conversation must not replace every conversation's saved list");
+  }
   await first.stop();
   record = await here.start().ready();
   const added = await request(record, "POST", "kuvo/sessions", { title: "Since restart", folder: here.home, model: { providerID: "grok-cli", id: "acp-test" } }, desktop);
