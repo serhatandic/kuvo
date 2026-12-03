@@ -1,0 +1,14 @@
+{
+  "jobs": [
+    {
+      "id": "routine-1",
+      "name": "Garden round",
+      "prompt": "Review garden notes each hour.",
+      "enabled": true,
+      "schedule": {
+        "kind": "interval",
+        "minutes": 60
+      }
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "agents": {
+    "list": [
+      {
+        "id": "main",
+        "name": "Claw Garden",
+        "workspace": "~/.openclaw/workspace"
+      }
+    ]
+  },
+  "channels": {
+    "telegram": {
+      "botToken": "fixture-only-secret-92"
+    }
+  },
+  "mcpServers": {
+    "garden": {
+      "command": "notes-mcp",
+      "env": {
+        "GARDEN_TOKEN": "fixture-only-secret-92"
+      }
+    }
+  }
+}

@@ -12,6 +12,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A conversation without a thinking level picked shows the level its coding agent uses, or Default when the agent does not name one.
 
 - The model picker fills again when Kuvo confirms a coding agent’s models, without restarting the app.
+- Bring your bots, memories, skills and repeating routines over from Hermes Agent, OpenClaw, OpenMausBot, OpenBot and Grok Bot, with a preview before importing and integrations turned off.
 
 - Add a computer with its own Kuvo work without losing its conversations, projects or bots; its Work Queue items and custom additions come along. A computer in another setup must be unlinked first, and can be added again even after doing more work.
 - The model picker no longer keeps stale models after you add or remove a provider key, including when you disconnect the last provider.

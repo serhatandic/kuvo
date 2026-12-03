@@ -1,6 +1,7 @@
 account.plans
 agents.edit-resend
 agents.undo.status
+bots.import
 bots.make.job
 file.preview
 marketplace.integrations
