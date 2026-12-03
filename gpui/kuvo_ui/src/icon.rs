@@ -132,6 +132,7 @@ icons! {
     ChevronUp => "chevron-up",
     Clock => "clock",
     Close => "close",
+    Cloud => "cloud",
     Compose => "compose",
     CollapseEditor => "collapse-editor",
     ExpandEditor => "expand-editor",
@@ -175,6 +176,7 @@ icons! {
     Return => "return",
     Search => "search",
     Send => "send",
+    Server => "server",
     Settings => "settings",
     SettingsFilled => "settings-filled",
     Shield => "shield",
@@ -194,6 +196,7 @@ icons! {
     Undo => "undo",
     User => "user",
     Warning => "warning",
+    Windows => "windows",
 }
 
 /// The services' marks, by the box's `service` id (a plan's limits): OpenUsage's provider icons

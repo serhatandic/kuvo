@@ -290,7 +290,9 @@ fn update_now_for_the_windows_own_computer_asks_its_box(cx: &mut TestAppContext)
     );
     let (home, cx) = open(cx, stand_in.clone());
     computers(&home, cx);
-    click(cx, "fleet-update-this");
+    // (Said once on its page, plainly: it's behind, why in the box's words, and Try Again.)
+    click(cx, "computers-row-this");
+    click(cx, "notice-behind-action");
     assert_eq!(stand_in.seen_at("POST", "kuvo/update/retry").len(), 1);
     assert!(!shown(cx, "manage-problem"));
 }
@@ -310,11 +312,15 @@ fn try_again_on_the_computers_page_asks_the_box_that_lists_your_computers(cx: &m
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     let (home, cx) = open(cx, stand_in.clone());
     computers(&home, cx);
-    // Updating, up to date and behind-but-not-stuck have no button; failed does.
-    assert!(shown(cx, "fleet-update-key_devbox"));
-    assert!(!shown(cx, "fleet-update-this") && !shown(cx, "fleet-update-key_studio"));
-
-    click(cx, "fleet-update-key_devbox");
+    // Updating, up to date and behind-but-not-stuck have no button; failed does, on its page,
+    // and its row says it's behind.
+    assert!(shown(cx, "computers-status-key_devbox"));
+    click(cx, "computers-row-this");
+    assert!(!shown(cx, "notice-behind-action"));
+    click(cx, "computer-key_studio");
+    assert!(!shown(cx, "notice-behind-action"));
+    click(cx, "computer-key_devbox");
+    click(cx, "notice-behind-action");
     let asked = stand_in.seen_at("POST", "kuvo/update/retry");
     assert_eq!(asked.len(), 1, "the box that lists your computers is asked");
     let body = asked[0].body.as_ref().unwrap();

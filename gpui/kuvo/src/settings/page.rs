@@ -54,13 +54,15 @@ impl SettingsView {
             rows.push(div().pt(space::S2).child(SectionHeader::new("settings-computers", "Computers")).into_any_element());
         }
         let here = self.this_box().to_owned();
-        for computer in computers {
+        // (A sandbox still being made isn't a computer yet: nothing of it to open here.)
+        for computer in computers.into_iter().filter(|computer| !computer.key.starts_with("sandbox:")) {
             let key = (!computer.here).then(|| computer.key.clone());
             let is_shown = shown.as_ref() == Some(&key);
             let open = is_shown && !searching;
             let row_bg = open.then(|| c.sidebar.blend(c.selected));
             let reached = computer.here || computer.reach == "connected" && !computer.is_older();
             let name = if computer.here { here.clone() } else { computer.name.clone() };
+            let getting_ready = computer.sandbox.as_ref().is_some_and(|sandbox| sandbox.getting_ready());
             let selector = format!("settings-computer-{}", if computer.here { "here" } else { computer.key.as_str() });
             let place = box_key(key.as_deref().unwrap_or_default(), "");
             // (What its dot means on hover, as the computer's own dot says it.)
@@ -76,16 +78,16 @@ impl SettingsView {
                 .bg(dot_color)
                 .when(!words.is_empty(), |dot| dot.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx)));
             let row = NavRow::new(SharedString::from(selector.clone()), name)
-                .icon(if computer.is_mac() { IconName::Computer } else { IconName::Terminal })
+                .icon(crate::computers::system_icon(&computer))
                 .muted(!reached)
-                .trailing(div().flex().items_center().gap(space::S2).when(!reached, |d| d.child(div().text_role(TextRole::Meta).text_color(away_color).child("away"))).child(dot))
+                .trailing(div().flex().items_center().gap(space::S2).when(!reached, |d| d.child(div().text_role(TextRole::Meta).text_color(away_color).child(if getting_ready { "getting ready" } else { "away" }))).child(dot))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.leave_search(cx);
                     cx.emit(Pick { place: place.clone(), record: true });
                 }));
             rows.push(nav(selector, row, open));
         }
-        let add = NavRow::new("settings-add-machine", "Add a Machine…").icon(IconName::Plus).muted(true).on_click(cx.listener(|_, _, _, cx| cx.emit(AddMachine)));
+        let add = NavRow::new("settings-add-machine", "Add a Computer…").icon(IconName::Plus).muted(true).on_click(cx.listener(|_, _, _, cx| cx.emit(AddMachine)));
         rows.push(div().debug_selector(|| "settings-add-machine".into()).child(add).into_any_element());
         let quiet = |words: String| div().px(space::S2).pt(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(words).into_any_element();
         if let Some(why) = self.sections_problem() {
@@ -870,6 +872,9 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors.clone();
+        if let Some(account) = self.account_page().cloned() {
+            return div().id("settings-page").debug_selector(|| "settings-account".into()).size_full().bg(c.sidebar).child(account);
+        }
         // The window's own box held for its update: its settings wait under the window's notice.
         if self.side() == Side::Computer && self.computer_key().is_none() && self.home.gate().is_held() {
             return div().id("settings-page").debug_selector(|| "settings-held".into()).size_full().bg(c.sidebar);
