@@ -9,6 +9,10 @@ use serde::Deserialize;
 use crate::client::BoxClient;
 use crate::follow::{Follow, Followed, follow_lines};
 
+/// The box keeps the bell (`notices.retained`): each frame of `kuvo/setup/notices/events` is
+/// the whole bell, with what's seen marked (`data.seen: "1"`) and what's dismissed gone.
+pub const RETAINED: &str = "notices.retained";
+
 /// The whole setup's recent notices, retaining their owning computer across reconnects.
 #[derive(Debug, Clone, Deserialize)]
 pub struct SetupTold {
@@ -175,6 +179,11 @@ impl Notice {
         self.data.get("computerName").or(self.subtitle.as_ref()).map(String::as_str).filter(|name| !name.is_empty())
     }
 
+    /// Seen already, as the setup keeps it ([`RETAINED`]): listed, but no longer new.
+    pub fn seen(&self) -> bool {
+        self.data.get("seen").is_some_and(|seen| seen == "1")
+    }
+
     /// The session it opens, where it's one's.
     pub fn session(&self) -> Option<&str> {
         self.data.get("session").map(String::as_str)
@@ -190,6 +199,24 @@ impl BoxClient {
     /// Setup-wide history with the same origin keys on every box.
     pub fn follow_setup_notices(&self) -> Follow<Followed<SetupTold>> {
         follow_lines(self, "kuvo/setup/notices/events".into())
+    }
+
+    /// The bell's notices seen, by the merged rows' ids ([`RETAINED`]): no dot or system
+    /// notification for them any more, but still listed. Told to the computer serving the feed,
+    /// which shares it with the others.
+    pub fn notices_seen(&self, ids: &[String]) -> crate::Result<()> {
+        self.done(&crate::transport::Request::post("kuvo/setup/notices/seen", serde_json::json!({ "ids": ids })))
+    }
+
+    /// The bell's notices dismissed, by the merged rows' ids ([`RETAINED`]), on every computer.
+    pub fn dismiss_notices(&self, ids: &[String]) -> crate::Result<()> {
+        self.done(&crate::transport::Request::post("kuvo/setup/notices/dismiss", serde_json::json!({ "ids": ids })))
+    }
+
+    /// Clear All ([`RETAINED`]): every notice in the bell this computer knows of dismissed, those
+    /// of computers that are off too.
+    pub fn clear_notices(&self) -> crate::Result<()> {
+        self.done(&crate::transport::Request::post("kuvo/setup/notices/clear", serde_json::json!({})))
     }
 
     /// An agent's update notice seen ([`Notice::pending`]), told to the computer it's about by its
