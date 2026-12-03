@@ -1,0 +1,208 @@
+//! Renting a sandbox and the work licence (#5112), and sandboxes among your computers (#5368), as
+//! someone uses them, against the stand-in's account (nothing real is reached, nothing is paid):
+//! Plans with nothing picked, signing in only then, the wait while checkout is open, a declined
+//! card, Settings › Account, and a sandbox's page with its plan. Clicks go through the window.
+
+use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use kuvo::area::Area;
+use kuvo::computers::{ComputersView, Shown};
+use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
+use kuvo::stand_in::{Replies, StandIn};
+use kuvo::workspace::Workspace;
+use kuvo_box::BoxClient;
+use kuvo_ui::{Appearance, Theme};
+
+const NOW: f64 = 1_794_650_000_000.0;
+
+fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, Entity<ComputersView>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let client = BoxClient::new(stand_in);
+    let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1280.), px(1000.)));
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.set_now(NOW, cx);
+        workspace.read_at_once(cx);
+    });
+    cx.run_until_parked();
+    let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Computers).and_then(|view| view.read(cx).computers_page().cloned())).expect("Computers' page");
+    (workspace, page, cx)
+}
+
+fn bounds(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> {
+    cx.debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
+}
+
+fn shown(cx: &mut VisualTestContext, selector: &str) -> bool {
+    bounds(cx, selector).is_some()
+}
+
+fn click(cx: &mut VisualTestContext, selector: &str) {
+    let at = bounds(cx, selector).unwrap_or_else(|| panic!("{selector} isn't on screen"));
+    cx.simulate_click(at.center(), Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn sheet(page: &Entity<ComputersView>, cx: &mut VisualTestContext) -> Option<&'static str> {
+    page.read_with(cx, |page, cx| page.plans().and_then(|plans| plans.read(cx).sheet()))
+}
+
+fn opened(page: &Entity<ComputersView>, cx: &mut VisualTestContext) -> Option<String> {
+    page.read_with(cx, |page, cx| page.plans().and_then(|plans| plans.read(cx).opened.clone()))
+}
+
+fn three() -> Vec<Sandbox> {
+    vec![
+        Sandbox::new("ci-runner", "pro", "yearly", "ready", "2026-12-28T00:00:00.000Z"),
+        Sandbox::new("scratch", "starter", "monthly", "starting", "2027-01-03T00:00:00.000Z"),
+    ]
+}
+
+/// Signed out, with nothing rented: the sidebar's quiet offer opens Plans; nothing is picked until
+/// you pick; Continue asks you to sign in only then, with a code by email (a wrong one says why in
+/// the box's words); signed in, checkout opens in the browser and the window waits; once it's paid,
+/// you're back among your computers. Nothing is bought until the box says it's paid.
+#[gpui::test]
+fn renting_a_sandbox_signs_in_only_when_buying_and_waits_for_checkout(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_out());
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "plans-card");
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
+    assert!(shown(cx, "plans-page") && shown(cx, "plans-pick-starter") && shown(cx, "plans-pick-licence"));
+    assert!(!shown(cx, "plans-card"), "the offer isn't said twice beside Plans");
+    // Nothing picked at first: nothing to pay for.
+    assert!(!shown(cx, "plans-pick-pro-picked"));
+    click(cx, "plans-continue");
+    assert_eq!(sheet(&page, cx), None);
+    click(cx, "plans-pick-pro");
+    assert!(shown(cx, "plans-pick-pro-picked"));
+    click(cx, "plans-continue");
+    assert_eq!(sheet(&page, cx), Some("sign-in"));
+    cx.simulate_input("sam@example.com");
+    click(cx, "plans-sign-in-go");
+    assert_eq!(stand_in.cloud_now().unwrap().sent, vec!["sam@example.com".to_owned()]);
+    cx.simulate_input("WRONG000");
+    click(cx, "plans-sign-in-go");
+    assert!(shown(cx, "plans-sign-in-problem"));
+    assert!(stand_in.cloud_now().unwrap().holds.is_empty(), "nothing held before signing in");
+    cx.simulate_input("ABCD1234");
+    click(cx, "plans-sign-in-go");
+    // Signed in: checkout for Pro, open in the browser, and the window waits for it.
+    assert_eq!(stand_in.cloud_now().unwrap().holds, vec!["pro".to_owned()]);
+    assert_eq!(opened(&page, cx).as_deref(), Some("https://checkout.example/hold_1"));
+    assert_eq!(sheet(&page, cx), Some("paying"));
+    assert!(shown(cx, "plans-paying-Finish paying in your browser"));
+    // Paid, as the box says: back among your computers.
+    stand_in.checkout_becomes("paid");
+    page.update_in(cx, |page, _, cx| page.plans().cloned().unwrap().update(cx, |plans, cx| plans.check_now(cx)));
+    cx.run_until_parked();
+    assert_eq!(sheet(&page, cx), None);
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::All);
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Computers);
+}
+
+/// A declined card says so with one next step; Cancel lets the checkout go, and nothing's bought.
+#[gpui::test]
+fn a_declined_card_says_so_and_cancel_lets_the_checkout_go(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut cloud = Cloud::signed_in(Vec::new(), Licence::None);
+    cloud.checkout = "declined";
+    stand_in.cloud(cloud);
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
+    cx.run_until_parked();
+    click(cx, "plans-pick-licence");
+    click(cx, "plans-continue");
+    assert_eq!(stand_in.cloud_now().unwrap().holds, vec!["licence".to_owned()]);
+    page.update_in(cx, |page, _, cx| page.plans().cloned().unwrap().update(cx, |plans, cx| plans.check_now(cx)));
+    cx.run_until_parked();
+    assert!(shown(cx, "plans-paying-Your card was declined"));
+    click(cx, "plans-paying-cancel");
+    assert_eq!(sheet(&page, cx), None);
+    // (A declined checkout isn't let go again: only one still pending is.)
+    assert!(stand_in.cloud_now().unwrap().released.is_empty());
+    // A pending one is.
+    stand_in.checkout_becomes("pending");
+    click(cx, "plans-continue");
+    click(cx, "plans-paying-cancel");
+    assert_eq!(stand_in.cloud_now().unwrap().released, vec!["lic_2".to_owned()]);
+}
+
+/// With a work licence bought on its own, Pro or Max says the separate licence then ends, and the
+/// licence isn't offered again.
+#[gpui::test]
+fn a_plan_with_the_licence_says_the_separate_one_ends(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_in(Vec::new(), Licence::Own));
+    let (workspace, _page, cx) = open(cx, stand_in);
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
+    cx.run_until_parked();
+    click(cx, "plans-pick-starter");
+    assert!(!shown(cx, "plans-licence-ends"));
+    click(cx, "plans-pick-max");
+    assert!(shown(cx, "plans-licence-ends"));
+    click(cx, "plans-pick-licence");
+    assert!(!shown(cx, "plans-pick-licence-picked"), "a licence held isn't offered again");
+}
+
+/// Sandboxes are computers: listed among yours with their plan, one getting ready says so; a
+/// sandbox's page has its plan with Change Plan, which changes it through the box, and Cancel
+/// Sandbox…, asked first. No quiet offer once one's rented.
+#[gpui::test]
+fn a_sandbox_is_one_of_your_computers_with_its_plan(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_in(three(), Licence::Included));
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
+    cx.run_until_parked();
+    click(cx, "rail-bots");
+    assert!(!shown(cx, "plans-card"), "no offer once a sandbox is rented");
+    click(cx, "rail-computers");
+    assert!(shown(cx, "computer-key_sb_ci-runner") && shown(cx, "computer-sandbox:sb_scratch"));
+    let row = |cx: &mut VisualTestContext, key: &str| page.read_with(cx, |page, _| page.said(&format!("computers-row-{key}")));
+    assert_eq!(row(cx, "key_sb_ci-runner").map(|(tag, _)| tag).as_deref(), Some("Pro"));
+    assert_eq!(row(cx, "sandbox:sb_scratch").map(|(_, status)| status).as_deref(), Some("GettingReady"));
+    click(cx, "computer-key_sb_ci-runner");
+    assert_eq!(page.read_with(cx, |page, _| page.said("sandbox-plan")), Some(("Pro · $490 a year".into(), "Renews 28 December 2026 · includes your work licence".into())));
+    assert!(!shown(cx, "action-remove"), "a sandbox is cancelled, not removed");
+    // Change Plan: Plans for this sandbox, its plan marked, then the box changes it.
+    click(cx, "sandbox-change-plan");
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(Some("sub_ci-runner".into())));
+    assert!(!shown(cx, "plans-pick-licence"));
+    click(cx, "plans-pick-max");
+    click(cx, "plans-continue");
+    assert_eq!(stand_in.cloud_now().unwrap().changed, vec![("sub_ci-runner".to_owned(), "max".to_owned())]);
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Computer("key_sb_ci-runner".into()));
+    // Cancel Sandbox…: asked first, then cancelled at the box.
+    click(cx, "action-cancel-sandbox-button");
+    assert!(page.read_with(cx, |page, _| page.confirm_words()).is_some_and(|(title, message, _)| title == "Cancel ci-runner?" && message.contains("28 December 2026")));
+    click(cx, "computers-confirm-go");
+    assert_eq!(stand_in.cloud_now().unwrap().cancelled, vec!["sub_ci-runner".to_owned()]);
+}
+
+/// Settings › Account: who's signed in, each sandbox with its plan and renewal, the licence and
+/// invoices in the browser; a licence bought on its own is cancelled after asking; Sign Out signs
+/// the setup out.
+#[gpui::test]
+fn settings_account_shows_the_account_and_manages_it_through_the_box(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_in(Vec::new(), Licence::Own));
+    let (workspace, _page, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/account", window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "account-page") && shown(cx, "account-who") && shown(cx, "account-no-sandboxes"));
+    click(cx, "account-billing-open");
+    click(cx, "account-licence-cancel");
+    assert!(shown(cx, "account-asking"));
+    click(cx, "account-asking-go");
+    assert_eq!(stand_in.cloud_now().unwrap().cancelled, vec!["sub_licence".to_owned()]);
+    click(cx, "account-sign-out");
+    assert!(!stand_in.cloud_now().unwrap().signed_in);
+    assert!(shown(cx, "account-signed-out"));
+}

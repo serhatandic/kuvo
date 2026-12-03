@@ -43,6 +43,7 @@ pub mod panel;
 pub mod pasted;
 pub mod open_shown;
 pub mod pictures;
+pub mod plans;
 pub mod permissions;
 pub mod queue;
 pub mod quit_note;
