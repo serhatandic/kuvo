@@ -1,0 +1,10 @@
+# Only inputs needed by the account image. Never put .env, backups or other repo files
+# (including the worktree's .git) in the Docker build context.
+**
+!account/package.json
+!account/migrations/**
+!account/src/**
+!docs/telemetry.md
+!box/src/usage/pricing/pricing_litellm_snapshot.json
+!box/src/usage/pricing/pricing_models_dev_snapshot.json
+!box/src/usage/pricing/pricing_supplement.json

@@ -15,6 +15,7 @@
 
 mod described;
 pub mod form;
+pub mod keyboard;
 pub mod layout;
 pub(crate) mod page;
 mod rows;
@@ -38,7 +39,7 @@ use serde_json::Value;
 use crate::areas::Reading;
 use crate::updates::Updates;
 
-pub use rows::{Act, At, Block, Control, Leading, Levels, Meter, Notice, Push, Row, Tone, UpdateAct, keyboard};
+pub use rows::{Act, At, Block, Control, Leading, Levels, Meter, Notice, Push, Row, Tone, UpdateAct};
 use form::{FormEvent, FormSheet};
 
 /// How soon a section the box says is waiting on its coding agents' restart is read again.
@@ -67,8 +68,12 @@ pub struct Pick {
     pub record: bool,
 }
 
-/// Add a Machine… was picked under your computers: the window goes to the Computers area's.
+/// Add a Computer… was picked under your computers: the window goes to the Computers area's.
 pub struct AddMachine;
+
+/// A place in Computers was asked for from Settings › Account: Plans (`plans`) or a sandbox's
+/// page (`computer:<key>`).
+pub struct ShowInComputers(pub String);
 
 /// Marketplace › Apps › Your Servers was asked for, for the computer shown (its key; none: the
 /// window's).
@@ -149,6 +154,9 @@ struct Confirm {
 
 /// The Settings area: its sidebars and its pages.
 pub struct SettingsView {
+    /// Settings › Account (#5112), drawn from the setup's account.
+    account: Option<Entity<crate::plans::account::AccountView>>,
+    _subscriptions_account: Option<gpui::Subscription>,
     /// A computer's settings, under Computers › that computer (the user's pick, 2026-11-23: each
     /// computer's settings live with it). Settings itself has your own alone.
     /// The window's box: your computers are its list, and other boxes are reached from it.
@@ -312,8 +320,8 @@ enum Item {
     Title(String),
     Group { label: String, words: String },
     Row { row: Box<Row>, first: bool, last: bool },
-    /// One of Keyboard's bindings, a line of the flat list.
-    Keys(rows::Shortcut),
+    /// One of Keyboard's shortcuts, a row of its group's card.
+    Keys { row: keyboard::KeyRow, first: bool, last: bool },
     Note { key: String, words: String, busy: bool, warning: bool },
     /// A section that isn't here yet, or a computer that isn't reached: its name, and why.
     Aside { key: &'static str, icon: IconName, title: String, words: String },
@@ -332,6 +340,7 @@ impl Item {
 
 impl EventEmitter<Pick> for SettingsView {}
 impl EventEmitter<AddMachine> for SettingsView {}
+impl EventEmitter<ShowInComputers> for SettingsView {}
 impl EventEmitter<OpenMarketplace> for SettingsView {}
 impl EventEmitter<Opened> for SettingsView {}
 
@@ -359,6 +368,8 @@ impl SettingsView {
             TextFieldEvent::Submit(_) => {}
         });
         let mut view = SettingsView {
+            account: None,
+            _subscriptions_account: None,
             client: Some(client.clone()),
             home: client,
             live,
@@ -478,6 +489,22 @@ impl SettingsView {
             Side::Yours => &self.yours,
             Side::Computer => &self.section,
         }
+    }
+
+    /// The setup's account: Settings › Account draws it.
+    pub fn set_account(&mut self, account: Entity<crate::plans::Account>, cx: &mut Context<Self>) {
+        let view = cx.new(|cx| crate::plans::account::AccountView::new(account, cx));
+        self._subscriptions_account = Some(cx.subscribe(&view, |_: &mut SettingsView, _, event: &crate::plans::account::AccountEvent, cx| match event {
+            crate::plans::account::AccountEvent::SeePlans => cx.emit(ShowInComputers("plans".into())),
+            crate::plans::account::AccountEvent::Show(key) => cx.emit(ShowInComputers(format!("computer:{key}"))),
+        }));
+        self.account = Some(view);
+        cx.notify();
+    }
+
+    /// Settings › Account, where it's the page open.
+    pub fn account_page(&self) -> Option<&Entity<crate::plans::account::AccountView>> {
+        self.account.as_ref().filter(|_| self.side() == Side::Yours && self.section() == "account" && !self.is_searching())
     }
 
     /// The open page's name, for the window's title.
@@ -1091,7 +1118,13 @@ impl SettingsView {
                                 items.extend(rows.into_iter().enumerate().map(|(ix, row)| Item::Row { row: Box::new(row), first: ix == 0, last: ix + 1 == count }));
                             }
                             Block::Note { key, words, busy, warning } => items.push(Item::Note { key, words, busy, warning }),
-                            Block::Keys(keys) => items.extend(keys.into_iter().map(Item::Keys)),
+                            Block::Keys(groups) => {
+                                for group in groups {
+                                    items.push(Item::Group { label: group.title, words: group.words });
+                                    let count = group.rows.len();
+                                    items.extend(group.rows.into_iter().enumerate().map(|(ix, row)| Item::Keys { row, first: ix == 0, last: ix + 1 == count }));
+                                }
+                            }
                         }
                     }
                 }
@@ -1123,6 +1156,15 @@ impl SettingsView {
             self.list.scroll_to(back);
         }
         cx.notify();
+    }
+
+    /// Keyboard's search, typed as a person would (for the screenshots).
+    pub fn search_shortcuts(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.list_filters.insert("row-shortcut-search".into(), text.into());
+        if let Some((field, _, _)) = self.fields.get("row-shortcut-search") {
+            field.update(cx, |field, cx| field.set_text(text.to_owned(), cx));
+        }
+        self.rebuild(cx);
     }
 
     /// The fields of the rows that take typing: each made once and kept (typing never rebuilds
@@ -1378,6 +1420,10 @@ impl SettingsView {
             let home = self.home.clone();
             self.run_on(home, "read-queue-preferences", |client| client.work_queue_preferences(), |this, read, _| this.queue_preferences = reading(read, &this.queue_preferences), cx);
         }
+        // Account: the setup's account, read again as it opens (a purchase made anywhere shows).
+        if let Some(account) = self.account_page().cloned() {
+            account.update(cx, |account, cx| account.shown(cx));
+        }
         let shares = self.side == Side::Yours && layout::shared_on(&self.yours).next().is_some();
         if (self.side != Side::Computer && !shares) || self.held() {
             self.rebuild(cx);
@@ -1396,6 +1442,7 @@ impl SettingsView {
     fn read_shown(&mut self, cx: &mut Context<Self>) {
         self.stop_unshown_follows();
         let open = self.section().to_owned();
+
         if let Some(entry) = self.entries(self.side).into_iter().find(|entry| entry.id == open) {
             for section in entry.sections {
                 self.read_entry(&section, cx);

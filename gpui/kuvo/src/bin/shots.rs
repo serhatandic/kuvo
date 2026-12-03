@@ -717,6 +717,25 @@ const SCREENS: &[Screen] = &[
     // Computers (`kuvo/src/computers.rs`): all of them, only this Mac, a long list, a computer's
     // page (this one, one at work, one away, one older, one shared), Add a Machine, a narrow window.
     Screen { slug: "computers", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    // #5368 (2A) and #5112 (1B): Computers as one quiet list with sandboxes among them, a computer's
+    // pages (this Mac, away, behind, a sandbox), Plans, the wait, signing in, Account, the card.
+    Screen { slug: "c2a-computers", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c2a_all) },
+    Screen { slug: "c2a-mac", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "c2a-away", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_away) },
+    Screen { slug: "c2a-behind", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers) },
+    Screen { slug: "c2a-behind-all", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c2a_all) },
+    Screen { slug: "c2a-sandbox", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c2a_sandbox) },
+    Screen { slug: "c2a-add", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
+    Screen { slug: "p1b-plans", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1b-plans-yearly", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_yearly) },
+    Screen { slug: "p1b-sign-in", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1b-waiting", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1b-declined", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_declined) },
+    Screen { slug: "p1b-change", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_change) },
+    Screen { slug: "p1-account", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1_account) },
+    Screen { slug: "p1-account-licence", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1_account) },
+    Screen { slug: "p1-account-signed-out", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1_account) },
+    Screen { slug: "p1-card-none", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1_card) },
     Screen { slug: "computers-alone", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "small1128-joining-started", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "small1128-joining-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
@@ -858,6 +877,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-yours-panel", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_panel) },
     Screen { slug: "settings-yours-general", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_general) },
     Screen { slug: "settings-yours-shortcuts", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts) },
+    Screen { slug: "settings-yours-shortcuts-all", width: 1280., height: 2950., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts) },
+    Screen { slug: "settings-yours-shortcuts-search", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts_search) },
+    Screen { slug: "settings-yours-shortcuts-none", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts_none) },
     Screen { slug: "settings-yours-notifications", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_notifications) },
     Screen { slug: "settings-yours-appearance", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_appearance) },
     // Text size (`-small`, `-larger`: the smallest and largest), in Settings and in a
@@ -1749,6 +1771,72 @@ fn computer_older(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
 }
 fn computer_shared(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Computers, "computer:key_build", window, cx);
+}
+/// The setup's account read again, as the window does once it's connected.
+fn account_read(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    workspace.account().clone().update(cx, |account, cx| account.refresh(cx));
+}
+fn c2a_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    computers_all(workspace, window, cx);
+}
+/// A rented sandbox's page, its Details open.
+fn c2a_sandbox(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    pick(workspace, Area::Computers, "computer:key_sb_ci-runner", window, cx);
+    if let Some(page) = computers_page(workspace, cx) {
+        page.update(cx, |page, cx| page.open_details(cx));
+    }
+}
+fn plans_view(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<gpui::Entity<kuvo::plans::page::PlansView>> {
+    computers_page(workspace, cx).and_then(|page| page.read(cx).plans().cloned())
+}
+fn p1b_plans(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    workspace.show_in_computers("plans", window, cx);
+}
+/// Yearly, Max picked, with a work licence bought on its own (it ends with Max).
+fn p1b_yearly(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    p1b_plans(workspace, window, cx);
+    if let Some(plans) = plans_view(workspace, cx) {
+        plans.update(cx, |plans, cx| {
+            plans.set_billing(kuvo_box::plans::Billing::Yearly, cx);
+            plans.pick(Some(kuvo::plans::page::Choice::Plan("max".into())), cx);
+        });
+    }
+}
+/// Pro picked, then Continue to Payment: signing in first, or the wait while checkout is open.
+fn p1b_buy(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    p1b_plans(workspace, window, cx);
+    if let Some(plans) = plans_view(workspace, cx) {
+        plans.update(cx, |plans, cx| {
+            plans.pick(Some(kuvo::plans::page::Choice::Plan("pro".into())), cx);
+            plans.go_on(cx);
+        });
+    }
+}
+/// The card declined, read as the wait checks again.
+fn p1b_declined(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    p1b_buy(workspace, window, cx);
+    if let Some(plans) = plans_view(workspace, cx) {
+        plans.update(cx, |plans, cx| plans.check_now(cx));
+    }
+}
+/// Change Plan from ci-runner's page: Max picked.
+fn p1b_change(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    workspace.show_in_computers("plans:sub_ci-runner", window, cx);
+    if let Some(plans) = plans_view(workspace, cx) {
+        plans.update(cx, |plans, cx| plans.pick(Some(kuvo::plans::page::Choice::Plan("max".into())), cx));
+    }
+}
+fn p1_account(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    settings(workspace, "yours/account", window, cx);
+}
+fn p1_card(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    workspace.show_area(Area::Bots, window, cx);
 }
 /// Add a Machine, its field waiting.
 fn computer_add(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -4265,6 +4353,31 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "computers-many" {
                 stand_in.more_computers(40);
             }
+            // #5368 and #5112: the setup's account, its sandboxes, and its one update.
+            if screen.slug.starts_with("c2a-") || screen.slug.starts_with("p1") {
+                use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
+                let three = || vec![
+                    Sandbox::new("ci-runner", "pro", "yearly", "ready", "2026-12-28T00:00:00.000Z"),
+                    Sandbox::new("big-builds", "max", "monthly", "ready", "2027-01-14T00:00:00.000Z"),
+                    Sandbox::new("scratch", "starter", "monthly", "starting", "2027-01-03T00:00:00.000Z"),
+                ];
+                let mut cloud = match screen.slug {
+                    "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" => Cloud::signed_out(),
+                    "p1b-plans-yearly" | "p1-account-licence" => Cloud::signed_in(Vec::new(), Licence::Own),
+                    "p1b-waiting" | "p1b-declined" => Cloud::signed_in(Vec::new(), Licence::None),
+                    _ => Cloud::signed_in(three(), Licence::Included),
+                };
+                if screen.slug == "p1b-declined" {
+                    cloud.checkout = "declined";
+                }
+                stand_in.cloud(cloud);
+                if screen.slug.starts_with("c2a-behind") {
+                    stand_in.fleet_phase(0);
+                    stand_in.setup_update(serde_json::json!({ "state": "updating", "version": "0.8.0-beta.44", "away": [{ "key": "key_studio", "name": "studio-mini" }], "behind": [{ "key": "key_devbox", "name": "devbox" }] }));
+                } else {
+                    stand_in.setup_update(serde_json::json!({ "state": "ready", "version": "0.8.1", "away": [{ "key": "key_studio", "name": "studio-mini" }], "behind": [] }));
+                }
+            }
             if screen.slug.starts_with("settings-row-") {
                 // Git, Worktrees and Storage as the box describes them (settings-pages.ts), with
                 // made-up values.
@@ -5928,6 +6041,14 @@ fn yours_panel(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
 }
 
 fn yours_shortcuts(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "yours/shortcuts", window, cx); }
+fn yours_shortcuts_search(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "yours/shortcuts", window, cx);
+    view.update(cx, |view, cx| view.search_shortcuts("model", cx));
+}
+fn yours_shortcuts_none(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "yours/shortcuts", window, cx);
+    view.update(cx, |view, cx| view.search_shortcuts("zoom", cx));
+}
 
 fn help_menu(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { w.toggle_help_menu(window, cx); }
 fn whats_new(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { w.show_whats_new(cx); }

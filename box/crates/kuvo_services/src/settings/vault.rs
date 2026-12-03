@@ -16,7 +16,8 @@ struct State {
     locked: bool,
     paused: bool,
     paused_bots: BTreeMap<String, String>,
-    store: String,
+    #[serde(default)]
+    paused_items: BTreeMap<String, String>,
     agents: bool,
     #[serde(default)]
     tampered: bool,
@@ -32,6 +33,12 @@ struct Facts {
     activity: Vec<Value>,
     #[serde(default)]
     bots: Vec<Bot>,
+    #[serde(default)]
+    item_details: BTreeMap<String, Value>,
+    #[serde(default)]
+    grant_details: Vec<Value>,
+    #[serde(default)]
+    computer_key: Option<String>,
 }
 #[derive(Deserialize)]
 struct Bot {
@@ -39,8 +46,14 @@ struct Bot {
     name: String,
 }
 async fn facts(ctx: &Context, activity: bool) -> Result<Facts, Refusal> {
-    let mut known: Facts = serde_json::from_value(ctx.ask(Method::GET, "kuvo/vault", None).await?)
+    let raw = ctx.ask(Method::GET, "kuvo/vault", None).await?;
+    let mut known: Facts = serde_json::from_value(raw.clone())
         .map_err(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    known.item_details = raw["items"].as_array().into_iter().flatten().filter_map(|item| Some((item["id"].as_str()?.into(), item.clone()))).collect();
+    known.grant_details = raw["grants"].as_array().cloned().unwrap_or_default();
+    known.computer_key = ctx.ask(Method::GET, "kuvo/computers", None).await.ok()
+        .and_then(|v| v["computers"].as_array()?.iter().find(|row| row["here"] == true)
+            .and_then(|row| row["key"].as_str()).map(str::to_owned));
     known.items.sort_by_key(|i| i.name.to_lowercase());
     if let Ok(asks) = ctx.ask(Method::GET, "kuvo/vault/asks", None).await {
         known.asks = asks["asks"].as_array().cloned().unwrap_or_default();
@@ -140,15 +153,15 @@ fn label(s: &str) -> String {
 fn show(item: &Item, field: &str) -> Value {
     json!({"route":format!("kuvo/vault/items/{}/values",item.id),"field":field})
 }
-fn form_fields(item: Option<&Item>) -> Vec<Value> {
+fn form_fields(item: Option<&Item>, computer: &str, ssh: bool) -> Vec<Value> {
     let mut fields = Vec::new();
-    if item.is_none() {
+    if item.is_none() && !ssh {
         fields.push(json!({"id":"kind","title":"Kind","kind":"choice","value":"login","choices":KINDS.into_iter().map(|k|json!({"id":kind_id(k),"title":kind_title(k)})).collect::<Vec<_>>()}));
     }
     fields.push(json!({"id":"name","title":"Name","kind":"text","value":item.map(|i|i.name.as_str()).unwrap_or_default(),"placeholder":"What it’s for, like GitHub"}));
     let mut add_kind = |kind: Kind, mut specific: Vec<Value>| {
-        if item.is_none_or(|i| i.kind == kind) {
-            if item.is_none() {
+        if item.is_none_or(|i| i.kind == kind) && (!ssh || kind == Kind::Key) {
+            if item.is_none() && !ssh {
                 for field in &mut specific {
                     field["shown"] = json!({"field":"kind","is":[kind_id(kind)]});
                 }
@@ -183,6 +196,18 @@ fn form_fields(item: Option<&Item>) -> Vec<Value> {
             json!({"id":"signInOnly","title":"Only for Signing In","kind":"switch","value":item.is_none_or(|i|i.sign_in_only==Some(true)),"line":"Agents sign in with it in the browser, and can’t hand it to a command."}),
         ],
     );
+    if ssh {
+        let mut key_fields = vec![];
+        if item.is_none() {
+            key_fields.push(json!({"id":"keySource","title":"Key","kind":"choice","value":"paste","choices":[{"id":"paste","title":"Paste One"},{"id":"generate","title":"Make a New Ed25519 Key"}]}));
+        }
+        let mut private = json!({"id":"private_key","title":"Private Key","kind":"secret","multi":true,"mono":true,"placeholder":if item.is_some(){"Unchanged"}else{"Paste your private key"}});
+        if item.is_none() {
+            private["shown"] = json!({"field":"keySource","is":["paste"]});
+        }
+        key_fields.push(private);
+        add_kind(Kind::Key, key_fields);
+    } else {
     let mut key_fields = vec![
         json!({"id":"hosts","title":"Hosts","kind":"text","value":sites,"placeholder":"api.example.com (optional)"}),
         value,
@@ -204,6 +229,7 @@ fn form_fields(item: Option<&Item>) -> Vec<Value> {
     }
     key_fields.push(json!({"id":"more","title":if item.is_some(){"Add Fields"}else{"Other Fields"},"kind":"pairs","secret":true,"value":[],"pairs":{"key":"field_name","value":"Value"},"line":"For a key with more than one part, like an issuer ID."}));
     add_kind(Kind::Key, key_fields);
+    }
     let mut file = json!({"id":"file","title":"File","kind":"file","file":{"choose":"Choose File…","none":"No file chosen"},"line":"At most about 700 KB."});
     if let Some(name) = item.and_then(|i| i.file_name.as_deref()) {
         file["value"] = json!({"name":name});
@@ -216,18 +242,11 @@ fn form_fields(item: Option<&Item>) -> Vec<Value> {
             json!({"id":"readable","title":"Bots May Read It","kind":"switch","value":item.is_some_and(|i|i.readable==Some(true)),"line":"For what isn’t a secret, like a contact for App Review."}),
         ],
     );
+    fields.push(json!({"id":"onlyHere","title":format!("Only on {}",capitalized(computer)),"kind":"switch","value":item.is_some_and(|i|i.only_on_computer.is_some()),"line":"Keep the saved value on this computer instead of sharing it with your other computers."}));
     fields
 }
-fn kept_words(state: &State, computer: &str) -> String {
-    if state.store == "keychain" {
-        format!(
-            "Kept in {computer}’s Keychain. Agents fill them in or hand them to a command without ever seeing them, only as you allow."
-        )
-    } else {
-        format!(
-            "Kept on {computer}, encrypted, with a key only the Kuvo that made it keeps. Agents fill them in or hand them to a command without ever seeing them, only as you allow. Its browser runs as you, so a program you or an agent runs there could get an item an agent there may use."
-        )
-    }
+fn kept_words(_state: &State, _computer: &str) -> String {
+    "Your vault’s key is kept in each computer’s own safe store (the Keychain on a Mac). Bots never see website passwords or SSH private keys: Kuvo fills them in or signs for them. Programs running as you on a computer may reach what you can.".into()
 }
 fn confirms(ctx: &Context) -> bool {
     ctx.request
@@ -250,15 +269,47 @@ fn rank(how: &str) -> u8 {
         _ => 0,
     }
 }
-fn how_of(grants: &[&Grant], who: &Who) -> &'static str {
+fn how_of(grants: &[&Grant], who: &Who, here: Option<&str>) -> &'static str {
     grants
         .iter()
-        .find(|g| g.who == *who)
+        .find(|g| g.who == *who && (!matches!(who, Who::Project{..}) || g.computer.as_deref().is_none_or(|computer| Some(computer) == here)))
         .map(|g| match g.how {
             How::Own => "own",
             How::Ask => "ask",
         })
         .unwrap_or("no")
+}
+// An Ask can be a restriction on an otherwise permitted use. Removing it
+// may expose an Own rule for the same call, even when the other rule names
+// a project instead of a bot (or when a shared holder is ambiguous).
+fn needs_confirmation(grants: &[&Grant], now: &str, wanted: &str) -> bool {
+    rank(wanted) > rank(now)
+        || (now == "ask" && wanted == "no"
+            && grants.iter().any(|grant| grant.how == How::Own))
+}
+fn grant_summary(known: &Facts, item: &Item) -> String {
+    let grants = known.grants.iter().filter(|grant| grant.item == item.id).collect::<Vec<_>>();
+    if grants.is_empty() { return "No one".into(); }
+    let mut names = Vec::new();
+    for grant in grants {
+        let name = match &grant.who {
+            Who::Bots { .. } => "My bots".into(),
+            Who::Everyone { .. } => "All agents".into(),
+            Who::Bot { bot } => known.bots.iter().find(|b| &b.id == bot).map(|b| b.name.clone()).unwrap_or_else(|| "A bot".into()),
+            Who::Project { project } => {
+                let name = std::path::Path::new(project).file_name().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| project.clone());
+                project_details(known, grant).and_then(|raw| raw["who"]["computerName"].as_str()).map(|computer|format!("{name} on {computer}")).unwrap_or(name)
+            },
+        };
+        names.push(if grant.how == How::Ask { format!("{name} (asks each time)") } else { name });
+    }
+    names.join(", ")
+}
+fn project_details<'a>(known: &'a Facts, grant: &Grant) -> Option<&'a Value> {
+    let Who::Project { project } = &grant.who else { return None };
+    known.grant_details.iter().find(|raw| raw["item"] == grant.item
+        && raw["who"]["project"] == project.as_str()
+        && raw["computer"].as_str() == grant.computer.as_deref())
 }
 fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
     let grants = known
@@ -279,24 +330,24 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
         .iter()
         .filter_map(|g| {
             if let Who::Project { project } = &g.who {
-                Some(project)
+                Some((project, *g))
             } else {
                 None
             }
         })
         .collect::<Vec<_>>();
-    let choose = |who: Who, title: String, line: Option<&str>| {
-        let now = how_of(&grants, &who);
+    let choose = |who: Who, title: String, line: Option<&str>, current: Option<&str>| {
+        let now = current.unwrap_or_else(|| how_of(&grants, &who, known.computer_key.as_deref()));
         let choices = [
             ("own", "On Its Own"),
             ("ask", "Asks Each Time"),
-            ("no", "No"),
+            ("no", if matches!(who, Who::Everyone { .. }) {"No"} else {"No Separate Rule"}),
         ]
         .into_iter()
-        .filter(|(id, _)| confirms || rank(id) <= rank(now))
+        .filter(|(id, _)| confirms || !needs_confirmation(&grants, now, id))
         .map(|(id, title)| {
             let mut choice = json!({"id":id,"title":title});
-            if rank(id) > rank(now) {
+            if needs_confirmation(&grants, now, id) {
                 choice["verified"] = json!(true);
             }
             choice
@@ -321,28 +372,30 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
                 },
                 bot.name.clone(),
                 None,
+                None,
             )
         })
         .collect::<Vec<_>>();
-    for project in &projects {
-        fields.push(choose(
-            Who::Project {
-                project: (*project).clone(),
-            },
-            std::path::Path::new(project)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| (*project).clone()),
-            Some(project),
-        ));
+    for (project, grant) in &projects {
+        let computer = project_details(known, grant).and_then(|raw| raw["who"]["computerName"].as_str());
+        let line = computer.map(|name| format!("{project} · {name}")).unwrap_or_else(|| (*project).clone());
+        let mut field = choose(
+            Who::Project { project: (*project).clone() },
+            std::path::Path::new(project).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| (*project).clone()),
+            Some(&line),
+            Some(if grant.how == How::Own {"own"}else{"ask"}),
+        );
+        if grant.computer.is_some() && grant.computer != known.computer_key {
+            field["id"] = json!(format!("remote-project-{}-{project}", grant.computer.as_deref().unwrap_or_default()));
+            field["can"] = json!({"why":computer.map(|name|format!("Change this permission on {name}.")).unwrap_or_else(||"Change this permission on its computer.".into())});
+        }
+        fields.push(field);
     }
+    fields.push(choose(Who::Bots { bots: true }, "My bots".into(), Some("Applies to every bot unless a separate rule requires it to ask."), None));
     fields.push(choose(
         Who::Everyone { everyone: true },
-        if listed.is_empty() && projects.is_empty() {
-            "Every agent".into()
-        } else {
-            "Other sessions and bots".into()
-        },
+        "Every agent".into(),
+        Some("Applies even when a bot or project has no separate rule."),
         None,
     ));
     let others = known
@@ -363,14 +416,18 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
         }
         fields.push(field);
     }
+    fields.push(json!({"id":"paused","title":"Pause","kind":"switch","value":known.state.paused_items.contains_key(&item.id),"line":"Stops bots from using this item. Computers that are away stop when they reconnect."}));
     let note = if item.kind == Kind::Login {
         format!(
             "Only on {}. Agents never see the password: Kuvo fills it in.",
             item.sites.join(", ")
         )
+    } else if item.ssh_public_key.is_some() {
+        "Bots never see the private key: Kuvo signs for them.".into()
     } else {
-        "Agents never see it: Kuvo fills it in, or hands it to a command they run.".into()
+        "Only allow the bots and projects that need this item.".into()
     };
+    let note = format!("{note} To allow only particular bots or projects, turn off both My bots and Every agent, then set the separate rules you want. No Separate Rule removes a rule; the broader permissions still apply.");
     json!({"title":format!("Who Can Use “{}”",item.name),"submit":"Save","fields":fields,"note":note})
 }
 fn may_always(ask: &Value) -> bool {
@@ -631,7 +688,7 @@ pub async fn read(ctx: &Context) -> Value {
         notes.push(json!({"words":"Its files were changed outside Kuvo, so it uses none of them, and every agent’s use is paused. Add its items again.","tone":"warning"}));
     }
     if !state.agents {
-        notes.push(json!({"words":format!("Agents can’t use keys, files and notes from {computer}’s vault yet. Sign-ins you let them use on their own still fill."),"tone":"quiet"}));
+        notes.push(json!({"words":format!("Bots can’t use {computer}’s vault yet."),"tone":"quiet"}));
     }
     let confirms = confirms(ctx);
     if !known.asks.is_empty() {
@@ -646,27 +703,67 @@ pub async fn read(ctx: &Context) -> Value {
         card["title"] = json!("Waiting for You");
         groups.push(card);
     }
-    let items=known.items.iter().map(|item|{
-        let mut row=json!({"id":format!("item-{}",item.id),"title":item.name,"line":line(item),"kind":"actions","actions":[
-            {"id":"edit","title":"Edit…","form":{"title":item.name,"submit":"Save","fields":form_fields(Some(item)),"note":"A value left empty stays as it is."}},
+    let item_row = |item: &Item| {
+        let ssh = item.ssh_public_key.is_some();
+        let details = &known.item_details[&item.id];
+        let mut item_line = line(item);
+        if ssh {
+            item_line = ["sshKeyType", "sshFingerprint"].iter().filter_map(|field|details[*field].as_str()).collect::<Vec<_>>().join(" · ");
+            if item_line.is_empty() { item_line = "SSH Key".into(); }
+        }
+        item_line.push_str(&format!(" · {}", grant_summary(&known,item)));
+        let mut row=json!({"id":format!("item-{}",item.id),"title":item.name,"line":item_line,"kind":"actions","actions":[
+            {"id":"edit","title":"Edit…","form":{"title":item.name,"submit":"Save","fields":form_fields(Some(item),&computer,ssh),"note":"A value left empty stays as it is."}},
             {"id":"who","title":"Who Can Use It…","form":who_form(&known,item,confirms)},
             {"id":"delete","title":"Delete…","style":"destructive","confirm":{"title":format!("Delete “{}” from the vault?",item.name),"body":"Agents can’t use it any more. The account or service it’s for isn’t affected.","button":"Delete"}}
         ]});
-        let grants=known.grants.iter().filter(|g|g.item==item.id).collect::<Vec<_>>();
-        if grants.iter().any(|g|g.how==How::Own){row["badge"]=json!({"words":"On its own","tone":"good"});}else if !grants.is_empty(){row["badge"]=json!({"words":"Asks","tone":"quiet"});}row
-    }).collect::<Vec<_>>();
-    let add = json!({"id":"add","title":"Add Item…","form":{"title":"Add Item","submit":"Add","fields":form_fields(None),"note":kept_words(state,&computer)}});
-    let mut list = json!({"id":"items","title":"Items","kind":"list","items":items,"add":add,"empty":"Nothing yet. Add a sign-in, a key, a file or a note for your agents to use."});
-    if items.len() > 6 {
-        list["search"] = json!({"placeholder":"Search the vault","empty":"Nothing in the vault matches “{query}”."});
+        if let Some(public) = &item.ssh_public_key {
+            row["actions"][0]["form"]["fields"].as_array_mut().unwrap().push(json!({"id":"publicKey","title":"Public Key","kind":"text","value":public,"can":{"why":"Safe to share. This is the public key."},"mono":true}));
+        }
+        if item.only_on_computer.is_some() {
+            let held = details["onlyOnComputerName"].as_str();
+            let elsewhere = details["availableHere"] == false || item.only_on_computer.as_deref().is_some_and(|key| key != "here" && Some(key) != known.computer_key.as_deref());
+            let holding = held.unwrap_or("another computer");
+            let note = if elsewhere {
+                if details["onlyOnComputerAway"] == true { format!("{holding} is away. It holds this item.") }
+                else { format!("{holding} holds this item. Change it there.") }
+            } else { format!("Only on {}",capitalized(&computer)) };
+            row["line"] = json!(format!("{item_line} · {note}"));
+            row["badge"] = json!({"words":if elsewhere {format!("Only on {holding}")}else{format!("Only on {}",capitalized(&computer))},"tone":"quiet"});
+            if elsewhere {
+                for action in row["actions"].as_array_mut().unwrap() {
+                    action["can"] = json!({"why":note});
+                }
+            }
+        }
+        if state.paused_items.contains_key(&item.id) {
+            row["badge"] = json!({"words":"Paused","tone":"warning"});
+        }
+        row
+    };
+    let login_items = known.items.iter().filter(|i| i.kind == Kind::Login).map(item_row).collect::<Vec<_>>();
+    let ssh_items = known.items.iter().filter(|i| i.ssh_public_key.is_some()).map(item_row).collect::<Vec<_>>();
+    let other_items = known.items.iter().filter(|i| i.kind != Kind::Login && i.ssh_public_key.is_none()).map(item_row).collect::<Vec<_>>();
+    let login_fields = form_fields(None, &computer, false).into_iter().filter(|f| f["shown"].is_null() || f["shown"]["is"] == json!(["login"])).filter(|f| f["id"] != "kind").map(|mut f| {f.as_object_mut().unwrap().remove("shown"); f}).collect::<Vec<_>>();
+    let add = json!({"id":"add","title":"Add Sign-in…","form":{"title":"Add Website Sign-in","submit":"Add","fields":login_fields}});
+    let ssh_add = json!({"id":"add","title":"Add SSH Key…","form":{"title":"Add SSH Key","submit":"Add","fields":form_fields(None,&computer,true)}});
+    for (id, title, items, add, empty) in [
+        ("items","Website Sign-ins",login_items,Some(add),"No website sign-ins yet. Add one, or save one when you sign in to a site in Kuvo’s browser."),
+        ("ssh-keys","SSH Keys",ssh_items,Some(ssh_add),"No SSH keys yet. Paste one or make a new one."),
+        ("other-items","Other Saved Items",other_items,None,"No other saved items."),
+    ] {
+        if id == "other-items" && items.is_empty() {continue;}
+        let mut list = json!({"id":id,"title":title,"kind":"list","items":items,"empty":empty});
+        if let Some(add) = add { list["add"] = add; }
+        if items.len() > 6 { list["search"] = json!({"placeholder":"Search the vault","empty":"Nothing in the vault matches “{query}”."}); }
+        let mut card = group(id,vec![list]);
+        card["title"] = json!(title);
+        groups.push(card);
     }
-    let mut card = group("items", vec![list]);
-    card["title"] = json!("Items");
-    card["note"] = json!(kept_words(state, &computer));
-    groups.push(card);
+    notes.push(json!({"words":kept_words(state,&computer),"tone":"quiet"}));
     if state.made {
         let mut rows = vec![
-            json!({"id":"pause","title":"Pause Agents’ Use","line":format!("Stops every agent on {computer} from using the vault at once. What they ask still comes to you."),"kind":"switch","value":state.paused,"can":true}),
+            json!({"id":"pause","title":"Pause Agents’ Use","line":"Stops bots from using the vault. Computers that are away stop when they reconnect.","kind":"switch","value":state.paused,"can":true}),
         ];
         for (who, why) in &state.paused_bots {
             let name = known
@@ -691,7 +788,7 @@ pub async fn read(ctx: &Context) -> Value {
         let items=known.activity.iter().map(|entry|{
             let mut entry=entry.clone();if entry.get("botName").is_none()&&let Some(bot)=known.bots.iter().find(|b|entry["bot"]==b.id){entry["botName"]=json!(bot.name);}
             let when=entry["at"].as_i64().and_then(|at|jiff::Timestamp::from_millisecond(at).ok()).map(|at|at.to_zoned(zone.clone()).strftime("%b %-d, %Y, %-I:%M %p").to_string()).unwrap_or_default();
-            let line=std::iter::once(when).chain(entry["why"].as_str().map(str::to_owned)).filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" · ");
+            let line=std::iter::once(when).chain(entry["computer"].as_str().map(str::to_owned)).chain(entry["why"].as_str().map(str::to_owned)).filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" · ");
             let mut row=json!({"id":format!("activity-{}",text(&entry["id"])),"title":activity_sentence(&entry),"line":line,"kind":"status"});
             if entry["what"]=="refused"&&!matches!(text(&entry["how"]),"no grant"|"autopilot"){row["tone"]=json!("warning");}row
         }).collect::<Vec<_>>();
@@ -827,8 +924,19 @@ fn checked(known: &Facts, item: Option<&Item>, values: &Value, submit: bool) -> 
         }
     }
     let mut given = json!({"kind":kind_id(kind),"name":name,"sites":sites,"username":if kind==Kind::Login{text(&values["username"]).trim()}else{""}});
+    if values["onlyHere"].is_boolean() { given["onlyHere"] = values["onlyHere"].clone(); }
+    let ssh = kind == Kind::Key && (item.is_some_and(|i|i.ssh_public_key.is_some()) || (item.is_none() && values["keySource"].is_string()));
+    if ssh {
+        let private = text(&values["private_key"]);
+        let mut secrets = json!({});
+        if values["keySource"] == "generate" && item.is_none() { given["generate"] = json!("ed25519"); }
+        else if !private.is_empty() { secrets["private_key"] = json!(private); }
+        else if item.is_none() { check.say("private_key","Paste a private key.","quiet"); check.ready = false; }
+        given["values"] = secrets;
+        return Checked { answer: check.answer(), given: check.ready.then_some(given) };
+    }
     if kind == Kind::Login {
-        given["signInOnly"] = json!(values["signInOnly"] == true);
+        given["signInOnly"] = json!(values["signInOnly"].as_bool().unwrap_or_else(||item.is_none_or(|i|i.sign_in_only==Some(true))));
     }
     if kind == Kind::Note {
         given["readable"] = json!(values["readable"] == true);
@@ -1021,8 +1129,11 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
     let known = facts(ctx, false).await?;
     let id = text(&at["id"]);
     let action = text(&action["id"]);
-    if id == "items" && action == "add" {
-        let checked = checked(&known, None, values, true);
+    if matches!(id,"items"|"ssh-keys") && action == "add" {
+        let mut values = values.clone();
+        values["kind"] = json!(if id=="ssh-keys" {"key"}else{"login"});
+        if id=="ssh-keys" && values["keySource"].is_null() { values["keySource"]=json!("paste"); }
+        let checked = checked(&known, None, &values, true);
         let mut given = checked.given.ok_or_else(|| form_refusal(&checked.answer))?;
         let kind = serde_json::from_value::<Kind>(given["kind"].clone())
             .map_err(|_| bad("Pick what it is."))?;
@@ -1111,6 +1222,9 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
     let Some(item) = known.items.iter().find(|i| i.id == id) else {
         return Err(stale(read(ctx).await));
     };
+    if item.only_on_computer.as_deref().is_some_and(|key| key != "here" && Some(key) != known.computer_key.as_deref()) {
+        return Err(refused(StatusCode::FORBIDDEN,"Change this item on the computer that keeps it."));
+    }
     let route = format!("kuvo/vault/items/{}", encoded(id));
     match action {
         "edit" => {
@@ -1134,10 +1248,11 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
                 changes.insert(field.clone(), value.clone());
             }
             let mut body = json!({});
+            if given["onlyHere"].is_boolean() && given["onlyHere"] != item.only_on_computer.is_some() { body["onlyHere"] = given["onlyHere"].clone(); }
             if given["name"] != item.name {
                 body["name"] = given["name"].clone();
             }
-            if matches!(item.kind, Kind::Login | Kind::Key) && given["sites"] != json!(item.sites) {
+            if item.ssh_public_key.is_none() && matches!(item.kind, Kind::Login | Kind::Key) && given["sites"] != json!(item.sites) {
                 body["sites"] = given["sites"].clone();
             }
             if item.kind == Kind::Login {
@@ -1173,10 +1288,12 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
                 .collect::<Vec<_>>();
             let mut wanted = Vec::<(Who, String)>::new();
             for (field, value) in values.as_object().into_iter().flatten() {
-                if field == "add-bot" {
+                if field == "add-bot" || field == "paused" || field.starts_with("remote-project-") {
                     continue;
                 }
-                let who = if field == "everyone" {
+                let who = if field == "bots" {
+                    Some(Who::Bots { bots: true })
+                } else if field == "everyone" {
                     Some(Who::Everyone { everyone: true })
                 } else if let Some(bot) = field.strip_prefix("bot-") {
                     Some(Who::Bot { bot: bot.into() })
@@ -1186,7 +1303,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
                         .filter(|p| {
                             grants
                                 .iter()
-                                .any(|g| matches!(&g.who,Who::Project{project}if project==p))
+                                .any(|g| matches!(&g.who,Who::Project{project}if project==p) && g.computer.as_deref().is_none_or(|key| Some(key)==known.computer_key.as_deref()))
                         })
                         .map(|project| Who::Project {
                             project: project.into(),
@@ -1202,8 +1319,8 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
                 if matches!(&who,Who::Bot{bot}if !known.bots.iter().any(|b|b.id==*bot)) {
                     return Err(stale(read(ctx).await));
                 }
-                let now = how_of(&grants, &who);
-                if rank(how) > rank(now) && !confirms(ctx) {
+                let now = how_of(&grants, &who, known.computer_key.as_deref());
+                if needs_confirmation(&grants, now, how) && !confirms(ctx) {
                     return Err(refused(StatusCode::FORBIDDEN, CANT_CONFIRM));
                 }
                 if now != how {
@@ -1219,12 +1336,15 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
                     return Err(stale(read(ctx).await));
                 }
                 let who = Who::Bot { bot: more.into() };
-                if how_of(&grants, &who) == "no" && !wanted.iter().any(|(w, _)| *w == who) {
+                if how_of(&grants, &who, known.computer_key.as_deref()) == "no" && !wanted.iter().any(|(w, _)| *w == who) {
                     wanted.push((who, "ask".into()));
                 }
             }
             for (who, how) in wanted {
                 ctx.ask(Method::POST,"kuvo/vault/grants",Some(json!({"item":id,"who":who,"how":if how=="no"{Value::Null}else{json!(how)}}))).await?;
+            }
+            if let Some(paused) = values["paused"].as_bool().filter(|paused| *paused != known.state.paused_items.contains_key(id)) {
+                ctx.ask(Method::POST,"kuvo/vault/pause",Some(json!({"item":id,"paused":paused}))).await?;
             }
             Ok(())
         }
@@ -1235,21 +1355,44 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
         _ => Err(no_action()),
     }
 }
+async fn checked_form(ctx: &Context, known: &Facts, item: Option<&Item>, values: &Value) -> Value {
+    let mut result = checked(known, item, values, false).answer;
+    let private = text(&values["private_key"]);
+    // Older clients send bullets rather than the actual secret in a form
+    // check. The explicit key-check route is for the new clients. Never
+    // pretend a masked value has been validated.
+    let pasted_ssh = item.map(|i|i.ssh_public_key.is_some()).unwrap_or_else(|| values["kind"] == "key" && values["keySource"] == "paste");
+    if pasted_ssh && !private.is_empty() && !private.chars().all(|c| c == '•') {
+        match ctx.ask(Method::POST, "kuvo/vault/ssh-key/check", Some(json!({"privateKey":private}))).await {
+            Ok(key) => {
+                let words = format!("{} key ({} bits) · {}", text(&key["sshKeyType"]), key["sshKeyBits"].as_u64().unwrap_or_default(),text(&key["sshFingerprint"]));
+                result["fields"].as_array_mut().expect("fields").push(json!({"id":"private_key","words":words,"tone":"good"}));
+            }
+            Err(e) => {
+                let words = super::pages::said(e, "This key couldn’t be read.").await;
+                result["fields"].as_array_mut().expect("fields").push(json!({"id":"private_key","words":words,"tone":"warning"}));
+                result["ready"] = json!(false);
+            }
+        }
+    }
+    result
+}
+
 pub async fn check(ctx: &Context, at: &Value, action: &Value, values: &Value) -> Value {
     let Ok(known) = facts(ctx, false).await else {
         return json!({"fields":[],"ready":false});
     };
     let id = text(&at["id"]);
-    if id == "items" && action["id"] == "add" {
-        return checked(&known, None, values, false).answer;
+    if matches!(id,"items"|"ssh-keys") && action["id"] == "add" {
+        let mut values=values.clone();
+        values["kind"]=json!(if id=="ssh-keys" {"key"}else{"login"});
+        if id=="ssh-keys" && values["keySource"].is_null() {values["keySource"]=json!("paste");}
+        return checked_form(ctx,&known,None,&values).await;
     }
     if let Some(id) = id.strip_prefix("item-").filter(|_| action["id"] == "edit") {
-        return known
-            .items
-            .iter()
-            .find(|i| i.id == id)
-            .map(|i| checked(&known, Some(i), values, false).answer)
-            .unwrap_or_else(|| json!({"fields":[],"ready":false}));
+        return if let Some(item) = known.items.iter().find(|i| i.id == id) {
+            checked_form(ctx,&known,Some(item),values).await
+        } else {json!({"fields":[],"ready":false})};
     }
     if action["id"] == "give" {
         return json!({"fields":[],"ready":known.items.iter().any(|i|values["item"]==i.id)});

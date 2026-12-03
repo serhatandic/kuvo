@@ -89,7 +89,7 @@ public struct HostKeychain: Sendable {
     /// An item's secret. `askingIfNeeded`: where the item doesn't name this program, macOS may ask
     /// you whether it may use it (`secret`'s rules).
     public func read(_ service: String, _ account: String, askingIfNeeded: Bool = false) -> Read {
-        secret(Self.base(service, account), askingIfNeeded: askingIfNeeded)
+        secret(Self.base(service, account), askingIfNeeded: askingIfNeeded).read
     }
 
     /// The secret `query` finds. A locked Keychain is refused, never asked to be unlocked. Asking
@@ -98,16 +98,29 @@ public struct HostKeychain: Sendable {
     /// searching only the item's own keychain, and only while that's unlocked; and what you allowed
     /// must then hold without asking (Always Allow, which the steps after it need: a deletion, a
     /// later run), or it's refused as macOS would refuse it.
-    private func secret(_ query: [String: Any], askingIfNeeded: Bool) -> Read {
-        if isLocked { return .refused(errSecInteractionNotAllowed) }
+    private func secret(_ query: [String: Any], askingIfNeeded: Bool) -> (read: Read, denied: Bool) {
+        if isLocked { return (.refused(errSecInteractionNotAllowed), false) }
         var query = query
         query[kSecReturnData as String] = true
-        guard var query = scoped(query) else { return .refused(errSecNoSuchKeychain) }
+        guard var query = scoped(query) else { return (.refused(errSecNoSuchKeychain), false) }
         let first = Self.copySecret(query)
-        guard askingIfNeeded, case .refused = first, let home = keychain(of: query), !Self.isLocked(home) else { return first }
+        guard askingIfNeeded, case .refused = first, let home = keychain(of: query), !Self.isLocked(home) else { return (first, false) }
         query[kSecMatchSearchList as String] = [home]
-        guard case .found = Self.asking({ Self.copySecret(query) }) else { return first }
-        return Self.copySecret(query)
+        return Self.afterAuthorization(Self.asking({ Self.copySecret(query) })) { Self.copySecret(query) }
+    }
+
+    /// Preserve the actual interactive response, not the initial (silent)
+    /// refusal. Only an interactive cancel or authorization failure is a
+    /// denial; an Allow Once followed by a silent refusal is not.
+    static func afterAuthorization(_ attempted: Read, confirm: () -> Read) -> (read: Read, denied: Bool) {
+        switch attempted {
+        case .found:
+            return (confirm(), false)
+        case .refused(let status):
+            return (attempted, [errSecUserCanceled, errSecAuthFailed].contains(status))
+        case .missing:
+            return (attempted, false)
+        }
     }
 
     private static func copySecret(_ query: [String: Any]) -> Read {
@@ -287,6 +300,11 @@ public struct HostKeychain: Sendable {
     /// One such sign-in's secret.
     /// (`askingIfNeeded`, as `read`'s.)
     public func internetPassword(server: String, account: String, creator: OSType, askingIfNeeded: Bool = false) -> Read {
+        internetPasswordAttempt(server: server, account: account, creator: creator, askingIfNeeded: askingIfNeeded).read
+    }
+
+    /// The actual result and whether an interactive authorization was refused.
+    func internetPasswordAttempt(server: String, account: String, creator: OSType, askingIfNeeded: Bool) -> (read: Read, denied: Bool) {
         secret([
             kSecClass as String: kSecClassInternetPassword, kSecAttrCreator as String: creator, kSecAttrServer as String: server,
             kSecAttrAccount as String: account, kSecMatchLimit as String: kSecMatchLimitOne,

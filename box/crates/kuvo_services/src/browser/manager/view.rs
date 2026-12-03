@@ -1046,7 +1046,10 @@ async fn command(
                     .after_input(live, manual, result.is_ok())
                     .await;
                 panel.flush(socket).await;
-                if let Some(event) = offer {
+                if let Some(mut event) = offer {
+                    if let Some(name) = panel.vault.upgrade().and_then(|vault| vault.computer_name()) {
+                        event["params"]["computer"] = json!(name);
+                    }
                     socket
                         .send(encode(event))
                         .await
