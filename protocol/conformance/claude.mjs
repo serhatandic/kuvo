@@ -47,8 +47,13 @@ export async function startClaudeBridge(binary, home, env, { engine } = {}) {
 export async function keptListener(home, keeper, previous) {
   return until(async () => {
     const file = path.join(home, "run", "serve.json");
-    if (!fs.existsSync(file)) return;
-    const listener = readJSON(file);
+    let listener;
+    try { listener = readJSON(file); }
+    catch (error) {
+      // During a release switch the old listener's record can disappear between reads.
+      if (error.code === "ENOENT") return;
+      throw error;
+    }
     if (listener.pid === previous) return;
     try {
       const info = await request(listener, "GET", "kuvo/info", undefined, headers, 1000);

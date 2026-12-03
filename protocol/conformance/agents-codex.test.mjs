@@ -1058,8 +1058,13 @@ describe("Commands Codex leaves running in a background terminal", { skip }, () 
     await box.codex.idles(id);
     // (Listed as its turn ends, before the box says it ended.)
     assertMatch(await work(id), { commands: 1, tasks: 0 });
-    const bar = await box.codex.work(`/${id}`);
-    assert.equal(bar.commands.length, 1);
+    // The count is immediate; the individual command row settles for one second
+    // so a short command does not flicker in the bar.
+    let latest;
+    const bar = await until(async () => {
+      latest = await box.codex.work(`/${id}`);
+      return latest.commands.length === 1 && latest;
+    }, () => "The running command never appeared in the bar: " + JSON.stringify(latest));
     assertMatch(bar.commands[0], { command: "npm run dev", agents: true });
     const output = `/${id}/commands/${bar.commands[0].id}/output`;
     assertMatch(await box.codex.work(output), { output: "Listening on :3000", state: "running" });
