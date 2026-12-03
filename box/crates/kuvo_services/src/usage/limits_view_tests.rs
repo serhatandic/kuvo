@@ -96,7 +96,7 @@ pub(super) fn usage_names_percentage_meters_and_keeps_their_own_readings() {
         ]
     );
     assert_eq!(meters[0]["share"], 0.425);
-    assert_eq!(meters[0]["freshForMs"], 10 * MINUTE);
+    assert_eq!(meters[0]["freshForMs"], 9 * MINUTE);
     assert!(meters.iter().all(|m| m["readAt"] == NOW - MINUTE));
     assert_eq!(meters[0]["resetsAt"], NOW + 10 * MINUTE);
     assert!(meters[3].get("resetsAt").is_none());
@@ -182,7 +182,7 @@ pub(super) fn overdue_reset_never_displays_the_old_percentage_as_current() {
 
 #[test]
 pub(super) fn stale_away_or_failed_meter_uses_its_own_freshness() {
-    for minutes in [29, 30, 31] {
+    for minutes in [9, 10, 11] {
         let m = member(
             "Studio",
             vec![window("five", 300, 0.425, NOW - minutes * MINUTE, None)],
@@ -193,7 +193,7 @@ pub(super) fn stale_away_or_failed_meter_uses_its_own_freshness() {
         );
         assert_eq!(
             usage(&m, NOW)["meters"][0]["freshForMs"],
-            if minutes == 29 { MINUTE } else { 0 }
+            if minutes == 9 { MINUTE } else { 0 }
         );
     }
     let mut m = member(
@@ -219,7 +219,7 @@ pub(super) fn display_status_hides_private_maker_errors_and_handles_ended_or_abs
         ),
         (
             ProblemKind::Expired,
-            "Sign-in expired. Sign in again under Accounts.",
+            "Sign-in expired on Build. Sign in again under Accounts on that computer.",
         ),
         (
             ProblemKind::Unreadable,
@@ -276,6 +276,66 @@ pub(super) fn display_status_hides_private_maker_errors_and_handles_ended_or_abs
     );
     assert_eq!(view["meters"], json!([]));
     assert_eq!(view["updatedAt"], NOW);
+}
+
+#[test]
+fn an_unread_duplicate_cannot_hide_a_failed_sign_in() {
+    use crate::usage::plan_facts::{Problem, ProblemReason};
+    let expired = member(
+        "Build",
+        vec![],
+        Facts {
+            checked: Some(NOW),
+            problem: Some(Problem::new(ProblemKind::Expired, "refused")),
+            ..Default::default()
+        },
+    );
+    let unread = member("Studio", vec![], Facts::default());
+    let members = [unread, expired];
+    let mut entry = members[0].entry.clone();
+    entry.facts = merged_facts(&members);
+    let view = display(&entry, &members, NOW);
+    assert_eq!(view["problemOn"]["name"], "Build");
+    assert_eq!(
+        view["status"]["words"],
+        "Sign-in expired on Build. Sign in again under Accounts on that computer."
+    );
+    for (reason, words) in [
+        (
+            ProblemReason::Connection,
+            "Couldn't reach Cursor's usage reader.",
+        ),
+        (
+            ProblemReason::Timeout,
+            "Cursor's usage reader took too long to answer.",
+        ),
+        (
+            ProblemReason::InvalidResponse,
+            "Cursor's usage reader returned an answer Kuvo couldn't read.",
+        ),
+        (
+            ProblemReason::RequestRefused,
+            "Cursor's usage reader refused the request (HTTP 503).",
+        ),
+        (
+            ProblemReason::NoSource,
+            "Antigravity's usage isn't readable on this computer yet.",
+        ),
+    ] {
+        let m = member(
+            "Studio",
+            vec![],
+            Facts {
+                checked: Some(NOW),
+                problem: Some(Problem::failed(reason, words)),
+                ..Default::default()
+            },
+        );
+        assert_eq!(usage(&m, NOW)["status"]["words"], words);
+        let (_, mut row) = super::super::project(&m.entry, "studio", "Studio", NOW);
+        row["usage"] = usage(&m, NOW);
+        assert_eq!(card(&m.entry, &row, NOW, 1, 1)["note"], words);
+    }
 }
 
 #[test]
@@ -629,7 +689,11 @@ pub(super) fn an_agent_with_two_or_more_accounts_shares_one_ring_led_by_the_clos
     assert_eq!(one[0]["title"], "Claude · Work");
     assert!(one[0].get("count").is_none() && one[0].get("strip").is_none());
 
-    for ids in [vec!["a", "b"], vec!["a", "b", "c"], vec!["a", "b", "c", "d"]] {
+    for ids in [
+        vec!["a", "b"],
+        vec!["a", "b", "c"],
+        vec!["a", "b", "c", "d"],
+    ] {
         let rows = ids
             .iter()
             .enumerate()
@@ -686,7 +750,7 @@ fn a_card_and_its_lines_use_the_existing_as_of_threshold() {
         vec![window("five", 300, 0.6, NOW, None)],
         Facts::default(),
     );
-    for (elapsed, stale) in [(CURRENT, false), (CURRENT + 1, true)] {
+    for (elapsed, stale) in [(CURRENT - 1, false), (CURRENT, true)] {
         let at = NOW + elapsed;
         let (_, row) = super::super::project(&member.entry, "studio", "Studio", at);
         let card = card(&member.entry, &row, at, 1, 1);
@@ -756,9 +820,19 @@ fn menu_rings_reuse_the_card_for_here_and_peer_accounts() {
         assert_eq!(actual["long"]["tone"], "danger");
         for (span, reset) in [("short", NOW + MINUTE), ("long", NOW + 60 * MINUTE)] {
             let zone = jiff::tz::TimeZone::system();
-            let now = jiff::Timestamp::from_millisecond(NOW as i64).unwrap().to_zoned(zone.clone());
-            let reset = jiff::Timestamp::from_millisecond(reset as i64).unwrap().to_zoned(zone);
-            let expected = reset.strftime(if reset.date() == now.date() { "%H:%M" } else { "%a %H:%M" }).to_string();
+            let now = jiff::Timestamp::from_millisecond(NOW as i64)
+                .unwrap()
+                .to_zoned(zone.clone());
+            let reset = jiff::Timestamp::from_millisecond(reset as i64)
+                .unwrap()
+                .to_zoned(zone);
+            let expected = reset
+                .strftime(if reset.date() == now.date() {
+                    "%H:%M"
+                } else {
+                    "%a %H:%M"
+                })
+                .to_string();
             assert_eq!(actual[span]["reset"], expected);
         }
         assert_eq!(actual["reset"], actual["long"]["reset"]);
@@ -790,7 +864,8 @@ fn menu_does_not_borrow_another_windows_reset() {
 /// A window read four times ten minutes apart, `used` at each, its last now: a pace the card can
 /// estimate from.
 fn paced(id: &str, minutes: u32, used: [f64; 4], reset: u64) -> Trail {
-    let mut trail = Trail::new(window(id, minutes, used[0], NOW - 30 * MINUTE, Some(reset))).unwrap();
+    let mut trail =
+        Trail::new(window(id, minutes, used[0], NOW - 30 * MINUTE, Some(reset))).unwrap();
     for (step, used) in used.into_iter().enumerate().skip(1) {
         let read = NOW - (30 - 10 * step as u64) * MINUTE;
         trail
@@ -821,9 +896,10 @@ fn a_card_names_what_needs_you_at_its_foot_most_pressing_first_and_at_most_two()
     );
     // The 5-hour runs out in twenty minutes, Sonnet's in thirty, and Opus is used up: three that
     // need you, of which the foot names the two most pressing.
-    m.entry
-        .trails
-        .insert("five".into(), paced("five", 300, [0.5, 0.6, 0.7, 0.8], NOW + 2 * hour));
+    m.entry.trails.insert(
+        "five".into(),
+        paced("five", 300, [0.5, 0.6, 0.7, 0.8], NOW + 2 * hour),
+    );
     let mut sonnet = paced("sonnet", 300, [0.4, 0.5, 0.6, 0.7], NOW + 2 * hour);
     sonnet.current.model = Some("Sonnet".into());
     m.entry.trails.insert("sonnet".into(), sonnet);
@@ -836,7 +912,10 @@ fn a_card_names_what_needs_you_at_its_foot_most_pressing_first_and_at_most_two()
         insights[0]["words"],
         json!([{"text":"Opus · Weekly used up · ","tone":"muted"},{"text":"back at ","at":NOW+3*hour,"as":"time","tone":"danger"}])
     );
-    assert_eq!(insights[1]["window"], "five", "then the soonest to run out: {card}");
+    assert_eq!(
+        insights[1]["window"], "five",
+        "then the soonest to run out: {card}"
+    );
     assert_eq!(
         insights[1]["words"],
         json!([{"text":"5-hour runs out ","tone":"muted"},{"text":"~","at":NOW+20*MINUTE,"as":"time","tone":"warning"}])
@@ -862,7 +941,13 @@ fn a_card_names_what_needs_you_at_its_foot_most_pressing_first_and_at_most_two()
     // An old reading predicts nothing, so names nothing.
     let mut old = member(
         "Studio",
-        vec![window("opus", 10080, 1.0, NOW - CURRENT - MINUTE, Some(NOW + hour))],
+        vec![window(
+            "opus",
+            10080,
+            1.0,
+            NOW - CURRENT - MINUTE,
+            Some(NOW + hour),
+        )],
         Facts::default(),
     );
     old.entry.trails.get_mut("opus").unwrap().current.model = Some("Opus".into());
@@ -899,9 +984,18 @@ fn each_window_says_when_it_resets_short_for_a_rows_last_column() {
     };
     // Within a day, how long ("2h 10m"); within the week, its day and time ("Sat 08:00"); further,
     // how many days ("12d"): the client writes each in its own time.
-    assert_eq!(resets("five"), Some(json!({"text":"","at":NOW+2*hour+10*MINUTE,"as":"in","tone":"muted"})));
-    assert_eq!(resets("weekly"), Some(json!({"text":"","at":NOW+4*DAY,"as":"time","tone":"muted"})));
-    assert_eq!(resets("monthly"), Some(json!({"text":"","at":NOW+12*DAY,"as":"in","tone":"muted"})));
+    assert_eq!(
+        resets("five"),
+        Some(json!({"text":"","at":NOW+2*hour+10*MINUTE,"as":"in","tone":"muted"}))
+    );
+    assert_eq!(
+        resets("weekly"),
+        Some(json!({"text":"","at":NOW+4*DAY,"as":"time","tone":"muted"}))
+    );
+    assert_eq!(
+        resets("monthly"),
+        Some(json!({"text":"","at":NOW+12*DAY,"as":"in","tone":"muted"}))
+    );
     assert_eq!(resets("credits"), None, "no reset known, nothing said");
 }
 
@@ -923,11 +1017,21 @@ fn a_rows_tooltip_names_its_computers_and_window_and_a_signed_out_account_offers
     // Old numbers: when they're from, after.
     let old = member(
         "Studio",
-        vec![window("weekly", 10080, 0.33, NOW - CURRENT - MINUTE, Some(NOW + 4 * DAY))],
+        vec![window(
+            "weekly",
+            10080,
+            0.33,
+            NOW - CURRENT - MINUTE,
+            Some(NOW + 4 * DAY),
+        )],
         Facts::default(),
     );
     let card = card_of(&old, boxes.clone());
-    assert_eq!(card["tip"].as_array().unwrap().last().unwrap()["at"], NOW - CURRENT - MINUTE, "{card}");
+    assert_eq!(
+        card["tip"].as_array().unwrap().last().unwrap()["at"],
+        NOW - CURRENT - MINUTE,
+        "{card}"
+    );
 
     // Signed out: Sign In, and the tooltip says why no window shows.
     let signed_out = member(
@@ -941,7 +1045,10 @@ fn a_rows_tooltip_names_its_computers_and_window_and_a_signed_out_account_offers
     );
     let card = card_of(&signed_out, boxes);
     assert_eq!(card["action"], json!({"id":"sign-in","label":"Sign In"}));
-    assert_eq!(card["tip"][2]["text"], "Sign-in expired. Sign in again under Accounts.");
+    assert_eq!(
+        card["tip"][2]["text"],
+        "Sign-in expired. Sign in again under Accounts."
+    );
     assert!(!card.to_string().contains("PRIVATE_ERROR"));
     let failed = member(
         "Studio",
@@ -968,23 +1075,56 @@ fn two_accounts_share_one_ring_with_their_shown_windows_and_whats_pressing_named
     let runs_out = |window: &str, at: u64| json!({"window":window,"words":[{"text":"Weekly runs out ","tone":"muted"},{"text":"~","at":at,"as":"time","tone":"warning"}]});
     let used_up = json!({"window":"five_hour","words":[{"text":"5-hour used up · ","tone":"muted"},{"text":"back at ","at":NOW+MINUTE,"as":"time","tone":"danger"}]});
     let items = rail(&[
-        row("a", "Team", 0.9, "weekly", json!([runs_out("weekly", NOW + 9 * MINUTE)])),
-        row("b", "Max", 0.3, "five_hour", json!([used_up, runs_out("seven_day", NOW + 5 * MINUTE)])),
+        row(
+            "a",
+            "Team",
+            0.9,
+            "weekly",
+            json!([runs_out("weekly", NOW + 9 * MINUTE)]),
+        ),
+        row(
+            "b",
+            "Max",
+            0.3,
+            "five_hour",
+            json!([used_up, runs_out("seven_day", NOW + 5 * MINUTE)]),
+        ),
     ]);
     assert_eq!(items.len(), 1, "two accounts are one ring: {items:?}");
     let item = &items[0];
     assert_eq!(item["count"], 2);
     assert_eq!(item["rows"], json!(["b", "a"]));
     assert_eq!(
-        item["strip"].as_array().unwrap().iter().map(|mark| (&mark["row"], &mark["line"])).collect::<Vec<_>>(),
-        vec![(&json!("b"), &json!("five_hour")), (&json!("a"), &json!("weekly"))]
+        item["strip"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|mark| (&mark["row"], &mark["line"]))
+            .collect::<Vec<_>>(),
+        vec![
+            (&json!("b"), &json!("five_hour")),
+            (&json!("a"), &json!("weekly"))
+        ]
     );
     let insights = item["insights"].as_array().unwrap();
     assert_eq!(insights.len(), 2);
-    assert_eq!((&insights[0]["row"], &insights[0]["window"]), (&json!("b"), &json!("five_hour")));
-    assert_eq!(insights[0]["words"][0], json!({"text":"Max · ","tone":"muted"}));
-    assert_eq!((&insights[1]["row"], &insights[1]["window"]), (&json!("b"), &json!("seven_day")), "the soonest next");
+    assert_eq!(
+        (&insights[0]["row"], &insights[0]["window"]),
+        (&json!("b"), &json!("five_hour"))
+    );
+    assert_eq!(
+        insights[0]["words"][0],
+        json!({"text":"Max · ","tone":"muted"})
+    );
+    assert_eq!(
+        (&insights[1]["row"], &insights[1]["window"]),
+        (&json!("b"), &json!("seven_day")),
+        "the soonest next"
+    );
 
-    let calm = rail(&[row("a", "Team", 0.9, "weekly", Value::Null), row("b", "Max", 0.3, "weekly", Value::Null)]);
+    let calm = rail(&[
+        row("a", "Team", 0.9, "weekly", Value::Null),
+        row("b", "Max", 0.3, "weekly", Value::Null),
+    ]);
     assert!(calm[0].get("insights").is_none());
 }

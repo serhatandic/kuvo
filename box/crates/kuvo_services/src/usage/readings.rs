@@ -4,8 +4,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MINUTE: u64 = 60_000;
-pub const FRESH_WINDOW_MS: u64 = 30 * MINUTE;
+pub const REFRESH_INTERVAL_MS: u64 = 5 * MINUTE;
+pub const FRESH_WINDOW_MS: u64 = 2 * REFRESH_INTERVAL_MS;
 const JITTER: u64 = 5 * MINUTE;
+// Confidence in a raw early refill has a different purpose from the
+// display's age; it still needs corroboration inside this horizon.
+const CORROBORATE_MS: u64 = 30 * MINUTE;
 const DROP: f64 = 0.02;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -62,13 +66,35 @@ impl Window {
     pub fn aged_out(&self, now: u64) -> bool {
         self.age_deadline().is_some_and(|at| at <= now)
     }
+    /// A window is current independently of whether the last request succeeded.
+    pub fn usable_at(&self, now: u64) -> bool {
+        self.read <= now && self.valid_kept() && !self.expired(now) && !self.aged_out(now)
+    }
+    pub fn fresh_until(&self) -> u64 {
+        self.read
+            .saturating_add(FRESH_WINDOW_MS)
+            .min(self.resets_at.unwrap_or(u64::MAX))
+            .min(self.age_deadline().unwrap_or(u64::MAX))
+    }
     pub fn fresh(&self, now: u64) -> bool {
-        !self.expired(now)
-            && !self.aged_out(now)
-            && now.saturating_sub(self.read) <= FRESH_WINDOW_MS
+        self.usable_at(now) && now < self.fresh_until()
     }
     pub fn expired(&self, now: u64) -> bool {
         self.resets_at.is_some_and(|at| at <= now)
+    }
+    /// Accepted observations may normalize small forward reset jitter, or keep
+    /// the previously known reset when a response omitted it.
+    pub(super) fn same_observation(&self, observed: &Self) -> bool {
+        self.limit_key() == observed.limit_key()
+            && self.read == observed.read
+            && self.used == observed.used
+            && self.source == observed.source
+            && (self.resets_at == observed.resets_at
+                || match (self.resets_at, observed.resets_at) {
+                    (Some(before), Some(after)) => after >= before && after - before <= JITTER,
+                    (Some(_), None) => true,
+                    _ => false,
+                })
     }
     pub fn title(&self) -> String {
         if let Some(name) = self.name.as_ref().or(self.model.as_ref()) {
@@ -277,7 +303,7 @@ impl Trail {
                         return None;
                     }
                 }
-                if next.read < before && next.read.saturating_sub(old.read) <= FRESH_WINDOW_MS {
+                if next.read < before && next.read.saturating_sub(old.read) <= CORROBORATE_MS {
                     let same_window =
                         |c: &Window| c.resets_at.is_some_and(|at| at.abs_diff(after) <= JITTER);
                     let corroborated = self.candidate.as_ref().is_some_and(|candidate| {
@@ -412,19 +438,40 @@ impl Trail {
     pub(super) fn merge_accepted(&mut self, candidate: &Self, now: u64) {
         let next = &candidate.current;
         let old = &self.current;
+        if next.limit_key() != old.limit_key() || !next.valid_kept() || next.read > now {
+            return;
+        }
+        // A reset/expired observation cannot displace a still-usable one,
+        // whatever order computers sent them in. Keep its notice decisions.
+        if !next.usable_at(now) && old.usable_at(now) {
+            self.merge_fired(candidate);
+            return;
+        }
+        let replace_invalid = next.usable_at(now) && !old.usable_at(now);
+        let rank = |window: &Window| (window.source == Source::Usage, window.resets_at);
+        let replace_tie = next.read == old.read
+            && next.usable_at(now)
+            && (rank(next) > rank(old) || rank(next) == rank(old) && next.used > old.used);
+        // A direct maker snapshot has already passed the reader's account
+        // proof. Within the same window a newer accepted value wins, even
+        // when usage falls after a correction.
+        let replace_same_window = next.source == Source::Usage
+            && next.read > old.read
+            && next.usable_at(now)
+            && next.resets_at == old.resets_at;
         let replace_stale = next.read > old.read
-            && next.read <= now
-            && next.valid_kept()
-            && next.limit_key() == old.limit_key()
-            && !next.expired(now)
-            && !next.aged_out(now)
+            && next.usable_at(now)
             && (!old.fresh(next.read) || next.fresh(now) && !old.fresh(now))
             && match (old.resets_at, next.resets_at) {
                 (Some(before), Some(after)) => after >= before,
                 (Some(_), None) => false,
                 _ => true,
             };
-        if self.observe(next.clone(), &BTreeSet::new()).is_none() && replace_stale {
+        if replace_invalid
+            || replace_tie
+            || self.observe(next.clone(), &BTreeSet::new()).is_none()
+                && (replace_stale || replace_same_window)
+        {
             let mut replacement = candidate.clone();
             replacement.merge_fired(self);
             if next.resets_at == self.current.resets_at

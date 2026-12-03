@@ -152,6 +152,7 @@ impl Service {
                 native_index::scanned(&db, root, now)?;
             }
             set(&db, "rust-local-scan", &json!(now))?;
+            self.remember_counted(now);
         }
         let logged = native_index::recent_limits(&db, root, now.max(0) as u64)?;
         if !logged.is_empty() {

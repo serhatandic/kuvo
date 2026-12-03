@@ -216,15 +216,12 @@ impl Service {
                     .filter_map(|b| {
                         let key = b["key"].as_str()?;
                         let peer = book.peers.get(key)?;
-                        let readings = if let Some(trails) = peer.trails.get(id) {
-                            trails.values().map(|t| &t.current).collect()
-                        } else {
-                            peer.accounts
-                                .iter()
-                                .filter(|a| a.row(key) == id)
-                                .flat_map(|a| &a.windows)
-                                .collect()
-                        };
+                        let readings = peer
+                            .accounts
+                            .iter()
+                            .filter(|a| a.row(key) == id)
+                            .flat_map(|a| &a.windows)
+                            .collect();
                         Some((key, score(readings)))
                     })
                     .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)));
