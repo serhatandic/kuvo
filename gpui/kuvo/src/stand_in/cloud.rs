@@ -27,18 +27,26 @@ pub struct Sandbox {
     pub state: &'static str,
     pub key: Option<String>,
     pub renews: &'static str,
+    /// What it changes to at renewal: a plan, a billing (`pendingPlan`, `pendingBilling`).
+    pub pending: (Option<&'static str>, Option<&'static str>),
 }
 
 impl Sandbox {
     pub fn new(name: &str, plan: &'static str, billing: &'static str, state: &'static str, renews: &'static str) -> Sandbox {
         let key = (state != "starting").then(|| format!("key_sb_{name}"));
-        Sandbox { id: format!("sb_{name}"), name: name.to_owned(), plan, billing, state, key, renews }
+        Sandbox { id: format!("sb_{name}"), name: name.to_owned(), plan, billing, state, key, renews, pending: (None, None) }
+    }
+
+    /// Changing at renewal to `plan` and/or `billing`.
+    pub fn changing(mut self, plan: Option<&'static str>, billing: Option<&'static str>) -> Sandbox {
+        self.pending = (plan, billing);
+        self
     }
 
     fn rental(&self) -> Value {
         let (cpus, memory, disk) = size(self.plan);
         json!({ "id": self.id, "plan": self.plan, "billing": self.billing, "state": self.state, "name": self.name, "computerKey": self.key, "region": "Frankfurt",
-            "cpus": cpus, "memoryGb": memory, "diskGb": disk, "pendingPlan": null, "pendingBilling": null, "overCapacity": false })
+            "cpus": cpus, "memoryGb": memory, "diskGb": disk, "pendingPlan": self.pending.0, "pendingBilling": self.pending.1, "overCapacity": false })
     }
 
     fn subscription(&self) -> Value {

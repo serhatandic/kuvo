@@ -344,7 +344,8 @@ impl Workspace {
             cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.remove_project(cx)),
             cx,
         );
-        Some(crate::overlay::sheet("remove-project-sheet", card, cx))
+        // (Its card takes its own presses, so only the dimming around it dismisses: #5475.)
+        Some(crate::overlay::sheet("remove-project-sheet", gpui::div().id("remove-project-card").occlude().child(card), cx))
     }
 }
 

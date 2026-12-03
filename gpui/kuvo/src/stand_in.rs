@@ -2429,8 +2429,13 @@ impl State {
     /// A conversation's outputs, as `kuvo/setup/outputs` lists them.
     fn outputs_of(&self, session: &str, pictures: bool, before: Option<&str>) -> Value {
         let mut artifacts = self.outputs.get(session).cloned().unwrap_or_default();
+        let is_picture = |a: &Value| a["kind"] == "image" || a["name"].as_str().is_some_and(crate::image_viewer::is_image_path);
+        // (A box that pages says how many match in all, and how many are pictures, before it
+        // pages: `total`, `imageTotal`; one that doesn't says neither.)
+        let images = artifacts.iter().filter(|a| is_picture(a)).count();
+        let total = if pictures { images } else { artifacts.len() };
         if pictures {
-            artifacts.retain(|a| a["kind"] == "image" || a["name"].as_str().is_some_and(crate::image_viewer::is_image_path));
+            artifacts.retain(|a| is_picture(a));
         }
         let next = if self.output_kind_filter {
             let start = before.and_then(|offset| offset.parse::<usize>().ok()).unwrap_or(0).min(artifacts.len());
@@ -2441,6 +2446,10 @@ impl State {
             } else { None }
         } else { None };
         let mut page = json!({ "artifacts": artifacts, "next": next });
+        if self.output_kind_filter {
+            page["total"] = json!(total);
+            page["imageTotal"] = json!(images);
+        }
         if let Some(computers) = self.output_computers.get(session) {
             page["computers"] = computers.clone();
         }

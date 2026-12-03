@@ -954,6 +954,10 @@ impl ComputersView {
             _ => (kuvo.clone(), ""),
         };
         let mut words: Vec<String> = Vec::new();
+        // (The box's own words for where it stands, where it has them: drawn as they are.)
+        if let Some(reason) = update.reason.as_deref().filter(|reason| !reason.trim().is_empty()) {
+            return Some(Item::Update { title, words: reason.to_owned(), busy: update.state == "updating", update_all: update.state == "ready" });
+        }
         if !lead.is_empty() {
             words.push(lead.into());
         }
@@ -1161,7 +1165,10 @@ impl ComputersView {
         let name = &computer.name;
         let version = self.setup_update.as_ref().and_then(|update| update.version.clone()).map_or_else(|| "the new version".to_owned(), |version| format!("Kuvo {version}"));
         let standing = self.fleet(computer);
+        let said = self.setup_update.as_ref().and_then(|update| update.behind_reasons.get(&computer.key)).filter(|reason| !reason.trim().is_empty()).cloned();
         let words = match standing.as_ref().map(|standing| (&standing.line.tone, standing.line.phase)) {
+            // (The box's words for why it's behind, where it has them, over each computer's own.)
+            _ if said.is_some() => said.unwrap_or_default(),
             Some((crate::fleet::Tone::Warning | crate::fleet::Tone::Blocked, _)) => standing.as_ref().map(|standing| standing.line.words.clone()).unwrap_or_default(),
             Some((_, Some(crate::fleet::Phase::GettingReady(_)))) => format!("It runs an older Kuvo than your other computers, and is getting {version} now."),
             Some((_, Some(crate::fleet::Phase::Ready))) => format!("{version} is ready there, and it switches with your other computers."),
@@ -1203,9 +1210,12 @@ impl ComputersView {
         };
         let title = price.map_or_else(|| name.clone(), |price| format!("{name} · {price}"));
         let mut words: Vec<String> = Vec::new();
-        if let Some(pending) = &sandbox.pending_plan {
-            let pending = self.account.as_ref().map_or_else(|| capital(pending), |account| account.read(cx).plan_name(pending));
-            words.push(format!("Changes to {pending} at renewal"));
+        if sandbox.pending_plan.is_some() || sandbox.pending_billing.is_some() {
+            let plan = sandbox.pending_plan.as_deref().unwrap_or(&sandbox.plan);
+            let plan = self.account.as_ref().map_or_else(|| capital(plan), |account| account.read(cx).plan_name(plan));
+            // (Its billing too, where that changes with it: monthly or yearly, as the box says.)
+            let billed = sandbox.pending_billing.map(|billing| format!(", billed {},", billing.id())).unwrap_or_default();
+            words.push(if billed.is_empty() { format!("Changes to {plan} at renewal") } else { format!("Changes to {plan}{billed} at renewal") });
         }
         words.extend(sandbox.renews.as_deref().and_then(crate::plans::long_day).map(|day| format!("Renews {day}")));
         if licence {

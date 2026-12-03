@@ -775,6 +775,13 @@ pub struct SetupUpdate {
     pub away: Vec<NamedComputer>,
     #[serde(default)]
     pub behind: Vec<NamedComputer>,
+    /// The box's words for where the whole update stands, for the header line; none from a box that
+    /// doesn't say (older clients derive their own).
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// The box's words for why each computer, by its key, is behind.
+    #[serde(default, rename = "behindReasons")]
+    pub behind_reasons: std::collections::HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]

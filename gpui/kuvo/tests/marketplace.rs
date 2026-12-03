@@ -167,6 +167,17 @@ fn a_skill_from_a_github_link_shows_its_files_then_installs(cx: &mut TestAppCont
     // Its files, as the box read them, before anything is installed.
     assert!(shown(cx, "market-preview-sheet") && shown(cx, "market-skill-files") && shown(cx, "market-file-text"));
     assert!(stand_in.seen_at("POST", "kuvo/marketplace/skills/install").is_empty());
+    // #5475: a press on the dimmed backdrop closes it like Cancel (nothing installed), as in
+    // every sheet; opened again, it's the same.
+    let card = bounds(cx, "market-preview-sheet").unwrap();
+    cx.simulate_click(gpui::point(card.left() / 2., card.center().y), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(!shown(cx, "market-preview-sheet"), "closed by a press on the dimmed backdrop");
+    assert!(stand_in.seen_at("POST", "kuvo/marketplace/skills/install").is_empty());
+    click(cx, "market-search");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(shown(cx, "market-preview-sheet"));
     click(cx, "market-install-skill");
     let installed = bodies(&stand_in, "POST", "kuvo/marketplace/skills/install");
     assert_eq!(installed.len(), 1);
@@ -322,10 +333,16 @@ fn add_server_covers_the_window_and_stays_centred_as_the_window_grows_and_shrink
         cx.run_until_parked();
         covers_the_window(cx, "settings-sheet", "settings-form");
     }
-    // Still the form it was, and the sidebar under it takes no press.
+    // Still the form it was; the sidebar under it takes no press.
     assert!(shown(cx, "settings-form-name-field"));
+    // #5475: a press on the dimmed part closes the sheet, as Escape does, and goes no further.
     click(cx, "market-section-agents");
-    assert!(shown(cx, "settings-form"), "a press on the dimmed sidebar doesn't leave the sheet");
+    assert!(!shown(cx, "settings-form"), "a press on the dimmed backdrop closes the sheet");
+    assert!(shown(cx, "row-servers-add-add-server"), "and doesn't reach the sidebar under it: still on the same page");
+    // A press on the card itself (its field) leaves it open.
+    click(cx, "row-servers-add-add-server");
+    click(cx, "settings-form-name-field");
+    assert!(shown(cx, "settings-form"), "a press on the card doesn't close it");
 }
 
 #[gpui::test]
@@ -619,6 +636,16 @@ fn removing_a_command_removes_it_from_its_computer(cx: &mut TestAppContext) {
     click(cx, "market-app-remove");
     assert_eq!(stand_in.seen_at("DELETE", "kuvo/marketplace/apps/local%3Amini-key%3Apostgres").len(), 1, "by its computer and name, as one part");
     assert!(!shown(cx, "market-app-sheet") && !shown(cx, "market-item-local:mini-key:postgres"));
+}
+
+/// #5474: the Skills page has no "Other Places" (Add Place): its buttons at the top add skills.
+#[gpui::test]
+fn the_skills_page_has_no_other_places(cx: &mut TestAppContext) {
+    let (_, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-section-skills");
+    assert!(shown(cx, "market-chip-your-skills"), "the skills page itself");
+    assert!(!shown(cx, "market-place-add"), "no Add Place, though the box still says its places");
 }
 
 #[gpui::test]

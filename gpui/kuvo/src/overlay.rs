@@ -9,7 +9,7 @@
 //! maximize and close stay in reach there too.
 
 use gpui::{
-    AnyElement, App, Bounds, Div, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
+    AnyElement, App, Bounds, Div, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, InteractiveElement as _, IntoElement, Keystroke, LayoutId,
     MouseButton, ParentElement as _, Pixels, Position, Stateful, Style, Styled as _, Window, deferred, div, point, px,
 };
 use kuvo_ui::ActiveTheme as _;
@@ -23,8 +23,23 @@ pub fn dim(cx: &App) -> Hsla {
 /// (centred, or from its top), then put it over the window with [`over_window`]. The card takes
 /// its own presses (`occlude`): where it reaches over the title bar, the strip there would move
 /// the window instead.
+///
+/// A press on the dimmed part itself (not the card) dismisses what's over it as Escape does
+/// (#5475): each sheet already answers Escape as its Cancel does, so every one closes the same
+/// way, keeping or dropping what's typed as its Cancel does.
 pub fn backdrop(id: &'static str, cx: &App) -> Stateful<Div> {
-    div().id(id).debug_selector(move || id.into()).size_full().bg(dim(cx)).occlude().child(title_strip())
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .size_full()
+        .bg(dim(cx))
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            if let Ok(escape) = Keystroke::parse("escape") {
+                window.dispatch_keystroke(escape, cx);
+            }
+        })
+        .child(title_strip())
 }
 
 /// `backdrop` over the whole window, from wherever it's made. They all draw at one priority, so
