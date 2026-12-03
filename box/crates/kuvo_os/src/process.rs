@@ -17,6 +17,8 @@ mod sys;
 #[path = "process/windows.rs"]
 mod sys;
 
+mod descriptors;
+pub use descriptors::{OPEN_FILES_WANTED, raise_open_files, raised_open_files};
 mod priority;
 pub use priority::{background_command, wait_for_background_memory, wait_for_background_memory_or_cancel};
 

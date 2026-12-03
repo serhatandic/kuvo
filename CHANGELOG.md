@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Codex conversations no longer start failing commands after a long day of sessions: quiet ones now let go of their files and helper processes, and the computer allows far more open files.
 - Work Queue notes can be corrected or deleted by their author or by you, with the change recorded in activity and shared across computers.
 - Settings › Agents keeps your own subagents on all your computers, even when OpenCode is not running. The built-in agents and Plan mode are no longer offered.
 - Computers supplies one setup-wide update state, actual system types, the last time away computers were seen, and the conversations and bots at work there.
