@@ -37,6 +37,9 @@ impl Delivery {
 pub struct SavedReceipt {
     pub provider: String,
     pub receipt: ReceiptFields,
+    /// No adapter receipt was available; only the transcript or a user's explicit retry can settle it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unconfirmed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<Value>,
 }
@@ -88,6 +91,14 @@ impl RowDetails {
     }
 }
 
+/// The local transcript can be staged before the adapter is asked to start.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartState {
+    Preparing,
+    Handing,
+}
+
 /// One message in line, in the bridge's saved shape. Keys this resident
 /// doesn't act on (`adopt`, `compact`, `resume`) stay as they were.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -102,6 +113,11 @@ pub struct Input {
     pub delivery: Delivery,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steer_receipt: Option<SavedReceipt>,
+    /// A Send Now accepted by the resident, until it leaves the line or the user holds it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub send_now: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_state: Option<StartState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Map<String, Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -136,6 +152,8 @@ impl Input {
             files,
             delivery,
             steer_receipt: None,
+            send_now: false,
+            start_state: None,
             metadata: None,
             synthetic: None,
             held: false,
@@ -170,6 +188,14 @@ impl Input {
         });
         if self.revision > 0 {
             listed["revision"] = self.revision.into();
+        }
+        if self.send_now {
+            listed["sendNow"] = true.into();
+        }
+        if self.start_state == Some(StartState::Handing)
+            || self.steer_receipt.as_ref().is_some_and(|receipt| receipt.unconfirmed)
+        {
+            listed["unconfirmed"] = true.into();
         }
         listed
     }
@@ -405,7 +431,8 @@ pub fn next_in_line(
     go: bool,
     handing: impl Fn(&str) -> bool,
 ) -> Option<usize> {
-    let free = |input: &Input| input.steer_receipt.is_none() && !handing(&input.id);
+    let free = |input: &Input| input.steer_receipt.is_none()
+        && input.start_state != Some(StartState::Handing) && !handing(&input.id);
     let mut next = None;
     if ended_succeeded || go {
         next = line
@@ -568,6 +595,7 @@ mod tests {
                 message: "b".into(),
             },
             order: None,
+            unconfirmed: false,
         });
         assert_eq!(next_in_line(&doubtful, false, true, |_| false), None);
     }

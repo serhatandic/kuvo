@@ -602,6 +602,7 @@ impl Engine {
             id: letter.id,
             text: letter.immediate.text,
             delivery: queue::Delivery::Queue,
+            send_now: false,
             metadata: letter.immediate.metadata,
             files: vec![],
         };

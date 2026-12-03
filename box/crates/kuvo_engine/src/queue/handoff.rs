@@ -87,9 +87,13 @@ pub(super) async fn send(
     {
         return Ok(false);
     }
+    let current = engine.queues.get(session).await.map_err(save_failed)?;
+    let Some(row) = current.waiting.iter().find(|row| row.id == id) else {
+        return Ok(false);
+    };
     let Some(mut prompt) = engine
         .queues
-        .waiting_prompt(id)
+        .waiting_prompt(row)
         .await
         .map_err(save_failed)?
     else {
@@ -109,6 +113,7 @@ pub(super) async fn send(
         if steer {
             prompt.delivery = Delivery::Steer;
         }
+        prompt.send_now = row.send_now;
         engine
             .queues
             .put(session, |state| state.handoffs.start(id, target.pid()))
@@ -132,6 +137,15 @@ pub(super) async fn send(
             .map_err(queue_failed)?
         {
             return Err(busy("A waiting message was not confirmed."));
+        }
+    } else if row.send_now {
+        let entries = inbox(engine, target, session).await.map_err(queue_failed)?;
+        if entries.iter().any(|entry| entry.id == id && !entry.send_now && !entry.unconfirmed) {
+            match target.0.advance_line(session, id, true, false).await {
+                Ok(()) => {},
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+                Err(error) => return Err(save_failed(error)),
+            }
         }
     }
     engine

@@ -1,214 +1,260 @@
-//! What a conversation's commands asked for from inside the sandbox: its folder's `inbox`, the one
-//! place they may write (`kuvo-wake`'s wake-ups, watches and cancels go there). Moved out of their
-//! reach before anything in it is read, then taken in as plain files only, by the names
-//! `kuvo-wake` gives them.
+//! Commands from a conversation's sandbox. First move the inbox out of reach, then
+//! replay its immutable names into the schedule. Retirement follows durable publication.
 
 use std::{
     fs,
-    io::Read,
+    io::{self, Read},
     path::Path,
     time::{Duration, SystemTime},
 };
 
-use super::folder::{WAKE_LIMIT, WATCH_LIMIT, letters, names};
+use kuvo_store::files;
+use super::folder::{WakeName, letters, names_checked};
 
 const LARGEST: u64 = 65_536;
 const SUMMARY: u64 = 300;
 
-/// A plain file a command left that's its own: not a link, nor another name for one, and small.
-fn plain(path: &Path) -> bool {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() || meta.len() > LARGEST {
-        return false;
+fn metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
+}
+
+fn plain(path: &Path) -> io::Result<bool> {
+    let Some(meta) = metadata(path)? else { return Ok(false) };
+    if !meta.is_file() || meta.len() > LARGEST { return Ok(false) }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        meta.nlink() == 1
+        Ok(meta.nlink() == 1)
     }
     #[cfg(not(unix))]
-    true
+    Ok(true)
 }
 
-fn real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+fn real_dir(path: &Path) -> io::Result<bool> {
+    Ok(metadata(path)?.is_some_and(|meta| meta.is_dir()))
 }
 
-fn head(path: &Path, limit: u64) -> Option<Vec<u8>> {
+fn head(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    fs::File::open(path)
-        .ok()?
-        .take(limit)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    Some(bytes)
+    fs::File::open(path)?.take(limit).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
-fn place(folder: &Path, name: &str, bytes: &[u8]) -> bool {
-    let fresh = folder.join(format!(".new-{name}"));
-    let placed = fs::write(&fresh, bytes).is_ok() && fs::rename(&fresh, folder.join(name)).is_ok();
-    if !placed {
-        let _ = fs::remove_file(&fresh);
+fn place(folder: &Path, destination: &Path, bytes: &[u8]) -> io::Result<()> {
+    if files::read(destination)?.is_some() {
+        // This command was copied before the prior retirement was interrupted.
+        // Keep the copy already published, not a newer reading of the input.
+        return files::sync_file_through(destination, folder.parent().unwrap_or(folder));
     }
-    placed
+    files::write_atomic_through(destination, bytes, folder)
 }
 
 fn one_line(bytes: &[u8]) -> Vec<u8> {
-    bytes
-        .iter()
-        .map(|&byte| {
-            if matches!(byte, b'\n' | b'\r' | b'\t') {
-                b' '
-            } else {
-                byte
-            }
-        })
-        .collect()
+    bytes.iter().map(|&byte| if matches!(byte, b'\n' | b'\r' | b'\t') { b' ' } else { byte }).collect()
 }
 
-/// Takes in what waits in `folder`'s inbox (`now`, seconds, for a new watch's first look).
-pub fn take(folder: &Path, now: u64) {
-    let inbox = folder.join("inbox");
-    let Ok(meta) = fs::symlink_metadata(&inbox) else {
-        return;
+/// A cancellation stays effective even if an older staging directory resurfaces.
+/// The letters identify the schedule (a repeating wake keeps its letters).
+pub(super) fn cancelled(folder: &Path, key: &str) -> io::Result<bool> {
+    if !letters(key) { return Err(io::ErrorKind::InvalidInput.into()) }
+    let marker = folder.join(".cancelled").join(key);
+    if files::read(&marker)?.is_some() {
+        files::sync_file_through(&marker, folder.parent().unwrap_or(folder))?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// A shell cancellation may be waiting to be promoted while the watch checks.
+pub(super) fn cancel_requested(folder: &Path, key: &str) -> io::Result<bool> {
+    if cancelled(folder, key)? { return Ok(true) }
+    for name in ["inbox", ".took", ".taking"] {
+        let root = folder.join(name);
+        if real_dir(&root)? && real_dir(&root.join("cancel"))? && metadata(&root.join("cancel").join(key))?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn cancel(folder: &Path, key: &str) -> io::Result<()> {
+    if !letters(key) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid wake-up ID"));
+    }
+    files::write_atomic_through(&folder.join(".cancelled").join(key), b"cancelled", folder)?;
+    for name in names_checked(&folder.join("wakes"))? {
+        if WakeName::parse(&name).is_some_and(|wake| wake.letters == key) {
+            files::remove_file_synced(&folder.join("wakes").join(name))?;
+        }
+    }
+    files::remove_file_synced(&folder.join("summaries").join(key))?;
+    files::remove_tree_synced(&folder.join("watches").join(key))
+}
+
+/// Find the schedule, including a command whose inbox move was interrupted.
+pub(super) fn find_key(folder: &Path, wanted: &str, watches: bool) -> io::Result<Option<String>> {
+    let key = if watches {
+        letters(wanted).then(|| wanted.to_owned())
+    } else if letters(wanted) {
+        Some(wanted.to_owned())
+    } else {
+        WakeName::parse(wanted).filter(|wake| letters(&wake.letters)).map(|wake| wake.letters)
     };
-    // Nothing asked, or something being written there now (`kuvo-wake` builds each in a `.new-`
-    // of its own, then puts it in place): left for the next round.
-    if !meta.file_type().is_symlink() {
-        let Ok(entries) = fs::read_dir(&inbox) else {
-            return;
-        };
+    let Some(key) = key else { return Ok(None) };
+    let part = if watches { "watches" } else { "wakes" };
+    for root in [folder.to_owned(), folder.join(".took"), folder.join(".taking"), folder.join("inbox")] {
+        if !real_dir(&root)? || !real_dir(&root.join(part))? { continue }
+        for name in names_checked(&root.join(part))? {
+            if watches && name == key || !watches && WakeName::parse(&name).is_some_and(|wake| wake.letters == key) {
+                return Ok(Some(key));
+            }
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn pending(folder: &Path) -> bool {
+    [".took", ".taking", "inbox"].iter().any(|name| {
+        let path = folder.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => fs::read_dir(&path).map_or(true, |mut entries| entries.next().is_some()),
+            Ok(_) => true,
+            Err(error) => error.kind() != io::ErrorKind::NotFound,
+        }
+    })
+}
+
+fn promote(folder: &Path, stage: &Path, now: u64) -> io::Result<()> {
+    if !real_dir(stage)? { return Ok(()) }
+    if real_dir(&stage.join("cancel"))? {
+        for name in names_checked(&stage.join("cancel"))? {
+            if letters(&name) { cancel(folder, &name)?; }
+        }
+    }
+    // A wake is published only after its summary, so it is complete at first observation.
+    if real_dir(&stage.join("summaries"))? {
+        for name in names_checked(&stage.join("summaries"))? {
+            let source = stage.join("summaries").join(&name);
+            if !letters(&name) || cancelled(folder, &name)? || !plain(&source)? { continue }
+            let bytes = head(&source, LARGEST)?;
+            if bytes.len() as u64 <= SUMMARY {
+                place(folder, &folder.join("summaries").join(&name), &one_line(&bytes))?;
+            }
+        }
+    }
+    if real_dir(&stage.join("wakes"))? {
+        for name in names_checked(&stage.join("wakes"))? {
+            let Some(wake) = WakeName::parse(&name) else { continue };
+            if !letters(&wake.letters) || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'@' | b'-'))
+                || cancelled(folder, &wake.letters)?
+            { continue }
+            let source = stage.join("wakes").join(&name);
+            if !plain(&source)? { continue }
+            let note = head(&source, LARGEST)?;
+            if super::fire::recover_promoted(folder, &wake, &note)? { continue }
+            let destination = folder.join("wakes").join(&name);
+            place(folder, &destination, &note)?;
+        }
+    }
+    if real_dir(&stage.join("watches"))? {
+        for name in names_checked(&stage.join("watches"))? {
+            let given = stage.join("watches").join(&name);
+            let into = folder.join("watches").join(&name);
+            if !letters(&name) || cancelled(folder, &name)? || !real_dir(&given)? { continue }
+            let mut fields = Vec::new();
+            for part in ["every", "check", "note"] {
+                let file = given.join(part);
+                if plain(&file)? { fields.push((part, head(&file, LARGEST)?)); }
+            }
+            if fields.len() != 3 { continue }
+            let summary = given.join("summary");
+            if plain(&summary)? {
+                let bytes = head(&summary, LARGEST)?;
+                if bytes.len() as u64 <= SUMMARY { fields.push(("summary", one_line(&bytes))); }
+            }
+            if metadata(&into)?.is_some() {
+                if !real_dir(&into)? { return Err(io::ErrorKind::InvalidData.into()) }
+                // Older promotion wrote directly into the final directory. Heal
+                // missing fields from the still-kept stage, but never replace a
+                // watch that has already advanced its own reading state.
+                for (part, bytes) in &fields {
+                    let file = into.join(part);
+                    match files::read(&file)? {
+                        Some(prior) if &prior == bytes => files::sync_file_through(&file, folder.parent().unwrap_or(folder))?,
+                        Some(_) => return Err(io::Error::other("Conflicting watch settings")),
+                        None => files::write_atomic_through(&file, bytes, folder)?,
+                    }
+                }
+                let next = into.join("next");
+                if files::read(&next)?.is_none() {
+                    files::write_atomic_through(&next, now.to_string().as_bytes(), folder)?;
+                }
+                files::sync_tree(&into, folder)?;
+                continue;
+            }
+            let draft = folder.join(format!(".promote-watch-{name}"));
+            files::remove_tree_synced(&draft)?;
+            for (part, bytes) in fields {
+                files::write_atomic_through(&draft.join(part), &bytes, folder)?;
+            }
+            files::write_atomic_through(&draft.join("next"), now.to_string().as_bytes(), folder)?;
+            files::create_private_dirs(&folder.join("watches"))?;
+            files::sync_tree(&draft, folder)?;
+            files::replace_synced(&draft, &into)?;
+            files::sync_folder_through(&folder.join("watches"), folder)?;
+        }
+    }
+    Ok(())
+}
+
+fn retire(stage: &Path) -> io::Result<()> {
+    match metadata(stage)? {
+        Some(meta) if meta.is_dir() => files::remove_tree_synced(stage),
+        Some(_) => files::remove_file_synced(stage),
+        None => Ok(()),
+    }
+}
+
+/// Replay old staging names as well as the newly submitted inbox. An unsuccessful promotion
+/// stops the round, keeping the command for retry instead of firing an obsolete schedule.
+pub fn take(folder: &Path, now: u64) -> io::Result<()> {
+    for name in [".took", ".taking"] {
+        let stage = folder.join(name);
+        if metadata(&stage)?.is_some() {
+            promote(folder, &stage, now)?;
+            retire(&stage)?;
+        }
+    }
+    let inbox = folder.join("inbox");
+    let Some(meta) = metadata(&inbox)? else { return Ok(()) };
+    if meta.is_dir() {
         let mut any = false;
-        for entry in entries.flatten() {
+        for entry in fs::read_dir(&inbox)? {
+            let entry = entry?;
             any = true;
             let fresh = entry.file_name().to_string_lossy().starts_with(".new-")
-                && entry
-                    .metadata()
-                    .and_then(|meta| meta.modified())
-                    .ok()
+                && entry.metadata().and_then(|meta| meta.modified()).ok()
                     .and_then(|at| SystemTime::now().duration_since(at).ok())
                     .is_none_or(|age| age < Duration::from_secs(60));
-            if fresh {
-                return;
-            }
+            if fresh { return Err(io::ErrorKind::WouldBlock.into()) }
         }
-        if !any {
-            return;
-        }
+        if !any { return Ok(()) }
     }
-    let took = folder.join(".took");
     let taking = folder.join(".taking");
-    let _ = fs::remove_dir_all(&took);
-    let _ = fs::remove_dir_all(&taking);
-    // The inbox itself is moved, so a link put where it was moves as the link.
-    if fs::rename(&inbox, &taking).is_err() {
-        return;
-    }
-    if real_dir(&taking) && kuvo_store::files::create_private_dirs(&took).is_ok() {
-        for part in ["wakes", "summaries", "watches", "cancel"] {
-            let _ = fs::rename(taking.join(part), took.join(part));
-        }
-        let wakes = folder.join("wakes");
-        let watches = folder.join("watches");
-        let _ = fs::create_dir_all(&wakes);
-        let _ = fs::create_dir_all(&watches);
-        if real_dir(&took.join("cancel")) {
-            for name in names(&took.join("cancel")) {
-                if !letters(&name) {
-                    continue;
-                }
-                for wake in names(&wakes) {
-                    let ends = wake.ends_with(&format!("-{name}"));
-                    let inside = wake.contains(&format!("-{name}-"));
-                    if (ends || inside) && wakes.join(&wake).is_file() {
-                        let _ = fs::remove_file(wakes.join(&wake));
-                    }
-                }
-                let _ = fs::remove_file(folder.join("summaries").join(&name));
-                let _ = fs::remove_dir_all(watches.join(&name));
-            }
-        }
-        if real_dir(&took.join("wakes")) {
-            for name in names(&took.join("wakes")) {
-                let allowed = name.starts_with(|ch: char| ch.is_ascii_digit())
-                    && name.contains('-')
-                    && name
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'@' | b'-'));
-                let file = took.join("wakes").join(&name);
-                if !allowed || !plain(&file) {
-                    continue;
-                }
-                if names(&wakes).len() >= WAKE_LIMIT {
-                    break;
-                }
-                if let Some(bytes) = head(&file, LARGEST) {
-                    place(&wakes, &name, &bytes);
-                }
-            }
-        }
-        if real_dir(&took.join("summaries")) {
-            let summaries = folder.join("summaries");
-            let _ = fs::create_dir_all(&summaries);
-            for name in names(&took.join("summaries")) {
-                let file = took.join("summaries").join(&name);
-                if !letters(&name) || !plain(&file) {
-                    continue;
-                }
-                match head(&file, LARGEST) {
-                    Some(bytes) if bytes.len() as u64 <= SUMMARY => {
-                        place(&summaries, &name, &one_line(&bytes));
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if real_dir(&took.join("watches")) {
-            for name in names(&took.join("watches")) {
-                let given = took.join("watches").join(&name);
-                let into = watches.join(&name);
-                if !letters(&name) || !real_dir(&given) || fs::symlink_metadata(&into).is_ok() {
-                    continue;
-                }
-                if !["every", "check", "note"]
-                    .iter()
-                    .all(|part| plain(&given.join(part)))
-                {
-                    continue;
-                }
-                if names(&watches).len() >= WATCH_LIMIT {
-                    break;
-                }
-                let copied = fs::create_dir(&into).is_ok()
-                    && ["every", "check", "note"].iter().all(|part| {
-                        head(&given.join(part), LARGEST)
-                            .is_some_and(|bytes| fs::write(into.join(part), bytes).is_ok())
-                    })
-                    && fs::write(into.join("next"), now.to_string()).is_ok();
-                if !copied {
-                    let _ = fs::remove_dir_all(&into);
-                    continue;
-                }
-                let summary = given.join("summary");
-                if plain(&summary)
-                    && let Some(bytes) =
-                        head(&summary, LARGEST).filter(|b| b.len() as u64 <= SUMMARY)
-                {
-                    let _ = fs::write(into.join("summary"), one_line(&bytes));
-                }
-            }
-        }
-    }
-    let _ = fs::remove_dir_all(&took);
-    let _ = fs::remove_dir_all(&taking);
-    let _ = fs::remove_file(&taking);
+    // The inbox entry itself is moved, never what a symlink points to.
+    files::replace_synced(&inbox, &taking)?;
+    promote(folder, &taking, now)?;
+    retire(&taking)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::folder::names;
 
     #[test]
     fn plain_files_by_kuvo_wakes_names_are_taken_in() {
@@ -228,7 +274,7 @@ mod tests {
         for part in ["every", "check", "note"] {
             fs::write(inbox.join("watches/Wt1").join(part), part).unwrap();
         }
-        take(folder, 42);
+        take(folder, 42).unwrap();
         assert_eq!(names(&folder.join("wakes")), ["200-Ab1"]);
         assert_eq!(
             fs::read_to_string(folder.join("summaries/Ab1")).unwrap(),
@@ -241,4 +287,25 @@ mod tests {
         assert!(!inbox.exists());
         assert!(!folder.join(".took").exists());
     }
+
+    #[test]
+    fn interrupted_legacy_watch_promotion_repairs_the_partial_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path();
+        for part in ["every", "check", "note", "summary"] {
+            let file = folder.join(".took/watches/Keep1").join(part);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, part).unwrap();
+        }
+        let watch = folder.join("watches/Keep1");
+        fs::create_dir_all(&watch).unwrap();
+        fs::write(watch.join("every"), "every").unwrap();
+        take(folder, 42).unwrap();
+        for part in ["every", "check", "note", "summary"] {
+            assert_eq!(fs::read_to_string(watch.join(part)).unwrap(), part);
+        }
+        assert_eq!(fs::read_to_string(watch.join("next")).unwrap(), "42");
+        assert!(!folder.join(".took").exists());
+    }
+
 }
