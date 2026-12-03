@@ -13,12 +13,12 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap,
     io,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
     time::Duration,
 };
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt},
-    sync::mpsc,
+    sync::{mpsc, watch},
     time::{Instant, sleep},
 };
 use tokio_util::sync::CancellationToken;
@@ -65,6 +65,8 @@ struct Shared {
     session: Mutex<Option<String>>,
     calls: Mutex<HashMap<String, CancellationToken>>,
     output: mpsc::Sender<Value>,
+    listen: watch::Sender<bool>,
+    list_changed: AtomicBool,
 }
 
 /// Forward MCP from `input` to the relay until `input` closes.
@@ -89,22 +91,30 @@ pub async fn forward(
             }
         }
     });
+    let (listen, listening) = watch::channel(false);
     let shared = Arc::new(Shared {
         relay,
         client,
         session: Mutex::new(None),
         calls: Mutex::new(HashMap::new()),
         output: answers,
+        listen,
+        list_changed: AtomicBool::new(false),
     });
-    let mut lines = input.lines();
-    while let Some(line) = lines.next_line().await? {
-        let shared = shared.clone();
-        tokio::spawn(async move { shared.handle(line).await });
-    }
+    let events = tokio::spawn(shared.clone().listen(listening));
+    let result = async {
+        let mut lines = input.lines();
+        while let Some(line) = lines.next_line().await? {
+            let shared = shared.clone();
+            tokio::spawn(async move { shared.handle(line).await });
+        }
+        Ok(())
+    }.await;
     // The agent closed its end: as the bridge's forwarder, it ends now.
     drop(shared);
+    events.abort();
     writer.abort();
-    Ok(())
+    result
 }
 
 /// What the agent's request is called by (`id`), as a key.
@@ -132,6 +142,9 @@ impl Shared {
             match method.as_deref() {
                 Some("notifications/initialized") => {
                     let _ = self.send(line, Some(NOTIFY_WAIT), None).await;
+                    if self.list_changed.load(Ordering::Acquire) {
+                        self.listen.send_replace(true);
+                    }
                 }
                 Some("notifications/cancelled") => {
                     let Some(call) = message
@@ -167,7 +180,9 @@ impl Shared {
             .and_then(|params| params.get("name"))
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let replay = !tool_call || name.is_some_and(|name| !name.starts_with("browser_"));
+        let replay = !tool_call || name.is_some_and(|name| {
+            !name.starts_with("browser_") && !name.starts_with("integration_")
+        });
         if tool_call {
             add_operation(&mut message);
         }
@@ -191,7 +206,61 @@ impl Shared {
                 json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":message}})
             }
         };
+        if initialize {
+            self.list_changed.store(
+                answer["result"]["capabilities"]["tools"]["listChanged"] == true,
+                Ordering::Release,
+            );
+        }
         let _ = self.output.send(answer).await;
+    }
+
+    /// A relay that advertises a changing tool list has a separate server-event
+    /// stream. Keep it open independently of requests (including while an agent
+    /// is thinking); reconnect after a resident update.
+    async fn listen(self: Arc<Self>, mut listening: watch::Receiver<bool>) {
+        while !*listening.borrow_and_update() {
+            if listening.changed().await.is_err() {
+                return;
+            }
+        }
+        loop {
+            let mut request = self.client.get(&self.relay.url)
+                .header("Authorization", &self.relay.key)
+                .header("X-Kuvo-Tool-Forwarder", "1")
+                .header("Accept", "text/event-stream");
+            let session = self.session.lock().expect("the session is never poisoned").clone();
+            if let Some(session) = session {
+                request = request.header("Mcp-Session-Id", session);
+            }
+            if let Ok(response) = request.send().await
+                && response.status().is_success()
+                && response.headers().get("content-type").and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.starts_with("text/event-stream"))
+            {
+                let mut chunks = response.bytes_stream();
+                let mut pending = Vec::new();
+                while let Some(Ok(chunk)) = chunks.next().await {
+                    pending.extend_from_slice(&chunk);
+                    while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+                        let line: Vec<u8> = pending.drain(..=end).collect();
+                        let Some(data) = line.strip_prefix(b"data:") else { continue };
+                        let Ok(value) = serde_json::from_slice::<Value>(data) else { continue };
+                        if value["method"] == "notifications/tools/list_changed"
+                            && value.get("id").is_none()
+                            && self.output.send(value).await.is_err()
+                        {
+                            return;
+                        }
+                    }
+                    // This private relay sends only small, single-line notifications.
+                    if pending.len() > 64 * 1024 {
+                        break;
+                    }
+                }
+            }
+            sleep(Duration::from_secs(2)).await;
+        }
     }
 
     async fn call(&self, body: &str, replay: bool, initialize: bool) -> Result<Value, String> {
@@ -364,6 +433,8 @@ mod tests {
             session: Mutex::new(None),
             calls: Mutex::new(HashMap::from([(key_of(&json!(1)), waiting.clone())])),
             output,
+            listen: watch::channel(false).0,
+            list_changed: AtomicBool::new(false),
         });
         // Execute the actual notification handler so a detached task panic
         // cannot be mistaken for a successful ignored notification.

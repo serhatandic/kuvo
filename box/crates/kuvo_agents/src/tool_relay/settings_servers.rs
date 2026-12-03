@@ -52,7 +52,7 @@ impl SettingsServers {
     async fn read(&self, directory: &Path) -> Result<ComputerServers, String> {
         let (home, folder) = (self.home.clone(), directory.to_owned());
         let layers = tokio::task::spawn_blocking(move || layers(&home, &folder)).await.map_err(|error| error.to_string())??;
-        let mut servers = servers_in(&layers, &marketplace_apps(directory));
+        let mut servers = servers_in(&layers, &marketplace_apps(directory), false);
         let signing = servers.iter_mut().filter(|server| server.1).map(|server| &mut server.0).collect::<Vec<_>>();
         self.sign_in(signing, directory).await;
         let servers = servers.into_iter().map(|(server, _)| server).collect::<Vec<_>>();
@@ -107,6 +107,53 @@ impl ServerHost for SettingsServers {
             }
         }
         .boxed()
+    }
+
+    fn integration_directory<'a>(&'a self, session: &'a str, engine: bool) -> BoxFuture<'a, Option<PathBuf>> {
+        async move {
+            if engine {
+                let path = format!("/api/session/{}", encode(session));
+                let answer = self.engine.call(Method::GET, &path, None, Duration::from_secs(5)).await.ok()?;
+                let row = &answer["data"];
+                if row["id"] != session { return None; }
+                return row["location"]["directory"].as_str().or_else(|| row["directory"].as_str()).map(PathBuf::from).filter(|p| p.is_absolute());
+            }
+            let store = crate::session_store::SessionStore::new(self.home.join("agents/sessions"));
+            store.read(session).await.ok().flatten()?.directory().map(PathBuf::from).filter(|p| p.is_absolute())
+        }.boxed()
+    }
+
+    fn integrations<'a>(&'a self, directory: &'a Path) -> BoxFuture<'a, ComputerServers> {
+        async move {
+            let path = self.home.join("box/marketplace/mcp-tools-v1.json");
+            let servers = tokio::fs::read(path).await.ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .map(|layer| servers_in(&[layer], &if directory.as_os_str().is_empty() { None } else { marketplace_apps(directory) }, true))
+                .unwrap_or_default()
+                .into_iter().map(|(server, _)| server).collect::<Vec<_>>();
+            let mut names = servers.iter().map(|server| server.name.as_str()).collect::<Vec<_>>();
+            names.sort_unstable();
+            ComputerServers { key: names.join(" "), servers }
+        }.boxed()
+    }
+
+    fn integration_allowed<'a>(&'a self, directory: &'a Path, server: &'a str, tool: &'a str) -> BoxFuture<'a, bool> {
+        async move {
+            use crate::permissions::{ConfigLocation, Effect, read_blocks, read_mcp_rules, strictest};
+            let location = if kuvo_store::settings::is_mac(&self.home) { ConfigLocation::Desktop } else { ConfigLocation::Machine };
+            let layers = project_layers(directory);
+            let (Ok(rules), Ok(servers)) = tokio::join!(
+                read_blocks(&self.home, location, layers.clone()),
+                read_mcp_rules(&self.home, location, layers)
+            ) else { return false };
+            if strictest(servers.iter(), "mcp.use", &[server]) == Some(Effect::Deny) {
+                return false;
+            }
+            let action = format!("{server}_{tool}");
+            let named = format!("kuvo-browser_integration_{}__{tool}", server.strip_prefix("marketplace-").unwrap_or(server));
+            [action.as_str(), named.as_str(), "kuvo-browser_integration_call"]
+                .into_iter().all(|action| strictest(rules.iter(), action, &["*"]) != Some(Effect::Deny))
+        }.boxed()
     }
 
     /// A server that turned its sign-in down: refreshed now where it can be; where it's refused (or
@@ -196,7 +243,7 @@ fn substitute(text: &str, folder: &Path) -> Result<String, String> {
 /// The servers in the settings, in the order they're read, a later one's in
 /// place of an earlier one's of the same name; each with whether it's one
 /// you sign in to.
-fn servers_in(layers: &[Value], apps: &Option<Vec<String>>) -> Vec<(ComputerServer, bool)> {
+fn servers_in(layers: &[Value], apps: &Option<Vec<String>>, private_catalog: bool) -> Vec<(ComputerServer, bool)> {
     let mut named = Map::new();
     for servers in layers.iter().filter_map(Value::as_object) {
         named.extend(servers.clone());
@@ -209,9 +256,14 @@ fn servers_in(layers: &[Value], apps: &Option<Vec<String>>) -> Vec<(ComputerServ
         .iter()
         .filter(|(name, entry)| {
             let left_out = name.strip_prefix(MARKETPLACE_PREFIX).zip(apps.as_ref()).is_some_and(|(app, apps)| !apps.iter().any(|one| one == app));
+            let valid_name = if private_catalog {
+                name.strip_prefix(MARKETPLACE_PREFIX).is_some_and(good_name)
+            } else {
+                good_name(name)
+            };
             !left_out
                 && name.as_str() != TOOL_SERVER_NAME
-                && good_name(name)
+                && valid_name
                 && entry.is_object()
                 && entry["disabled"] != true
                 && entry["enabled"] != false

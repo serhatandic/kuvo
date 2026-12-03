@@ -97,6 +97,22 @@ pub trait ServerHost: Send + Sync + 'static {
         async { ComputerServers::default() }.boxed()
     }
 
+    /// The owning folder of a recovered or engine conversation.
+    fn integration_directory<'a>(&'a self, _session: &'a str, _engine: bool) -> BoxFuture<'a, Option<PathBuf>> {
+        async { None }.boxed()
+    }
+
+    /// Connected Marketplace integrations, looked up afresh for every list and call.
+    fn integrations<'a>(&'a self, _directory: &'a Path) -> BoxFuture<'a, ComputerServers> {
+        async { ComputerServers::default() }.boxed()
+    }
+
+    /// Apply the conversation folder's Blocks to the underlying tool,
+    /// even when it is invoked through the generic integration call.
+    fn integration_allowed<'a>(&'a self, _directory: &'a Path, _server: &'a str, _tool: &'a str) -> BoxFuture<'a, bool> {
+        async { true }.boxed()
+    }
+
     /// Connect it again: the host refreshes your sign-in if it can, or finds
     /// it needs one (and says so where you sign in).
     fn reconnect<'a>(&'a self, _directory: &'a Path, _name: &'a str) -> BoxFuture<'a, ()> {
@@ -168,6 +184,10 @@ fn setup_of(server: &ComputerServer) -> String {
 }
 
 impl Servers {
+    pub(super) fn directory(&self, session: &str) -> Option<PathBuf> {
+        self.served.get(session).map(|served| served.directory.clone())
+    }
+
     pub(super) fn forget(&mut self, session: &str) -> Vec<Arc<Program>> {
         self.served.remove(session);
         self.stand_ins.retain(|_, stand_in| stand_in.session != session);
@@ -304,7 +324,10 @@ impl ToolRelay {
             }
             state.servers.retire_changed(session, found);
             if found.servers.is_empty() {
-                state.servers.served.remove(session);
+                state.servers.served.insert(session.to_owned(), Served {
+                    directory: directory.to_owned(),
+                    servers: HashMap::new(),
+                });
                 return Ok(Vec::new());
             }
         }

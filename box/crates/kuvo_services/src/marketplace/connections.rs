@@ -1,17 +1,18 @@
 //! Marketplace app connections: Vault credentials, OAuth 2.0 PKCE, loopback MCP HTTP relay
-//! (`mcp-relay-v1.json`), and `opencode.json` projection (`mcp-projection-v1.json`).
+//! (`mcp-relay-v1.json`), and private tool discovery (`mcp-tools-v1.json`).
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    fs, net::SocketAddr, path::PathBuf, sync::{Arc, Mutex}, time::Duration,
+    fs, net::SocketAddr, path::PathBuf, sync::{Arc, Mutex, Weak}, time::Duration,
 };
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
 use hmac::{Hmac, Mac};
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
-use http_body_util::{BodyExt, Full};
-use hyper::{body::Incoming, service::service_fn};
+use futures_util::TryStreamExt;
+use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
+use hyper::{body::{Frame, Incoming}, service::service_fn};
 use hyper_util::rt::TokioIo;
 use kuvo_store::locks::OwnedLock;
 use serde::{Deserialize, Serialize};
@@ -22,7 +23,7 @@ use tokio::{net::TcpListener, sync::oneshot};
 use url::Url;
 
 use crate::{
-    config::{ConfigPaths, SERVERS, SettingsChanged, SettingsRead, map_value_at, sorted_json},
+    config::{ConfigPaths, SERVERS, SettingsChanged, SettingsRead, map_value_at},
     skills::store::sha256_hex,
     vault::Resident as VaultResident,
 };
@@ -30,6 +31,7 @@ use crate::{
 use super::{installations::{InstallationsStore, InstalledApp}, routes::fleet::{Connection, ConnectionState}};
 
 type HmacSha256 = Hmac<Sha256>;
+type RelayBody = UnsyncBoxBody<Bytes, std::io::Error>;
 pub const MARKETPLACE_SERVER_PREFIX: &str = "marketplace-";
 const CALLBACK_PATH: &str = "/marketplace/oauth/callback";
 const MAX_RELAY_BODY: usize = 4 * 1024 * 1024;
@@ -74,7 +76,16 @@ fn new_key() -> String {
     let _ = getrandom::fill(&mut b);
     URL_SAFE_NO_PAD.encode(b)
 }
-fn app_key(key: &str, app: &InstalledApp) -> String {
+fn app_key(key: &str, app: &InstalledApp, signed_in_at: Option<u64>) -> String {
+    let mut mac = HmacSha256::new_from_slice(key.as_bytes()).expect("hmac key");
+    mac.update(crate::config::sorted_json(&json!(app)).as_bytes());
+    mac.update(&signed_in_at.unwrap_or_default().to_be_bytes());
+    URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+}
+// Holders from the previous release may still have the old local proxy
+// address. They never get a provider credential; keep those calls working
+// until their adapter next loads its server list.
+fn legacy_app_key(key: &str, app: &InstalledApp) -> String {
     let mut mac = HmacSha256::new_from_slice(key.as_bytes()).expect("hmac key");
     mac.update(format!("{}\0{}", app.id, app.url).as_bytes());
     URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
@@ -157,6 +168,7 @@ pub struct Connections {
     projection_lock: PathBuf,
     relay: Mutex<Option<RelayRecord>>,
     flows: Mutex<HashMap<String, Flow>>,
+    refreshes: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     client: reqwest::Client,
 }
 
@@ -170,6 +182,7 @@ impl Connections {
             installations, vault, config,
             relay: Mutex::new(None),
             flows: Mutex::new(HashMap::new()),
+            refreshes: Mutex::default(),
             client: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(15)).build().unwrap_or_default(),
         }
     }
@@ -217,29 +230,44 @@ impl Connections {
 
     // A refusal belongs to the credential actually used, not a later sign-in.
     fn set_refused(&self, app: &InstalledApp, access: &str, refused: bool) {
-        let _ = self.vault.with_vault(|v| {
-            let Some(item) = v.named(&credentials_name(app))? else { return Ok(()); };
-            if item.fields.iter().any(|f| f == "refused") == refused { return Ok(()); }
+        let changed = self.vault.with_vault(|v| {
+            let Some(item) = v.named(&credentials_name(app))? else { return Ok(false); };
+            if item.fields.iter().any(|f| f == "refused") == refused { return Ok(false); }
             let values = v.values(&item.id)?;
             let current = if app.auth == "token" { values.get("token").map(|s| s.expose().to_owned()) }
                 else { values.get("oauth").and_then(|s| {
                     let st: StoredOAuth = serde_json::from_str(s.expose()).ok()?;
                     Some(st.tokens?.access_token)
                 }) };
-            if current.as_deref() != Some(access) || values.contains_key("refused") == refused { return Ok(()); }
+            if current.as_deref() != Some(access) || values.contains_key("refused") == refused { return Ok(false); }
             let signed_in_at = values.get("signed_in_at").map(|s| s.expose().to_owned()).unwrap_or_else(|| item.created.to_string());
             v.change(&item.id, Map::from_iter([("values".into(),json!({"refused": if refused { json!("true") } else { Value::Null },"signed_in_at":signed_in_at}))]), now_ms())?;
-            Ok(())
-        });
+            Ok(true)
+        }).unwrap_or(false);
+        if changed { let _ = self.project_apps(None); }
     }
 
     fn keep_credential(&self, app: &InstalledApp, record: BTreeMap<String, String>) -> Result<(), ConnectionError> {
+        self.keep_credential_if(app, record, None)
+    }
+
+    fn keep_credential_if(&self, app: &InstalledApp, record: BTreeMap<String, String>, expected_oauth: Option<&str>) -> Result<(), ConnectionError> {
         let host = Url::parse(&app.url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
         let name = credentials_name(app);
         let mut given = Map::from_iter([("kind".into(), json!("key")), ("name".into(), json!(name)), ("sites".into(), json!([host])), ("values".into(), json!(record))]);
         let now = VaultResident::now_millis();
         self.vault.with_vault(|v| {
-            if let Some(before) = v.named(&name)? { given.get_mut("values").unwrap()["refused"] = Value::Null; v.change(&before.id, given, now)?; } else { v.add(given, now)?; }
+            let before = v.named(&name)?;
+            if let Some(expected) = expected_oauth {
+                // A refresh must never restore a credential the user disconnected, or
+                // replace another sign-in that finished while the provider answered.
+                let matches = match &before {
+                    Some(item) => v.values(&item.id)?.get("oauth").is_some_and(|value| value.expose() == expected),
+                    None => false,
+                };
+                if !matches { return Err(crate::vault::Error::refused(403, "The app connection changed. Try again.")); }
+            }
+            if let Some(before) = before { given.get_mut("values").unwrap()["refused"] = Value::Null; v.change(&before.id, given, now)?; } else { v.add(given, now)?; }
             Ok(())
         }).map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))
     }
@@ -421,12 +449,32 @@ impl Connections {
     }
 
 
-    async fn access(&self, app: &InstalledApp) -> Result<String, ConnectionError> {
+    async fn access(&self, app: &InstalledApp, signed_in_at: Option<u64>) -> Result<String, ConnectionError> {
         let name = credentials_name(app);
+        // A provider may rotate its refresh token. Concurrent tool lists/calls must
+        // share the refreshed credential instead of rotating the old one twice.
+        let lock = {
+            let mut refreshes = self.refreshes.lock().unwrap_or_else(|e| e.into_inner());
+            refreshes.retain(|_, weak| weak.strong_count() > 0);
+            match refreshes.get(&name).and_then(Weak::upgrade) {
+                Some(lock) => lock,
+                None => {
+                    let lock = Arc::new(tokio::sync::Mutex::new(()));
+                    refreshes.insert(name.clone(), Arc::downgrade(&lock));
+                    lock
+                }
+            }
+        };
+        let _refresh = lock.lock().await;
         let vals = self.vault.with_vault(|v| {
             if v.paused_for(None, None)?.is_some() { return Err(crate::vault::Error::refused(403, "Connect this app in Marketplace.")); }
             let item = v.named(&name)?.ok_or_else(|| crate::vault::Error::refused(403, "Connect this app in Marketplace."))?;
-            Ok(v.values(&item.id)?.into_iter().map(|(k, s)| (k, s.expose().to_owned())).collect::<BTreeMap<_, _>>())
+            let values = v.values(&item.id)?;
+            let generation = values.get("signed_in_at").and_then(|v| v.expose().parse::<u64>().ok()).or(Some(item.created));
+            if values.contains_key("refused") || generation != signed_in_at {
+                return Err(crate::vault::Error::refused(403, "Sign in to this app again."));
+            }
+            Ok(values.into_iter().map(|(k, s)| (k, s.expose().to_owned())).collect::<BTreeMap<_, _>>())
         }).map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))?;
         if app.auth == "token" && let Some(tok) = vals.get("token").filter(|s| !s.is_empty()) { return Ok(tok.clone()); }
         let mut st: StoredOAuth = serde_json::from_str(vals.get("oauth").map(String::as_str).unwrap_or("{}")).unwrap_or_default();
@@ -443,68 +491,82 @@ impl Connections {
                 && let Some(t) = &st.tokens { self.set_refused(app, &t.access_token, true); }
             return Err(err());
         }
-        let tokens: OAuthTokens = r.json().await.map_err(|_| err())?;
+        let mut tokens: OAuthTokens = r.json().await.map_err(|_| err())?;
         if tokens.access_token.is_empty() { return Err(err()); }
+        // OAuth refresh replies may omit a replacement refresh token.
+        if tokens.refresh_token.is_none() {
+            tokens.refresh_token = st.tokens.as_ref().and_then(|t| t.refresh_token.clone());
+        }
         let tok = tokens.access_token.clone();
         st.expiry = tokens.expires_in.map(|s| now_ms() + s * 1000);
         st.tokens = Some(tokens);
-        let signed_in_at = self.connection_details(app).signed_in_at.unwrap_or_else(now_ms);
-        self.keep_credential(app, BTreeMap::from([("oauth".into(), serde_json::to_string(&st).unwrap_or_default()), ("signed_in_at".into(), signed_in_at.to_string())]))?;
+        let signed_in_at = signed_in_at.unwrap_or_else(now_ms);
+        self.keep_credential_if(app, BTreeMap::from([("oauth".into(), serde_json::to_string(&st).unwrap_or_default()), ("signed_in_at".into(), signed_in_at.to_string())]), vals.get("oauth").map(String::as_str))?;
         Ok(tok)
     }
 
     pub fn project_apps(&self, apps: Option<&[InstalledApp]>) -> Vec<String> {
         let owned;
         let apps = match apps { Some(a) => a, None => match self.installations.read() { Ok(s) => { owned = s.apps; &owned } Err(e) => return vec![e] } };
-        if !self.config.owns_settings() {
-            return if apps.is_empty() { Vec::new() } else { vec!["Update this computer’s box before using Marketplace apps.".into()] };
-        }
         let _ = kuvo_store::files::create_private_dirs(&self.installations.marketplace_dir);
         let Ok(_g) = OwnedLock::acquire(&self.projection_lock, Duration::from_secs(15)) else { return vec!["Couldn’t lock Marketplace app projection.".into()]; };
-        let settings = match self.config.read_settings() { SettingsRead::Ok(m) => m, SettingsRead::Problem(p) => return vec![p] };
-        let current = self.relay.lock().ok().and_then(|g| g.clone()).or_else(|| self.stored_relay());
+
+        // A private directory of connected apps for Kuvo's tool server. Even open apps go
+        // through Connections, so configured headers and resolved environment values stay here.
+        let mut wanted = Map::new();
+        if let Some(rel) = self.relay.lock().ok().and_then(|g| g.clone()) {
+            for app in apps {
+                let connection = (app.auth != "open").then(|| self.connection_details(app));
+                if connection.as_ref().is_none_or(|c| c.state == ConnectionState::Connected) {
+                    let signed_in_at = connection.and_then(|c| c.signed_in_at);
+                    wanted.insert(server_name(&app.id), json!({
+                        "type": "remote", "oauth": false,
+                        "url": format!("http://127.0.0.1:{}/marketplace/mcp/{}", rel.port, app.id),
+                        "headers": { "Authorization": format!("Bearer {}", app_key(&rel.key, app, signed_in_at)) }
+                    }));
+                }
+            }
+        }
+        let index = self.installations.marketplace_dir.join("mcp-tools-v1.json");
+        let content = serde_json::to_vec(&wanted).unwrap_or_default();
+        if fs::read(&index).ok().as_deref() != Some(content.as_slice())
+            && let Err(error) = kuvo_store::files::write_atomic(&index, &content)
+        {
+            return vec![format!("Couldn’t keep Marketplace tools: {error}")];
+        }
+
+        // Retire old settings projections once, deleting only entries we previously wrote
+        // (including an interrupted write). Never take over a server the user edited.
         let (before, pending) = fs::read_to_string(&self.app_index).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .map(|v| (v.get("before").and_then(Value::as_object).cloned().unwrap_or_default(), v.get("pending").and_then(Value::as_object).cloned().unwrap_or_default()))
             .unwrap_or_default();
-        let mut wanted = Map::new();
-        for app in apps {
-            if app.auth == "open" {
-                let mut entry = json!({ "type": "remote", "url": app.url, "oauth": false, "codemode": app.codemode.unwrap_or(false) });
-                if !app.headers.is_empty() { entry["headers"] = json!(app.headers); }
-                wanted.insert(server_name(&app.id), entry);
-            } else if let Some(rel) = &current && self.connection_state(app) == "ready" {
-                wanted.insert(server_name(&app.id), json!({ "type": "remote", "oauth": false, "codemode": app.codemode.unwrap_or(false), "url": format!("http://127.0.0.1:{}/marketplace/mcp/{}", rel.port, app.id), "headers": { "Authorization": format!("Bearer {}", app_key(&rel.key, app)) } }));
-            }
+        if before.is_empty() && pending.is_empty() {
+            return Vec::new();
         }
-        let same = |a: Option<&Value>, b: Option<&Value>| match (a, b) { (None, None) => true, (Some(x), Some(y)) => sorted_json(x) == sorted_json(y), _ => false };
-        let names: HashSet<String> = before.keys().chain(pending.keys()).chain(wanted.keys()).cloned().collect();
-        let (mut changes, mut problems) = (Vec::new(), Vec::new());
+        let settings = match self.config.read_settings() { SettingsRead::Ok(m) => m, SettingsRead::Problem(p) => return vec![p] };
+        let same = |a: Option<&Value>, b: Option<&Value>| a.zip(b).is_some_and(|(actual, recorded)|
+            kuvo_store::settings::marketplace_projection_matches(&self.config.home, actual, recorded));
+        let names: HashSet<String> = before.keys().chain(pending.keys()).cloned().collect();
+        let mut changes = Vec::new();
         for name in names {
             if !name.starts_with(MARKETPLACE_SERVER_PREFIX) { continue; }
-            let (was, val) = (map_value_at(&settings, &[SERVERS[0], SERVERS[1], &name]), wanted.get(&name));
-            if same(was, val) { continue; }
-            if was.is_some() && !same(was, before.get(&name)) && !same(was, pending.get(&name)) {
-                problems.push(format!("The MCP server {name} on this computer is already in use."));
-                wanted.shift_remove(&name);
-                continue;
-            }
-            changes.push(json!({ "path": [SERVERS[0], SERVERS[1], name], "value": val.cloned().unwrap_or(Value::Null), "was": was.cloned().unwrap_or(Value::Null) }));
-        }
-        if !changes.is_empty() {
-            let confirmed: Map<String, Value> = before.keys().chain(pending.keys()).filter_map(|n| {
-                let now = map_value_at(&settings, &[SERVERS[0], SERVERS[1], n])?;
-                (same(Some(now), before.get(n)) || same(Some(now), pending.get(n))).then(|| (n.clone(), now.clone()))
-            }).collect();
-            let _ = kuvo_store::files::write_atomic(&self.app_index, &serde_json::to_vec(&json!({ "before": confirmed, "pending": wanted })).unwrap_or_default());
-            if let SettingsChanged::Err { message, .. } = self.config.change_settings(&Value::Array(changes)) {
-                problems.push(message);
-                return problems;
+            let was = map_value_at(&settings, &[SERVERS[0], SERVERS[1], &name]);
+            if was.is_some() && (same(was, before.get(&name)) || same(was, pending.get(&name))) {
+                changes.push(json!({ "path": [SERVERS[0], SERVERS[1], name], "value": Value::Null, "was": was }));
             }
         }
-        if !pending.is_empty() || sorted_json(&Value::Object(wanted.clone())) != sorted_json(&Value::Object(before)) {
-            let _ = kuvo_store::files::write_atomic(&self.app_index, &serde_json::to_vec(&json!({ "before": wanted })).unwrap_or_default());
+        if !changes.is_empty()
+            && let SettingsChanged::Err { message, .. } = self.config.change_settings(&Value::Array(changes))
+        {
+            return vec![message];
         }
-        problems
+        if let Err(error) = kuvo_store::settings::retire_opencode_marketplace(&self.config.home, &before, &pending) {
+            return vec![format!("Couldn’t retire old Marketplace settings in OpenCode: {error}")];
+        }
+        if let Err(error) = kuvo_store::files::write_atomic(&self.app_index, b"{}") {
+            return vec![format!("Couldn’t retire old Marketplace settings: {error}")];
+        }
+        Vec::new()
     }
 
     pub async fn start_relay(self: &Arc<Self>) -> Result<RelayServer, std::io::Error> {
@@ -543,7 +605,7 @@ impl Connections {
         Ok(RelayServer { stop: Some(stop_tx), task })
     }
 
-    async fn handle_relay_request(&self, req: Request<Incoming>) -> Response<Full<Bytes>> {
+    async fn handle_relay_request(&self, req: Request<Incoming>) -> Response<RelayBody> {
         let Some(rec) = self.relay.lock().ok().and_then(|g| g.clone()) else {
             return plain(StatusCode::SERVICE_UNAVAILABLE, "This computer couldn’t load its Marketplace connections.");
         };
@@ -566,10 +628,14 @@ impl Connections {
             return plain(StatusCode::BAD_REQUEST, "The sign-in did not finish. Return to Kuvo Code.");
         }
         let Some(id) = path.strip_prefix("/marketplace/mcp/").filter(|s| !s.is_empty() && !s.contains('/')) else { return empty_status(StatusCode::NOT_FOUND); };
-        let Some(app) = self.installations.read().ok().and_then(|st| st.apps.into_iter().find(|a| a.id == id && a.auth != "open")) else { return empty_status(StatusCode::NOT_FOUND); };
-        let expected = format!("Bearer {}", app_key(&rec.key, &app));
+        let Some(app) = self.installations.read().ok().and_then(|st| st.apps.into_iter().find(|a| a.id == id)) else { return empty_status(StatusCode::NOT_FOUND); };
+        let connection = (app.auth != "open").then(|| self.connection_details(&app));
+        let signed_in_at = connection.as_ref().and_then(|c| c.signed_in_at);
+        let expected = format!("Bearer {}", app_key(&rec.key, &app, signed_in_at));
         let given = req.headers().get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
-        if !host_ok || query.is_some() || given.len() != expected.len() || given.as_bytes().ct_eq(expected.as_bytes()).unwrap_u8() != 1 {
+        let legacy = format!("Bearer {}", legacy_app_key(&rec.key, &app));
+        let matches = |key: &str| given.len() == key.len() && given.as_bytes().ct_eq(key.as_bytes()).unwrap_u8() == 1;
+        if !host_ok || query.is_some() || (!matches(&expected) && !matches(&legacy)) {
             return empty_status(StatusCode::NOT_FOUND);
         }
         let method = req.method().clone();
@@ -580,19 +646,31 @@ impl Connections {
         for n in ["accept", "content-type", "mcp-session-id", "mcp-protocol-version", "last-event-id"] {
             if let Some(v) = req.headers().get(n) { fwd.insert(n, v.clone()); }
         }
-        let Ok(token) = self.access(&app).await else { return plain(StatusCode::FORBIDDEN, "Connect this app in Marketplace or unlock this computer’s vault."); };
-        if let Ok(v) = HeaderValue::from_str(&format!("Bearer {token}")) { fwd.insert("authorization", v); }
-        let Ok(body) = req.into_body().collect().await.map(|c| c.to_bytes()) else { return empty_status(StatusCode::BAD_REQUEST); };
-        if body.len() > MAX_RELAY_BODY { return empty_status(StatusCode::PAYLOAD_TOO_LARGE); }
-        let mut up = self.client.request(method.clone(), &app.url).headers(fwd);
+        let token = if app.auth == "open" {
+            None
+        } else {
+            if connection.is_some_and(|c| c.state != ConnectionState::Connected) {
+                // A credential may have expired since the last projection.
+                let _ = self.project_apps(None);
+                return plain(StatusCode::FORBIDDEN, "Connect this app in Marketplace.");
+            }
+            let Ok(token) = self.access(&app, signed_in_at).await else { return plain(StatusCode::FORBIDDEN, "Connect this app in Marketplace or unlock this computer’s vault."); };
+            if let Ok(v) = HeaderValue::from_str(&format!("Bearer {token}")) { fwd.insert("authorization", v); }
+            Some(token)
+        };
+        let Ok(body) = Limited::new(req.into_body(), MAX_RELAY_BODY).collect().await.map(|c| c.to_bytes()) else { return empty_status(StatusCode::PAYLOAD_TOO_LARGE); };
+        let mut up = self.client.request(method.clone(), &app.url).headers(fwd).timeout(Duration::from_secs(300));
         if method == Method::POST { up = up.body(body); }
         let Ok(upstream) = up.send().await else { return plain(StatusCode::BAD_GATEWAY, "The app could not be reached."); };
         let status = upstream.status();
-        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) { self.set_refused(&app, &token,true); }
-        else if status.is_success() { self.set_refused(&app,&token,false); }
+        if let Some(token) = token {
+            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) { self.set_refused(&app, &token,true); }
+            else if status.is_success() { self.set_refused(&app,&token,false); }
+        }
         let kept_headers: Vec<_> = ["content-type", "mcp-session-id", "mcp-protocol-version"].into_iter()
             .filter_map(|n| Some((n, upstream.headers().get(n)?.clone()))).collect();
-        let mut resp = Response::new(Full::new(upstream.bytes().await.unwrap_or_default()));
+        let stream = upstream.bytes_stream().map_ok(Frame::data).map_err(std::io::Error::other);
+        let mut resp = Response::new(StreamBody::new(stream).boxed_unsync());
         *resp.status_mut() = status;
         for (n, v) in kept_headers { resp.headers_mut().insert(n, v); }
         resp
@@ -607,13 +685,13 @@ impl RelayServer {
     }
 }
 
-fn plain(status: StatusCode, text: &'static str) -> Response<Full<Bytes>> {
-    let mut r = Response::new(Full::new(Bytes::from_static(text.as_bytes())));
+fn plain(status: StatusCode, text: &'static str) -> Response<RelayBody> {
+    let mut r = Response::new(Full::new(Bytes::from_static(text.as_bytes())).map_err(|never| match never {}).boxed_unsync());
     *r.status_mut() = status;
     r.headers_mut().insert("content-type", HeaderValue::from_static("text/plain; charset=utf-8"));
     r
 }
-fn empty_status(status: StatusCode) -> Response<Full<Bytes>> { let mut r = Response::new(Full::new(Bytes::new())); *r.status_mut() = status; r }
+fn empty_status(status: StatusCode) -> Response<RelayBody> { let mut r = Response::new(Full::new(Bytes::new()).map_err(|never| match never {}).boxed_unsync()); *r.status_mut() = status; r }
 pub(crate) fn is_cred_name(name: &str) -> bool {
     name.strip_prefix("Marketplace · ").and_then(|r| r.rsplit_once(" · ")).is_some_and(|(id, h)| {
         !id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')

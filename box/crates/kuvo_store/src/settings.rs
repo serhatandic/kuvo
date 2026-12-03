@@ -6,7 +6,7 @@ use crate::{files, locks::OwnedLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
     time::Duration,
@@ -387,13 +387,38 @@ pub fn project_opencode(home: &Path) -> io::Result<()> {
     let projected = home.join("box/opencode-projected-v1");
     let mut fields = read_opencode(&file)?.unwrap_or_default();
     let mut comments = read_opencode(&jsonc)?;
+    // Keep native MCPs added after the migration. An earlier projection owned its
+    // names, not every server in OpenCode's settings. Track only those names, not keys.
+    let projected_mcp = home.join("box/opencode-projected-mcp-v1.json");
+    let names: BTreeSet<String> = settings.get("mcp").and_then(|m| m["servers"].as_object())
+        .into_iter().flat_map(|servers| servers.keys().cloned()).collect();
+    let before: BTreeSet<String> = files::read(&projected_mcp)?
+        .map(|bytes| serde_json::from_slice(&bytes).map_err(io::Error::other))
+        .transpose()?.unwrap_or_else(|| names.clone());
+    let independent_in = |layer: &Map<String, Value>| -> Map<String, Value> {
+        layer.get("mcp").and_then(|m| m["servers"].as_object()).into_iter()
+            .flat_map(|servers| servers.iter().filter(|(name, _)| !before.contains(*name) && !names.contains(*name)))
+            .map(|(name, server)| (name.clone(), server.clone())).collect()
+    };
+    let independent = independent_in(&fields);
+    if !independent.is_empty() {
+        let mcp = settings.entry("mcp").or_insert_with(|| serde_json::json!({"servers": {}}));
+        if let Some(mcp) = mcp.as_object_mut() {
+            let servers = mcp.entry("servers").or_insert_with(|| Value::Object(Map::new()));
+            if let Some(servers) = servers.as_object_mut() { servers.extend(independent); }
+        }
+    }
     let belongs_to_kuvo = |key: &str| SHARED.contains(&key) || KUVO_ONLY.contains(&key) || (managed_agents && key == "agent");
-    // The JSONC layer used to override the JSON layer. Strip its migrated
-    // shared fields as well, so removed MCP servers and rules cannot return.
+    // The JSONC layer used to override the JSON layer. Strip its migrated shared fields
+    // as well, without moving new, independent native entries into another file.
     if let Some(layer) = comments.as_mut() {
-        let before = layer.len();
+        let original = layer.clone();
+        let independent = independent_in(layer);
         layer.retain(|key, _| !belongs_to_kuvo(key));
-        if layer.len() != before {
+        if !independent.is_empty() {
+            layer.insert("mcp".into(), serde_json::json!({"servers": independent}));
+        }
+        if *layer != original {
             save_opencode(&jsonc, layer)?;
         }
     }
@@ -413,7 +438,41 @@ pub fn project_opencode(home: &Path) -> io::Result<()> {
         }
     }
     save_opencode(&file, &fields)?;
+    files::write_atomic(&projected_mcp, &serde_json::to_vec(&names).map_err(io::Error::other)?)?;
     files::write_atomic(&projected, b"")
+}
+
+/// Exact ownership of a former Marketplace projection, including the same
+/// entry after shared-setting migration or OpenCode launch resolved file paths.
+pub fn marketplace_projection_matches(home: &Path, actual: &Value, recorded: &Value) -> bool {
+    if actual == recorded { return true; }
+    for folder in [home.join("box"), home.join("config/opencode")] {
+        let mut entry = Map::from_iter([("entry".into(), recorded.clone())]);
+        absolutize(&mut entry, &folder);
+        if &entry["entry"] == actual { return true; }
+    }
+    false
+}
+
+/// A release used to project Marketplace apps into OpenCode's own settings.
+/// Remove only exact entries that release recorded as its own.
+pub fn retire_opencode_marketplace(home: &Path, before: &Map<String, Value>, pending: &Map<String, Value>) -> io::Result<()> {
+    let file = desktop_file(home);
+    for file in [file.clone(), file.with_extension("jsonc")] {
+        let Some(mut fields) = read_opencode(&file)? else { continue; };
+        let Some(servers) = fields.get_mut("mcp").and_then(|m| m["servers"].as_object_mut()) else { continue; };
+        let count = servers.len();
+        servers.retain(|name, value| !name.starts_with("marketplace-") || ![before, pending].into_iter()
+            .any(|entries| entries.get(name).is_some_and(|entry| marketplace_projection_matches(home, value, entry))));
+        if servers.len() != count { save_opencode(&file, &fields)?; }
+    }
+    let projected = home.join("box/opencode-projected-mcp-v1.json");
+    if let Some(bytes) = files::read(&projected)? {
+        let mut names: BTreeSet<String> = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        names.retain(|name| !name.starts_with("marketplace-") || (!before.contains_key(name) && !pending.contains_key(name)));
+        files::write_atomic(&projected, &serde_json::to_vec(&names).map_err(io::Error::other)?)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn read_opencode(file: &Path) -> io::Result<Option<Map<String, Value>>> {
