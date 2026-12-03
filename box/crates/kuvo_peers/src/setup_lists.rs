@@ -959,7 +959,7 @@ impl Resident {
                 _ = heartbeat.tick(), if self.view.relay_connected && !self.view.roster.members.is_empty() => {
                     // Existing peers age out their copies; retain the wire heartbeat, never a
                     // three-second scan. Local changes and move files publish immediately.
-                    if let Some(publisher) = &mut publisher { publisher.request(self.view.clone(), clock(), Refresh::None); }
+                    if let Some(publisher) = &mut publisher { publisher.request(self.view.clone(), clock(), Refresh::Heartbeat); }
                     beat = true;
                 },
             }

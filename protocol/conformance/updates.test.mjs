@@ -2776,6 +2776,9 @@ test("Rust prepares its target without changing the selected release and its kee
   assert.deepEqual(fs.readdirSync(env.TMPDIR).sort(), tempEntries);
 });
 
+const staleReleaseTestMs = failoverTestMs + 150_000 + 90_000;
+test("a returning computer refreshes stale release announcements while ordinary mail gets through", { timeout: staleReleaseTestMs }, t => fleetRun(t, { staleReleaseFacts: true, shellKeepers: true }));
+test("the updated main catches up a returning older release after its first announcements are lost", { timeout: staleReleaseTestMs }, t => fleetRun(t, { staleReleaseFacts: true, olderStaleReceiver: true, shellKeepers: true }));
 test("the shell keepers wait for a preparing member, then an offline computer catches up", { timeout: failoverTestMs }, t => fleetRun(t, { shellKeepers: true }));
 test("a new main finishes a prepared release after the old main goes away", { timeout: failoverTestMs }, t => fleetRun(t, { failover: true }));
 async function referenceMailCodec(t) {
@@ -3226,12 +3229,17 @@ if [ -e "$KUVO_FIXTURE_CLOCK" ]; then echo 1121; else touch "$KUVO_FIXTURE_CLOCK
   }
 });
 
-async function fleetRun(t, { failover, returningTypescript, shellKeepers, bridgeBeta, expectRefusal, aheadMember, stageDeadline, pullProgress, secondSource, mainAway, memberFeed }) {
+async function fleetRun(t, { failover, returningTypescript, shellKeepers, bridgeBeta, expectRefusal, aheadMember, stageDeadline, pullProgress, secondSource, mainAway, memberFeed, staleReleaseFacts, olderStaleReceiver }) {
   const binary = boxBinary();
   const windows = process.platform === "win32";
   if (binary.typescript || (windows && !failover && !aheadMember)) {
     return t.skip("This fixture needs the corresponding Rust keeper.");
   }
+  if (staleReleaseFacts && !fs.existsSync(fileURLToPath(new URL("../../box/dist/kuvo-link.js", import.meta.url)))) {
+    return t.skip("Uses the reference wire decoder to drop only the release announcements.");
+  }
+  const olderReceiver = olderStaleReceiver && process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+  if (olderStaleReceiver && !olderReceiver) return t.skip("Supply the previous Rust executable.");
   const deployed = bridgeBeta || expectRefusal;
   const typescript = deployed ? process.env.KUVO_CONFORMANCE_DEPLOYED_TS_BIN : process.env.KUVO_CONFORMANCE_TS_BIN;
   const previousKeeper = deployed && process.env.KUVO_CONFORMANCE_DEPLOYED_TS_KEEPER;
@@ -3390,7 +3398,8 @@ async function fleetRun(t, { failover, returningTypescript, shellKeepers, bridge
     ...(memberFeed && { KUVO_TEST_MEMBER_FEED_WAIT: "0" }),
   });
   const legacy = peer => returningTypescript && peer === away;
-  const versionBefore = peer => legacy(peer) && previousVersion ? previousVersion : "0.8.0-beta.1";
+  const versionBefore = peer => legacy(peer) && previousVersion ? previousVersion
+    : peer === away && olderReceiver ? "0.8.0-beta.57" : "0.8.0-beta.1";
   const holders = aheadMember ? (secondSource ? [member, away] : [member]) : [];
   const initial = peer => holders.includes(peer) ? selected : `versions/${versionBefore(peer)}-000000000000/bin`;
   const shell = peer => shellKeepers || legacy(peer);
@@ -3467,7 +3476,8 @@ Buffer.from = function (value, encoding, ...args) {
       write(path.join(folder, "boxes.json"), encode(signedTarget()));
       write(path.join(folder, "pack"), pack);
     } else {
-      write(path.join(peer.home, bin, program), executable, { mode: 0o700 });
+      write(path.join(peer.home, bin, program), peer === away && olderReceiver
+        ? fs.readFileSync(olderReceiver) : executable, { mode: 0o700 });
       write(path.join(peer.home, bin, "..", "box.json"), encode({
         kuvo: "box/1", version: versionBefore(peer), launch: "rust", engine: body.engine,
       }));
@@ -3823,6 +3833,43 @@ Buffer.from = function (value, encoding, ...args) {
     };
     retryDownload = Boolean(shellKeepers);
     peerOnly = Boolean(failover || returningTypescript);
+    // The returning computer has its last complete directory, but the relay lost
+    // unsolicited version announcements around the switch. Normal authenticated
+    // mail still passes. Lose the initial burst and a normal activity heartbeat,
+    // then restore all delivery and require automatic release discovery.
+    let staleFacts;
+    if (staleReleaseFacts) {
+      const { openOneWay, readFrame, Frame } = await referenceMailCodec(t);
+      const link = peer => readJSON(path.join(peer.home, "run/link.json"));
+      const local = link(away), owner = link(main);
+      const address = identity => relayAddress(Buffer.from(identity.secret, "base64url"));
+      const message = (packet, from, to) => {
+        const frame = readFrame(packet.payload);
+        if (frame?.kind !== Frame.mail) return {};
+        return JSON.parse(openOneWay(frame.body, Buffer.from(to.key, "base64url"),
+          Buffer.from(linkPublic(from.key), "base64url")).payload);
+      };
+      const ownerKey = linkPublic(owner.key);
+      const kept = path.join(away.home, "run/peer-agents.json");
+      const oldAt = Date.now() - 60 * 60_000;
+      const copies = Object.fromEntries([main, member].map(peer => [linkPublic(link(peer).key), {
+        at: oldAt, heard: oldAt, list: [], computer: { kuvo: versionBefore(peer), releaseTarget: target },
+      }]));
+      write(kept, encode(copies));
+      staleFacts = { dropping: true, dropped: 0, oldAt, kept, ownerKey, activity: new Set() };
+      for (const peer of [main, member]) {
+        const from = link(peer);
+        t.after(relay.intercept(address(from), address(local), packet => {
+          const value = message(packet, from, local);
+          if (peer === main && Number.isFinite(value.activity?.at)) staleFacts.activity.add(value.activity.at);
+          if (value.agents?.computer?.kuvo === version && staleFacts.dropping) {
+            staleFacts.dropped++;
+            return true;
+          }
+          return false;
+        }));
+      }
+    }
     const bridgeBin = bridgeBeta ? `versions/${bridgeVersion}-${bridgeHash.slice(0, 12)}/bin` : undefined;
     const placement = () => runsOn(readJSON(path.join(leader.home, "run/serve.json")));
     if (bridgeBin) {
@@ -3874,6 +3921,28 @@ Buffer.from = function (value, encoding, ...args) {
       }
     } else {
       comeBack();
+    }
+    if (staleFacts) {
+      const reaches = async (computer, name) => {
+        try {
+          const answer = await request(readJSON(path.join(computer.home, "run/serve.json")), "GET", "kuvo/computers");
+          return answer.json.computers.find(row => row.name === name)?.reach === "connected";
+        } catch { return false; }
+      };
+      await until(async () => {
+        const said = readJSON(staleFacts.kept)[staleFacts.ownerKey];
+        return said?.heard > staleFacts.oldAt && said.at === staleFacts.oldAt
+          && said.computer.kuvo === versionBefore(main) && staleFacts.dropped > 0
+          && Math.max(...staleFacts.activity) - Math.min(...staleFacts.activity) >= 30_000
+          && await reaches(away, "Studio") && await reaches(main, "Away");
+      }, "ordinary mail must make both computers connected without refreshing the old version facts", 150000);
+      assert.equal(active(away), initial(away));
+      assert.equal(fs.existsSync(path.join(away.home, "run/fleet-ready.json")), false);
+      staleFacts.dropping = false;
+      await until(() => {
+        const said = readJSON(staleFacts.kept)[staleFacts.ownerKey]?.computer;
+        return said?.kuvo === version && said.installedSha256 === hash;
+      }, "the connected computer must hear the main's signed release again without a user action", 90000);
     }
     const refused = () => {
       const cannot = path.join(away.home, "run/fleet-cannot.json");

@@ -1,6 +1,8 @@
 //! Publishing this computer's lists to the others, and taking theirs.
 use super::*;
 
+const ANNOUNCEMENT_REFRESH: Millis = 10 * 60_000;
+
 #[derive(Default)]
 pub(super) struct Received {
     pub(super) refresh: Option<ComputerKey>,
@@ -15,6 +17,7 @@ pub(super) struct Received {
 
 pub(super) enum Refresh {
     None,
+    Heartbeat,
     Ack,
     Moves,
     All,
@@ -30,6 +33,7 @@ pub(super) enum Refresh {
 pub(super) struct RefreshBatch {
     pub(super) disconnected: bool,
     pub(super) plain: bool,
+    pub(super) heartbeat: bool,
     pub(super) moves: bool,
     pub(super) all: bool,
     pub(super) peers: BTreeMap<ComputerKey, bool>,
@@ -40,6 +44,10 @@ impl RefreshBatch {
     pub(super) fn merge(&mut self, refresh: Refresh) {
         match refresh {
             Refresh::None => self.plain = true,
+            Refresh::Heartbeat => {
+                self.plain = true;
+                self.heartbeat = true;
+            }
             Refresh::Ack => {},
             Refresh::Moves => self.moves = true,
             Refresh::All => self.all = true,
@@ -63,6 +71,12 @@ pub(super) struct PendingPublication {
     pub(super) view: View,
     pub(super) now: Millis,
     pub(super) refresh: RefreshBatch,
+}
+
+struct ToldAnnouncement {
+    digest: [u8; 32],
+    at: Millis,
+    sessions: Arc<BTreeSet<String>>,
 }
 
 pub(super) struct Publisher {
@@ -191,13 +205,13 @@ impl Publisher {
     }
 }
 
-pub(super) async fn publish_round(
+async fn publish_round(
     relay: &relay::Sender,
     view: View,
     now: Millis,
     refresh: RefreshBatch,
     previous: &mut BTreeMap<(ComputerKey, &'static str), ([u8; 32], Millis)>,
-    announcements: &mut BTreeMap<ComputerKey, ([u8; 32], Millis)>,
+    announcements: &mut BTreeMap<ComputerKey, ToldAnnouncement>,
     deltas: &mut BTreeMap<ComputerKey, delta::SendState>,
     sent_agents: &watch::Sender<AgentMail>,
     digests: &mut HashMap<String, String>,
@@ -260,12 +274,6 @@ pub(super) async fn publish_round(
     let owns: String = owned.iter().map(|id| digests[*id].as_str()).collect();
     let features = view.features();
     let agents = if ready { view.announced_agents() } else { Vec::new() };
-    let sessions = Arc::new(
-        agents
-            .iter()
-            .map(|agent| agent.session.clone())
-            .collect::<BTreeSet<_>>(),
-    );
     let mut active = view.at_work();
     let working = active.len();
     active.truncate(20);
@@ -335,18 +343,54 @@ pub(super) async fn publish_round(
             continue;
         };
         let forced = refresh.forced(&peer.key);
-        let known = view.announced.get(&encode(&peer.key));
+        let peer_id = encode(&peer.key);
+        let known = view.announced.get(&peer_id);
         let (state, announcement_digest) = bridge
             .as_ref()
             .filter(|(bridge, _)| bridge.recipients.contains(&peer.key))
             .map_or(&current, |(_, offer)| offer);
         let before = announcements.get(&peer.key);
+        // A successfully queued announcement is not a delivery receipt. Ordinary
+        // authenticated mail renews reach, not the version facts we last heard.
+        // Ask independently of the outgoing directory digest, and keep telling
+        // a lagging computer the main's signed choice until it has caught up.
+        // The existing minute heartbeat bounds retries without a new timer.
+        let stale = known.is_none_or(|entry| {
+            entry.received_at.is_none_or(|at| {
+                !(0..ANNOUNCEMENT_REFRESH).contains(&now.saturating_sub(at))
+            })
+        });
+        if refresh.heartbeat && stale {
+            let _ = relay
+                .mail(host.clone(), envelope(json!({"at": now, "ask": "agents"})))
+                .await;
+        }
+        let computer = &state["computer"];
+        let main_release = view.roster.main.is_some()
+            && view.roster.here == view.roster.main
+            && (computer["runningManifest"].is_string() || computer["releaseManifest"].is_string());
+        // Use the fleet's signed-pack comparison (including another build
+        // with the same version name), not a second version ordering rule.
+        let behind = main_release
+            && !matches!(view.update.peer_rows.get(&peer.key), Some(FleetRow::UpToDate(_)));
+        let reachable = !view.reach.peer_is_away(
+            &peer_id, known.and_then(|entry| entry.heard), now,
+        );
+        let repeat_release = refresh.heartbeat && reachable && (stale || behind);
         if forced
-            || before.is_none_or(|(digest, at)| {
-                digest != announcement_digest || now.saturating_sub(*at) >= 600_000
+            || repeat_release
+            || before.is_none_or(|sent| {
+                &sent.digest != announcement_digest
+                    || now.saturating_sub(sent.at) >= ANNOUNCEMENT_REFRESH
             })
         {
-            let at = before.map_or(now, |(_, before)| now.max(before.saturating_add(1)));
+            let at = before.map_or(now, |sent| now.max(sent.at.saturating_add(1)));
+            let state = fit_announcement(state.clone());
+            let sessions = Arc::new(
+                state["list"].as_array().into_iter().flatten()
+                    .filter_map(|agent| agent["session"].as_str().map(str::to_owned))
+                    .collect(),
+            );
             let mut fields = json!({"at": now, "agents": state});
             fields["agents"]["at"] = json!(at);
             if refresh.all || refresh.reach.contains(&peer.key)
@@ -354,16 +398,26 @@ pub(super) async fn publish_round(
             {
                 fields["ask"] = json!("agents");
             }
-            if relay.mail(host.clone(), envelope(fields)).await.is_ok() {
-                announcements.insert(peer.key, (*announcement_digest, at));
+            match relay.mail(host.clone(), envelope(fields)).await {
+                Ok(()) => {
+                    announcements.insert(peer.key, ToldAnnouncement {
+                        digest: *announcement_digest, at, sessions,
+                    });
+                }
+                // A local envelope failure is different from a disconnected
+                // relay: report it rather than silently losing release facts.
+                Err(relay::Error::Mail(error)) => {
+                    eprintln!("Announcing this computer to {}: {error}", peer.name);
+                }
+                Err(_) => {}
             }
         }
-        if announcements
+        if let Some(told) = announcements
             .get(&peer.key)
-            .is_some_and(|(digest, _)| digest == announcement_digest)
+            .filter(|told| &told.digest == announcement_digest)
         {
             let sent = SentAgents {
-                sessions: sessions.clone(),
+                sessions: told.sessions.clone(),
                 complete: lists.is_some(),
                 work_ready: view.local_work_admitted(),
             };
@@ -473,6 +527,61 @@ pub(super) async fn publish_round(
             ).await;
         }
     }
+}
+
+/// The release facts must not disappear because the other fields in the
+/// directory exceed the relay's single-mail limit. As in the earlier box,
+/// send fewer directory entries (then fewer ownership digests) if needed.
+/// Budget for timestamps and a possible request as well as the state itself.
+fn fit_announcement(mut state: Value) -> Value {
+    let fits = |state: &Value| {
+        envelope(json!({"at": i64::MAX, "ask": "agents", "agents": state}))
+            .encode().len() <= MAX_PLAINTEXT - 32
+    };
+    if fits(&state) {
+        return state;
+    }
+    // A question's summary can be longer than a mail by itself. Keep its
+    // session and count, rather than losing every directory entry to it.
+    if let Some(asking) = state["computer"]["asking"].as_array_mut() {
+        for row in asking {
+            if row["asks"].as_str().is_some_and(|text| text.len() > 2_048)
+                && let Some(fields) = row.as_object_mut()
+            {
+                fields.remove("asks");
+            }
+        }
+    }
+    if fits(&state) {
+        return state;
+    }
+    while let Some(list) = state.get_mut("list").and_then(Value::as_array_mut) {
+        if list.is_empty() {
+            break;
+        }
+        list.truncate(list.len() / 2);
+        if fits(&state) {
+            return state;
+        }
+    }
+    while let Some(owns) = state.get("owns").and_then(Value::as_str) {
+        if owns.is_empty() {
+            break;
+        }
+        // Each ownership digest has six ASCII bytes.
+        let half = owns[..(owns.len() / 12 * 6)].to_owned();
+        state["owns"] = half.into();
+        if fits(&state) {
+            return state;
+        }
+    }
+    // Keep the counts and signed facts if the optional detail still will
+    // not fit (for example, many questions with long summaries).
+    if let Some(computer) = state["computer"].as_object_mut() {
+        computer.remove("asking");
+        computer.remove("atWork");
+    }
+    state
 }
 
 pub(super) struct Publication {
