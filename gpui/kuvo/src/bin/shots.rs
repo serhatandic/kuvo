@@ -858,6 +858,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-yours-panel", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_panel) },
     Screen { slug: "settings-yours-general", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_general) },
     Screen { slug: "settings-yours-shortcuts", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts) },
+    Screen { slug: "settings-yours-shortcuts-all", width: 1280., height: 2950., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts) },
+    Screen { slug: "settings-yours-shortcuts-search", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts_search) },
+    Screen { slug: "settings-yours-shortcuts-none", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts_none) },
     Screen { slug: "settings-yours-notifications", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_notifications) },
     Screen { slug: "settings-yours-appearance", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_appearance) },
     // Text size (`-small`, `-larger`: the smallest and largest), in Settings and in a
@@ -5928,6 +5931,14 @@ fn yours_panel(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
 }
 
 fn yours_shortcuts(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "yours/shortcuts", window, cx); }
+fn yours_shortcuts_search(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "yours/shortcuts", window, cx);
+    view.update(cx, |view, cx| view.search_shortcuts("model", cx));
+}
+fn yours_shortcuts_none(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "yours/shortcuts", window, cx);
+    view.update(cx, |view, cx| view.search_shortcuts("zoom", cx));
+}
 
 fn help_menu(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { w.toggle_help_menu(window, cx); }
 fn whats_new(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { w.show_whats_new(cx); }

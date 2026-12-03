@@ -1233,6 +1233,7 @@ fn panel_start_is_kept_and_used_when_the_workspace_panel_opens(cx: &mut TestAppC
 fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let (_workspace, cx) = open(cx, &path);
+    use kuvo::settings::keyboard::Keys;
     let shortcuts = cx.update(|_, cx| {
         let shortcuts = kuvo::settings::shortcuts::read(cx);
         let keymap = cx.key_bindings();
@@ -1248,29 +1249,46 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
         }
         shortcuts
     });
-    assert_eq!(kuvo::settings::shortcuts::description("Workspace && !KuvoTextField"), "Outside text fields");
-    assert_eq!(kuvo::settings::shortcuts::description("Sidebar > KuvoTextField"), "Sidebar");
+    assert!(shortcuts.iter().all(|row| kuvo::settings::keyboard::is_group(&row.area)), "{shortcuts:?}");
     assert!(shortcuts.iter().any(|row| row.title == "Show or hide the sidebar" && row.keys == "⌘B"));
     // Keys as a Mac's menus write them (#5210): glyphs, never a word for a key that has one, and
     // never a glyph that reads as an icon.
     let stroke = |keys: &'static str| kuvo::settings::shortcuts::glyphs(&gpui::Keystroke::parse(keys).unwrap());
-    assert_eq!([stroke("cmd-enter"), stroke("enter"), stroke("escape"), stroke("cmd-shift-k"), stroke("alt-left")], ["⌘⏎", "⏎", "esc", "⇧⌘K", "⌥←"]);
-    assert!(shortcuts.iter().all(|row| !row.keys.contains("enter") && !row.keys.contains('⎋')), "{shortcuts:?}");
-    // One line for the same keys doing the same in several places, naming each.
-    let lines = kuvo::settings::keyboard(&shortcuts, "");
-    for (n, line) in lines.iter().enumerate() {
-        assert!(!lines[n + 1..].iter().any(|other| other.title == line.title && other.keys == line.keys), "{line:?} twice");
+    assert_eq!([stroke("cmd-enter"), stroke("enter"), stroke("escape"), stroke("cmd-shift-k"), stroke("alt-left")], ["⌘↩", "↩", "esc", "⇧⌘K", "⌥←"]);
+    assert!(shortcuts.iter().all(|row| !row.keys.contains("enter") && !row.keys.contains('⎋') && !row.keys.contains('⏎')), "{shortcuts:?}");
+    // The keymap in the order it registers, never sorted by title.
+    assert_ne!(shortcuts.iter().map(|row| &row.title).collect::<Vec<_>>(), { let mut sorted = shortcuts.iter().map(|row| &row.title).collect::<Vec<_>>(); sorted.sort(); sorted });
+    // Cards by place, with a numbered run, alternatives and a previous / next pair each one row.
+    let groups = kuvo::settings::keyboard::groups(&shortcuts, "");
+    let titles = groups.iter().map(|group| group.title.as_str()).collect::<Vec<_>>();
+    assert_eq!(titles, ["General", "Going places", "Writing a message", "Model picker", "Sidebar & sessions", "Work Queue", "Changes & Files"]);
+    let rows = |group: &str| groups.iter().find(|each| each.title == group).unwrap().rows.clone();
+    let picker = rows("Model picker");
+    assert!(picker.iter().any(|row| row.title == "Choose model 1–9" && row.keys == Keys::Range("⌘1".into(), "⌘9".into())), "{picker:?}");
+    assert!(picker.iter().any(|row| row.title == "Previous / next model" && row.keys == Keys::Pair("↑".into(), "↓".into())), "{picker:?}");
+    assert!(picker.iter().all(|row| row.place.is_none()), "{picker:?}");
+    let writing = rows("Writing a message");
+    assert!(writing.iter().any(|row| row.title == "Choose suggestion" && row.keys == Keys::Or(vec!["⇥".into(), "↩".into()]) && row.place.as_deref() == Some("Suggestions open")), "{writing:?}");
+    // Rows that work wherever their group does come before those that need more.
+    for group in &groups {
+        let first_placed = group.rows.iter().position(|row| row.place.is_some()).unwrap_or(group.rows.len());
+        assert!(group.rows[first_placed..].iter().all(|row| row.place.is_some()), "{group:?}");
     }
-    assert!(lines.len() < shortcuts.len());
-    assert!(lines.iter().any(|line| line.place.contains(" · ")), "{lines:?}");
+    assert!(groups.iter().map(|group| group.rows.len()).sum::<usize>() < shortcuts.len());
+    // Search keeps only what it finds, within its groups, by what it does, where or its keys.
+    let found = kuvo::settings::keyboard::groups(&shortcuts, "model 3");
+    assert_eq!(found.iter().map(|group| group.title.as_str()).collect::<Vec<_>>(), ["Model picker"]);
+    assert!(found[0].rows.iter().all(|row| row.title == "Choose model 1–9"), "{found:?}");
+    assert!(kuvo::settings::keyboard::groups(&shortcuts, "⌘b").iter().any(|group| group.rows.iter().any(|row| row.title == "Show or hide the sidebar")));
+    assert!(kuvo::settings::keyboard::groups(&shortcuts, "zzz").is_empty());
     click(cx, "rail-settings");
     click(cx, "setting-shortcuts");
-    // The search on the page itself, then one flat list: no card round it, no groups.
+    // The search on the page itself, then a card for each group.
     assert!(shown(cx, "row-shortcut-search") && shown(cx, "row-shortcut-0"));
     click(cx, "row-shortcut-search-field");
     cx.simulate_input("zz-no-such-shortcut");
     cx.run_until_parked();
-    assert!(!shown(cx, "row-shortcut-0"));
+    assert!(!shown(cx, "row-shortcut-0") && shown(cx, "shortcuts-empty"));
 }
 
 #[test]

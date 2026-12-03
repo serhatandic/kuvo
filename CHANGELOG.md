@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Settings › Keyboard groups the shortcuts into cards by where they work, with each key drawn as its own keycap, similar shortcuts shown together (such as “Choose model 1–9”), and search that hides groups with no match.
 - Each computer can automatically archive inactive conversations or conversations whose pull request has merged, when enabled in settings.
 - Session pull request information includes the target branch, names of failing and running checks, and review details.
 

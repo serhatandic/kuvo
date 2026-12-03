@@ -138,7 +138,7 @@ impl SettingsView {
                 .when(!words.is_empty(), |d| d.child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words)))
                 .into_any_element(),
             Item::Row { row, first, last } => self.row(*row, first, last, cx),
-            Item::Keys(shortcut) => keys_line(shortcut, cx),
+            Item::Keys { row, first, last } => super::keyboard::line(row, first, last, cx),
             Item::Note { key, words, busy: true, .. } => {
                 let first = self.items.iter().find_map(|item| match item { Item::Note { key, busy: true, .. } => Some(key), _ => None });
                 if first == Some(&key) {
@@ -1216,26 +1216,6 @@ fn computer_head(head: super::Head, computer: Option<String>, cx: &mut Context<S
                 .when(!kind.is_empty(), |d| d.child(div().debug_selector(|| "settings-computer-kind".into()).text_ui(TypeSize::Body).text_color(c.text_faint).child(format!("· {kind}")))),
         )
         .child(div().debug_selector(|| "settings-tabs".into()).flex().flex_wrap().gap(space::S1).border_b_1().border_color(c.border).children(tabs))
-        .into_any_element()
-}
-
-/// One of Keyboard's bindings as a dense line of the flat list: what it does, where, and its
-/// keys, each keystroke a cap of glyphs.
-fn keys_line(shortcut: super::rows::Shortcut, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    let super::rows::Shortcut { key, title, place, keys } = shortcut;
-    let caps = keys.into_iter().map(|keys| kuvo_ui::button::keycap(keys.into(), c.border_strong, c.text_muted));
-    div()
-        .debug_selector(move || key)
-        .h(px(32.))
-        .flex()
-        .items_center()
-        .gap(space::S3)
-        .border_b_1()
-        .border_color(c.border)
-        .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).text_color(c.text).child(title))
-        .child(div().w(px(200.)).flex_none().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(place))
-        .child(div().w(px(140.)).flex_none().flex().justify_end().gap(space::S1).children(caps))
         .into_any_element()
 }
 
