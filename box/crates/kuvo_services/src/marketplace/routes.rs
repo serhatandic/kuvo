@@ -191,6 +191,16 @@ impl MarketplaceService {
         self.installations.read().map_err(|e| no(502, &e))
     }
 
+    /// The help tool reads only the locally known installation list and connection
+    /// states. It does not refresh, project credentials, or forward a desktop route.
+    pub(crate) fn help_apps(&self) -> Option<Vec<Value>> {
+        let state = self.read_state().ok()?;
+        Some(state.apps.iter().map(|app| json!({
+            "name": app.title,
+            "connection": self.connections.connection_state(app),
+        })).collect())
+    }
+
     fn files_on_this_box(&self, id: &str) -> bool {
         let folder = self.skills.skills_dir.join(id);
         folder.exists() && !folder.join(MARKETPLACE_SKILL).exists()
