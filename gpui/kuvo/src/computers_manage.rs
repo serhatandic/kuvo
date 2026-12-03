@@ -343,7 +343,12 @@ impl ComputersView {
                 }
             }))
             .into_any_element();
-        Some(crate::settings::page::sheet(card, cx))
+        let dismiss = crate::overlay::closing(cx, |this: &mut Self, _, cx| {
+            if this.sheet_busy.is_none() {
+                this.close_sheet(cx);
+            }
+        });
+        Some(crate::settings::page::sheet(card, dismiss, cx))
     }
 
     fn sheet_frame(&self, width: f32, cx: &Context<Self>) -> gpui::Div {

@@ -42,7 +42,7 @@ pub const YOURS: &[Listed] = &[
     listed("shortcuts", "Keyboard", IconName::Grid, "", "keys shortcuts"),
     listed("privacy", "Privacy", IconName::Eye, "", "crash reports anonymous usage analytics"),
     listed("updates", "Updates", IconName::Refresh, "", "version beta check new release automatic download install sparkle"),
-    listed("agents", "Agents", IconName::Bot, "", "instructions every session rules use the work queue items status"),
+    listed("agents", "Agents", IconName::Bot, "", "instructions every session rules use the work queue items status archive inactive merged pull request"),
 ];
 
 /// A computer's sections the desktop app still draws itself, from routes it knows one by one.
@@ -449,6 +449,10 @@ pub struct YoursFacts<'a> {
     pub analytics: &'a Reading<kuvo_box::settings::Analytics>,
     /// The Work Queue's choices, as the window's computer has them.
     pub queue_preferences: &'a Reading<kuvo_box::work_queue::QueuePreferences>,
+    /// The sessions' archive choices, as the window's computer has them.
+    pub archive: &'a Reading<UsageSettings>,
+    /// Rows with a change on its way, by key.
+    pub busy: &'a [(String, String)],
     /// The editors on this Mac General offers.
     pub editors: &'a [crate::yours::editors::Editor],
     pub shortcuts: &'a [super::shortcuts::Shortcut],
@@ -539,7 +543,11 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                 Block::Group("Show in Sidebar".into(), "A hidden one still opens from its keyboard shortcut.".into(), areas),
             ]
         }
-        "agents" => work_queue(facts.queue_preferences),
+        "agents" => {
+            let mut blocks = work_queue(facts.queue_preferences);
+            blocks.extend(auto_archive(facts.archive, facts.busy));
+            blocks
+        }
         "shortcuts" => shortcuts(facts),
         "updates" => updates(facts),
         "privacy" => {
@@ -605,6 +613,41 @@ fn work_queue(preferences: &Reading<kuvo_box::work_queue::QueuePreferences>) -> 
         Reading::NotYet => return Vec::new(),
     };
     vec![Block::Group("Work Queue".into(), String::new(), vec![row])]
+}
+
+/// Sessions archived by themselves, for all your computers: after N days without activity, or once
+/// their pull request is merged. Never one that's working, asking, queued or pinned. Not drawn
+/// until read; why it couldn't be, if it couldn't.
+fn auto_archive(archive: &Reading<UsageSettings>, busy: &[(String, String)]) -> Option<Block> {
+    let archive = match archive {
+        Reading::Ready(archive) => archive,
+        Reading::NotYet => return None,
+        failed @ Reading::Failed(_) => return unread(failed, "note-auto-archive", "auto-archive"),
+    };
+    let working = |key: &str| busy.iter().find(|(busy, _)| busy == key).map(|(_, words)| Control::Busy(words.clone()));
+    let waiting = busy.iter().any(|(busy, _)| busy.starts_with("auto-archive-"));
+    let days = archive.auto_archive_days;
+    let day_words = |days: Option<u32>| days.map_or("Off".to_owned(), |days| format!("{days} days"));
+    let by_days = Row::new(
+        "auto-archive-days",
+        "Auto-archive inactive sessions",
+        "After this many days without activity. Never a session that’s working, waiting on you or pinned.",
+        working("auto-archive-days").unwrap_or(Control::Menu {
+            shown: Some(day_words(days)),
+            choices: [None, Some(7), Some(14), Some(30), Some(90)]
+                .into_iter()
+                .map(|choice| (day_words(choice), None, None, (!waiting).then_some(Act::SetAutoArchiveDays(choice)), choice == days))
+                .collect(),
+        }),
+    );
+    let merged = archive.auto_archive_merged;
+    let by_merge = Row::new(
+        "auto-archive-merged",
+        "Auto-archive after PR is merged",
+        "Once a session’s pull request is merged.",
+        working("auto-archive-merged").unwrap_or(Control::Switch { on: merged, act: (!waiting).then_some(Act::SetAutoArchiveMerged(!merged)) }),
+    );
+    Some(Block::Group("Sessions".into(), "For sessions on every computer. Archived sessions can be restored.".into(), vec![by_days, by_merge]))
 }
 
 /// The row of whether sessions work from the Work Queue (Agents).
@@ -794,30 +837,6 @@ fn usage(facts: &Facts) -> Vec<Block> {
                 row("notice-run-out", "Will Run Out", "When a limit is on pace to run out before it starts over.", notices.close_to_running_out, |on| Act::SetNotice(Notice::WillRunOut, on)),
             ];
             blocks.push(Block::Group("Notices".into(), format!("Sent by {}, to every app that connects to it.", facts.this_box), rows));
-            // Sessions archived by themselves: never one that's working, asking, queued or pinned.
-            let days = usage.auto_archive_days;
-            let day_words = |days: Option<u32>| days.map_or("Off".to_owned(), |days| format!("{days} days"));
-            let waiting = facts.group_busy("auto-archive-");
-            let archive_days = Row::new(
-                "auto-archive-days",
-                "Auto-archive inactive sessions",
-                "After this many days without activity. Never a session that’s working, waiting on you or pinned.",
-                facts.busy("auto-archive-days").unwrap_or(Control::Menu {
-                    shown: Some(day_words(days)),
-                    choices: [None, Some(7), Some(14), Some(30), Some(90)]
-                        .into_iter()
-                        .map(|choice| (day_words(choice), None, None, (!waiting).then_some(Act::SetAutoArchiveDays(choice)), choice == days))
-                        .collect(),
-                }),
-            );
-            let merged = usage.auto_archive_merged;
-            let archive_merged = Row::new(
-                "auto-archive-merged",
-                "Auto-archive after PR is merged",
-                "Once a session’s pull request is merged.",
-                facts.busy("auto-archive-merged").unwrap_or(Control::Switch { on: merged, act: (!waiting).then_some(Act::SetAutoArchiveMerged(!merged)) }),
-            );
-            blocks.push(Block::Group("Sessions".into(), format!("Done by {}, for sessions on every computer. Archived sessions can be restored.", facts.this_box), vec![archive_days, archive_merged]));
             for (ix, unavailable) in usage.unavailable.iter().enumerate() {
                 blocks.push(note(&format!("note-unavailable-{ix}"), unavailable.message.clone(), false));
             }

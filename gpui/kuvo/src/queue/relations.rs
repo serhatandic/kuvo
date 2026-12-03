@@ -69,7 +69,7 @@ impl QueueView {
             }))
         });
         // (Where it stood on the page, under the title bar.)
-        Some(crate::overlay::over_window(crate::overlay::backdrop("link-item-sheet", cx)
+        Some(crate::overlay::over_window(crate::overlay::backdrop("link-item-sheet", crate::overlay::closing(cx, |this: &mut Self, _, cx| this.close_relation_picker(cx)), cx)
             .flex().justify_center().items_start().pt(px(crate::title_bar::HEIGHT + 70.)).px(space::S5)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" { this.close_relation_picker(cx); }
