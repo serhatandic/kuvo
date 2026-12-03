@@ -724,6 +724,11 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         conflict: Conflict::OwnerOrder,
         backup: Backup::Storage(&[
             Location::bytes("home/run/letters-seen.json"),
+            Location::bytes("home/run/outbox/answers-settled/*.json"),
+            Location {
+                restore: Some(Restore::NeedsFreshApproval),
+                ..Location::bytes("home/run/outbox/answers-owed/*.json")
+            },
             Location::bytes("home/run/typed-sent.json"),
             Location::bytes("home/run/work/sent.json"),
             Location::bytes("home/run/work/told.json"),
