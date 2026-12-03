@@ -414,6 +414,11 @@ impl LocalSessions {
         self.ownership.as_ref().and_then(|authority| authority.changes())
     }
 
+    /// The owner’s PR refresh, independent of the list's presentation cadence.
+    pub fn pull_updates(&self) -> watch::Receiver<PullUpdate> {
+        self.pulls.subscribe()
+    }
+
     pub fn set_pull_facts(&self, update: PullUpdate) {
         self.pulls.send_if_modified(|old| {
             if *old == update { return false; }

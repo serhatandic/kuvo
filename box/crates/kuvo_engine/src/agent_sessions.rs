@@ -252,6 +252,17 @@ pub trait AgentSessionSource: Send + Sync {
     /// A removal needs authoritative run state, including turns still in a holder.
     fn worktree_inventory(&self) -> AgentSessionRead<'_> { self.inventory() }
 
+    /// Adopt an older conversation before the short archive commit barrier.
+    fn prepare_archive<'a>(&'a self, _id: &'a str) -> AgentCall<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Commit an archive only while the native prompt admission actor still sees it idle.
+    fn archive_idle<'a>(&'a self, _id: &'a str, _activity: u64, _descendants: BTreeSet<String>,
+        _patch: AgentSessionPatch, _external_waiting: Arc<dyn Fn() -> bool + Send + Sync>) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async { Ok(None) })
+    }
+
     fn running_changes(&self) -> Option<watch::Receiver<Arc<BTreeSet<String>>>> {
         None
     }

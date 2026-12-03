@@ -208,3 +208,54 @@ test("the other computer supplies its PR and no gh is one computer-wide reason",
   }
   assert.fail("The other computer's PR never appeared");
 });
+
+test("auto archive distinguishes merged and closed PRs and respects restore", {skip: !rust, timeout:90000}, async t => {
+  const {computer} = await bench(t,{agents:true});
+  const here = await computer("PR archive",undefined,fixture);
+  allowFixtureGit(process.env,here.env);
+  const folder = repository(here,"merged");
+  repository(here,"closed");
+  repository(here,"working");
+  repository(here,"queued");
+  repository(here,"asking");
+  repository(here,"pinned");
+  repository(here,"zzwitness");
+  const restoredWitness = repository(here,"zzrestored");
+  here.agents.seed("ses_pinned", {directory:path.join(here.home,"pinned"),metadata:{"kuvo.pinned":true}});
+  const initial = {merged:node("MERGED",false,"APPROVED","MERGEABLE","SUCCESS"),
+    zzrestored:node("OPEN",false,"APPROVED","MERGEABLE","SUCCESS"),
+    closed:node("CLOSED",false,"APPROVED","MERGEABLE","SUCCESS"),
+    ...Object.fromEntries(["working","queued","asking","pinned","zzwitness"].map(name=>[name,node("MERGED",false,"APPROVED","MERGEABLE","SUCCESS")]))};
+  states(here,initial);
+  const record = await here.start().ready();
+  const call = (method,route,body)=>request(record,method,route,body,app);
+  await until(async()=>(await local(record,"ses_merged"))?.pull?.state==="merged" &&
+    (await local(record,"ses_closed"))?.pull?.state==="closed","PR facts did not appear",20000);
+  assert.ok(!(await local(record,"ses_merged")).archived);
+  await here.agents.holdTurn("ses_working");
+  const paused = await call("POST","kuvo/sessions/ses_queued/stop",{});
+  assert.equal(paused.status,200,paused.text);
+  assert.equal(paused.json.paused,true);
+  const queued = await call("POST","kuvo/sessions/ses_queued/send",{id:"msg_waiting",words:"Wait here",delivery:"queue"});
+  assert.equal(queued.status,200,queued.text);
+  assert.equal(queued.json.waits,true);
+  here.agents.script("Ask before archive",[{ask:["_x.ai/ask_user_question",{toolCallId:"q1",questions:[{id:"next",question:"Go on?",options:[{label:"Yes"}]}]}]}]);
+  assert.equal((await call("POST","kuvo/sessions/ses_asking/send",{id:"msg_asking",words:"Ask before archive"})).status,200);
+  await until(async()=>(await local(record,"ses_asking"))?.asked,"Question did not appear");
+  const route = "kuvo/agents/api/kuvo/usage/settings";
+  assert.equal((await call("PUT",route,{autoArchiveMerged:true})).status,200);
+  await until(async()=>(await local(record,"ses_merged"))?.archived && (await local(record,"ses_zzwitness"))?.archived,"Merged PRs did not archive");
+  for (const name of ["closed","working","queued","asking","pinned"]) {
+    assert.ok(!(await local(record,"ses_"+name)).archived, name+" was archived");
+  }
+  assert.equal((await call("POST","kuvo/sessions/ses_merged/archive",{archived:false})).status,200);
+  await until(async()=>(await local(record,"ses_merged"))?.pull?.state==="merged","Restored PR did not return",20000);
+  states(here,{...initial,zzrestored:node("MERGED",false,"APPROVED","MERGEABLE","SUCCESS")});
+  push(here,restoredWitness,"zzrestored");
+  await until(async()=>(await local(record,"ses_zzrestored"))?.archived,"Restore witness PR did not archive",20000);
+  assert.ok(!(await local(record,"ses_merged")).archived);
+  states(here,{...initial,merged:{...node("MERGED",false,"APPROVED","MERGEABLE","SUCCESS"),number:18,url:"https://github.com/example/app/pull/18"},
+    closed:node("CLOSED",false,"APPROVED","MERGEABLE","SUCCESS")});
+  push(here,folder,"merged");
+  await until(async()=>(await local(record,"ses_merged"))?.archived,"New merged PR did not archive",20000);
+});

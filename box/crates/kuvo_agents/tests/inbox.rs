@@ -1610,3 +1610,84 @@ async fn an_uncertain_handoff_is_checked_when_an_unreadable_line_is_restored() {
         "the message was sent a second time"
     );
 }
+
+#[tokio::test]
+async fn a_prompt_admitted_after_the_archive_decision_keeps_the_conversation() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_archiveRace");
+    let activity = case.store.read(&id).await.unwrap().unwrap().shared_fields()["time"]["activity"]
+        .as_u64().unwrap();
+    case.with(|script| script.mode = Mode::Works);
+    case.send(&id, "I still need this conversation.", Delivery::Queue).await;
+    until("first prompt reached the agent", || case.runs().len() == 1).await;
+    case.send(&id, "And this next.", Delivery::Queue).await;
+    let patch = || kuvo_agents::session_store::SessionPatch {
+        metadata: Some(json!({"kuvo.archived":true}).as_object().unwrap().clone()),
+        ..Default::default()
+    };
+    assert!(case.runs.archive_idle(id.clone(), activity, [id.clone()].into_iter().collect(),
+        Default::default(), patch(), Arc::new(|| false)).await.unwrap().is_none());
+    assert_ne!(case.store.read(&id).await.unwrap().unwrap().shared_fields()
+        .get("metadata").and_then(|m| m.get("kuvo.archived")), Some(&json!(true)));
+    assert_eq!(case.inbox(&id).await.len(), 1);
+    case.release(Outcome::Succeeded);
+}
+
+#[tokio::test]
+async fn an_open_question_prevents_archive_even_without_a_running_turn() {
+    use kuvo_agents::session::QuestionAsk;
+    let case = Case::new().await;
+    let id = case.create("ses_archiveAsk");
+    let turn = Arc::new(case.runs.asks().for_turn(id.clone(), "turn_before_restart".into()));
+    let mut pending = case.runs.asks().pending();
+    let question = {
+        let turn = turn.clone();
+        tokio::spawn(async move {
+            turn.question(QuestionAsk {
+                id: "question".into(),
+                title: "Continue?".into(),
+                fields: Vec::new(),
+                tool_call_id: None,
+                metadata: Default::default(),
+            }).await
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(1), pending.wait_for(|asks| !asks.is_empty()))
+        .await.unwrap().unwrap();
+    let patch = || kuvo_agents::session_store::SessionPatch {
+        metadata: Some(json!({"kuvo.archived":true}).as_object().unwrap().clone()),
+        ..Default::default()
+    };
+    let archive = || case.runs.archive_idle(id.clone(), 1, [id.clone()].into_iter().collect(),
+        Default::default(), patch(), Arc::new(|| false));
+    assert!(archive().await.unwrap().is_none());
+    assert!(!case.runs.running().contains(&id));
+    turn.end().await.unwrap();
+    question.await.unwrap().unwrap();
+    let saved = archive().await.unwrap().unwrap();
+    assert_eq!(saved["metadata"]["kuvo.archived"], true);
+}
+
+#[tokio::test]
+async fn a_helper_started_after_the_archive_decision_keeps_its_parent() {
+    let mut case = Case::new().await;
+    let parent = case.create("ses_archiveParent");
+    let child = case.create("ses_newHelper");
+    case.store.update(&child, kuvo_agents::session_store::SessionPatch {
+        metadata: Some(json!({"kuvo":{"engineFor": parent}}).as_object().unwrap().clone()),
+        ..Default::default()
+    }).await.unwrap().unwrap();
+    case.with(|script| script.mode = Mode::Works);
+    case.send(&child, "Continue working.", Delivery::Queue).await;
+    until("the child started", || case.runs().len() == 1).await;
+    let patch = kuvo_agents::session_store::SessionPatch {
+        metadata: Some(json!({"kuvo.archived":true}).as_object().unwrap().clone()),
+        ..Default::default()
+    };
+    // The sweep's old snapshot knew only the parent. The actor must find the new helper.
+    assert!(case.runs.archive_idle(parent.clone(), 1, [parent.clone()].into_iter().collect(),
+        Default::default(), patch, Arc::new(|| false)).await.unwrap().is_none());
+    assert_ne!(case.store.read(&parent).await.unwrap().unwrap().shared_fields()
+        .get("metadata").and_then(|m| m.get("kuvo.archived")), Some(&json!(true)));
+    case.release(Outcome::Succeeded);
+}

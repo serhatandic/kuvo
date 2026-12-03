@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Each computer can automatically archive inactive conversations or conversations whose pull request has merged, when enabled in settings.
+
 - Signing in to an integration works on computers without a vault yet, reports the actual connection status, and retires old duplicate OAuth server entries once the shared connection is ready.
 
 - Integrations you connect work at once in conversations already running.
