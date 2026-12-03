@@ -332,7 +332,7 @@ impl Runner {
 
     fn reload_after_fault(&mut self) -> io::Result<()> {
         let Some(fault) = &self.persistence_fault else { return Ok(()) };
-        let kept = self.store.read(&self.kept.record.group.id)?
+        let kept = self.store.read_owner(&self.kept.record.group.id)?
             .ok_or_else(|| io::Error::other(format!("The group could not be reloaded after a failed save: {fault}")))?;
         self.kept = kept;
         self.state = State { paused: true, ..State::default() };
@@ -627,6 +627,12 @@ impl Runner {
             }
             Request::Undo(id) => {
                 self.active()?;
+                if let Some(text) = self.kept.record.group.undo_receipts.get(&id) {
+                    if self.kept.messages.iter().any(|message| message.id == id) {
+                        return Err(conflict("The group still contains the retracted message; no newer messages were removed."));
+                    }
+                    return Ok(json!({"text":text}));
+                }
                 if !self.kept.messages.iter().any(|message| message.id == id) {
                     return Err(missing());
                 }
