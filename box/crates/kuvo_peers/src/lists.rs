@@ -163,6 +163,9 @@ pub struct LocalSession {
     pub asking_message: Option<String>,
     #[serde(default, rename = "waitingForAskNews")]
     pub waiting_for_ask_news: bool,
+    /// The provider or coding agent its model is from, kept beside its facts.
+    #[serde(default)]
+    pub provider: Option<String>,
 }
 
 impl LocalSession {

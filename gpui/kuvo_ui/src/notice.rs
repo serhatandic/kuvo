@@ -13,7 +13,7 @@
 //! The words are the box's: this draws them, and decides nothing.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
+    AnyElement, App, ClickEvent, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
 
@@ -253,11 +253,20 @@ impl Said {
 pub struct NoticeSlot {
     id: SharedString,
     notices: Vec<Said>,
+    line: bool,
 }
 
 impl NoticeSlot {
     pub fn new(id: impl Into<SharedString>, notices: Vec<Said>) -> Self {
-        Self { id: id.into(), notices }
+        Self { id: id.into(), notices, line: false }
+    }
+
+    /// As one muted line in a row's free room (the composer's row, after the +: #5449): the most
+    /// serious notice's icon and words, cut short where the row runs out, its action after them,
+    /// and "+N" for the rest, said in its tooltip. Nothing floats over what's around it.
+    pub fn line(mut self) -> Self {
+        self.line = true;
+        self
     }
 
     pub fn is_empty(&self) -> bool {
@@ -278,6 +287,9 @@ impl RenderOnce for NoticeSlot {
         let root = self.id.clone();
         let mut notices = self.notices;
         notices.sort_by_key(|said| rank(said.tone));
+        if self.line {
+            return line(root, notices, window, cx).into_any_element();
+        }
         let open_state = window.use_keyed_state(SharedString::from(format!("{}-open", self.id)), cx, |_, _| false);
         let open = *open_state.read(cx) && notices.len() > 1;
         let more = notices.len().saturating_sub(1);
@@ -315,7 +327,57 @@ impl RenderOnce for NoticeSlot {
             .flex()
             .flex_col()
             .children(rows)
+            .into_any_element()
     }
+}
+
+/// [`NoticeSlot::line`]: `notices`, the most serious first, in one line: one of them, its words in
+/// full as you point at them, and "+N", which shows the next in its place (each with its action)
+/// and says the others as you point at it. Only the words give way as the row narrows.
+fn line(root: SharedString, notices: Vec<Said>, window: &mut Window, cx: &mut App) -> gpui::Div {
+    let c = cx.theme().colors.clone();
+    let at_state = window.use_keyed_state(SharedString::from(format!("{root}-at")), cx, |_, _| 0usize);
+    let at = *at_state.read(cx) % notices.len().max(1);
+    let others: Vec<String> = notices.iter().enumerate().filter(|(ix, _)| *ix != at).map(|(_, said)| said.words.to_string()).collect();
+    let fold_selector = SharedString::from(format!("{root}-more"));
+    let shown = notices.into_iter().nth(at);
+    div()
+        .debug_selector(move || root.to_string())
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(space::S1_5)
+        .children(shown.map(|said| {
+            let (id, tone, words) = (said.id.clone(), said.tone, said.words.clone());
+            let icon_selector = SharedString::from(format!("{id}-icon"));
+            // (Its action is its own, in it: after its words, which give way first.)
+            div()
+                .id(SharedString::from(format!("{id}-line")))
+                .debug_selector(move || id.to_string())
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(space::S1_5)
+                .tooltip(move |_, cx| crate::menu::Tooltip::new(words.clone()).build(cx))
+                .child(div().debug_selector(move || icon_selector.to_string()).flex_none().child(Icon::new(tone.icon()).size(IconSize::Nav).color(tone.color(cx))))
+                .child(div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(said.words))
+                .children(said.trailing.map(|trailing| div().flex_none().child(trailing)))
+        }))
+        .children((!others.is_empty()).then(|| {
+            let selector = fold_selector.clone();
+            let count = others.len();
+            div().debug_selector(move || selector.to_string()).flex_none().child(
+                Button::new(fold_selector, format!("+{count}"))
+                    .ghost()
+                    .quiet()
+                    .size(ButtonSize::Small)
+                    .tooltip(others.join("\n"))
+                    .on_click(move |_, _, cx| at_state.update(cx, |at, cx| {
+                        *at += 1;
+                        cx.notify();
+                    })),
+            )
+        }))
 }
 
 /// A computer's state on its name, in its own words ("Off"): muted text after a dot, never a pill.
