@@ -59,6 +59,10 @@ pub(super) struct Page {
     pub sending: Vec<String>,
     /// Reads again of an item whose computer answers but whose read didn't bring the rest.
     pub rereads: u8,
+    /// The note being written again in its place (its id), in its own box; and whether its
+    /// change is on its way.
+    pub note_editing: Option<(String, Entity<Composer>)>,
+    pub note_saving: bool,
 }
 
 /// A field written in place.
@@ -161,6 +165,8 @@ impl QueueView {
             "linked" => "linked a session to it".into(),
             "handed" => "handed it on".into(),
             "deleted" => "deleted it".into(),
+            "note-edited" => "edited a comment".into(),
+            "note-deleted" => "deleted a comment".into(),
             "restored" => "brought it back".into(),
             other => other.replace('-', " "),
         };
@@ -413,6 +419,95 @@ impl QueueView {
             },
             cx,
         );
+    }
+
+    /// Whether the item's notes may be edited and deleted from here: its box can, and says so
+    /// for it now.
+    fn notes_editable(&self) -> bool {
+        self.client.gate().has(kuvo_box::work_queue::NOTES_EDIT) && self.whole().is_some_and(|whole| whole.can_edit_notes && !whole.told && !whole.partial)
+    }
+
+    /// Writes one of the item's notes again in its place: its words in a box of their own.
+    pub fn edit_note(&mut self, note: &str, cx: &mut Context<Self>) {
+        // (The page made for this item first, so it isn't made again over the note's box.)
+        self.fill_page(cx);
+        if !self.notes_editable() || self.page.note_saving { return; }
+        let Some(text) = self.whole().and_then(|whole| whole.notes.iter().find(|each| each.id.as_deref() == Some(note))).map(|each| each.text.clone()) else { return };
+        let client = self.client.clone();
+        let composer = cx.new(|cx| Composer::item_comment(client, 2, "Write the comment…", cx));
+        composer.update(cx, |composer, cx| composer.field().update(cx, |field, cx| field.set_text(text, cx)));
+        self.wants_focus = Some(composer.read(cx).field().focus_handle(cx));
+        self.page.note_editing = Some((note.to_owned(), composer));
+        cx.notify();
+    }
+
+    /// Leaves the note as it was.
+    pub fn cancel_note(&mut self, cx: &mut Context<Self>) {
+        if self.page.note_saving { return; }
+        self.page.note_editing = None;
+        self.wants_focus = Some(self.focus.clone());
+        cx.notify();
+    }
+
+    /// Saves the note as written, its box staying until the item's box answers.
+    pub fn save_note(&mut self, cx: &mut Context<Self>) {
+        if self.page.note_saving { return; }
+        let Some((note, composer)) = self.page.note_editing.clone() else { return };
+        let Some(whole) = self.whole().cloned() else { return };
+        let text = composer.read(cx).field().read(cx).text().trim().to_owned();
+        let before = whole.notes.iter().find(|each| each.id.as_deref() == Some(note.as_str())).map(|each| each.text.trim().to_owned());
+        if before.as_deref() == Some(text.as_str()) {
+            return self.cancel_note(cx);
+        }
+        // (Empty too: whether a comment may say nothing is the box's to say.)
+        self.page.note_saving = true;
+        self.problem = None;
+        let id = whole.item.id.clone();
+        let (asked, said_now) = ((id.clone(), note.clone()), text.clone());
+        self.run(
+            format!("note-{note}"),
+            move |client| client.edit_work_note(&id, &note, &text),
+            move |this, answer, cx| {
+                // (Another item opened meanwhile, or the box closed: nothing is said over it.)
+                let still = this.page.filled.as_deref() == Some(asked.0.as_str()) && this.page.note_editing.as_ref().is_some_and(|(id, _)| *id == asked.1);
+                if still {
+                    this.page.note_saving = false;
+                }
+                match answer {
+                    Ok(item) => {
+                        // What the box took, drawn at once; the item is read again whole.
+                        this.note_changed(&asked.0, &asked.1, Some(&said_now));
+                        if still {
+                            this.page.note_editing = None;
+                            this.wants_focus = Some(this.focus.clone());
+                        }
+                        this.took(item, cx);
+                    }
+                    Err(error) if still => {
+                        this.problem = Some(said(&error));
+                        // (Gone or changed meanwhile, as it may be: read again.)
+                        this.read(cx);
+                    }
+                    Err(_) => {}
+                }
+            },
+            cx,
+        );
+    }
+
+    /// A comment's change the box took, drawn on the item as read until it's read again: its
+    /// words (`text`), or, deleted, gone.
+    pub(super) fn note_changed(&mut self, item: &str, note: &str, text: Option<&str>) {
+        let Reading::Ready(whole) = &mut self.whole else { return };
+        if whole.item.id != item { return; }
+        match text {
+            Some(text) => {
+                if let Some(each) = whole.notes.iter_mut().find(|each| each.id.as_deref() == Some(note)) {
+                    each.text = text.to_owned();
+                }
+            }
+            None => whole.notes.retain(|each| each.id.as_deref() != Some(note)),
+        }
     }
 
     fn comment_box(&mut self, reply: Option<String>, attach: bool, cx: &mut Context<Self>) -> Entity<Composer> {
@@ -906,27 +1001,54 @@ impl QueueView {
     #[allow(clippy::too_many_arguments)]
     fn comment_card(&mut self, ix: usize, note: &Note, replies: &[Note], can_reply: bool, attach: bool, now: f64, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
+        let editable = self.notes_editable();
         let said = |this: &mut QueueView, key: String, note: &Note, cx: &mut Context<QueueView>| {
-            let body = this.note_text(&key, note, cx);
-            div()
+            let editing = this.page.note_editing.as_ref().filter(|(id, _)| note.id.as_ref() == Some(id)).map(|(_, composer)| composer.clone());
+            let body = match editing.clone() {
+                Some(composer) => this.note_editor(composer, cx),
+                None => this.note_text(&key, note, cx),
+            };
+            // Edit and Delete on the pointer, as the page's other rows show theirs: you may change
+            // any note, as the box says.
+            let actions = note.id.clone().filter(|_| editable && editing.is_none()).map(|id| {
+                let group = SharedString::from(format!("note-{id}"));
+                let (edit, delete) = (Act::EditNote(id.clone()), Act::DeleteNote(id.clone()));
+                (group.clone(), div().flex().flex_none().items_center().gap(space::S0_5).invisible().group_hover(group, |style| style.visible())
+                    .child(div().debug_selector({ let id = id.clone(); move || format!("note-edit-{id}") }).child(Button::icon_only(SharedString::from(format!("note-edit-{id}")), IconName::Pencil, "Edit").ghost().size(ButtonSize::Small).tooltip("Edit")
+                        .on_click(cx.listener(move |this, _, _, cx| this.act(edit.clone(), cx)))))
+                    .child(div().debug_selector({ let id = id.clone(); move || format!("note-delete-{id}") }).child(Button::icon_only(SharedString::from(format!("note-delete-{id}")), IconName::Trash, "Delete…").ghost().size(ButtonSize::Small).tooltip("Delete…")
+                        .on_click(cx.listener(move |this, _, _, cx| this.act(delete.clone(), cx))))))
+            });
+            let group = actions.as_ref().map(|(group, _)| group.clone());
+            #[cfg(feature = "shots")]
+            let number = note.number;
+            let part = div()
                 .debug_selector(move || key)
+                .when_some(group, |d, group| d.group(group))
                 .flex()
                 .flex_col()
                 .gap(space::S1)
                 .px(space::S4)
                 .py(space::S3)
-                .child(div().flex().items_center().gap(space::S2)
+                .child(div().flex().items_center().gap(space::S2).min_h(px(24.))
                     .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(who(&note.by)))
-                    .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(super::ago(note.at, now))))
-                .child(body)
-                .into_any_element()
+                    .child(div().flex_1().text_ui(TypeSize::Caption).text_color(c.text_faint).child(super::ago(note.at, now)))
+                    .children(actions.map(|(_, actions)| actions)))
+                .child(body);
+            #[cfg(feature = "shots")]
+            let part = match number {
+                Some(number) => super::preview::ShotHoverPoint::capture(super::ShotHoverTarget::Note(number), div().child(part)),
+                None => part,
+            };
+            part.into_any_element()
         };
         let mut parts = vec![said(self, format!("item-note-{ix}"), note, cx)];
         for (at, reply) in replies.iter().enumerate() {
             parts.push(div().border_t_1().border_color(c.border).child(said(self, format!("item-note-{ix}-reply-{at}"), reply, cx)).into_any_element());
         }
         let key = note.at.to_string();
-        let reply_box = can_reply.then(|| {
+        // (A reply whose comment was deleted stands alone: it can't be answered.)
+        let reply_box = (can_reply && note.reply_to.is_none()).then(|| {
             let composer = self.comment_box(Some(key.clone()), attach, cx);
             div().border_t_1().border_color(c.border).child(self.composer_card(&format!("reply-{ix}"), composer, Some(key), cx)).into_any_element()
         });
@@ -940,6 +1062,32 @@ impl QueueView {
             .flex_col()
             .children(parts)
             .children(reply_box)
+            .into_any_element()
+    }
+
+    /// A note written again in its place: its box, then Cancel and Save (⌘↵; Escape leaves it).
+    fn note_editor(&mut self, composer: Entity<Composer>, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let saving = self.page.note_saving;
+        div()
+            .debug_selector(|| "note-editing".into())
+            .flex()
+            .flex_col()
+            .gap(space::S2)
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "enter" && event.keystroke.modifiers.secondary(cx) {
+                    this.save_note(cx);
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "escape" {
+                    this.cancel_note(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            // (Framed as the page's comment box is: it's a field now.)
+            .child(div().px(space::S3).py(space::S2).rounded(radius::POPOVER).bg(c.card).border_1().border_color(c.border).child(composer))
+            .child(div().flex().justify_end().gap(space::S2)
+                .child(div().debug_selector(|| "note-cancel".into()).child(Button::new("note-cancel", "Cancel").ghost().size(ButtonSize::Small).disabled(saving).on_click(cx.listener(|this, _, _, cx| this.cancel_note(cx)))))
+                .child(div().debug_selector(|| "note-save".into()).child(Button::new("note-save", "Save").primary().size(ButtonSize::Small).shortcut("⌘↵").loading(saving).on_click(cx.listener(|this, _, _, cx| this.save_note(cx))))))
             .into_any_element()
     }
 

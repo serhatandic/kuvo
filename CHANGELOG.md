@@ -6,6 +6,18 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When you sign in by hand in Kuvo's browser, you can save your password or use a saved sign-in on its own site.
+
+- Choose which bots or projects can use a sign-in or SSH key, ask each time, or pause its use on your computers. See its activity from every computer in one list.
+
+- Paste or create an SSH key in your vault. Bots on Mac, Linux and WSL can use it for SSH and Git without being given the private key.
+
+- Bots can sign in on a saved website without seeing its password. Sign-in cards also offer saved sign-ins and let you save one you type, only for its site.
+
+- Your vault list is shared across your computers. Sign-ins and keys have encrypted copies that work offline, unless you keep an item only on one computer.
+
+- Add vault items without keeping an unlock key in the app. Kuvo keeps the key in the computer’s safe store and opens the vault after restarting.
+
 - Kuvo uses less memory when starting and catching up on older conversations, the Library and Outputs, especially on computers with a long history.
 
 - Codex conversations no longer start failing commands after a long day of sessions: quiet ones now let go of their files and helper processes, and the computer allows far more open files.
@@ -17,6 +29,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - When the main computer changes, Work Queue items and their copies recover together after an interruption, and a confirmed later change is kept until the new main has it.
 
+- Notifications keep your coding agents' update notices after you open the bell, each with an Update button that updates it on its own computer. The rows line up, and Clear All in the bell's header clears them on every computer.
+- A Work Queue item's comments can be edited in place and deleted (Delete asks first), from Edit and Delete beside each comment.
+- A folded project, folded Chats, and a list's Show more or Show all row show a blue dot when an unread conversation is hidden inside; a conversation whose unread subagent isn't listed shows the dot too.
 - A received reply survives an interrupted save and is not delivered again after it has been taken. Group chat Undo keeps the draft through a restart. Corrupt saved Work Queue items, model choices, account lists, personalities and side questions no longer cause other saved entries to be lost.
 
 - Sending a message no longer cuts off a running task; if the coding agent cannot take a message while working, the selected message goes next when that task finishes.

@@ -436,6 +436,12 @@ impl Listing {
         )
     }
 
+    /// The unread target ids under a project (or Chats, with no project key), for folded rows
+    /// and the Show more row to draw against the current visible root ids.
+    pub fn unread_under<'a>(&'a self, project: Option<&'a str>) -> impl Iterator<Item = &'a UnreadTarget> {
+        self.unread_sessions.iter().flatten().filter(move |target| target.project.as_deref() == project)
+    }
+
     /// Project `key` as the box lists it.
     pub fn project(&self, key: &str) -> Option<&Project> {
         self.projects.get(key)

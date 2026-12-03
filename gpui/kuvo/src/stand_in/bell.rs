@@ -1,0 +1,67 @@
+//! The setup's bell, as a box that keeps it serves it (`notices.retained`): its notices from every
+//! computer (`kuvo/setup/notices/events`), each seen or dismissed by the setup; seen, dismissed
+//! and Clear All asked by the merged rows' ids.
+
+use std::collections::HashSet;
+
+use serde_json::{Value, json};
+
+#[derive(Default)]
+pub struct Bell {
+    /// Its notices, oldest first, each as the merged feed says it (with its `computer`); none:
+    /// a box from before it kept the bell.
+    pub rows: Option<Vec<Value>>,
+    pub seen: HashSet<String>,
+    pub dismissed: HashSet<String>,
+}
+
+fn id(row: &Value) -> &str {
+    row["id"].as_str().unwrap_or_default()
+}
+
+fn in_bell(row: &Value) -> bool {
+    row["notice"]["data"]["bell"] != json!("0")
+}
+
+impl Bell {
+    /// The bell as it is now: what's dismissed gone, what's seen marked so (and posted no more).
+    pub fn frame(&self) -> Value {
+        let notices: Vec<Value> = self
+            .rows
+            .iter()
+            .flatten()
+            .filter(|row| !self.dismissed.contains(id(row)))
+            .map(|row| {
+                let mut row = row.clone();
+                if self.seen.contains(id(&row)) {
+                    row["notice"]["data"]["seen"] = json!("1");
+                    row["notice"]["data"]["system"] = json!("0");
+                }
+                row
+            })
+            .collect();
+        let bell = notices.iter().filter(|row| in_bell(row)).count();
+        let unseen = notices.iter().filter(|row| in_bell(row) && row["notice"]["data"]["seen"] != json!("1")).count();
+        json!({
+            "origins": [{ "computer": { "id": "here", "name": "This Mac" }, "telling": true, "away": false }],
+            "notices": notices,
+            "bellCount": bell,
+            "unseenCount": unseen,
+        })
+    }
+
+    /// Its answer to a POST of seen, dismiss or Clear All; none for another route.
+    pub fn answer(&mut self, method: &str, route: &str, body: &Value) -> Option<(u16, Value)> {
+        let ids = || body["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
+        match (method, route) {
+            ("POST", "kuvo/setup/notices/seen") if self.rows.is_some() => self.seen.extend(ids()),
+            ("POST", "kuvo/setup/notices/dismiss") if self.rows.is_some() => self.dismissed.extend(ids()),
+            ("POST", "kuvo/setup/notices/clear") if self.rows.is_some() => {
+                let all: Vec<String> = self.rows.iter().flatten().filter(|row| in_bell(row)).map(|row| id(row).to_owned()).collect();
+                self.dismissed.extend(all);
+            }
+            _ => return None,
+        }
+        Some((200, json!({})))
+    }
+}

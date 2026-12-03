@@ -345,3 +345,45 @@ fn the_rail_does_not_count_an_unread_row_on_an_away_computer(cx: &mut TestAppCon
     assert!(workspace.read_with(cx, |workspace, _| workspace.listing().facts("ses_invoices").is_some_and(|facts| facts.unread.is_some())));
     assert!(bounds(cx, "rail-sessions-dot-new").is_none(), "the box's reachable target set, not a kept row's old mark");
 }
+
+/// An unread conversation out of sight is marked where it is (#5386): a folded project carries the
+/// mark the rail counts, folded Chats too, and so does "Show all" over the rows past its first few;
+/// once shown, its own row has it instead.
+#[gpui::test]
+fn a_folded_project_and_show_all_mark_an_unread_conversation_out_of_sight(cx: &mut TestAppContext) {
+    use kuvo_box::transport::{Request, Transport as _};
+    let website = format!("{}/Projects/website", kuvo::stand_in::HOME);
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    stand_in.name_unread_targets();
+    for id in ["ses_cms", "ses_limits", "ses_move"] {
+        stand_in.set_facts(id, |facts| { facts.as_object_mut().unwrap().remove("asked"); });
+    }
+    // Website's oldest is past its first six.
+    for _ in 0..6 {
+        stand_in.send(&Request::post("kuvo/sessions", serde_json::json!({ "project": website }))).expect("made");
+    }
+    stand_in.unread("ses_lighthouse", NOW - MINUTE);
+    stand_in.unread("ses_lifetimes", NOW - MINUTE);
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    devbox.unread("ses_invoices", NOW - MINUTE);
+    let (workspace, cx) = open(cx, stand_in);
+    assert!(bounds(cx, "session-project-ses_lighthouse").is_none());
+    assert!(bounds(cx, &format!("more-unread-{website}")).is_some(), "Show all carries the mark");
+    // Open, a project's own rows show theirs: nothing on its header.
+    assert!(bounds(cx, "session-project-ses_invoices").is_some());
+    assert!(bounds(cx, "project-unread-Billing").is_none() && bounds(cx, "chats-unread").is_none());
+    // Folded, the project and Chats carry it.
+    workspace.update(cx, |workspace, cx| workspace.toggle_project(BILLING, cx));
+    click(cx, "header-Chats");
+    assert!(bounds(cx, "project-unread-Billing").is_some());
+    assert!(bounds(cx, "chats-unread").is_some());
+    // Shown at last, its row has it, and Show all's mark goes.
+    click(cx, &format!("more-{website}"));
+    assert!(bounds(cx, "session-project-ses_lighthouse").is_some());
+    assert!(bounds(cx, &format!("more-unread-{website}")).is_none());
+    // A project folded with nothing unread in it carries none.
+    workspace.update(cx, |workspace, cx| workspace.toggle_project(&format!("{}/Projects/mobile", kuvo::stand_in::HOME), cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "project-unread-Mobile").is_none());
+}

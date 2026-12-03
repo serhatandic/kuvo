@@ -614,7 +614,7 @@ fn plain(status: StatusCode, text: &'static str) -> Response<Full<Bytes>> {
     r
 }
 fn empty_status(status: StatusCode) -> Response<Full<Bytes>> { let mut r = Response::new(Full::new(Bytes::new())); *r.status_mut() = status; r }
-fn is_cred_name(name: &str) -> bool {
+pub(crate) fn is_cred_name(name: &str) -> bool {
     name.strip_prefix("Marketplace · ").and_then(|r| r.rsplit_once(" · ")).is_some_and(|(id, h)| {
         !id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
             && h.len() == 16 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))

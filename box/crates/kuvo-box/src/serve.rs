@@ -219,6 +219,10 @@ pub async fn run(
         &identity.home,
         vault_machine,
     );
+    vault.attach_engine(engine.clone());
+    if let Some(relay) = peers.relay_handle() {
+        vault.start_fleet(setup.handle(), peers.reader(), relay);
+    }
     let (peer_waiting, waiting_source) = tokio::sync::watch::channel(Arc::new(
         peers.reader().view().peer_waiting(peers.reader().now()),
     ));
@@ -575,6 +579,7 @@ pub async fn run(
     browser_install.register(&mut routes);
     let browser_task = browser_install.browser_task(engine.clone())?;
     let browser = browser_task.browser();
+    browser.attach_vault(&vault);
     let browser_downloads = {
         let mut notes = browser.events();
         let library = library_artifacts.clone();
@@ -634,6 +639,7 @@ pub async fn run(
     let asks_machine = (kind != ComputerKind::Mac).then(|| bot_name.clone());
     kuvo_work::asks::Asks::new(home, asks_machine, engine.clone())
         .with_browser(browser.asks())
+        .with_vault(vault.clone())
         .register(&mut routes);
     agents::shells::register(shell_commands, &mut routes);
     let bots = kuvo_work::bots::Bots::new(
