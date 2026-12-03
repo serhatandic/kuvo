@@ -365,6 +365,9 @@ pub struct Composer {
     /// Drawn in a conversation or group chat, which says its notices in its own slot, with its
     /// own (#5103); alone (a new conversation's), it says them over itself.
     docked: bool,
+    /// A conversation that takes no messages (its box says so): the row offers nothing that sends
+    /// or changes anything, and says its model and level as they are.
+    read_only: bool,
     /// How full the conversation's context is, as its box last said: the ring in the status slot
     /// while it's idle; and which read of it is the latest.
     context: Option<ContextSize>,
@@ -561,6 +564,7 @@ impl Composer {
             wanted: Vec::new(),
             previews,
             docked: false,
+            read_only: false,
             context: None,
             context_reads: 0,
             focus_field: false,
@@ -2765,7 +2769,7 @@ impl Composer {
 
     /// Opens the model picker (⇧⌘M, and shots).
     pub fn open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<ModelPicker>> {
-        if self.chip_label().is_none() || self.client.gate().is_held() || self.model_menu.is_open() || self.model_fixed() {
+        if self.chip_label().is_none() || self.client.gate().is_held() || self.model_menu.is_open() || self.model_fixed() || self.read_only {
             return None;
         }
         let picker = self.model_picker(window, cx);
@@ -2804,6 +2808,9 @@ impl Composer {
     /// permissions and speed are too (#975).
     fn model_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let name = self.chip_label()?;
+        if self.read_only {
+            return Some(crate::model_picker::model_chip_said(self.chip_words(name), cx));
+        }
         if self.model_fixed() {
             return Some(self.said_chip("model-chip", name, None, "This subagent’s agent picks its model.", cx));
         }
@@ -3324,6 +3331,12 @@ impl Composer {
     pub fn row(&mut self, notices: Vec<kuvo_ui::Said>, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let group = matches!(self.target, Target::Group { .. });
         let mut left: Vec<AnyElement> = Vec::new();
+        if self.read_only {
+            // (A conversation that takes no messages: no +, no Runs on, no mode; its model and
+            // level are said, not picked, and its context stays.)
+            let right: Vec<AnyElement> = self.model_chip(cx).into_iter().collect();
+            return row_saying(left, notices, right, status_slot(self.context, cx)).into_any_element();
+        }
         if group {
             left.extend(self.member_faces(cx));
         } else {
@@ -3334,6 +3347,15 @@ impl Composer {
         let right: Vec<AnyElement> = self.model_chip(cx).into_iter().chain(self.mode_chip(cx)).collect();
         let context = (!group).then_some(self.context).flatten();
         row_saying(left, notices, right, status_slot(context, cx)).into_any_element()
+    }
+
+    /// Whether this conversation takes no messages (its box says so): its row then offers nothing
+    /// that sends or changes it.
+    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        if self.read_only != read_only {
+            self.read_only = read_only;
+            cx.notify();
+        }
     }
 
     /// Says its notices with its conversation's, in one slot over the queue, instead of over
