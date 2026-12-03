@@ -2179,16 +2179,19 @@ impl ActivityCard {
         // pages read where they are all there is; else none, never a page's length as the count.)
         let (outputs_page, pictures_page) = (self.outputs.as_ref(), self.picture_page());
         let count_of = |k: OutputKind| -> Option<usize> {
-            let (loaded, said, more) = match k {
-                OutputKind::All => (artifacts.len(), outputs_page.and_then(|page| page.total), outputs_page.is_some_and(|page| page.next.is_some())),
+            let (loaded, said, counted, more) = match k {
+                OutputKind::All => (artifacts.len(), outputs_page.and_then(|page| page.total), outputs_page.is_some_and(|page| page.total.is_some()), outputs_page.is_some_and(|page| page.next.is_some())),
                 OutputKind::Images => (
                     picture_artifacts.iter().filter(|a| output_kind(a) == k).count(),
                     pictures_page.and_then(|page| if self.output_pictures.is_some() { page.image_total.or(page.total) } else { page.image_total }),
+                    pictures_page.is_some_and(|page| page.total.is_some()),
                     pictures_page.is_some_and(|page| page.next.is_some()),
                 ),
-                other => (artifacts.iter().filter(|a| output_kind(a) == other).count(), None, outputs_page.is_some_and(|page| page.next.is_some())),
+                other => (artifacts.iter().filter(|a| output_kind(a) == other).count(), None, outputs_page.is_some_and(|page| page.total.is_some()), outputs_page.is_some_and(|page| page.next.is_some())),
             };
-            said.or((!more).then_some(loaded))
+            // (Only where the box counted: a kind it doesn't count is the pages read, once they're all
+            // there is; an older box that doesn't count says no number.)
+            said.or((counted && !more).then_some(loaded))
         };
 
         let filtered: Vec<&Artifact> = match active_kind {
