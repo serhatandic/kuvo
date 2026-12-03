@@ -17,6 +17,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - In a provider's usage popup, opening a second account's details no longer moves the popup away from the pointer, so it stays open and both accounts can be read at once.
 - With two notices above the composer, the model and mode controls keep their width instead of shrinking away.
 - Anonymous usage reports are checked against the published event list on our own server before they reach OpenPanel; invalid values and client addresses are never forwarded.
+- Update All prioritizes the release already being prepared, and Computers describes why a computer is behind or catching up. Sandbox changes say which plan and billing period take effect at renewal.
 
 - Each computer can automatically archive inactive conversations or conversations whose pull request has merged, when enabled in settings.
 - The vault describes which computers hold its items, who can use them, SSH key fingerprints, and the progress and skipped sign-ins when bringing passwords over from Kuvo 0.7.

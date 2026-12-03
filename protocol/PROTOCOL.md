@@ -792,6 +792,11 @@ Every route that needs the coding agents' bridge answers from one state the box 
   background work are let finish first. Staging, or being behind, never blocks ordinary work. Rows
   carry the box's `line` and `phase` (`getting-ready`, `ready`, `switching`, `done`, `off`), which
   only move forward.
+- **Update All (Rust).** `POST kuvo/update {"now":true}` on any computer prioritizes a known
+  non-failed signed release under the same preparation barrier; without one it checks the feed.
+  A member forwards the request to the main. Draw the optional `setupUpdate.reason` and
+  `setupUpdate.behindReasons[key]` from Computers, rather than deriving a reason from versions.
+  Per-computer update fields remain for older clients.
 - **Never** in another folder than `~/.kuvo-code`. Never while the engine is stopped on purpose, or
   the version is unknown. Never to an older version, or to the same version unless the files
   differ. Never over an update that's still on trial.
