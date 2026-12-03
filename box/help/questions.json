@@ -1,0 +1,995 @@
+[
+  {
+    "question": "How do I add a new machine?",
+    "path": [
+      "Sidebar",
+      "Computers",
+      "Add a Machine…"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where do I type the SSH host for a new computer?",
+    "path": [
+      "Sidebar",
+      "Computers",
+      "Add a Machine…",
+      "SSH host"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where do I create a bot?",
+    "path": [
+      "Sidebar",
+      "Bots",
+      "New Bot"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I create a new bot after filling out its job?",
+    "path": [
+      "Sidebar",
+      "Bots",
+      "New Bot",
+      "Create Bot"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I delete a bot?",
+    "path": [
+      "Sidebar",
+      "Bots",
+      "{bot}",
+      "Delete…"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where can I change a bot's avatar?",
+    "path": [
+      "Sidebar",
+      "Bots",
+      "{bot}",
+      "Change avatar"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I start a new session?",
+    "path": [
+      "Menu bar",
+      "File",
+      "New Session"
+    ],
+    "platforms": [
+      "mac",
+      "linux"
+    ]
+  },
+  {
+    "question": "Where do I open a folder?",
+    "path": [
+      "Menu bar",
+      "File",
+      "Open Folder…"
+    ],
+    "platforms": [
+      "mac",
+      "linux"
+    ]
+  },
+  {
+    "question": "Where can I show the side panel?",
+    "path": [
+      "Menu bar",
+      "View",
+      "Show Panel"
+    ],
+    "platforms": [
+      "mac",
+      "linux"
+    ]
+  },
+  {
+    "question": "How do I open the Settings menu on Windows?",
+    "path": [
+      "Title bar",
+      "App menu",
+      "Settings…"
+    ],
+    "platforms": [
+      "windows"
+    ]
+  },
+  {
+    "question": "Where do I see my accounts on Windows?",
+    "path": [
+      "Title bar",
+      "App menu",
+      "Accounts…"
+    ],
+    "platforms": [
+      "windows"
+    ]
+  },
+  {
+    "question": "Where do I open Kuvo Help from the menu bar?",
+    "path": [
+      "Menu bar",
+      "Help",
+      "Kuvo Help"
+    ],
+    "platforms": [
+      "mac",
+      "linux"
+    ]
+  },
+  {
+    "question": "How do I add a new item to the work queue?",
+    "path": [
+      "Sidebar",
+      "Work Queue",
+      "New Item"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I attach files when creating a work queue item?",
+    "path": [
+      "Sidebar",
+      "Work Queue",
+      "New Item",
+      "Attach files"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where do I filter the work queue?",
+    "path": [
+      "Sidebar",
+      "Work Queue",
+      "Filter"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I clear the work queue's search?",
+    "path": [
+      "Sidebar",
+      "Work Queue",
+      "Clear Search"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where do I attach a file to an existing item?",
+    "path": [
+      "Sidebar",
+      "Work Queue",
+      "{item}",
+      "Attach"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I restore a deleted work queue item?",
+    "path": [
+      "Sidebar",
+      "Work Queue",
+      "{item}",
+      "Restore"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where are my connected apps?",
+    "path": [
+      "Sidebar",
+      "Marketplace",
+      "Integrations"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where can I browse agents in Marketplace?",
+    "path": [
+      "Sidebar",
+      "Marketplace",
+      "Agents"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where do I find skills in Marketplace?",
+    "path": [
+      "Sidebar",
+      "Marketplace",
+      "Skills"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I remove something from Library?",
+    "path": [
+      "Sidebar",
+      "Library",
+      "Remove from Library"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I show the conversation a library file came from?",
+    "path": [
+      "Sidebar",
+      "Library",
+      "Show in conversation"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where is the light or dark setting?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "Appearance",
+      "Light or dark"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I change the text size?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "Appearance",
+      "Text size"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I change my dark theme?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "Appearance",
+      "Dark theme"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How can I disable the dotted background?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "Appearance",
+      "Dotted background"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where is the setting for the Send with key?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "General",
+      "Send with"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I change what the side panel starts with?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "General",
+      "Side panel starts with"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How can I disable anonymous usage sharing?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "Privacy",
+      "Share anonymous usage"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where can I play a notification sound?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "Notifications",
+      "Play a sound"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where is Count on the Dock icon?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "Notifications",
+      "Count on the Dock icon"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I check for beta updates?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "Updates",
+      "Get beta updates"
+    ],
+    "platforms": [
+      "mac"
+    ]
+  },
+  {
+    "question": "How do I turn on automatic update checks?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "Updates",
+      "Check for updates automatically"
+    ],
+    "platforms": [
+      "mac"
+    ]
+  },
+  {
+    "question": "Where can I turn off Use the Work Queue for agents?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "Agents",
+      "Use the Work Queue"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How can I set the browser search engine?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "{computer}",
+      "Browser",
+      "Search engine"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where can I stop the browser offering to save sign-ins?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "{computer}",
+      "Browser",
+      "Offer to save sign-ins"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where is the worktree folder setting?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "{computer}",
+      "Projects",
+      "Worktree folder"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where is my branch prefix setting?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "{computer}",
+      "Projects",
+      "Branch prefix"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I set custom commit instructions?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "{computer}",
+      "Projects",
+      "Commit instructions"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where do I write pull request instructions?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "{computer}",
+      "Projects",
+      "Pull request instructions"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where do I control when long conversations summarize?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "{computer}",
+      "Agents",
+      "Summarize long conversations at"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where do I change which agent new sessions start with?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "{computer}",
+      "Agents",
+      "Agent"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where do I change Thinking for new sessions?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "{computer}",
+      "Agents",
+      "Thinking"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where can I add a new agent?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "{computer}",
+      "Agents",
+      "New Agent…"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How can I see disk space used by older versions?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "{computer}",
+      "Storage",
+      "Older versions"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where is the older versions storage budget?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "{computer}",
+      "Storage",
+      "Older versions keep up to"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I open a terminal?",
+    "path": [
+      "Side panel",
+      "New tab",
+      "Terminal"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I open a side chat?",
+    "path": [
+      "Side panel",
+      "New tab",
+      "Side chat"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I open the built-in browser?",
+    "path": [
+      "Side panel",
+      "New tab",
+      "Browser"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where can I commit and push changes?",
+    "path": [
+      "Side panel",
+      "Changes",
+      "Commit and Push"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I open a file in Finder?",
+    "path": [
+      "Side panel",
+      "Files",
+      "{file}",
+      "Open in Finder"
+    ],
+    "platforms": [
+      "mac"
+    ]
+  },
+  {
+    "question": "How do I show a file in its folder on Windows?",
+    "path": [
+      "Side panel",
+      "Files",
+      "{file}",
+      "Show in Folder"
+    ],
+    "platforms": [
+      "windows",
+      "linux"
+    ]
+  },
+  {
+    "question": "How can I reconnect a Marketplace app?",
+    "path": [
+      "Sidebar",
+      "Marketplace",
+      "Integrations",
+      "{app}",
+      "Reconnect"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where do I disconnect an app from this computer?",
+    "path": [
+      "Sidebar",
+      "Marketplace",
+      "Integrations",
+      "{app}",
+      "Disconnect on This Computer"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I remove an app from all computers?",
+    "path": [
+      "Sidebar",
+      "Marketplace",
+      "Integrations",
+      "{app}",
+      "Remove from All Computers"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where can I add an integration?",
+    "path": [
+      "Sidebar",
+      "Marketplace",
+      "Integrations",
+      "Add Integration"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where do I create a skill?",
+    "path": [
+      "Sidebar",
+      "Marketplace",
+      "Skills",
+      "New Skill"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I pin a session?",
+    "path": [
+      "Sidebar",
+      "Sessions",
+      "{session}",
+      "Title bar",
+      "Session actions",
+      "Pin"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I rename a session?",
+    "path": [
+      "Sidebar",
+      "Sessions",
+      "{session}",
+      "Title bar",
+      "Session actions",
+      "Rename…"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I archive a session?",
+    "path": [
+      "Sidebar",
+      "Sessions",
+      "{session}",
+      "Title bar",
+      "Session actions",
+      "Archive"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where can I set my time zone?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "General",
+      "Time zone"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I make another computer the main computer?",
+    "path": [
+      "Sidebar",
+      "Computers",
+      "{computer}",
+      "Role in this setup",
+      "Make Main Computer…"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where do I remove a computer from my setup?",
+    "path": [
+      "Sidebar",
+      "Computers",
+      "{computer}",
+      "Manage",
+      "Remove from setup"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How can I unlink a computer from my setup?",
+    "path": [
+      "Sidebar",
+      "Computers",
+      "{computer}",
+      "Manage",
+      "Unlink…"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where do I create a new group chat?",
+    "path": [
+      "Sidebar",
+      "Bots",
+      "New Group"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where do I sign in to Codex using ChatGPT?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "{computer}",
+      "Accounts",
+      "{account}",
+      "Sign In",
+      "Sign in with ChatGPT"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where do I find keyboard shortcuts?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "Keyboard"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where do I sign in to a coding-agent account?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "{computer}",
+      "Accounts",
+      "{account}",
+      "Sign In"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I check for app updates from the menu?",
+    "path": [
+      "Menu bar",
+      "Kuvo",
+      "Check for Updates…"
+    ],
+    "platforms": [
+      "mac"
+    ]
+  },
+  {
+    "question": "Where do I turn automatic update downloads on?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "Updates",
+      "Download and install automatically"
+    ],
+    "platforms": [
+      "mac"
+    ]
+  },
+  {
+    "question": "Where do I Check Now for app updates?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "Updates",
+      "Check Now"
+    ],
+    "platforms": [
+      "mac"
+    ]
+  }
+]

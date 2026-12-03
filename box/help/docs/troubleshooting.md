@@ -1,0 +1,37 @@
+---
+title: Troubleshooting
+description: The problems people run into most, and how to fix each.
+updated: 2026-11-27
+---
+
+## Kuvo isn't running
+
+If the window says **Kuvo isn't running** or **Kuvo didn't start**, click **Try Again**. If it says Kuvo is still being set up, wait: it goes on by itself. If it still won't start, quit Kuvo and open it again.
+
+## The coding agents aren't running
+
+Sessions can't start and usage circles go quiet. Kuvo says why where you'd use them, with **Try Again**. Click it. While the agents restart, which takes a few seconds, Kuvo waits rather than failing.
+
+## A computer can't be reached
+
+In **Computers**, a computer says **Can't be reached**. Check that it's on and online. Then open its page and click **Connect**. Its sessions and bots carry on once it's back.
+
+## An agent needs a sign-in or an update
+
+If an agent stops with a sign-in that's over, or says it **Needs an update**, open **Settings › Accounts** (⇧⌘K) on that computer. Sign in again, or click **Update**. If Kuvo can't update it, update it the way you installed it.
+
+## A computer's Kuvo is older than the app
+
+In **Computers**, a computer says **Older than this app**. Kuvo updates itself on every computer. Leave it on, and it catches up.
+
+## The browser isn't showing anything
+
+The side panel says **Browser Not Running**. Each computer's browser starts when an agent first browses. Ask the agent to open a page, or click **Try Again**.
+
+## A plan ran out
+
+The agent stops when a limit is reached. Rest the pointer on its usage circle to see when it resets, use a reset if your plan offers one, or pick another model in the message field's model menu (⇧⌘M).
+
+## Still stuck
+
+Click **Help** at the foot of the rail, then **Send Feedback**. Or write to [info@kuvo.run](mailto:info@kuvo.run).
