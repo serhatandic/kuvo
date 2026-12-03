@@ -3,13 +3,21 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, until, write } from "./adapter.mjs";
+import { boxBinary, until, write, request } from "./adapter.mjs";
 import { result, scriptedClaude, streams, hook, canUse } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
 
 const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 const settings = (home, subagent_model, agents) => write(path.join(home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), JSON.stringify({ subagent_model, agents }));
+async function changeSettings(harness, subagent_model, agents) {
+  if (boxBinary().typescript) return settings(harness.home, subagent_model, agents);
+  const headers={"x-kuvo-from":"app"};
+  const answer=await request(harness.listener,"PATCH","kuvo/config",{changes:[{path:["agents"],value:Object.fromEntries(Object.entries(agents).filter(([name,entry])=>!["build","plan","general","explore","title","summary","compaction"].includes(name)&&!entry.hidden))}]},headers,45000);
+  assert.equal(answer.status,200,answer.text);
+  const changed=await request(harness.listener,"PATCH","kuvo/config",{changes:[{path:["subagent_model"],value:subagent_model??null}]},headers,45000);
+  assert.equal(changed.status,200,changed.text);
+}
 const definition = (description, system, extra = {}) => ({ mode: "subagent", description, system, ...extra });
 
 function startFor(claude, text) {
@@ -44,7 +52,7 @@ test("Claude Code receives custom agents and the selected native model; a change
     assert.deepEqual(Object.keys(first.agents).sort(), ["Keyword Research", "reviewer"]);
     assert.deepEqual(first.agents.reviewer, { description: "Reviews a finished change.", prompt: "Review without editing.", model: "haiku", disallowedTools: ["Edit", "MultiEdit", "Write", "NotebookEdit"] });
     assert.deepEqual(first.agents["Keyword Research"], { description: "Finds keywords.", prompt: "Research keywords." });
-    settings(claude.home, "openai/gpt-5", agents);
+    await changeSettings(claude, "openai/gpt-5", agents);
     await claude.prompt(id, "Review again");
     await claude.idles(id, 2);
     const next = startFor(claude, "Review again");
@@ -118,7 +126,7 @@ test("Antigravity writes just its own custom-agent files and maps a native model
     assert.match(fs.readFileSync(role, "utf8"), /subagent: true/);
     const unrelated = path.join(folder, "mine.md");
     fs.writeFileSync(unrelated, "My own file.");
-    settings(acp.home, "antigravity/gemini-3-pro", { build: definition("Built-in", "Built-in") });
+    await changeSettings(acp, "antigravity/gemini-3-pro", { build: definition("Built-in", "Built-in") });
     // The reference's engine list is cached; reconnect before checking removal.
     await acp.stop();
     await acp.start();
@@ -181,7 +189,7 @@ test("Cursor uses only native models for its custom roles and updates them on th
   cursor.seed(id,{model:"composer-2"});settings(cursor.home,"cursor/composer-2",{reviewer:definition("Review it.","Review."),research:definition("Research it.","Research.",{model:"anthropic/claude-haiku-4-5"}),fixer:definition("Fix it.","Fix.",{model:"cursor/composer-1"})});
   cursor.script("Check roles",{steps:[{type:"text-delta",text:"Checked."}]});await cursor.start();await cursor.prompt(id,"Check roles");await cursor.idles(id);
   const made=()=>cursor.heard().filter(row=>row.op==="create"||row.op==="resume");const first=made().at(-1);assert.deepEqual(first.agents.reviewer.model,{id:"composer-2"});assert.equal(first.agents.research.model,"inherit");assert.deepEqual(first.agents.fixer.model,{id:"composer-1"});
-  settings(cursor.home,undefined,{});cursor.script("Check again",{steps:[{type:"text-delta",text:"Checked again."}]});await cursor.prompt(id,"Check again");await cursor.idles(id,2);
+  await changeSettings(cursor,undefined,{});cursor.script("Check again",{steps:[{type:"text-delta",text:"Checked again."}]});await cursor.prompt(id,"Check again");await cursor.idles(id,2);
   assert.equal(made().length,2,JSON.stringify(made()));assert.ok(!made().at(-1).agents||Object.keys(made().at(-1).agents).length===0,JSON.stringify(made()));
  }finally{await cursor.close();}
 });

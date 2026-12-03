@@ -8,12 +8,16 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Kuvo uses less memory when starting and catching up on older conversations, the Library and Outputs, especially on computers with a long history.
 
+- Codex conversations no longer start failing commands after a long day of sessions: quiet ones now let go of their files and helper processes, and the computer allows far more open files.
+- Work Queue notes can be corrected or deleted by their author or by you, with the change recorded in activity and shared across computers.
+- Settings › Agents keeps your own subagents on all your computers, even when OpenCode is not running. The built-in agents and Plan mode are no longer offered.
 - Computers supplies one setup-wide update state, actual system types, the last time away computers were seen, and the conversations and bots at work there.
 - Work Queue attachments are kept when an edit cannot be saved; a group chat can recover a bot's report after restarting while that bot's computer is offline. An unreadable Library index no longer causes saved image copies to be removed. Vault changes keep their item details and values together through an interrupted save. A completed Edit and Resend is not undone by an interrupted cleanup.
 - Integrations show which computers are signed in, let you sign them in one at a time in one setup flow, and spot an existing integration with the same address before adding another.
 - A conversation without a thinking level picked shows the level its coding agent uses, or Default when the agent does not name one.
 
 - The model picker fills again when Kuvo confirms a coding agent’s models, without restarting the app.
+- Bring your bots, memories, skills and repeating routines over from Hermes Agent, OpenClaw, OpenMausBot, OpenBot and Grok Bot, with a preview before importing and integrations turned off.
 
 - New sign-ins to web integrations identify the app as Kuvo and provide its icon to the consent page.
 
@@ -21,6 +25,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - The Sessions rail follows unread conversations you can open, including subagents hidden under a project. Press it to open a hidden unread conversation; Mark All as Read says if it couldn’t finish.
 
 - Mark All as Read and opening older conversations work on computers that haven’t caught up with the app’s update; if a computer refuses, Kuvo gives a plain explanation.
+- Usage readings keep the newest valid reading when an account is signed in more than once, explain why a reading failed, and show Antigravity again wherever its usage is readable.
+- Kuvo writes less to disk while agents work, without losing the usage they report.
+
 - Add a computer with its own Kuvo work without losing its conversations, projects or bots; its Work Queue items and custom additions come along. A computer in another setup must be unlinked first, and can be added again even after doing more work.
 - The model picker no longer keeps stale models after you add or remove a provider key, including when you disconnect the last provider.
 - OpenCode stays stopped on computers that don’t use it, and frees its memory a few minutes after its last conversation becomes idle.
@@ -39,6 +46,10 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - The Work Queue is simpler to read: labels are places in the sidebar, each with its open items counted, and statuses are chips over the list that you can combine with a label (several at once, closed ones too). The page header and the row of tabs are gone, the title names the label you're in once, and a line over the list says how many items match. Deleted items are in the ⋯ menu (Show Deleted).
 - The built-in browser downloads in the background on every computer, ready for the first browsing request.
 - The desktop build supports ARM64 Linux tarballs alongside x64 Linux.
+- The conversation's Activity lists a command only once it has run for a moment and keeps it a moment after it ends, so quick commands no longer flicker in and out. Outputs shows a row of recent pictures as wide as the card and no longer ends with notes about other computers; Wake-ups & Watches line up with their headings, a session's Stop sits inside its row, and each session shows its agent's mark from the start, without spinners.
+- What's New shows no icons beside its highlights, waits until your computer has switched to a new release before showing it, and isn't shown again for a release whose highlights are the same as the last. An attachment in the composer sits as far from the box's left edge as from its top.
+- The composer's row has a larger +, no spinner while the agent works (the conversation shows it), and its controls stay lined up at the end when there's no context reading.
+- A conversation's notice (a computer not answering, a Stop that didn't go) is said on the composer's row after the +, instead of over the conversation's last lines.
 
 - New Work Queue items, and changes to them from the app or an agent on any computer, are kept on your main computer, and every computer keeps a copy to list and read from, so the Work Queue still opens while the main is away. A change made while it's away shows at once, marked "Waiting for" the main, and is made there once it's back; an agent whose change it then turns down is told, and so is the bell. The queue's badge counts every item that needs you, not only the first 100. After the update, each computer's own older items, with their attachments and conversation links, go to the main once and keep their numbers (a computer that's off sends its items when it's back), so the Work Queue is one list on every computer; handing an item to a conversation on another computer, and changing an item kept on another one, work like any other change. A conversation moves between computers without its items, which stay on the main; one with items on a computer that hasn't updated yet moves once that computer has.
 - Files in the side panel show Markdown as a document, pictures as pictures, CSV and TSV as tables, and JSON indented. Switch to raw source when you need it; previews refresh while open and say when a file is too large to show in full.
@@ -252,13 +263,13 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 #### Your computers
 
-- **One window for all your computers**: Sessions, bots and projects from every computer show together, each row naming its computer. <!-- icon: computer -->
+- **One window for all your computers**: Sessions, bots and projects from every computer show together, each row naming its computer.
 - **Updates move together**: Every computer gets ready, then all switch at once, and one that was off catches up by itself.
 - **Add a computer over SSH**: A Linux machine, an Intel Mac or a Windows PC joins from this one, even when it runs another system.
 
 #### Conversations
 
-- **Messages while the agent works**: What you send shows at once with a quiet line until the agent has it, and editing a waiting one never sends it twice. <!-- icon: message -->
+- **Messages while the agent works**: What you send shows at once with a quiet line until the agent has it, and editing a waiting one never sends it twice.
 - **Pictures at their own shape**: Pictures shown in a conversation are drawn as large as it allows, with nothing around them.
 
 #### Work Queue

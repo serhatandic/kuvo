@@ -1,23 +1,22 @@
 //! The composer where a conversation is read (a session's, a bot's, a group chat's), written once
 //! for all of them (#5230): its transcript, which you select in and copy from, and the composer
 //! floating over its foot, the transcript scrolling under it. Over the composer, top to bottom:
-//! the one notice slot (#5103), what's asked (a question, a group's pause), the queue; then the
-//! box and its row.
+//! what's asked (a question, a group's pause), the queue; then the box and its row, which says
+//! the notices (#5103, #5449).
 
 use gpui::{AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, px};
 use kuvo_ui::chat_list::ChatListState;
 use kuvo_ui::menu::{ContextMenuArea, Menu};
 use kuvo_ui::selection::{self, SelectionArea, SelectionState};
-use kuvo_ui::{NoticeSlot, Said, theme::space};
+use kuvo_ui::theme::space;
 
 use crate::entries::COLUMN;
 
-/// The composer and what's over it, floating over the foot of the transcript: `notices` in the one
-/// slot, then `over` (each across the column), then `composer` (the composer, or what takes its
-/// place with its row under it). `id` names the stack, whose wheel is its own (its text, its
+/// The composer and what's over it, floating over the foot of the transcript: `over` (each across
+/// the column), then `composer` (the composer, or what takes its place, with its row under it,
+/// which says the notices: #5449). `id` names the stack, whose wheel is its own (its text, its
 /// queue), never the transcript's behind it.
-pub fn dock(id: &'static str, list: &ChatListState, notices: Vec<Said>, over: Vec<AnyElement>, composer: AnyElement, cx: &App) -> AnyElement {
-    let slot = (!notices.is_empty()).then(|| div().w_full().max_w(px(COLUMN)).pb(space::S2).child(NoticeSlot::new("conversation-notices", notices)));
+pub fn dock(id: &'static str, list: &ChatListState, over: Vec<AnyElement>, composer: AnyElement, cx: &App) -> AnyElement {
     div()
         .absolute()
         .left_0()
@@ -40,11 +39,15 @@ pub fn dock(id: &'static str, list: &ChatListState, notices: Vec<Said>, over: Ve
                 .flex()
                 .flex_col()
                 .items_center()
-                .children(slot)
                 .children(over.into_iter().map(|each| div().w_full().max_w(px(COLUMN)).child(each)))
                 .child(div().w_full().max_w(px(COLUMN)).child(composer)),
         )
         .into_any_element()
+}
+
+/// The composer `composer` with `row` under it, as a docked composer is drawn.
+pub fn with_row(composer: impl IntoElement, row: AnyElement) -> AnyElement {
+    div().w_full().flex().flex_col().child(composer).child(row).into_any_element()
 }
 
 /// A view whose transcript is selected in and copied from.

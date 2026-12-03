@@ -1328,6 +1328,39 @@ fn older_conversations_keep_their_citations_when_read_one_message_at_a_time() {
     assert_eq!(shown, [("/ses_array/output/moon.pdf".to_owned(), now), ("/ses_duplicate/output/moon.pdf".to_owned(), now), ("/ses_lossy/output/moon.pdf".to_owned(), now), ("/ses_split/output/🌙.pdf".to_owned(), now), ("/ses_wrapper/output/moon.pdf".to_owned(), now)]);
 }
 
+/// A busy output-producing agent must not rewrite the index's main pages for
+/// every version. Small commits are durable in the WAL until a batched checkpoint.
+#[tokio::test]
+async fn output_versions_do_not_checkpoint_the_index_on_every_change() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("artifacts");
+    let options = StoreOptions { disk: Some(plenty_disk()), ..Default::default() };
+    let store = ArtifactStore::open(&root, options.clone()).unwrap();
+    let path = home.path().join("output.txt");
+    let path_text = path.to_string_lossy();
+    fs::write(&path, "initial version").unwrap();
+    let made = || Made { separate: true, via: "write".into(), ..Default::default() };
+    let first = store.change(&path_text, made()).await.unwrap();
+    store.tidied().await;
+    let index = root.join("index-v1.sqlite");
+    let before = fs::read(&index).unwrap();
+    for n in 0..20 {
+        fs::write(&path, format!("version {n}")).unwrap();
+        assert!(store.change(&path_text, made()).await.is_some());
+    }
+    let expected = store.get(&first.id).unwrap();
+    assert_eq!(expected.versions.len(), 21);
+    assert!(fs::read(&index).unwrap() == before, "each output rewrote the main index pages");
+    assert!(fs::metadata(root.join("index-v1.sqlite-wal")).unwrap().len() < 1_000_000);
+    let reader = kuvo_store::sqlite::open_index(&index, Duration::from_secs(3)).unwrap();
+    let committed: String = reader.query_row("SELECT body FROM artifact WHERE id=?", [&first.id], |row| row.get(0)).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&committed).unwrap(), serde_json::to_value(&expected).unwrap());
+    drop(reader);
+    drop(store);
+    let reopened = ArtifactStore::open(&root, options).unwrap();
+    assert_eq!(reopened.get(&first.id).unwrap(), expected);
+}
+
 /// Repeated updates to a header don't accumulate forever in a long-running
 /// store, and the compacted journal alone contains every retained version.
 #[tokio::test]

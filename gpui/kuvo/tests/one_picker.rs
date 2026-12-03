@@ -208,6 +208,8 @@ fn add_agent_picks_its_model_in_the_same_picker(cx: &mut TestAppContext) {
 #[gpui::test]
 fn send_stays_inside_the_composer_however_narrow(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
+    // (The status slot shows where its box gives a context reading.)
+    stand_in.set_context("ses_signup", json!({ "used": 76_000, "window": 200_000 }));
     stand_in.offers_codex();
     stand_in.offers_a_long_name();
     let (workspace, cx) = conversation(cx, stand_in.clone());

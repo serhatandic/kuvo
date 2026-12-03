@@ -152,6 +152,10 @@ impl Program {
                 format!("plugins.{plugin}.enabled=false").into(),
             ]);
         }
+        // A conversation the box lets go of (`thread/unsubscribe`, after it sat quiet) is unloaded
+        // at once. Left to Codex's own delay it stays loaded for a long while, with its rollout
+        // file, its lock and a `kuvo-box mcp` process, until the shared server runs out of files.
+        command.extend(["-c".into(), "thread_unload_delay_secs=0".into()]);
         // Its own updater off, unless you let the agents update themselves.
         let updates = fs::read(self.home.settings().join("agents-update-themselves.json"))
             .is_ok_and(|bytes| matches!(serde_json::from_slice::<bool>(&bytes), Ok(true)));

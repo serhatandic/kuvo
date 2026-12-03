@@ -1971,6 +1971,107 @@ async fn a_busy_computer_starts_and_catches_up_within_its_memory_budget() {
     }).await.expect("the seeded computer started and caught up");
 }
 
+/// Three stand-in conversations stream progress while the computer has a long history.
+/// Each update is observed by the real resident's Insights watcher. Pin a read snapshot
+/// so SQLite cannot recycle WAL frames during the measurement. This measures logical
+/// bytes written to the usage WAL (before any checkpoint overhead), not file growth
+/// after a checkpoint has discarded the evidence.
+#[tokio::test]
+async fn a_busy_computer_does_not_write_usage_for_unchanged_progress() {
+    time::timeout(Duration::from_secs(90), async {
+        let home = tempfile::tempdir().unwrap();
+        fixture(home.path(), "", 1, None);
+        busy_computer(home.path(), 200, 0);
+        let at = system_clock() - 1000;
+        for n in 0..3 {
+            let id = format!("ses_fixture{n:04}");
+            write(home.path(), &format!("agents/sessions/{id}/session.json"), json!({
+                "id": id, "title": format!("Fixture {n}"),
+                "model": {"providerID":"codex-cli","id":"fixture-model"},
+                "time": {"created": at, "updated": at},
+                "location": {"directory": "/scratch/elsewhere"},
+            }));
+            write(home.path(), &format!("agents/sessions/{id}/agent.json"), json!({"codexThread": format!("thread-{n}")}));
+            write(home.path(), &format!("agents/sessions/{id}/messages.json"), json!([
+                {"type":"user","id":format!("msg_{n}"),"text":"Work","time":{"created":at}},
+                {"type":"assistant","id":format!("step_{n}"),"time":{"created":at,"completed":at},
+                 "model":{"providerID":"codex-cli","id":"fixture-model"},"tokens":{"input":10,"output":5},"content":[]},
+            ]));
+        }
+        let (mut resident, record) = start_with(home.path(), &[
+            ("KUVO_TEST_NO_PEERS", "1"), ("KUVO_TEST_PRICE_FEEDS", "off"),
+        ]).await;
+        let overview = || async {
+            let (status, answer) = request(&record, "GET", "kuvo/agents/api/kuvo/insights?period=7&zone=UTC", None, true).await;
+            assert_eq!(status, 200, "{answer}");
+            answer["data"].clone()
+        };
+        let initial = loop {
+            let data = overview().await;
+            if data["scanning"] == false && data["totals"]["calls"] == 3 {
+                break data;
+            }
+            time::sleep(Duration::from_millis(20)).await;
+        };
+        let folder = home.path().join("agents/usage");
+        let reader = kuvo_store::sqlite::open_index(&folder.join("insights.sqlite"), Duration::from_secs(3)).unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        let _: i64 = reader.query_row("SELECT COUNT(*) FROM event", [], |r| r.get(0)).unwrap();
+        let wal = || fs::metadata(folder.join("insights.sqlite-wal")).map_or(0, |m| m.len());
+        let before = wal();
+        let mut scanned = initial["coverage"][0]["scanned"].as_i64().unwrap();
+        for turn in 0..20 {
+            let name = format!("agents/sessions/ses_fixture{:04}/session.json", turn % 3);
+            let mut header = read(home.path(), &name);
+            header["time"]["updated"] = json!(system_clock());
+            write(home.path(), &name, header);
+            // Wait until this notice has been folded, not just for a fixed sleep.
+            loop {
+                let data = overview().await;
+                let next = data["coverage"][0]["scanned"].as_i64().unwrap();
+                if next > scanned {
+                    assert_eq!(data["totals"], initial["totals"]);
+                    scanned = next;
+                    break;
+                }
+                time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        let bytes = wal().saturating_sub(before);
+        // Normalize to two observed progress updates per second, 120 per minute.
+        let mb_per_minute = bytes as f64 * 6.0 / 1_000_000.0;
+        eprintln!("usage WAL: {bytes} bytes for 20 updates, {mb_per_minute:.3} MB/min");
+        assert!(mb_per_minute < 0.25, "unchanged progress wrote {mb_per_minute:.3} MB/min to usage");
+        reader.execute_batch("ROLLBACK").unwrap();
+        drop(reader);
+        // Genuine usage must still be counted and survive a fresh resident.
+        let name = "agents/sessions/ses_fixture0000/messages.json";
+        let mut rows = read(home.path(), name);
+        rows.as_array_mut().unwrap().push(json!({
+            "type":"assistant","id":"step_new","time":{"created":at,"completed":at+1},
+            "model":{"providerID":"codex-cli","id":"fixture-model"},"tokens":{"input":20,"output":10},"content":[],
+        }));
+        write(home.path(), name, rows);
+        loop {
+            if overview().await["totals"]["calls"] == 4 {
+                break;
+            }
+            time::sleep(Duration::from_millis(20)).await;
+        }
+        resident.kill().await.unwrap();
+        let kept = kuvo_store::sqlite::open_index(&folder.join("insights.sqlite"), Duration::from_secs(3)).unwrap();
+        let calls: i64 = kept.query_row("SELECT COUNT(*) FROM event WHERE session='ses_fixture0000' AND human=0", [], |r| r.get(0)).unwrap();
+        assert_eq!(calls, 2, "the confirmed usage must already be durable before restart");
+        drop(kept);
+        let (_restarted, fresh) = start_with(home.path(), &[
+            ("KUVO_TEST_NO_PEERS", "1"), ("KUVO_TEST_PRICE_FEEDS", "off"),
+        ]).await;
+        let (status, answer) = request(&fresh, "GET", "kuvo/agents/api/kuvo/insights?period=7&zone=UTC", None, true).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["data"]["totals"]["calls"], 4);
+    }).await.expect("the progress updates reached Insights");
+}
+
 /// How long a computer shaped like the Mini takes to start, and to answer what the app asks most.
 /// A measurement, run by hand (`--ignored --nocapture`), against any build (`KUVO_TEST_BIN`).
 #[cfg(unix)]
@@ -2313,7 +2414,7 @@ async fn kept_activity_and_notices_keep_their_origin_and_dock_deduplicates_a_bot
             "at":seen,"seen":seen,"telling":true,"notices":[{"id":"ntc_fixed","at":seen,"notice":{"category":"question"}}]
         }));
         write(home.path(), &format!("run/activity/{key}.json"), json!({
-            "at":seen,"heard":seen,"rows":[{"session":SESSION,"line":[ROOT_SESSION],"title":"Delegated","state":"working","subagent":true}],
+            "at":seen,"heard":seen,"rows":[{"session":SESSION,"line":[ROOT_SESSION],"title":"Delegated","state":"working","subagent":true,"provider":"codex-cli"}],
         }));
         write(home.path(), "run/peer-reach.json", json!({(&key):seen}));
         // Keep relay traffic out of this scenario so the fixture stays stable.
@@ -2341,7 +2442,7 @@ async fn kept_activity_and_notices_keep_their_origin_and_dock_deduplicates_a_bot
         let view = peers.reader().view();
         assert_eq!(serde_json::to_value(view.activity(Some(ROOT_SESSION), None, true, now)).unwrap(), json!({
             "working":0,"asking":0,"sessions":[],"lastSeenSessions":[
-                {"session":SESSION,"title":"Delegated","state":"working","computer":key,"subagent":true,"lastSeen":seen}
+                {"session":SESSION,"title":"Delegated","state":"working","computer":key,"subagent":true,"lastSeen":seen,"provider":"codex-cli"}
             ],
         }));
     }).await.expect("kept views stream immediately");
