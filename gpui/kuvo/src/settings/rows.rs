@@ -81,6 +81,36 @@ pub fn icon_named(name: &str) -> IconName {
     }
 }
 
+/// What's kept once and handed round (a described form, drawn on each of a thousand rows): a
+/// clone shares it, and two are the same at a glance where they're one.
+#[derive(Debug)]
+pub struct Shared<T>(pub std::sync::Arc<T>);
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Shared(self.0.clone())
+    }
+}
+
+impl<T: PartialEq> PartialEq for Shared<T> {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+    }
+}
+
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> From<T> for Shared<T> {
+    fn from(value: T) -> Self {
+        Shared(std::sync::Arc::new(value))
+    }
+}
+
 /// What a change asks of the box (or, for the theme, of this window).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
@@ -135,8 +165,10 @@ pub enum Act {
     Expand(String),
     /// Goes to a place in Settings (`mod.rs`, its keys): another section, or the other side.
     Go(String),
+    /// Bringing Kuvo 0.7's saved sign-ins over, on the Vault of the Mac that has them.
+    OldSignIns(super::old_sign_ins::OldSignIns),
     /// What a described row offers that asks for values first: its form, as a sheet.
-    Form { at: At, action: String, form: Box<Form> },
+    Form { at: At, action: String, form: Shared<Form> },
     /// A flow's pasted address, sent with the action that takes it (`code`'s).
     Code { at: At, action: String },
     /// What the box offered beside the coding agents' state (Try Again), then the page read again.

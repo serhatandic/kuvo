@@ -2875,7 +2875,7 @@ impl MarketplaceView {
     fn sheet_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some(confirm) = self.confirming.as_ref().and_then(|action| action.confirm.clone()) {
             let card = crate::settings::page::confirm_card(
-                crate::settings::page::ConfirmIds { card: "market-confirm", cancel: "market-confirm-cancel", go: "market-confirm-go" },
+                crate::settings::page::ConfirmIds { card: "market-confirm", cancel: "market-confirm-cancel", go: "market-confirm-go", calm: false },
                 &self.confirm_focus,
                 (confirm.title, confirm.body, confirm.button),
                 cx.listener(|this, _: &ClickEvent, _, cx| {

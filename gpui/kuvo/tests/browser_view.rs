@@ -430,3 +430,60 @@ fn closing_the_panel_while_waiting_to_reopen_does_not_open_another_socket(cx: &m
     cx.run_until_parked();
     assert_eq!(stand_in.browser_opened().0, 1);
 }
+
+fn shown(cx: &mut VisualTestContext, selector: &'static str) -> bool {
+    cx.debug_bounds(selector).is_some()
+}
+
+/// "Save this password?" shows under the bar for the page you signed in on, naming the computer the
+/// browser runs on; Save sends your consent (with Only on that computer, as ticked) and nothing
+/// secret, and it goes once the box has saved it.
+#[gpui::test]
+fn save_this_password_asks_under_the_bar_and_save_sends_only_your_consent(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    let (view, cx) = open(cx, &stand_in);
+    assert!(!shown(cx, "browser-password-prompt"));
+    stand_in.browser_says("Kuvo.passwordSaveOffer", json!({ "targetId": "P", "id": "s1", "site": "linear.app", "username": "sam@example.com", "computer": "devbox" }));
+    cx.run_until_parked();
+    assert!(shown(cx, "browser-password-prompt") && shown(cx, "browser-password-save"));
+    // (Another page's prompt isn't this one's.)
+    assert_eq!(view.read_with(cx, |view, _| view.shown_prompt().map(|prompt| prompt.site.clone())).as_deref(), Some("linear.app"));
+    click(cx, "browser-password-only-here");
+    click(cx, "browser-password-save");
+    assert_eq!(stand_in.browser_sent_of("Kuvo.passwordSave"), [json!({ "targetId": "P", "promptId": "s1", "onlyHere": true })]);
+    assert!(!shown(cx, "browser-password-prompt"), "saved: it goes");
+}
+
+/// "Use a saved password?" lists the site's saved sign-ins; Fill sends the one picked with its
+/// change stamp. A refusal is said in the bubble (the box closed the prompt first: it's spent,
+/// so only Close is left); Not Now closes one, filling nothing.
+#[gpui::test]
+fn use_a_saved_password_fills_the_one_picked_and_says_a_refusal(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    let (view, cx) = open(cx, &stand_in);
+    stand_in.browser_says("Kuvo.passwordOffer", json!({ "targetId": "P", "id": "o1", "site": "github.com", "items": [
+        { "id": "v_1", "name": "GitHub", "username": "octo@example.com", "changed": 7 },
+        { "id": "v_2", "name": "GitHub (work)", "username": "sam@acme.dev", "changed": 9 }
+    ] }));
+    cx.run_until_parked();
+    stand_in.browser_refuses_prompts(Some("The sign-in form changed. Try again on the page."));
+    click(cx, "browser-password-fill-1");
+    assert_eq!(stand_in.browser_sent_of("Kuvo.passwordUse"), [json!({ "targetId": "P", "promptId": "o1", "itemId": "v_2", "changed": 9 })]);
+    assert!(shown(cx, "browser-password-refused") && shown(cx, "browser-password-prompt"));
+    assert!(!shown(cx, "browser-password-fill-0"), "spent: nothing to fill");
+    click(cx, "browser-password-close");
+    assert!(!shown(cx, "browser-password-prompt"));
+    stand_in.browser_refuses_prompts(None);
+    stand_in.browser_says("Kuvo.passwordOffer", json!({ "targetId": "P", "id": "o3", "site": "github.com", "items": [{ "id": "v_1", "name": "GitHub", "changed": 7 }] }));
+    cx.run_until_parked();
+    click(cx, "browser-password-not-now");
+    assert_eq!(stand_in.browser_sent_of("Kuvo.passwordDismiss"), [json!({ "targetId": "P", "promptId": "o3" })]);
+    assert!(!shown(cx, "browser-password-prompt"));
+    // One the box closes goes too.
+    stand_in.browser_says("Kuvo.passwordOffer", json!({ "targetId": "P", "id": "o2", "site": "github.com", "items": [{ "id": "v_1", "name": "GitHub", "changed": 7 }] }));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| view.shown_prompt().is_some()));
+    stand_in.browser_says("Kuvo.passwordPromptClosed", json!({ "targetId": "P", "id": "o2" }));
+    cx.run_until_parked();
+    assert!(!shown(cx, "browser-password-prompt"));
+}
