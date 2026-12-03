@@ -1888,6 +1888,12 @@ impl SettingsView {
                 // A part changed on another computer meanwhile is turned away: the box's is shown.
                 self.change(key, move |client| client.set_usage_notices(notices, based.as_deref()), |this, usage| this.usage = Reading::Ready(usage), cx)
             }
+            Act::SetAutoArchiveDays(days) => {
+                self.change("auto-archive-days", move |client| client.set_auto_archive_days(days), |this, usage| this.usage = Reading::Ready(usage), cx)
+            }
+            Act::SetAutoArchiveMerged(on) => {
+                self.change("auto-archive-merged", move |client| client.set_auto_archive_merged(on), |this, usage| this.usage = Reading::Ready(usage), cx)
+            }
             Act::Update(asked) => {
                 let Some((updates, _)) = self.updates.clone() else { return };
                 updates.update(cx, |updates, cx| match asked {
