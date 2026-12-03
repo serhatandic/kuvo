@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures_util::StreamExt;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::StatusCode;
 use kuvo_protocol::routes::*;
@@ -39,6 +40,8 @@ use super::{
     skill_sources::{BuiltinOffer, BuiltinSkill, FolderSkill, archived_skill, engine_skill_offers, folder_skills, skill_roots},
 };
 
+#[path = "checklist.rs"]
+mod checklist;
 #[path = "custom.rs"]
 pub(super) mod custom;
 #[path = "fleet.rs"]
@@ -59,9 +62,11 @@ pub struct MarketplaceComputer {
     pub name: String,
     pub here: bool,
     pub available: bool,
+    pub present: bool,
     pub supports_skill_removal: bool,
     pub supports_integrations: bool,
     pub supports_fleet: bool,
+    pub supports_remote_sign_in: bool,
     pub supports_app_snapshot: bool,
 }
 
@@ -77,6 +82,8 @@ pub type PeerActFuture<'a> = Pin<Box<dyn Future<Output = (u16, Value)> + Send + 
 pub trait MarketplacePeers: Send + Sync {
     fn computers(&self, here_name: &str) -> Vec<MarketplaceComputer>;
     fn peer_bots(&self) -> HashMap<String, Vec<AgentBotRef>>;
+    fn presence_known(&self) -> bool { true }
+    fn watch_presence(&self, observe: Box<dyn Fn() + Send + Sync>) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> { observe(); Box::pin(std::future::pending()) }
     fn forward<'a>(&'a self, peer_key: &'a str, act: PeerAct) -> PeerActFuture<'a>;
 }
 
@@ -84,7 +91,7 @@ pub struct StandalonePeers;
 
 impl MarketplacePeers for StandalonePeers {
     fn computers(&self, here_name: &str) -> Vec<MarketplaceComputer> {
-        vec![MarketplaceComputer { key: "here".into(), name: here_name.into(), here: true, available: true, supports_skill_removal: true, supports_integrations: true, supports_fleet: true, supports_app_snapshot: true }]
+        vec![MarketplaceComputer { key: "here".into(), name: here_name.into(), here: true, available: true, present: true, supports_skill_removal: true, supports_integrations: true, supports_fleet: true, supports_remote_sign_in: true, supports_app_snapshot: true }]
     }
     fn peer_bots(&self) -> HashMap<String, Vec<AgentBotRef>> { HashMap::new() }
     fn forward<'a>(&'a self, _: &'a str, _: PeerAct) -> PeerActFuture<'a> {
@@ -110,6 +117,7 @@ pub struct MarketplaceService {
     pub peers: Arc<dyn MarketplacePeers>,
     previews: Mutex<HashMap<String, PreviewEntry>>,
     fleet_flows: fleet::FleetFlows,
+    reminders: Mutex<checklist::ReminderBook>,
     /// This computer's bots, for Add Agent: given once its box has them.
     agent_bots: std::sync::OnceLock<Arc<dyn AgentBots>>,
     pub(super) tool_relay: std::sync::OnceLock<kuvo_agents::tool_relay::ToolRelay>,
@@ -126,7 +134,7 @@ impl MarketplaceService {
         Self {
             home: home.to_owned(), account_home: account_home.to_owned(), is_mac, computer_name,
             bots_dir: bots_dir_for(home), catalog, installations, connections, skills, skill_library,
-            config, peers, previews: Mutex::new(HashMap::new()), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
+            config, peers, previews: Mutex::new(HashMap::new()), fleet_flows: Default::default(), reminders: Default::default(), agent_bots: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
         }
     }
 
@@ -202,15 +210,16 @@ impl MarketplaceService {
 
     fn catalog_app(&self, id: &str) -> Option<InstalledApp> {
         self.catalog.offered_apps().into_iter().find(|a| a.id == id).map(|e| InstalledApp {
-            id: e.id, title: e.title, category: e.category, summary: e.summary, url: e.url, auth: e.auth, origin: "catalog".into(), headers: Default::default(), codemode: None, installation: None,
+            id: e.id, title: e.title, category: e.category, summary: e.summary, url: e.url, auth: e.auth, origin: "catalog".into(), logo: None, headers: Default::default(), codemode: None, installation: None,
         })
     }
 
     fn app_card(&self, app: &InstalledApp, installed: bool, details: bool) -> Value {
         let conn = installed.then(|| self.connections.connection_state(app));
-        let logo = (app.origin == "catalog" && self.catalog.offered_apps().iter().any(|a| a.id == app.id))
+        let logo = (app.logo.is_some() || (app.origin == "catalog" && self.catalog.offered_apps().iter().any(|a| a.id == app.id)))
             .then(|| format!("{ROOT}/apps/{}/logo", app.id));
         let status = match (installed, conn) {
+            (true, _) if self.installations.removed_here(app) => Some(json!({"words":"Removed from this computer","tone":"quiet"})),
             (true, Some("ready")) => Some(json!({ "words": if app.auth == "open" { "Added" } else { "Connected" }, "tone": "good" })),
             (true, Some("locked")) => Some(json!({ "words": "Vault locked", "tone": "warning" })),
             (true, Some("sign-in")) => Some(json!({ "words": "Needs sign-in", "tone": "warning" })),
@@ -231,12 +240,24 @@ impl MarketplaceService {
             vec![json!({ "id": "add", "title": if app.auth == "open" { "Add" } else { "Connect" } })]
         };
         let mut out = json!({
-            "id": app.id, "title": app.title, "category": if app.origin == "custom" { "" } else { &app.category }, "summary": app.summary,
+            "id": app.id, "title": app.title, "name": app.title, "category": if app.origin == "custom" { "" } else { &app.category }, "summary": app.summary,
             "kind": "web", "origin": app.origin, "installed": installed, "added": installed, "actions": actions,
         });
         let m = out.as_object_mut().unwrap();
         if app.origin == "custom" && let Some(address) = super::integrations::display_address(&app.url) {
             m.insert("address".into(), json!(address));
+            if let Ok(url) = url::Url::parse(&app.url) {
+                if let Some(host) = url.host_str() { m.insert("host".into(), json!(host)); }
+            }
+        }
+        if installed {
+            let mut checklist_actions = vec![json!({"id":"remove","title":"Remove…","style":"destructive",
+                "scopes":[{"id":"here","title":"This computer only"},{"id":"all","title":"All computers"}],"defaultScope":"here"})];
+            if app.origin == "custom" { checklist_actions.push(json!({"id":"rename","title":"Rename"})); }
+            if app.auth == "open" && self.installations.removed_here(app) {
+                checklist_actions.push(json!({"id":"add","title":"Add on This Computer"}));
+            }
+            m.insert("checklistActions".into(), json!(checklist_actions));
         }
         if let Some(l) = logo { m.insert("logo".into(), json!(l)); }
         if let Some(c) = conn { m.insert("connection".into(), json!(c)); }
@@ -319,10 +340,18 @@ impl MarketplaceService {
         let mut app_list = confirmed_apps.to_vec();
         for a in self.catalog.offered_apps() {
             if !app_list.iter().any(|x| x.id == a.id) {
-                app_list.push(InstalledApp { id: a.id, title: a.title, category: a.category, summary: a.summary, url: a.url, auth: a.auth, origin: "catalog".into(), headers: Default::default(), codemode: None, installation: None });
+                app_list.push(InstalledApp { id: a.id, title: a.title, category: a.category, summary: a.summary, url: a.url, auth: a.auth, origin: "catalog".into(), logo: None, headers: Default::default(), codemode: None, installation: None });
             }
         }
-        let mut apps: Vec<Value> = app_list.iter().map(|a| self.app_card(a, confirmed_apps.iter().any(|x| x.id == a.id), false)).collect();
+        let mut apps: Vec<Value> = futures_util::stream::iter(app_list.into_iter().map(|app| {
+            let installed = confirmed_apps.iter().any(|x| x.id == app.id);
+            async move {
+                let mut card = self.app_card(&app, installed, false);
+                if installed { self.checklist_card(&app, &mut card).await; }
+                card
+            }
+        })).buffered(4).collect().await;
+        let reminders = self.reminder_notices(&apps, fresh);
         apps.extend(self.integration_cards().await);
 
         let cat = self.catalog.catalog();
@@ -420,7 +449,7 @@ impl MarketplaceService {
         skills_area["here"] = here_json;
 
         (200, json!({
-            "title": "Marketplace", "computers": self.computers_json(), "searchPlaceholder": "Search, or paste a GitHub link",
+            "title": "Marketplace", "reminders": reminders, "computers": self.computers_json(), "searchPlaceholder": "Search, or paste a GitHub link",
             "areas": [
                 build_area("apps", "Integrations", apps, query, json!([{
                     "id": "custom", "title": "Add Integration",
@@ -486,6 +515,17 @@ impl MarketplaceService {
                 if add.is_empty() { return Err((200, json!({ "installed": true }))); }
                 if let Some(rems) = &mut state.removed_skills { rems.retain(|r| !add.iter().any(|a| a.name == r.name)); }
                 state.skills.extend(add);
+                Ok(state)
+            }
+            "rename-app" => {
+                let id = opt(body, "id").filter(|s| is_item_id(s)).ok_or_else(|| no(404, MISSING))?;
+                let title = opt(body, "name").map(str::trim).filter(|s| !s.is_empty() && s.len() <= 100 && !s.chars().any(char::is_control))
+                    .ok_or_else(|| no(400, "Enter a name for the integration."))?;
+                let app = state.apps.iter_mut().find(|a| a.id == id && a.origin == "custom").ok_or_else(|| no(404, MISSING))?;
+                if opt(body, "was") != Some(duplicates::app_revision(app).as_str()) {
+                    return Err(no(409, "The integration changed. Read it again first."));
+                }
+                app.title = title.to_owned();
                 Ok(state)
             }
             "remove-app" => {
@@ -578,7 +618,7 @@ impl MarketplaceService {
             if !p.available { return no(409, &format!("Update Kuvo Code on {} to use Marketplace there.", p.name)); }
             let removal = (item == "remove-app").then(|| str_at(&body, "id").to_owned());
             let mut body = body;
-            let changes_app = matches!(item, "save-app" | "replace-app" | "remove-app");
+            let changes_app = matches!(item, "save-app" | "replace-app" | "rename-app" | "remove-app");
             if p.supports_app_snapshot && changes_app {
                 body["wantSnapshot"] = json!(true);
             }
@@ -617,7 +657,18 @@ impl MarketplaceService {
         (st, v)
     }
 
+    /// Immediate peer operations are not accepted on the durable Marketplace act lane.
+    pub async fn marketplace_memory_sign_in(&self, act: PeerAct) -> (u16, Value) {
+        if act.method != "POST" || !kuvo_peers::memory_read::marketplace_sign_in_item(&act.item) {
+            return no(400, "Choose a computer sign-in.");
+        }
+        self.connection_for_peer(&act).await
+    }
+
     pub async fn marketplace_for_peer(&self, act: PeerAct) -> (u16, Value) {
+        if kuvo_peers::memory_read::marketplace_sign_in_item(&act.item) {
+            return no(400, "This sign-in needs a live computer connection.");
+        }
         if act.method == "GET" && act.item == "installation-snapshot" {
             return match self.installations.snapshot(act.body["sequence"].as_u64()).await {
                 Ok(value) => (200, value),
@@ -636,10 +687,10 @@ impl MarketplaceService {
         if act.method == "POST" && matches!(act.item.as_str(), "check-local" | "add-local" | "remove-local") {
             return self.local_action(&act.item, &act.body);
         }
-        if act.method == "POST" && matches!(act.item.as_str(), "save-app" | "replace-app" | "save-skill" | "remove-app" | "remove-skill" | "remove-skill-everywhere" | "restore-skill" | "agent-skills") {
+        if act.method == "POST" && matches!(act.item.as_str(), "save-app" | "replace-app" | "rename-app" | "save-skill" | "remove-app" | "remove-skill" | "remove-skill-everywhere" | "restore-skill" | "agent-skills") {
             if self.installations.setup_state().is_none_or(|s| !s.main_here) { return no(409, "Marketplace changes are waiting for the main computer."); }
             let mut result = self.shared_mutation(&act.item, &act.body).await;
-            if result.0 == 200 && act.body["wantSnapshot"] == true && matches!(act.item.as_str(), "save-app" | "replace-app" | "remove-app")
+            if result.0 == 200 && act.body["wantSnapshot"] == true && matches!(act.item.as_str(), "save-app" | "replace-app" | "rename-app" | "remove-app")
                 && let Ok(snapshot) = self.installations.snapshot(None).await
                 && !snapshot.is_null()
             {
@@ -1060,6 +1111,12 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
             let (s, raw) = (s.clone(), call.param("id").map(str::to_owned));
             async move {
                 let id = decode_id(raw.as_deref(), false).map_err(pair_refusal)?;
+                if let Ok(app) = s.require_app(&id) {
+                    if app.logo.is_some() {
+                        let (mime, bytes) = s.connections.custom_logo(&app).await.map_err(|e| pair_refusal(conn_pair(e)))?;
+                        return Ok(RouteReply::bytes::<200>(mime, bytes));
+                    }
+                }
                 let logo = s.catalog.offered_apps().into_iter().find(|a| a.id == id).and_then(|a| a.logo).ok_or_else(|| pair_refusal((404, json!({}))))?;
                 let bytes = STANDARD.decode(&logo).map_err(|_| pair_refusal((404, json!({}))))?;
                 Ok(RouteReply::bytes::<200>("image/png", bytes))
@@ -1078,13 +1135,14 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                 }
                 if !is_item_id(&id) { return reply((404, json!({}))); }
                 s.refresh_installations().await.map_err(pair_refusal)?;
-                reply(match s.read_state() {
-                    Err(e) => e,
-                    Ok(st) => {
-                        let inst = st.apps.iter().find(|a| a.id == id);
-                        inst.cloned().or_else(|| s.catalog_app(&id)).map_or_else(|| no(404, "This integration is no longer installed. Refresh Marketplace."), |a| (200, s.app_card(&a, inst.is_some(), true)))
-                    }
-                })
+                let st = s.read_state().map_err(pair_refusal)?;
+                let inst = st.apps.iter().find(|a| a.id == id);
+                let Some(a) = inst.cloned().or_else(|| s.catalog_app(&id)) else {
+                    return reply(no(404, "This integration is no longer installed. Refresh Marketplace."));
+                };
+                let mut card = s.app_card(&a, inst.is_some(), true);
+                if inst.is_some() { s.checklist_card(&a, &mut card).await; }
+                reply((200, card))
             }
         });
     }
@@ -1093,22 +1151,36 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
         match s.read_state() {
         Err(e) => e,
         Ok(st) => match st.apps.into_iter().find(|a| a.id == id).or_else(|| s.catalog_app(&id)) {
-            Some(a) => s.add_catalog_app(&a, &b).await,
+            Some(a) => {
+                let result = s.add_catalog_app(&a, &b).await;
+                if result.0 == 200 && a.auth == "open" {
+                    if let Ok(kept) = s.require_app(&a.id) {
+                        if let Err(e) = s.connections.enable_here(&kept) { return reply(conn_pair(e)); }
+                    }
+                }
+                result
+            },
             None => no(404, MISSING),
         },
     }});
     {
         let s = svc.clone();
         routes.register::<delete_kuvo_marketplace_apps_id::Spec, _, _>(Access::DesktopOrPaired, move |call| {
-            let (s, raw) = (s.clone(), call.param("id").map(str::to_owned));
+            let (s, raw, body) = (s.clone(), call.param("id").map(str::to_owned), call.request.body.clone());
             async move {
+                let b: Value = if body.is_empty() { json!({}) } else {
+                    serde_json::from_slice(&body).map_err(|_| pair_refusal(no(400, "Choose where to remove the integration.")))?
+                };
+                if !b.is_object() || b.get("scope").is_some_and(|v| !matches!(v.as_str(), Some("here" | "all"))) {
+                    return Err(pair_refusal(no(400, "Choose where to remove the integration.")));
+                }
                 let id = decode_uri_component(raw.as_deref().unwrap_or("")).ok_or_else(|| pair_refusal(no(400, "That item name isn’t valid.")))?;
                 if let Some((computer, server)) = custom::local_id(&id) {
                     return reply(s.local_on(computer, "remove-local", json!({"server":server})).await);
                 }
                 if !is_item_id(&id) { return reply((404, json!({}))); }
                 // Never decide a shared removal from a member's possibly stale list.
-                reply(s.save("remove-app", json!({ "id": id }), &[]).await)
+                reply(s.remove_app_scope(&id, opt(&b, "scope").unwrap_or("all")).await)
             }
         });
     }
@@ -1143,15 +1215,19 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
         Err(e) => conn_pair(e),
         Ok(()) => (200, json!({ "connection": s.connections.connection_state(&app), "problems": s.connections.project_apps(None) })),
     });
+    reg!(routes, svc, post_kuvo_marketplace_apps_id_remove::Spec, id(false), |s, id, _q, b| s.remove_app_scope(&id, str_at(&b,"scope")).await);
+    reg!(routes, svc, post_kuvo_marketplace_apps_id_rename::Spec, id(false), |s, id, _q, b| s.rename_app(&id, &b).await);
+    reg!(routes, svc, post_kuvo_marketplace_apps_id_sign_in::Spec, app, |s, app, _q, b| s.checklist_sign_in(&app, &b).await);
+    reg!(routes, svc, post_kuvo_marketplace_apps_id_sign_in_again::Spec, app, |s, app, _q, b| s.checklist_sign_in(&app, &b).await);
+    reg!(routes, svc, post_kuvo_marketplace_apps_id_try_again::Spec, app, |s, app, _q, b| s.checklist_sign_in(&app, &b).await);
+    reg!(routes, svc, post_kuvo_marketplace_apps_id_sign_out::Spec, app, |s, app, _q, b| s.sign_out_on(&app, str_at(&b, "computer")).await);
+    reg!(routes, svc, post_kuvo_marketplace_reminders_later::Spec, |s, _q, b| s.dismiss_reminder(str_at(&b,"computer")));
     reg!(routes, svc, get_kuvo_marketplace_apps_id_duplicates::Spec, app, |s, app, _q, _b| s.duplicate_view(&app).await);
     reg!(routes, svc, get_kuvo_marketplace_apps_id_connections::Spec, app, |s, app, _q, _b| s.fleet_connections(&app).await);
     reg!(routes, svc, post_kuvo_marketplace_apps_id_sign_in_all::Spec, app, |s, app, _q, b| s.sign_in_all(&app, &b).await);
-    reg!(routes, svc, get_kuvo_marketplace_apps_id_status::Spec, app, |s, app, q, _b| s.connections.sign_in_status(&app, q.get("attempt").map(String::as_str).unwrap_or("")).map_or_else(conn_pair, |v| (200, v)));
-    reg!(routes, svc, post_kuvo_marketplace_apps_id_cancel::Spec, app, |s, app, _q, b| s.connections.cancel_sign_in(&app, str_at(&b, "attempt")).map_or_else(conn_pair, |()| (200, json!({ "state": "cancelled" }))));
-    reg!(routes, svc, post_kuvo_marketplace_apps_id_finish::Spec, app, |s, app, _q, b| match s.connections.finish_sign_in(&app, str_at(&b, "attempt"), str_at(&b, "address")).await {
-        Err(e) => conn_pair(e),
-        Ok(problems) => (200, json!({ "connection": s.connections.connection_state(&app), "problems": problems })),
-    });
+    reg!(routes, svc, get_kuvo_marketplace_apps_id_status::Spec, app, |s, app, q, _b| s.callback_status(&app, q.get("attempt").map(String::as_str).unwrap_or("")).await);
+    reg!(routes, svc, post_kuvo_marketplace_apps_id_cancel::Spec, app, |s, app, _q, b| s.callback_cancel(&app, str_at(&b, "attempt")).await);
+    reg!(routes, svc, post_kuvo_marketplace_apps_id_finish::Spec, app, |s, app, _q, b| s.callback_finish(&app, str_at(&b, "attempt"), str_at(&b, "address")).await);
     reg!(routes, svc, get_kuvo_marketplace_agents_id::Spec, id(false), |s, id, _q, _b| match s.catalog.offered_agents().into_iter().find(|a| a.id == id) {
         None => no(404, MISSING),
         Some(agent) => {

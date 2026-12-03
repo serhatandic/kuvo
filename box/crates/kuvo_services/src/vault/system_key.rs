@@ -116,7 +116,7 @@ impl Store {
     }
 }
 
-pub(super) fn isolated(folder: &Path) -> bool {
+pub(crate) fn isolated(folder: &Path) -> bool {
     let Some(actual) = kuvo_os::platform::Account::current()
         .ok()
         .and_then(|os| os.home.canonicalize().ok())
