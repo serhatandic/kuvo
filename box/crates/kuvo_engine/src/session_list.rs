@@ -232,6 +232,11 @@ impl<'a> ListedRow<'a> {
         self.0.work.as_ref()
     }
 
+    /// The provider or coding agent its model is from, where it has one.
+    pub fn provider(&self) -> Option<&'a str> {
+        self.0.provider.as_deref()
+    }
+
     /// The row as the list keeps it on disk (`{facts, seq, place, work, turn, askingMessage}`).
     pub fn record(&self) -> Value {
         serde_json::to_value(self.0).unwrap_or_default()
@@ -828,6 +833,17 @@ impl Checkpoint {
 mod checkpoint_tests {
     use super::*;
 
+    /// A row's provider is its mark's, never the account a coding agent's id names (#5380): rows
+    /// from another computer carry it to this one.
+    #[test]
+    fn a_rows_provider_leaves_out_its_account() {
+        let of = |id: Value| provider_of(&json!({ "providerID": id, "id": "opus" }));
+        assert_eq!(of(json!("claude-code@work")).as_deref(), Some("claude-code"));
+        assert_eq!(of(json!("openai")).as_deref(), Some("openai"));
+        assert_eq!(of(json!(" ")), None);
+        assert_eq!(provider_of(&json!({ "id": "opus" })), None);
+    }
+
     #[test]
     fn catalog_reads_match_the_kept_list_at_two_thousand_conversations() {
         #[derive(Deserialize)]
@@ -989,6 +1005,9 @@ struct Listed {
     /// A bot's work's or a subagent's work fields (`work::listed_work`), beside its facts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     work: Option<Value>,
+    /// The provider its model is from (`Facts::provider`), beside its facts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
     /// Whether its own turn runs (`Facts::turn`), beside its facts: none in a list an earlier
     /// Kuvo kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1034,6 +1053,10 @@ struct Facts {
     /// Kept beside the facts in the list (`Listed::work`), never among them.
     #[serde(skip)]
     work: Option<Value>,
+    /// The provider or coding agent its model is from (`claude-code`, `openai`…), kept beside the
+    /// facts too (`Listed::provider`): Activity's rows show its mark from the list itself.
+    #[serde(skip)]
+    provider: Option<String>,
     /// Its own turn runs: `running` says it's at work, which it also is while only what it
     /// left running goes (Background work). Kept beside the facts too (`Listed::turn`). (Compared
     /// with the rest: a turn ending while that goes on lists the row again, its words the same,
@@ -1373,6 +1396,7 @@ impl Snapshot {
                 id,
                 Arc::new(Listed {
                     work: facts.work.clone(),
+                    provider: facts.provider.clone(),
                     turn: Some(facts.turn),
                     work_provider: facts.work_provider.clone(),
                     work_since,
@@ -1572,6 +1596,7 @@ async fn load(home: &Path) -> Option<Snapshot> {
     for row in saved.sessions.values_mut() {
         let row = Arc::make_mut(row);
         row.facts.work.clone_from(&row.work);
+        row.facts.provider.clone_from(&row.provider);
         row.facts.turn = row.turn.unwrap_or_else(|| row.facts.flag("running"));
         row.facts.asking_message.clone_from(&row.asking_message);
         row.facts.waiting_for_ask_news = row.waiting_for_ask_news;
@@ -1846,6 +1871,14 @@ impl<'a> Filing<'a> {
     }
 }
 
+/// The provider or coding agent a session's `model` is from, without the account a coding agent's
+/// id names after `@` (`claude-code@work` is `claude-code`): what its mark is, never its account.
+fn provider_of(model: &Value) -> Option<String> {
+    let id = model.get("providerID")?.as_str()?;
+    let provider = id.split('@').next().unwrap_or(id).trim();
+    (!provider.is_empty()).then(|| provider.to_owned())
+}
+
 /// `turn`: its own turn runs; `left_running`: what it left running that goes on (it's at work).
 fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_running: Option<AtWork>) -> Facts {
     let directory = session.directory();
@@ -1890,6 +1923,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
             .unwrap_or_default(),
         extra: BTreeMap::new(),
         work: work::listed_work(session),
+        provider: session.extra.get("model").and_then(provider_of),
         turn,
         work_provider: session.extra.get("model").and_then(|model| model["providerID"].as_str()).map(str::to_owned),
         asking_message: None,

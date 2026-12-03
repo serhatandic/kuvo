@@ -98,7 +98,8 @@ export const WORK_SETTINGS = object({ projectsFolder: nullable(string), "suggest
 export const UNANSWERING = object({ provider: string, "model?": string, "only?": words("paid", "free"), "models?": list(string), why: string, since: number, until: number });
 export const UNANSWERING_LIST = object({ held: list(UNANSWERING) });
 
-const ACTIVITY_SESSION = { session: string, title: string, state: words("working", "asking"), "computer?": string, "subagent?": bool } as const;
+/** A session in Activity; `provider`, the provider or coding agent its model is from (its mark). */
+const ACTIVITY_SESSION = { session: string, title: string, state: words("working", "asking"), "computer?": string, "subagent?": bool, "provider?": string } as const;
 /** A conversation's own turn and the sessions below it, on any computer. */
 export const ACTIVITY = object({ ...PENDING_COMPUTERS,
   working: number, asking: number,

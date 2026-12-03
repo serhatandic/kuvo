@@ -7,7 +7,7 @@ use gpui::{
 };
 use kuvo_box::help::{Help, Highlight};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, ButtonStyle, Icon, IconName, IconSize, StyledType, TextRole, TypeSize,
+    ActiveTheme, Button, ButtonSize, ButtonStyle, IconName, StyledType, TextRole, TypeSize,
     anchor::{Placement, Popover},
     icon::kuvo_mark,
     menu::{Menu, MenuEntry, PopoverMenuHandle},
@@ -204,17 +204,15 @@ fn grouped(highlights: &[Highlight], cx: &App) -> Vec<AnyElement> {
     shown
 }
 
-/// One highlight: its icon where the release gave one the app has, its title, its words.
+/// One highlight: its title and its words, no icon (#5384: a few had one, the rest none).
 fn highlight(ix: usize, item: &Highlight, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    let icon = item.icon.as_deref().and_then(|name| IconName::ALL.iter().copied().find(|icon| icon.name() == name));
     div()
         .id(("whats-new-highlight", ix))
         .debug_selector(move || format!("whats-new-highlight-{ix}"))
         .flex()
         .items_start()
         .gap(space::S3)
-        .children(icon.map(|icon| tile(div().child(Icon::new(icon).size(IconSize::Medium).color(c.text_muted)), cx)))
         .child(
             div()
                 .flex_1()
@@ -233,7 +231,7 @@ fn highlight(ix: usize, item: &Highlight, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The square an icon or the mark sits in.
+/// The square the mark sits in.
 fn tile(content: gpui::Div, cx: &App) -> gpui::Div {
     let c = &cx.theme().colors;
     content

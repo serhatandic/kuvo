@@ -76,6 +76,10 @@ pub struct ActivitySession {
     /// of it (`asking: {messageID}`); none until that message has its id, and once it's answered.
     #[serde(default, deserialize_with = "asked_in")]
     pub asking: Option<String>,
+    /// The provider or coding agent its model is from, as its box says it (none from an older
+    /// box): its row's mark.
+    #[serde(default)]
+    pub provider: Option<String>,
 }
 
 /// `asking: {messageID}`: the message, where it names one.
