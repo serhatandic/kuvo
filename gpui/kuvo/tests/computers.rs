@@ -184,6 +184,33 @@ fn a_machine_that_cant_be_added_says_why_and_can_be_tried_again(cx: &mut TestApp
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::All);
 }
 
+/// The setup's one update, in the box's words (`setupUpdate.reason`, `behindReasons`): the header
+/// line says its reason and the behind card its computer's, as given, over what each computer's
+/// own update would say.
+#[gpui::test]
+fn the_update_says_the_boxs_reasons_in_its_line_and_the_behind_card(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.setup_update(serde_json::json!({
+        "state": "ready", "version": "0.9.0", "away": [], "behind": [{ "key": "key_old", "name": "old-mini" }],
+        "reason": "Waiting for old-mini to finish getting 0.9.0.",
+        "behindReasons": { "key_old": "It’s downloading 0.9.0, 40% done." },
+    }));
+    let (_workspace, page, cx) = open(cx, stand_in);
+    assert_eq!(said(&page, cx, "setup-update").map(|(_, words)| words).as_deref(), Some("Waiting for old-mini to finish getting 0.9.0."));
+    click(cx, "computer-key_old");
+    assert_eq!(said(&page, cx, "notice-behind").map(|(_, words)| words).as_deref(), Some("It’s downloading 0.9.0, 40% done."));
+}
+
+/// Without them (an older box) the page words it as before.
+#[gpui::test]
+fn without_the_boxs_reasons_the_update_is_worded_as_before(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.setup_update(serde_json::json!({ "state": "ready", "version": "0.9.0", "away": [], "behind": [{ "key": "key_old", "name": "old-mini" }] }));
+    let (_workspace, page, cx) = open(cx, stand_in);
+    let words = said(&page, cx, "setup-update").map(|(_, words)| words).unwrap_or_default();
+    assert!(words.contains("old-mini") && words.contains("older version"), "{words}");
+}
+
 /// A box that doesn't add computers (a member of a setup) says so in its words: the field takes
 /// no typing, and nothing is sent.
 #[gpui::test]
