@@ -40,12 +40,12 @@ pub use tabs::{Kind, Strip, Tab};
 
 /// The panel's width when it first opens, and the narrowest and widest it's dragged to.
 pub const WIDTH: Pixels = px(480.);
-pub const NARROWEST: Pixels = px(320.);
-pub const WIDEST: Pixels = px(900.);
+pub(crate) const NARROWEST: Pixels = px(320.);
+pub(crate) const WIDEST: Pixels = px(900.);
 /// The conversation's narrowest beside it: in a window with less room, the panel slides over it.
-pub const CONVERSATION_NARROWEST: Pixels = px(360.);
+pub(crate) const CONVERSATION_NARROWEST: Pixels = px(360.);
 /// The tab strip's height.
-pub const STRIP_HEIGHT: Pixels = px(40.);
+pub(crate) const STRIP_HEIGHT: Pixels = px(40.);
 /// The widest a tab goes, its name in full up to it.
 const TAB_WIDEST: f32 = 200.;
 
@@ -301,7 +301,7 @@ impl SidePanel {
     /// The conversation in view, and its folder (none: a session with no folder, or none open),
     /// on whichever of your computers it is: its tabs use `client`, that computer's box (none:
     /// this window's own); `bot`: a bot's own conversation.
-    pub fn set_conversation_on(&mut self, key: Option<String>, place: Option<Place>, client: Option<BoxClient>, bot: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_conversation_on(&mut self, key: Option<String>, place: Option<Place>, client: Option<BoxClient>, bot: bool, cx: &mut Context<Self>) {
         let same_client = |conversation: Option<&Conversation>| match (conversation.and_then(|conversation| conversation.client.as_ref()), client.as_ref()) {
             (None, None) => true,
             (Some(was), Some(now)) => was.same_connection(now),

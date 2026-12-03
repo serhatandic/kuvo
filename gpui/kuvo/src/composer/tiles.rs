@@ -86,11 +86,6 @@ impl Previews {
         .detach();
     }
 
-    /// A picture's preview drawn from the picture itself (a box that makes none, a test).
-    pub fn take_picture(&mut self, path: PathBuf, picture: Arc<Image>, cx: &mut Context<Self>) {
-        self.pictures.insert(path, picture);
-        cx.notify();
-    }
 }
 
 /// The tiles for `attached`, in order, each opening as pictures do (the Stage viewer) or in its

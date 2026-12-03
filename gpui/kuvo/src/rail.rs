@@ -776,7 +776,7 @@ pub fn level_color(level: Level, cx: &App) -> Hsla {
 }
 
 /// The colour of a level's words ("12% left"): the level's own, with the amber for words.
-pub fn level_words_color(level: Level, cx: &App) -> Hsla {
+pub(crate) fn level_words_color(level: Level, cx: &App) -> Hsla {
     match level {
         Level::Near => cx.theme().colors.warning_text,
         other => level_color(other, cx),
