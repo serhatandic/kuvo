@@ -26,7 +26,7 @@ pub struct SavedSessionHeader {
     pub metadata: Option<Value>,
 }
 
-pub fn read_saved_session_headers(sessions_dir: &Path) -> Vec<SavedSessionHeader> {
+pub(crate) fn read_saved_session_headers(sessions_dir: &Path) -> Vec<SavedSessionHeader> {
     fs::read_dir(sessions_dir).into_iter().flatten().flatten().filter_map(|entry| {
         let folder = entry.path();
         if !folder.is_dir() { return None; }
@@ -44,7 +44,7 @@ pub fn read_saved_session_headers(sessions_dir: &Path) -> Vec<SavedSessionHeader
 /// Fold the rows into the caller's small result, never hold an entire conversation
 /// in memory. A malformed legacy array contributes nothing (as before); the
 /// caller's accumulator is not published until the whole file has been read.
-pub fn fold_saved_messages<A: Default>(
+pub(crate) fn fold_saved_messages<A: Default>(
     folder: &Path,
     mut each: impl FnMut(&mut A, Value),
 ) -> A {
@@ -255,13 +255,13 @@ pub fn citation_update(sessions_dir: &Path, previous: &HashMap<String, String>) 
     (shown.into_iter().map(|(path, at_ms)| ShownCitation { path, at_ms }).collect(), checkpoints)
 }
 
-pub fn load_citation_checkpoints(artifacts_root: &Path) -> HashMap<String, String> {
+pub(crate) fn load_citation_checkpoints(artifacts_root: &Path) -> HashMap<String, String> {
     kuvo_store::files::text_of(&artifacts_root.join("citations-v1.json"))
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default()
 }
 
-pub fn save_citation_checkpoints(artifacts_root: &Path, checkpoints: &HashMap<String, String>) {
+pub(crate) fn save_citation_checkpoints(artifacts_root: &Path, checkpoints: &HashMap<String, String>) {
     let map: Map<String, Value> = checkpoints.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
     if let Ok(encoded) = serde_json::to_string(&Value::Object(map)) {
         let _ = kuvo_store::files::write_secret(&artifacts_root.join("citations-v1.json"), encoded.as_bytes());

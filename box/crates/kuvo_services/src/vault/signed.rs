@@ -74,11 +74,11 @@ impl Signed {
         !self.tampered.is_empty()
     }
 
-    pub fn was_tampered(&self, file: File) -> bool {
+    pub(crate) fn was_tampered(&self, file: File) -> bool {
         self.tampered.contains(&file)
     }
 
-    pub fn mark_tampered(&mut self, file: File) {
+    pub(crate) fn mark_tampered(&mut self, file: File) {
         self.tampered.insert(file);
     }
 

@@ -51,7 +51,7 @@ fn is_binary_ext(ext: &str) -> bool {
     )
 }
 
-pub fn type_of(path: &str, binary: bool) -> &'static str {
+pub(crate) fn type_of(path: &str, binary: bool) -> &'static str {
     match extension(path).as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -90,9 +90,9 @@ pub fn type_of(path: &str, binary: bool) -> &'static str {
     }
 }
 
-pub fn is_binary(bytes: &[u8]) -> bool { bytes[..bytes.len().min(8192)].contains(&0) }
+pub(crate) fn is_binary(bytes: &[u8]) -> bool { bytes[..bytes.len().min(8192)].contains(&0) }
 
-pub fn is_prose(path: &str) -> bool {
+pub(crate) fn is_prose(path: &str) -> bool {
     matches!(extension(path).as_str(), "md" | "markdown" | "txt") || basename(path) == "job.json"
 }
 

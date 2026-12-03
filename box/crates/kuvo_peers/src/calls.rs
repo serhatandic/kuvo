@@ -555,7 +555,7 @@ impl Calls {
         Ok(list)
     }
 
-    pub fn cancel_wait(&mut self, id: &Id, keep: bool, now: Millis) -> io::Result<()> {
+    pub(crate) fn cancel_wait(&mut self, id: &Id, keep: bool, now: Millis) -> io::Result<()> {
         let path = self.outgoing(id);
         if let Some(mut call) = kept::read::<Pending>(&path) {
             if !keep && call.sent_to.is_none() {
@@ -1142,7 +1142,7 @@ impl Failure {
         }
     }
 
-    pub fn queued_words(&self, computer: &str) -> String {
+    pub(crate) fn queued_words(&self, computer: &str) -> String {
         let tool = self.tool.name();
         let session = &self.target;
         let why = self.why();

@@ -59,7 +59,7 @@ async fn way(home: &Path, directory: &Path) -> Result<Way, Refusal> {
         remote,
     })
 }
-fn page(remote: &str) -> Option<Url> {
+pub(super) fn page(remote: &str) -> Option<Url> {
     let remote = remote.trim();
     let remote = remote.strip_suffix(".git").unwrap_or(remote);
     let converted = if let Some(rest) = remote

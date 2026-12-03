@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
-import { boxBinary, until, write } from "./adapter.mjs";
+import { boxBinary, until, write, readJSON } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
 test("an integration reaches every computer, away computers are offered again, and old URLs are spotted", {
@@ -87,4 +87,76 @@ test("an integration reaches every computer, away computers are offered again, a
   assert.deepEqual(replaced.json.problems, []);
   const deskApps = await desk.call("GET", "kuvo/marketplace", undefined, app);
   assert.ok(!deskApps.json.areas[0].items.some(a => a.title === "Old-Docs"));
+});
+
+test("a removed custom integration has a clear answer and its name can be used again while a computer is away", {
+  skip: boxBinary().typescript, timeout: 150000,
+}, async t => {
+  const { computer, leases } = await bench(t, { presenceEvents: true });
+  const main = await computer("Studio"), away = await computer("Lab", process.env.KUVO_TEST_OLD_BOX_BIN ? boxBinary(process.env.KUVO_TEST_OLD_BOX_BIN) : boxBinary());
+  const header = { "x-kuvo-from": "app" };
+  const base = "kuvo/marketplace/apps";
+  const body = { title: "Example", url: "https://example.test/mcp", auth: "open" };
+  for (const box of [main, away]) write(path.join(box.home, "box/opencode.json"), "{}");
+  const call = main.connect(await main.start().ready());
+  const setup = (await call("GET", "kuvo/setup")).json;
+  const invite = await call("POST", "kuvo/computers/add/code", {}, header);
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.setup), "Main never got a lease.");
+  const joined = await away.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const lab = away.start();
+  const remote = away.connect(await lab.ready());
+  assert.equal((await call("POST", base + "/custom", body, header)).status, 200);
+  await until(async () => (await remote("GET", base + "/example", undefined, header)).status === 200, "Lab did not receive the first integration.");
+  await lab.stop();
+  assert.equal((await call("DELETE", base + "/example", undefined, header)).status, 200);
+  const detail = await call("GET", base + "/example", undefined, header);
+  assert.equal(detail.status, 404);
+  assert.equal(detail.json.message, "This integration is no longer installed. Refresh Marketplace.");
+  const list = await call("GET", "kuvo/marketplace", undefined, header);
+  assert.ok(!list.json.areas[0].items.some(row => row.id === "example"));
+  const check = await call("POST", base + "/custom", {input:body.url,title:body.title,check:true}, header);
+  assert.equal(check.json.nameTaken, false);
+  assert.equal((await call("POST", base + "/custom", body, header)).status, 200);
+  const revision = readJSON(path.join(main.home, "run/link.json")).shared.marketplaceInstallations.sequence;
+  const returning = away.connect(await away.start().ready());
+  await until(async () => {
+    const detail = await returning("GET", base + "/example", undefined, header);
+    return detail.status === 200 && readJSON(path.join(away.home, "run/link.json")).shared.marketplaceInstallations.sequence === revision;
+  }, "Lab did not receive the new integration revision.");
+});
+
+// The older main doesn't attach a Marketplace snapshot. Its existing signed
+// commit receipt and the ordinary setup replication must still confirm Delete.
+test("a newer member confirms a beta.57 main's committed removal", {
+  skip: boxBinary().typescript || !process.env.KUVO_TEST_OLD_BOX_BIN, timeout: 150000,
+}, async t => {
+  const { computer, leases } = await bench(t, { presenceEvents: true });
+  const main = await computer("Studio", boxBinary(process.env.KUVO_TEST_OLD_BOX_BIN));
+  const member = await computer("Desk");
+  const header = { "x-kuvo-from": "app" };
+  const base = "kuvo/marketplace/apps";
+  const body = { title: "Example", url: "https://example.test/mcp", auth: "open" };
+  for (const box of [main, member]) write(path.join(box.home, "box/opencode.json"), "{}");
+  const primary = main.connect(await main.start().ready());
+  const setup = (await primary("GET", "kuvo/setup")).json;
+  const invite = await primary("POST", "kuvo/computers/add/code", {}, header);
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.setup), "Main never got a lease.");
+  const joined = await member.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const desk = member.connect(await member.start().ready());
+  assert.equal((await primary("POST", base + "/custom", body, header)).status, 200);
+  await until(async () => (await desk("GET", base + "/example", undefined, header)).status === 200, "Desk did not receive the integration.");
+  const removed = await desk("DELETE", base + "/example", undefined, header);
+  assert.equal(removed.status, 200, removed.text);
+  assert.ok(removed.json.receipt, removed.text);
+  assert.equal((await primary("GET", base + "/example", undefined, header)).status, 404);
+  assert.equal((await desk("GET", base + "/example", undefined, header)).status, 404);
+  const check = await desk("POST", base + "/custom", {input:body.url,title:body.title,check:true}, header);
+  assert.equal(check.json.nameTaken, false);
+  const readded = await desk("POST", base + "/custom", body, header);
+  assert.equal(readded.status, 200, readded.text);
+  assert.equal((await primary("GET", base + "/example", undefined, header)).status, 200);
 });

@@ -50,7 +50,7 @@ impl Numbers {
         .map_err(io::Error::other)?
     }
 
-    pub async fn asking_claims(&self) -> Result<Vec<[u64; 2]>, Error> {
+    pub(crate) async fn asking_claims(&self) -> Result<Vec<[u64; 2]>, Error> {
         let path = self.file.clone();
         tokio::task::spawn_blocking(move || {
             LEDGER

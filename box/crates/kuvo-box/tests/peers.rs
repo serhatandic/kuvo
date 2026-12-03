@@ -2072,6 +2072,44 @@ async fn a_busy_computer_does_not_write_usage_for_unchanged_progress() {
     }).await.expect("the progress updates reached Insights");
 }
 
+/// A restart can find a transcript or native reader already busy writing. A
+/// client should still read the last committed usage while that write is held.
+#[tokio::test]
+async fn insights_reads_the_seeded_index_within_one_second_of_restart() {
+    let home = tempfile::tempdir().unwrap();
+    fixture(home.path(), "", 1, None);
+    let at = system_clock() - 1000;
+    let id = "ses_usage_restart";
+    write(home.path(), &format!("agents/sessions/{id}/session.json"), json!({
+        "id":id,"title":"Fixture","model":{"providerID":"codex-cli","id":"fixture-model"},
+        "time":{"created":at,"updated":at},"location":{"directory":"/scratch/project"}
+    }));
+    write(home.path(), &format!("agents/sessions/{id}/messages.json"), json!([
+        {"type":"assistant","id":"step_fixture","time":{"created":at,"completed":at},
+         "model":{"providerID":"codex-cli","id":"fixture-model"},
+         "tokens":{"input":100,"output":50,"cache":{"read":500,"write":2}},"content":[]}
+    ]));
+    let env = [("KUVO_TEST_NO_PEERS", "1"), ("KUVO_TEST_PRICE_FEEDS", "off")];
+    let (mut resident, record) = start_with(home.path(), &env).await;
+    let (status, initial) = request(&record, "GET", "kuvo/agents/api/kuvo/insights?period=7&zone=UTC", None, true).await;
+    assert_eq!(status, 200, "{initial}");
+    assert_eq!(initial["data"]["totals"]["processed"], 652);
+    resident.kill().await.unwrap();
+
+    // Hold a real SQLite writer open across the next process's startup. WAL
+    // readers can read its committed state, but another writer must wait.
+    let db = rusqlite::Connection::open(home.path().join("agents/usage/insights.sqlite")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (_restarted, record) = start_with(home.path(), &env).await;
+    let (status, answer) = time::timeout(Duration::from_secs(1),
+        request(&record, "GET", "kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC", None, true)
+    ).await.expect("the committed index answers within a second, even during catch-up");
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["data"]["state"], "ready");
+    assert_eq!(answer["data"]["totals"]["tokens"], 652);
+    db.execute_batch("ROLLBACK").unwrap();
+}
+
 /// How long a computer shaped like the Mini takes to start, and to answer what the app asks most.
 /// A measurement, run by hand (`--ignored --nocapture`), against any build (`KUVO_TEST_BIN`).
 #[cfg(unix)]

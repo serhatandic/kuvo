@@ -21,7 +21,7 @@ use crate::artifacts::{
     store::{COPY_LIMIT, Clock, stamp, system_clock},
 };
 
-pub const LIBRARY_INDEX_FORMAT: ObjectFormat = ObjectFormat::additive("Library index");
+pub(crate) const LIBRARY_INDEX_FORMAT: ObjectFormat = ObjectFormat::additive("Library index");
 /// Images are never evicted while referenced. When full, a new image keeps its source path.
 pub const IMAGE_STORE_LIMIT: u64 = 5 * 1024 * 1024 * 1024;
 
@@ -95,7 +95,7 @@ pub struct Filter {
 pub use crate::artifacts::store::StoreError as LibraryStoreError;
 
 
-pub fn library_kind(path: &str) -> LibraryKind {
+pub(crate) fn library_kind(path: &str) -> LibraryKind {
     match extension(path).as_str() {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "heif" | "svg" | "bmp" | "tiff" | "tif" | "avif" => LibraryKind::Image,
         "html" | "htm" => LibraryKind::Page,
@@ -133,7 +133,7 @@ pub fn title_of(path: &str) -> Option<String> {
     (!collapsed.is_empty()).then(|| collapsed.chars().take(120).collect())
 }
 
-pub fn matches_library(
+pub(crate) fn matches_library(
     filter: &Filter,
     name: &str,
     kind: LibraryKind,

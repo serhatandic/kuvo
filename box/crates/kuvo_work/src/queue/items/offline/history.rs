@@ -268,7 +268,7 @@ impl History {
         &self.current().revision
     }
 
-    pub fn missing_note(&self, fields: &Fields) -> bool {
+    pub(crate) fn missing_note(&self, fields: &Fields) -> bool {
         fields.keys().any(|field| {
             field.starts_with("note:") && !self.current().fields.contains_key(field)
         })

@@ -49,7 +49,7 @@ fn counted(count: usize, one: &str, many: &str) -> String {
 }
 
 /// What deleting a bot here takes with it, in the order deleting does it, then what stays.
-pub fn what_delete_takes(
+pub(crate) fn what_delete_takes(
     computer: &str,
     goes: &FolderGoes,
     wakes: usize,
@@ -121,7 +121,7 @@ pub(crate) fn delete_lines(
 }
 
 /// The limits you set for a bot's work, each a whole number of at least one; none for none.
-pub fn limits_from(given: Option<&Value>) -> Option<Map<String, Value>> {
+pub(crate) fn limits_from(given: Option<&Value>) -> Option<Map<String, Value>> {
     let given = given?.as_object()?;
     let limits: Map<String, Value> = ["atOnce", "perDay", "depth", "tokensPerDay"]
         .into_iter()
@@ -135,7 +135,7 @@ pub fn limits_from(given: Option<&Value>) -> Option<Map<String, Value>> {
 }
 
 /// What you allowed a bot to do without asking ("Always").
-pub fn allowed_of(described: &Map<String, Value>) -> Vec<&'static str> {
+pub(crate) fn allowed_of(described: &Map<String, Value>) -> Vec<&'static str> {
     let allowed = described
         .get("work")
         .and_then(|work| work.get("allowed"))

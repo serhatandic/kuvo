@@ -7,7 +7,7 @@ fn initial(id: &str) -> String {
     })
 }
 
-pub fn plan_title(id: &str) -> String {
+pub(crate) fn plan_title(id: &str) -> String {
     match id {
         "codex" => "ChatGPT",
         "grok" => "SuperGrok",
@@ -21,7 +21,7 @@ pub fn plan_title(id: &str) -> String {
     .into()
 }
 
-pub fn spend_title(id: &str) -> String {
+pub(crate) fn spend_title(id: &str) -> String {
     match id {
         "claude" => "Claude",
         "codex" => "Codex",

@@ -9,7 +9,7 @@ use kuvo_agents::program_updates::{
 use kuvo_peers::{directory::Roster, setup_lists::ResidentPeers};
 
 #[tokio::test]
-async fn an_agent_update_stays_after_seen_and_goes_when_its_version_arrives() {
+async fn an_agent_update_notice_stays_after_seen_and_goes_when_its_version_arrives() {
     let home = tempfile::tempdir().unwrap();
     let agents = home.path().join("agents");
     let updates = UpdateNotices::new(&agents);
@@ -101,4 +101,31 @@ async fn an_agent_update_stays_after_seen_and_goes_when_its_version_arrives() {
             .is_empty()
     );
     assert!(updates.note(program, false).told.is_none());
+}
+
+#[tokio::test]
+async fn a_newer_update_notice_replaces_earlier_rows_even_from_an_old_store() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = home.path().join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    let notice = |kind: &str, version: &str, at: u64| serde_json::json!({
+        "id": format!("codex-{kind}-{version}"), "program": "codex", "name": "Codex",
+        "kind": kind, "version": version, "at": at, "provider": "codex-cli", "updates": true,
+    });
+    std::fs::write(agents.join("update-notices.json"), serde_json::json!({
+        "versions": {"codex": "0.171.0"},
+        "notices": [
+            notice("updated", "0.171.0", 1),
+            notice("available", "0.172.0", 2),
+            notice("available", "0.173.0", 3),
+            notice("available", "0.173.0", 3),
+        ],
+    }).to_string()).unwrap();
+    let roster = Roster { here: Some([42;32]), name: "Office".into(), main: None, members: vec![] };
+    let peers = ResidentPeers::start(home.path(), roster, None, None, true, Arc::new(|| 4)).await.unwrap();
+    let got = serde_json::to_value(peers.reader().view().merged_notices(4)).unwrap();
+    let rows = got["notices"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{got}");
+    assert_eq!(rows[0]["notice"]["data"]["version"], "0.173.0");
+    assert_eq!(rows[0]["notice"]["data"]["computerName"], "Office");
 }

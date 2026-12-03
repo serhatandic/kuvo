@@ -52,7 +52,7 @@ pub async fn confirm(service: &Service, agents: &ResidentAgents) {
 
 /// Account admission is cheap local work, not a quota refresh. In particular a
 /// signed-out CLI can keep all of its transcripts and no longer has live rings.
-pub async fn verify_sign_ins(
+pub(crate) async fn verify_sign_ins(
     service: &Service,
     agents: Option<&ResidentAgents>,
     standalone: Option<&kuvo_services::usage::standalone::Readers>,
@@ -293,7 +293,7 @@ fn direct_facts(
     facts
 }
 
-pub fn engine_reader(
+pub(crate) fn engine_reader(
     home: &std::path::Path,
     account: &std::path::Path,
 ) -> Option<kuvo_services::usage::engine_readers::Reader> {
@@ -314,7 +314,7 @@ async fn engine_credentials(home: std::path::PathBuf) -> Result<Option<Value>, S
     kuvo_services::usage::engine_readers::kept_credentials(home).await
 }
 
-pub async fn refresh_engine(
+pub(crate) async fn refresh_engine(
     service: Service,
     reader: kuvo_services::usage::engine_readers::Reader,
     home: std::path::PathBuf,

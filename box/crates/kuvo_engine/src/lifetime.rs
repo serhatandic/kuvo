@@ -190,7 +190,7 @@ impl Engine {
     }
 
     /// Whether this computer has OpenCode, ready to start on first use.
-    pub fn opencode_installed(&self) -> bool {
+    pub(crate) fn opencode_installed(&self) -> bool {
         kuvo_store::home::opencode_executable(&self.home).is_some()
     }
 

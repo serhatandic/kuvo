@@ -14,10 +14,6 @@ pub trait AgentModelSource: Send + Sync {
     /// A current plan reading that proves room, or names an exhausted window's reset.
     fn plan_limit_reset(&self, _provider: &str, _model: &str, _stopped_at: u64, _model_scoped: bool) -> Option<u64> { None }
     fn plan_limit_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> { None }
-    /// Read only this provider's account, without a model listing or token refresh.
-    fn signed_out_name<'a>(&'a self, _provider: &'a str) -> CatalogRead<'a, Option<String>> {
-        Box::pin(async { Ok(None) })
-    }
     /// The agent's own resolved level for this saved conversation, where it reported one.
     fn session_effort<'a>(&'a self, _session: &'a str, _provider: &'a str, _model: &'a str) -> CatalogRead<'a, Option<String>> {
         Box::pin(async { Ok(None) })

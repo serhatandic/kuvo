@@ -34,7 +34,7 @@ pub fn marketplace_scope(directory: &Path) -> Option<MarketplaceScope> {
     serde_json::from_str(&text).ok()
 }
 
-pub fn bots_dir_for(home: &Path) -> PathBuf {
+pub(crate) fn bots_dir_for(home: &Path) -> PathBuf {
     crate::config::box_env(home, "KUVO_BOTS").map(PathBuf::from).unwrap_or_else(|| home.join("bots"))
 }
 
@@ -85,7 +85,7 @@ pub fn project_bot_scope(directory: &Path, scope: &MarketplaceScope, state: &Ins
     Ok(())
 }
 
-pub fn project_bot_scopes(bots_dir: &Path, state: &Installations) -> Vec<String> {
+pub(crate) fn project_bot_scopes(bots_dir: &Path, state: &Installations) -> Vec<String> {
     let mut problems = Vec::new();
     for id in kuvo_store::files::list_of(bots_dir).into_iter().filter_map(|os| os.into_string().ok()) {
         if !id.starts_with("bot_") { continue; }
@@ -105,7 +105,7 @@ pub struct AgentBotRef {
     pub computer: String,
 }
 
-pub fn local_agent_bots(bots_dir: &Path, here_key: &str) -> HashMap<String, Vec<AgentBotRef>> {
+pub(crate) fn local_agent_bots(bots_dir: &Path, here_key: &str) -> HashMap<String, Vec<AgentBotRef>> {
     let mut by_agent: HashMap<String, Vec<AgentBotRef>> = HashMap::new();
     for id in kuvo_store::files::list_of(bots_dir).into_iter().filter_map(|os| os.into_string().ok()) {
         if !id.starts_with("bot_") { continue; }
@@ -148,7 +148,7 @@ pub struct AgentSetup {
 }
 
 /// The apps an agent needs that aren't connected here, by their catalog titles.
-pub fn missing_apps(agent: &CatalogAgent, catalog: &CatalogStore, installations: &InstallationsStore, connections: &Connections) -> Vec<Value> {
+pub(crate) fn missing_apps(agent: &CatalogAgent, catalog: &CatalogStore, installations: &InstallationsStore, connections: &Connections) -> Vec<Value> {
     let apps = installations.read().map(|s| s.apps).unwrap_or_default();
     let cat_apps = catalog.catalog().apps;
     agent.apps.iter().filter_map(|id| {
@@ -162,7 +162,7 @@ pub fn missing_apps(agent: &CatalogAgent, catalog: &CatalogStore, installations:
 /// What adding `agent` offers here: the models the picker offers that a bot can start on (not a
 /// Custom Auto list, nor one retiring or kept out of its agent's picker), starting on its
 /// suggested one where it runs; the apps still to connect; and its routines, each off.
-pub async fn bot_options(agent: &CatalogAgent, bots: Option<&dyn AgentBots>, missing: Vec<Value>) -> Value {
+pub(crate) async fn bot_options(agent: &CatalogAgent, bots: Option<&dyn AgentBots>, missing: Vec<Value>) -> Value {
     let wanted = json!({ "providerID": agent.suggested_model.provider_id, "id": agent.suggested_model.id });
     let offered = match bots {
         Some(bots) => bots.offered(Some(&wanted), false).await,
@@ -183,7 +183,7 @@ pub async fn bot_options(agent: &CatalogAgent, bots: Option<&dyn AgentBots>, mis
 }
 
 /// Whether `model` is one the picker offers here (by its id, or another it's known by).
-pub fn offered_includes(offered: &Value, model: &Value) -> bool {
+pub(crate) fn offered_includes(offered: &Value, model: &Value) -> bool {
     offered["models"].as_array().is_some_and(|models| models.iter().any(|each| {
         each["providerID"] == model["providerID"]
             && (each["id"] == model["id"] || each["aliases"].as_array().is_some_and(|aliases| aliases.contains(&model["id"])))
@@ -192,7 +192,7 @@ pub fn offered_includes(offered: &Value, model: &Value) -> bool {
 
 /// A routine of an agent's, as a wake-up of its bot's: its title as its summary, due a day or a
 /// week from now, and again as often.
-pub fn seed_routine(folder: &Path, routine: &super::catalog::Routine, now_seconds: i64) -> std::io::Result<()> {
+pub(crate) fn seed_routine(folder: &Path, routine: &super::catalog::Routine, now_seconds: i64) -> std::io::Result<()> {
     let due = now_seconds + if routine.every == "1w" { 7 } else { 1 } * 86_400;
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(std::io::Error::other)?;
@@ -204,6 +204,6 @@ pub fn seed_routine(folder: &Path, routine: &super::catalog::Routine, now_second
     kuvo_store::files::write_atomic(&folder.join("wakes").join(format!("{due}-{letters}-{}", routine.every)), routine.note.as_bytes())
 }
 
-pub fn valid_request_id(s: &str) -> bool {
+pub(crate) fn valid_request_id(s: &str) -> bool {
     (22..=43).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }

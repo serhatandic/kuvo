@@ -253,7 +253,7 @@ impl FormSheet {
     }
 
     /// Whether nothing on the form can be changed from here (each field's `can` or `verified`).
-    pub fn all_locked(&self) -> bool {
+    pub(crate) fn all_locked(&self) -> bool {
         !self.form.fields.is_empty() && self.form.fields.iter().all(is_locked)
     }
 
@@ -270,7 +270,7 @@ impl FormSheet {
     /// A secret's eye: hides what shows; else shows what's typed, or, with nothing typed, reads
     /// the value it keeps from the box (`shows`) and shows that. (A note's lines always show: its
     /// eye only reads.)
-    pub fn show_or_hide(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn show_or_hide(&mut self, id: &str, cx: &mut Context<Self>) {
         let (Some(entity), Some(field)) = (self.texts.get(id).cloned(), self.form.fields.iter().find(|field| field.id == id).cloned()) else { return };
         if self.revealed.remove(id) {
             entity.update(cx, |text, cx| text.set_masked(!field.multi, cx));
@@ -354,7 +354,7 @@ impl FormSheet {
     }
 
     /// A folder chosen in the page's picker.
-    pub fn chose_folder(&mut self, field: &str, path: &str, cx: &mut Context<Self>) {
+    pub(crate) fn chose_folder(&mut self, field: &str, path: &str, cx: &mut Context<Self>) {
         if let Some(entity) = self.texts.get(field).cloned() {
             entity.update(cx, |field, cx| field.set_text(path, cx));
         }

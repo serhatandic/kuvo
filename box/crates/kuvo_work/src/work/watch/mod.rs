@@ -71,7 +71,7 @@ pub fn started_by(session: &Value) -> Option<&str> {
 
 /// The conversation that gets a session's turn's end, by itself: who started it, where it's told
 /// of its finish. A message to it from the session isn't delivered: that's its one channel.
-pub fn reports_to(session: &Value) -> Option<&str> {
+pub(crate) fn reports_to(session: &Value) -> Option<&str> {
     started_by(session).filter(|_| wakes_of(session).contains(&"finished"))
 }
 

@@ -26,7 +26,7 @@ struct ReadOn {
 
 impl Workspace {
     /// Mark All as Read: each computer with conversations in the lists marks all of its own read.
-    pub fn mark_all_read(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn mark_all_read(&mut self, cx: &mut Context<Self>) {
         let listing = self.listing();
         let mut here = false;
         let mut elsewhere: Vec<kuvo_box::sessions::OnComputer> = Vec::new();

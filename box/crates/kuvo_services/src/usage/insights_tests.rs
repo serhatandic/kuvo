@@ -207,15 +207,17 @@ mod more_coverage {
         };
         service.peer_roster(scope.clone()).unwrap();
         let loading = service.summary(query()).unwrap();
-        assert_eq!(loading["data"]["state"], "loading");
+        assert_eq!(loading["data"]["state"], "ready");
+        assert_eq!(loading["data"]["totals"]["tokens"], 652);
+        assert!(loading["data"]["asOf"].is_number());
         assert_eq!(
             loading["data"]["pendingComputers"],
             json!([{"id":"second","name":"Lab"}])
         );
         let kept = temp.path().join("agents/usage/insights-kept-rust.json");
         assert!(
-            !kept.exists(),
-            "A loading summary must not become a retained complete answer"
+            kept.exists(),
+            "The local figures must be retained even while a peer is pending"
         );
         let page = |after, next, more, records| Mail::Page {
             after,
@@ -239,11 +241,12 @@ mod more_coverage {
                 epoch: Some("fixture-epoch".into())
             })
         );
-        assert_eq!(
-            service.summary(query()).unwrap()["data"]["state"],
-            "loading"
-        );
-        assert!(!kept.exists());
+        let partial = service.summary(query()).unwrap();
+        assert_eq!(partial["data"]["state"], "ready");
+        assert_eq!(partial["data"]["totals"]["tokens"], 1304);
+        assert_eq!(partial["data"]["pendingComputers"], json!([{"id":"second","name":"Lab"}]));
+        assert!(partial["data"]["asOf"].is_number());
+        assert!(kept.exists());
         assert!(
             service
                 .take_page("unknown", page(0, 1, false, vec![vouched.clone()]))

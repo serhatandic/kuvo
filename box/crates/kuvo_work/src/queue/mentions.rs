@@ -113,7 +113,7 @@ impl Mentions {
         mentions
     }
 
-    pub fn without_pictures(&self, mut text: String, urls: &HashSet<&str>) -> String {
+    pub(crate) fn without_pictures(&self, mut text: String, urls: &HashSet<&str>) -> String {
         if urls.is_empty() {
             return text;
         }
@@ -325,7 +325,7 @@ impl Index {
         Self::from_ranges(body, notes)
     }
 
-    pub fn from_ranges(body: Vec<Mention>, notes: Vec<Vec<Mention>>) -> Self {
+    pub(crate) fn from_ranges(body: Vec<Mention>, notes: Vec<Vec<Mention>>) -> Self {
         let mut seen = HashSet::new();
         let targets = std::iter::once(&body)
             .chain(&notes)

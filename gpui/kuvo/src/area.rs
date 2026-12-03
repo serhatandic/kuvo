@@ -61,7 +61,7 @@ impl Area {
     }
 
     /// Its icon when it's the area open: filled in.
-    pub fn icon_filled(self) -> IconName {
+    pub(crate) fn icon_filled(self) -> IconName {
         match self {
             Area::Sessions => IconName::MessageFilled,
             Area::Bots => IconName::BotsFilled,

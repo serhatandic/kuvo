@@ -371,7 +371,6 @@ impl Service {
             policy,
             Some(note),
             Some(shown),
-            None,
         );
         Some(())
     }
@@ -1988,7 +1987,6 @@ impl Service {
             policy,
             note,
             Some(shown),
-            None,
         );
     }
 
@@ -2048,7 +2046,7 @@ impl Service {
             }
             return;
         }
-        self.spawn_start(state, session.to_owned(), turn, policy, None, None, None);
+        self.spawn_start(state, session.to_owned(), turn, policy, None, None);
     }
 
     /// As the resident starts: a turn an earlier one left unfinished (and

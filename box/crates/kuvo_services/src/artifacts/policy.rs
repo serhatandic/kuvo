@@ -46,12 +46,12 @@ pub fn is_secret(path: &str) -> bool {
 }
 
 /// Folders whose `skills` hold coding agents' skills, not something made for you.
-pub const SKILL_FOLDERS: &[&str] = &[".opencode", ".claude", "opencode", ".agents", ".codex", ".cursor", ".gemini", ".grok"];
+pub(crate) const SKILL_FOLDERS: &[&str] = &[".opencode", ".claude", "opencode", ".agents", ".codex", ".cursor", ".gemini", ".grok"];
 
 /// Whether a file is one a person would want to see: not a secret, a log, a temporary or
 /// partial file, an editor's backup or an agent's skill. The Library keeps only these, and
 /// so does the outputs record for files no tool call named.
-pub fn useful_file(path: &str) -> bool {
+pub(crate) fn useful_file(path: &str) -> bool {
     let name = basename(path);
     if name.is_empty()
         || is_secret(path)
@@ -65,7 +65,7 @@ pub fn useful_file(path: &str) -> bool {
 }
 
 /// The free-space floor: whichever is less of 10 GiB and a tenth of the disk.
-pub fn floor_of(total: u64) -> u64 { (10u64 * 1024 * 1024 * 1024).min(total / 10) }
+pub(crate) fn floor_of(total: u64) -> u64 { (10u64 * 1024 * 1024 * 1024).min(total / 10) }
 
 #[derive(Default)]
 struct Cache { tops: HashMap<PathBuf, Option<PathBuf>>, ignored: HashMap<PathBuf, bool> }
@@ -123,8 +123,8 @@ impl CopyPolicy {
         }
     }
 
-    pub fn in_git(&self, path: &Path) -> bool { path.parent().and_then(|p| self.top(p)).is_some() }
-    pub fn low_on(&self, size: u64) -> bool {
+    pub(crate) fn in_git(&self, path: &Path) -> bool { path.parent().and_then(|p| self.top(p)).is_some() }
+    pub(crate) fn low_on(&self, size: u64) -> bool {
         let space = (self.disk)();
         space.free.saturating_sub(size) < floor_of(space.total)
     }

@@ -18,7 +18,7 @@ pub(super) struct Inventory {
 }
 
 impl Inventory {
-    pub fn from_logs(logs: impl IntoIterator<Item = PathBuf>) -> Result<Self> {
+    pub(crate) fn from_logs(logs: impl IntoIterator<Item = PathBuf>) -> Result<Self> {
         let mut versions = serde_json::Map::new();
         for log in logs {
             for line in BufReader::new(archive::regular(&log)?).lines() {
@@ -102,7 +102,7 @@ impl Inventory {
             .map(|(name, expected)| (name.as_str(), expected))
     }
 
-    pub fn prune_report(self) -> Vec<Unavailable> {
+    pub(crate) fn prune_report(self) -> Vec<Unavailable> {
         self.pruned
     }
 }

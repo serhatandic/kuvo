@@ -21,7 +21,6 @@ const BACK_OFF: i64 = 300_000;
 const FRESH_OPEN: i64 = 60_000;
 const FRESH_DONE: i64 = 30 * 60_000;
 const RETAIN: i64 = 30 * 86_400_000;
-const PER_QUERY: usize = 50;
 const MOST_READ: usize = 200;
 pub(in crate::queue) const WAIT: Duration = Duration::from_secs(3);
 
@@ -74,7 +73,7 @@ impl Reader {
     pub fn changes(&self) -> watch::Receiver<u64> { self.changed.subscribe() }
 
     /// An agent asking for a specific issue gets the full description and may retry a backed-off host.
-    pub async fn read_issue(
+    pub(crate) async fn read_issue(
         &self,
         issue: &crate::queue::refs::Issue<'_>,
         computer: &str,
@@ -161,7 +160,7 @@ impl Reader {
         found
     }
 
-    pub async fn read_seen(&self, refs: Arc<References>, items: Vec<Value>, wait: Duration) -> Option<i64> {
+    pub(crate) async fn read_seen(&self, refs: Arc<References>, items: Vec<Value>, wait: Duration) -> Option<i64> {
         let reader = self.clone();
         let following = wait.is_zero();
         let wishes = tokio::task::spawn_blocking(move || reader.requests(&refs, &items, following)).await;
@@ -304,7 +303,7 @@ impl Reader {
         let mut read = BTreeMap::new();
         let mut blocked = BTreeMap::new();
         for (host, asks) in hosts {
-            for part in asks.chunks(PER_QUERY) {
+            for part in command::batches(&asks) {
                 hold.touch();
                 let Ok(answer) = command::ask(host, query(part, false)).await else {
                     blocked.insert(host.to_owned(), now() + BACK_OFF);
@@ -574,25 +573,18 @@ fn node_value(node: &Value) -> Option<Value> {
 }
 
 fn query(asks: &[Request], body: bool) -> String {
-    let mut query = String::from("query { ");
     let body = if body { " body" } else { "" };
     let fields = format!(
         "__typename ... on Issue {{ id number title url state stateReason closedAt{body} }} ... on PullRequest {{ id number title url state isDraft merged closedAt{body} }}"
     );
-    for (index, ask) in asks.iter().enumerate() {
-        use std::fmt::Write;
+    command::indexed_query(asks, |ask| {
         if let Some(id) = &ask.id {
-            let _ = write!(query, "p{index}: node(id: {}) {{ {fields} }} ", json!(id));
+            format!("node(id: {}) {{ {fields} }}", json!(id))
         } else {
-            let _ = write!(
-                query,
-                "p{index}: repository(owner: {}, name: {}) {{ issueOrPullRequest(number: {}) {{ {fields} }} }} ",
-                json!(ask.owner),
-                json!(ask.repo),
-                ask.number
-            );
+            format!(
+                "repository(owner: {}, name: {}) {{ issueOrPullRequest(number: {}) {{ {fields} }} }}",
+                json!(ask.owner), json!(ask.repo), ask.number
+            )
         }
-    }
-    query.push('}');
-    query
+    })
 }

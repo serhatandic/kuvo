@@ -50,10 +50,18 @@ pub struct LocalSessions {
     /// readers that don't show those (`changed_beyond_moments`).
     listed: watch::Receiver<u64>,
     refresh: mpsc::Sender<()>,
+    pulls: watch::Sender<PullUpdate>,
     /// Asks the list to keep what it has now (`flush`).
     flush: mpsc::Sender<tokio::sync::oneshot::Sender<()>>,
     ask_changes: watch::Receiver<Arc<crate::asks::Book>>,
     _tasks: Arc<ListTasks>,
+}
+
+/// Owner-observed PR facts only; directory guards against late results after a move.
+#[derive(Clone, Default, PartialEq)]
+pub struct PullUpdate {
+    pub rows: BTreeMap<String, (String, String, Option<Value>)>,
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -66,6 +74,10 @@ impl SessionCatalog {
 
     fn facts(&self, id: &str) -> Option<&Facts> {
         Some(&self.0.as_ref()?.sessions.get(id)?.facts)
+    }
+
+    pub fn pull_reason(&self) -> Option<&str> {
+        self.0.as_ref()?.pull_reason.as_deref()
     }
 
     pub fn title(&self, id: &str) -> Option<&str> {
@@ -242,10 +254,6 @@ impl<'a> ListedRow<'a> {
         serde_json::to_value(self.0).unwrap_or_default()
     }
 
-    /// Its facts as the list's route answers them.
-    pub fn facts_value(&self) -> Value {
-        serde_json::to_value(&self.0.facts).unwrap_or_default()
-    }
 }
 
 struct ListTasks {
@@ -392,9 +400,32 @@ impl LocalSessions {
         let _ = tokio::time::timeout(most, listed).await;
     }
 
+    /// Only folders on this computer; a departed or moving session isn't a polling target.
+    pub fn pull_folders(&self) -> BTreeMap<String, String> {
+        let excluded = self.read_excluded();
+        self.catalog().rows().filter(|(id, row)| {
+            matches!(row.kind(), "project" | "chat")
+                && !row.flag("away") && !row.flag("archived") && !excluded.contains(*id)
+                && Path::new(row.directory()).is_absolute()
+        }).map(|(id, row)| (id.to_owned(), row.directory().to_owned())).collect()
+    }
+
+    pub fn pull_ownership_changes(&self) -> Option<crate::ownership::OwnershipChanges> {
+        self.ownership.as_ref().and_then(|authority| authority.changes())
+    }
+
+    pub fn set_pull_facts(&self, update: PullUpdate) {
+        self.pulls.send_if_modified(|old| {
+            if *old == update { return false; }
+            *old = update;
+            true
+        });
+    }
+
     pub(crate) fn start(engine: Engine) -> Self {
         let (refresh, mut requests) = mpsc::channel(1);
         let (updates, snapshot) = watch::channel(None);
+        let (pulls, mut pull_updates) = watch::channel(PullUpdate::default());
         let stop = CancellationToken::new();
         let (agent_revision, revisions) = watch::channel(0);
         let (ask_updates, mut ask_changes) = watch::channel(Arc::new(crate::asks::Book::default()));
@@ -416,6 +447,8 @@ impl LocalSessions {
             let kept = load(&engine.home).await;
             let existed = kept.is_some();
             let mut last = kept.unwrap_or_else(Snapshot::new);
+            // PR facts need the current owner's gh account; the old restart seed is not a new observation.
+            last.apply_pulls(&PullUpdate::default());
             if last.owner.is_some() {
                 last.seq += 1_000_000;
                 last.floor = last.seq;
@@ -519,6 +552,14 @@ impl LocalSessions {
                         linked = checked;
                         if at != *revisions.borrow() { continue; }
                         inventory = Some((at, rows, facts));
+                    },
+                    changed = pull_updates.changed() => {
+                        if changed.is_err() { break; }
+                        let facts = pull_updates.borrow_and_update().clone();
+                        if last.apply_pulls(&facts) {
+                            checkpoint.offer(&engine.home, publish(&updates, &last, Some(&listed))).await;
+                        }
+                        continue;
                     },
                     _ = checkpoint.due() => {
                         checkpoint.flush(&engine.home).await;
@@ -658,6 +699,7 @@ impl LocalSessions {
             snapshot,
             listed: listed_changes,
             refresh,
+            pulls,
             flush,
             ask_changes: known_asks,
             _tasks: Arc::new(ListTasks {
@@ -979,6 +1021,8 @@ pub(crate) struct Snapshot {
     projects: Projects,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pending: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pull_reason: Option<String>,
     // Older homes need neither of these derived fields in order to open the list.
     #[serde(default, skip_serializing)]
     archived: Arc<Vec<Value>>,
@@ -1313,6 +1357,7 @@ impl Snapshot {
             gone: Arc::default(),
             projects: BTreeMap::new(),
             pending: Vec::new(),
+            pull_reason: None,
             archived: Arc::default(),
             needs_you: Some(Vec::new()),
             work_by_bot: Arc::default(),
@@ -1372,7 +1417,14 @@ impl Snapshot {
             );
             changed = true;
         }
-        for (id, facts) in fresh {
+        for (id, mut facts) in fresh {
+            if let Some(row) = self.sessions.get(&id).filter(|row| row.facts.directory == facts.directory) {
+                for field in ["pull", "branch"] {
+                    if let Some(value) = row.facts.extra.get(field) {
+                        facts.extra.insert(field.into(), value.clone());
+                    }
+                }
+            }
             let place = "bridge";
             if let Some(row) = self.sessions.get(&id) {
                 if row.facts == facts && row.place.as_deref() == Some(place) {
@@ -1449,6 +1501,32 @@ impl Snapshot {
         changed
     }
 
+    fn apply_pulls(&mut self, update: &PullUpdate) -> bool {
+        let mut changed = self.pull_reason != update.reason;
+        self.pull_reason.clone_from(&update.reason);
+        let next = self.seq + 1;
+        for (id, row) in &mut self.sessions {
+            let wanted = update.rows.get(id).filter(|(directory, _, _)| *directory == row.facts.directory);
+            let branch = wanted.map(|(_, branch, _)| json!(branch));
+            let pull = wanted.and_then(|(_, _, pull)| pull.as_ref());
+            if row.facts.extra.get("branch") == branch.as_ref() && row.facts.extra.get("pull") == pull {
+                continue;
+            }
+            let row = Arc::make_mut(row);
+            for (field, value) in [("branch", branch.as_ref()), ("pull", pull)] {
+                if let Some(value) = value {
+                    row.facts.extra.insert(field.into(), value.clone());
+                } else {
+                    row.facts.extra.remove(field);
+                }
+            }
+            row.seq = next;
+            changed = true;
+        }
+        if changed { self.seq = next; }
+        changed
+    }
+
     fn cursor(&self) -> String {
         format!("{}.{}", self.epoch, self.seq)
     }
@@ -1496,6 +1574,9 @@ impl Snapshot {
             }
         } else {
             answer["full"] = json!(true);
+        }
+        if let Some(reason) = &self.pull_reason {
+            answer["pullReasons"] = json!({"here": reason});
         }
         if !self.pending.is_empty() {
             answer["pending"] = json!(self.pending);
