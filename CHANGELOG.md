@@ -12,6 +12,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A renewed subscription shows as active again without reconnecting.
 
 - Cursor now lists the models your account can use, including Auto when Cursor offers it. Older default selections use Auto when available; otherwise Kuvo asks you to choose another model.
+- Computers that miss an update announcement refresh it automatically, even when their connection already shows as healthy.
 - Each Browser tab in the side panel now opens its own page, keeps it when you switch tabs, and closes only that page when you close the tab.
 - The New tab field in the side panel opens a web address or web search in its own Browser tab.
 - Kuvo writes far less to disk while agents work.
