@@ -2,7 +2,7 @@
 
 mod confirmation;
 
-use std::collections::BTreeSet;
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 use http::StatusCode;
 use kuvo_protocol::routes::{
@@ -361,9 +361,12 @@ where
     let id = id(&call)?;
     let given = body(&call)?;
     Ok(RouteReply::json::<200>(typed(
-        change_info(&engine, id, given, change, &call.cancel).await?,
+        change_info(&engine, id, given, change, &call.cancel, None).await?,
     )?))
 }
+
+/// Other computers' live (or last known active) helper work for a local conversation.
+type PeerWork = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 async fn change_info(
     engine: &Engine,
@@ -371,6 +374,7 @@ async fn change_info(
     given: Map<String, Value>,
     change: Change,
     cancel: &tokio_util::sync::CancellationToken,
+    automatic: Option<(&crate::LocalSessions, Option<u64>, bool, &BTreeMap<String, Vec<String>>, &PeerWork)>,
 ) -> Result<Value, Refusal> {
     let field = match change {
         Change::Rename => "title",
@@ -420,6 +424,16 @@ async fn change_info(
     let mut session: Session = typed(info.clone())?;
     session.check_independent()?;
 
+    let automatic_check = if let Some((list, days, merged, children, peer_work)) = automatic {
+        let Some(mark) = auto_archive_mark(engine, list, &session, days, merged, children).await else {
+            return Ok(json!({ "session": id, "info": info }));
+        };
+        if peer_work(&id) { return Ok(json!({ "session": id, "info": info })); }
+        Some(mark)
+    } else {
+        None
+    };
+
     let patch = match change {
         Change::Rename => (session.title != value).then(|| json!({ "title": value })),
         Change::Archive | Change::Pin => {
@@ -444,6 +458,9 @@ async fn change_info(
                 if archive && value == false && session.notes().is_some() {
                     edit.kuvo.insert("archived".to_owned(), None);
                 }
+                if let Some((mark, _)) = &automatic_check {
+                    edit.kuvo.insert("autoArchive".into(), Some(mark.clone()));
+                }
                 edit.top
                     .insert(format!("kuvo.{field}"), Some(value.clone()));
                 edit.change(&mut session.metadata)
@@ -457,11 +474,24 @@ async fn change_info(
                 format!("It couldn't be {action}: {error}"),
             )
         };
-        let header = source
-            .update(&id, agent_patch(patch.clone()))
-            .await
-            .map_err(|error| failed(&error))?
-            .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "That conversation isn't here."))?;
+        let header = if let Some((mark, descendants)) = automatic_check {
+            source.prepare_archive(&id).await.map_err(|error| failed(&error))?;
+            let Some(_queue) = engine.queues.archive_guard(&id).await.map_err(|error| failed(&error))?
+            else { return Ok(json!({"session": id, "info": info})); };
+            let asks = engine.external_asks.clone();
+            let related = descendants.clone();
+            let peer_work = Arc::clone(automatic.expect("automatic archive").4);
+            let root = id.clone();
+            let external_waiting = Arc::new(move || peer_work(&root) || asks.as_ref().is_some_and(|source|
+                source.waiting().borrow().iter().any(|ask| related.contains(&ask.session))));
+            let Some(header) = source.archive_idle(&id, mark["activity"].as_u64().unwrap_or(0),
+                descendants, agent_patch(patch.clone()), external_waiting).await.map_err(|error| failed(&error))?
+            else { return Ok(json!({"session": id, "info": info})); };
+            header
+        } else {
+            source.update(&id, agent_patch(patch.clone())).await.map_err(|error| failed(&error))?
+                .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "That conversation isn't here."))?
+        };
         // (A rename is answered with the saved header; notes are written onto the conversation as
         // it was read.)
         // (A bot's work session archived or back: its work changed, for its clients to read again.)
@@ -483,7 +513,7 @@ async fn change_info(
         }
         if matches!(change, Change::Archive) {
             hold_wakes(engine, &id, value == true).await;
-            if value == true {
+            if value == true && automatic.is_none() {
                 let _ = source.stop_if_waiting(&id).await;
             }
             if let (Some(bot), Some(work)) = (&bot, engine.work_stops.get()) {
@@ -494,7 +524,89 @@ async fn change_info(
     Ok(json!({ "session": id, "info": info }))
 }
 
+/// Recheck the owning session under the same turn lock used by manual archive.
+async fn auto_archive_mark(
+    engine: &Engine,
+    list: &crate::LocalSessions,
+    session: &Session,
+    days: Option<u64>,
+    merged: bool,
+    children: &BTreeMap<String, Vec<String>>,
+) -> Option<(Value, BTreeSet<String>)> {
+    let catalog = list.catalog();
+    let row = catalog.row(&session.id)?;
+    if session.archived() || session.pinned() || row.flag("away") || row.flag("running")
+        || row.fact("asked").is_some() || engine.session_running(&session.id)
+    {
+        return None;
+    }
+    let activity = session.time.activity.or(session.time.idle).or(session.time.created).unwrap_or(0);
+    let last = activity.max(row.updated());
+    let pulls = list.pull_updates();
+    let pull = pulls.borrow().rows.get(&session.id)
+        .filter(|(folder, _, _)| folder == session.directory())
+        .and_then(|(_, _, pull)| pull.as_ref())
+        .filter(|pull| pull["state"] == "merged")
+        .and_then(|pull| pull["url"].as_str())
+        .map(str::to_owned);
+    let prior = session.notes().and_then(|notes| notes.get("autoArchive"));
+    let age = days.is_some_and(|days| last > 0 && crate::disk::now().saturating_sub(last) >= days * 86_400_000)
+        && prior.is_none_or(|mark| activity > mark["activity"].as_u64().unwrap_or(0));
+    let pr = merged && pull.as_ref().is_some_and(|url| prior.is_none_or(|mark| mark["pull"].as_str() != Some(url)));
+    if !age && !pr { return None; }
+    // The kept list provides the known lineage; the native admission actor also
+    // checks live descendants against their saved headers before committing.
+    let mut descendants = BTreeSet::from([session.id.clone()]);
+    let mut pending = vec![session.id.clone()];
+    while let Some(id) = pending.pop() {
+        for child in children.get(&id).into_iter().flatten() {
+            if descendants.insert(child.clone()) { pending.push(child.clone()); }
+        }
+    }
+    if engine.queues.get(&session.id).await.ok()?.pending_archive() {
+        return None;
+    }
+    // The queue read can yield; use the live waiting and running signals afterwards.
+    if descendants.iter().any(|id| engine.session_running(id))
+        || engine.agent_source().and_then(|source| source.waiting())
+            .is_some_and(|waiting| waiting.borrow().iter().any(|ask| descendants.contains(&ask.session)))
+        || engine.external_asks.as_ref().is_some_and(|source| source.waiting().borrow().iter().any(|ask| descendants.contains(&ask.session)))
+    {
+        return None;
+    }
+    Some((json!({"activity":activity, "pull":pull.or_else(|| prior.and_then(|mark| mark["pull"].as_str()).map(str::to_owned))}), descendants))
+}
+
 impl Engine {
+    /// One owner sweep, using the kept inventory to avoid opening every conversation.
+    pub async fn auto_archive_sessions(&self, list: &crate::LocalSessions, days: Option<u64>, merged: bool, peer_work: PeerWork) {
+        if days.is_none() && !merged { return; }
+        let catalog = list.catalog();
+        let pulls = list.pull_updates();
+        let snapshot = pulls.borrow().clone();
+        let now = crate::disk::now();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let mut children = BTreeMap::<String, Vec<String>>::new();
+        for (id, row) in catalog.rows() {
+            for parent in row.text("parent").into_iter().chain(catalog.line(id)) {
+                children.entry(parent.to_owned()).or_default().push(id.to_owned());
+            }
+        }
+        for (id, row) in catalog.rows() {
+            if !matches!(row.kind(), "project" | "chat" | "bot")
+                || row.flag("away") || row.flag("archived") || row.flag("pinned")
+                || row.flag("running") || row.fact("asked").is_some() {
+                continue;
+            }
+            let age = days.is_some_and(|days| row.updated() > 0 && now.saturating_sub(row.updated()) >= days * 86_400_000);
+            let pr = merged && snapshot.rows.get(id).and_then(|(_, _, pull)| pull.as_ref()).is_some_and(|pull| pull["state"] == "merged");
+            if age || pr {
+                let _ = change_info(self, id.to_owned(), Map::from_iter([("archived".into(), json!(true))]),
+                    Change::Archive, &cancel, Some((list, days, merged, &children, &peer_work))).await;
+            }
+        }
+    }
+
     /// Archive the project's conversations, including those filed under it from another folder.
     pub async fn archive_project_sessions(
         &self,
@@ -545,6 +657,7 @@ impl Engine {
                 Map::from_iter([("archived".into(), json!(true))]),
                 Change::Archive,
                 cancel,
+                None,
             )
             .await;
             (id, result.is_ok())

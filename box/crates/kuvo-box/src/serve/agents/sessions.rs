@@ -377,6 +377,28 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn prepare_archive<'a>(&'a self, id: &'a str) -> AgentCall<'a, ()> {
+        Box::pin(self.taken(id))
+    }
+
+    fn archive_idle<'a>(&'a self, id: &'a str, activity: u64, descendants: BTreeSet<String>,
+        patch: AgentSessionPatch, external_waiting: Arc<dyn Fn() -> bool + Send + Sync>) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move {
+            let home = kuvo_store::home::Home::new(self.home.clone())?;
+            let mut held = kuvo_agents::runtime::Runtime::for_home(&home).retention_held_sessions().await?;
+            let background = kuvo_store::background::active_sessions(&self.home.join("run"),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64);
+            held.extend(background);
+            let saved = self.runs()?.archive_idle(id.to_owned(), activity, descendants, held,
+                SessionPatch { title: patch.title, permissions: patch.permissions, metadata: patch.metadata }, external_waiting).await?;
+            if let (Some(saved), Some(feed)) = (&saved, self.feed()) {
+                feed.emit_from("session.metadata.updated", serde_json::json!({"sessionID":id}),
+                    saved.get("location").and_then(|location| location["directory"].as_str()).map(str::to_owned));
+            }
+            Ok(saved)
+        })
+    }
+
     fn running_changes(&self) -> Option<watch::Receiver<Arc<BTreeSet<String>>>> {
         self.running.as_ref().map(SessionRuns::changes)
     }

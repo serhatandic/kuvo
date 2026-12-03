@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Each computer can automatically archive inactive conversations or conversations whose pull request has merged, when enabled in settings.
 - Session pull request information includes the target branch, names of failing and running checks, and review details.
 
 - Signing in to an integration works on computers without a vault yet, reports the actual connection status, and retires old duplicate OAuth server entries once the shared connection is ready.
