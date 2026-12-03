@@ -82,6 +82,18 @@ pub fn real_directory(meta: &fs::Metadata) -> bool {
     }
 }
 
+pub fn real_file(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.is_file() && meta.file_attributes() & 0x400 == 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.is_file()
+    }
+}
+
 /// A configured store can live beside the current box in an older layout.
 /// Allow the common system prefix (e.g. /var on macOS), but never follow a
 /// directory link between Kuvo's home and the configured store.

@@ -136,3 +136,41 @@ test("Antigravity receives only enabled Kuvo skills in its managed profile and l
     }, root, true);
   } finally { await h.close(); }
 });
+
+test("A cached Claude plugin never follows a linked folder or completion file", { skip: skip || process.platform === "win32" && "Creating links can require Windows developer mode.", timeout: 90000 }, async () => {
+  const h = await scriptedClaude();
+  const id = "ses_kuvoSkillCacheLinks";
+  try {
+    setup(h);
+    h.seed(id, { model: "default" });
+    for (const text of ["First", "Second", "Third"]) h.script(text, [...streams("$UUID", [{ type: "text", text: "Done." }]), result(["$UUID"])]);
+    await h.start();
+    await h.prompt(id, "First");
+    await h.idles(id);
+    const heard = h.heard();
+    const user = heard.filter(row => row.type === "user").at(-1);
+    const start = heard.find(row => row.argv && row.pid === user?.pid);
+    const root = path.dirname(plugin(start));
+    const outside = path.join(h.env.HOME, ".claude", "skills", "outside-proof");
+    const outsideMarker = path.join(outside, ".complete");
+    fs.writeFileSync(outsideMarker, "");
+    fs.utimesSync(outsideMarker, new Date(1000), new Date(1000));
+    const before = fs.statSync(outsideMarker).mtimeMs;
+    const saved = root + "-saved";
+    fs.renameSync(root, saved);
+    fs.symlinkSync(outside, root, "dir");
+    await h.prompt(id, "Second");
+    const second = await h.idles(id, 2);
+    assert.equal(second.filter(row => row.type === "idle").at(-1).outcome, "failed");
+    assert.equal(fs.statSync(outsideMarker).mtimeMs, before);
+    fs.unlinkSync(root);
+    fs.renameSync(saved, root);
+    fs.unlinkSync(path.join(root, ".complete"));
+    fs.symlinkSync(outsideMarker, path.join(root, ".complete"), "file");
+    await h.prompt(id, "Third");
+    const third = await h.idles(id, 3);
+    assert.equal(third.filter(row => row.type === "idle").at(-1).outcome, "failed");
+    assert.equal(fs.statSync(outsideMarker).mtimeMs, before);
+    assert.equal(fs.readFileSync(path.join(outside, "SKILL.md"), "utf8"), words("outside-proof", "untouched"));
+  } finally { await h.close(); }
+});
