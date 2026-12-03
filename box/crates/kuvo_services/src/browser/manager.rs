@@ -394,6 +394,8 @@ impl Living {
                 .ok_or_else(|| io::Error::other("Couldn't attach to the page."))?
                 .to_owned();
             self.pipe.call("Page.enable", json!({}), Some(&id)).await?;
+            // Before the page loads anything: its requests carry the client hints too.
+            self.pipe.present_as_chrome(&id).await?;
             self.pipe
                 .call(
                     "Page.setInterceptFileChooserDialog",
