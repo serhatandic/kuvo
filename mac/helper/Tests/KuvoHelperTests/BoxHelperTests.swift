@@ -1120,7 +1120,7 @@ private final class InTheTests {}
         for (holder, written) in [(nil, nil), (gone.processIdentifier, nil), (1, nil), (getpid(), Date(timeIntervalSince1970: 1_000_000_000))] as [(pid_t?, Date?)] {
             if let holder { _ = try moving(heldBy: holder) }
             if let written { try FileManager.default.setAttributes([.modificationDate: written], ofItemAtPath: box.appending(path: "updates/rehome/lock/pid").path) }
-            for arguments in [["copy", "--helper", released.path], ["delete-originals"], ["passwords"]] {
+            for arguments in [["copy", "--helper", released.path], ["delete-originals"], ["passwords"], ["password-count"]] {
                 let refused = try keys(arguments)
                 #expect(refused.status == 2, "\(String(describing: holder)) \(arguments): \(refused.output)")
                 #expect(refused.errors.contains("only for this Mac’s box’s move"))
@@ -1178,6 +1178,10 @@ private final class InTheTests {}
         try add("example.org", "", "pass word", creator: "KUVO")
         try add("other.example", "eve", "theirs", creator: "OTHR")
         _ = try moving()
+        let counted = try keys(["password-count"])
+        #expect(counted.status == 0)
+        #expect(said(counted)["count"] as? Int == 2)
+        #expect(said(counted)["logins"] == nil)
         let handed = try keys(["passwords"])
         #expect(handed.status == 0, "\(handed.errors)")
         let told = said(handed)

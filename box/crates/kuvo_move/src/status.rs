@@ -67,8 +67,19 @@ pub fn rehome_status(home: &Home) -> Value {
         }
     };
     let mut status = status(state.as_ref());
-    if sign_ins_running(&disk) {
+    if let Some(progress) = sign_ins_progress(&disk) {
+        status["signIns"] = progress;
+    } else if sign_ins_running(&disk) {
         status["signIns"] = json!({"state":"asking"});
+    }
+    if status["state"] == "done" && status["way"] == "move" {
+        status["signInsDismissed"] = json!(
+            disk.path("updates/rehome/sign-ins.dismissed")
+                .ok()
+                .and_then(|path| files::read(&path).ok().flatten())
+                .as_deref()
+                == Some(b"true")
+        );
     }
     if let Some(journal) = journal.filter(|journal| journal["step"] != "done") {
         let step = journal["step"].as_str().expect("validated move step");
@@ -115,12 +126,30 @@ fn sign_ins_receipt(state: &Value) -> Value {
     if receipt["message"].is_string() {
         answer["message"] = receipt["message"].clone();
     }
-    for field in ["added", "kept"] {
+    for field in ["added", "kept", "total", "processed"] {
         if receipt[field].is_number() {
             answer[field] = receipt[field].clone();
         }
     }
+    if receipt["skipped"].is_array() {
+        answer["skipped"] = receipt["skipped"].clone();
+    }
+    if receipt["failure"] == "denied" {
+        answer["failure"] = receipt["failure"].clone();
+    }
     answer
+}
+
+fn sign_ins_progress(disk: &Disk) -> Option<Value> {
+    let data = crate::json_at::<Value>(&disk.path("updates/rehome/sign-ins.progress.json").ok()?)
+        .ok()??;
+    let owner: kuvo_os::process::ProcessIdentity =
+        serde_json::from_value(data["owner"].clone()).ok()?;
+    let lock_pid = recorded_pid(disk, "updates/rehome/lock/pid")?;
+    if owner.pid != lock_pid || owner.state() != kuvo_os::process::ProcessState::Live {
+        return None;
+    }
+    (data["progress"]["state"] == "asking").then(|| data["progress"].clone())
 }
 
 pub fn progress(step: &str) -> Value {

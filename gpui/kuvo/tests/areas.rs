@@ -356,7 +356,9 @@ fn computers_lists_yours_as_the_box_does(cx: &mut TestAppContext) {
     assert!(this.top() < devbox.top() && devbox.top() < studio.top() && studio.top() < bounds(cx, "computer-key_old").expect("an older one").top());
     assert!(stand_in.seen_at("GET", "kuvo/machines").is_empty());
     click(cx, "computer-key_devbox");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("devbox"));
+    // (The title bar names the place once: Computers, the page its name.)
+    assert_eq!(title(&workspace, cx).as_deref(), Some("Computers"));
+    assert!(bounds(cx, "computer-head").is_some());
 }
 
 /// While the box's list can't be read, the computer this window shows is still there: the window

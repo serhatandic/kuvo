@@ -72,7 +72,7 @@ impl Drop for Worker {
 
 enum Check {
     Local(oneshot::Sender<io::Result<CheckReply>>),
-    Peer,
+    Peer(Option<String>),
     Offered,
     Retry(
         retry::Request,
@@ -266,8 +266,8 @@ pub fn start(
                 changed = engine.changed() => if changed.is_err() { return },
                 _ = files.changed() => {},
                 request = requests.recv() => match request {
-                    Some(Check::Local(answer)) => { let _ = answer.send(fleet.request_check(true)); }
-                    Some(Check::Peer) => { let _ = fleet.request_check(false); }
+                    Some(Check::Local(answer)) => { let _ = answer.send(fleet.request_check(true, None)); }
+                    Some(Check::Peer(target)) => { let _ = fleet.request_check(false, target.as_deref()); }
                     Some(Check::Offered) => {}
                     Some(Check::Retry(given, answer)) => { let _ = answer.send(fleet.retry(given).await); }
                     Some(Check::PeerRetry(release)) => { let _ = fleet.retry_local(&release.version, Some(&release.sha256)); }
@@ -607,10 +607,27 @@ impl Fleet {
             .min()
     }
 
-    fn request_check(&mut self, local: bool) -> io::Result<CheckReply> {
+    fn request_check(&mut self, local: bool, requested: Option<&str>) -> io::Result<CheckReply> {
         let reader = self.peers.reader();
         let view = reader.view();
         let now = reader.now();
+        // A known signed candidate takes precedence over another feed check.
+        // The ordinary fleet round still owns readiness, lease and activation.
+        let (installed, _) = fleet::installed(&self.home)?;
+        let candidate = Candidate::kept(&self.home, &self.key)
+            .filter(|held| held.newer_than(installed.as_deref()));
+        let candidate = match candidate {
+            Some(held) => {
+                let pack = held.local()?;
+                let release = PreparedRelease { version: pack.version, sha256: pack.sha256 };
+                if retry::Failure::for_release(&self.home, &release)?.is_none() {
+                    Some(held)
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
         if let Some(main) = view
             .roster
             .main
@@ -621,7 +638,7 @@ impl Fleet {
             }
             files::write_secret(
                 &self.home.run().join("fleet-check.json"),
-                &serde_json::to_vec(&json!({ "at": now }))?,
+                &serde_json::to_vec(&json!({ "at": now, "target": candidate.as_ref().map(Candidate::version) }))?,
             )?;
             let named = view
                 .roster
@@ -634,10 +651,7 @@ impl Fleet {
                     || name.to_owned(),
                     |name| format!("{name} (your main computer)"),
                 );
-                let (installed, _) = fleet::installed(&self.home)?;
-                match Candidate::kept(&self.home, &self.key)
-                    .filter(|held| held.newer_than(installed.as_deref()))
-                {
+                match candidate.as_ref() {
                     Some(held) => {
                         let version = held.version();
                         let short = version
@@ -649,10 +663,28 @@ impl Fleet {
                     }
                     None => format!("Kuvo checks for updates when {place} is back."),
                 }
+            } else if candidate.is_some() {
+                format!("{name} will update all your computers when they’re ready.")
             } else {
                 format!("{name} is checking for updates.")
             };
             return Ok(CheckReply::Following(message));
+        }
+        if requested.is_some() && requested == installed.as_deref() {
+            return Ok(CheckReply::Following("The update is already switching across your computers.".into()));
+        }
+        if candidate.is_some() {
+            // No new check can displace this preparation. The next round
+            // advances the same candidate under the normal fleet barrier.
+            self.check_now = false;
+            self.next_check = Instant::now() + CHECK_POLL;
+            if let Some(checking) = self.checking.take() {
+                checking.task.abort();
+                self.step.send_replace(None);
+            }
+            return Ok(CheckReply::Following(
+                "Kuvo will update all your computers when they’re ready.".into(),
+            ));
         }
         if self.check_now
             || self.checking.is_some()
@@ -698,12 +730,12 @@ impl Fleet {
             return Ok(());
         };
         let kept = serde_json::from_slice::<Value>(&bytes).ok();
-        if let (Some(kept), Some(main)) = (
+        if let (Some(at), Some(main)) = (
             kept.as_ref().and_then(|kept| kept["at"].as_i64()),
             view.roster
                 .main
                 .filter(|main| Some(*main) != view.roster.here),
-        ) && now.saturating_sub(kept) <= CHECK_KEPT
+        ) && now.saturating_sub(at) <= CHECK_KEPT
         {
             if view.kept_peer_is_away(&self.home.run(), &main, now) {
                 return Ok(());
@@ -715,7 +747,7 @@ impl Fleet {
             else {
                 return Ok(());
             };
-            mail.request_check(&host).await?;
+            mail.request_check(&host, kept.as_ref().and_then(|kept| kept["target"].as_str())).await?;
         }
         files::remove_file_synced(&path)
     }

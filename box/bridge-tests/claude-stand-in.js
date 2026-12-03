@@ -313,7 +313,9 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
       const wait = () => fs.existsSync(go) ? reply() : setTimeout(wait, 20);
       return wait();
     }
-    answer(message.request_id, { subtype: "success", pending_permission_requests: [...open.values()], response: { models, commands: [], agents: [], output_style: "default", available_output_styles: ["default"], account: {} } });
+    const accountFile = paths.join(recordHome, "claude-usage-account.json");
+    const account = fs.existsSync(accountFile) ? JSON.parse(fs.readFileSync(accountFile, "utf8")) : {};
+    answer(message.request_id, { subtype: "success", pending_permission_requests: [...open.values()], response: { models, commands: [], agents: [], output_style: "default", available_output_styles: ["default"], account } });
     if (scriptedTurns && held) {
       say("After the switch.");
       finish(held);

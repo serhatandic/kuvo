@@ -8,14 +8,23 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Write and review skills in a full-page editor, with supporting files and a held draft. An agent can draft directly into it; only you save the skill. Names are checked on your computers, and earlier Kuvo-owned skills join the shared library when opened.
 
+- Anonymous usage reports are checked against the published event list on our own server before they reach OpenPanel; invalid values and client addresses are never forwarded.
+- Update All prioritizes the release already being prepared, and Computers describes why a computer is behind or catching up. Sandbox changes say which plan and billing period take effect at renewal.
+
+- Settings › Keyboard groups the shortcuts into cards by where they work, with each key drawn as its own keycap, similar shortcuts shown together (such as “Choose model 1–9”), and search that hides groups with no match.
 - Each computer can automatically archive inactive conversations or conversations whose pull request has merged, when enabled in settings.
+- The vault describes which computers hold its items, who can use them, SSH key fingerprints, and the progress and skipped sign-ins when bringing passwords over from Kuvo 0.7.
 - Session pull request information includes the target branch, names of failing and running checks, and review details.
 
 - Signing in to an integration works on computers without a vault yet, reports the actual connection status, and retires old duplicate OAuth server entries once the shared connection is ready.
+- Claude usage uses the account’s own plan and current limits, including model-specific weekly limits.
+- OpenCode Go shares readings for the same confirmed sign-in across computers and distinguishes saved keys from subscriptions.
 
 - Integrations you connect work at once in conversations already running.
 - A renewed subscription shows as active again without reconnecting.
 - Outputs counts every listed file, including pasted pictures and pictures from agents, even in conversations with hundreds of files.
+- Computers is one quiet list: each computer's name, what's at work there and whether it can be reached, with Kuvo's update said once at the top. A computer that's behind or away says so plainly, and what's at work on it opens from its page.
+- Rent a sandbox or get a work licence from Plans: pick one, sign in with a code sent by email, and pay in your browser. Sandboxes show among your computers with their plan, and Settings › Account shows your plan, renewal and invoices.
 
 - Cursor now lists the models your account can use, including Auto when Cursor offers it. Older default selections use Auto when available; otherwise Kuvo asks you to choose another model.
 - Computers that miss an update announcement refresh it automatically, even when their connection already shows as healthy.

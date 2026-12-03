@@ -10,7 +10,8 @@ use rsa::{
     sha2::{Sha256, Sha512},
     traits::PublicKeyParts,
 };
-use ssh_key::{Algorithm, PrivateKey, Signature};
+use ssh_key::{Algorithm, EcdsaCurve, HashAlg, PrivateKey, PublicKey, Signature};
+use serde::Serialize;
 use zeroize::Zeroizing;
 
 use super::{Error, Result, Secret, Values};
@@ -36,6 +37,55 @@ pub(super) fn prepare(values: &mut Values, generate: Option<&str>) -> Result<Opt
         .get("private_key")
         .map(|secret| Key::read(secret)?.public_openssh())
         .transpose()
+}
+
+/// Description is derived from public metadata, so older inventory records and
+/// remote-only items need no rewrite or access to the private key.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SshDescription {
+    pub ssh_key_type: &'static str,
+    pub ssh_key_bits: usize,
+    pub ssh_fingerprint: String,
+}
+
+impl SshDescription {
+    fn of(key: &PublicKey) -> Option<Self> {
+        let (ssh_key_type, ssh_key_bits) = match key.algorithm() {
+            Algorithm::Ed25519 => ("Ed25519", 256),
+            Algorithm::Rsa { .. } => {
+                let bytes = key.key_data().rsa()?.n.as_positive_bytes()?;
+                let first = *bytes.first()?;
+                ("RSA", bytes.len() * 8 - first.leading_zeros() as usize)
+            }
+            Algorithm::Ecdsa { curve } => ("ECDSA", match curve {
+                EcdsaCurve::NistP256 => 256,
+                EcdsaCurve::NistP384 => 384,
+                EcdsaCurve::NistP521 => 521,
+            }),
+            _ => return None,
+        };
+        Some(Self {
+            ssh_key_type,
+            ssh_key_bits,
+            ssh_fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
+        })
+    }
+
+    pub(super) fn from_public(public: &str) -> Option<Self> {
+        Self::of(&PublicKey::from_openssh(public).ok()?)
+    }
+
+    pub(super) fn check(secret: Secret) -> Result<Self> {
+        match secret.expose().encode_utf16().count() {
+            4..=1_000_000 => {}
+            0..=3 => return Err(invalid()),
+            _ => return Err(Error::refused(400, "A private key is text, at most a megabyte.")),
+        }
+        let key = Key::read(&secret)?;
+        let public = PublicKey::from_bytes(&key.blob).map_err(|_| invalid())?;
+        Self::of(&public).ok_or_else(unsupported)
+    }
 }
 
 pub(super) struct Key {

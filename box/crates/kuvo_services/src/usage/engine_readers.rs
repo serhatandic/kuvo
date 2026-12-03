@@ -30,7 +30,7 @@ impl Integration {
             "github-copilot" => Self::Copilot,
             "openrouter" => Self::Openrouter,
             "zai" | "zai-coding-plan" => Self::Zai,
-            "opencode-go" => Self::Go,
+            "opencode-go" | "opencode" => Self::Go,
             _ => return None,
         })
     }
@@ -69,7 +69,34 @@ impl SignIn {
     fn oauth(&self) -> bool {
         self.kind == "oauth"
     }
+    /// Console OAuth grants name the member and selected workspace. These are
+    /// maker ids, not OpenCode's local credential row id. An API key has no
+    /// such metadata; its exact key remains the only proof it is shared.
+    fn go_scope(&self) -> Option<(&str, &str)> {
+        if !self.oauth()
+            || self.metadata["server"].as_str().is_some_and(|server| {
+                !matches!(
+                    server.trim_end_matches('/'),
+                    "https://opencode.ai/console" | "https://console.opencode.ai"
+                )
+            })
+        {
+            return None;
+        }
+        let member = self.metadata["accountID"].as_str()?.trim();
+        let org = self.metadata["orgID"].as_str()?.trim();
+        (!member.is_empty() && !org.is_empty()).then_some((member, org))
+    }
     fn secret(&self, integration: Integration) -> Option<&str> {
+        if integration == Integration::Go {
+            // Console OAuth uses the access token; legacy and current API-key
+            // credentials use the key, even if an unrelated field was kept.
+            return if self.oauth() {
+                self.access.as_deref()
+            } else {
+                self.key.as_deref()
+            };
+        }
         if integration == Integration::Copilot {
             self.refresh
                 .as_deref()
@@ -96,6 +123,14 @@ fn admitted(credentials: &Value) -> Option<Vec<(Account, Integration, SignIn)>> 
             .filter_map(|credential| {
                 let kind = Integration::of(&credential.integration_id)?;
                 let sign_in = credential.value;
+                // The normal OpenCode Console OAuth integration can also have
+                // Go. A Zen/service key alone does not establish that plan.
+                if kind == Integration::Go
+                    && (sign_in.oauth() || credential.integration_id == "opencode")
+                    && sign_in.go_scope().is_none()
+                {
+                    return None;
+                }
                 if matches!(kind, Integration::Openai | Integration::Xai)
                     && !sign_in.oauth()
                     && !sign_in.access.as_deref().is_some_and(|s| !s.is_empty())
@@ -112,7 +147,17 @@ fn admitted(credentials: &Value) -> Option<Vec<(Account, Integration, SignIn)>> 
                     account: None,
                     label: None,
                     identity: identity(kind, &sign_in).map(|raw| Account::identity_of(&raw)),
-                    sign_in: fingerprint(&format!("{}:{}", secret, sign_in.expires.unwrap_or(0))),
+                    sign_in: if kind == Integration::Go && sign_in.go_scope().is_some() {
+                        // Even the same access token can name a different workspace.
+                        let (member, org) = sign_in.go_scope().expect("admitted scope");
+                        fingerprint(&format!(
+                            "{}:{}:{member}:{org}",
+                            secret,
+                            sign_in.expires.unwrap_or(0)
+                        ))
+                    } else {
+                        fingerprint(&format!("{}:{}", secret, sign_in.expires.unwrap_or(0)))
+                    },
                     login: claims(sign_in.access.as_deref())
                         .and_then(|claims| {
                             text(&claims["email"]).or_else(|| {
@@ -249,6 +294,19 @@ fn identity(kind: Integration, sign_in: &SignIn) -> Option<String> {
             text(&claims(sign_in.access.as_deref())?["sub"]).map(|id| format!("xai:{id}"))
         }
         Integration::Copilot => None,
+        Integration::Go => {
+            if let Some((member, org)) = sign_in.go_scope() {
+                Some(format!("opencode:{member}:{org}"))
+            } else {
+                // Hash exactly what will be sent to the usage API, not
+                // another field of the local credential.
+                sign_in
+                    .secret(kind)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|key| format!("key:{key}"))
+            }
+        }
         _ => sign_in
             .key
             .as_deref()
@@ -339,6 +397,7 @@ pub enum Endpoint {
     OpenrouterCredits,
     Zai,
     Go,
+    GoStatus,
 }
 impl Endpoint {
     fn url(self) -> &'static str {
@@ -357,6 +416,7 @@ impl Endpoint {
             Self::OpenrouterCredits => "https://openrouter.ai/api/v1/credits",
             Self::Zai => "https://api.z.ai/api/monitor/usage/quota/limit",
             Self::Go => "https://opencode.ai/zen/go/v1/usage",
+            Self::GoStatus => "https://opencode.ai/console/api/go/status",
         }
     }
     fn maker(self) -> &'static str {
@@ -366,7 +426,7 @@ impl Endpoint {
             Self::Copilot | Self::GithubOrgs | Self::GithubBilling => "GitHub",
             Self::OpenrouterKey | Self::OpenrouterCredits => "OpenRouter",
             Self::Zai => "Z.ai",
-            Self::Go => "OpenCode",
+            Self::Go | Self::GoStatus => "OpenCode",
         }
     }
     fn test_name(self) -> &'static str {
@@ -383,6 +443,7 @@ impl Endpoint {
             Self::OpenrouterCredits => "openrouterCredits",
             Self::Zai => "zai",
             Self::Go => "opencodeGo",
+            Self::GoStatus => "opencodeGoStatus",
         }
     }
 }
@@ -403,6 +464,7 @@ pub struct Reader {
     test_base: Option<url::Url>,
     orgs: std::sync::Arc<tokio::sync::Mutex<BTreeMap<String, Organization>>>,
     grok_plans: std::sync::Arc<tokio::sync::Mutex<BTreeMap<String, (u64, Option<String>)>>>,
+    go_plans: std::sync::Arc<tokio::sync::Mutex<BTreeMap<String, (u64, Option<String>)>>>,
 }
 #[derive(Clone)]
 struct Organization {
@@ -420,6 +482,7 @@ impl Reader {
             test_base: None,
             orgs: Default::default(),
             grok_plans: Default::default(),
+            go_plans: Default::default(),
         })
     }
     /// An isolated provider fixture can stand in for every maker. There is no production
@@ -500,12 +563,9 @@ impl Reader {
         if status == 401 || status == 403 {
             let problem = if endpoint == Endpoint::Go
                 && status == 403
-                && response
-                    .text()
-                    .await
-                    .unwrap_or_default()
-                    .contains("EntitlementError")
-            {
+                && response.json::<Value>().await.ok().is_some_and(|body| {
+                    body["error"]["type"].as_str().map(str::trim) == Some("EntitlementError")
+                }) {
                 // The maker explicitly refused the subscription entitlement, not the key.
                 // Keep that fact for Accounts, even when we have never read an active window.
                 Problem::new(ProblemKind::Ended, "Subscription ended")
@@ -591,7 +651,9 @@ impl Reader {
             };
             let result = if kind != Integration::Copilot
                 && sign_in.oauth()
-                && sign_in.expires.is_some_and(|at| at <= now)
+                && sign_in
+                    .expires
+                    .is_some_and(|at| at <= now && (kind != Integration::Go || at > 0))
             {
                 Err(Problem::new(
                     ProblemKind::Expired,
@@ -782,8 +844,48 @@ impl Reader {
             }
             Integration::Zai => zai(&self.get(Endpoint::Zai, None, auth(), now).await?, now),
             Integration::Go => {
-                let (body, captured) = self.get_captured(Endpoint::Go, None, auth(), now).await?;
-                go(&body, now, captured)
+                let mut headers = auth();
+                if let Some((_, org)) = sign_in.go_scope() {
+                    headers.push(("x-opencode-org-id", org.to_owned()));
+                }
+                let (body, captured) = self.get_captured(Endpoint::Go, None, headers, now).await?;
+                let (windows, mut facts, who) = go(&body, now, captured)?;
+                if let Some((member, org)) = sign_in.go_scope() {
+                    // Like OpenUsage, the product lookup is optional and hourly.
+                    // A refusal here cannot erase the primary usage reading.
+                    let key = Account::identity_of(&format!("opencode:{member}:{org}"));
+                    let cached = self.go_plans.lock().await.get(&key).cloned();
+                    let plan = if let Some((_, plan)) = cached
+                        .as_ref()
+                        .filter(|(at, _)| now.saturating_sub(*at) < 60 * MIN)
+                    {
+                        plan.clone()
+                    } else {
+                        let mut headers = auth();
+                        headers.push(("x-org-id", org.to_owned()));
+                        let plan = self
+                            .get(Endpoint::GoStatus, None, headers, now)
+                            .await
+                            .ok()
+                            .and_then(|status| match status["product"].as_str() {
+                                Some("go") => Some("Go".into()),
+                                Some("go-plus") => Some("Go Plus".into()),
+                                Some("go-teams") => Some("Go Teams".into()),
+                                _ => None,
+                            })
+                            .or_else(|| cached.and_then(|(_, plan)| plan));
+                        let mut plans = self.go_plans.lock().await;
+                        plans.retain(|_, (at, _)| now.saturating_sub(*at) < 60 * MIN);
+                        plans.insert(key, (now, plan.clone()));
+                        plan
+                    };
+                    facts.plan = plan;
+                } else {
+                    // A successful API-key usage response establishes the
+                    // Go product family, but does not name an individual tier.
+                    facts.plan = Some("Go".into());
+                }
+                Ok((windows, facts, who))
             }
         }
     }
@@ -1399,36 +1501,41 @@ fn go(
     captured: u64,
 ) -> Result<(Vec<Window>, Facts, Option<String>), Problem> {
     let usage = &body["usage"];
-    if !usage.is_object() {
-        return Err(Problem::changed("OpenCode Go"));
-    }
     let mut windows = vec![];
+    // These are one complete snapshot; a missing or malformed value is not
+    // evidence an allowance disappeared or a zero-usage window began.
     for (id, minutes) in [("rolling", 300), ("weekly", 10080), ("monthly", 43200)] {
-        if let Some(percent) = number(&usage[id]["percent"]) {
-            let reset = date(&usage[id]["resetsAt"]).filter(|at| {
-                id != "rolling"
-                    || percent != 0.0
-                    || at.abs_diff(captured.saturating_add(300 * MIN)) > 2_000
-            });
-            windows.push(window(
-                id,
-                percent / 100.0,
-                Some(minutes),
-                reset,
-                None,
-                None,
-                None,
-                now,
-            ));
-        }
-    }
-    if windows.is_empty() {
-        return Err(Problem::changed("OpenCode Go"));
+        let percent = number(&usage[id]["percent"])
+            .ok_or_else(|| Problem::changed("OpenCode Go"))?
+            .clamp(0., 100.);
+        let reset = usage[id]["resetsAt"]
+            .as_str()
+            .and_then(|s| s.parse::<Timestamp>().ok())
+            .and_then(|ts| ts.as_millisecond().try_into().ok())
+            .ok_or_else(|| Problem::changed("OpenCode Go"))?;
+        let reset = Some(reset).filter(|at: &u64| {
+            id != "rolling"
+                || percent != 0.0
+                || at.abs_diff(captured.saturating_add(300 * MIN)) > 2_000
+        });
+        windows.push(window(
+            id,
+            percent / 100.0,
+            Some(minutes),
+            reset,
+            None,
+            None,
+            None,
+            now,
+        ));
     }
     Ok((
         windows,
         Facts {
-            plan: Some("Go".into()),
+            go_entitlement: Some(super::plan_facts::GoEntitlement {
+                at: now,
+                ended: false,
+            }),
             ..Default::default()
         },
         None,
