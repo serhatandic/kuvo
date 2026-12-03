@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use super::{
-    Error, How, Item, Kind, LOCKED, Result, Secret, Values,
+    Error, Item, Kind, LOCKED, Result, Secret, Values,
     activity::{Action, Entry},
     broker::Where,
     helper::millis,
@@ -25,16 +25,23 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
     routes.register::<route::Spec, _, _>(Access::Any, move |call| {
         let resident = resident.clone();
         async move {
-            let local_app = matches!(
-                call.request.caller,
-                Caller::Local(Transport::Http {
-                    origin: LocalOrigin::App,
-                    ..
-                })
-            );
+            let internal = call.extension::<crate::browser::tools::VaultBrowserFill>();
+            let browser = internal.is_some()
+                || matches!(
+                    call.request.caller,
+                    Caller::Local(Transport::Http {
+                        origin: LocalOrigin::App,
+                        ..
+                    })
+                );
             typed::<_, 200>(
                 resident
-                    .fill(body(&call.request), local_app, &call.cancel)
+                    .fill(
+                        body(&call.request),
+                        browser,
+                        internal.is_some_and(|origin| origin.session_bound),
+                        &call.cancel,
+                    )
                     .await?,
             )
         }
@@ -45,7 +52,8 @@ impl Resident {
     async fn fill(
         self: &Arc<Self>,
         given: Map<String, Value>,
-        local_app: bool,
+        browser: bool,
+        session_bound: bool,
         cancel: &CancellationToken,
     ) -> Result<Value> {
         let open = self.broker.gate.agents;
@@ -54,11 +62,11 @@ impl Resident {
             .get("item")
             .filter(|item| !item.is_null() && item.as_str() != Some(""));
         self.block(|local| {
-            if local.vault.on_host() && !local_app {
-                return Err(Error::refused(403, super::routes::CLIENTS_ONLY));
-            }
-            if !open && (field || named.is_some()) {
-                return Err(Error::refused(404, AGENTS_LATER));
+            if !browser {
+                return Err(Error::refused(
+                    403,
+                    "Only Kuvo's browser can fill a vault value.",
+                ));
             }
             if local.vault.locked() {
                 return Err(Error::refused(423, LOCKED));
@@ -66,19 +74,24 @@ impl Resident {
             Ok(())
         })?;
         let session = text(&given, "session").unwrap_or_default();
-        let tools: &[&str] = if open {
-            &["browser_sign_in", "browser_fill"]
+        let tools: &[&str] = if field {
+            &["browser_fill"]
         } else {
             &["browser_sign_in"]
         };
-        let call = self
-            .broker
-            .reader
-            .calling(session, tools, None)
-            .await
-            .filter(|id| self.broker.first_fill(id.clone()))
-            .ok_or_else(|| Error::refused(403, NOT_CALLING))?;
-        drop(call);
+        let call = match self.broker.reader.calling(session, tools, None).await {
+            Some(call) => call,
+            // Some native agents publish their tool block only after the
+            // call returns. This exception is for the trusted in-process page
+            // call, never the public compatibility fill route.
+            None if session_bound && self.broker.reader.native_running(session).await => {
+                format!("{session}\0browser\0{}", super::items::new_id("fill_")?)
+            }
+            None => return Err(Error::refused(403, NOT_CALLING)),
+        };
+        if !self.broker.first_fill(call) {
+            return Err(Error::refused(403, NOT_CALLING));
+        }
         let caller = self.broker.reader.caller(session).await;
         let site = text(&given, "origin")
             .and_then(page_site)
@@ -89,6 +102,12 @@ impl Resident {
             program: None,
         };
         let item = self.fill_item(named, field, &caller, &site)?;
+        if !open && item.kind != Kind::Login {
+            return Err(Error::refused(
+                404,
+                "This vault item is not a website sign-in.",
+            ));
+        }
         if field && item.sign_in_only == Some(true) {
             return Err(Error::refused(
                 403,
@@ -102,8 +121,17 @@ impl Resident {
             .authorize(&item, &caller, &place, true, cancel)
             .await??;
         self.block(|local| {
+            // Consent can take minutes; do not use an item changed, removed or
+            // paused while the person was answering.
+            let current = local.vault.item(&item.id)?.ok_or_else(super::store::missing)?;
+            if current.changed != item.changed || !current.usable_on(&site) {
+                return Err(Error::refused(409, "This vault item changed while you were answering. Try signing in again."));
+            }
+            if let Some(why) = local.vault.paused_for(caller.bot.as_ref().map(|bot| bot.id.as_str()), Some(&caller.root))? {
+                return Err(Error::refused(403, why));
+            }
             let values = local.vault.values(&item.id)?;
-            let values = filled(&item, values, field, text(&given, "field"))?;
+            let values = filled(&current, values, field, text(&given, "field"))?;
             let now = millis();
             let entry = Entry::agent(Action::Used, Some(&item), &caller, &place, Some(allowed.as_str()), None, now)?;
             local.vault.note_used(&item.id, now, entry)?;
@@ -115,6 +143,99 @@ impl Resident {
                 answer["username"] = json!(username);
             }
             Ok(answer)
+        })
+    }
+
+    /// Browser ask cards are shown to clients, never an agent's tool connection.
+    pub fn browser_client(&self, request: &kuvo_server::DispatchRequest) -> bool {
+        self.with(|local| local.client(request).map(|_| ())).is_ok()
+    }
+
+    pub fn browser_site(host: &str) -> Option<String> {
+        ask_site(host)
+    }
+
+    /// Names only (no values) for a sign-in ask on the browser's current site.
+    pub fn browser_saved_choices(&self, host: &str) -> Result<Vec<Value>> {
+        let Some(site) = ask_site(host) else {
+            return Ok(Vec::new());
+        };
+        self.with(|local| {
+            if local.vault.locked() {
+                return Ok(Vec::new());
+            }
+            Ok(local
+                .vault
+                .items()?
+                .into_iter()
+                .filter(|item| {
+                    item.kind == Kind::Login
+                        && item.usable_on(&site)
+                        && item.fields.iter().any(|field| field == "password")
+                })
+                .map(|item| {
+                    let mut choice = json!({"id":item.id,"name":item.name,"changed":item.changed});
+                    if let Some(username) = item.username {
+                        choice["username"] = json!(username);
+                    }
+                    choice
+                })
+                .collect())
+        })
+    }
+
+    /// A user's explicit choice of a saved sign-in. The returned value is
+    /// delivered only to the resident's waiting browser card, never to a route
+    /// response or an agent. The site comes from the pending card, not its answer.
+    pub async fn browser_saved_login(
+        &self,
+        request: &kuvo_server::DispatchRequest,
+        host: &str,
+        id: &str,
+        changed: u64,
+        session: &str,
+    ) -> Result<Value> {
+        let site = ask_site(host)
+            .ok_or_else(|| Error::refused(400, "Kuvo Code fills only on a secure page (https)."))?;
+        let caller = self.broker.reader.caller(session).await;
+        self.block(|local| {
+            let by = local.client(request)?;
+            let item = local
+                .vault
+                .item(id)?
+                .filter(|item| item.kind == Kind::Login && item.changed == changed)
+                .ok_or_else(|| Error::refused(409, "That saved sign-in changed. Pick it again."))?;
+            if !item.usable_on(&site) {
+                return Err(Error::refused(
+                    403,
+                    "That sign-in isn't saved for this site.",
+                ));
+            }
+            if let Some(why) = local.vault.paused_for(
+                caller.bot.as_ref().map(|bot| bot.id.as_str()),
+                Some(&caller.root),
+            )? {
+                return Err(Error::refused(403, why));
+            }
+            let values = local.vault.values(&item.id)?;
+            let password = values
+                .get("password")
+                .ok_or_else(|| Error::refused(404, "That sign-in has no saved password."))?;
+            let now = millis();
+            let entry = Entry::agent(
+                Action::Used,
+                Some(&item),
+                &caller,
+                &Where {
+                    site: Some(site),
+                    ..Where::default()
+                },
+                Some("once"),
+                Some(&by),
+                now,
+            )?;
+            local.vault.note_used(&item.id, now, entry)?;
+            Ok(json!({"type":"signIn","username": item.username, "password": password.expose()}))
         })
     }
 
@@ -152,13 +273,18 @@ impl Resident {
             let grants = local.vault.grants()?;
             let mut items = local.vault.items()?.into_iter().filter(|item| {
                 item.kind == Kind::Login && item.usable_on(site)
-                    && (caller.grant(item, &grants, true) == Some(How::Own) || self.broker.has_once(caller, &item.id, false))
+                    && (caller.grant(item, &grants, true).is_some() || self.broker.has_once(caller, &item.id, false))
             });
             let item = items.next().ok_or_else(|| Error::refused(404, "No sign-in in the vault is yours to use on this site."))?;
             if items.next().is_some() { return Err(Error::refused(404, "More than one sign-in fits this site.")); }
             Ok(item)
         })
     }
+}
+
+pub(crate) fn ask_site(origin: &str) -> Option<String> {
+    // Live cards carry the browser's actual origin, not an inferred HTTPS host.
+    page_site(origin)
 }
 
 fn page_site(text: &str) -> Option<String> {

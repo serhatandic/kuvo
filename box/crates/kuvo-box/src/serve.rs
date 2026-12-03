@@ -219,6 +219,7 @@ pub async fn run(
         &identity.home,
         vault_machine,
     );
+    vault.attach_engine(engine.clone());
     if let Some(relay) = peers.relay_handle() {
         vault.start_fleet(setup.handle(), peers.reader(), relay);
     }
@@ -637,6 +638,7 @@ pub async fn run(
     let asks_machine = (kind != ComputerKind::Mac).then(|| bot_name.clone());
     kuvo_work::asks::Asks::new(home, asks_machine, engine.clone())
         .with_browser(browser.asks())
+        .with_vault(vault.clone())
         .register(&mut routes);
     agents::shells::register(shell_commands, &mut routes);
     let bots = kuvo_work::bots::Bots::new(

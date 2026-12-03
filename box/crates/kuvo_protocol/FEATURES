@@ -15,6 +15,8 @@ projects.remove.remote
 sessions.read.project
 sessions.unread
 sign-in.forward
+vault.browser-asks
+vault.browser-fill
 vault.copies
 vault.system-key
 work-queue.lifecycle

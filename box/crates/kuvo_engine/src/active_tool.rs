@@ -45,6 +45,16 @@ impl Engine {
         name: &str,
         input: &Value,
     ) -> Option<ActiveTool> {
+        self.active_tool_matching(session, name, Some(input)).await
+    }
+
+    /// A trusted in-process tool already knows which invocation it is serving.
+    /// The live transcript still has to name exactly one matching running tool.
+    pub async fn active_tool_named(&self, session: &str, name: &str) -> Option<ActiveTool> {
+        self.active_tool_matching(session, name, None).await
+    }
+
+    async fn active_tool_matching(&self, session: &str, name: &str, input: Option<&Value>) -> Option<ActiveTool> {
         if !session_id(session) {
             return None;
         }
@@ -131,7 +141,7 @@ impl Engine {
         // The shared engine key is not a per-conversation credential. Never
         // use it to search descendants of an id supplied in MCP metadata.
         if let Some(caller) = self
-            .match_active_tool(source.as_ref(), session, root.clone(), name, input)
+            .match_active_tool(source.as_ref(), session, root.clone(), name, Some(input))
             .await
         {
             return Some(caller);
@@ -154,7 +164,7 @@ impl Engine {
                 continue;
             }
             if let Some(caller) = self
-                .match_active_tool(source.as_ref(), child, root.clone(), name, input)
+                .match_active_tool(source.as_ref(), child, root.clone(), name, Some(input))
                 .await
             {
                 return Some(caller);
@@ -187,11 +197,11 @@ impl Engine {
         session: &str,
         current: Value,
         name: &str,
-        input: &Value,
+        input: Option<&Value>,
     ) -> Option<ActiveTool> {
         let found = source.recent(session, 6).await.ok()?;
         let empty = serde_json::json!({});
-        let expected = kuvo_wire::json::canonical(input);
+        let expected = input.map(kuvo_wire::json::canonical);
         let matches = |block: &Value| {
             block["type"] == "tool"
                 && block["name"].as_str().is_some_and(|given| {
@@ -204,8 +214,8 @@ impl Engine {
                     block["state"]["status"].as_str(),
                     Some("running" | "pending")
                 )
-                && kuvo_wire::json::canonical(block["state"].get("input").unwrap_or(&empty))
-                    == expected
+                && expected.as_ref().is_none_or(|expected|
+                    kuvo_wire::json::canonical(block["state"].get("input").unwrap_or(&empty)) == *expected)
         };
         let mut matching = found.iter().flat_map(|row| {
             row["content"].as_array().into_iter().flatten()

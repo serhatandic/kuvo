@@ -857,8 +857,19 @@ const answer=async({id,method,params})=>{
       title=/<title>([^<]*)/.exec(body)?.[1]||"";
       text=/<h1>([^<]*)/.exec(body)?.[1]||"";
       break;
-    case "Runtime.evaluate":
-      result={result:{value:params.expression==="document.readyState"?"complete":params.expression.includes("kuvoHandlers")?{url,title,text}:[]}};break;
+    case "Runtime.evaluate": {
+      const expression=params.expression;
+      let value=expression==="document.readyState"?"complete":expression.includes("kuvoHandlers")?{url,title,text}:[];
+      if(expression.includes("return kindOf(element);")) value=expression.includes('"index":2')?"password":"text";
+      if(expression.includes("element.setAttribute('data-kuvo-secret', '')")){
+        // The CDP stand-in sees only synthetic fixture inputs. Record a
+        // boolean, never the value the browser's fill script received.
+        const correct=expression.includes('"value":"fixture-vault-password"');
+        fs.writeFileSync("vault-fill-fixture.json",JSON.stringify({passwordFilled:correct}));
+        value="ok";
+      }
+      result={result:{value}};break;
+    }
   }
   fs.writeSync(4,JSON.stringify({id,result})+"\\0");
   if(method==="Browser.close")process.exit(0);
@@ -1129,7 +1140,7 @@ int main(int argc, char **argv) {
   return makeZip(entries);
 }
 
-async function stableBrowser(t,{outcome="success",older=false,holdList=false,legacy=false}={}) {
+async function stableBrowser(t,{outcome="success",older=false,holdList=false,legacy=false,vaultMachine=false}={}) {
   const fs=await import("node:fs"),{write,until}=await import("./adapter.mjs");
   const {createHash}=await import("node:crypto");
   const {makeZip,makeRpm,served,startSource}=await import("../../box/bridge-tests/browser-source-stand-in.js");
@@ -1170,7 +1181,7 @@ async function stableBrowser(t,{outcome="success",older=false,holdList=false,leg
     const pin=path.join(folder,"pins.json");write(pin,JSON.stringify(pins));
     return {OPENCODE_PASSWORD:"fixture-local-password",KUVO_TEST_NO_PEERS:"1",KUVO_BROWSER_SOURCE:source.url,KUVO_BROWSER_PINS:pin,KUVO_BROWSER_SYSTEM:system,KUVO_BROWSER_IDLE:"1"};
   });
-  write(path.join(box.home,"box","kind"),mac?"mac\n":"machine\n");
+  write(path.join(box.home,"box","kind"),mac&&!vaultMachine?"mac\n":"machine\n");
   const browser=path.join(box.home,"browser");
   const initialVersion=older?"155.0.8059.79":floorVersion;
   const oldBuild=path.join(browser,legacy?"current":`${initialVersion}-fixture`);
@@ -1207,6 +1218,76 @@ async function stableBrowser(t,{outcome="success",older=false,holdList=false,leg
 
 // Windows has no shell/Node executable fixture for Chrome's sandboxed pipe.
 const stableCases={timeout:90000,skip:!rust||process.platform==="win32"};
+
+test("the live box browser fills a named vault sign-in and offers saved names on an ask",stableCases,async t=>{
+  const fixture=await stableBrowser(t,{holdList:true,vaultMachine:true});
+  const {ask,mcp,url,box,fs,resident}=fixture;
+  t.after(()=>mcp.client.stop());
+  const {until}=await import("./adapter.mjs");
+  const header={"x-kuvo-from":"app"};
+  const made=await ask("POST","kuvo/vault/items",{
+    name:"Fixture login",kind:"login",sites:["localhost"],values:{password:"fixture-vault-password"}
+  },header);
+  assert.equal(made.status,200,made.text);
+  const item=made.json.item;
+  assert.equal((await ask("POST","kuvo/vault/grants",{item:item.id,who:{everyone:true},how:"own"},header)).status,200);
+  await mcp.call("browser_navigate",{url:url+"/login"});
+  const tool= (callId,args)=>box.agents.holdTurn("ses_browser",{name:"browser_sign_in",callId,args});
+  await tool("fill_named",{password:2,item:item.id});
+  const filled=said(await mcp.call("browser_sign_in",{password:2,item:item.id}));
+  assert.match(filled,/Filled the password/);
+  assert.doesNotMatch(filled,/fixture-vault-password/);
+  const marker=path.join(box.home,"browser","home","vault-fill-fixture.json");
+  assert.deepEqual(JSON.parse(fs.readFileSync(marker,"utf8")),{passwordFilled:true});
+  const other=await ask("POST","kuvo/vault/items",{name:"Other site",kind:"login",sites:["another.test"],values:{password:"different-fixture"}},header);
+  assert.equal(other.status,200);
+  assert.equal((await ask("POST","kuvo/vault/grants",{item:other.json.item.id,who:{everyone:true},how:"own"},header)).status,200);
+  fs.unlinkSync(marker);
+  await tool("wrong_live_site",{password:2,item:other.json.item.id});
+  const wrong=said(await mcp.call("browser_sign_in",{password:2,item:other.json.item.id}));
+  assert.match(wrong,/isn't one of its sites/);
+  assert.ok(!fs.existsSync(marker),"no fill was delivered to the other site's page");
+  assert.equal((await ask("POST","kuvo/vault/pause",{paused:false,bot:"ses_browser"},header)).status,200);
+  assert.equal((await ask("POST","kuvo/vault/grants",{item:item.id,who:{everyone:true},how:null},header)).status,200);
+  await tool("ask_saved",{password:2});
+  const pending=mcp.call("browser_sign_in",{password:2});
+  const card=await until(async()=> (await ask("GET","kuvo/asks",undefined,header)).json?.asks?.find(a=>a.kind==="signIn"),"The sign-in card did not appear",15000);
+  assert.deepEqual(card.savedItems.map(choice=>[choice.id,choice.name]),[[item.id,"Fixture login"]]);
+  assert.equal(card.offersToSave,true);
+  assert.ok(!JSON.stringify(card).includes("fixture-vault-password"));
+  const pid=path.join(box.home,"run","browser.pid");
+  // The live ask must not depend on a separate legacy browser process record.
+  const kept=fs.readFileSync(pid);
+  fs.unlinkSync(pid);
+  try {
+    assert.deepEqual((await ask("GET","kuvo/asks",undefined,header)).json.asks.map(a=>a.id),[card.id]);
+    const choice=card.savedItems[0];
+    const pick={answer:"signIn",savedId:choice.id,savedChanged:choice.changed};
+    assert.equal((await ask("POST","kuvo/asks/"+card.id,pick)).status,403);
+    assert.equal((await ask("POST","kuvo/asks/"+card.id,pick,header)).status,200);
+  } finally {
+    fs.writeFileSync(pid,kept);
+  }
+  const picked=said(await pending);
+  assert.match(picked,/Filled the password/);
+  assert.doesNotMatch(picked,/fixture-vault-password/);
+  await tool("save_manual",{password:2});
+  const manual=mcp.call("browser_sign_in",{password:2});
+  const manualCard=await until(async()=> (await ask("GET","kuvo/asks",undefined,header)).json?.asks?.find(a=>a.kind==="signIn"),"The manual sign-in card did not appear",15000);
+  const saved=await ask("POST","kuvo/asks/"+manualCard.id,{
+    answer:"signIn",password:"fixture-vault-password",save:true,saveName:"Saved by hand"
+  },header);
+  assert.equal(saved.status,200,saved.text);
+  assert.doesNotMatch(saved.text,/fixture-vault-password/);
+  assert.match(said(await manual),/Filled the password/);
+  const list=await ask("GET","kuvo/vault",undefined,header);
+  const manuallySaved=list.json.items.find(item=>item.name==="Saved by hand");
+  assert.ok(manuallySaved);
+  assert.deepEqual((await ask("POST","kuvo/vault/items/"+manuallySaved.id+"/same",{values:{password:"fixture-vault-password"}},header)).json,{same:true});
+  assert.doesNotMatch(resident.log(),/fixture-vault-password/);
+  await box.agents.finishTurn("ses_browser");
+  await mcp.close();
+});
 
 test("a Stable update downloads during an agent's browser task and switches at the next idle launch",stableCases,async t=>{
   const fixture=await stableBrowser(t,{holdList:true});

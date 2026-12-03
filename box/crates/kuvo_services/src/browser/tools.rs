@@ -17,6 +17,12 @@ struct Definitions {
     vault_instructions: String,
 }
 
+/// Only the resident's live page code can attach this to a dispatcher call.
+#[derive(Clone, Copy)]
+pub(crate) struct VaultBrowserFill {
+    pub session_bound: bool,
+}
+
 pub struct ToolServer {
     definitions: Definitions,
     dispatcher: OnceLock<WeakDispatcher>,
@@ -33,15 +39,25 @@ impl Definitions {
                 .map_err(io::Error::other)?;
         // COMPAT (2026-11-30): the generated definitions also serve the frozen
         // TypeScript box. The Rust box owns its supported approval modes.
-        if let Some(start) = definitions.tools.iter_mut().find(|tool| tool["name"] == "start_session") {
+        if let Some(start) = definitions
+            .tools
+            .iter_mut()
+            .find(|tool| tool["name"] == "start_session")
+        {
             start["inputSchema"]["properties"]["approval"] = json!({
                 "type": "string",
                 "description": "askFirst asks before edits or commands, acceptEdits edits on its own and asks before commands, fullAccess asks nothing. Yours by default, and never more than yours. Auto isn't available in this version.",
                 "enum": ["askFirst", "acceptEdits", "auto", "fullAccess"]
             });
         }
-        if let Some(reset) = definitions.tools.iter_mut().find(|tool| tool["name"] == "use_limit_reset") {
-            reset["description"] = json!("Use one of an account's rate-limit resets (Codex's reset credits, Claude's reset grants) to refill its limits now, when work can't wait for the limit to start over. Only for an account plan_limits lists with resets. The user approves each use on a card in this conversation (unless they already chose Always Allow for that account). If they haven't answered in ten minutes the ask expires, without using a reset. Set withdraw to true to take back a pending request for the account from this conversation.");
+        if let Some(reset) = definitions
+            .tools
+            .iter_mut()
+            .find(|tool| tool["name"] == "use_limit_reset")
+        {
+            reset["description"] = json!(
+                "Use one of an account's rate-limit resets (Codex's reset credits, Claude's reset grants) to refill its limits now, when work can't wait for the limit to start over. Only for an account plan_limits lists with resets. The user approves each use on a card in this conversation (unless they already chose Always Allow for that account). If they haven't answered in ten minutes the ask expires, without using a reset. Set withdraw to true to take back a pending request for the account from this conversation."
+            );
             reset["inputSchema"]["properties"]["withdraw"] = json!({
                 "type": "boolean",
                 "description": "True to withdraw this conversation's pending reset ask for the account without spending a reset."
@@ -89,6 +105,24 @@ impl ToolServer {
         self.route_scoped(method, path, body, cancel, http::Extensions::new())
             .await
     }
+    pub(super) async fn vault_fill(
+        &self,
+        body: Value,
+        session_bound: bool,
+        cancel: CancellationToken,
+    ) -> Option<(u16, Value)> {
+        let mut extensions = http::Extensions::new();
+        extensions.insert(VaultBrowserFill { session_bound });
+        self.route_scoped(
+            Method::POST,
+            "kuvo/vault/fill",
+            Some(body),
+            cancel,
+            extensions,
+        )
+        .await
+    }
+
     async fn route_scoped(
         &self,
         method: Method,
@@ -108,7 +142,9 @@ impl ToolServer {
                 internal: true,
             }),
         };
-        let answer = dispatcher.dispatch_scoped(request, cancel, extensions).await;
+        let answer = dispatcher
+            .dispatch_scoped(request, cancel, extensions)
+            .await;
         let status = answer.status.as_u16();
         let body = answer.body.collect().await.ok()?.to_bytes();
         Some((status, serde_json::from_slice(&body).ok()?))
@@ -167,7 +203,9 @@ impl ToolServer {
                 "Kuvo on this machine can't be reached now. Try again in a moment.",
             )
         } else if name.starts_with("browser_") {
-            return self.browser(session, params, cancel, progress).await;
+            return self
+                .browser(session, session_bound, params, cancel, progress)
+                .await;
         } else {
             (
                 "kuvo/agent-tools",
@@ -177,7 +215,9 @@ impl ToolServer {
         let operation = params["_meta"]["kuvo.operation"].as_str();
         let body = json!({"name":name,"arguments":params["arguments"].as_object().cloned().unwrap_or_default(),"session":session,"operation":operation});
         let mut extensions = http::Extensions::new();
-        if name.starts_with("queue_") && let Some(session) = session {
+        if name.starts_with("queue_")
+            && let Some(session) = session
+        {
             extensions.insert(kuvo_engine::QueueToolOrigin {
                 session: session.into(),
                 session_bound,
@@ -203,6 +243,7 @@ impl ToolServer {
     async fn browser(
         &self,
         session: Option<&str>,
+        session_bound: bool,
         params: &Value,
         cancel: CancellationToken,
         progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
@@ -212,7 +253,9 @@ impl ToolServer {
             && crate::mac_app::read(&run)
                 .is_some_and(|app| app.tools.is_some() || app.bundle.is_some());
         if !registered {
-            return self.own_browser(session, params, cancel, progress).await;
+            return self
+                .own_browser(session, session_bound, params, cancel, progress)
+                .await;
         }
         let mut gone: Option<String> = None;
         for _ in 0..2 {
@@ -231,11 +274,17 @@ impl ToolServer {
                 };
                 match opened {
                     Some((200, _)) => tools = crate::mac_app::read(&run).and_then(|r| r.tools),
-                    _ => return self.own_browser(session, params, cancel, progress).await,
+                    _ => {
+                        return self
+                            .own_browser(session, session_bound, params, cancel, progress)
+                            .await;
+                    }
                 }
             }
             let Some(tools) = tools else {
-                return self.own_browser(session, params, cancel, progress).await;
+                return self
+                    .own_browser(session, session_bound, params, cancel, progress)
+                    .await;
             };
             let id = fresh();
             let client_id = fresh();
@@ -295,11 +344,13 @@ impl ToolServer {
             );
         }
         // Both connection attempts failed before a tool could be delivered.
-        self.own_browser(session, params, cancel, progress).await
+        self.own_browser(session, session_bound, params, cancel, progress)
+            .await
     }
     async fn own_browser(
         &self,
         session: Option<&str>,
+        session_bound: bool,
         params: &Value,
         cancel: CancellationToken,
         progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
@@ -308,7 +359,11 @@ impl ToolServer {
             return text("The call was stopped.", true);
         }
         match self.browser.get() {
-            Some(browser) => browser.call(self, session, params, cancel, progress).await,
+            Some(browser) => {
+                browser
+                    .call(self, session, session_bound, params, cancel, progress)
+                    .await
+            }
             None => text("The browser couldn't start.", true),
         }
     }
@@ -358,7 +413,10 @@ impl NativeTools for ToolServer {
                 }
                 "ping" => json!({}),
                 "tools/list" => json!({"tools":self.tool_list(cancel).await.0}),
-                "tools/call" => self.call(session, session_bound, params, cancel, progress).await,
+                "tools/call" => {
+                    self.call(session, session_bound, params, cancel, progress)
+                        .await
+                }
                 method => {
                     return json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":format!("Unknown method {method}")}});
                 }
@@ -375,11 +433,30 @@ mod wording_tests {
     #[test]
     fn agent_tools_only_describe_current_permission_modes() {
         let definitions = Definitions::current().unwrap();
-        let start = definitions.tools.iter().find(|tool| tool["name"] == "start_session").unwrap();
+        let start = definitions
+            .tools
+            .iter()
+            .find(|tool| tool["name"] == "start_session")
+            .unwrap();
         let approval = &start["inputSchema"]["properties"]["approval"];
-        assert!(approval["description"].as_str().unwrap().contains("Auto isn't available"));
-        assert!(!definitions.tools.iter().any(|tool| tool.to_string().to_lowercase().contains("sandbox")));
+        assert!(
+            approval["description"]
+                .as_str()
+                .unwrap()
+                .contains("Auto isn't available")
+        );
+        assert!(
+            !definitions
+                .tools
+                .iter()
+                .any(|tool| tool.to_string().to_lowercase().contains("sandbox"))
+        );
         assert!(!definitions.instructions.to_lowercase().contains("sandbox"));
-        assert!(!definitions.vault_instructions.to_lowercase().contains("sandbox"));
+        assert!(
+            !definitions
+                .vault_instructions
+                .to_lowercase()
+                .contains("sandbox")
+        );
     }
 }

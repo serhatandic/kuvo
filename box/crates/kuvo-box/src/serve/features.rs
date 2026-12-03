@@ -237,7 +237,7 @@ pub(super) fn advertised(
     // move protocol (kuvo_peers/moves/listing.rs and transfer).
     features.extend(["moves", "moves.check", "moves.two-computers"]);
     // vault routes and service (kuvo_services/vault).
-    features.extend(["vault", "vault.same", "vault.system-key", "vault.copies"]);
+    features.extend(["vault", "vault.same", "vault.system-key", "vault.copies", "vault.browser-fill", "vault.browser-asks"]);
     // live terminal sockets (kuvo_services/terminals.rs).
     features.extend(["pty.socket"]);
     // known machine info and update (serve/engine_info and updates.rs).
