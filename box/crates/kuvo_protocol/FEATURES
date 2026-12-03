@@ -8,6 +8,7 @@ help.setup-seen
 marketplace.integrations
 marketplace.sign-in-all
 notices.retained
+outputs.kind
 outputs.pages
 projects.remove
 projects.remove.remote

@@ -104,6 +104,25 @@ impl BoxClient {
         follow_lines(&self.setup_reader(), format!("kuvo/setup/outputs/events?session={id}"))
     }
 
+    /// Recent pictures are independent of the mixed outputs page, where supported.
+    pub fn session_output_pictures(&self, session: &str, before: Option<&str>) -> Option<Result<Outputs>> {
+        let client = self.setup_reader();
+        client.has_feature("outputs.kind").unwrap_or(false).then(|| {
+            let mut route = format!("kuvo/setup/outputs?session={}&kind=picture", segment(session));
+            if let Some(before) = before {
+                route.push_str(&format!("&before={}", segment(before)));
+            }
+            client.get(&route)
+        })
+    }
+
+    pub fn follow_session_output_pictures(&self, session: &str) -> Option<Follow<Followed<Outputs>>> {
+        let client = self.setup_reader();
+        client.has_feature("outputs.kind").unwrap_or(false).then(|| {
+            follow_lines(&client, format!("kuvo/setup/outputs/events?session={}&kind=picture", segment(session)))
+        })
+    }
+
     pub fn artifact_bytes(&self, artifact: &Artifact) -> Result<Vec<u8>> {
         let id = segment(artifact.artifact_id.as_deref().unwrap_or(&artifact.id));
         let n = artifact.latest.n;

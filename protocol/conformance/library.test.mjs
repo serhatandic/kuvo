@@ -833,3 +833,80 @@ test("an unreadable Library index never reclaims confirmed image copies", {timeo
   assert.equal(reply.status,503,"an unreadable index is not an empty Library");
   assert.deepEqual(readFileSync(kept),bytes);
 });
+
+// The outputs answer still pages all kinds by default. Asking for images must find them even
+// behind a full page of newer documents, and merge the answer of the computer that made them.
+test("recent pictures are not buried by newer documents on either computer", {timeout:60000, skip:boxBinary().typescript}, async t => {
+  const {computer, relay} = await bench(t);
+  const a = await computer("PicturesA"), b = await computer("PicturesB");
+  const {main, member} = seedPeerSetup(a.home, relay.url, 1, 2);
+  seedPeerSetup(b.home, relay.url, 2, 2);
+  const seed = (box, indexes, kind) => indexes.map(i => {
+    const name = kind === "image" ? `picture-${i}.png` : `document-${i}.md`;
+    const file = path.join(realpathSync(box.home), name);
+    const at = new Date(Date.UTC(2026, 10, 20, 0, 0, i)).toISOString();
+    return {a:{id:artId(file),path:file,name,kind,type:kind === "image" ? "image/png" : "text/markdown",
+      where:{bots:[],sessions:["ses_pictures"],groups:[]},pinned:null,gone:null,updated:at},
+      v:{n:1,at,by:{kind:"agent",session:"ses_pictures"},via:["write"],status:"added",edits:1,size:5,hash:null,kept:false}};
+  });
+  seedArtifacts(a.home, [...seed(a,[0,2,4],"image"), ...seed(a,Array.from({length:300},(_,i)=>i+10),"document")]);
+  const remotePictures = seed(b,[1,3],"image");
+  remotePictures[0].a.kind = "download";
+  seedArtifacts(b.home, [...remotePictures, ...seed(b,Array.from({length:300},(_,i)=>i+310),"document")]);
+  const ask = a.connect(await a.start().ready());
+  await b.start().ready();
+  await until(()=>relay.has(Buffer.from(main.address,"base64url")) && relay.has(Buffer.from(member.address,"base64url")),"Both computers never connected.");
+  const route = "kuvo/setup/outputs?session=ses_pictures";
+  const mixed = await until(async () => {
+    const res = await ask("GET", route);
+    return res.json?.artifacts?.some(row => row.name === "document-609.md") && res.json;
+  }, "The other computer's documents never arrived.");
+  assert.equal(mixed.artifacts.length, 200);
+  assert.ok(mixed.next);
+  assert.ok(mixed.artifacts.every(row=>row.kind==="document"));
+  assert.deepEqual((await ask("GET", route+"&limit=2")).json, mixed, "no kind retains the usual 200-row page");
+  const pinned = await ask("POST", `kuvo/artifacts/${artId(path.join(realpathSync(a.home),"picture-0.png"))}/pin`, {pinned:true});
+  assert.equal(pinned.status,200,pinned.text);
+  const pics = await ask("GET", route+"&kind=picture");
+  assert.equal(pics.status,200,pics.text);
+  assert.deepEqual(pics.json.artifacts.map(row=>row.name), [4,3,2,1,0].map(i=>`picture-${i}.png`));
+  assert.equal(pics.json.next,null);
+  const watch = Buffer.from(JSON.stringify({pictures:"kuvo/setup/outputs/events?session=ses_pictures&kind=picture"})).toString("base64url");
+  const line = await ask("GET", `kuvo/line?once=1&watch=${watch}`);
+  assert.equal(line.status,200,line.text);
+  assert.deepEqual(line.text.trim().split("\n").map(s=>JSON.parse(s)).find(f=>f.t==="pictures").d.artifacts, pics.json.artifacts);
+  const limited = await ask("GET", route+"&kind=picture&limit=2");
+  assert.deepEqual(limited.json.artifacts.map(row=>row.name), ["picture-4.png","picture-3.png"]);
+  const next = await ask("GET", route+"&kind=picture&limit=2&before="+encodeURIComponent(limited.json.next));
+  assert.deepEqual(next.json.artifacts.map(row=>row.name), ["picture-2.png","picture-1.png"]);
+});
+
+// Use the previous Rust executable for the older computer, not a mock of its output route.
+test("recent pictures include matching rows from an older computer's page", {
+  timeout:60000, skip:boxBinary().typescript || !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN
+}, async t => {
+  const {computer, relay} = await bench(t);
+  const a = await computer("PicturesNew");
+  const b = await computer("PicturesOld", boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN));
+  const {main, member} = seedPeerSetup(a.home, relay.url, 1, 2);
+  seedPeerSetup(b.home, relay.url, 2, 2);
+  const seed = (box, name, kind, second) => {
+    const file = path.join(realpathSync(box.home), name);
+    const at = new Date(Date.UTC(2026,10,20,0,0,second)).toISOString();
+    return {a:{id:artId(file),path:file,name,kind,type:kind==="image"?"image/png":"text/markdown",
+      where:{bots:[],sessions:["ses_pictures"],groups:[]},pinned:null,gone:null,updated:at},
+      v:{n:1,at,by:{kind:"agent",session:"ses_pictures"},via:["write"],status:"added",edits:1,size:5,hash:null,kept:false}};
+  };
+  seedArtifacts(a.home,[seed(a,"new.png","image",1)]);
+  seedArtifacts(b.home,[seed(b,"old.png","image",2),seed(b,"notes.md","document",3)]);
+  const ask = a.connect(await a.start().ready());
+  const old = b.connect(await b.start().ready());
+  if ((await old("GET","kuvo/info")).json.features.includes("outputs.kind")) return t.skip("The previous executable already supports the kind filter.");
+  await until(()=>relay.has(Buffer.from(main.address,"base64url")) && relay.has(Buffer.from(member.address,"base64url")),"Both computers never connected.");
+  const route = "kuvo/setup/outputs?session=ses_pictures";
+  await until(async () => (await ask("GET",route)).json?.artifacts?.length === 3,"The older page never arrived.");
+  const pics = await ask("GET",route+"&kind=picture");
+  assert.equal(pics.status,200,pics.text);
+  assert.deepEqual(pics.json.artifacts.map(row=>row.name),["old.png","new.png"]);
+  assert.equal(pics.json.next,null);
+});

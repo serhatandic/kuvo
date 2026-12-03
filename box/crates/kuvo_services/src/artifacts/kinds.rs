@@ -20,6 +20,15 @@ impl Kind {
     }
 }
 
+/// Picture outputs include images recorded as downloads, and image formats that were
+/// recorded under a different kind. Match the conversation's existing picture selection.
+pub(crate) const PICTURE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "tif", "tiff", "ico"];
+
+pub(crate) fn matches_output_kind(filter: Kind, kind: Kind, name: &str) -> bool {
+    filter == kind || (filter == Kind::Image &&
+        PICTURE_EXTENSIONS.contains(&name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str()))
+}
+
 pub(crate) fn extension(path: &str) -> String {
     let name = basename(path);
     match name.rfind('.') {
