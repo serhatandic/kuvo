@@ -641,14 +641,11 @@ fn read_chunk(store: &Store, item: &str, name: &str, chunk: usize) -> Result<Vec
     Ok(data)
 }
 
-/// The attachments that came with a move, each where its item keeps its files, unless the main
-/// keeps one by that name already (its item changed later there, or it's the same file). One that
-/// didn't come whole fails the move: it's sent again.
+/// The attachments that came with a move, each where its item keeps its files. A retry can
+/// reuse identical sealed bytes; a conflict or incomplete file refuses the move, retaining the
+/// sender's original rather than acknowledging a potentially missing attachment.
 fn place_files(store: &Store, folder: &Path, sent: &BTreeMap<(String, String), (u64, usize)>) -> Result<(), Error> {
     for ((item, name), (size, _)) in sent {
-        if attachments::open_saved(store, item, name).is_some() {
-            continue;
-        }
         let bytes = fs::read(folder.join(item).join(name))?;
         if bytes.len() as u64 != *size {
             return Err(io::Error::other(format!("{name} didn't arrive whole")).into());
@@ -668,8 +665,11 @@ fn taken_path(store: &Store) -> PathBuf {
 
 /// Whether the main took this move already.
 fn taken(store: &Store, sender: &str, id: &str) -> Result<bool, Error> {
-    let fields = store::read(&taken_path(store), TAKEN)?.unwrap_or_default();
-    Ok(store::array(fields.get(sender)).iter().any(|taken| taken == id))
+    let path = taken_path(store);
+    let fields = TAKEN.read(&path)?.map(|record| record.fields).unwrap_or_default();
+    let known = store::array(fields.get(sender)).iter().any(|taken| taken == id);
+    if known { files::seal_file(&path)?; }
+    Ok(known)
 }
 
 /// Whether the main took a move of this computer's: its items are here.
@@ -678,7 +678,7 @@ pub(in crate::queue) fn took_from(store: &Store, sender: &str) -> bool {
 }
 
 fn take(store: &Store, sender: &str, id: &str) -> Result<(), Error> {
-    let mut fields = store::read(&taken_path(store), TAKEN)?.unwrap_or_default();
+    let mut fields = TAKEN.read(&taken_path(store))?.map(|record| record.fields).unwrap_or_default();
     let mut ids = store::array(fields.get(sender)).to_vec();
     ids.push(id.into());
     ids.drain(..ids.len().saturating_sub(MOST_TAKEN));
@@ -735,6 +735,13 @@ mod tests {
         fs::write(folder.join(&item).join("notes.txt"), b"complete").unwrap();
         place_files(&store, &folder, &sent).unwrap();
         assert!(attachments::open_saved(&store, &item, "notes.txt").is_some());
+        place_files(&store, &folder, &sent).unwrap(); // identical durable retry
+        fs::write(folder.join(&item).join("notes.txt"), b"conflict").unwrap();
+        assert!(place_files(&store, &folder, &sent).is_err());
+        let mut saved = attachments::open_saved(&store, &item, "notes.txt").unwrap();
+        let mut contents = Vec::new();
+        saved.read_to_end(&mut contents).unwrap();
+        assert_eq!(contents, b"complete");
         assert!(!taken(&store, "lab", "wqv_first").unwrap());
         take(&store, "lab", "wqv_first").unwrap();
         assert!(taken(&store, "lab", "wqv_first").unwrap());

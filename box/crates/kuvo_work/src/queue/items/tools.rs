@@ -338,7 +338,7 @@ impl Writer {
             let _guard = guard;
             let now = Timestamp::now().as_millisecond();
             let (all, compaction) = writer.changes(now)?;
-            if let Some(kept) = operation.as_deref().and_then(|operation| receipt::kept(&all, operation)) {
+            if let Some(kept) = operation.as_deref().map(|operation| receipt::kept(&writer.store, &all, operation)).transpose()?.flatten() {
                 compaction.finish(&writer, now)?;
                 return Ok(kept);
             }
@@ -400,8 +400,8 @@ impl Writer {
             let item = Item::read(&owner, &row).expect("new GitHub queue item");
             row["mentionIndex"] = json!(Index::rebuild(&writer.refs.mentions, &item, &all, None));
             writer.document(&mut docs, &owner, now)?.items.push(row);
-            docs.remove(&owner).expect("new item's queue").save(&writer.store).map_err(storage_refusal)?;
             published.commit();
+            docs.remove(&owner).expect("new item's queue").save(&writer.store).map_err(storage_refusal)?;
             for document in docs.into_values() {
                 document.save(&writer.store).map_err(storage_refusal)?;
             }

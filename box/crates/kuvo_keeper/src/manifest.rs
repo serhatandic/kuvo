@@ -13,7 +13,24 @@ use sha2::{Digest, Sha256};
 
 use crate::Release;
 
-pub const UPDATE_KEY: &str = "iLSFoygG8wg+r2yj+/qnoMHpZIhPKRNLlf9vpEKmx0A=";
+pub const RELEASE_UPDATE_KEY: &str = "iLSFoygG8wg+r2yj+/qnoMHpZIhPKRNLlf9vpEKmx0A=";
+// Fill with the raw 32-byte Ed25519 public key, base64 encoded, before the 0.8 release.
+// An empty slot is deliberately not a trusted key.
+pub const OFFLINE_UPDATE_KEY: &str = "";
+pub const UPDATE_KEYS: &[&str] = &[RELEASE_UPDATE_KEY, OFFLINE_UPDATE_KEY];
+
+/// A scratch installation may use its own fixture key instead of the release pins.
+pub fn update_keys(test_key: Option<&str>) -> Vec<String> {
+    match test_key {
+        Some(key) => vec![key.to_owned()],
+        None => UPDATE_KEYS
+            .iter()
+            .filter(|key| !key.is_empty())
+            .map(|key| (*key).to_owned())
+            .collect(),
+    }
+}
+
 const DOMAIN: &[u8] = b"kuvo-box v1\n";
 const INVALID: &str = "That isn't a release.";
 
@@ -114,7 +131,7 @@ pub struct SignedRelease {
 }
 
 impl SignedRelease {
-    pub fn verify(envelope: &[u8], keys: &[&str]) -> io::Result<Self> {
+    pub fn verify(envelope: &[u8], keys: &[String]) -> io::Result<Self> {
         #[derive(Deserialize)]
         struct Envelope {
             manifest: String,

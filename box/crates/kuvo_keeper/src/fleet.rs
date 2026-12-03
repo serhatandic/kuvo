@@ -56,7 +56,7 @@ pub struct InstallerMedia {
 }
 
 impl Candidate {
-    pub fn verify(envelope: String, key: &str) -> io::Result<Self> {
+    pub fn verify(envelope: String, key: &[String]) -> io::Result<Self> {
         let candidate = Self::verify_signed(envelope, key)?;
         if !candidate.signed.spreads() {
             return Err(io::Error::other(
@@ -66,11 +66,11 @@ impl Candidate {
         Ok(candidate)
     }
 
-    fn verify_signed(envelope: String, key: &str) -> io::Result<Self> {
+    fn verify_signed(envelope: String, key: &[String]) -> io::Result<Self> {
         if envelope.len() as u64 > staging::MAX_ENVELOPE {
             return Err(io::Error::other("That release can't be read."));
         }
-        let signed = SignedRelease::verify(envelope.as_bytes(), &[key])?;
+        let signed = SignedRelease::verify(envelope.as_bytes(), key)?;
         Ok(Self { signed, envelope })
     }
 
@@ -134,7 +134,7 @@ impl Candidate {
             .reference(self.signed.pack_for(local_target()?)?))
     }
 
-    pub fn bridge(&self, key: &str) -> io::Result<Option<Self>> {
+    pub fn bridge(&self, key: &[String]) -> io::Result<Option<Self>> {
         let Some(envelope) = self.signed.bridge() else {
             return Ok(None);
         };
@@ -158,7 +158,7 @@ impl Candidate {
 
     /// The TypeScript bridge an update on `target` keeps: only where it runs, as the bridge's
     /// manifest says (native Windows never ran TypeScript), so elsewhere it's never fetched.
-    pub fn bridge_for(&self, key: &str, target: &str) -> io::Result<Option<Self>> {
+    pub fn bridge_for(&self, key: &[String], target: &str) -> io::Result<Option<Self>> {
         Ok(self
             .bridge(key)?
             .filter(|bridge| bridge.signed.runs_on(target)))
@@ -205,13 +205,13 @@ impl Candidate {
         files::write_secret(&folder.join("boxes.json"), self.envelope.as_bytes())
     }
 
-    pub fn receive_offer(home: &Home, source: &Path, key: &str) -> io::Result<()> {
+    pub fn receive_offer(home: &Home, source: &Path, key: &[String]) -> io::Result<()> {
         offer::receive(home, source, key)
     }
 
     /// Fetched from the feed by a computer that isn't the main: kept as an offer, with its pack,
     /// for the main to take (and pull from here) when it can't reach the feed itself.
-    pub async fn offer_fetched(&self, home: &Home, key: &str, fetcher: &Fetcher) -> io::Result<()> {
+    pub async fn offer_fetched(&self, home: &Home, key: &[String], fetcher: &Fetcher) -> io::Result<()> {
         let pack = self.download(fetcher).await?;
         let (home, key, candidate) = (home.clone(), key.to_owned(), self.clone());
         tokio::task::spawn_blocking(move || offer::take(&home, &key, &candidate, |_| Ok(pack)))
@@ -219,11 +219,11 @@ impl Candidate {
             .map_err(io::Error::other)?
     }
 
-    pub fn offered(home: &Home, key: &str) -> Option<Self> {
+    pub fn offered(home: &Home, key: &[String]) -> Option<Self> {
         offer::latest(home, key)
     }
 
-    pub fn kept(home: &Home, key: &str) -> Option<Self> {
+    pub fn kept(home: &Home, key: &[String]) -> Option<Self> {
         let envelope = files::text_of(&home.updates().join("release/boxes.json"))?;
         Self::verify(envelope, key).ok()
     }
@@ -231,7 +231,7 @@ impl Candidate {
     /// Keep reporting an already prepared release while the main computer cannot tell us its choice.
     pub fn prepared_while_waiting(
         home: &Home,
-        key: &str,
+        key: &[String],
         installed: &str,
     ) -> io::Result<Option<Self>> {
         let Some(candidate) =
@@ -275,7 +275,7 @@ impl Candidate {
     pub async fn download_or_held(
         &self,
         home: &Home,
-        key: &str,
+        key: &[String],
         fetcher: &Fetcher,
     ) -> io::Result<Vec<u8>> {
         let (home, key, reference) = (home.clone(), key.to_owned(), self.local()?);
@@ -485,7 +485,7 @@ pub struct HeldPack {
 impl HeldPack {
     pub fn find(
         home: &Home,
-        key: &str,
+        key: &[String],
         version: &str,
         hash: Option<&str>,
     ) -> io::Result<Option<Self>> {
@@ -585,7 +585,7 @@ impl HeldPack {
     /// Keep only signed, verified archives beside that release, never in its bin.
     pub async fn mirror(
         home: &Home,
-        key: &str,
+        key: &[String],
         version: &str,
         hash: &str,
         fetcher: &Fetcher,
@@ -688,7 +688,7 @@ pub struct VerifiedPack {
 /// it, or one downloaded from the release's own location and kept there.
 pub async fn release_pack(
     home: &Home,
-    key: &str,
+    key: &[String],
     target: &str,
     fetcher: &Fetcher,
 ) -> Result<VerifiedPack, PackError> {
@@ -735,12 +735,12 @@ pub async fn release_pack(
     Err(PackError::Refused)
 }
 
-/// The key a release must be signed with here; a test's own home may name its own.
-pub fn trusted_key(home: &Home) -> String {
-    std::env::var("KUVO_TEST_RELEASE_KEY")
+/// The keys a release may be signed with here; a test's own home may name its own.
+pub fn trusted_keys(home: &Home) -> Vec<String> {
+    let fixture = std::env::var("KUVO_TEST_RELEASE_KEY")
         .ok()
-        .filter(|_| crate::prepare_command::is_scratch(home).unwrap_or(false))
-        .unwrap_or_else(|| crate::manifest::UPDATE_KEY.into())
+        .filter(|_| crate::prepare_command::is_scratch(home).unwrap_or(false));
+    crate::manifest::update_keys(fixture.as_deref())
 }
 
 fn not_as_signed() -> io::Error {
@@ -857,7 +857,7 @@ impl FeedRelease {
 }
 
 impl Fetcher {
-    pub async fn check(&self, url: &str, key: &str) -> io::Result<Option<FeedRelease>> {
+    pub async fn check(&self, url: &str, key: &[String]) -> io::Result<Option<FeedRelease>> {
         let bytes =
             match download(&self.0, url, staging::MAX_ENVELOPE, Duration::from_secs(30)).await {
                 Ok(bytes) => bytes,
@@ -1046,9 +1046,48 @@ mod tests {
     }
 
     #[test]
+    fn releases_signed_by_either_pin_are_admitted_and_other_keys_are_refused() {
+        let primary = SigningKey::from_bytes(&[7; 32]);
+        let offline = SigningKey::from_bytes(&[8; 32]);
+        let stranger = SigningKey::from_bytes(&[9; 32]);
+        let keys = [primary.verifying_key(), offline.verifying_key()]
+            .map(|key| STANDARD.encode(key.as_bytes()));
+        let here = crate::manifest::local_target().unwrap();
+        let release = json!({"kuvo": "box/1", "version": "0.8.1", "engine": "2.2.6", "spreads": true,
+            "launch": "rust", "pack": pack("box"), "packs": {here: pack(here)}});
+        let admit = |signer| Candidate::verify(signed(signer, &release), &keys);
+        assert!(admit(&primary).is_ok(), "primary release");
+        assert!(admit(&offline).is_ok(), "offline rotation");
+        assert!(admit(&stranger).is_err(), "unknown signer");
+        for signer in [&primary, &offline] {
+            let candidate = admit(signer).unwrap();
+            assert!(candidate.newer_than(Some("0.8.0")));
+            assert!(!candidate.newer_than(Some("0.8.1")), "replay");
+            assert!(!candidate.newer_than(Some("0.8.2")), "downgrade");
+        }
+        assert!(
+            Candidate::verify(signed(&primary, &release), &keys[1..]).is_err(),
+            "a removed key is no longer trusted"
+        );
+    }
+
+    #[test]
+    fn the_release_pins_exclude_empty_slots_and_a_fixture_replaces_them() {
+        use crate::manifest::{UPDATE_KEYS, update_keys};
+        let pins = update_keys(None);
+        assert_eq!(
+            pins,
+            UPDATE_KEYS.iter().copied().filter(|key| !key.is_empty()).map(str::to_owned).collect::<Vec<_>>()
+        );
+        assert!(!pins.is_empty());
+        let fixture = STANDARD.encode(SigningKey::from_bytes(&[10; 32]).verifying_key().as_bytes());
+        assert_eq!(update_keys(Some(&fixture)), vec![fixture]);
+    }
+
+    #[test]
     fn a_computer_runs_a_release_by_its_build_not_its_version_name() {
         let signer = SigningKey::from_bytes(&[7; 32]);
-        let key = STANDARD.encode(signer.verifying_key().as_bytes());
+        let key = [STANDARD.encode(signer.verifying_key().as_bytes())];
         let digest = |byte: &str| byte.repeat(32);
         let pack = |name: &str, byte: &str| json!({"url": format!("http://127.0.0.1:9/{name}.tar.gz"), "sha256": digest(byte)});
         let linux = "x86_64-unknown-linux-musl";
@@ -1081,7 +1120,7 @@ mod tests {
     #[test]
     fn an_update_keeps_the_typescript_bridge_only_where_it_runs() {
         let signer = SigningKey::from_bytes(&[7; 32]);
-        let key = STANDARD.encode(signer.verifying_key().as_bytes());
+        let key = [STANDARD.encode(signer.verifying_key().as_bytes())];
         let engines = |system: &str| json!({system: {"x86_64": {"url": "https://example.invalid/e.tgz", "integrity": "sha512-x"}}});
         // The TypeScript bridge as releases carry it: one pack, engines for macOS and Linux only.
         let mut bridge = json!({"kuvo": "box/1", "version": "0.8.0-beta.49", "engine": "2.2.6",
@@ -1118,7 +1157,7 @@ mod tests {
     #[test]
     fn a_member_stays_ready_while_the_main_switches() {
         let signer = SigningKey::from_bytes(&[7; 32]);
-        let key = STANDARD.encode(signer.verifying_key().as_bytes());
+        let key = [STANDARD.encode(signer.verifying_key().as_bytes())];
         let here = crate::manifest::local_target().unwrap();
         let release = json!({"kuvo": "box/1", "version": "0.8.1", "engine": "2.2.6", "spreads": true,
             "launch": "rust", "pack": pack("box"), "packs": {here: pack(here)}});
@@ -1167,7 +1206,7 @@ mod tests {
     #[test]
     fn a_main_computers_wait_survives_the_clock_the_typescript_box_left() {
         let signer = SigningKey::from_bytes(&[7; 32]);
-        let key = STANDARD.encode(signer.verifying_key().as_bytes());
+        let key = [STANDARD.encode(signer.verifying_key().as_bytes())];
         let here = crate::manifest::local_target().unwrap();
         let release = json!({"kuvo": "box/1", "version": "0.8.0", "engine": "2.2.6", "spreads": true,
             "launch": "rust", "pack": pack("box"), "packs": {here: pack(here)}});

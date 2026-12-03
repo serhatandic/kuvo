@@ -91,6 +91,28 @@ describe("Codex's account and models", { skip }, () => {
     }, (codex) => write(path.join(codex.root, "codex-refuses-initialize"), ""));
   });
 
+  test("a temporary model-list failure drops the old list and confirms a new list on retry", { timeout: 60000, skip: boxBinary().typescript }, async () => {
+    await withCodex({}, async codex => {
+      assert.deepEqual(ids(await listed(codex.listener, passive)), ["gpt-test", "gpt-mini"]);
+      const gate = path.join(codex.root, "codex-refuses-models");
+      // Its own cache may still contain the previous list after the app-server has stopped.
+      write(path.join(codex.root, ".codex", "models_cache.json"), JSON.stringify({
+        models: [{slug: "old-native-model", display_name: "Old native model", visibility: "list"}],
+      }));
+      write(gate, "");
+      const unknown = await listed(codex.listener, picker);
+      assert.deepEqual(ids(unknown), []);
+      assert.deepEqual(unknown.unavailable, [{id: provider}]);
+      assert.equal(unknown.note, "Loading models…");
+      assert.deepEqual(ids(await listed(codex.listener, passive)), [], "A passive read must not revive the old list");
+      await codex.stop();
+      await codex.start();
+      assert.deepEqual(ids(await listed(codex.listener, passive)), [], "A restart must not revive the native cache");
+      fs.rmSync(gate);
+      assert.deepEqual(ids(await listed(codex.listener, passive)), ["gpt-test", "gpt-mini"]);
+    });
+  });
+
   // A real turn is what starts the app-server. The picker then reads its catalog.
   const modelSession = "ses_codex_catalog";
   const startForModels = async codex => {

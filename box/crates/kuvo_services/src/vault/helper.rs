@@ -138,7 +138,7 @@ impl Keychain {
         self.key.as_ref().map(|key| Zeroizing::new(**key))
     }
 
-    pub(super) fn prime(&mut self, signed: &mut Signed) {
+    pub(super) fn prime(&mut self, signed: &mut Signed, pending_first: &BTreeSet<File>) {
         if matches!(self.priming, Priming::Ready) {
             return;
         }
@@ -156,27 +156,37 @@ impl Keychain {
                 signed.remember(file, *generation);
             } else if kept.adopt && on_disk[name] > 0 {
                 signed.remember(file, on_disk[name]);
-                self.remember(file, on_disk[name]);
-            } else if signed.exists(file) {
+                let _ = self.remember(file, on_disk[name]);
+            } else if signed.exists(file) && !pending_first.contains(&file) {
                 signed.remember(file, 9_007_199_254_740_991);
             }
         }
         self.priming = Priming::Ready;
     }
 
-    pub(super) fn remember(&mut self, file: File, generation: Generation) {
+    pub(super) fn remember(&mut self, file: File, generation: Generation) -> Result<()> {
         match self.call::<Generations>(
             "vault/generations",
             &json!({"file": file.name(), "generation": generation}),
             false,
         ) {
-            Ok(_) => {
+            Ok(Some(kept)) if kept.generations.get(file.name()) == Some(&generation) => {
                 self.unkept.remove(&file);
+                Ok(())
             }
-            Err(_) => {
+            Ok(_) => {
                 self.unkept.insert(file);
+                Err(Error::refused(409, "The Mac's vault generation didn't match the saved metadata."))
+            }
+            Err(error) => {
+                self.unkept.insert(file);
+                Err(error)
             }
         }
+    }
+
+    pub(super) fn primed(&self) -> bool {
+        matches!(self.priming, Priming::Ready)
     }
 
     pub(super) fn waiting(&self) -> Option<&str> {

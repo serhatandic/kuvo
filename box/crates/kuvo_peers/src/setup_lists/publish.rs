@@ -276,6 +276,7 @@ pub(super) async fn publish_round(
     // this one's bots says what deleting one takes as this one would.)
     let mut state = json!({"list": agents, "owns": owns, "features": features, "trash": "kuvo", "computer": {
         "working":working, "atWork":active, "waiting":waiting, "asking":asking,
+        "systemType":match std::env::consts::OS { "macos" => "mac", "windows" => "windows", "linux" => "linux", _ => "unknown" },
     }});
     // A starting announcement has metadata but no new directory. Older readers reject
     // announcements without a list, preserving their last good copy as well.

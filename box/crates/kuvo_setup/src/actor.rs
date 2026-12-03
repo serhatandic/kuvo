@@ -48,6 +48,7 @@ mod replication;
 pub mod analytics;
 pub mod instructions;
 mod queue_use;
+mod whats_new;
 pub(crate) mod work_queue;
 mod startup;
 pub(crate) use startup::*;
@@ -505,6 +506,7 @@ pub(crate) struct View {
     insight_origins: std::collections::BTreeMap<String, String>,
     analytics: analytics::Shared,
     queue_use_revision: Option<(String, u64)>,
+    whats_new_seen: std::collections::BTreeSet<String>,
 }
 
 pub(crate) struct Request {
@@ -529,6 +531,7 @@ pub(crate) enum Command {
         text: String,
     },
     QueueUse { enabled: bool },
+    WhatsNewSeen { version: String },
     InstallerCode(Option<crate::seed::source::Prepared>, edits::Submitter),
     InstallerCancellation(installer::Cancellation),
     SshAdmission(edits::Submitter),
@@ -647,6 +650,8 @@ struct Owner {
     pending_queue_labels: HashMap<String, work_queue::Pending>,
     pending_stars: HashMap<String, model_stars::Pending>,
     next_stars_offer: Instant,
+    pending_whats_new: Option<whats_new::PendingSeen>,
+    next_whats_new_offer: Option<Instant>,
     forwarding: computer_requests::Forwarding,
     ssh: watch::Receiver<Option<std::sync::Weak<crate::ssh::Adding>>>,
     forwarded_handover: Option<Handover>,
@@ -850,6 +855,10 @@ impl Owner {
         }
         if let Command::Instructions { text } = command {
             self.instructions(text, reply).await;
+            return;
+        }
+        if let Command::WhatsNewSeen { version } = command {
+            self.whats_new_seen(version, reply).await;
             return;
         }
         if let Command::QueueUse { enabled } = command {
@@ -1157,7 +1166,8 @@ impl Owner {
             | Command::ComputerViaMain(..)
             | Command::Analytics { .. }
             | Command::Instructions { .. }
-            | Command::QueueUse { .. } => {
+            | Command::QueueUse { .. }
+            | Command::WhatsNewSeen { .. } => {
                 unreachable!("this request can wait on relay mail")
             }
         }

@@ -9,10 +9,38 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
     io::{self, ErrorKind},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 pub(super) const JOURNAL: &str = "edit-resend-v1.json";
+
+// A settled record has no rollback payload, so an older reader refuses it
+// rather than undoing an edit it does not understand.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Journal {
+    Rollback(Rollback),
+    Settled(Settled),
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settled {
+    committed: bool,
+}
+
+pub(super) fn pending(folder: &Path) -> bool {
+    !matches!(std::fs::symlink_metadata(folder.join(JOURNAL)),
+        Err(error) if error.kind() == ErrorKind::NotFound)
+}
+
+/// Seal a non-rollback marker before retiring the journal. If the unlink's
+/// barrier fails, only the settled marker may reappear, never the old rollback.
+fn retire_settled(folder: &Path) -> io::Result<()> {
+    let journal = folder.join(JOURNAL);
+    files::write_atomic(&journal, br#"{"committed":true}"#)?;
+    files::remove_file_synced(&journal)
+}
+
 
 #[derive(Serialize, Deserialize)]
 struct Rollback {
@@ -30,13 +58,24 @@ impl SessionStore {
         message: &str,
         input: &Input,
     ) -> io::Result<bool> {
+        if self.edit_pending(id) {
+            return Err(io::Error::new(ErrorKind::WouldBlock, "A message edit is being settled."));
+        }
         let agent = self.snapshot_agent(id).await?;
-        Ok(agent.get("editResendReceipt") == Some(&json!({"messageID":message, "input":input})))
+        let matches = agent.get("editResendReceipt") == Some(&json!({"messageID":message, "input":input}));
+        if matches {
+            let folder = self.folder(id).ok_or(ErrorKind::NotFound)?;
+            tokio::task::spawn_blocking(move || {
+                files::seal_file(&folder.join("agent.json"))?;
+                files::seal_state(&folder.join(JOURNAL))
+            }).await??;
+        }
+        Ok(matches)
     }
 
     pub(crate) fn edit_pending(&self, id: &str) -> bool {
         self.folder(id)
-            .is_some_and(|folder| folder.join(JOURNAL).exists())
+            .is_some_and(|folder| pending(&folder))
     }
 
     pub(crate) async fn recover_edit(&self, id: &str) -> io::Result<()> {
@@ -54,7 +93,18 @@ impl SessionStore {
         else {
             return Ok(());
         };
-        let backup: Rollback = serde_json::from_slice(&bytes)?;
+        let backup = match serde_json::from_slice::<Journal>(&bytes)? {
+            Journal::Rollback(backup) => backup,
+            Journal::Settled(Settled { committed: true }) => {
+                let retired = self.mutate_during_edit(id, |folder| {
+                    let journal = folder.join(JOURNAL);
+                    files::seal_file(&journal)?;
+                    files::remove_file_synced(&journal)
+                }).await?;
+                return if retired { Ok(()) } else { Err(ErrorKind::NotFound.into()) };
+            }
+            Journal::Settled(_) => return Err(ErrorKind::InvalidData.into()),
+        };
         self.snapshots
             .restore_edit_rollback(&backup.directory, &backup.tree, &backup.paths)
             .await?;
@@ -65,7 +115,7 @@ impl SessionStore {
                     &folder.join("agent.json"),
                     &serde_json::to_vec(&backup.agent)?,
                 )?;
-                files::remove_file_synced(&folder.join(JOURNAL))
+                retire_settled(folder)
             })
             .await?;
         if !restored {
@@ -202,18 +252,18 @@ impl SessionStore {
                 // No files have changed yet, even if publishing the journal
                 // succeeded but its final directory sync did not.
                 if let Some(folder) = self.folder(id) {
-                    let path = folder.join(JOURNAL);
-                    tokio::task::spawn_blocking(move || files::remove_file_synced(&path)).await??;
+                    tokio::task::spawn_blocking(move || retire_settled(&folder)).await??;
                 }
                 return Err(error);
             }
         };
         let session = id.to_owned();
+        input.keep_for_next();
+        let accepted = input.clone();
+        let expected_receipt = receipt.clone();
         let result = async {
             self.snapshots.restore(&directory, before, &paths, mark.at).await?;
             let cut = message.to_owned();
-            input.keep_for_next();
-            let accepted = input.clone();
             let saved = self.mutate_during_edit(id, move |folder| {
                 let mut db = open_transcript(&folder.join(TRANSCRIPT))?;
                 db.pragma_update(None, "synchronous", "FULL").map_err(io::Error::other)?;
@@ -237,29 +287,26 @@ impl SessionStore {
                 agent.insert("editResendReceipt".into(), receipt);
                 files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
                 tx.commit().map_err(io::Error::other)?;
-                let journal = folder.join(JOURNAL);
-                match files::remove_file_synced(&journal) {
-                    // Unlink is the acceptance point; the subsequent sync may
-                    // report an error even though the journal is already gone.
-                    Err(error) if !journal.exists() => {
-                        eprintln!("Kuvo could not sync the accepted edit's directory: {error}");
-                        Ok(())
-                    }
-                    removed => removed,
-                }
+                retire_settled(folder)
             }).await?;
             if !saved { return Err(ErrorKind::NotFound.into()); }
-            Ok::<_, io::Error>(accepted)
+            Ok::<_, io::Error>(())
         }.await;
-        let accepted = match result {
-            Ok(accepted) => accepted,
-            Err(error) => {
-                if self.edit_pending(id) {
-                    self.recover_edit(id).await?;
-                }
+        if let Err(error) = result {
+            // A failed final barrier has an ambiguous outcome. Recovery
+            // either restores the old state or seals the settled marker;
+            // only a matching *durable* inbox receipt permits success.
+            self.recover_edit(id).await?;
+            let agent = self.snapshot_agent(id).await?;
+            if agent.get("editResendReceipt") != Some(&expected_receipt) {
                 return Err(error);
             }
-        };
+            let folder = self.folder(id).ok_or(ErrorKind::NotFound)?;
+            tokio::task::spawn_blocking(move || {
+                files::seal_file(&folder.join("agent.json"))?;
+                files::seal_state(&folder.join(JOURNAL))
+            }).await??;
+        }
         self.lines
             .send_modify(|count| *count = count.wrapping_add(1));
         Ok(accepted)

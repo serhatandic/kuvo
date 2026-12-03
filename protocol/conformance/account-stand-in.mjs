@@ -1,0 +1,90 @@
+import http from "node:http";
+import assert from "node:assert/strict";
+
+// Mirrors the account service contract, plus the provisioning and checkout-status fields
+// agreed for the app. Payment and provisioning are advanced explicitly by the scenario.
+export async function accountStandIn(t) {
+  let authenticated = false, soldOut = false, waiting = false, counter = 0, unavailable = false, reads = 0, signIns = 0;
+  const holds = new Map(), subscriptions = [];
+  const end = "2027-01-01T00:00:00Z";
+  const account = { id: "account-1", email: "test@example.invalid" };
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : {};
+    const reply = (status, value) => { res.writeHead(status, {"content-type":"application/json"}); res.end(value === undefined ? "" : JSON.stringify(value)); };
+    const route = req.method + " " + req.url;
+    if (route === "GET /v1/availability") return reply(200, { sales: "open", sandboxLimit: 5, plans: ["starter","pro","max"].map((id,i) => ({id, name: id, units: 2**i, currency:"USD", monthlyCents:[1900,4900,9900][i],yearlyCents:[19000,49000,99000][i],available:!soldOut, includesLicence:i>0,cpus:2**(i+1),memoryGb:4*2**i,diskGb:40*2**i})), licence:{name:"Work licence",currency:"USD",monthlyCents:1200,yearlyCents:12000} });
+    if (route === "POST /v1/signin/start") { assert.ok(req.headers["idempotency-key"]); return reply(202,{challengeId:"challenge-1",expiresAt:end,resendAt:end}); }
+    if (route === "POST /v1/signin/verify") { if (body.code !== "ABCD1234") return reply(400,{error:"wrong_code",attemptsLeft:2}); authenticated=true; signIns++; return reply(200,{token:"fixture-token",sessionId:"session-1",account:{...account,created:true}}); }
+    if (route === "POST /v1/waitlist" && !req.headers.authorization) {
+      if (body.turnstileToken !== "fixture-human") return reply(403,{error:"human_check_failed"});
+      if (body.email !== "waitlist@example.invalid") return reply(400,{error:"invalid_email"});
+      waiting=true; return reply(202,{joined:true});
+    }
+    if (!authenticated || req.headers.authorization !== "Bearer fixture-token") return reply(401,{error:"signed_out"});
+    if (route === "GET /v1/me") return reply(200,{account,sessionId:"session-1"});
+    if (route === "GET /v1/sessions") return reply(200,{sessions:[{id:"session-1", label:"Kuvo",createdAt:end,lastUsedAt:end,current:true}]});
+    if (route === "DELETE /v1/sessions/session-1") { authenticated=false; return reply(204); }
+    if (route === "POST /v1/holds" || route === "POST /v1/licence/checkout") {
+      if (body.plan && soldOut) return reply(409,{error:"sold_out"});
+      const id = "checkout-" + ++counter;
+      const hold = {id, ...body, state:"pending", expiresAt:end, units:2, checkoutUrl:"https://checkout.example.invalid/"+id};
+      holds.set(id,hold);
+      return reply(201,body.plan ? hold : {requestId:id,checkoutUrl:hold.checkoutUrl});
+    }
+    if (req.url.startsWith("/v1/holds/")) {
+      const hold = holds.get(req.url.split("/").at(-1));
+      if (!hold) return reply(404,{error:"not_found"});
+      if (req.method === "DELETE") { hold.state="cancelled"; return reply(204); }
+      return reply(200,hold);
+    }
+    if (route === "GET /v1/subscriptions") { reads++; return unavailable ? reply(503,{error:"payments_unavailable"}) : reply(200,{subscriptions}); }
+    if (route === "GET /v1/licence") {
+      const sub = subscriptions.find(s=>s.kind==="sandbox" && ["pro","max"].includes(s.sandbox.plan)) ?? subscriptions.find(s=>s.kind==="licence" && s.status==="active");
+      return reply(200,{active:!!sub,via:sub ? (sub.kind==="sandbox"?"plan":"subscription") : null,subscriptionId:sub?.id??null});
+    }
+    if (req.url.startsWith("/v1/subscriptions/")) {
+      const [id, action] = req.url.split("/").slice(3);
+      const sub = subscriptions.find(s=>s.id===id);
+      if (!sub) return reply(404,{error:"not_found"});
+      if (action==="change") {
+        const order = ["starter","pro","max"];
+        const upgrade = body.billing === sub.sandbox.billing && order.indexOf(body.plan) > order.indexOf(sub.sandbox.plan);
+        if (upgrade) {
+          Object.assign(sub.sandbox,body,{pendingPlan:null,pendingBilling:null});
+          if (["pro","max"].includes(sub.sandbox.plan)) subscriptions.filter(s=>s.kind==="licence").forEach(s=>s.status="canceled");
+        } else {
+          sub.sandbox.pendingPlan = body.plan;
+          sub.sandbox.pendingBilling = body.billing;
+        }
+      }
+      if (action==="cancel") sub.status="scheduled_cancel";
+      return reply(200,sub);
+    }
+    if (route === "POST /v1/waitlist") { waiting=true; return reply(202,{joined:true}); }
+    if (route === "DELETE /v1/waitlist") { waiting=false; return reply(204); }
+    if (route === "POST /v1/billing/portal") return reply(200,{url:"https://billing.example.invalid"});
+    return reply(404,{error:"not_found"});
+  });
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  return {
+    url:"http://127.0.0.1:"+server.address().port,
+    pay(id) {
+      const hold = holds.get(id); assert.ok(hold); hold.state="paid";
+      const sandbox = hold.plan ? {id:"sandbox-"+(subscriptions.filter(s=>s.sandbox).length+1),name:"runner",plan:hold.plan,billing:hold.billing,state:"starting",pendingPlan:null,pendingBilling:null,overCapacity:false,region:"test-region"} : null;
+      subscriptions.push({id:"sub-"+id,kind:sandbox?"sandbox":"licence",status:"active",billing:hold.billing,periodEnd:end,sandbox});
+      if (sandbox && ["pro","max"].includes(sandbox.plan)) subscriptions.filter(s=>s.kind==="licence").forEach(s=>s.status="canceled");
+    },
+    ready(computerKey){Object.assign(subscriptions.find(s=>s.sandbox).sandbox,{state:"ready",computerKey});},
+    renewalFailed(){const sub=subscriptions.find(s=>s.sandbox);sub.status="past_due";sub.sandbox.state="renewal_failed";},
+    decline(id){holds.get(id).state="declined";},
+    pause(){const sub=subscriptions.find(s=>s.sandbox);sub.status="paused";sub.sandbox.state="paused";},
+    soldOut(){soldOut=true;},
+    unavailable(value){unavailable=value;},
+    get reads(){return reads;},
+    get signIns(){return signIns;},
+    get waitlisted(){return waiting;}
+  };
+}

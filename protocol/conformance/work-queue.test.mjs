@@ -2480,6 +2480,20 @@ test("an agent removes a kept file and a web link from an item", { timeout: 4500
   const route = "kuvo/work-queue/items/" + id;
   const saved = path.join(studio.home, "run", "work-queue", "files", id, "review.txt");
   assert.equal(readFileSync(saved, "utf8"), "Review notes");
+  if (!boxBinary().typescript && process.platform !== "win32" && process.getuid?.() !== 0) {
+    // Refuse the owner-document replacement, but leave the attachment directory writable.
+    // An unsuccessful edit must never delete bytes referenced by the old confirmed row.
+    const queues = path.join(studio.home, "run", "work-queue", "queues");
+    chmodSync(queues, 0o500);
+    try {
+      const failed = await apply("queue_update", { item: id, remove: ["review.txt", address] }, "remove-unwritable-owner");
+      assert.equal(failed.json.isError, true, failed.text);
+      assert.equal(readFileSync(saved, "utf8"), "Review notes");
+    } finally {
+      chmodSync(queues, 0o700);
+    }
+    assert.equal((await ask("GET", route + "/files/review.txt")).text, "Review notes");
+  }
   const changed = await apply("queue_update", { item: id, remove: ["review.txt", address] }, "remove-kept-file");
   assert.equal(changed.json.isError, false, changed.text);
   const detail = (await ask("GET", route)).json.item;
@@ -3774,6 +3788,15 @@ test("reviewing held Work Queue items saves one decision and does not revive a d
   assert.equal(listed.status, 200, listed.text);
   assert.deepEqual(Object.fromEntries(listed.json.queueItems.map(item => [item.id, item.canKeep])), { [ids[0]]: true, [ids[1]]: true, [ids[2]]: false, [ids[3]]: true });
   const decide = (id, operation, decision) => ask("POST", route, { kind: "queueItem", id, operation, decision }, app);
+  if (!boxBinary().typescript) {
+    // An incomplete recovered item is not a license to erase its attachment
+    // reference. Keep the review pending until its missing bytes are available.
+    const refused = await decide(ids[0], "keep-held", "keep");
+    assert.notEqual(refused.status, 200, refused.text);
+    assert.equal((await ask("GET", "kuvo/work-queue/items/" + ids[0])).status, 404);
+    assert.equal(readFileSync(path.join(recovered, "home", "run", "work-queue", "files", ids[0], "note.txt"), "utf8"), "note");
+    write(path.join(recovered, "home", "run", "work-queue", "files", ids[0], "missing.txt"), "ok");
+  }
   const kept = await decide(ids[0], "keep-held", "keep");
   assert.equal(kept.status, 200, kept.text);
   assert.deepEqual(kept.json, { id: ids[0], operation: "keep-held", decision: "keep", status: "committed" });
@@ -3787,8 +3810,9 @@ test("reviewing held Work Queue items saves one decision and does not revive a d
   assert.equal(detail.status, 200, detail.text);
   assert.equal(detail.json.item.number, 80);
   assert.equal(detail.json.item.handing, undefined);
-  assert.deepEqual(detail.json.item.files.map(file => file.name), ["note.txt"]);
+  assert.deepEqual(detail.json.item.files.map(file => file.name), boxBinary().typescript ? ["note.txt"] : ["note.txt", "missing.txt"]);
   assert.equal((await ask("GET", "kuvo/work-queue/items/" + ids[0] + "/files/note.txt")).text, "note");
+  if (!boxBinary().typescript) assert.equal((await ask("GET", "kuvo/work-queue/items/" + ids[0] + "/files/missing.txt")).text, "ok");
   assert.equal((await decide(ids[1], "discard-held", "discard")).status, 200);
   assert.notEqual((await decide(ids[2], "keep-deleted", "keep")).status, 200);
   const collision = await decide(ids[3], "keep-conflicting-file", "keep");

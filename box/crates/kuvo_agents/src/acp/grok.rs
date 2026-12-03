@@ -711,6 +711,12 @@ impl Flavour for Grok {
     /// Keeps the models (and their efforts) a session listed, for the picker.
     fn note_setup(&self, setup: &Setup, credential: Option<&str>) {
         let models = setup.get("models");
+        let previous = Catalog::read(&self.catalog_file(), credential);
+        let current = models["currentModelId"].as_str();
+        let fresh = setup.get("kuvoFresh") == true;
+        let current_effort = setup.option("reasoning_effort", "thought_level")
+            .and_then(|option| option["currentValue"].as_str())
+            .filter(|effort| !effort.is_empty());
         let listed: Vec<Listed> = models["availableModels"]
             .as_array()
             .into_iter()
@@ -731,6 +737,10 @@ impl Flavour for Grok {
                     .and_then(|levels| levels.iter().find(|level| level["default"] == true))
                     .and_then(|level| level["value"].as_str())
                     .or_else(|| info["_meta"]["reasoningEffort"].as_str())
+                    // A newly opened native session can say its default even where the
+                    // catalog doesn't mark it. Never take a resumed session's picked effort.
+                    .or_else(|| if fresh && current == Some(id.as_str()) { current_effort } else { None })
+                    .or_else(|| previous.as_ref()?.models.iter().find(|model| model.id == id)?.effort.as_deref())
                     .map(str::to_owned);
                 Some(Listed {
                     name: info["name"].as_str().unwrap_or(&id).to_owned(),

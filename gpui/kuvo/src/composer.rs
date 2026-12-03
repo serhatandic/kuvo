@@ -970,33 +970,35 @@ impl Composer {
         }));
     }
 
-    /// Reads the conversation's model and what the box offers. What a side couldn't say is kept
-    /// as it said it before, and asked again in a while (PROTOCOL.md, "The models offered"); a model
-    /// whose state couldn't be read keeps what was said of it.
+    /// Reads the conversation's model and the confirmed list its box offers.
     pub fn read_models(&mut self, cx: &mut Context<Self>) {
+        self.read_models_with(false, cx);
+    }
+
+    fn read_models_with(&mut self, refresh: bool, cx: &mut Context<Self>) {
         self.reads += 1;
         let read = self.reads;
-        let (client, target, picked, before, folder) = (self.client.clone(), self.target.clone(), self.picked.clone(), self.models.offered.clone(), self.offered_in());
-        self.spawn(cx, move || models_of(&client, &target, picked.as_ref(), folder.as_deref(), before.as_ref()), move |this, (offered, said_all, state), cx| {
+        let (client, target, picked, folder) = (self.client.clone(), self.target.clone(), self.picked.clone(), self.offered_in());
+        self.spawn(cx, move || models_of(&client, &target, picked.as_ref(), folder.as_deref(), refresh), move |this, (offered, said_all, state), cx| {
             if this.reads == read {
                 this.took_models(offered, said_all, state, cx);
             }
         });
     }
 
-    /// What a read of the models said, taken: a failed part keeps what was there. `said_all`:
-    /// whether the box itself could say both sides (before what it said earlier was kept).
+    /// A read replaces the catalog; a missing state keeps the conversation's model chip.
     fn took_models(&mut self, offered: Option<Offered>, said_all: bool, state: Option<Said>, cx: &mut Context<Self>) {
         let mut said_all = said_all;
-        if let Some(offered) = offered {
-            if self.picked.is_none() {
-                self.picked = offered.starting.clone().flatten();
-            }
-            if self.models.offered.as_ref() != Some(&offered) {
-                self.catalog = None;
-            }
-            self.models.offered = Some(offered);
+        if self.picked.is_none() {
+            self.picked = offered.as_ref().and_then(|offered| offered.starting.clone().flatten());
         }
+        // The box alone confirms the list, including an incomplete answer.
+        let catalog_changed = self.models.offered != offered;
+        if catalog_changed {
+            self.catalog = None;
+            self.models.offered = offered;
+        }
+        let before_model = self.model();
         match state {
             // While a pick is on its way, what's said of another model is of the one before.
             Some(Said::Is(state)) if self.picking.as_ref().is_some_and(|picking| state.model.as_ref() != Some(picking)) => {}
@@ -1025,19 +1027,22 @@ impl Composer {
                 this.update(cx, |this, cx| this.read_models(cx)).ok();
             }));
         }
+        if catalog_changed || before_model != self.model() {
+            self.update_open_picker(cx);
+        }
         cx.notify();
     }
 
     /// What its box says of the conversation's model, handed in as a read would bring it (tests).
     #[cfg(feature = "stand-in")]
     pub fn take_state(&mut self, state: ModelState, cx: &mut Context<Self>) {
-        self.took_models(None, true, Some(Said::Is(Box::new(state))), cx);
+        self.took_models(self.models.offered.clone(), true, Some(Said::Is(Box::new(state))), cx);
     }
 
     /// Reads what the chips show at once, on this thread (shots and tests, against a stand-in).
     #[cfg(feature = "stand-in")]
     pub fn read_at_once(&mut self, cx: &mut Context<Self>) {
-        let (offered, said_all, state) = models_of(&self.client, &self.target, self.picked.as_ref(), self.offered_in().as_deref(), self.models.offered.as_ref());
+        let (offered, said_all, state) = models_of(&self.client, &self.target, self.picked.as_ref(), self.offered_in().as_deref(), false);
         self.took_models(offered, said_all, state, cx);
         match &self.target {
             Target::Session { id, place } => {
@@ -1064,10 +1069,7 @@ impl Composer {
             *was = place;
             // (Its picker offers that side's models, one open now too.)
             self.catalog = None;
-            if let Some(picker) = self.model_menu.view().and_then(|view| view.downcast::<ModelPicker>().ok()) {
-                let (catalog, note) = ((*self.catalog()).clone(), self.picker_note());
-                picker.update(cx, |picker, cx| picker.set_side(Some(Side::of(place)), catalog, note, cx));
-            }
+            self.update_open_picker(cx);
             self.read_models(cx);
         }
     }
@@ -1123,6 +1125,19 @@ impl Composer {
         let Some(picker) = self.model_menu.view().and_then(|view| view.downcast::<ModelPicker>().ok()) else { return };
         let notice = self.picker_notice();
         picker.update(cx, |picker, cx| picker.set_notice(notice, cx));
+    }
+
+    /// The open picker draws the same confirmed catalog as its composer.
+    fn update_open_picker(&mut self, cx: &mut Context<Self>) {
+        let Some(picker) = self.model_menu.view().and_then(|view| view.downcast::<ModelPicker>().ok()) else { return };
+        let side = match &self.target {
+            Target::Session { place, .. } => Some(Side::of(*place)),
+            _ => None,
+        };
+        let (catalog, note) = ((*self.catalog()).clone(), self.picker_note());
+        let current = self.model();
+        picker.update(cx, |picker, cx| picker.set_side(side, catalog, current, note, cx));
+        self.tell_picker(cx);
     }
 
     /// Picks a model (and effort) for the conversation, or for the new one.
@@ -2614,11 +2629,9 @@ impl Composer {
         let note = self.picker_note();
         let (this, kept) = (cx.entity().downgrade(), cx.entity().downgrade());
         let (current, client) = (self.model(), self.client.clone());
-        let (session, side) = match &self.target {
-            Target::Session { id, place, .. } => (Some(id.clone()), Some(Side::of(*place))),
-            _ => (None, None),
-        };
-        let (before, folder) = (self.models.offered.clone(), self.offered_in());
+        self.read_models_with(true, cx);
+        let follow = self.live && matches!(self.target, Target::New(_));
+        let refresh = cx.entity().downgrade();
         // Reasoning: the model's efforts, where it can be changed here (shown once the list is,
         // where where it runs is found after it opens).
         let reasoning: Option<crate::model_picker::OnEffort> = (!self.needs_model()).then(|| {
@@ -2644,7 +2657,7 @@ impl Composer {
             }
         });
         cx.new(|cx| {
-            ModelPicker::new(
+            let picker = ModelPicker::new(
                 catalog,
                 starred,
                 current,
@@ -2657,7 +2670,6 @@ impl Composer {
                 window,
                 cx,
             )
-            .refresh_when_opened(before, crate::model_picker::RefreshModels::Offered { folder, session, side }, window, cx)
             .reasoning(reasoning, false)
             .with_speed()
             .permissions(permissions)
@@ -2670,7 +2682,12 @@ impl Composer {
                     }
                 })
                 .ok();
-            }))
+            }));
+            if follow {
+                picker.follow_models(move |cx| { refresh.update(cx, |this, cx| this.read_models(cx)).ok(); }, cx)
+            } else {
+                picker
+            }
         })
     }
 
@@ -2725,7 +2742,14 @@ impl Composer {
     /// conversation asks first for now, where it does.
     pub fn chip_words(&self, name: String) -> crate::model_picker::ChipWords {
         let model = self.model().filter(|_| !self.needs_model());
-        let effort = model.as_ref().and_then(|model| model.variant.as_deref()).filter(|_| !self.efforts().is_empty()).map(effort_title);
+        let effort = model.as_ref().and_then(|model| {
+            if matches!(self.target, Target::Session { .. }) {
+                let effective = self.models.state.as_ref().and_then(|state| state.effective_effort.as_deref());
+                Some(effort_title(model.variant.as_deref().or(effective).filter(|level| !level.trim().is_empty()).unwrap_or("default")))
+            } else {
+                model.variant.as_deref().filter(|_| !self.efforts().is_empty()).map(effort_title)
+            }
+        });
         // (Where it asks first for now is said on the mode's chip, beside it: #5269.)
         crate::model_picker::ChipWords { provider: model.map(|model| model.provider_id), name, effort, holding: None }
     }
@@ -2854,14 +2878,15 @@ enum Said {
     Unsaid,
 }
 
-/// What the box offers in `folder` (kept, for a side it couldn't say now, as it said before; none
-/// for a read that failed), whether it could say all of it itself, and what it says of the conversation's
-/// model (none for a new one).
-fn models_of(client: &BoxClient, target: &Target, picked: Option<&ModelRef>, folder: Option<&str>, before: Option<&Offered>) -> (Option<Offered>, bool, Option<Said>) {
+/// The box's confirmed catalog, whether it is complete, and the conversation's model.
+fn models_of(client: &BoxClient, target: &Target, picked: Option<&ModelRef>, folder: Option<&str>, refresh: bool) -> (Option<Offered>, bool, Option<Said>) {
     let session = match target { Target::Session { id, .. } => Some(id.as_str()), _ => None };
-    let offered = client.offered_models_for_session(picked, folder, session).ok();
+    let offered = if refresh {
+        client.refresh_offered_models(picked, folder, session)
+    } else {
+        client.offered_models_for_session(picked, folder, session)
+    }.ok();
     let said_all = offered.as_ref().is_some_and(Offered::is_whole);
-    let offered = offered.map(|offered| offered.keeping(before));
     let state = match target {
         Target::Session { id, .. } => Some(client.session_models(&[id.as_str()]).ok().and_then(|mut all| all.remove(id)).map_or(Said::Unsaid, |state| Said::Is(Box::new(state)))),
         Target::New(_) | Target::Group { .. } => None,

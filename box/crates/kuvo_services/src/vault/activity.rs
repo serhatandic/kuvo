@@ -1,6 +1,4 @@
 use std::{
-    fs::{self, OpenOptions},
-    io::{Read as _, Seek as _, SeekFrom, Write as _},
     path::{Path, PathBuf},
 };
 
@@ -115,36 +113,24 @@ impl Activity {
     }
 
     fn append(&self, entry: &Entry) -> std::io::Result<()> {
-        kuvo_store::files::create_private_dirs(self.file.parent().expect("activity has a parent"))?;
-        let mut options = OpenOptions::new();
-        kuvo_os::files::private_on_create(options.read(true).append(true).create(true));
-        let mut file = options.open(&self.file)?;
         let mut bytes = Vec::new();
-        if file.metadata()?.len() > 0 {
-            file.seek(SeekFrom::End(-1))?;
-            let mut tail = [0];
-            file.read_exact(&mut tail)?;
-            if tail[0] != b'\n' {
-                bytes.push(b'\n');
-            }
-        }
         write_entry(&mut bytes, entry)?;
-        file.write_all(&bytes)
+        kuvo_store::files::append_journal_record(&self.file, &bytes)
     }
 
     fn read(&self) -> Result<Vec<Entry>> {
-        let Ok(bytes) = fs::read(&self.file) else {
+        let Some(bytes) = kuvo_store::files::read(&self.file)
+            .map_err(|error| Error::disk("Couldn't read the vault's activity.", error))? else {
             return Ok(Vec::new());
         };
         let mut entries = Vec::new();
-        for line in bytes.split(|byte| *byte == b'\n') {
-            let Ok(Value::Object(saved)) = serde_json::from_slice::<Value>(line) else {
-                continue;
-            };
+        for line in kuvo_store::files::complete_journal_prefix(&bytes).split(|byte| *byte == b'\n').filter(|line| !line.is_empty()) {
+            let saved: Value = serde_json::from_slice(line)
+                .map_err(|_| Error::refused(409, "The vault's activity can't be read."))?;
             super::signed::validate_version(saved.get("formatVersion"), 1, "Vault activity")?;
-            if let Ok(entry) = serde_json::from_value(Value::Object(saved)) {
-                entries.push(entry);
-            }
+            let entry = serde_json::from_value(saved)
+                .map_err(|_| Error::refused(409, "The vault's activity can't be read."))?;
+            entries.push(entry);
         }
         Ok(entries)
     }

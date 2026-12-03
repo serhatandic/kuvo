@@ -18,6 +18,10 @@ pub trait AgentModelSource: Send + Sync {
     fn signed_out_name<'a>(&'a self, _provider: &'a str) -> CatalogRead<'a, Option<String>> {
         Box::pin(async { Ok(None) })
     }
+    /// The agent's own resolved level for this saved conversation, where it reported one.
+    fn session_effort<'a>(&'a self, _session: &'a str, _provider: &'a str, _model: &'a str) -> CatalogRead<'a, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
     fn session_folder<'a>(&'a self, session: &'a str) -> CatalogRead<'a, Option<String>>;
 }
 
@@ -49,6 +53,7 @@ pub struct AgentModel {
     pub name: String,
     pub aliases: Vec<String>,
     pub efforts: Vec<String>,
+    pub default_effort: Option<String>,
     pub speeds: Vec<ModelSpeed>,
     pub hidden: bool,
     pub retiring: bool,
@@ -142,6 +147,7 @@ impl AgentCatalog {
     /// isn't one of theirs, or can't be said yet (its agent's models still being listed). `known`:
     /// the name it was last listed by, for one no longer listed.
     pub(crate) fn readiness(&self, model: &ModelRef, known: Option<&str>) -> Option<Value> {
+        let mut default_effort = None;
         let (name, missing) = if model.provider == "auto" {
             // A list deleted runs on the first, as the agents run it.
             let lists = self.auto.as_ref()?;
@@ -157,6 +163,7 @@ impl AgentCatalog {
                 .filter(|entry| entry.provider == model.provider)
                 .find(|entry| entry.id == model.id || entry.aliases.contains(&model.id));
             let name = listed.map(|entry| entry.name.as_str());
+            default_effort = listed.and_then(|entry| entry.default_effort.as_deref());
             match self.account(&model.provider) {
                 // An account you removed: its models went with it.
                 None => (name, Some(Missing::Gone(None))),
@@ -175,6 +182,9 @@ impl AgentCatalog {
         }
         let Some(missing) = missing else {
             answer["runs"] = json!(true);
+            if model.variant.is_none() {
+                answer["effectiveEffort"] = json!(default_effort.filter(|effort| !effort.trim().is_empty()).unwrap_or("default"));
+            }
             return Some(answer);
         };
         answer["runs"] = json!(false);

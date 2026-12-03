@@ -8,6 +8,7 @@ pub(super) fn advertised(
     // Advertise only the capabilities actually implemented.
     let mut features = vec![
         "info",
+        super::account_plans::FEATURE,
         "line",
         "engine.restart",
         "box.backups.status",
@@ -19,6 +20,7 @@ pub(super) fn advertised(
         "help",
         kuvo_setup::ANALYTICS_FEATURE,
         kuvo_setup::INSTRUCTIONS_FEATURE,
+        kuvo_setup::WHATS_NEW_FEATURE,
         super::found::FEATURE,
     ];
     features.push("browser");
