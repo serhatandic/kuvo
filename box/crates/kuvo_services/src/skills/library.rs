@@ -226,8 +226,11 @@ pub fn register(routes: &mut Registry, store: Arc<SkillStore>, library: Arc<Skil
         let (st, lib, body) = (st.clone(), lib.clone(), call.request.body.clone());
         async move {
             let skill = lib.github_skill(&serde_json::from_slice(&body).unwrap_or(json!({})), true).await.map_err(SkillFailure::into_refusal)?;
-            st.write_skill_package(&skill, None).map_err(SkillFailure::into_refusal)?;
-            Ok(RouteReply::json::<200>(post_kuvo_skill_library_install::Status200 { name: skill.name }))
+            let name = tokio::task::spawn_blocking(move || {
+                st.write_skill_package(&skill, None)?;
+                Ok::<_, SkillFailure>(skill.name)
+            }).await.map_err(|e| Refusal::new(http::StatusCode::BAD_GATEWAY, e.to_string()))?.map_err(SkillFailure::into_refusal)?;
+            Ok(RouteReply::json::<200>(post_kuvo_skill_library_install::Status200 { name }))
         }
     });
     let lib = library.clone();

@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Managed skills survive interruptions during an update or a move to and from Recently Deleted; a previous package stays available until its replacement is kept.
+
 - Vault changes and the activity that records them recover together after an interrupted save, without recording the same change twice.
 
 - A group chat recovers an answer still owed by another computer after restarting, without asking its bot twice. An interrupted Stop remains owed to the computer running the bot.

@@ -155,7 +155,10 @@ fn recheck(
             .marketplace_dir
             .join("standalone-v1.json")
             .exists()
-        || previous.as_ref().is_some_and(nonempty);
+        || previous.as_ref().is_some_and(nonempty)
+        // On startup an unfinished skill move may be the only local evidence
+        // of a projection from a setup this computer has since left.
+        || (previous.is_none() && (svc.skills.skills_dir.exists() || svc.skills.trash_dir.exists()));
     if (force || changed) && (nonempty(&state) || prior) {
         let _ = svc.reconcile(Some(&state), &[]);
         svc.connections.clean_removed_connections();

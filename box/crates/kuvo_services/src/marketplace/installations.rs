@@ -22,7 +22,7 @@ use crate::{
 };
 
 use super::{
-    skill_sources::{archive_skill, archived_skill, folder_skills, restore_archive},
+    skill_sources::{archive_skill, archived_skill_checked, folder_skills, recover_archives, restore_archive},
 };
 
 const SAVE_ERR: &str = "The main computer couldn’t save the Marketplace change.";
@@ -40,7 +40,6 @@ pub struct InstallationsStore {
     pub marketplace_dir: PathBuf,
     standalone_file: PathBuf,
     install_lock: PathBuf,
-    skill_lock: PathBuf,
     removed_file: PathBuf,
     setup: Option<SetupHandle>,
     pub skills: Arc<SkillStore>,
@@ -53,7 +52,7 @@ impl InstallationsStore {
         Self {
             home: home.to_owned(), account_home: account_home.to_owned(),
             standalone_file: dir.join("standalone-v1.json"), install_lock: dir.join("installations.lock"),
-            skill_lock: dir.join("skills.lock"), removed_file: dir.join("removed-skills.json"),
+            removed_file: dir.join("removed-skills.json"),
             marketplace_dir: dir, setup, skills, config,
         }
     }
@@ -95,7 +94,7 @@ impl InstallationsStore {
 
     pub fn project_skills(&self, state: Option<&Installations>, discovered: &[PathBuf]) -> Vec<String> {
         let _ = kuvo_store::files::create_private_dirs(&self.marketplace_dir);
-        let Ok(_guard) = OwnedLock::acquire(&self.skill_lock, Duration::from_secs(15)) else {
+        let Ok(_guard) = OwnedLock::acquire(&self.skills.projection_lock(), Duration::from_secs(15)) else {
             return vec!["Couldn’t lock Marketplace skill projection.".into()];
         };
         let owned;
@@ -103,6 +102,12 @@ impl InstallationsStore {
             Some(s) => s,
             None => match self.read() { Ok(s) => { owned = s; &owned } Err(e) => return vec![e] },
         };
+        // Resolve old namespace changes before scanning either side. In
+        // particular, a copied source waiting for retirement is not a second
+        // skill to archive (nor a conflict with a restore).
+        if let Err(e) = self.skills.recover_swaps().and_then(|()| recover_archives(&self.skills.trash_dir)) {
+            return vec![format!("Couldn’t recover Marketplace skills: {e}")];
+        }
         let mut problems = Vec::new();
         let removals: HashMap<&str, &RemovedSkill> = state.removed_skills.as_deref().into_iter().flatten()
             .filter(|r| r.restored != Some(true)).map(|r| (r.name.as_str(), r)).collect();
@@ -110,24 +115,42 @@ impl InstallationsStore {
         removed_names.sort();
         let names_json = serde_json::to_string(&removed_names).unwrap_or_else(|_| "[]".into());
         if (!removals.is_empty() || self.removed_file.exists()) && kuvo_store::files::text_of(&self.removed_file).as_deref() != Some(names_json.as_str()) {
-            let _ = kuvo_store::files::write_atomic(&self.removed_file, names_json.as_bytes());
+            if let Err(e) = kuvo_store::files::write_atomic(&self.removed_file, names_json.as_bytes()) {
+                return vec![format!("Couldn’t save removed skill names: {e}")];
+            }
         }
 
         let restored: HashMap<&str, &RemovedSkill> = state.removed_skills.as_deref().into_iter().flatten()
             .filter(|r| r.restored == Some(true)).map(|r| (r.key.as_str(), r)).collect();
         if !restored.is_empty() {
-            let mut archives: Vec<_> = kuvo_store::files::list_of(&self.skills.trash_dir).into_iter()
-                .filter_map(|os| os.into_string().ok())
-                .filter_map(|id| Some((id.clone(), archived_skill(&self.skills.trash_dir, &id)?))).collect();
+            let names = match kuvo_store::files::list_checked(&self.skills.trash_dir) {
+                Ok(names) => names,
+                Err(e) => return vec![e.to_string()],
+            };
+            let mut archives = Vec::new();
+            for id in names.into_iter().filter_map(|os| os.into_string().ok()) {
+                match archived_skill_checked(&self.skills.trash_dir, &id) {
+                    Ok(Some(record)) => archives.push((id, record)),
+                    Ok(None) => {},
+                    Err(e) => return vec![e.to_string()],
+                }
+            }
             archives.sort_by(|a, b| b.0.cmp(&a.0));
             let mut returned = HashSet::new();
             for (id, rec) in archives {
                 if !restored.contains_key(rec.key.as_str()) || !returned.insert(rec.folder.clone()) { continue; }
-                if rec.managed && let Some(skill) = state.skills.iter().find(|s| s.name == rec.name) {
-                    let _ = kuvo_store::files::write_atomic(&self.skills.trash_dir.join(&id).join(MARKETPLACE_SKILL), skill_revision(skill).as_bytes());
-                }
+                // The archive's old marker describes its own bytes. Let the
+                // ordinary package projection replace it if the setup now
+                // wants a different revision.
                 if restore_archive(&self.skills.trash_dir, &id, &rec).is_err() {
                     problems.push(format!("Couldn’t restore {} on this computer.", rec.name));
+                    // An older archive can still refer to a location already
+                    // restored from a newer one. Keep the other projections
+                    // going, unless a real move is waiting for settlement.
+                    let intent = self.skills.trash_dir.join(format!(".{id}.move.json"));
+                    if !matches!(fs::symlink_metadata(intent), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+                        return problems;
+                    }
                 }
             }
         }
@@ -139,6 +162,7 @@ impl InstallationsStore {
                 let Some(rem) = removals.get(skill.id.as_str()).or_else(|| removals.get(base.as_str())) else { continue };
                 if archive_skill(&self.skills.trash_dir, &skill.folder, &rem.name, &rem.key).is_err() {
                     problems.push(format!("Couldn’t move {} to Recently Deleted on this computer.", skill.title));
+                    return problems;
                 }
             }
         }
@@ -152,9 +176,12 @@ impl InstallationsStore {
             {
                 let res = match removals.get(name.as_str()) {
                     Some(rem) => archive_skill(&self.skills.trash_dir, &folder, &name, &rem.key),
-                    None => fs::remove_dir_all(&folder),
+                    None => self.skills.retire_managed(&name),
                 };
-                if res.is_err() { problems.push(format!("Couldn’t remove {name} on this computer.")); }
+                if res.is_err() {
+                    problems.push(format!("Couldn’t remove {name} on this computer."));
+                    return problems;
+                }
             }
         }
 
