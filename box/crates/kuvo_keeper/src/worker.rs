@@ -120,14 +120,19 @@ impl Worker {
     }
 
     /// Reap an exited child. The group/job can still own stragglers after the resident exits.
-    pub fn finished(&mut self) -> io::Result<bool> {
+    /// Keep the exit status when this keeper was its parent.
+    pub fn finished(&mut self) -> io::Result<Option<String>> {
         match &mut self.process {
             Process::Child(child) if child.has_exited()? => {
-                child.wait()?;
-                Ok(true)
+                let status = child.wait()?;
+                Ok(Some(format!(
+                    "The resident exited ({status}) before answering the health request"
+                )))
             }
-            Process::Child(_) => Ok(false),
-            Process::Adopted(process) => Ok(process.identity().state() == ProcessState::Stale),
+            Process::Adopted(process) if process.identity().state() == ProcessState::Stale => Ok(
+                Some("The resident exited before answering the health request".into()),
+            ),
+            _ => Ok(None),
         }
     }
 
