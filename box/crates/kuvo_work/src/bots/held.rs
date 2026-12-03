@@ -1673,8 +1673,8 @@ mod tests {
     struct Holding([u8; 32]);
 
     impl Setup for Holding {
-        fn personalities(&self) -> Vec<Value> {
-            Vec::new()
+        fn personalities(&self) -> Option<Vec<Value>> {
+            Some(Vec::new())
         }
         fn time_zone(&self) -> Option<(String, Option<Vec<u8>>)> {
             None

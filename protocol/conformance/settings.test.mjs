@@ -2957,3 +2957,18 @@ test("Kuvo imports its subagents once without starting OpenCode, and shares them
     assert.ok(JSON.stringify(await read(main)).includes("Checks work everywhere"));
   } finally { events.close(); }
 });
+
+test("adding a personality refuses a malformed standalone library", { skip: !rust }, async t=>{
+  const {computer}=await bench(t);
+  const here=await computer("StrictPersonalities");
+  mkdirSync(path.join(path.dirname(here.home),".kuvo-code-adding"));
+  const file=path.join(here.home,"bots/personalities.json"),kept=JSON.stringify({kuvo:1,personalities:[{id:"custom.saved",name:"Saved",description:"Kept.",updated:1},null],removed:[]});
+  write(file,kept);
+  const ask=here.connect(await here.start().ready());
+  assert.equal((await ask("GET","kuvo/info")).status,200,"The resident must remain usable.");
+  const list=await ask("GET","kuvo/personalities");
+  assert.equal(list.status,503,list.text);
+  const reply=await ask("POST","kuvo/personalities",{name:"Another",description:"New."});
+  assert.equal(reply.status,503,reply.text);
+  assert.equal(readFileSync(file,"utf8"),kept);
+});
