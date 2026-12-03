@@ -206,3 +206,25 @@ async fn the_mcp_session_carries_on_and_a_cancelled_call_goes_unanswered() {
     assert!(seen[1..].iter().all(|seen| seen.headers["mcp-session-id"] == "mcp-1"));
     assert!(!seen[0].headers.contains_key("mcp-session-id"));
 }
+
+// A provider may already have carried out a remote write when its connection
+// breaks. Never resend a marketplace call to try to recover the answer.
+#[tokio::test]
+async fn a_remote_integration_call_is_never_sent_twice() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    serve(listener, seen.clone(), |_, _| Some((502, Vec::new(), String::new())));
+    let mut agent = start(port);
+    for (id, name) in [(1, "integration_call"), (2, "integration_example_write")] {
+        agent.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name}})).await;
+        assert_eq!(
+            agent.answer().await,
+            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"Kuvo Code's tools didn't answer."}})
+        );
+    }
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].body["params"]["name"], "integration_call");
+    assert_eq!(seen[1].body["params"]["name"], "integration_example_write");
+}

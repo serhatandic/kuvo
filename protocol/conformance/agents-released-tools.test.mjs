@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, test } from "node:test";
-import { boxBinary, callKuvoTool, request, write } from "./adapter.mjs";
+import { boxBinary, callKuvoTool, listKuvoTools, request, write } from "./adapter.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
 import { result, scriptedClaude, streams } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
@@ -18,17 +18,30 @@ const skip = boxBinary().typescript ? "The reference bridge runs without its lin
 /** What an agent was given of Kuvo's tools, as `callKuvoTool` takes it. */
 const fromEnv = (env) => Array.isArray(env) ? Object.fromEntries(env.map(({ name, value }) => [name, value])) : env ?? {};
 const fromHeaders = (headers) => Array.isArray(headers) ? Object.fromEntries(headers.map(({ name, value }) => [name, value])) : headers ?? {};
-function server(given, why) {
+function server(given, why, env) {
   assert.ok(given, why);
   if (given.url) return { url: given.url, headers: fromHeaders(given.headers ?? given.http_headers) };
-  return { command: given.command, args: given.args ?? [], env: { ...process.env, ...fromEnv(given.env) } };
+  return { command: given.command, args: given.args ?? [], env: { ...env, ...fromEnv(given.env) } };
 }
 
 /** Its wake-ups, through Kuvo's tools as the agent was given them: answered, not failed. */
-async function reaches(given, why) {
-  const answer = await callKuvoTool(server(given, why), "list_wake_ups");
+async function reaches(given, why, env) {
+  const configured = server(given, why, env);
+  const answer = await callKuvoTool(configured, "list_wake_ups");
   assert.equal(answer.isError, false, JSON.stringify(answer.said).slice(0, 600));
   assert.ok(answer.text.trim(), JSON.stringify(answer.said).slice(0, 600));
+  // A fixture speaks the same MCP transport as its real agent would. Its
+  // fallback tools must already be offered even with no integrations added.
+  // This proves reachability, not whether the proprietary runner refreshes
+  // the model's tool catalog when it receives list_changed.
+  const offered = (await listKuvoTools(configured)).map(tool => tool.name);
+  assert.ok(offered.includes("integration_list") && offered.includes("integration_call"), JSON.stringify(offered));
+  const list = await callKuvoTool(configured, "integration_list");
+  assert.equal(list.isError, false, JSON.stringify(list.said));
+  assert.deepEqual(JSON.parse(list.text), []);
+  const call = await callKuvoTool(configured, "integration_call", { integration: "not-connected", tool: "read", arguments: {} });
+  assert.equal(call.isError, true, JSON.stringify(call.said));
+  assert.match(call.text, /isn't connected/);
 }
 
 /** One harness: a conversation's turn, then Kuvo's tools as given, again after a restart. */
@@ -37,11 +50,11 @@ async function released(open, turn, given) {
   try {
     await agent.start();
     await turn(agent, 1);
-    await reaches(given(agent), "It was never given Kuvo's tools.\n" + agent.log());
+    await reaches(given(agent), "It was never given Kuvo's tools.\n" + agent.log(), agent.env);
     await agent.stop();
     await agent.start();
     await turn(agent, 2);
-    await reaches(given(agent), "After a restart it wasn't given Kuvo's tools.\n" + agent.log());
+    await reaches(given(agent), "After a restart it wasn't given Kuvo's tools.\n" + agent.log(), agent.env);
   } catch (error) {
     throw new Error([error.message, agent.log()].join("\n"), { cause: error });
   } finally {
@@ -163,7 +176,7 @@ test("Signing Codex out leaves Cursor's tools working in the same conversation",
   await codex.start();
   await codex.prompt(id, "Codex turn");
   assert.equal((await codex.idles(id)).at(-1).outcome, "succeeded");
-  await reaches(codex.sent("thread/start").at(-1)?.params.config?.["mcp_servers.kuvo-browser"], "Codex did not receive tools");
+  await reaches(codex.sent("thread/start").at(-1)?.params.config?.["mcp_servers.kuvo-browser"], "Codex did not receive tools", codex.env);
   const headers = { "x-kuvo-from": "app" };
   const selected = await request(codex.listener, "POST", codex.route(id) + "/model",
     { model: { providerID: CURSOR_PROVIDER, id: "composer-2" } }, headers);
@@ -173,8 +186,8 @@ test("Signing Codex out leaves Cursor's tools working in the same conversation",
   const heard = fs.readFileSync(path.join(codex.root, "cursor-heard.jsonl"), "utf8")
     .trim().split("\n").map(JSON.parse);
   const tools = heard.filter(line => line.op === "create" || line.op === "resume").at(-1)?.mcpServers?.["kuvo-browser"];
-  await reaches(tools, "Cursor did not receive tools");
+  await reaches(tools, "Cursor did not receive tools", codex.env);
   const out = await request(codex.listener, "POST", "kuvo/agents/api/integration/codex-cli/disconnect", {}, headers);
   assert.equal(out.status, 200, out.text);
-  await reaches(tools, "Cursor's key was revoked when Codex signed out");
+  await reaches(tools, "Cursor's key was revoked when Codex signed out", codex.env);
 });

@@ -25,6 +25,7 @@ struct Engine {
     running: Mutex<bool>,
     database: Mutex<Option<PathBuf>>,
     asked: Mutex<Vec<String>>,
+    session: Mutex<Option<Value>>,
 }
 
 impl EngineApi for Engine {
@@ -33,6 +34,9 @@ impl EngineApi for Engine {
             self.asked.lock().unwrap().push(format!("{method} {path}"));
             if !*self.running.lock().unwrap() {
                 return Err("The engine isn't running.".into());
+            }
+            if method == Method::GET && path.starts_with("/api/session/") {
+                return self.session.lock().unwrap().clone().ok_or_else(|| "Unknown conversation.".into());
             }
             // Connecting it again renews the sign-in.
             if let Some(database) = &*self.database.lock().unwrap() {
@@ -251,4 +255,26 @@ async fn a_missing_credential_file_never_becomes_an_empty_credential() {
     let docs = found.servers.iter().find(|server| server.name == "docs").unwrap();
     let ServerKind::Remote { headers, .. } = &docs.kind else { panic!() };
     assert_eq!(headers, &[("Authorization".to_owned(), "Bearer readable-token".to_owned())]);
+}
+
+#[tokio::test]
+async fn the_shared_opencode_tool_connection_resolves_the_native_sessions_integration_scope() {
+    let (home, folder, _) = machine();
+    let index = home.path().join("box/marketplace/mcp-tools-v1.json");
+    std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+    std::fs::write(&index, json!({
+        "marketplace-kept":{"type":"remote","url":"http://127.0.0.1:1/marketplace/mcp/kept","oauth":false},
+        "marketplace-left":{"type":"remote","url":"http://127.0.0.1:1/marketplace/mcp/left","oauth":false}
+    }).to_string()).unwrap();
+    let engine = Arc::new(Engine::default());
+    *engine.running.lock().unwrap() = true;
+    *engine.session.lock().unwrap() = Some(json!({"data":{"id":"ses_native","location":{"directory":folder}}}));
+    let host = SettingsServers::new(home.path().to_owned(), engine.clone());
+    let resolved = host.integration_directory("ses_native", true).await.unwrap();
+    assert_eq!(resolved, folder);
+    assert_eq!(host.integrations(&resolved).await.key, "marketplace-kept");
+    assert_eq!(*engine.asked.lock().unwrap(), vec!["GET /api/session/ses%5Fnative"]);
+    assert!(host.integration_directory("ses_unknown", true).await.is_none(), "another conversation's scope is not used");
+    *engine.session.lock().unwrap() = Some(json!({"data":{"id":"ses_native","location":{"directory":"relative"}}}));
+    assert!(host.integration_directory("ses_native", true).await.is_none(), "unresolved folders cannot open the scope");
 }

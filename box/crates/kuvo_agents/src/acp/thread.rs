@@ -1700,8 +1700,9 @@ impl Actor {
             });
             return;
         }
-        let (name, _) = tools::kuvo_tool(&call, &self.known);
-        let action = tools::permission_action(&call, &name);
+        let (name, args) = tools::kuvo_tool(&call, &self.known);
+        let action = crate::tool_relay::integration_action(&name, &args)
+            .unwrap_or_else(|| tools::permission_action(&call, &name));
         let resources = tools::resources(&call);
         let mut metadata = Map::new();
         let files: Vec<Value> = call

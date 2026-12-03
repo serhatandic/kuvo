@@ -265,13 +265,22 @@ describe("OpenCode conversations", { skip }, () => {
   test("its model's call to Kuvo's tools is answered, on a box started as a released one is", {
     timeout: 90000, skip: (binary.typescript || process.platform === "win32") && "The Rust box, as a Unix release starts it.",
   }, async () => {
-    script.push({ tools: [{ name: "kuvo-browser_list_wake_ups", args: {} }] }, { text: "Listed them." });
+    script.push(
+      { tools: [{ name: "kuvo-browser_list_wake_ups", args: {} }] },
+      { tools: [{ name: "kuvo-browser_integration_list", args: {} }] },
+      { text: "Listed them." },
+    );
     const id = await begin();
     await send(id, "List my wake-ups.");
     const rows = await answered(id, "Listed them.");
     const listed = tools(rows).find(part => part.name === "kuvo-browser_list_wake_ups");
     const offered = (lastTurn()?.tools ?? []).map(tool => tool.function?.name ?? tool.name);
     assert.equal(listed?.state?.status, "completed", JSON.stringify({ offered, tools: tools(rows) }).slice(0, 2500));
+    assert.ok(offered.includes("kuvo-browser_integration_list"), JSON.stringify(offered));
+    assert.ok(offered.includes("kuvo-browser_integration_call"), JSON.stringify(offered));
+    const integrations = tools(rows).find(part => part.name === "kuvo-browser_integration_list");
+    assert.equal(integrations?.state?.status, "completed", JSON.stringify(integrations));
+    assert.ok(integrations.state.content?.some(part => part.type === "text" && part.text === "[]"), JSON.stringify(integrations.state));
   });
 
   test("a command it asks to run waits on the app's asks; Allow Once runs it", { timeout: 90000 }, async () => {

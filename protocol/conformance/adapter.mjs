@@ -152,12 +152,23 @@ export function releasedStart(home, env) {
  * names on its pipes): its answer's text, and whether it said it failed.
  */
 export async function callKuvoTool(server, name, args = {}) {
+  const said = await kuvoMcpRequest(server, "tools/call", { name, arguments: args });
+  return { text: (said.result?.content ?? []).map((part) => part.text ?? "").join(""), isError: Boolean(said.result?.isError ?? said.error), said };
+}
+
+/** List the tools exactly as an agent is offered them. */
+export async function listKuvoTools(server) {
+  const said = await kuvoMcpRequest(server, "tools/list", {});
+  assert.ok(Array.isArray(said.result?.tools), JSON.stringify(said).slice(0, 600));
+  return said.result.tools;
+}
+
+async function kuvoMcpRequest(server, method, params) {
   const messages = [
     { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "conformance", version: "1" } } },
     { jsonrpc: "2.0", method: "notifications/initialized" },
-    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } },
+    { jsonrpc: "2.0", id: 2, method, params },
   ];
-  const result = (said) => ({ text: (said.result?.content ?? []).map((part) => part.text ?? "").join(""), isError: Boolean(said.result?.isError ?? said.error), said });
   if (server.url) {
     let session;
     let last;
@@ -171,7 +182,7 @@ export async function callKuvoTool(server, name, args = {}) {
       session = answer.headers.get("mcp-session-id") ?? session;
       if (message.id !== undefined) last = JSON.parse(text.startsWith("{") ? text : text.split("\n").find((line) => line.startsWith("data:")).slice(5));
     }
-    return result(last);
+    return last;
   }
   const child = spawn(server.command, server.args ?? [], { env: server.env, stdio: ["pipe", "pipe", "pipe"] });
   let out = "", err = "";
@@ -192,7 +203,7 @@ export async function callKuvoTool(server, name, args = {}) {
       });
       child.stdin.write(JSON.stringify(messages[0]) + "\n");
     });
-    return result(said);
+    return said;
   } finally {
     child.stdin.end();
     if (child.exitCode === null) child.kill();
