@@ -8,6 +8,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Work Queue sidebar counts stay visible when one of your computers runs an older version.
 - Removing an integration confirms the change on the main computer. It no longer reappears as connected, and adding it again does not reuse a sign-in left on an away computer.
+- Insights opens on the last known numbers even while Kuvo restarts or another computer is away, and updates them quietly.
 
 - When you sign in by hand in Kuvo's browser, you can save your password or use a saved sign-in on its own site.
 
