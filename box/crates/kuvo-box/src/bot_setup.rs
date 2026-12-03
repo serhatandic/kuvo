@@ -6,7 +6,7 @@ use serde_json::Value;
 pub(crate) struct BotSetup(pub SetupHandle);
 
 impl kuvo_work::bots::setup::Setup for BotSetup {
-    fn personalities(&self) -> Vec<Value> {
+    fn personalities(&self) -> Option<Vec<Value>> {
         self.0.personalities()
     }
 

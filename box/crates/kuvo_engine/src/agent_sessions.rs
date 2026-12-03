@@ -81,6 +81,7 @@ pub struct AgentLinePrompt {
     pub files: Vec<Value>,
     /// After the turn under way, rather than into it.
     pub queue: bool,
+    pub send_now: bool,
     pub metadata: Option<Map<String, Value>>,
 }
 
@@ -335,6 +336,11 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
+    /// Confirm the conversation is absent, including any pending storage barrier.
+    fn confirm_deleted<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move { Ok(self.session(id).await?.is_none()) })
+    }
+
     /// Retire the local conversation after a move, preserving its native conversation for
     /// the move's rollback window. The move's own journal expires those files later.
     fn retire_moved<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
@@ -395,21 +401,25 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
+    /// Confirm a message is durably owned by this conversation's line or transcript.
+    fn confirm_line<'a>(&'a self, id: &'a str, message: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            if self.line(id).await?.is_some_and(|line| line.iter().any(|item| item["id"].as_str() == Some(message))) {
+                return Ok(true);
+            }
+            self.has_message(id, message).await
+        })
+    }
+
     /// Steer or queue a waiting message.
     fn set_delivery<'a>(&'a self, _id: &'a str, _item: &'a str, _queue: bool) -> AgentCall<'a, ()> {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
-    /// Deliver a waiting message at the next step, or now. The agent runtime
-    /// uses native steering when available and the same stop/resume otherwise.
-    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool) -> AgentCall<'a, ()> {
-        Box::pin(async move {
-            self.set_delivery(id, item, false).await?;
-            if now {
-                self.interrupt(id, true).await?;
-            }
-            Ok(())
-        })
+    /// Deliver a waiting message at the next step where the agent supports
+    /// steering, otherwise after its turn. Never interrupt a running tool.
+    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, _now: bool, _retry: bool) -> AgentCall<'a, ()> {
+        self.set_delivery(id, item, false)
     }
 
     /// What the box holds in the conversation's line (a Stop held them): none of them starts

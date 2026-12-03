@@ -17,6 +17,10 @@ pub fn port(home: &Path) -> Arc<dyn BotMovePort> {
 impl BotMovePort for Port {
     fn inspect(&self, id: &str) -> Option<BotMove> {
         let bot = BotHere::read(&self.0, id)?;
+        let intent = self.0.parent()?.join("run/bots-deleting").join(format!("{id}.json"));
+        if !matches!(intent.try_exists(), Ok(false)) {
+            return None;
+        }
         Some(BotMove {
             root: bot.session.clone(),
             name: bot.name().into(),

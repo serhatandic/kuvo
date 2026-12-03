@@ -133,8 +133,12 @@ impl Bots {
                 project
             })
             .collect();
+        let library = self.inner.setup.personalities().ok_or_else(|| kuvo_server::Refusal::new(
+            http::StatusCode::SERVICE_UNAVAILABLE,
+            super::setup::PERSONALITIES_UNAVAILABLE,
+        ))?;
         Ok(kit.templates_answer(
-            &self.inner.setup.personalities(),
+            &library,
             machine,
             self.inner.is_mac,
             starting,
@@ -250,8 +254,12 @@ impl Bots {
             .or_else(|| template.as_ref()?.get("personality"))
             .cloned()
             .unwrap_or(Value::Null);
+        let library = self.inner.setup.personalities();
+        if library.is_none() && super::setup::custom_personality(Some(&personality_id)) {
+            return no(503, super::setup::PERSONALITIES_UNAVAILABLE);
+        }
         let personality = kit
-            .personalities(&self.inner.setup.personalities())
+            .personalities(library.as_deref().unwrap_or_default())
             .into_iter()
             .find(|each| personality_id.as_str() == Some(each.id.as_str()));
         if truthy(&personality_id) && personality.is_none() {
@@ -505,6 +513,10 @@ impl Bots {
             "job".into(),
             json!(job.as_ref().map_or("", |job| job.line.as_str())),
         );
+        if let Some(job) = &job {
+            super::job::set_job(&mut described, job);
+            described.insert("jobProjected".into(), described["offlineJob"].clone());
+        }
         described.insert("kuvo".into(), json!(DESCRIPTION));
         described.insert("look".into(), look.clone());
         described.insert("model".into(), model.clone());
@@ -564,6 +576,9 @@ impl super::Bots {
         let mut cleared = false;
         for id in crate::wakes::folder::names(&self.inner.bots) {
             let folder = self.inner.bots.join(&id);
+            if !matches!(self.inner.run.join("bots-deleting").join(format!("{id}.json")).try_exists(), Ok(false)) {
+                continue;
+            }
             let Some((by, session)) = making_of(&folder) else { continue };
             if by == this_box() {
                 continue;

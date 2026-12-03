@@ -12,6 +12,7 @@
   "areas.rs:use_limit_reset POST route": "kuvo/agents/api/kuvo/limits/reset",
   "areas.rs:follow_usage GET format!(\"{route}/events\")": "kuvo/agents/api/kuvo/limits/events",
   "artifacts.rs:session_outputs GET &route": "kuvo/setup/outputs",
+  "artifacts.rs:session_output_pictures GET &route": "kuvo/setup/outputs",
   "artifacts.rs:artifact_bytes GET format!(\"kuvo/artifacts/{id}/versions/{n}{preview}\")": "kuvo/artifacts/:id/versions/:n",
   "asks.rs:asks GET &route(session)": "kuvo/sessions/:session/asks",
   "asks.rs:follow_asks GET format!(\"{}/events\", route(session))": "kuvo/sessions/:session/asks/events",

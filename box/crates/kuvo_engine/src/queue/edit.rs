@@ -74,7 +74,7 @@ async fn open_reply(engine: &Engine, call: RouteCall<()>) -> Result<Value, Refus
         if waiting.from.is_some() {
             return Err(NotEdited::NotYours.into());
         }
-        let prompt = engine.queues.waiting_prompt(&id).await.map_err(save_failed)?.ok_or(NotEdited::Gone)?;
+        let prompt = engine.queues.waiting_prompt(waiting).await.map_err(save_failed)?.ok_or(NotEdited::Gone)?;
         let metadata = prompt.metadata.as_ref();
         return Ok(editing(engine, &id, &prompt.text, &waiting.text, &prompt.files, metadata, waiting.revision).await);
     }
@@ -121,14 +121,20 @@ async fn save_reply(engine: &Engine, list: &crate::LocalSessions, call: RouteCal
             return Err(NotEdited::Busy.into());
         }
         if waiting.revision != given.revision {
+            // A previous revision commit may have succeeded before its compatibility
+            // copy or reply. Repair the derived copy before reporting the new revision.
+            if waiting.payload_revision.is_some() {
+                engine.queues.seal_waiting(&session, &id).await.map_err(save_failed)?;
+            }
             return Err(NotEdited::Stale(waiting.revision).into());
         }
-        let mut prompt = engine.queues.waiting_prompt(&id).await.map_err(save_failed)?.ok_or(NotEdited::Gone)?;
+        let mut prompt = engine.queues.waiting_prompt(waiting).await.map_err(save_failed)?.ok_or(NotEdited::Gone)?;
         prompt.text = made.text;
         prompt.files = made.files;
         prompt.metadata = made.metadata;
-        engine.queues.save_waiting(&prompt).await.map_err(save_failed)?;
-        let (revision, names) = (waiting.revision + 1, file_names(&prompt.files));
+        let revision = waiting.revision.checked_add(1).ok_or_else(|| save_failed(std::io::Error::other("Message revision exhausted")))?;
+        let names = file_names(&prompt.files);
+        engine.queues.save_payload(&prompt, Some(revision)).await.map_err(save_failed)?;
         engine
             .queues
             .put(&session, |queue| {
@@ -136,10 +142,14 @@ async fn save_reply(engine: &Engine, list: &crate::LocalSessions, call: RouteCal
                     row.text = made.words;
                     row.files = names;
                     row.revision = revision;
+                    row.payload_revision = Some(revision);
                 }
             })
             .await
             .map_err(save_failed)?;
+        // Old residents still read the unversioned file. Only replace that projection
+        // after the canonical revision points at the already durable payload.
+        engine.queues.project_waiting(&prompt).await.map_err(save_failed)?;
         revision
     } else {
         let lease = command_target(engine, &session).await?;

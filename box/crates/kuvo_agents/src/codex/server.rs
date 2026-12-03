@@ -27,7 +27,7 @@ use crate::{
 
 use super::{
     account::{Account, Heard},
-    program::{Program, fingerprint},
+    program::{LaunchSettings, Program, fingerprint},
 };
 
 use crate::process_users::{RELEASE_GRACE, Use, Users};
@@ -39,6 +39,8 @@ const ENDS: Duration = Duration::from_secs(10);
 pub(super) struct Server {
     pub id: u64,
     pub rpc: Rpc,
+    // Set before releasing the slot so a pending user cannot take up this server again.
+    stopping: AtomicBool,
     /// Who it's signed in as: it reads its sign-in as it starts, and keeps it.
     pub signed_in_as: Plain<Option<String>>,
     /// The "Summarize long conversations at" it started with.
@@ -59,7 +61,7 @@ impl Server {
         lock(&self.children).insert(child.into(), parent.into());
     }
     pub fn closed(&self) -> bool {
-        self.rpc.is_closed()
+        self.stopping.load(Ordering::Acquire) || self.rpc.is_closed()
     }
 
     /// Keeps `thread`'s turn (none: it ended) in its holder's record, for a resident taking it up.
@@ -115,9 +117,10 @@ impl Server {
     /// A turn taken up in it is ready for its lines (or let go): once all are, they come.
     pub fn ready(&self, thread: &str) {
         let mut waiting = lock(&self.waiting);
-        waiting.remove(thread);
-        if waiting.is_empty() {
+        if waiting.remove(thread) && waiting.is_empty() {
             self.open_gate();
+            // The replay gate may have opened on its timeout, before recovery was done.
+            self.changes.send_modify(|n| *n = n.wrapping_add(1));
         }
     }
 
@@ -211,6 +214,8 @@ impl Shared {
     }
 
     pub(super) fn using(&self) -> Use {
+        // Serialize the start of a short-lived use with the quiet restart decision.
+        let _routes = self.routes();
         self.users.acquire(&self.idle_changes)
     }
 
@@ -219,13 +224,20 @@ impl Shared {
             .send_modify(|change| *change = change.wrapping_add(1));
     }
 
-    /// Whether something uses `server`: a turn, work kept going, a sign-in.
-    fn busy(&self, server: u64) -> bool {
-        self.account.signing_in()
-            || self
-                .routes()
+    pub(super) fn set_busy(&self, busy: &AtomicBool, working: bool) {
+        let _routes = self.routes();
+        if busy.swap(working, Ordering::Relaxed) != working {
+            self.note_activity();
+        }
+    }
+
+    /// Quiet enough to stop, with the routes lock held through the decision.
+    fn quiet(&self, server: &Server, routes: &HashMap<String, Route>) -> bool {
+        !self.account.signing_in()
+            && lock(&server.waiting).is_empty()
+            && !routes
                 .values()
-                .any(|route| route.server == Some(server) && route.busy.load(Ordering::Relaxed))
+                .any(|route| route.server == Some(server.id) && route.busy.load(Ordering::Relaxed))
     }
 
     /// The app-server, started the first time it's needed and again after it stops.
@@ -260,6 +272,22 @@ impl Shared {
             }
             drop(slot);
             self.restart_if_quiet(Some(&compaction)).await;
+            let releasing = self.slot.lock().await.server.clone().filter(|server| {
+                server.stopping.load(Ordering::Acquire) && !server.rpc.is_closed()
+            });
+            if let Some(server) = releasing {
+                // Do not resume a rollout still owned by the old process.
+                let ended = tokio::select! {
+                    ended = server.rpc.ended(ENDS) => ended,
+                    () = cancel.cancelled() => return Err(stopped()),
+                };
+                if !ended {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "Codex is still stopping.",
+                    ));
+                }
+            }
             let slot = self.slot.lock().await;
             if let Some(server) = slot.server.clone().filter(|server| !server.closed()) {
                 self.note_activity();
@@ -436,6 +464,7 @@ impl Shared {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
+        let settings_changed = LaunchSettings::recorded(&meta) != self.program.launch_settings();
         let server = self.serve(controller, compaction, identity, first, turns);
         let outdated = crate::program_updates::store::is_outdated_executable(
             self.program.home.root(),
@@ -452,13 +481,16 @@ impl Shared {
         } else {
             slot.server = Some(server.clone());
             slot.release_at = None;
+            if settings_changed {
+                mark(&mut slot, server.id, "launch settings");
+            }
         }
         drop(slot);
-        self.watch_idle();
-        self.note_activity();
         if !outdated {
             self.refresh_catalog(server.clone());
         }
+        self.watch_idle();
+        self.note_activity();
         Ok(server)
     }
 
@@ -502,6 +534,7 @@ impl Shared {
         let server = Arc::new(Server {
             id: self.next.fetch_add(1, Ordering::Relaxed) + 1,
             rpc,
+            stopping: AtomicBool::new(false),
             signed_in_as: Plain::new(identity),
             compaction,
             turns: Plain::new(turns),
@@ -517,8 +550,8 @@ impl Shared {
             // (Taken up: its turns' threads are ready for what it says first.)
             let _ =
                 tokio::time::timeout(Duration::from_secs(60), open.wait_for(|open| *open)).await;
-            // Dispatch already goes on after this bound. Failed recovery must not
-            // keep an otherwise unused server alive indefinitely.
+            // Dispatch goes on after this bound. An outdated server still waits for
+            // explicit recovery or release of its saved turns before it can stop.
             own.open_gate();
             while let Some(message) = incoming.recv().await {
                 let Some(shared) = shared.upgrade() else {
@@ -720,13 +753,19 @@ impl Shared {
         if changed.is_empty() {
             return;
         }
-        if self.busy(id) || !*server.gate.borrow() {
-            slot.outdated = Some((id, changed));
-            return;
+        {
+            // A turn or short-lived RPC starting concurrently either claims the server
+            // first, or sees it marked stopped and takes the next server instead.
+            let routes = self.routes();
+            if self.users.any() || !self.quiet(&server, &routes) {
+                slot.outdated = Some((id, changed));
+                return;
+            }
+            server.stopping.store(true, Ordering::Release);
+            slot.stops += 1;
+            // Keep it in the slot until its exit: demand starts wait for its rollout locks.
         }
         eprintln!("Stopping Codex app-server: launch settings changed ({changed:?})");
-        slot.stops += 1;
-        slot.server = None;
         drop(slot);
         // What the old one listed meanwhile is asked anew.
         self.account.forget_models();
@@ -739,10 +778,14 @@ impl Shared {
         let stopping = {
             let mut slot = self.slot.lock().await;
             let mut stopping = Vec::new();
+            let routes = self.routes();
+            // Short-lived users of the active server must not delay stopping a
+            // retired one. Cached conversation users claim their route instead.
             slot.retired.retain(|server| {
                 if server.closed() {
                     false
-                } else if !self.busy(server.id) && *server.gate.borrow() {
+                } else if self.quiet(server, &routes) {
+                    server.stopping.store(true, Ordering::Release);
                     stopping.push(server.clone());
                     false
                 } else {
@@ -779,7 +822,9 @@ impl Shared {
                             .routes()
                             .values()
                             .any(|route| route.server == Some(server.id));
-                        if here.users.any()
+                        if server.stopping.load(Ordering::Acquire)
+                            || slot.outdated.is_some()
+                            || here.users.any()
                             || here.account.signing_in()
                             || on_it
                             || !*server.gate.borrow()
@@ -930,7 +975,11 @@ impl Shared {
     async fn retire_active(&self, outdated: impl FnOnce(&Server) -> bool) -> bool {
         {
             let mut slot = self.slot.lock().await;
-            if !slot.server.as_ref().is_some_and(|server| outdated(server)) {
+            if !slot
+                .server
+                .as_ref()
+                .is_some_and(|server| !server.closed() && outdated(server))
+            {
                 return false;
             }
             slot.outdated = None;

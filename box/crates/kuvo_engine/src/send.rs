@@ -325,6 +325,7 @@ async fn compose(
             id,
             text: composed.text,
             delivery,
+            send_now: choice == Some("now") && !legacy_queue,
             files: kept.files,
             metadata,
         },
@@ -437,11 +438,14 @@ async fn deliver(
             .await
             .map_err(disk_failure)?;
     }
+    // Claim the composed prompt before the first handoff. A repeat uses the same
+    // payload and operation id, even when settings or attachments changed meanwhile.
+    disk::durable(path.clone(), receipt.clone()).await.map_err(disk_failure)?;
     let queue = engine.queues.get(session).await.map_err(disk_failure)?;
     let arriving = queue.arriving(id);
     let mut admitted = queue.contains(id);
     if admitted {
-        engine.queues.seal_waiting(id).await.map_err(disk_failure)?;
+        engine.queues.seal_waiting(session, id).await.map_err(disk_failure)?;
     }
     let mut delivered = false;
     let mut answer = json!({});
@@ -479,25 +483,19 @@ async fn deliver(
                 .map_err(|error| waiting_failure(request.form, error))?;
             if !admitted {
                 let mut prompt = request.prompt.clone();
+                prompt.send_now = request.immediate && !arriving;
                 if arriving {
                     prompt.delivery = Delivery::Queue;
                 }
                 answer = post(engine, place.target(), session, &prompt).await?;
                 delivered = true;
                 engine.queues.notify();
-                if request.immediate
-                    && !engine
-                        .queues
-                        .get(session)
-                        .await
-                        .map_err(disk_failure)?
-                        .arriving(id)
-                {
-                    let _ =
-                        queue::advance(engine, place.target(), session, id, queue::Advance::Now)
-                            .await;
-                }
             }
+        }
+        if delivered && request.immediate && !arriving
+            && !engine.queues.get(session).await.map_err(disk_failure)?.arriving(id)
+        {
+            engine.queues.release_send_now(session).await.map_err(disk_failure)?;
         }
         if delivered
             && (arriving

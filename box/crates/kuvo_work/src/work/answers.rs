@@ -92,24 +92,8 @@ impl Work {
     }
 
     /// What the asked action does, in its maker's words, and whether it failed; done now.
-    pub(super) async fn do_work(&self, ask: &Value, always: bool) -> (String, bool) {
+    pub(super) async fn do_work(&self, ask: &Value) -> (String, bool) {
         let here = self.settings.here();
-        if ask["action"] == "resetLimits" {
-            let Some(row) = ask["given"]["reset"]["row"].as_str() else {
-                return ("There's no reset to use in that ask.".into(), true);
-            };
-            let Some(resets) = &self.resets else {
-                return (
-                    format!(
-                        "The coding agents aren't running on {here} now, so the reset wasn't used."
-                    ),
-                    true,
-                );
-            };
-            return resets
-                .spend_for(row, ask["name"].as_str().unwrap_or("Agent"), always, false)
-                .await;
-        }
         let mut making = ask["given"].as_object().cloned().unwrap_or_default();
         let clones = ask["action"] == "cloneProject";
         let keep = |key: &String| ["name", "git", "folder"].contains(&key.as_str());
@@ -134,6 +118,9 @@ impl Work {
         id: &str,
         given: &Map<String, Value>,
     ) -> Result<Value, Refused> {
+        if super::reset_asks::reset_id(id) {
+            return self.reset_asks.answer(id, None, given.get("answer").and_then(Value::as_str).unwrap_or_default()).await;
+        }
         let open = |each: &&mut Value| each["id"] == id && !each["answered"].is_object();
         let mut kept = self.kept_asks();
         let Some(ask) = kept.iter_mut().find(open).map(Value::take) else {
@@ -150,7 +137,6 @@ impl Work {
         let mut picked = None;
         let unpicked = self.settings.projects_folder().is_none();
         if answer != "deny"
-            && action != "resetLimits"
             && unpicked
             && ask["given"]["folder"].is_null()
         {
@@ -172,7 +158,6 @@ impl Work {
         let project = ask["project"].as_str().unwrap_or_default();
         let clone = ask["clone"].as_str().unwrap_or_default();
         let what = match action {
-            "resetLimits" => format!("using one of {project}'s resets"),
             "cloneProject" => format!("cloning {clone} as {project}"),
             _ => format!("making {project}"),
         };
@@ -198,7 +183,7 @@ impl Work {
                     ready = allowed.map_err(|error| error.to_string());
                 }
                 match ready {
-                    Ok(()) => self.do_work(&ask, answer == "always").await,
+                    Ok(()) => self.do_work(&ask).await,
                     Err(error) => (format!("Couldn't do it: {error}"), true),
                 }
             }

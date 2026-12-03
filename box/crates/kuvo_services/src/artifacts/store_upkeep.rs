@@ -3,46 +3,49 @@ use super::*;
 
 impl StoreInner {
     pub(super) fn set_budget(&mut self, bytes: u64, confirmed: bool) -> Result<Option<String>, StoreError> {
-        let older = self.storage().older;
+        let older = self.storage()?.older;
         if bytes < older && !confirmed { return Ok(Some(budget_confirmation(older).body)); }
         let mut settings = read_settings(&self.root)?;
         settings.insert("budget".to_owned(), Value::from(bytes));
         let encoded = serde_json::to_string(&ARTIFACT_SETTINGS_FORMAT.encode(settings)).map_err(io::Error::other)?;
         kuvo_store::files::write_atomic(&self.root.join("settings.json"), encoded.as_bytes())?;
         self.chosen_budget = Some(bytes);
-        self.settle();
+        self.settle()?;
         Ok(None)
     }
 
-    pub(super) fn clear_older(&mut self, before: Option<&str>) -> usize {
-        self.prunable().into_iter()
+    pub(super) fn clear_older(&mut self, before: Option<&str>) -> io::Result<usize> {
+        let mut cleared = 0;
+        for (id, n, _, _) in self.prunable()?.into_iter()
             .filter(|(_, _, at, _)| before.is_none_or(|b| at.as_str() < b))
-            .filter(|(id, n, _, _)| self.clear_version(id, *n, NoCopy::Cleared))
-            .count()
+        {
+            if self.clear_version(&id, n, NoCopy::Cleared)? { cleared += 1; }
+        }
+        Ok(cleared)
     }
 
-    pub(super) fn clear_version(&mut self, id: &str, n: u64, reason: NoCopy) -> bool {
-        let Some(mut artifact) = self.artifacts.get(id) else { return false };
-        let Some(version) = artifact.versions.iter_mut().find(|v| v.n == n) else { return false };
+    pub(super) fn clear_version(&mut self, id: &str, n: u64, reason: NoCopy) -> io::Result<bool> {
+        let Some(mut artifact) = self.artifacts.get_checked(id)? else { return Ok(false) };
+        let Some(version) = artifact.versions.iter_mut().find(|v| v.n == n && v.kept) else { return Ok(false) };
         version.kept = false;
         version.reason = Some(reason);
-        let (hash, size, snap) = (version.hash.clone(), version.size, version.clone());
-        if let Some(hash) = hash { self.use_copy(&hash, size, -1); }
-        let _ = self.write_entry(&artifact, Some(&snap));
+        let snap = version.clone();
+        self.write_entry(&artifact, Some(&snap))?;
         self.told(artifact);
-        true
+        Ok(true)
     }
 
-    pub(super) fn settle(&mut self) {
+    pub(super) fn settle(&mut self) -> io::Result<()> {
         let budget = self.budget();
-        if self.copy_bytes <= budget { return; }
-        let prunable = self.prunable();
+        if self.copy_bytes <= budget { return Ok(()) }
+        let prunable = self.prunable()?;
         let mut older: u64 = prunable.iter().map(|(_, _, _, s)| *s).sum();
         for (id, n, _, size) in prunable {
             if older <= budget { break; }
-            self.clear_version(&id, n, NoCopy::Cleared);
+            self.clear_version(&id, n, NoCopy::Cleared)?;
             older = older.saturating_sub(size);
         }
+        Ok(())
     }
 
     /// Check occasionally during a long-running resident, not only on restart.
@@ -52,13 +55,14 @@ impl StoreInner {
         self.next_compaction = lines.saturating_add(INTERVAL);
         let Ok(live) = self.artifacts.live_lines() else { return };
         if lines > live.saturating_mul(2).saturating_add(INTERVAL)
-            && self.compact(&self.artifacts.months())
+            && self.artifacts.months_checked().is_ok_and(|months| self.compact(&months))
         {
             self.next_compaction = live.saturating_add(INTERVAL);
         }
     }
 
     pub(super) fn compact(&mut self, months: &[String]) -> bool {
+        if !self.journal_consistent { return false; }
         let (file, tmp) = (self.root.join("log/0000-00.jsonl"), self.root.join("log/0000-00.jsonl.new"));
         let res = (|| -> io::Result<()> {
             let mut out = File::create(&tmp)?;
@@ -83,8 +87,8 @@ impl StoreInner {
             }
             out.sync_all()?;
             drop(out);
-            fs::rename(&tmp, &file)?;
-            kuvo_store::files::sync_parent(&file)?;
+            kuvo_store::files::replace_synced(&tmp, &file)?;
+            kuvo_store::files::sync_file_through(&file, &self.root)?;
             for month in months.iter().filter(|m| m.as_str() != "0000-00.jsonl") {
                 // Remove oldest to newest. If removal fails, the surviving
                 // suffix still replays to the current state.
@@ -101,51 +105,61 @@ impl StoreInner {
     }
 
     pub(super) fn load(&mut self, shown: &[ShownCitation]) -> Result<(), StoreError> {
-        let months = self.artifacts.months();
+        let months = self.artifacts.months_checked()?;
         let root = self.root.clone();
         let lines = self.artifacts.load(|index| -> Result<usize, StoreError> {
             let mut total_lines = 0usize;
             for month in &months {
-                for each in BufReader::new(File::open(root.join("log").join(month))?).lines() {
-                    let each = each?;
-                    if each.is_empty() { continue; }
+                let mut reader = BufReader::new(File::open(root.join("log").join(month))?);
+                let mut raw = Vec::new();
+                loop {
+                    raw.clear();
+                    if reader.read_until(b'\n', &mut raw)? == 0 { break; }
+                    if raw.last() != Some(&b'\n') { break; }
+                    if raw.iter().all(u8::is_ascii_whitespace) { continue; }
                     total_lines += 1;
-                    let Ok(saved) = serde_json::from_str::<Value>(&each) else { continue };
-                    if !saved.is_object() { continue; }
+                    let saved: Value = serde_json::from_slice(&raw).map_err(io::Error::other)?;
                     let decoded = ARTIFACT_INDEX_FORMAT.decode(saved)?;
-                    let Ok(line) = serde_json::from_value::<JournalLine>(Value::Object(decoded.fields)) else { continue };
-                    if line.a.id.is_empty() { continue; }
+                    let line: JournalLine = serde_json::from_value(Value::Object(decoded.fields)).map_err(io::Error::other)?;
+                    if line.a.id.is_empty() {
+                        return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+                    }
                     index.put_entry(line.a, line.v)?;
                 }
             }
             Ok(total_lines)
         })?;
 
+        let pending_restore = self.root.join("restore-intent.json").try_exists()?;
         let mut marked = HashSet::new();
-        for citation in shown {
+        for citation in shown.iter().filter(|_| !pending_restore) {
             let Some(mut artifact) = self.artifacts.get(&ArtifactStore::id_of(&citation.path)) else { continue };
             let when = Timestamp::from_millisecond(citation.at_ms).map(stamp).unwrap_or_else(|_| stamp(self.now()));
             if artifact.shown.as_deref().is_some_and(|e| e >= when.as_str()) { continue; }
             artifact.shown = Some(when);
             marked.insert(artifact.id.clone());
-            self.artifacts.put(&artifact)?;
+            self.artifacts.update::<(), io::Error>(|index| {
+                index.invalidate()?;
+                index.put(&artifact)
+            })?;
         }
 
         let (mut dropped, mut any, mut after, mut versions_count, mut copy_uses) =
             (HashSet::new(), false, String::new(), 0usize, Vec::new());
         loop {
-            let batch = self.artifacts.page(&after);
+            let batch = self.artifacts.page_checked(&after)?;
             let Some((last_id, _)) = batch.last() else { break };
             after = last_id.clone();
             let root_ref = &self.root;
             self.artifacts.update::<(), io::Error>(|index| {
                 for (id, body) in &batch {
-                    let Ok(mut artifact) = serde_json::from_str::<Artifact>(body) else { continue };
-                    if let Some(project) = artifact.where_.project.as_deref()
+                    let mut artifact = serde_json::from_str::<Artifact>(body).map_err(io::Error::other)?;
+                    if !pending_restore && let Some(project) = artifact.where_.project.as_deref()
                         && artifact.where_.bots.is_empty() && artifact.pinned.is_none() && artifact.shown.is_none()
                         && in_scratch(&artifact.path, project)
                         && artifact.versions.iter().all(|v| !v.via.is_empty() && v.via.iter().all(|via| via == "shell"))
                     {
+                        index.invalidate()?;
                         index.drop_id(id)?;
                         any = true;
                         for v in &artifact.versions {
@@ -159,33 +173,33 @@ impl StoreInner {
                     artifact.mime = mime.to_owned();
                     for version in &mut artifact.versions {
                         if !version.kept { continue; }
-                        let Some(hash) = &version.hash else { continue };
+                        let Some(hash) = &version.hash else { return Err(io::ErrorKind::InvalidData.into()) };
+                        if !valid_copy_hash(hash) { return Err(io::ErrorKind::InvalidData.into()) }
                         let hex = hash.strip_prefix("sha256:").unwrap_or(hash);
-                        if root_ref.join("copies").join(&hex[..hex.len().min(2)]).join(hex).exists() {
+                        if root_ref.join("copies").join(&hex[..hex.len().min(2)]).join(hex).try_exists()? {
                             copy_uses.push((hash.clone(), version.size));
                         } else {
                             version.kept = false;
                             modified = true;
                         }
                     }
-                    if modified { index.put(&artifact)?; }
+                    if modified { index.invalidate()?; index.put(&artifact)?; }
                 }
                 Ok(())
             })?;
         }
         for (hash, size) in copy_uses { self.use_copy(&hash, size, 1); }
         self.next_compaction = lines.saturating_add(8192);
-        if any || (lines > 1000 && lines > versions_count * 2) {
-            if self.compact(&months) {
-                self.next_compaction = versions_count.saturating_add(8192);
-            }
+        if !pending_restore && (any || (lines > 1000 && lines > versions_count * 2)) {
+            if !self.compact(&months) { return Err(io::Error::other("Artifact checkpoint did not commit").into()); }
+            self.next_compaction = versions_count.saturating_add(8192);
         } else {
             for id in marked {
-                if let Some(artifact) = self.artifacts.get(&id) { let _ = self.write_entry(&artifact, None); }
+                if let Some(artifact) = self.artifacts.get_checked(&id)? { self.write_entry(&artifact, None)?; }
             }
         }
         for hash in dropped {
-            if !self.copies.contains_key(&hash) { let _ = fs::remove_file(self.copy_path(&hash)); }
+            if !self.copies.contains_key(&hash) && !self.root.join("restore-intent.json").try_exists()? { let _ = kuvo_store::files::remove_file_synced(&self.copy_path(&hash)); }
         }
         Ok(())
     }
@@ -280,9 +294,7 @@ pub(super) fn tidy(shared: &Mutex<StoreInner>, write_lock: &tokio::sync::Mutex<(
         }
     }
     let _writes = write_lock.blocking_lock();
-    let mut inner = shared.lock().unwrap();
-    let months = inner.artifacts.months();
-    if removed > 0 && !inner.compact(&months) { return; }
+    let inner = shared.lock().unwrap();
     let _ = kuvo_store::files::write_atomic(&inner.root.join(TIDIED), format!("{{\"removed\":{removed}}}\n").as_bytes());
 }
 
@@ -290,14 +302,24 @@ impl StoreInner {
     /// Drop artifacts that are still only commands' (checked again: the store went on meanwhile)
     /// and let go of their kept copies.
     fn drop_made(&mut self, ids: &[String]) -> io::Result<usize> {
+        if !self.journal_consistent || self.root.join("restore-intent.json").try_exists()? {
+            return Err(io::Error::other("An artifact change is still being kept"));
+        }
         let dropping: Vec<Artifact> = ids.iter()
             .filter_map(|id| self.artifacts.get(id))
             .filter(made_by_commands_only)
             .collect();
+        let months = self.artifacts.months_checked()?;
         self.artifacts.update::<(), io::Error>(|index| {
+            if !dropping.is_empty() { index.invalidate()?; }
             for artifact in &dropping { index.drop_artifact(artifact)?; }
             Ok(())
         })?;
+        if !dropping.is_empty() {
+            if !self.compact(&months) {
+                return Err(io::Error::other("Artifact checkpoint did not commit"));
+            }
+        }
         for artifact in &dropping {
             for version in artifact.versions.iter().filter(|v| v.kept) {
                 if let Some(hash) = &version.hash { self.use_copy(hash, version.size, -1); }

@@ -202,7 +202,8 @@ impl Bots {
             .filter(crate::approval::Rule::holds_back)
             .collect();
         let mut personalities = BTreeMap::new();
-        for personality in kit.personalities(&self.inner.setup.personalities()) {
+        let library = self.inner.setup.personalities()?;
+        for personality in kit.personalities(&library) {
             personalities
                 .entry(personality.id)
                 .or_insert(personality.instruction);
@@ -253,8 +254,8 @@ impl Bots {
     pub fn settle_at_start(&self) -> tokio::task::JoinHandle<()> {
         let bots = self.clone();
         tokio::spawn(async move {
-            bots.clear_unmade().await;
             bots.finish_deletes().await;
+            bots.clear_unmade().await;
             bots.freshen_all().await;
         })
     }

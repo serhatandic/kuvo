@@ -1,5 +1,6 @@
 // Usage preferences through the resident's real service routes, with only isolated accounts.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { bench, setEngineCredentials } from './bench.mjs';
@@ -37,8 +38,9 @@ test('usage settings survive restart and stale changes do not replace them', asy
   assert.equal(saved.json.data.versions.totalSpend, version);
 });
 
-import { boxBinary, request, until, write } from './adapter.mjs';
-import { scriptedCodex } from './codex.mjs';
+import { boxBinary, request, until, write, openLine } from './adapter.mjs';
+import { relayDesktop } from './paired.mjs';
+import { scriptedCodex, standInCodex, seedCodexSession } from './codex.mjs';
 
 test('a stale Codex window cannot replace the current ring (Rust correction)', async t => {
   if (boxBinary().typescript) return t.skip('The stale window correction is Rust-only.');
@@ -651,7 +653,10 @@ test('an agent has to ask before spending a reset, and Always Allow is account-s
     assert.equal(card.folder,null);
     assert.match(card.words.title,/asks to use a reset/);
     assert.equal(codex.sent('account/rateLimitResetCredit/consume').length,0);
-    const answered=await request(listener,'POST','kuvo/work/asks/'+card.id,{answer},undefined,20000);
+    const untrusted=await request(listener,'POST','kuvo/work/asks/'+card.id,{answer:'allow'},undefined,20000);
+    assert.equal(untrusted.status,403,untrusted.text);
+    assert.equal(codex.sent('account/rateLimitResetCredit/consume').length,0);
+    const answered=await request(listener,'POST','kuvo/work/asks/'+card.id,{answer},{'x-kuvo-from':'app'},20000);
     assert.equal(answered.status,200,answered.text);
     return call;
   };
@@ -670,6 +675,124 @@ test('an agent has to ask before spending a reset, and Always Allow is account-s
   const unasked=await request(listener,'POST',base+'/reset',{row:row.id,confirm:offered.json.data.confirm,unasked:true});
   assert.equal(unasked.json.data.outcome,'failed');
   assert.equal(codex.sent('account/rateLimitResetCredit/consume').length,1);
+});
+
+test('a bot reset appears in another computer’s conversation asks, and can be answered, withdrawn or expired', {timeout:90000}, async t => {
+  if (boxBinary().typescript) return t.skip('Conversation reset cards are a Rust-box fix.');
+  const { computer, leases, relay } = await bench(t);
+  const main = await computer('Main', undefined, isolated);
+  const other = await computer('Lab', undefined, folder => {
+    const root = path.join(folder, 'account');
+    const bin = standInCodex(root);
+    const system = process.platform === 'win32' ? path.join(process.env.SystemRoot, 'System32') : '/usr/bin:/bin';
+    return {...isolated(folder), CODEX_HOME:path.join(root,'.codex'), KUVO_CODEX_ROOT:root,
+      PATH:[bin,system].join(path.delimiter), KUVO_WORK_ASK_WAIT:'30000'};
+  });
+  const mainListener=await main.start().ready();
+  const primary = main.connect(mainListener);
+  const setup = (await primary('GET','kuvo/setup')).json;
+  const invite = await primary('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});
+  assert.equal(invite.status,201,invite.text);
+  await until(()=>leases.leaseFor(setup.setup),'Main must own its lease');
+  const joined=await other.join(invite.json.code);
+  assert.equal(joined.code,0,joined.log);
+  const session='ses_resetbot', bot='bot_reset';
+  const folder=path.join(other.home,'bots',bot);
+  write(path.join(folder,'bot.json'),JSON.stringify({kuvo:1,id:bot,name:'Reset bot',job:'',look:{color:'sky',shape:'gem',face:'happy'},created:'2026-10-01T09:00:00Z'}));
+  write(path.join(folder,'session'),session);
+  seedCodexSession(other.home,session,{directory:folder});
+  const root=other.env.KUVO_CODEX_ROOT;
+  const jwt=['e30',Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:'fixture',chatgpt_user_id:'fixture-user'}})).toString('base64url'),'fixture'].join('.');
+  write(path.join(root,'.codex','auth.json'),JSON.stringify({tokens:{access_token:jwt,account_id:'fixture'}}));
+  const reset=Math.floor(Date.now()/1000)+7200;
+  write(path.join(root,'codex-limits.json'),JSON.stringify({accountId:'fixture',rateLimits:{planType:'plus',primary:{usedPercent:100,windowDurationMins:300,resetsAt:reset}},rateLimitResetCredits:{availableCount:2,credits:[{id:'late',status:'available',expiresAt:reset+7200},{id:'soon',status:'available',expiresAt:reset+3600}]}}));
+  let resident=other.start();
+  let local=other.connect(await resident.ready());
+  const key=(await local('GET','kuvo/setup')).json.you.key;
+  const app=await relayDesktop(t,relay,other,local,Buffer.alloc(32,109),432,'Main desktop',{pairOn:primary});
+  const base='kuvo/agents/api/kuvo/limits';
+  const refreshed=await local('POST',base+'/refresh',{});
+  assert.equal(refreshed.status,200,refreshed.text);
+  const row=await until(async()=>{
+    const r=await local('GET',base);
+    return !r.json.data.refreshPending&&r.json.data.rows.find(r=>r.provider==='codex-cli'&&r.extras?.some(e=>e.kind==='resets'));
+  },'Reset inventory must arrive');
+  const desktop={'x-kuvo-from':'app'};
+  const asks='kuvo/sessions/'+session+'/asks';
+  const far='kuvo/peer-session/'+key+'/'+session+'/asks';
+  const tool=(extra={})=>local('POST','kuvo/agent-tools',{name:'use_limit_reset',arguments:{account:row.id,...extra},session},undefined,45000);
+  await until(async()=>{const r=await primary('GET',far,undefined,desktop);return r.status===200;},'The remote conversation must be reachable');
+  const events=await openLine(mainListener,'',far+'/events',desktop,85000);
+  t.after(()=>events.close());
+  assert.equal(events.status,200);
+  const stream=events.frames();
+  assert.deepEqual((await stream.next()).value.asks,[]);
+  const nextCard=async(predicate)=>{
+    for(;;){
+      const frame=await stream.next();
+      assert.equal(frame.done,false,'The remote asks stream must stay open');
+      if(predicate(frame.value.asks))return frame.value.asks;
+    }
+  };
+  const open=async()=>{
+    const call=tool();
+    const posted=await nextCard(asks=>asks.some(a=>a.kind==='permission'&&a.title.includes('reset')));
+    const card=await until(async()=>{
+      const r=await primary('GET',far,undefined,desktop);
+      return r.status===200&&r.json.asks.find(a=>a.kind==='permission'&&a.title.includes('reset'));
+    },'Another computer must show the session reset ask');
+    assert.equal(card.id,posted[0].id);
+    assert.equal(card.session,session);
+    assert.match(card.message,/Codex/i);
+    assert.deepEqual(card.choices.map(c=>c.answer),['once','reject']);
+    return {call,card};
+  };
+  const answer=async(card,answer)=>{
+    const r=await app.post(asks+'/'+card.id,{answer});
+    assert.equal(r.status,200,r.text);
+  };
+  const gone=async(card)=>{
+    await nextCard(asks=>!asks.some(a=>a.id===card.id));
+    await until(async()=>{const r=await primary('GET',far,undefined,desktop);return r.status===200&&!r.json.asks.some(a=>a.id===card.id);},'The ask must leave the other computer');
+    const late=await app.post(asks+'/'+card.id,{answer:'once'});
+    assert.equal(late.status,404,late.text);
+  };
+  const denied=await open();
+  await answer(denied.card,'reject');
+  assert.equal((await denied.call).json.isError,true);
+  await gone(denied.card);
+  const withdrawn=await open();
+  assert.equal((await tool({account:'Codex',withdraw:true})).json.isError,false);
+  assert.equal((await withdrawn.call).json.isError,true);
+  await gone(withdrawn.card);
+  const approved=await open();
+  await answer(approved.card,'once');
+  assert.equal((await approved.call).json.isError,false);
+  await gone(approved.card);
+  const sent=()=>fs.readFileSync(path.join(root,'codex-heard.jsonl'),'utf8').split('\n').filter(Boolean).map(JSON.parse).filter(r=>r.message?.method==='account/rateLimitResetCredit/consume').length;
+  assert.equal(sent(),1);
+  events.close();
+  await resident.stop();
+  resident=other.start(boxBinary(),{KUVO_WORK_ASK_WAIT:'1000'});
+  const localListener=await resident.ready();
+  local=other.connect(localListener);
+  const expiryEvents=await openLine(localListener,'',asks+'/events',desktop,15000);
+  t.after(()=>expiryEvents.close());
+  assert.equal(expiryEvents.status,200);
+  const expiryStream=expiryEvents.frames();
+  assert.deepEqual((await expiryStream.next()).value.asks,[]);
+  const pending=tool();
+  const expiryCard=(await expiryStream.next()).value.asks[0];
+  assert.ok(expiryCard.id);
+  const expired=await pending;
+  assert.equal(expired.json.isError,true,expired.text);
+  assert.match(expired.json.text,/expired/i);
+  assert.deepEqual((await expiryStream.next()).value.asks,[]);
+  const late=await local('POST',asks+'/'+expiryCard.id,{answer:'once'},desktop);
+  assert.equal(late.status,404,late.text);
+  expiryEvents.close();
+  assert.equal((await local('GET',asks)).json.asks.length,0);
+  assert.equal(sent(),1);
 });
 
 test('a connected Helper menu displays fresh log rings without launching Codex (Rust reader)',async t=>{
