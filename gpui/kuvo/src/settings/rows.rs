@@ -384,30 +384,13 @@ impl Row {
     }
 }
 
-/// A key binding as Keyboard lists it: its row's key, what it does, where, and its keys (each
-/// keystroke's glyphs).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Shortcut {
-    pub key: String,
-    pub title: String,
-    pub place: String,
-    pub keys: Vec<String>,
-}
-
-impl Shortcut {
-    /// Whether `query` (lowercase) is in what it does or where.
-    pub fn matches(&self, query: &str) -> bool {
-        self.title.to_lowercase().contains(query) || self.place.to_lowercase().contains(query)
-    }
-}
-
 /// A page's piece: a group of rows in one card, or a line of its own.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
     /// A quiet label over a card (with words under it, where there are any), and the card's rows.
     Group(String, String, Vec<Row>),
-    /// A flat list of key bindings, on the page itself.
-    Keys(Vec<Shortcut>),
+    /// Keyboard's shortcuts: a card for each group, on the page itself.
+    Keys(Vec<super::keyboard::KeyGroup>),
     /// A quiet line on the page: loading, a reason, what isn't here yet.
     Note { key: String, words: String, busy: bool, warning: bool },
 }
@@ -920,32 +903,13 @@ mod storage_unit_tests {
 }
 
 fn shortcuts(facts: &YoursFacts) -> Vec<Block> {
-    // The search on the page itself, then one flat list (the user's pick, #5210): what each does,
-    // where, and its keys.
+    // The search on the page itself, then the shortcuts in a card for each place they work (the
+    // user's pick, #5458).
     let mut search = Row::new("row-shortcut-search", "", "", Control::Field { unit: None, lines: None, masked: false, value: facts.shortcut_filter.into(), placeholder: "Search actions or keys".into(), revision: String::new(), save: Act::Filter, more: vec![], browse: None, picks: vec![], busy: None });
     search.layout = Layout::Bare;
     let query = facts.shortcut_filter.to_lowercase();
-    let keys = keyboard(facts.shortcuts, &query);
+    let groups = super::keyboard::groups(facts.shortcuts, &query);
     let mut blocks = vec![Block::Group(String::new(), String::new(), vec![search])];
-    if keys.is_empty() {
-        blocks.push(note("shortcuts-empty", "No shortcuts found.", false));
-    } else {
-        blocks.push(Block::Keys(keys));
-    }
+    blocks.push(if groups.is_empty() { note("shortcuts-empty", if facts.shortcut_filter.is_empty() { "No shortcuts found.".to_owned() } else { format!("No shortcuts match “{}”.", facts.shortcut_filter) }, false) } else { Block::Keys(groups) });
     blocks
-}
-
-/// Keyboard's lines for `shortcuts`, those `query` (lowercase) finds: the same keys doing the same
-/// in several places are one line, naming each place.
-pub fn keyboard(shortcuts: &[super::shortcuts::Shortcut], query: &str) -> Vec<Shortcut> {
-    let mut merged: Vec<Shortcut> = Vec::new();
-    for shortcut in shortcuts {
-        let (place, keys): (&str, Vec<String>) = (super::shortcuts::description(&shortcut.context), shortcut.keys.split(' ').map(str::to_owned).collect());
-        match merged.iter_mut().find(|each| each.title == shortcut.title && each.keys == keys) {
-            Some(each) if !each.place.split(" · ").any(|said| said == place) => each.place = format!("{} · {place}", each.place),
-            Some(_) => {}
-            None => merged.push(Shortcut { key: format!("row-shortcut-{}", merged.len()), title: shortcut.title.clone(), place: place.to_owned(), keys }),
-        }
-    }
-    merged.into_iter().filter(|shortcut| shortcut.matches(query) || shortcut.keys.join(" ").to_lowercase().contains(query)).collect()
 }
