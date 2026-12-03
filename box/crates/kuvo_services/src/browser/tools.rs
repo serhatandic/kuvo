@@ -17,6 +17,12 @@ struct Definitions {
     vault_instructions: String,
 }
 
+/// Only the resident's live page code can attach this to a dispatcher call.
+#[derive(Clone, Copy)]
+pub(crate) struct VaultBrowserFill {
+    pub session_bound: bool,
+}
+
 pub struct ToolServer {
     definitions: Definitions,
     dispatcher: OnceLock<WeakDispatcher>,
@@ -33,15 +39,25 @@ impl Definitions {
                 .map_err(io::Error::other)?;
         // COMPAT (2026-11-30): the generated definitions also serve the frozen
         // TypeScript box. The Rust box owns its supported approval modes.
-        if let Some(start) = definitions.tools.iter_mut().find(|tool| tool["name"] == "start_session") {
+        if let Some(start) = definitions
+            .tools
+            .iter_mut()
+            .find(|tool| tool["name"] == "start_session")
+        {
             start["inputSchema"]["properties"]["approval"] = json!({
                 "type": "string",
                 "description": "askFirst asks before edits or commands, acceptEdits edits on its own and asks before commands, fullAccess asks nothing. Yours by default, and never more than yours. Auto isn't available in this version.",
                 "enum": ["askFirst", "acceptEdits", "auto", "fullAccess"]
             });
         }
-        if let Some(reset) = definitions.tools.iter_mut().find(|tool| tool["name"] == "use_limit_reset") {
-            reset["description"] = json!("Use one of an account's rate-limit resets (Codex's reset credits, Claude's reset grants) to refill its limits now, when work can't wait for the limit to start over. Only for an account plan_limits lists with resets. The user approves each use on a card in this conversation (unless they already chose Always Allow for that account). If they haven't answered in ten minutes the ask expires, without using a reset. Set withdraw to true to take back a pending request for the account from this conversation.");
+        if let Some(reset) = definitions
+            .tools
+            .iter_mut()
+            .find(|tool| tool["name"] == "use_limit_reset")
+        {
+            reset["description"] = json!(
+                "Use one of an account's rate-limit resets (Codex's reset credits, Claude's reset grants) to refill its limits now, when work can't wait for the limit to start over. Only for an account plan_limits lists with resets. The user approves each use on a card in this conversation (unless they already chose Always Allow for that account). If they haven't answered in ten minutes the ask expires, without using a reset. Set withdraw to true to take back a pending request for the account from this conversation."
+            );
             reset["inputSchema"]["properties"]["withdraw"] = json!({
                 "type": "boolean",
                 "description": "True to withdraw this conversation's pending reset ask for the account without spending a reset."
@@ -89,6 +105,24 @@ impl ToolServer {
         self.route_scoped(method, path, body, cancel, http::Extensions::new())
             .await
     }
+    pub(super) async fn vault_fill(
+        &self,
+        body: Value,
+        session_bound: bool,
+        cancel: CancellationToken,
+    ) -> Option<(u16, Value)> {
+        let mut extensions = http::Extensions::new();
+        extensions.insert(VaultBrowserFill { session_bound });
+        self.route_scoped(
+            Method::POST,
+            "kuvo/vault/fill",
+            Some(body),
+            cancel,
+            extensions,
+        )
+        .await
+    }
+
     async fn route_scoped(
         &self,
         method: Method,
@@ -108,7 +142,9 @@ impl ToolServer {
                 internal: true,
             }),
         };
-        let answer = dispatcher.dispatch_scoped(request, cancel, extensions).await;
+        let answer = dispatcher
+            .dispatch_scoped(request, cancel, extensions)
+            .await;
         let status = answer.status.as_u16();
         let body = answer.body.collect().await.ok()?.to_bytes();
         Some((status, serde_json::from_slice(&body).ok()?))
@@ -132,22 +168,124 @@ impl ToolServer {
         );
         let mut tools = self.definitions.tools.clone();
         let mut note = self.definitions.instructions.clone();
-        if vault.is_empty() {
+        let legacy_command = vault.iter().any(|t| t["name"] == "vault_run");
+        if !legacy_command {
             tools.retain(|t| t["name"] != "browser_fill");
+        }
+        if vault.is_empty() {
             if let Some(sign_in) = tools.iter_mut().find(|t| t["name"] == "browser_sign_in")
                 && let Some(fields) = sign_in["inputSchema"]["properties"].as_object_mut()
             {
                 fields.remove("item");
             }
-        } else {
+        } else if legacy_command {
             note.push_str(&self.definitions.vault_instructions);
+        } else {
+            note.push_str("
+Use vault_items to see your website sign-ins and SSH keys. Use browser_sign_in with a saved item's name on its own site; SSH and Git use Kuvo's SSH agent where available. If SSH refuses a scoped key, vault_items can explain why. Ask for a missing item with vault_ask. You never receive the secret.");
         }
         note.push_str(&queue_note);
         tools.extend(vault);
         tools.extend(queue);
         (tools, note)
     }
+    // Check the same schemas that tools/list publishes, before a handler can
+    // ignore a misspelled field or make any changes. Use the full static schema
+    // for browser tools, including fields hidden when the vault is disabled.
+    async fn check_fields(
+        &self,
+        name: &str,
+        arguments: &Value,
+        cancel: CancellationToken,
+    ) -> Result<Option<String>, String> {
+        let Some(args) = arguments.as_object().filter(|args| !args.is_empty()) else {
+            return Ok(None);
+        };
+        let dynamic;
+        let tools = if name.starts_with("queue_") {
+            dynamic = self.list("kuvo/work-queue/tools", cancel).await.0;
+            &dynamic
+        } else if name.starts_with("vault_") {
+            dynamic = self.list("kuvo/vault/tools", cancel).await.0;
+            &dynamic
+        } else {
+            &self.definitions.tools
+        };
+        let Some(properties) = tools.iter().find(|tool| tool["name"] == name)
+            .and_then(|tool| tool["inputSchema"]["properties"].as_object())
+        else {
+            return Ok(None); // The handler reports an unavailable or unknown tool.
+        };
+        // Published by older releases, no longer acted on. Keep stale agent
+        // tool lists working, but make it clear the old field had no effect.
+        let retired = match name {
+            "start_session" => &["mode", "step", "wait"][..],
+            "send_message" => &["wait"][..],
+            "queue_labels" => &["save"][..],
+            _ => &[],
+        };
+        let unknown = args.keys().filter(|key| !properties.contains_key(*key));
+        let (mut former, mut invalid): (Vec<_>, Vec<_>) = unknown.partition(|key| retired.contains(&key.as_str()));
+        former.sort();
+        invalid.sort();
+        let words = |keys: &[&String]| keys.iter().map(|key| format!("'{key}'")).collect::<Vec<_>>().join(", ");
+        if !invalid.is_empty() {
+            let mut why = format!("{name} has no {}", words(&invalid));
+            if name.starts_with("queue_") && invalid.iter().any(|key| key.as_str() == "lane") && properties.contains_key("labels") {
+                if let Some(label) = args["lane"].as_str() {
+                    why.push_str(&format!("; use labels: {}", json!([label])));
+                } else {
+                    why.push_str("; use labels instead");
+                }
+            }
+            if name.starts_with("queue_") && invalid.iter().any(|key| key.as_str() == "category") && properties.contains_key("labels") {
+                why.push_str("; use status for where it stands and labels for what kind of work it is");
+            }
+            let valid = properties.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+            why.push_str(&format!(". Valid parameters: {}.", if valid.is_empty() { "none" } else { &valid }));
+            return Err(why);
+        }
+        let mut import_category = false;
+        for (key, value) in args {
+            if let Some(schema) = properties.get(key) {
+                if let Some(why) = nested_unknown(value, schema, key, name == "queue_import", &mut import_category) {
+                    return Err(format!("{name} {why}"));
+                }
+            }
+        }
+        let mut warnings = Vec::new();
+        if !former.is_empty() {
+            warnings.push(format!("Warning: {name} no longer uses {}. These parameters were ignored.", words(&former)));
+        }
+        if import_category {
+            warnings.push("Warning: queue_import accepts the older 'category' field; use status or label instead.".into());
+        }
+        Ok((!warnings.is_empty()).then(|| warnings.join("\n")))
+    }
+
     async fn call(
+        &self,
+        session: Option<&str>,
+        session_bound: bool,
+        params: &Value,
+        cancel: CancellationToken,
+        progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
+    ) -> Value {
+        let name = params["name"].as_str().unwrap_or_default();
+        let warning = match self.check_fields(name, &params["arguments"], cancel.clone()).await {
+            Ok(warning) => warning,
+            Err(why) => return text(why, true),
+        };
+        let mut answer = self.dispatch_call(session, session_bound, params, cancel, progress).await;
+        if let Some(warning) = warning
+            && let Some(content) = answer["content"].as_array_mut()
+        {
+            content.push(json!({"type":"text","text":warning}));
+        }
+        answer
+    }
+
+    async fn dispatch_call(
         &self,
         session: Option<&str>,
         session_bound: bool,
@@ -167,7 +305,9 @@ impl ToolServer {
                 "Kuvo on this machine can't be reached now. Try again in a moment.",
             )
         } else if name.starts_with("browser_") {
-            return self.browser(session, params, cancel, progress).await;
+            return self
+                .browser(session, session_bound, params, cancel, progress)
+                .await;
         } else {
             (
                 "kuvo/agent-tools",
@@ -177,7 +317,12 @@ impl ToolServer {
         let operation = params["_meta"]["kuvo.operation"].as_str();
         let body = json!({"name":name,"arguments":params["arguments"].as_object().cloned().unwrap_or_default(),"session":session,"operation":operation});
         let mut extensions = http::Extensions::new();
-        if name.starts_with("queue_") && let Some(session) = session {
+        if name.starts_with("vault_") && let Some(session) = session {
+            extensions.insert(crate::vault::VaultToolOrigin { session: session.into(), session_bound });
+        }
+        if name.starts_with("queue_")
+            && let Some(session) = session
+        {
             extensions.insert(kuvo_engine::QueueToolOrigin {
                 session: session.into(),
                 session_bound,
@@ -203,6 +348,7 @@ impl ToolServer {
     async fn browser(
         &self,
         session: Option<&str>,
+        session_bound: bool,
         params: &Value,
         cancel: CancellationToken,
         progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
@@ -212,7 +358,9 @@ impl ToolServer {
             && crate::mac_app::read(&run)
                 .is_some_and(|app| app.tools.is_some() || app.bundle.is_some());
         if !registered {
-            return self.own_browser(session, params, cancel, progress).await;
+            return self
+                .own_browser(session, session_bound, params, cancel, progress)
+                .await;
         }
         let mut gone: Option<String> = None;
         for _ in 0..2 {
@@ -231,11 +379,17 @@ impl ToolServer {
                 };
                 match opened {
                     Some((200, _)) => tools = crate::mac_app::read(&run).and_then(|r| r.tools),
-                    _ => return self.own_browser(session, params, cancel, progress).await,
+                    _ => {
+                        return self
+                            .own_browser(session, session_bound, params, cancel, progress)
+                            .await;
+                    }
                 }
             }
             let Some(tools) = tools else {
-                return self.own_browser(session, params, cancel, progress).await;
+                return self
+                    .own_browser(session, session_bound, params, cancel, progress)
+                    .await;
             };
             let id = fresh();
             let client_id = fresh();
@@ -295,11 +449,13 @@ impl ToolServer {
             );
         }
         // Both connection attempts failed before a tool could be delivered.
-        self.own_browser(session, params, cancel, progress).await
+        self.own_browser(session, session_bound, params, cancel, progress)
+            .await
     }
     async fn own_browser(
         &self,
         session: Option<&str>,
+        session_bound: bool,
         params: &Value,
         cancel: CancellationToken,
         progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
@@ -308,7 +464,11 @@ impl ToolServer {
             return text("The call was stopped.", true);
         }
         match self.browser.get() {
-            Some(browser) => browser.call(self, session, params, cancel, progress).await,
+            Some(browser) => {
+                browser
+                    .call(self, session, session_bound, params, cancel, progress)
+                    .await
+            }
             None => text("The browser couldn't start.", true),
         }
     }
@@ -328,6 +488,35 @@ fn fresh() -> String {
     let _ = getrandom::fill(&mut bytes);
     hex::encode(bytes)
 }
+// Only descend into structures with declared fields or items. Some schemas
+// deliberately leave a value open-ended; do not guess its contents.
+fn nested_unknown(value: &Value, schema: &Value, path: &str, import: bool, import_category: &mut bool) -> Option<String> {
+    if let (Some(fields), Some(properties)) = (value.as_object(), schema["properties"].as_object()) {
+        for (key, field) in fields {
+            let next = format!("{path}.{key}");
+            let Some(property) = properties.get(key) else {
+                if import && path.starts_with("items[") && path.ends_with(']') && key == "category" {
+                    *import_category = true;
+                    continue;
+                }
+                let valid = properties.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+                return Some(format!("has no '{next}'. Valid parameters in {path}: {}.", if valid.is_empty() { "none" } else { &valid }));
+            };
+            if let Some(why) = nested_unknown(field, property, &next, import, import_category) {
+                return Some(why);
+            }
+        }
+    }
+    if let (Some(items), Some(schema)) = (value.as_array(), schema.get("items")) {
+        for (index, item) in items.iter().enumerate() {
+            if let Some(why) = nested_unknown(item, schema, &format!("{path}[{index}]"), import, import_category) {
+                return Some(why);
+            }
+        }
+    }
+    None
+}
+
 pub(super) fn text(words: impl Into<String>, error: bool) -> Value {
     json!({"content":[{"type":"text","text":words.into()}],"isError":error})
 }
@@ -358,7 +547,10 @@ impl NativeTools for ToolServer {
                 }
                 "ping" => json!({}),
                 "tools/list" => json!({"tools":self.tool_list(cancel).await.0}),
-                "tools/call" => self.call(session, session_bound, params, cancel, progress).await,
+                "tools/call" => {
+                    self.call(session, session_bound, params, cancel, progress)
+                        .await
+                }
                 method => {
                     return json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":format!("Unknown method {method}")}});
                 }
@@ -375,11 +567,30 @@ mod wording_tests {
     #[test]
     fn agent_tools_only_describe_current_permission_modes() {
         let definitions = Definitions::current().unwrap();
-        let start = definitions.tools.iter().find(|tool| tool["name"] == "start_session").unwrap();
+        let start = definitions
+            .tools
+            .iter()
+            .find(|tool| tool["name"] == "start_session")
+            .unwrap();
         let approval = &start["inputSchema"]["properties"]["approval"];
-        assert!(approval["description"].as_str().unwrap().contains("Auto isn't available"));
-        assert!(!definitions.tools.iter().any(|tool| tool.to_string().to_lowercase().contains("sandbox")));
+        assert!(
+            approval["description"]
+                .as_str()
+                .unwrap()
+                .contains("Auto isn't available")
+        );
+        assert!(
+            !definitions
+                .tools
+                .iter()
+                .any(|tool| tool.to_string().to_lowercase().contains("sandbox"))
+        );
         assert!(!definitions.instructions.to_lowercase().contains("sandbox"));
-        assert!(!definitions.vault_instructions.to_lowercase().contains("sandbox"));
+        assert!(
+            !definitions
+                .vault_instructions
+                .to_lowercase()
+                .contains("sandbox")
+        );
     }
 }

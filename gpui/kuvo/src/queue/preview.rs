@@ -150,6 +150,8 @@ impl Reference {
 pub enum ShotHoverTarget {
     Reference(u64),
     ItemStatus,
+    /// An item's note, by its number.
+    Note(u64),
 }
 
 #[cfg(feature = "shots")]

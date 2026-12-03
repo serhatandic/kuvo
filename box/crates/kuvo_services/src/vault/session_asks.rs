@@ -94,7 +94,7 @@ impl Resident {
             let locked = local.vault.locked();
             let items =
                 if client && !locked && asks.iter().any(|ask| matches!(ask.kind, AskKind::Item)) {
-                    local.vault.items()?
+                    local.vault.items()?.into_iter().filter(|item| self.broker.gate.agents || super::tools::supported(item)).collect()
                 } else {
                     Vec::new()
                 };
@@ -147,7 +147,8 @@ impl Resident {
                 return Err(Error::refused(400, "This answer doesn't choose an item."));
             }
             if let Some(item) = reply.item {
-                local.vault.item(item)?.ok_or_else(missing)?;
+                let item = local.vault.item(item)?.ok_or_else(missing)?;
+                if !self.broker.gate.agents && !super::tools::supported(&item) { return Err(Error::refused(400, "Only a website sign-in or SSH key can be given to an agent.")); }
             }
             if reply.cancel.is_cancelled() {
                 return Err(stopped());

@@ -73,11 +73,34 @@ pub(super) async fn run(
         stop: super::client::stop_request(folder, id),
     };
 
+    let pid = std::process::id();
+    let identity = Identity {
+        process: kuvo_os::process::ProcessIdentity::read(pid)?
+            .ok_or_else(|| io::Error::other("Cannot identify the holder process"))?,
+    };
     let mut env: Environment = std::env::vars_os().collect();
     env.retain(|name, _| !name.eq_ignore_ascii_case("BUN_BE_BUN"));
     if let Some(bun) = boot.spec.bun {
         env.insert("BUN_BE_BUN".into(), bun.into());
     }
+    #[cfg(unix)]
+    let _ssh = {
+        env.retain(|name, _| !name.eq_ignore_ascii_case("SSH_AUTH_SOCK"));
+        let home = folder.parent().and_then(Path::parent).and_then(Path::parent)
+            .filter(|home| home.join("run/agents/hold") == folder);
+        if let Some(home) = home {
+            let registration = kuvo_store::vault_ssh::Registration::Holder {
+                holder: id.into(),
+                process: identity.process.clone(),
+                session: boot.spec.meta.get("session").and_then(serde_json::Value::as_str).map(str::to_owned),
+            };
+            if let Ok(path) = kuvo_store::vault_ssh::register(home, &registration) {
+                kuvo_store::vault_ssh::ready(home, &path).await;
+                env.insert("SSH_AUTH_SOCK".into(), path.into_os_string());
+            }
+            Some(HolderSsh { home: home.to_owned(), id: id.into() })
+        } else { None }
+    };
     let mut command = boot.spec.command.into_iter();
     let program = command
         .next()
@@ -102,11 +125,6 @@ pub(super) async fn run(
     }) {
         Ok(child) => Agent::running(child, kind)?,
         Err(error) => Agent::failed(error),
-    };
-    let pid = std::process::id();
-    let identity = Identity {
-        process: kuvo_os::process::ProcessIdentity::read(pid)?
-            .ok_or_else(|| io::Error::other("Cannot identify the holder process"))?,
     };
     let mut state = State {
         record: Record {
@@ -178,6 +196,16 @@ pub(super) async fn run(
     }
     drop(program_lease);
     result
+}
+
+#[cfg(unix)]
+struct HolderSsh { home: PathBuf, id: String }
+
+#[cfg(unix)]
+impl Drop for HolderSsh {
+    fn drop(&mut self) {
+        kuvo_store::vault_ssh::retire_holder(&self.home, &self.id);
+    }
 }
 
 fn duration(ms: Option<u64>) -> Duration {
