@@ -727,22 +727,26 @@ pub(super) fn windows(snapshot: &Value) -> Vec<LimitWindow> {
             .unwrap_or(limit)
             .to_owned()
     });
-    ["primary", "secondary"]
+    let slots = [&snapshot["primary"], &snapshot["secondary"]];
+    let durations = slots.map(|window| {
+        window["windowDurationMins"]
+            .as_u64()
+            .filter(|m| *m > 0)
+            .and_then(|m| u32::try_from(m).ok())
+    });
+    super::usage_window_slots(durations)
         .into_iter()
-        .filter_map(|which| {
-            let window = &snapshot[which];
+        .filter_map(|(slot, index, minutes)| {
+            let window = slots[index];
             let used = window["usedPercent"].as_f64()?;
             Some(LimitWindow {
                 id: if limit == "codex" {
-                    which.into()
+                    slot.into()
                 } else {
-                    format!("{limit}.{which}")
+                    format!("{limit}.{slot}")
                 },
                 used: used / 100.0,
-                minutes: window["windowDurationMins"]
-                    .as_u64()
-                    .filter(|m| *m > 0)
-                    .map(|m| m as u32),
+                minutes: Some(minutes),
                 resets_at: window["resetsAt"]
                     .as_u64()
                     .filter(|at| *at > 0)
@@ -768,7 +772,9 @@ impl Attempt for Login {
     }
 
     fn terminal(&self) -> AdapterCall<'_, Status> {
-        Box::pin(crate::sign_in::wait_for_terminal(&self.finished, || self.status()))
+        Box::pin(crate::sign_in::wait_for_terminal(&self.finished, || {
+            self.status()
+        }))
     }
 
     fn submit_code(&self, _code: String) -> AdapterCall<'_, ()> {
