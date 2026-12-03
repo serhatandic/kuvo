@@ -76,7 +76,11 @@ async function withPrograms({ installed, latest, work = false, prepare = () => {
         }, () => "The update never ended: " + JSON.stringify(row) + "\n" + codex.log(), 30000);
       },
       updatesRun: () => codex.heard().filter((line) => line.update).length,
-      notices: async () => (await box.ask(updates + "/notices", "GET")).value.data.notices,
+      async notices() {
+        const answer = await box.ask(updates + "/notices", "GET");
+        assert.equal(answer.status, 200, answer.text);
+        return answer.value.data.notices;
+      },
       /** Read anew, until the notices served are `ids` (each read decides them once its versions come). */
       async noticesAre(ids) {
         let now = [];
@@ -170,6 +174,125 @@ test("Update All: the box picks a program behind once, answers as it starts, a s
       assert.equal((await box.rows())[box.codex.work].programUpdate, undefined);
     }
     assert.equal(box.updatesRun(), 1);
+  }));
+
+test("the bell's update follows the owner's progress and settles in place", { skip: boxBinary().typescript, timeout: 90000 }, () =>
+  withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: codex => {
+    codex.go("codex-update-waits");
+    write(path.join(codex.root, "codex-update-to"), "2.0.0");
+  } }, async box => {
+    const bell = async state => until(async () => {
+      const rows = (await box.ask("kuvo/notices", "GET")).value.notices.filter(row => row.notice.data?.service === "codex");
+      return rows.length === 1 && rows[0].notice.data.updateState === state && rows[0];
+    }, "The update notice never reached " + state, 30000);
+    // The Settings action can start an update before the first version read creates its notice.
+    assert.ok(!(await box.ask("kuvo/notices", "GET")).value.notices.some(row => row.notice.data?.service === "codex"));
+    await box.ask(updates + "/" + provider);
+    await box.known();
+    const running = await bell("updating");
+    assert.equal(running.notice.data.action, undefined);
+    assert.equal(running.notice.data.updateLabel, "Updating…");
+    assert.ok(running.notice.data.computerName);
+    box.codex.go("codex-update-go");
+    const done = await bell("updated");
+    assert.equal(done.id, running.id);
+    assert.equal(done.notice.data.version, "2.0.0");
+    assert.equal(done.notice.data.action, undefined);
+    assert.equal(done.notice.data.updateLabel, "Updated");
+    assert.equal(done.notice.body, "You have 2.0.0.");
+    await box.codex.stop();
+    box.listener = await box.codex.start();
+    assert.equal((await bell("updated")).id, done.id);
+    box.npm.said.latest = "2.1.0";
+    await box.noticesAre(["codex-available-2.1.0"]);
+    const offered = await until(async () => {
+      const rows = (await box.ask("kuvo/notices", "GET")).value.notices.filter(row => row.notice.data?.service === "codex");
+      return rows.length === 1 && rows[0].notice.data.version === "2.1.0" && rows[0];
+    }, "The old completed row wasn't replaced.");
+    assert.equal(offered.notice.data.action, "update");
+    box.codex.go("codex-update-fails");
+    await box.ask(updates + "/" + provider);
+    const failed = await bell("failed");
+    assert.equal(failed.id, offered.id);
+    assert.equal(failed.notice.data.action, "update");
+    assert.equal(failed.notice.data.updateLabel, "Try Again");
+    assert.equal(failed.notice.data.updateError, "The update could not be installed. See Accounts for details.");
+    assert.match((await box.settled()).programUpdate.message, /no network/);
+  }));
+
+for (const fails of [false, true]) test(`a newer version replaces an updating row without inheriting the older ${fails ? "failure" : "success"}`, { skip: boxBinary().typescript, timeout: 90000 }, () =>
+  withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: codex => {
+    codex.go("codex-update-waits");
+    write(path.join(codex.root, "codex-update-to"), "2.0.0");
+  } }, async box => {
+    await box.known();
+    await box.ask(updates + "/" + provider);
+    let running;
+    const bell = async state => until(async () => {
+      const rows = (await box.ask("kuvo/notices", "GET")).value.notices.filter(row => row.notice.data?.service === "codex");
+      return rows.length === 1 && rows[0].notice.data.version === "2.1.0" && rows[0].notice.data.updateState === state && rows[0];
+    }, "The new version never reached " + state);
+    try {
+      // The installer has already chosen the earlier version and is waiting on its gate.
+      await until(() => box.updatesRun() === 1, "The first update never reached its installer.");
+      box.npm.said.latest = "2.1.0";
+      await box.noticesAre(["codex-available-2.1.0"]);
+      running = await bell("updating");
+      if (fails) box.codex.go("codex-update-fails");
+    } finally {
+      // Release the stand-in even if a preceding assertion fails, so cleanup cannot mask it.
+      box.codex.go("codex-update-go");
+      await box.settled();
+    }
+    const offered = await bell("available");
+    assert.equal(offered.id, running.id);
+    assert.equal(offered.notice.data.from, fails ? "1.0.0" : "2.0.0");
+    assert.equal(offered.notice.data.updateError, undefined);
+    assert.equal(offered.notice.data.action, "update");
+  }));
+
+test("an interrupted update settles after the owner restarts", { skip: boxBinary().typescript, timeout: 90000 }, () =>
+  withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: codex => {
+    write(path.join(codex.home, "agents", "update-notices.json"), JSON.stringify({
+      versions: { codex: "1.0.0" },
+      notices: [{ id: "codex-available-2.0.0", program: "codex", name: "Codex",
+        kind: "available", version: "2.0.0", from: "1.0.0", at: 1,
+        provider, updates: true, progress: { state: "updating" } }],
+    }));
+  } }, async box => {
+    const row = await until(async () => {
+      const bell = (await box.ask("kuvo/notices", "GET")).value;
+      return bell.notices.find(entry => entry.notice.data?.updateState === "failed");
+    }, "The interrupted update never settled.");
+    assert.equal(row.notice.data.notice, "codex-available-2.0.0");
+    assert.equal(row.notice.data.action, "update");
+    assert.equal(row.notice.data.updateError, "The update was interrupted. Try again.");
+    await box.known();
+    write(path.join(box.codex.root, "codex-update-to"), "2.0.0");
+    await box.ask(updates + "/" + provider);
+    const done = await until(async () => {
+      const bell = (await box.ask("kuvo/notices", "GET")).value;
+      return bell.notices.find(entry => entry.notice.data?.updateState === "updated");
+    }, "Retrying the interrupted update never settled.");
+    assert.equal(done.id, row.id);
+    assert.equal(done.notice.data.action, undefined);
+  }));
+
+test("an interrupted update already installed settles to Updated on restart", { skip: boxBinary().typescript, timeout: 90000 }, () =>
+  withPrograms({ installed: "2.0.0", latest: "2.0.0", prepare: codex => {
+    write(path.join(codex.home, "agents", "update-notices.json"), JSON.stringify({
+      versions: { codex: "1.0.0" },
+      notices: [{ id: "codex-available-2.0.0", program: "codex", name: "Codex",
+        kind: "available", version: "2.0.0", from: "1.0.0", at: 1,
+        provider, updates: true, progress: { state: "updating" } }],
+    }));
+  } }, async box => {
+    const row = await until(async () => {
+      const bell = (await box.ask("kuvo/notices", "GET")).value;
+      return bell.notices.find(entry => entry.notice.data?.updateState === "updated");
+    }, "The installed version did not settle the interrupted update.");
+    assert.equal(row.notice.data.notice, "codex-available-2.0.0");
+    assert.equal(row.notice.data.action, undefined);
   }));
 
 test("an update waits for the turns of its program under way, and a second ask doesn't start it early", { skip: skip || (!boxBinary().typescript && "The Rust box installs updates side by side without waiting for running turns."), timeout: 90000 }, () =>
@@ -299,7 +422,7 @@ test("a bot's reply is system-only, but an agent update is news for the bell", {
     const { computerID, computerName, ...data } = update.notice.data;
     assert.ok(computerID && computerName, "The update did not name its computer.");
     assert.equal(update.notice.subtitle, computerName);
-    assert.deepEqual(data, { notice: "codex-available-2.0.0", pending: "1", service: "codex", provider, version: "2.0.0", from: "1.0.0", update: "available", action: "update" });
+    assert.deepEqual(data, { notice: "codex-available-2.0.0", pending: "1", service: "codex", provider, version: "2.0.0", from: "1.0.0", update: "available", updateState: "available", updateLabel: "Update", action: "update" });
     const line = await openLine(box.listener, "", "kuvo/setup/notices/events", headers, 30000);
     try {
       assert.equal(line.status, 200);
@@ -403,7 +526,7 @@ test("update notices are shared, seen without removal, dismissed individually an
   assert.equal(pending.length, 1, local.text);
   assert.deepEqual(pending[0].notice.data, {
     notice: id, pending: "1", provider, service: "codex", version: "2.0.0",
-    update: "available", action: "update", from: "1.0.0", computerID: peer, computerName: "Lab",
+    update: "available", updateState: "available", updateLabel: "Update", action: "update", from: "1.0.0", computerID: peer, computerName: "Lab",
   });
   assert.equal(pending[0].notice.subtitle, "Lab");
   assert.equal(pending[0].notice.title, "Codex 2.0.0 is available");
@@ -537,7 +660,7 @@ test("update notices, off: a newer version is available with Update, once, also 
         "The real update decision was not in the bell feed.");
       assert.deepEqual({ ...row.notice.data, computerID: "<id>", computerName: "<name>" }, {
         notice: notice.id, pending: "1", service: "codex", provider, version: "2.0.0",
-        update: "available", action: "update", from: "1.0.0", computerID: "<id>", computerName: "<name>",
+        update: "available", updateState: "available", updateLabel: "Update", action: "update", from: "1.0.0", computerID: "<id>", computerName: "<name>",
       });
     }
     // Read again, and after the box starts again: still the one.
@@ -611,7 +734,7 @@ test("an agent that updated itself is news for the bell, but not a system notifi
     const { computerID, computerName, ...data } = told.notice.data;
     assert.ok(computerID && computerName, "The update did not name its computer.");
     assert.equal(told.notice.subtitle, computerName);
-    assert.deepEqual(data, { notice: "codex-updated-2.0.0", pending: "1", from: "1.0.0", service: "codex", provider, version: "2.0.0", update: "updated", system: "0" });
+    assert.deepEqual(data, { notice: "codex-updated-2.0.0", pending: "1", from: "1.0.0", service: "codex", provider, version: "2.0.0", update: "updated", updateState: "updated", system: "0" });
   }));
 
 test("the agents' events reach a client following them on the line: an update said as it starts and as it ends", { skip, timeout: 90000 }, () =>
@@ -855,7 +978,7 @@ test("OpenCode installs and updates through Accounts, independently of a Kuvo re
   const archive = (version) => {
     const source = path.join(box.root, "fixture", version);
     const executable = path.join(source, "package", "bin", "opencode");
-    write(executable, `#!/bin/sh\n[ "$1" = --version ] || exit 2\nprintf '%s\\n' '${version}'\n`, { mode: 0o700 });
+    write(executable, `#!/bin/sh\n[ "$1" = --version ] || exit 2\nprintf '%s\\n' '${version === "2.4.4" ? "opencode v2.4.4" : version}'\n`, { mode: 0o700 });
     return execFileSync("tar", ["-czf", "-", "-C", source, "package"]);
   };
   const releases = new Map(["2.2.6", "2.4.3", "2.4.4", "2.4.5"].map(version => [version, archive(version)]));
