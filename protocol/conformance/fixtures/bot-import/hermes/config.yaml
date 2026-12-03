@@ -1,0 +1,7 @@
+mcp_servers:
+  garden:
+    command: notes-mcp
+    env:
+      GARDEN_TOKEN: fixture-only-secret-92
+platforms:
+  telegram: {}
