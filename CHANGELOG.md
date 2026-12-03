@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Wake-ups and watches recover their schedules and pending alerts after a restart; a canceled wake-up stays canceled and a due wake-up is not queued twice.
+
 - Queued message edits and Send Now survive interrupted saves. A message whose delivery cannot be confirmed stays available for you to send again instead of being sent twice on its own.
 
 - Computers supplies one setup-wide update state, actual system types, the last time away computers were seen, and the conversations and bots at work there.
