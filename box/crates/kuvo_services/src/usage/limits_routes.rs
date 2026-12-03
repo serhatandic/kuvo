@@ -133,7 +133,7 @@ pub fn register_refresh<F, Fut, V, Checked>(
                             [
                                 trail.current.resets_at,
                                 trail.current.age_deadline(),
-                                Some(trail.current.read.saturating_add(FRESH_WINDOW_MS + 1)),
+                                Some(trail.current.fresh_until()),
                             ]
                             .into_iter()
                             .flatten()
@@ -153,7 +153,7 @@ pub fn register_refresh<F, Fut, V, Checked>(
                                         [
                                             window.resets_at,
                                             window.age_deadline(),
-                                            Some(window.read.saturating_add(FRESH_WINDOW_MS + 1)),
+                                            Some(window.fresh_until()),
                                         ]
                                         .into_iter()
                                         .flatten()
@@ -331,7 +331,10 @@ where
 {
     use std::sync::atomic::Ordering::Relaxed;
     let at = now();
-    if !manual && at.saturating_sub(service.last_refresh.load(Relaxed)) < 600_000 {
+    if !manual
+        && at.saturating_sub(service.last_refresh.load(Relaxed))
+            < super::super::readings::REFRESH_INTERVAL_MS
+    {
         return false;
     }
     if let Ok(guard) = service.refreshing.clone().try_lock_owned() {

@@ -100,6 +100,8 @@ pub const DEFAULT_RELAY: &str = "wss://link.kuvo.run";
 pub const ANALYTICS_FEATURE: &str = kuvo_peers::setup_lists::SETUP_ANALYTICS;
 /// What a computer whose release reads the setup's instructions for every session says it answers.
 pub const INSTRUCTIONS_FEATURE: &str = actor::instructions::FEATURE;
+/// What a computer that shares its What’s New record says it answers.
+pub const WHATS_NEW_FEATURE: &str = kuvo_peers::setup_lists::SETUP_WHATS_NEW;
 pub use routes::{PERSONALITY_EXCHANGE, RecordEditAnswer, RecordEditCall, RecordEditFuture, RecordEdits};
 
 pub use preferences::{project_app_personalities, project_kit_personalities};

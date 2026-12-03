@@ -91,6 +91,28 @@ describe("Codex's account and models", { skip }, () => {
     }, (codex) => write(path.join(codex.root, "codex-refuses-initialize"), ""));
   });
 
+  test("a temporary model-list failure drops the old list and confirms a new list on retry", { timeout: 60000, skip: boxBinary().typescript }, async () => {
+    await withCodex({}, async codex => {
+      assert.deepEqual(ids(await listed(codex.listener, passive)), ["gpt-test", "gpt-mini"]);
+      const gate = path.join(codex.root, "codex-refuses-models");
+      // Its own cache may still contain the previous list after the app-server has stopped.
+      write(path.join(codex.root, ".codex", "models_cache.json"), JSON.stringify({
+        models: [{slug: "old-native-model", display_name: "Old native model", visibility: "list"}],
+      }));
+      write(gate, "");
+      const unknown = await listed(codex.listener, picker);
+      assert.deepEqual(ids(unknown), []);
+      assert.deepEqual(unknown.unavailable, [{id: provider}]);
+      assert.equal(unknown.note, "Loading models…");
+      assert.deepEqual(ids(await listed(codex.listener, passive)), [], "A passive read must not revive the old list");
+      await codex.stop();
+      await codex.start();
+      assert.deepEqual(ids(await listed(codex.listener, passive)), [], "A restart must not revive the native cache");
+      fs.rmSync(gate);
+      assert.deepEqual(ids(await listed(codex.listener, passive)), ["gpt-test", "gpt-mini"]);
+    });
+  });
+
   // A real turn is what starts the app-server. The picker then reads its catalog.
   const modelSession = "ses_codex_catalog";
   const startForModels = async codex => {
@@ -465,6 +487,49 @@ describe("Codex as its own installer lays it out", { skip: skip || (process.plat
       codex.seed(id, { directory: folder });
     });
   });
+});
+
+// A running turn keeps its confirmed rows in SQLite's WAL. Reopening the
+// database or losing the resident must not lose them; the end of a turn can
+// checkpoint the accumulated changes rather than every small saved step.
+test("confirmed running tool steps survive a resident crash without per-step checkpoints", { timeout: 60000, skip: skip || boxBinary().typescript }, async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const id = "ses_checkpoint_progress";
+  const codex = await scriptedCodex();
+  try {
+    const project = path.join(codex.root, "project");
+    fs.mkdirSync(project);
+    codex.seed(id, { directory: project });
+    const dbPath = path.join(codex.home, "agents/sessions", id, "messages-v1.sqlite");
+    const tool = n => item("item/completed", { type: "commandExecution", id: "cmd"+n, command: "echo fixture", status: "completed", exitCode: 0, aggregatedOutput: "step "+n });
+    const plan = [];
+    for (let n=0; n<5; n++) plan.push({ until: "go"+n }, tool(n));
+    plan.push({ until: "end" });
+    codex.script("progress", plan);
+    await codex.start();
+    await codex.prompt(id, "progress");
+    await until(() => fs.existsSync(dbPath), "the prompt was not saved");
+    const saved = () => {
+      let db;
+      try {
+        db = new DatabaseSync(dbPath, { readOnly: true });
+        return db.prepare("SELECT body FROM message ORDER BY position").all().map(row => JSON.parse(row.body));
+      } catch { return []; }
+      finally { db?.close(); }
+    };
+    const finished = n => saved().some(row => row.content?.some(part => part.id === "cmd"+n && part.state?.status === "completed"));
+    // First save initializes the database, which is published separately.
+    codex.go("go0");
+    await until(() => finished(0), "first completed tool was not durable");
+    const before = fs.readFileSync(dbPath);
+    for (let n=1; n<5; n++) {
+      codex.go("go"+n);
+      await until(() => finished(n), "completed tool was not durable");
+    }
+    assert.ok(fs.readFileSync(dbPath).equals(before), "each progress write checkpointed the whole changed page set");
+    await codex.crash();
+    for (let n=0; n<5; n++) assert.ok(finished(n), "lost a confirmed tool step after resident crash");
+  } finally { await codex.close(); }
 });
 
 describe("Codex's turns", { skip }, () => {

@@ -9,9 +9,9 @@ The box installs the pinned @opencode/cli binary separately. Its license is
 included below.
 
 
-OpenUsage (provider icons)
+OpenUsage (provider icons and usage readers)
 https://github.com/robinebers/openusage
-Provider icons in gpui/assets/marks, unchanged.
+Provider icons in gpui/assets/marks, unchanged; provider usage mapping and refresh logic adapted in box/crates/kuvo_services/src/usage and Codex window selection in box/crates/kuvo_agents/src/codex.rs.
 
 MIT License
 

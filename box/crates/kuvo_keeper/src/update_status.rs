@@ -290,6 +290,16 @@ fn append_event(home: &Home, event: &Value) -> io::Result<()> {
     files::append_staged_line(&path, length, &line)
 }
 
+/// The release this computer has prepared and waits to switch to with the others, where one
+/// is: newer than `running`, the release it runs, and not one whose trial failed here.
+pub fn switch_waiting(home: &Home, running: &str) -> io::Result<Option<String>> {
+    let ready = crate::read_state::<crate::manifest::ReleaseRef>(&home.run().join("fleet-ready.json"))?;
+    // (One whose trial failed here isn't waited for: this computer went back and stays.)
+    Ok(ready.filter(|ready| trial_failure(home, &ready.version, &ready.sha256).is_none()).map(|ready| ready.version).filter(|ready| {
+        matches!((version_order(ready), version_order(running)), (Some(ready), Some(running)) if ready > running)
+    }))
+}
+
 /// The version of the selected release, not the previous working release on trial.
 pub fn version(home: &Home) -> io::Result<Option<String>> {
     if let Some(target) = Release::read(&home.root().join(SELECTOR))? {

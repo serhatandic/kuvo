@@ -179,7 +179,7 @@ impl SessionStore {
                     };
                     // An interrupted edit owns a rollback tree even if it is
                     // older than the ordinary seven-day history.
-                    if entry.path().join(edit_resend::JOURNAL).exists() {
+                    if edit_resend::pending(&entry.path()) {
                         return Err(io::Error::new(
                             ErrorKind::WouldBlock,
                             "A message edit is awaiting recovery.",
@@ -510,6 +510,18 @@ impl SessionStore {
         .await?
     }
 
+    /// Read a saved agent slot without preparing or resuming its conversation.
+    pub async fn saved_state(&self, id: &str, provider: &str) -> io::Result<Option<VendorState>> {
+        let Some(folder) = self.folder(id) else { return Ok(None) };
+        let id = id.to_owned();
+        let provider = crate::accounts::Provider::slot(provider);
+        tokio::task::spawn_blocking(move || {
+            let Some(header) = read_header(&folder, &id)? else { return Ok(None) };
+            let agent = read_agent(&folder)?;
+            Ok(Some(slot_state(&folder, &header, &agent, &provider)?))
+        }).await?
+    }
+
     pub async fn context(&self, id: &str, provider: &str) -> io::Result<Option<SessionContext>> {
         self.prepare(id).await;
         let Some(folder) = self.folder(id) else {
@@ -609,7 +621,7 @@ impl SessionStore {
                 close_ended_thinking(message);
                 crate::codex::read_kept_reply(message);
             }
-            if folder.join(edit_resend::JOURNAL).exists() {
+            if edit_resend::pending(&folder) {
                 return Err(io::Error::new(
                     ErrorKind::WouldBlock,
                     "A message edit is being settled.",
@@ -750,8 +762,24 @@ impl SessionStore {
         self.write_rows(id, rows).await
     }
 
+    /// Intermediate rows have the same FULL-synchronous commit, but the next
+    /// write can share their WAL checkpoint rather than rewriting the main file.
+    pub(crate) async fn write_turn_progress(&self, id: &str, rows: Vec<Value>) -> io::Result<bool> {
+        self.prepare(id).await;
+        self.write_rows_with_checkpoint(id, rows, true).await
+    }
+
     /// `write_messages`, as a repair writes them: without repairing first.
-    pub(crate) async fn write_rows(&self, id: &str, mut rows: Vec<Value>) -> io::Result<bool> {
+    pub(crate) async fn write_rows(&self, id: &str, rows: Vec<Value>) -> io::Result<bool> {
+        self.write_rows_with_checkpoint(id, rows, false).await
+    }
+
+    async fn write_rows_with_checkpoint(
+        &self,
+        id: &str,
+        mut rows: Vec<Value>,
+        defer_checkpoint: bool,
+    ) -> io::Result<bool> {
         let attachments = self.attachments();
         let session = id.to_owned();
         let written = self.mutate_existing(id, move |folder| {
@@ -764,6 +792,7 @@ impl SessionStore {
                 folder,
                 rows,
                 attachments.as_deref().map(|path| (path, session.as_str())),
+                defer_checkpoint,
             )
         })
         .await?;
@@ -871,7 +900,7 @@ impl SessionStore {
             if read_header(&folder, &id)?.is_none() {
                 return Ok(None);
             }
-            if !editing && folder.join(edit_resend::JOURNAL).exists() {
+            if !editing && edit_resend::pending(&folder) {
                 return Err(io::Error::new(
                     ErrorKind::WouldBlock,
                     "A message edit is being settled.",
@@ -1470,7 +1499,7 @@ fn open_transcript(file: &Path) -> io::Result<rusqlite::Connection> {
 }
 
 fn write_messages(folder: &Path, rows: Vec<Value>) -> io::Result<()> {
-    write_messages_retaining(folder, rows, None)
+    write_messages_retaining(folder, rows, None, false)
 }
 
 /// The transcript row `row` of the conversation kept in `folder`, as saved.
@@ -1502,6 +1531,7 @@ fn write_messages_retaining(
     folder: &Path,
     rows: Vec<Value>,
     pictures: Option<(&Path, &str)>,
+    defer_checkpoint: bool,
 ) -> io::Result<()> {
     let destination = folder.join(TRANSCRIPT);
     // Seed a staging database when adopting a legacy array. An interrupted
@@ -1515,6 +1545,16 @@ fn write_messages_retaining(
     let mut db = open_transcript(&file)?;
     db.pragma_update(None, "synchronous", "FULL")
         .map_err(io::Error::other)?;
+    if defer_checkpoint && staging.is_none() {
+        // Each acknowledged transaction is synced in the WAL; SQLite still
+        // auto-checkpoints after its normal page threshold. The end of a turn,
+        // recovery, and other writers retain the usual last-close checkpoint.
+        // No connection or reader lease is held between writes or across moves.
+        db.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        ).map_err(io::Error::other)?;
+    }
     let transaction = db.transaction().map_err(io::Error::other)?;
     let legacy_changed = if staging.is_some() {
         import_legacy(folder, &transaction, pictures)?
@@ -1688,7 +1728,7 @@ fn adopt_legacy(
         return Ok(false);
     }
     if !folder.join(TRANSCRIPT).try_exists()? {
-        write_messages_retaining(folder, vec![], attachments.map(|path| (path, id)))?;
+        write_messages_retaining(folder, vec![], attachments.map(|path| (path, id)), false)?;
     }
     Ok(true)
 }

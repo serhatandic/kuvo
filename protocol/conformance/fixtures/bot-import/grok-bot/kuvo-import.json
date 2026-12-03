@@ -1,0 +1,58 @@
+{
+  "format": "kuvo-bot-import",
+  "version": 1,
+  "sourceId": "garden-test-account",
+  "agents": [
+    {
+      "key": "grok-one",
+      "name": "Grok Garden",
+      "instructions": "Review garden notes.",
+      "memories": [
+        "The garden is watered on Tuesdays."
+      ],
+      "routines": [
+        {
+          "key": "r-one",
+          "name": "Garden round",
+          "instruction": "Review garden notes each hour.",
+          "active": true,
+          "timezone": "UTC",
+          "schedule": {
+            "kind": "interval",
+            "amount": 1,
+            "unit": "hours",
+            "anchorAt": "2026-11-17T00:00:00Z"
+          }
+        }
+      ],
+      "mcpServers": [
+        {
+          "id": "mcp-garden",
+          "name": "garden",
+          "transport": "stdio",
+          "enabled": true,
+          "command": "notes-mcp",
+          "args": [],
+          "env": [
+            {
+              "key": "GARDEN_TOKEN",
+              "value": ""
+            }
+          ],
+          "envPassthrough": [],
+          "workingDirectory": "",
+          "url": "",
+          "headers": []
+        }
+      ],
+      "channels": [
+        {
+          "name": "Garden chat"
+        }
+      ],
+      "secretNames": [
+        "GARDEN_TOKEN"
+      ]
+    }
+  ]
+}

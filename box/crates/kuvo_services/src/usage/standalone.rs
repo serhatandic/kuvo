@@ -5,7 +5,9 @@ use super::{
     engine_readers::{claims, date, fingerprint, grok, number, title, window},
     grok_native,
     limits::{Account, Provider, Service, now},
-    plan_facts::{Amount, Balance, Extra, Facts, Problem, ProblemKind, Unit, free_plan},
+    plan_facts::{
+        Amount, Balance, Extra, Facts, Problem, ProblemKind, ProblemReason, Unit, free_plan,
+    },
     readings::Window,
 };
 use kuvo_agents::accounts::{Account as AgentAccount, Accounts, AgentKind};
@@ -96,6 +98,8 @@ struct CursorSignIn {
     until: u64,
     refused: bool,
     held: u64,
+    plan_info: Option<Value>,
+    plan_at: u64,
 }
 #[derive(Default)]
 struct GoogleSignIn {
@@ -104,6 +108,8 @@ struct GoogleSignIn {
     until: u64,
     refusals: Refusals,
     held: BTreeMap<String, u64>,
+    plan_body: Option<Value>,
+    plan_at: u64,
 }
 impl GoogleSignIn {
     fn hold(&mut self, url: &str, until: u64) {
@@ -138,6 +144,7 @@ enum Credential {
     },
     Cursor {
         key: String,
+        expires_at: Option<u64>,
     },
     Antigravity {
         credential: Option<Google>,
@@ -159,23 +166,25 @@ fn cursor_key(
     folder: &Path,
     own: bool,
     env: &Environment,
-    at: u64,
-) -> std::io::Result<Option<String>> {
+    _at: u64,
+) -> std::io::Result<Option<CursorKey>> {
     if own
         && let Some(value) = env_value(Platform::current(), env, "CURSOR_API_KEY")
             .and_then(OsStr::to_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
     {
-        return Ok(Some(value.into()));
+        return Ok(Some(CursorKey {
+            api_key: value.into(),
+            api_key_expires_at_ms: None,
+        }));
     }
     let Some(bytes) = kuvo_store::files::read(&folder.join("auth.json"))? else {
         return Ok(None);
     };
-    let saved: CursorKey = serde_json::from_slice(&bytes)?;
-    Ok((saved.api_key_expires_at_ms.is_none_or(|end| end >= at)
-        && !saved.api_key.trim().is_empty())
-    .then(|| saved.api_key.trim().to_owned()))
+    let mut saved: CursorKey = serde_json::from_slice(&bytes)?;
+    saved.api_key = saved.api_key.trim().to_owned();
+    Ok((!saved.api_key.is_empty()).then_some(saved))
 }
 fn google(folder: &Path) -> std::io::Result<Option<Google>> {
     let Some(raw) = read_json(&folder.join("profile/antigravity-acp/acp_token.json"))? else {
@@ -301,8 +310,8 @@ impl Readers {
             antigravity: Default::default(),
         })
     }
-    /// Google's plans are read only with the switch on (`limits::ANTIGRAVITY_PLAN_LIMITS`), and
-    /// an isolated test only with its own loopback stand-in.
+    /// Antigravity's account is read in production; an isolated test only
+    /// reads its own loopback stand-in.
     fn reads_google(&self, service: &Service) -> bool {
         service.reads(&Provider::Antigravity) && (!self.isolated || self.fixture.is_some())
     }
@@ -356,16 +365,24 @@ impl Readers {
                 };
                 (
                     Provider::Cursor,
-                    sign_mark(&key),
+                    sign_mark(&key.api_key),
                     None,
                     None,
-                    Credential::Cursor { key },
+                    Credential::Cursor {
+                        key: key.api_key,
+                        expires_at: key.api_key_expires_at_ms,
+                    },
                 )
             }
             AgentKind::Antigravity if with_google => {
                 let folder = managed.unwrap_or_else(|| self.root.join("antigravity"));
                 let profile = folder.join("profile");
-                let credential = google(&folder)?;
+                let marker = read_json(&profile.join("antigravity-acp/kuvo-sign-in.json"))?;
+                let credential = if marker.is_some() {
+                    None
+                } else {
+                    google(&folder)?
+                };
                 let (mark, who) = if let Some(cred) = &credential {
                     (
                         sign_mark(&serde_json::to_string(&[
@@ -375,8 +392,7 @@ impl Readers {
                         cred.identity.clone(),
                     )
                 } else {
-                    let Some(raw) = read_json(&profile.join("antigravity-acp/kuvo-sign-in.json"))?
-                    else {
+                    let Some(raw) = marker else {
                         return Ok(None);
                     };
                     let Some(id) = str_at(&raw["id"]) else {
@@ -582,12 +598,15 @@ impl Readers {
             if selected.is_some_and(|id| id != source.account.provider) {
                 continue;
             }
-            if service.held_cursor(&source.account, at) {
+            if service.held_cursor(&source.account, at)
+                || source.account.service == Provider::Antigravity
+                    && service.held(&source.account, at)
+            {
                 continue;
             }
             if !explicit
                 && selected.is_none()
-                && service.defer_passive(&source.account, at, 10 * MINUTE)
+                && service.defer_passive(&source.account, at, super::readings::REFRESH_INTERVAL_MS)
             {
                 continue;
             }
@@ -603,13 +622,28 @@ impl Readers {
                             ProblemKind::Expired,
                             "Grok isn't signed in here now. Sign in again.",
                         )),
-                        _ => Err(problem(
-                            ProblemKind::Failed,
-                            "Grok didn't answer about its plan.",
+                        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                            Err(Problem::failed(
+                                ProblemReason::Timeout,
+                                "Grok took too long to answer about its plan. Try again.",
+                            ))
+                        }
+                        _ => Err(Problem::failed(
+                            ProblemReason::RequestRefused,
+                            "Grok didn't answer about its plan. Try again.",
                         )),
                     }
                 }
-                Credential::Cursor { key } => self.cursor_read(&source.account, key, at).await,
+                Credential::Cursor { key, expires_at } => {
+                    if expires_at.is_some_and(|end| end <= at) {
+                        Err(problem(
+                            ProblemKind::Expired,
+                            "Cursor's sign-in expired. Sign in again.",
+                        ))
+                    } else {
+                        self.cursor_read(&source.account, key, at).await
+                    }
+                }
                 Credential::Antigravity {
                     credential,
                     profile,
@@ -656,13 +690,30 @@ impl Readers {
                     )
                 }
             };
+            if source.account.service == Provider::Cursor {
+                let sign = self
+                    .cursor
+                    .lock()
+                    .await
+                    .get(&source.account.provider)
+                    .cloned();
+                if let Some(sign) = sign {
+                    let sign = sign.lock().await;
+                    if sign.mark == source.account.sign_in
+                        && sign.held > at
+                        && facts.problem.is_none()
+                    {
+                        facts.hold_until = Some(sign.held);
+                        facts.partial = true;
+                    }
+                }
+            }
             facts.checked = Some(at);
             facts.next = Some(
                 facts
-                    .problem
-                    .as_ref()
-                    .and_then(|p| p.until)
-                    .unwrap_or(at + 10 * MINUTE),
+                    .hold_until
+                    .or_else(|| facts.problem.as_ref().and_then(|p| p.until))
+                    .unwrap_or(at + super::readings::REFRESH_INTERVAL_MS),
             );
             // Recheck the admitted sign-in after the maker answered; old responses
             // must never become the new account's reading.
@@ -719,14 +770,19 @@ impl Readers {
         let response = request
             .send()
             .await
-            .map_err(|_| problem(ProblemKind::Failed, format!("Couldn't reach {maker}.")))?;
+            .map_err(|error| Problem::transport(maker, &error))?;
         let status = response.status().as_u16();
         let retry = response
             .headers()
             .get("retry-after")
             .and_then(|h| h.to_str().ok())
             .and_then(|s| super::plan_facts::retry_at(s, at));
-        let body = response.json().await.unwrap_or(Value::Null);
+        let body = response.json().await;
+        let body = if (200..300).contains(&status) {
+            body.map_err(|error| Problem::transport(maker, &error))?
+        } else {
+            body.unwrap_or(Value::Null)
+        };
         Ok((status, body, retry))
     }
 }

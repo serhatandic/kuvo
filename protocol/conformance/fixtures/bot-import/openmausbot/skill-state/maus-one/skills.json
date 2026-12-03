@@ -1,0 +1,13 @@
+{
+  "garden-notes": {
+    "name": "garden-notes",
+    "description": "Organize garden notes",
+    "enabled": true,
+    "source": "learned",
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "importedAt": "2026-11-17T00:00:00.000Z",
+    "warnings": [],
+    "skippedFiles": [],
+    "storageRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

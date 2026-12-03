@@ -118,15 +118,13 @@ impl SideChatView {
 
     /// Reads what the box offers and the conversation's model, for the chips.
     fn read_models(&mut self, cx: &mut Context<Self>) {
-        let (client, session, before) = (self.client.clone(), self.session.clone(), self.offered.clone());
+        let (client, session) = (self.client.clone(), self.session.clone());
         run(self, self.live, cx, move || {
-            let offered = client.offered_models_for_session(None, None, Some(&session)).ok().map(|offered| offered.keeping(before.as_ref()));
+            let offered = client.offered_models_for_session(None, None, Some(&session)).ok();
             let own = client.session_models(&[session.as_str()]).ok().and_then(|mut all| all.remove(&session));
             (offered, own)
         }, |this, (offered, own), cx| {
-            if offered.is_some() {
-                this.offered = offered;
-            }
+            this.offered = offered;
             if own.is_some() {
                 this.own = own;
             }
@@ -442,6 +440,8 @@ impl SideChatView {
             .accent()
             .pill()
             .disabled(!written || self.asking)
+            // (While it's asked, on Send itself: its row has no spinner, #5381.)
+            .loading(self.asking)
             .on_click(cx.listener(|this, _, _, cx| this.ask(cx)))
             .into_any_element();
         let attach = div().debug_selector(|| "side-chat-attach".into()).child(crate::composer::attach_button().on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))).into_any_element();
@@ -459,7 +459,7 @@ impl SideChatView {
                     .children(strip)
                     .child(crate::composer::field_line(self.field.clone(), [ask])),
             )
-            .child(crate::composer::row([attach], model, crate::composer::status_slot(self.asking, None, cx)))
+            .child(crate::composer::row([attach], model, None))
             .into_any_element()
     }
 }

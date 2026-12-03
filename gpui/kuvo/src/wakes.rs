@@ -128,6 +128,10 @@ pub(crate) struct Source {
     pub now: Option<f64>,
 }
 
+/// The room a group's icon takes, and as much before each of its rows' words, so they start on
+/// one line: as wide as the card's other rows' icons.
+const MARK: gpui::Pixels = px(20.);
+
 /// How many rows of each group an embedded schedule shows before Show All.
 const EMBEDDED_ROWS: usize = 3;
 
@@ -211,21 +215,11 @@ impl WakeSchedule {
         self.schedule.as_ref().is_some_and(|schedule| !schedule.wakes.is_empty() || !schedule.watches.is_empty())
     }
 
-    /// Plain-word count summary for the outer popover header (e.g. "2 wake-ups · 2 watches").
-    pub(crate) fn summary_counts(&self) -> Option<String> {
+    /// How many wake-ups and watches it lists, for the card's heading (each group under it says
+    /// its own); none while it lists none.
+    pub(crate) fn total(&self) -> Option<usize> {
         let schedule = self.schedule.as_ref()?;
-        let wakes = schedule.wakes.len();
-        let watches = schedule.watches.len();
-        match (wakes, watches) {
-            (0, 0) => None,
-            (w, 0) => Some(if w == 1 { "1 wake-up".into() } else { format!("{w} wake-ups") }),
-            (0, v) => Some(if v == 1 { "1 watch".into() } else { format!("{v} watches") }),
-            (w, v) => Some(format!(
-                "{} · {}",
-                if w == 1 { "1 wake-up".into() } else { format!("{w} wake-ups") },
-                if v == 1 { "1 watch".into() } else { format!("{v} watches") },
-            )),
-        }
+        Some(schedule.wakes.len() + schedule.watches.len()).filter(|total| *total > 0)
     }
 
     fn take(&mut self, update: Followed<Schedule>, cx: &mut Context<Self>) {
@@ -297,6 +291,8 @@ impl WakeSchedule {
             .py(space::S1_5)
             .rounded(radius::NAV)
             .hover(move |s| s.bg(c.hover))
+            // (Its words start where its group's title does, after the group's icon: #5380.)
+            .child(div().flex_none().w(MARK))
             .child(
                 div()
                     .flex_1()
@@ -374,8 +370,8 @@ impl WakeSchedule {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(space::S1_5)
-                    .child(Icon::new(icon).size(IconSize::XSmall).color(icon_color))
+                    .gap(space::S2)
+                    .child(div().flex_none().w(MARK).flex().justify_center().child(Icon::new(icon).size(IconSize::XSmall).color(icon_color)))
                     .child(
                         div()
                             .flex_none()
@@ -393,9 +389,14 @@ impl WakeSchedule {
                             .child(format!("· {subtitle}")),
                     ),
             )
+            // (Its count over its rows' ×, centred on them.)
             .child(
                 div()
+                    .debug_selector(move || format!("{selector}-count"))
                     .flex_none()
+                    .w(ButtonSize::Small.height())
+                    .flex()
+                    .justify_center()
                     .text_ui(TypeSize::Caption)
                     .text_color(c.text_faint)
                     .child(count.to_string()),

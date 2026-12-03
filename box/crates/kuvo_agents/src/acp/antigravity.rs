@@ -236,6 +236,8 @@ impl Antigravity {
             name: String,
             #[serde(default)]
             efforts: Vec<String>,
+            #[serde(default)]
+            effort: Option<String>,
         }
         let saved: Saved = serde_json::from_slice(&std::fs::read(self.models_file()).ok()?).ok()?;
         let models = saved.models.into_iter().map(|model| {
@@ -243,7 +245,7 @@ impl Antigravity {
                 id: model.value,
                 name: model.name,
                 efforts: model.efforts,
-                effort: None,
+                effort: model.effort,
             };
             (!listed.id.is_empty()).then_some(listed)
         });
@@ -258,7 +260,7 @@ impl Antigravity {
 
     /// Keeps the models and each model's thinking levels a session offered, for the sign-in it
     /// ran with: whether it listed them.
-    fn save_models(&self, setup: &Setup, credential: Option<&str>) -> bool {
+    fn save_models(&self, setup: &Setup, credential: Option<&str>, fresh: bool) -> bool {
         let (Some(credential), Some(now)) = (credential, self.credential()) else {
             return false;
         };
@@ -294,12 +296,24 @@ impl Antigravity {
             return false;
         }
         let efforts = model_efforts(setup, &flat);
+        // Only a new session tells the default. A resumed session may have a picked level.
+        let previous = self.saved_models();
+        let current = option.and_then(|option| option["currentValue"].as_str());
+        let default = setup.option("thought_level", "thought_level")
+            .and_then(|option| option["currentValue"].as_str())
+            .filter(|effort| !effort.is_empty());
         let models: Vec<Value> = flat
             .iter()
             .map(|(value, name)| {
                 let mut entry = json!({"value": value, "name": name});
                 if let Some(levels) = efforts.get(value) {
                     entry["efforts"] = json!(levels);
+                }
+                let prior = previous.as_ref().and_then(|catalog| catalog.models.iter().find(|model| &model.id == value))
+                    .and_then(|model| model.effort.as_deref());
+                let effort = if fresh && current == Some(value.as_str()) { default.or(prior) } else { prior };
+                if let Some(effort) = effort {
+                    entry["effort"] = json!(effort);
                 }
                 entry
             })
@@ -456,7 +470,7 @@ impl Antigravity {
             kuvo_store::files::write_atomic(&self.sign_in_file(), saved.to_string().as_bytes())?;
             // (Google's earlier agent's sign-in is behind it now.)
             let _ = std::fs::remove_file(self.token_file());
-            self.save_models(&Setup::read(&setup), Some(&local::fingerprint(&id)));
+            self.save_models(&Setup::read(&setup), Some(&local::fingerprint(&id)), true);
             Ok(())
         }
         .await;
@@ -954,14 +968,19 @@ impl Flavour for Antigravity {
         Box::pin(async move {
             if model != local::DEFAULT_MODEL && setup.get("kuvoModel") != model {
                 let params = json!({"sessionId": session, "configId": "model", "value": model});
-                rpc.request(
+                let response = rpc.request(
                     "session/set_config_option",
                     Some(params),
                     Some(Duration::from_secs(30)),
                 )
                 .await?;
+                // The chosen model may have a different default. The ACP response tells
+                // its current options before Kuvo changes any effort.
+                if response["configOptions"].is_array() {
+                    setup.set("configOptions", response["configOptions"].clone());
+                }
                 setup.set("kuvoModel", model);
-                self.save_models(setup, credential);
+                self.save_models(setup, credential, setup.get("kuvoFresh") == true);
             }
             // Its thinking level: the one picked, set once as the conversation starts (set later,
             // it would drop what it has cached of the conversation).
@@ -1094,7 +1113,7 @@ impl Flavour for Antigravity {
     }
 
     fn note_setup(&self, setup: &Setup, credential: Option<&str>) {
-        self.save_models(setup, credential);
+        self.save_models(setup, credential, setup.get("kuvoFresh") == true);
     }
 
     fn record_brain(&self) -> Option<PathBuf> {

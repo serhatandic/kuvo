@@ -199,9 +199,9 @@ pub fn seed_routine(folder: &Path, routine: &super::catalog::Routine, now_second
     let letters = hex::encode(random);
     let summaries = folder.join("summaries");
     fs::create_dir_all(&summaries)?;
-    fs::write(summaries.join(&letters), &routine.title)?;
+    kuvo_store::files::write_atomic(&summaries.join(&letters), routine.title.as_bytes())?;
     fs::create_dir_all(folder.join("wakes"))?;
-    fs::write(folder.join("wakes").join(format!("{due}-{letters}-{}", routine.every)), &routine.note)
+    kuvo_store::files::write_atomic(&folder.join("wakes").join(format!("{due}-{letters}-{}", routine.every)), routine.note.as_bytes())
 }
 
 pub fn valid_request_id(s: &str) -> bool {

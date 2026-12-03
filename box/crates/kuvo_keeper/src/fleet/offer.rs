@@ -61,7 +61,7 @@ pub(super) fn folders(home: &Home, version: &str) -> Vec<(PathBuf, Option<super:
         .collect()
 }
 
-pub(super) fn latest(home: &Home, key: &str) -> Option<Candidate> {
+pub(super) fn latest(home: &Home, key: &[String]) -> Option<Candidate> {
     let root = root(home).ok()?;
     let release = Offers::load(&root).latest?;
     let folder = folder(&root, &release).ok()?;
@@ -82,7 +82,7 @@ pub(super) fn latest(home: &Home, key: &str) -> Option<Candidate> {
     .then_some(candidate)
 }
 
-pub(super) fn receive(home: &Home, source: &Path, key: &str) -> io::Result<()> {
+pub(super) fn receive(home: &Home, source: &Path, key: &[String]) -> io::Result<()> {
     let bytes = staging::read_release(&source.join("boxes.json"), staging::MAX_ENVELOPE)?;
     let candidate = Candidate::verify(String::from_utf8(bytes).map_err(io::Error::other)?, key)?;
     take(home, key, &candidate, |candidate| {
@@ -94,7 +94,7 @@ pub(super) fn receive(home: &Home, source: &Path, key: &str) -> io::Result<()> {
 /// A signed release kept as an offer, with its pack (`archive`, read only if it's one to keep).
 pub(super) fn take(
     home: &Home,
-    key: &str,
+    key: &[String],
     candidate: &Candidate,
     archive: impl FnOnce(&Candidate) -> io::Result<Vec<u8>>,
 ) -> io::Result<()> {

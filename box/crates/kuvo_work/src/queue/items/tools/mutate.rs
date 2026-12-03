@@ -109,7 +109,7 @@ impl Writer {
             let _guard = guard;
             let now = Timestamp::now().as_millisecond();
             let (all, compaction) = writer.changes(now)?;
-            if let Some(answer) = operation.as_deref().and_then(|operation| receipt::kept_answer(&all, operation)) {
+            if let Some(answer) = operation.as_deref().map(|operation| receipt::kept_answer(&writer.store, &all, operation)).transpose()?.flatten() {
                 compaction.finish(&writer, now)?;
                 return Ok(answer);
             }
@@ -334,7 +334,7 @@ impl Writer {
             let (all, compaction) = writer.changes(now)?;
             if let Some(answer) = operation
                 .as_deref()
-                .and_then(|operation| receipt::kept_answer(&all, operation))
+                .map(|operation| receipt::kept_answer(&writer.store, &all, operation)).transpose()?.flatten()
             {
                 compaction.finish(&writer, now)?;
                 return Ok(answer);
@@ -445,7 +445,7 @@ impl Writer {
             let (all, compaction) = writer.changes(now)?;
             if let Some(kept) = operation
                 .as_deref()
-                .and_then(|operation| receipt::kept(&all, operation))
+                .map(|operation| receipt::kept(&writer.store, &all, operation)).transpose()?.flatten()
             {
                 compaction.finish(&writer, now)?;
                 return Ok(AgentAdd::Replay(kept));
@@ -524,8 +524,8 @@ impl Writer {
             }
             let mut document = docs.remove(&owner).expect("new item's queue");
             document.items.push(row);
-            document.save(&writer.store).map_err(storage_refusal)?;
             published.commit();
+            document.save(&writer.store).map_err(storage_refusal)?;
             for document in docs.into_values() {
                 document.save(&writer.store).map_err(storage_refusal)?;
             }
@@ -592,8 +592,9 @@ pub(super) fn fields(
             let mut note = json!({"at":now,"by":actor,"text":note.trim()});
             if let Some(reply) = args.get("reply_to").filter(|said| !said.is_null()) {
                 // (By the note's number, as queue_read lists them; a reply answers a note, never a reply.)
+                super::super::notes::identify_row(row);
                 let notes = store::array(row.get("notes"));
-                let answered = reply.as_u64().and_then(|number| notes.get((number as usize).checked_sub(1)?))
+                let answered = reply.as_u64().and_then(|number| notes.iter().find(|note| note["number"].as_u64() == Some(number)))
                     .filter(|answered| answered.get("replyTo").is_none())
                     .ok_or_else(|| bad("reply_to names a note by its number in queue_read, and a reply can't be answered."))?;
                 note["replyTo"] = answered["at"].clone();

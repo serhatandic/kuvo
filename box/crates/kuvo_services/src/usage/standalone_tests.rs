@@ -81,10 +81,10 @@ mod parity_corpus {
                 .map(|w| (w.id.as_str(), w.used))
                 .collect::<Vec<_>>(),
             [
-                ("gemini-5h", 0.25),
+                ("gemini-5h", 0.246),
                 ("gemini-weekly", 1.0),
-                ("3p-5h", 0.25),
-                ("3p-weekly", 0.25)
+                ("3p-5h", 0.246),
+                ("3p-weekly", 0.246)
             ]
         );
         assert!(antigravity_summary(&[json!({})], 0).is_none());
@@ -243,7 +243,10 @@ async fn a_grok_refusal_pauses_passive_reads_only_until_the_next_read_is_due() {
             Some(Facts {
                 checked: Some(at),
                 next: Some(at + every),
-                problem: Some(Problem::new(ProblemKind::Expired, "Fixture sign-in refused")),
+                problem: Some(Problem::new(
+                    ProblemKind::Expired,
+                    "Fixture sign-in refused",
+                )),
                 ..Default::default()
             }),
             at,

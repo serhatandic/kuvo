@@ -91,10 +91,10 @@ pub fn read_release(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
 }
 
 /// Verify the signed media carried by the installer before reporting its status.
-pub fn check_install_media(_home: &Home, source: &Path, key: &str) -> io::Result<()> {
+pub fn check_install_media(_home: &Home, source: &Path, key: &[String]) -> io::Result<()> {
     let checked: io::Result<()> = (|| {
         let envelope = read_release(&source.join("boxes.json"), MAX_ENVELOPE)?;
-        let signed = SignedRelease::verify(&envelope, &[key])?;
+        let signed = SignedRelease::verify(&envelope, key)?;
         if !signed.launches_rust() { return Err(damaged()); }
         let target = crate::manifest::local_target()?;
         let pack = signed.pack_for(target)?;

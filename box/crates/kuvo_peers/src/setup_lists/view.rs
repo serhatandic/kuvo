@@ -7,7 +7,8 @@ pub const SETUP_ANALYTICS: &str = "analytics";
 pub const SETUP_INSTRUCTIONS: &str = "instructions";
 pub const SETUP_QUEUE_USE: &str = "queueUse";
 pub(super) const SESSIONS_STARTING: &str = "sessions.starting";
-const SETUP_VALUES: [&str; 3] = [SETUP_ANALYTICS, SETUP_INSTRUCTIONS, SETUP_QUEUE_USE];
+pub const SETUP_WHATS_NEW: &str = "help.setup-seen";
+const SETUP_VALUES: [&str; 4] = [SETUP_ANALYTICS, SETUP_INSTRUCTIONS, SETUP_QUEUE_USE, SETUP_WHATS_NEW];
 
 #[derive(Clone)]
 pub struct View {
@@ -603,7 +604,23 @@ impl View {
         };
         list.working()
             .into_iter()
-            .map(|(id, facts)| list.work_session(id, facts, self.work_bot(id, facts)))
+             .map(|(id, facts)| {
+                let mut row = list.work_session(id, facts, self.work_bot(id, facts));
+                if let Some(work) = list.sessions.get(id) {
+                    row.agent = work.work_provider.as_deref().and_then(|provider| {
+                        if provider == kuvo_agents::custom_auto::PROVIDER {
+                            Some("Custom Auto".into())
+                        } else {
+                            kuvo_agents::accounts::Provider::of_model(provider).map(|provider| provider.kind.display_name().into())
+                        }
+                    });
+                    row.since.clone_from(&work.work_since);
+                }
+                if facts.kind == lists::Kind::Bot {
+                    row.bot_id = self.local.bots.as_ref().and_then(|bots| bots.iter().find(|(_, bot)| bot.session == *id).map(|(id, _)| id.clone()));
+                }
+                row
+            })
             .collect()
     }
 

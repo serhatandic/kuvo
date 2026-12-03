@@ -2,7 +2,7 @@
 //! hard its model thinks. The model is Models' own; the mode they start in is on Permissions.
 
 use super::*;
-use kuvo_store::new_sessions::{self as kept, NewSessions, OPENCODE, THINKING};
+use kuvo_store::new_sessions::{self as kept, OPENCODE, THINKING};
 
 /// No choice made: as the model for new sessions says.
 const AUTOMATIC: &str = "automatic";
@@ -109,8 +109,8 @@ pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refu
     let home = &ctx.settings.home;
     let chosen = |picked: &str| (picked != AUTOMATIC).then(|| picked.to_owned());
     match at["id"].as_str() {
-        Some("agent") => kept::write(home, &NewSessions { agent: chosen(picked), ..kept::read(home) }).map_err(saved),
-        Some("thinking") => kept::write(home, &NewSessions { thinking: chosen(picked), ..kept::read(home) }).map_err(saved),
+        Some("agent") => kept::change(home, |now| now.agent = chosen(picked)).map_err(saved),
+        Some("thinking") => kept::change(home, |now| now.thinking = chosen(picked)).map_err(saved),
         _ => Err(bad("That isn't something to change.")),
     }
 }

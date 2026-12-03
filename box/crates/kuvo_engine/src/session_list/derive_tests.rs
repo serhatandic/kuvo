@@ -115,7 +115,7 @@ fn header(id: &str, title: &str, directory: &str, more: Value) -> Value {
 
 /// The list as its route answers it in full, but for where it is (`at`).
 fn said(catalog: &SessionCatalog) -> Value {
-    let mut answer = catalog.0.as_ref().unwrap().answer(None);
+    let mut answer = catalog.0.as_ref().unwrap().answer(None, |_| true);
     answer.as_object_mut().unwrap().remove("at");
     answer
 }

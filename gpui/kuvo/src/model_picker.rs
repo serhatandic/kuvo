@@ -95,6 +95,7 @@ const MOST_ACCOUNTS: usize = 7;
 
 // MARK: What it offers
 
+#[derive(Clone)]
 pub enum RefreshModels {
     Offered { folder: Option<String>, session: Option<String>, side: Option<Side> },
     Defaults,
@@ -427,6 +428,7 @@ pub struct ModelPicker {
     expanded: std::collections::HashSet<SharedString>,
     /// A search on its way, dropped (and stopped, `cancel`) as a newer one starts.
     searching: Option<Task<()>>,
+    model_events: Vec<Task<()>>,
     cancel: Arc<AtomicBool>,
     /// Return (or a ⌘ number: which row) was pressed before the search was found: that row of what
     /// it finds is picked.
@@ -436,6 +438,7 @@ pub struct ModelPicker {
     notice: Option<SharedString>,
     /// Said under the list (models this app can't put the conversation on yet).
     note: Option<SharedString>,
+    catalog_note: Option<SharedString>,
     /// A star or a speed the box couldn't keep, and why.
     problem: Option<SharedString>,
     height: f32,
@@ -525,10 +528,12 @@ impl ModelPicker {
             scroll: UniformListScrollHandle::new(),
             expanded: Default::default(),
             searching: None,
+            model_events: Vec::new(),
             cancel: Arc::new(AtomicBool::new(false)),
             pick_when_found: None,
             notice: None,
             note: None,
+            catalog_note: None,
             problem: None,
             on_pick,
             reasoning: None,
@@ -601,42 +606,104 @@ impl ModelPicker {
         self
     }
 
-    /// Keep the last catalog visible while the host reads it again.
+    /// Re-read on opening, and when the box confirms a changed catalog.
     pub fn refresh_when_opened(mut self, before: Option<Offered>, scope: RefreshModels, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let Some(client) = self.client.clone() else { return self };
-        let wanted = self.current.clone();
         self.side = match &scope { RefreshModels::Offered { side, .. } => *side, RefreshModels::Defaults => None };
-        let read = cx.background_executor().spawn(async move {
-            match scope {
-                RefreshModels::Offered { folder, session, .. } => client.refresh_offered_models(wanted.as_ref(), folder.as_deref(), session.as_deref()),
-                RefreshModels::Defaults => client.models_for_defaults(true),
+        self.catalog_note = before.as_ref().and_then(|offered| offered.note.clone()).map(Into::into);
+        let wanted = self.current.clone();
+        let follow = client.streams().then(|| client.follow_model_changes());
+        self.model_events.push(cx.spawn_in(window, async move |this, cx| {
+            let mut before = before;
+            let mut refresh = true;
+            let mut wait = std::time::Duration::from_secs(1);
+            loop {
+                let (client, wanted, scope) = (client.clone(), wanted.clone(), scope.clone());
+                let offered = cx.background_executor().spawn(async move {
+                    match scope {
+                        RefreshModels::Offered { folder, session, .. } if refresh => client.refresh_offered_models(wanted.as_ref(), folder.as_deref(), session.as_deref()),
+                        RefreshModels::Offered { folder, session, .. } => client.offered_models_for_session(wanted.as_ref(), folder.as_deref(), session.as_deref()),
+                        RefreshModels::Defaults => client.models_for_defaults(refresh),
+                    }.unwrap_or_default()
+                }).await;
+                let complete = offered.is_whole();
+                if before.as_ref() != Some(&offered) {
+                    before = Some(offered.clone());
+                    if this.update_in(cx, |this, window, cx| this.take_offered(offered, window, cx)).is_err() { break; }
+                }
+                match &follow {
+                    None => {
+                        // Direct SSH has no model event stream. Re-read while the picker is open.
+                        let delay = if complete { std::time::Duration::from_secs(30) } else { wait };
+                        cx.background_executor().timer(delay).await;
+                        wait = if complete { std::time::Duration::from_secs(1) } else { (wait * 2).min(std::time::Duration::from_secs(30)) };
+                    }
+                    Some(follow) if complete => {
+                        wait = std::time::Duration::from_secs(1);
+                        if follow.updates().recv().await.is_err() { break; }
+                    }
+                    Some(follow) => {
+                        // A temporarily unavailable agent may need another read before it can send
+                        // its model-change event. A complete catalog only waits for events.
+                        let mut changed = std::pin::pin!(follow.updates().recv());
+                        let mut timer = std::pin::pin!(cx.background_executor().timer(wait));
+                        let again = std::future::poll_fn(|cx| {
+                            use std::{future::Future, task::Poll};
+                            if let Poll::Ready(received) = changed.as_mut().poll(cx) {
+                                Poll::Ready(received.is_ok())
+                            } else if timer.as_mut().poll(cx).is_ready() {
+                                Poll::Ready(true)
+                            } else {
+                                Poll::Pending
+                            }
+                        }).await;
+                        if !again { break; }
+                        wait = (wait * 2).min(std::time::Duration::from_secs(30));
+                    }
+                }
+                refresh = false;
             }
-                .map(|offered| offered.keeping(before.as_ref()))
-                .ok()
-                .filter(|offered| Some(offered) != before.as_ref())
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Some(offered) = read.await else { return };
-            this.update_in(cx, |this, window, cx| {
-                // (The side as it is now: its conversation's place may have been found meanwhile.)
-                let side = this.side;
-                let mut catalog = Catalog::new(&offered, |model| offered.scoped || side.is_none_or(|side| model.side == side));
-                catalog.unset = this.catalog.unset.clone();
-                this.replace_catalog(catalog, window, cx);
-            }).ok();
-        }).detach();
+        }));
+        self
+    }
+
+    fn take_offered(&mut self, offered: Offered, window: &mut Window, cx: &mut Context<Self>) {
+        let side = self.side;
+        self.catalog_note = offered.note.clone().map(Into::into);
+        let mut catalog = Catalog::new(&offered, |model| offered.scoped || side.is_none_or(|side| model.side == side));
+        catalog.unset = self.catalog.unset.clone();
+        self.replace_catalog(catalog, window, cx);
+    }
+
+    /// A picker with a live composer asks again when the box says its catalog changed.
+    pub fn follow_models(mut self, on_change: impl Fn(&mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Self {
+        let Some(client) = self.client.as_ref().filter(|client| client.streams()) else { return self };
+        let follow = client.follow_model_changes();
+        self.model_events.push(cx.spawn(async move |this, cx| {
+            while follow.updates().recv().await.is_ok() {
+                if this.update(cx, |_, cx| on_change(cx)).is_err() { break; }
+            }
+        }));
         self
     }
 
     pub(crate) fn replace_catalog(&mut self, catalog: Catalog, window: &mut Window, cx: &mut Context<Self>) {
-        if let Shown::Rail(at) = self.shown {
-            let rail = self.catalog.rails.get(at);
-            self.shown = Shown::Rail(rail.and_then(|rail| catalog.rails.iter().position(|entry| entry.id == rail.id)).unwrap_or(0));
-        }
+        self.follow_catalog_rail(&catalog);
         self.height = list_rows(&catalog) as f32 * ROW + 8.;
         self.catalog = Arc::new(catalog);
         self.rows.clear();
         self.run_search(self.query.clone(), window, cx);
+    }
+
+    fn follow_catalog_rail(&mut self, catalog: &Catalog) {
+        if self.catalog.rails.is_empty() && !catalog.rails.is_empty() {
+            // An empty picker opened on Starred even when there were no stars.
+            let current = self.current.as_ref().and_then(|current| catalog.position(current));
+            self.shown = Shown::Rail(current.map_or(0, |at| catalog.entries[at].rail));
+        } else if let Shown::Rail(at) = self.shown {
+            let rail = self.catalog.rails.get(at);
+            self.shown = Shown::Rail(rail.and_then(|rail| catalog.rails.iter().position(|entry| entry.id == rail.id)).unwrap_or(0));
+        }
     }
 
     /// Told each time a star changes, with your starred models as they are now.
@@ -664,15 +731,22 @@ impl ModelPicker {
     /// Its conversation found on another side than the one it opened for: that side's models, and
     /// what's said under them, while it's open. (COMPAT: only a box before conversation-scoped
     /// offerings lists another side's models.)
-    pub fn set_side(&mut self, side: Option<Side>, catalog: Catalog, note: Option<SharedString>, cx: &mut Context<Self>) {
+    pub fn set_side(&mut self, side: Option<Side>, catalog: Catalog, current: Option<ModelRef>, note: Option<SharedString>, cx: &mut Context<Self>) {
         self.side = side;
         self.note = note;
-        if let Shown::Rail(at) = self.shown {
-            let rail = self.catalog.rails.get(at);
-            self.shown = Shown::Rail(rail.and_then(|rail| catalog.rails.iter().position(|entry| entry.id == rail.id)).unwrap_or(0));
+        let current_changed = self.current != current;
+        self.current = current;
+        self.follow_catalog_rail(&catalog);
+        if current_changed && let Some(entry) = self.current.as_ref().and_then(|model| catalog.position(model)).map(|at| &catalog.entries[at]) {
+            self.shown = Shown::Rail(entry.rail);
+            let rail = &catalog.rails[entry.rail];
+            self.accounts.insert(rail.id.clone(), entry.provider.clone());
         }
         self.height = list_rows(&catalog) as f32 * ROW + 8.;
         self.catalog = Arc::new(catalog);
+        self.cancel.store(true, Ordering::Relaxed);
+        self.searching = None;
+        self.pick_when_found = None;
         if self.query.trim().is_empty() {
             self.show_list();
         } else {
@@ -1785,7 +1859,7 @@ impl Render for ModelPicker {
             .children(self.account_switch(cx))
             .child(div().relative().child(list).children(self.account_list(cx)))
             .children(self.problem.clone().map(|problem| div().px(space::S3).pb(space::S1).child(kuvo_ui::Notice::said("model-picker-problem", kuvo_ui::Tone::Warning, problem))))
-            .children(self.note.clone().map(|note| div().px(space::S3).py(space::S2).border_t_1().border_color(c.border).text_ui(TypeSize::Caption).text_color(c.text_faint).child(note)));
+            .children(self.catalog_note.clone().or_else(|| self.note.clone()).map(|note| div().px(space::S3).py(space::S2).border_t_1().border_color(c.border).text_ui(TypeSize::Caption).text_color(c.text_faint).child(note)));
         let reasoning = self.reasoning_column(cx);
         let width = RAIL + MIDDLE + if reasoning.is_some() { RIGHT } else { 0. };
         let speed = self.speed_switch(cx);

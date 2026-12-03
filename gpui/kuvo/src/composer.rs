@@ -970,33 +970,35 @@ impl Composer {
         }));
     }
 
-    /// Reads the conversation's model and what the box offers. What a side couldn't say is kept
-    /// as it said it before, and asked again in a while (PROTOCOL.md, "The models offered"); a model
-    /// whose state couldn't be read keeps what was said of it.
+    /// Reads the conversation's model and the confirmed list its box offers.
     pub fn read_models(&mut self, cx: &mut Context<Self>) {
+        self.read_models_with(false, cx);
+    }
+
+    fn read_models_with(&mut self, refresh: bool, cx: &mut Context<Self>) {
         self.reads += 1;
         let read = self.reads;
-        let (client, target, picked, before, folder) = (self.client.clone(), self.target.clone(), self.picked.clone(), self.models.offered.clone(), self.offered_in());
-        self.spawn(cx, move || models_of(&client, &target, picked.as_ref(), folder.as_deref(), before.as_ref()), move |this, (offered, said_all, state), cx| {
+        let (client, target, picked, folder) = (self.client.clone(), self.target.clone(), self.picked.clone(), self.offered_in());
+        self.spawn(cx, move || models_of(&client, &target, picked.as_ref(), folder.as_deref(), refresh), move |this, (offered, said_all, state), cx| {
             if this.reads == read {
                 this.took_models(offered, said_all, state, cx);
             }
         });
     }
 
-    /// What a read of the models said, taken: a failed part keeps what was there. `said_all`:
-    /// whether the box itself could say both sides (before what it said earlier was kept).
+    /// A read replaces the catalog; a missing state keeps the conversation's model chip.
     fn took_models(&mut self, offered: Option<Offered>, said_all: bool, state: Option<Said>, cx: &mut Context<Self>) {
         let mut said_all = said_all;
-        if let Some(offered) = offered {
-            if self.picked.is_none() {
-                self.picked = offered.starting.clone().flatten();
-            }
-            if self.models.offered.as_ref() != Some(&offered) {
-                self.catalog = None;
-            }
-            self.models.offered = Some(offered);
+        if self.picked.is_none() {
+            self.picked = offered.as_ref().and_then(|offered| offered.starting.clone().flatten());
         }
+        // The box alone confirms the list, including an incomplete answer.
+        let catalog_changed = self.models.offered != offered;
+        if catalog_changed {
+            self.catalog = None;
+            self.models.offered = offered;
+        }
+        let before_model = self.model();
         match state {
             // While a pick is on its way, what's said of another model is of the one before.
             Some(Said::Is(state)) if self.picking.as_ref().is_some_and(|picking| state.model.as_ref() != Some(picking)) => {}
@@ -1025,19 +1027,22 @@ impl Composer {
                 this.update(cx, |this, cx| this.read_models(cx)).ok();
             }));
         }
+        if catalog_changed || before_model != self.model() {
+            self.update_open_picker(cx);
+        }
         cx.notify();
     }
 
     /// What its box says of the conversation's model, handed in as a read would bring it (tests).
     #[cfg(feature = "stand-in")]
     pub fn take_state(&mut self, state: ModelState, cx: &mut Context<Self>) {
-        self.took_models(None, true, Some(Said::Is(Box::new(state))), cx);
+        self.took_models(self.models.offered.clone(), true, Some(Said::Is(Box::new(state))), cx);
     }
 
     /// Reads what the chips show at once, on this thread (shots and tests, against a stand-in).
     #[cfg(feature = "stand-in")]
     pub fn read_at_once(&mut self, cx: &mut Context<Self>) {
-        let (offered, said_all, state) = models_of(&self.client, &self.target, self.picked.as_ref(), self.offered_in().as_deref(), self.models.offered.as_ref());
+        let (offered, said_all, state) = models_of(&self.client, &self.target, self.picked.as_ref(), self.offered_in().as_deref(), false);
         self.took_models(offered, said_all, state, cx);
         match &self.target {
             Target::Session { id, place } => {
@@ -1064,10 +1069,7 @@ impl Composer {
             *was = place;
             // (Its picker offers that side's models, one open now too.)
             self.catalog = None;
-            if let Some(picker) = self.model_menu.view().and_then(|view| view.downcast::<ModelPicker>().ok()) {
-                let (catalog, note) = ((*self.catalog()).clone(), self.picker_note());
-                picker.update(cx, |picker, cx| picker.set_side(Some(Side::of(place)), catalog, note, cx));
-            }
+            self.update_open_picker(cx);
             self.read_models(cx);
         }
     }
@@ -1123,6 +1125,19 @@ impl Composer {
         let Some(picker) = self.model_menu.view().and_then(|view| view.downcast::<ModelPicker>().ok()) else { return };
         let notice = self.picker_notice();
         picker.update(cx, |picker, cx| picker.set_notice(notice, cx));
+    }
+
+    /// The open picker draws the same confirmed catalog as its composer.
+    fn update_open_picker(&mut self, cx: &mut Context<Self>) {
+        let Some(picker) = self.model_menu.view().and_then(|view| view.downcast::<ModelPicker>().ok()) else { return };
+        let side = match &self.target {
+            Target::Session { place, .. } => Some(Side::of(*place)),
+            _ => None,
+        };
+        let (catalog, note) = ((*self.catalog()).clone(), self.picker_note());
+        let current = self.model();
+        picker.update(cx, |picker, cx| picker.set_side(side, catalog, current, note, cx));
+        self.tell_picker(cx);
     }
 
     /// Picks a model (and effort) for the conversation, or for the new one.
@@ -2614,11 +2629,9 @@ impl Composer {
         let note = self.picker_note();
         let (this, kept) = (cx.entity().downgrade(), cx.entity().downgrade());
         let (current, client) = (self.model(), self.client.clone());
-        let (session, side) = match &self.target {
-            Target::Session { id, place, .. } => (Some(id.clone()), Some(Side::of(*place))),
-            _ => (None, None),
-        };
-        let (before, folder) = (self.models.offered.clone(), self.offered_in());
+        self.read_models_with(true, cx);
+        let follow = self.live && matches!(self.target, Target::New(_));
+        let refresh = cx.entity().downgrade();
         // Reasoning: the model's efforts, where it can be changed here (shown once the list is,
         // where where it runs is found after it opens).
         let reasoning: Option<crate::model_picker::OnEffort> = (!self.needs_model()).then(|| {
@@ -2644,7 +2657,7 @@ impl Composer {
             }
         });
         cx.new(|cx| {
-            ModelPicker::new(
+            let picker = ModelPicker::new(
                 catalog,
                 starred,
                 current,
@@ -2657,7 +2670,6 @@ impl Composer {
                 window,
                 cx,
             )
-            .refresh_when_opened(before, crate::model_picker::RefreshModels::Offered { folder, session, side }, window, cx)
             .reasoning(reasoning, false)
             .with_speed()
             .permissions(permissions)
@@ -2670,7 +2682,12 @@ impl Composer {
                     }
                 })
                 .ok();
-            }))
+            }));
+            if follow {
+                picker.follow_models(move |cx| { refresh.update(cx, |this, cx| this.read_models(cx)).ok(); }, cx)
+            } else {
+                picker
+            }
         })
     }
 
@@ -2725,7 +2742,14 @@ impl Composer {
     /// conversation asks first for now, where it does.
     pub fn chip_words(&self, name: String) -> crate::model_picker::ChipWords {
         let model = self.model().filter(|_| !self.needs_model());
-        let effort = model.as_ref().and_then(|model| model.variant.as_deref()).filter(|_| !self.efforts().is_empty()).map(effort_title);
+        let effort = model.as_ref().and_then(|model| {
+            if matches!(self.target, Target::Session { .. }) {
+                let effective = self.models.state.as_ref().and_then(|state| state.effective_effort.as_deref());
+                Some(effort_title(model.variant.as_deref().or(effective).filter(|level| !level.trim().is_empty()).unwrap_or("default")))
+            } else {
+                model.variant.as_deref().filter(|_| !self.efforts().is_empty()).map(effort_title)
+            }
+        });
         // (Where it asks first for now is said on the mode's chip, beside it: #5269.)
         crate::model_picker::ChipWords { provider: model.map(|model| model.provider_id), name, effort, holding: None }
     }
@@ -2843,7 +2867,8 @@ pub fn quote_chip<V: 'static>(id: (&'static str, usize), text: &str, with_reply:
 
 /// The +: the system's file picker, for files to attach (on the row under the box).
 pub fn attach_button() -> Button {
-    Button::icon_only("attach", IconName::Plus, "Attach Files").ghost().size(ButtonSize::Small)
+    // (The plus is drawn smaller in its square than the row's other marks: a size up evens them.)
+    Button::icon_only("attach", IconName::Plus, "Attach Files").ghost().size(ButtonSize::Small).icon_size(IconSize::Large)
 }
 
 /// A mode's icon, as the Mac's menu shows it (a hand, a pencil, a shield, a bolt).
@@ -2854,14 +2879,15 @@ enum Said {
     Unsaid,
 }
 
-/// What the box offers in `folder` (kept, for a side it couldn't say now, as it said before; none
-/// for a read that failed), whether it could say all of it itself, and what it says of the conversation's
-/// model (none for a new one).
-fn models_of(client: &BoxClient, target: &Target, picked: Option<&ModelRef>, folder: Option<&str>, before: Option<&Offered>) -> (Option<Offered>, bool, Option<Said>) {
+/// The box's confirmed catalog, whether it is complete, and the conversation's model.
+fn models_of(client: &BoxClient, target: &Target, picked: Option<&ModelRef>, folder: Option<&str>, refresh: bool) -> (Option<Offered>, bool, Option<Said>) {
     let session = match target { Target::Session { id, .. } => Some(id.as_str()), _ => None };
-    let offered = client.offered_models_for_session(picked, folder, session).ok();
+    let offered = if refresh {
+        client.refresh_offered_models(picked, folder, session)
+    } else {
+        client.offered_models_for_session(picked, folder, session)
+    }.ok();
     let said_all = offered.as_ref().is_some_and(Offered::is_whole);
-    let offered = offered.map(|offered| offered.keeping(before));
     let state = match target {
         Target::Session { id, .. } => Some(client.session_models(&[id.as_str()]).ok().and_then(|mut all| all.remove(id)).map_or(Said::Unsaid, |state| Said::Is(Box::new(state)))),
         Target::New(_) | Target::Group { .. } => None,
@@ -3021,8 +3047,9 @@ pub fn card(cx: &App) -> gpui::Div {
         .flex()
         .flex_col()
         .gap(space::S2)
+        // (One inset on every side, so an attachment's tile sits as far from the left as from the
+        // top: #5384. The field's words start further in, on their own line.)
         .p(space::S2)
-        .pl(space::S4)
         .rounded(radius::CARD)
         .bg(c.surface)
         .border_1()
@@ -3043,7 +3070,7 @@ pub fn field_line(field: impl IntoElement, send: impl IntoIterator<Item = AnyEle
         .flex()
         .items_end()
         .gap(space::S1)
-        .child(div().flex_1().min_w_0().py(px(6.)).child(field))
+        .child(div().flex_1().min_w_0().py(px(6.)).pl(space::S2).child(field))
         .child(div().flex_none().flex().items_center().gap(space::S1).children(send))
 }
 
@@ -3053,8 +3080,16 @@ pub const ROW: gpui::Pixels = px(36.);
 
 /// The row under the box: what goes with the message and where it starts on the left (+, a
 /// group's faces, Runs on, Local or Worktree), what works on it on the right (the model and its
-/// effort, the mode), and the status slot last, under Send. Nothing moves as a run starts or ends.
-pub fn row(left: impl IntoIterator<Item = AnyElement>, right: impl IntoIterator<Item = AnyElement>, status: AnyElement) -> gpui::Div {
+/// effort, the mode), and how full its context is last, under Send, where its box says it. With no
+/// reading the right side ends the row, no empty slot after it.
+pub fn row(left: impl IntoIterator<Item = AnyElement>, right: impl IntoIterator<Item = AnyElement>, status: Option<AnyElement>) -> gpui::Div {
+    row_saying(left, Vec::new(), right, status)
+}
+
+/// [`row`], with what's wrong said in its free middle after the left side (#5449): one muted
+/// line that gives way first, so it adds no height and covers nothing.
+pub fn row_saying(left: impl IntoIterator<Item = AnyElement>, notices: Vec<kuvo_ui::Said>, right: impl IntoIterator<Item = AnyElement>, status: Option<AnyElement>) -> gpui::Div {
+    let said = (!notices.is_empty()).then(|| kuvo_ui::NoticeSlot::new("conversation-notices", notices).line());
     div()
         .debug_selector(|| "composer-row".into())
         .w_full()
@@ -3066,20 +3101,19 @@ pub fn row(left: impl IntoIterator<Item = AnyElement>, right: impl IntoIterator<
         .items_center()
         .gap(space::S1)
         .child(div().flex().flex_none().items_center().gap(space::S1).children(left))
-        .child(div().flex_1().min_w(space::S2))
+        // (A notice keeps room for its icon, its action and "+N"; only its words give way.)
+        .child(div().flex_1().when(said.is_none(), |d| d.min_w(space::S2)).flex().items_center().pl(space::S1).children(said))
         .child(div().flex().flex_shrink(1.).min_w_0().items_center().justify_end().gap(px(2.)).children(right))
-        .child(status)
+        .children(status)
 }
 
-/// The status slot, 32 px wide whatever it shows (#5269): a spinner while the agent works; idle, a
-/// ring of how full the conversation's context is (its words on hover); else nothing.
-pub fn status_slot(working: bool, context: Option<ContextSize>, cx: &App) -> AnyElement {
+/// The status slot, 32 px wide, under Send (#5269): a ring of how full the conversation's context
+/// is (its words on hover), whether or not the agent works (the conversation says that). None
+/// where its box gives no reading.
+pub fn status_slot(context: Option<ContextSize>, cx: &App) -> Option<AnyElement> {
     let c = cx.theme().colors.clone();
+    let context = context.filter(|context| context.window.is_some_and(|window| window > 0))?;
     let slot = div().id("composer-status").debug_selector(|| "composer-status".into()).flex_none().w(px(32.)).h(px(28.)).flex().items_center().justify_center();
-    if working {
-        return slot.child(kuvo_ui::small::spinner("composer-working", IconSize::Medium, c.text_muted)).tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("Working").build(cx)).into_any_element();
-    }
-    let Some(context) = context.filter(|context| context.window.is_some_and(|window| window > 0)) else { return slot.into_any_element() };
     let window = context.window.unwrap_or(1) as f32;
     let share = context.used as f32 / window;
     let near = crate::work_bars::context_near(&context);
@@ -3088,15 +3122,17 @@ pub fn status_slot(working: bool, context: Option<ContextSize>, cx: &App) -> Any
         words.push_str(&format!(" · summarizes at {}", short_tokens(at)));
     }
     let selector = format!("composer-context-{}", (share * 100.).round() as u32);
-    slot.child(
-        div()
-            .debug_selector(move || selector)
-            .relative()
-            .size(px(16.))
-            .child(kuvo_ui::small::ring(px(16.), px(2.), share, if near { c.warning } else { c.text_muted }, c.text.opacity(0.12))),
+    Some(
+        slot.child(
+            div()
+                .debug_selector(move || selector)
+                .relative()
+                .size(px(16.))
+                .child(kuvo_ui::small::ring(px(16.), px(2.), share, if near { c.warning } else { c.text_muted }, c.text.opacity(0.12))),
+        )
+        .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx))
+        .into_any_element(),
     )
-    .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx))
-    .into_any_element()
 }
 
 impl Render for Composer {
@@ -3173,7 +3209,8 @@ impl Render for Composer {
         let notices = (!self.docked).then(|| kuvo_ui::NoticeSlot::new("composer-notices", self.notices())).filter(|slot| !slot.is_empty());
         // (The mention list floats over the box, which doesn't grow while you type "@".)
         let list = (!offers.is_empty()).then(|| div().absolute().left_0().right_0().bottom(gpui::relative(1.)).pb(space::S1_5).child(self.offers_list(&offers, cx)));
-        let row = self.row(window, cx);
+        // (Docked, its conversation draws its row under it, saying its notices there.)
+        let row = (!self.docked).then(|| self.row(Vec::new(), window, cx));
         let _ = c;
         div()
             .id("composer")
@@ -3199,7 +3236,7 @@ impl Render for Composer {
             .children(notices.map(|slot| div().w_full().pb(space::S2).child(slot)))
             .children(self.full_access_question(cx).map(|question| div().w_full().pb(space::S2).child(question)))
             .child(div().debug_selector(|| "composer-card".into()).relative().child(input).children(list))
-            .child(row)
+            .children(row)
             .into_any_element()
     }
 }
@@ -3208,7 +3245,7 @@ impl Composer {
     /// The row under the box ([`row`]), as this composer has it: drawn by itself, or by its
     /// conversation under what takes the box's place (an agent's question, a subagent that takes
     /// no messages), so the row stays.
-    pub fn row(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn row(&mut self, notices: Vec<kuvo_ui::Said>, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let group = matches!(self.target, Target::Group { .. });
         let mut left: Vec<AnyElement> = Vec::new();
         if group {
@@ -3219,9 +3256,8 @@ impl Composer {
         left.extend(self.runs_on_chip(cx));
         left.extend(self.worktree_chip(cx));
         let right: Vec<AnyElement> = self.model_chip(cx).into_iter().chain(self.mode_chip(cx)).collect();
-        let working = self.running || (self.sending && !matches!(self.target, Target::Session { .. }));
         let context = (!group).then_some(self.context).flatten();
-        row(left, right, status_slot(working, context, cx)).into_any_element()
+        row_saying(left, notices, right, status_slot(context, cx)).into_any_element()
     }
 
     /// Says its notices with its conversation's, in one slot over the queue, instead of over

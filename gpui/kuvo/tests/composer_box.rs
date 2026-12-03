@@ -112,12 +112,63 @@ fn the_box_holds_only_what_you_write_and_the_row_under_it_the_rest(cx: &mut Test
     assert!(inside(at(cx, "composer-field-line"), at(cx, "composer-card")));
     assert!((at(cx, "attach").center().y - line).abs() < px(0.5), "the row didn't move");
 
-    // At work: the slot spins in the ring's place; nothing else on the row moves.
+    // At work: the ring stays, no spinner (the conversation says it works: #5381); nothing on
+    // the row moves.
     let model = at(cx, "model-chip");
     composer.update(cx, |composer, cx| composer.set_running(true, cx));
     cx.run_until_parked();
-    assert!(shown(cx, "composer-working") && !shown(cx, "composer-context-38"));
+    assert!(!shown(cx, "composer-working") && shown(cx, "composer-context-38"));
     assert_eq!(at(cx, "model-chip"), model, "the model chip stays put");
+}
+
+/// The +'s square is as tall as the row's chips, so it's as easy to hit (#5381; its mark is drawn
+/// a size up, which the shots show).
+#[gpui::test]
+fn the_plus_is_as_tall_as_the_rows_other_controls(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_approvals(true, None);
+    let (workspace, cx) = window(cx, stand_in.clone());
+    open(&workspace, "ses_signup", cx);
+    let (attach, mode) = (at(cx, "attach"), at(cx, "mode-chip"));
+    assert_eq!(attach.size.height, mode.size.height, "the + is as tall as the chips");
+    assert_eq!(attach.size.width, attach.size.height, "and square");
+}
+
+/// An attachment's tile sits as far in from the box's left as from its top (#5384: the left was
+/// twice the top), and the words you type still start where they did.
+#[gpui::test]
+fn an_attachments_tile_is_inset_alike_on_every_side(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = window(cx, stand_in.clone());
+    let composer = open(&workspace, "ses_signup", cx);
+    let field = at(cx, "composer-field-line");
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("notes.txt");
+    std::fs::write(&path, b"notes").unwrap();
+    composer.update(cx, |composer, cx| composer.attach(vec![path], cx));
+    cx.run_until_parked();
+    let (card, tiles) = (at(cx, "composer-card"), at(cx, "attachments"));
+    assert_eq!(tiles.left() - card.left(), tiles.top() - card.top(), "the tile's inset: {tiles:?} in {card:?}");
+    assert_eq!(at(cx, "composer-field-line").left(), field.left(), "the field line didn't move");
+}
+
+/// A conversation whose box gives no context reading (lokum's GPT-6.1 Terra bot, #5381): the
+/// row's controls end where the ring would have, with no empty slot after them.
+#[gpui::test]
+fn with_no_context_reading_the_rows_controls_end_the_row(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_approvals(true, None);
+    stand_in.set_context("ses_signup", json!({ "used": 76_000, "window": 200_000 }));
+    let (workspace, cx) = window(cx, stand_in.clone());
+    let composer = open(&workspace, "ses_signup", cx);
+    let (row, ring) = (at(cx, "composer-row"), at(cx, "composer-status"));
+    assert!(ring.right() <= row.right() && row.right() - ring.right() <= px(2.), "the ring ends the row");
+
+    composer.update(cx, |composer, cx| composer.take_context(None, cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "composer-status"), "no empty slot");
+    let (row, mode) = (at(cx, "composer-row"), at(cx, "mode-chip"));
+    assert!(row.right() - mode.right() <= px(2.), "the mode chip ends the row: {mode:?} in {row:?}");
 }
 
 /// Every attachment is the same tile in the box, over the field: a preview its box made (a
@@ -240,9 +291,10 @@ fn a_quote_is_a_row_in_the_box_over_the_field(cx: &mut TestAppContext) {
     assert!(!shown(cx, "quote-0") && composer.read_with(cx, |composer, _| composer.quotes().is_empty()));
 }
 
-/// Its computer away and a Stop that couldn't go: both said in the one slot over the composer, the
-/// warning first and "+1" opening the other; typing lets the warning go and "isn't answering"
-/// stays until the computer answers (a warning used to stick and hide it, #5103).
+/// Its computer away and a Stop that couldn't go: both said in the one slot, on the row under the
+/// box after the + (#5449: it floated over the conversation's last lines), the warning first and
+/// "+1" saying the other; typing lets the warning go and "isn't answering" stays until the
+/// computer answers (a warning used to stick and hide it, #5103).
 #[gpui::test]
 fn isnt_answering_and_a_warning_share_one_slot_and_neither_hides_the_other(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -258,8 +310,12 @@ fn isnt_answering_and_a_warning_share_one_slot_and_neither_hides_the_other(cx: &
     let away = "devbox isn’t answering · seen 5m";
     assert_eq!(composer.read_with(cx, |composer, _| composer.note().map(|note| note.text.to_string())).as_deref(), Some(away));
     assert!(shown(cx, "composer-quiet") && !shown(cx, "conversation-notices-more"), "alone, it's said");
-    let slot = at(cx, "conversation-notices");
-    assert!(slot.bottom() <= at(cx, "composer-card").top(), "over the composer, never under it");
+    let (slot, card, attach, model) = (at(cx, "conversation-notices"), at(cx, "composer-card"), at(cx, "attach"), at(cx, "model-chip"));
+    assert!(slot.top() >= card.bottom(), "on the row under the box, never over the conversation");
+    assert!(slot.left() >= attach.right() && slot.right() <= model.left(), "between the + and the model");
+    assert!((slot.center().y - attach.center().y).abs() < px(1.), "on the row's line");
+    let row = at(cx, "composer-row");
+    assert!(slot.top() >= row.top() && slot.bottom() <= row.bottom(), "inside the row, on the page's own ground: it covers no line of the conversation");
 
     // Stop, with its computer away: it didn't stop, said as a warning, first.
     composer.update(cx, |composer, cx| composer.set_running(true, cx));
@@ -269,8 +325,19 @@ fn isnt_answering_and_a_warning_share_one_slot_and_neither_hides_the_other(cx: &
     assert!(warning.as_ref().is_some_and(|(text, warning)| text.starts_with("It didn’t stop") && *warning), "{warning:?}");
     assert!(shown(cx, "composer-note") && !shown(cx, "composer-quiet"), "the warning first");
     assert!(shown(cx, "conversation-notices-more"), "+1 for the other");
+    let more = at(cx, "conversation-notices-more").center();
+    cx.simulate_mouse_move(more, None, Modifiers::default());
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(shown(cx, &format!("tooltip-{away}")), "the other, said as you point at +1");
+    let (now, line) = (at(cx, "composer-row"), at(cx, "conversation-notices"));
+    assert_eq!(now, row, "and the row doesn't grow or move");
+    assert!(line.top() >= now.top() && line.bottom() <= now.bottom(), "the notice and its +1 inside it");
+    // +1 shows the other in its place, its words in full as you point at them.
     click(cx, "conversation-notices-more");
-    assert!(shown(cx, "composer-note") && shown(cx, "composer-quiet"), "both, opened");
+    assert!(shown(cx, "composer-quiet") && !shown(cx, "composer-note"), "the other, in its place");
+    assert_eq!(at(cx, "composer-row"), row);
 
     // Typing lets the warning go; its computer not answering is still said.
     let field = composer.read_with(cx, |composer, _| composer.field().clone());
@@ -306,7 +373,7 @@ fn a_subagents_composer_is_a_sessions(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let note = at(cx, "subagent-no-messages");
     assert!(!shown(cx, "composer-card"));
-    for each in ["model-chip", "composer-status"] {
+    for each in ["model-chip", "mode-chip"] {
         assert!(at(cx, each).top() >= note.bottom(), "{each} on the row under its note");
     }
 }

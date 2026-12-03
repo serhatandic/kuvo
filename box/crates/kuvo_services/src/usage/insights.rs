@@ -97,12 +97,12 @@ struct PriceBook {
     stamp: [FileStamp; 3],
     catalog: Arc<Pricing>,
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct TranscriptRevision {
     generation: String,
     revision: u64,
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct TranscriptCheckpoint {
     stamp: String,
     header: String,
@@ -119,6 +119,10 @@ pub struct Service {
     machine_identity: Arc<std::sync::OnceLock<String>>,
     gate: Arc<Mutex<()>>,
     caught_up: Arc<std::sync::atomic::AtomicBool>,
+    // A read-only scan confirms freshness without making the durable index dirty.
+    local_counted: Arc<std::sync::atomic::AtomicI64>,
+    // Recent no-op file observations, tied to the durable checkpoint they extend.
+    observed_stamps: Arc<Mutex<BTreeMap<String, (TranscriptCheckpoint, TranscriptCheckpoint)>>>,
     prices: Arc<Mutex<Option<PriceBook>>>,
     history: Option<HistoryContext>,
     directory: Option<kuvo_peers::setup_lists::Reader>,
@@ -152,6 +156,8 @@ impl Service {
             alias: Arc::default(),
             gate: Arc::default(),
             caught_up: Arc::default(),
+            local_counted: Arc::default(),
+            observed_stamps: Arc::default(),
             prices: Arc::default(),
             history: None,
             directory: None,
@@ -295,7 +301,14 @@ impl Service {
             && self.engine_ready.load(Acquire)
     }
     fn counted(&self, db: &Connection) -> Result<Option<i64>> {
+        let local = self.local_counted.load(std::sync::atomic::Ordering::Acquire);
+        if local != 0 {
+            return Ok(Some(local));
+        }
         Ok(get(db, "rust-local-scan")?.and_then(|v| v.as_i64()))
+    }
+    fn remember_counted(&self, now: i64) {
+        self.local_counted.store(now, std::sync::atomic::Ordering::Release);
     }
     fn price_index(
         &self,

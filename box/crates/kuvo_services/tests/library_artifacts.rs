@@ -1291,6 +1291,39 @@ async fn a_file_an_older_codex_reply_made_counts_as_shown() {
     assert_eq!(shown, [("/w/output/moon.pdf".to_owned(), 2_000)]);
 }
 
+/// A busy output-producing agent must not rewrite the index's main pages for
+/// every version. Small commits are durable in the WAL until a batched checkpoint.
+#[tokio::test]
+async fn output_versions_do_not_checkpoint_the_index_on_every_change() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("artifacts");
+    let options = StoreOptions { disk: Some(plenty_disk()), ..Default::default() };
+    let store = ArtifactStore::open(&root, options.clone()).unwrap();
+    let path = home.path().join("output.txt");
+    let path_text = path.to_string_lossy();
+    fs::write(&path, "initial version").unwrap();
+    let made = || Made { separate: true, via: "write".into(), ..Default::default() };
+    let first = store.change(&path_text, made()).await.unwrap();
+    store.tidied().await;
+    let index = root.join("index-v1.sqlite");
+    let before = fs::read(&index).unwrap();
+    for n in 0..20 {
+        fs::write(&path, format!("version {n}")).unwrap();
+        assert!(store.change(&path_text, made()).await.is_some());
+    }
+    let expected = store.get(&first.id).unwrap();
+    assert_eq!(expected.versions.len(), 21);
+    assert!(fs::read(&index).unwrap() == before, "each output rewrote the main index pages");
+    assert!(fs::metadata(root.join("index-v1.sqlite-wal")).unwrap().len() < 1_000_000);
+    let reader = kuvo_store::sqlite::open_index(&index, Duration::from_secs(3)).unwrap();
+    let committed: String = reader.query_row("SELECT body FROM artifact WHERE id=?", [&first.id], |row| row.get(0)).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&committed).unwrap(), serde_json::to_value(&expected).unwrap());
+    drop(reader);
+    drop(store);
+    let reopened = ArtifactStore::open(&root, options).unwrap();
+    assert_eq!(reopened.get(&first.id).unwrap(), expected);
+}
+
 /// Repeated updates to a header don't accumulate forever in a long-running
 /// store, and the compacted journal alone contains every retained version.
 #[tokio::test]
@@ -1667,4 +1700,56 @@ async fn the_update_removes_what_commands_made_in_bulk_once() {
     for path in &gone { assert_eq!(recorded(&store, path), None, "{} came back", path.display()); }
     assert_eq!(again.iter().filter(|p| recorded(&store, p).is_some()).count(), 60);
     assert_eq!(store.list(&Default::default(), 1000, None).0.len(), kept.len() + 60);
+}
+
+/// A failed read must not make the inventory treat previously kept images as orphans.
+#[test]
+fn a_library_with_an_unreadable_or_invalid_index_preserves_saved_images() {
+    use kuvo_services::library::{LibraryStore, Handover, How};
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("library");
+    let original = make_file(&home.path().join("precious.png"), b"saved image");
+    let store = LibraryStore::open(&root, None, None).unwrap();
+    let kept = store.hand(Handover {
+        path: original.to_string_lossy().into_owned(), how: How::Shown,
+        bot: None, session: None, group: None, message: None, part: None, at: None,
+    }).unwrap();
+    drop(store);
+    fs::remove_file(original).unwrap();
+    let log = root.join("log.jsonl");
+    let valid = fs::read(&log).unwrap();
+    fs::remove_file(&log).unwrap();
+    fs::create_dir(&log).unwrap();
+    assert!(LibraryStore::open(&root, None, None).is_err(), "an I/O failure is not an empty Library");
+    assert_eq!(fs::read(&kept.path).unwrap(), b"saved image");
+    fs::remove_dir(&log).unwrap();
+    fs::write(&log, b"{not an index row}\n").unwrap();
+    assert!(LibraryStore::open(&root, None, None).is_err(), "a corrupt complete row is not an empty Library");
+    assert_eq!(fs::read(&kept.path).unwrap(), b"saved image");
+    for ambiguous in [b"".as_slice(), b"{\"id\":".as_slice()] {
+        fs::write(&log, ambiguous).unwrap();
+        assert!(LibraryStore::open(&root, None, None).is_err());
+        assert_eq!(fs::read(&log).unwrap(), ambiguous);
+        assert_eq!(fs::read(&kept.path).unwrap(), b"saved image");
+    }
+    fs::remove_file(&log).unwrap();
+    assert!(LibraryStore::open(&root, None, None).is_err());
+    assert_eq!(fs::read(&kept.path).unwrap(), b"saved image");
+
+    // An interrupted last append is distinguishable from a corrupt complete row.
+    let mut interrupted = valid.clone();
+    interrupted.extend_from_slice(b"{\"id\":");
+    fs::write(&log, interrupted).unwrap();
+    let store = LibraryStore::open(&root, None, None).unwrap();
+    assert_eq!(store.get(&kept.id).unwrap(), kept);
+    let other = make_file(&home.path().join("other.png"), b"other image");
+    let other = store.hand(Handover {
+        path: other.to_string_lossy().into_owned(), how: How::Shown,
+        bot: None, session: None, group: None, message: None, part: None, at: None,
+    }).unwrap();
+    drop(store);
+    let store = LibraryStore::open(&root, None, None).unwrap();
+    assert_eq!(store.get(&kept.id).unwrap(), kept);
+    assert_eq!(store.get(&other.id).unwrap(), other);
+    assert_eq!(fs::read(&kept.path).unwrap(), b"saved image");
 }

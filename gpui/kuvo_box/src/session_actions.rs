@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::accounts::Confirm;
 use crate::client::BoxClient;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::paths::segment;
 use crate::transport::Request;
 
@@ -33,6 +33,26 @@ pub struct Actions {
     pub actions: Vec<Action>,
     #[serde(default)]
     pub held: Option<String>,
+}
+
+/// The feature of a box that marks every conversation read with one request.
+pub const READ_ALL: &str = "sessions.read";
+const READ_ONE: &str = "sessions.actions";
+
+/// The unread turn an older computer confirmed read, even if its inventory hasn't caught up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadMark {
+    pub session: String,
+    pub unread: f64,
+}
+
+/// A read-all answer. Older computers confirm each conversation independently.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadAll {
+    pub read: u64,
+    pub confirmed: Vec<ReadMark>,
+    /// A legacy fan-out can read some conversations even where another refuses.
+    pub incomplete: Option<Error>,
 }
 
 /// The feature of a box that marks one project's conversations read alone (`POST
@@ -98,23 +118,98 @@ impl BoxClient {
     /// Reads it up to where its last turn ended, as it's opened, on every client: its box says
     /// what that clears (`POST kuvo/sessions/<id>/read`). Whether there was anything new.
     pub fn read_session(&self, session: &str) -> Result<bool> {
-        let answer: Value = self.value(&Request::post(format!("kuvo/sessions/{}/read", segment(session)), json!({})))?;
-        Ok(answer["read"] == true)
+        let bulk = self.has_feature(READ_ALL)?;
+        self.read_one(session, bulk)
     }
 
-    /// Mark All as Read on this computer (`POST kuvo/sessions/read`): its conversations,
-    /// subagents, bots and group chats, or, given `project` (its folder here), only that
-    /// project's. A project is only ever asked of a box that reads one alone
-    /// ([`READ_PROJECT`]): an older box would mark everything read. `None`: it can't (an older
-    /// box, given a project); else how many it marked read.
-    pub fn read_all(&self, project: Option<&str>) -> Result<Option<u64>> {
+    fn read_one(&self, session: &str, bulk: bool) -> Result<bool> {
+        if !self.has_feature(READ_ONE)? {
+            return Err(Error::NeedsUpdating { missing: vec![READ_ONE.into()] });
+        }
+        let request = Request::post(route(session, "read"), json!({}));
+        let answer: Value = match self.value(&request) {
+            // The Rust computer before bulk read was added could list an older OpenCode
+            // conversation before it was imported. Its individual read route didn't import it,
+            // but reading its transcript did. Import only after that route says it can't find it,
+            // then retry on the same computer. A newer computer handles this itself.
+            Err(error) if !bulk && error.status() == Some(404) => {
+                let _: Value = self.get(&crate::messages::newest_route(crate::messages::Where::Agents, session, 1))?;
+                self.value(&request)?
+            }
+            result => result?,
+        };
+        answer["read"].as_bool().ok_or_else(|| Error::BadAnswer("The computer didn’t say whether the conversation was read.".into()))
+    }
+
+    /// Mark All as Read on this computer, or only one project's conversations.
+    /// Never send a scope to a computer without READ_PROJECT. Computers before READ_ALL
+    /// have individual read routes instead; use their own list, not another computer's copy.
+    /// None means it cannot mark only the specified project read.
+    pub fn read_all(&self, project: Option<&str>) -> Result<Option<ReadAll>> {
+        let bulk = self.has_feature(READ_ALL)?;
         let route = match project {
-            Some(_) if !self.has_feature(READ_PROJECT)? => return Ok(None),
+            Some(_) if !bulk || !self.has_feature(READ_PROJECT)? => return Ok(None),
             Some(project) => format!("kuvo/sessions/read?project={}", crate::paths::query_value(project)),
+            None if !bulk => return self.read_all_legacy().map(Some),
             None => "kuvo/sessions/read".to_owned(),
         };
         let answer: Value = self.value(&Request::post(route, json!({})))?;
-        Ok(Some(answer["read"].as_u64().unwrap_or_default()))
+        let read = answer["read"].as_u64().ok_or_else(|| Error::BadAnswer("The computer didn’t say how many conversations were read.".into()))?;
+        Ok(Some(ReadAll { read, confirmed: Vec::new(), incomplete: None }))
+    }
+
+    fn read_all_legacy(&self) -> Result<ReadAll> {
+        if !self.has_feature(READ_ONE)? {
+            return Err(Error::NeedsUpdating { missing: vec![READ_ONE.into()] });
+        }
+        let bots_supported = self.has_feature("bots.state")?;
+        let groups_supported = self.has_feature("groups")?;
+        let list = self.session_list(None)?;
+        let mut read = 0;
+        let mut confirmed = Vec::new();
+        let mut failed = list.pending.filter(|pending| !pending.is_empty())
+            .map(|_| Error::BadAnswer("Not all conversations on this computer could be read.".into()));
+        let eligible = |facts: &crate::sessions::Facts| !facts.is_archived() && facts.away != Some(true) && facts.on.is_none();
+        let mut sessions: Vec<_> = list.sessions.iter().collect();
+        sessions.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        for (session, facts) in sessions {
+            if let Some(unread) = facts.unread && eligible(facts) {
+                match self.read_one(session, false) {
+                    Ok(now) => {
+                        read += u64::from(now);
+                        confirmed.push(ReadMark { session: session.clone(), unread });
+                    }
+                    Err(error) => { failed.get_or_insert(error); }
+                }
+            }
+        }
+        // These older computers also know how to mark their own bots and group chats seen.
+        // Bot badges include delegated work, not just the unread turn in the bot's conversation.
+        // The old seen route also marks its own conversation read, so do not ask it to touch one
+        // whose archived or moved row was excluded above.
+        if bots_supported {
+            match self.bots_said() {
+                Ok(bots) => for bot in bots.bots.into_iter().filter(|bot| !bot.unfinished
+                    && list.sessions.get(&bot.session).is_none_or(eligible)) {
+                    if let Err(error) = self.bot_seen(&bot.id) {
+                        failed.get_or_insert(error);
+                    }
+                },
+                Err(error) => { failed.get_or_insert(error); }
+            }
+        }
+        if groups_supported {
+            match self.groups() {
+                Ok(groups) => for group in groups.into_iter().filter(|group| group.unread) {
+                    match self.group_viewed(&group.id) {
+                        Ok(()) => read += 1,
+                        Err(error) => { failed.get_or_insert(error); }
+                    }
+                },
+                Err(error) => { failed.get_or_insert(error); }
+            }
+        }
+        Ok(ReadAll { read, confirmed, incomplete: failed })
     }
 
     /// Archives it, or brings it back.
