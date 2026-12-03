@@ -6,7 +6,8 @@
 #   mac        the legacy single-slot lane for older callers
 #   mac-build  desktop bundles and Swift helper builds or tests. Two slots.
 #   box        the box's whole suites (bun test, node --test) and runs on a test machine. Two slots,
-#              as mac-build has (below).
+#              as mac-build has (below). Cargo commands (including in shell wrappers) belong
+#              in their own lane; match whole command words, not quoted test-name patterns.
 #   rust       Desktop Cargo builds, tests and shots. One slot across all checkouts.
 #   rust-box   Box Cargo builds and tests. One separate slot across all checkouts.
 #   pc         Runs on the shared Windows PC and its WSL. One slot: sessions queue for the one PC.
@@ -265,6 +266,47 @@ if [ -n "$remote_lane" ] && [ -z "$holds" ]; then
     case "$(basename "$1")" in
         cargo | cargo-locked.sh) echo "Cargo never runs under the $kind lane: it runs on another computer." >&2; exit 64 ;;
     esac
+fi
+
+# Preserve argv boundaries for ordinary commands; inspect shell -c scripts as words, ignoring
+# quoted arguments. This is a guard against accidental nesting, not a shell interpreter.
+if [ "$kind" = box ] && [ -z "$holds" ]; then
+    box_cargo() {
+        shell_script=
+        skip_pattern=
+        for arg do
+            if [ -n "$skip_pattern" ]; then skip_pattern=; continue; fi
+            if [ -n "$shell_script" ]; then
+                printf '%s\n' "$arg" | awk '
+                    {
+                        while (match($0, /("[^"]*"|\047[^\047]*\047|[^[:space:];&|()"\047])+/)) {
+                            word=substr($0, RSTART, RLENGTH)
+                            $0=substr($0, RSTART+RLENGTH)
+                            gsub(/["\047]/, "", word)
+                            if (skip) { skip=0; continue }
+                            if (word == "--test-name-pattern") { skip=1; continue }
+                            if (word ~ /^--test-name-pattern=/) continue
+                            if (word ~ /^([^[:space:]]*\/)?(cargo|cargo-box\.sh|cargo-locked\.sh|cargo-worktree\.sh)$/) found=1
+                        }
+                    }
+                    END { exit !found }
+                ' && return 0
+                shell_script=
+                continue
+            fi
+            case "$arg" in
+                --test-name-pattern) skip_pattern=1 ;;
+                --test-name-pattern=*) ;;
+                -c | -lc | -cl) shell_script=1 ;;
+                cargo | */cargo | cargo-box.sh | */cargo-box.sh | cargo-locked.sh | */cargo-locked.sh | cargo-worktree.sh | */cargo-worktree.sh) return 0 ;;
+            esac
+        done
+        return 1
+    }
+    if box_cargo "$@"; then
+        echo "heavy.sh: the box lane doesn't run Cargo; run scripts/cargo-box.sh (or cargo-locked.sh) directly, it queues on its own lane." >&2
+        exit 64
+    fi
 fi
 
 DIR="${KUVO_HEAVY_DIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo /tmp/)}"
