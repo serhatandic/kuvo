@@ -179,16 +179,12 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
     let c = cx.theme().colors.clone();
     let id = notice.id.clone();
     let selector = format!("notifications-notice-{id}");
-    // The agent's mark itself, on the row (no tile under it), in a slot as wide as before; a
-    // notice about no agent has the info icon in the same slot, so their words line up.
-    let slot = px(28.);
-    let leading = match notice.service.as_deref().and_then(kuvo_ui::icon::Mark::of_service) {
-        Some(mark) => {
-            let selector = format!("notice-mark-{id}");
-            div().debug_selector(move || selector).flex().flex_none().items_center().justify_center().size(slot).child(mark.in_tile(slot))
-        }
-        None => div().flex().flex_none().items_center().justify_center().size(slot).child(Icon::new(IconName::Info).size(IconSize::Nav).color(kuvo_ui::Tone::Info.color(cx))),
-    };
+    // The agent's mark itself, on the row (no tile under it), at an icon's size in the icon's
+    // place; a notice about no agent has the info icon there, so every row's words line up.
+    let leading = notice.service.as_deref().and_then(kuvo_ui::icon::Mark::of_service).map(|mark| {
+        let selector = format!("notice-mark-{id}");
+        div().debug_selector(move || selector).flex().flex_none().items_center().justify_center().child(mark)
+    });
     let (detail, trailing): (String, Option<AnyElement>) = match &notice.act {
         Act::Open => {
             let (id, notifier) = (id.clone(), notifier.clone());
@@ -235,7 +231,9 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
         Act::Nothing => (notice.body.clone(), None),
     };
     let mut row = kuvo_ui::Notice::listed(SharedString::from(format!("notice-{id}")), kuvo_ui::Tone::Info, notice.title.clone()).detail(detail);
-    row = row.leading(leading);
+    if let Some(leading) = leading {
+        row = row.leading(leading);
+    }
     if let Some(trailing) = trailing {
         row = row.trailing(trailing);
     }
@@ -243,8 +241,9 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
 }
 
 /// The title bar's notifications: what lasts or wants something of you (a move that failed, one
-/// that went through), each a plain row with its one action. A dot on the bell while any wait;
-/// each goes by itself once it's done or, if it was only news, once it's been seen.
+/// that went through, your computers' notices), each a plain row with its one action. A dot on
+/// the bell while any is new; its header counts the rows. Your computers' notices stay, seen,
+/// until they're over or cleared (Clear All, where their box keeps them); a move's go once seen.
 fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElement {
     let theme = cx.theme().clone();
     let c = &theme.colors;
@@ -252,7 +251,7 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
     let moves = workspace.moves().clone();
     // Your computers' news set to show in Kuvo (Settings › Notifications), after what moved.
     let notifier = cx.try_global::<crate::notifications::Shared>().map(|shared| shared.0.clone());
-    let count = moves.read(cx).notice_count() + notifier.as_ref().map_or(0, |notifier| notifier.read(cx).unseen());
+    let new = moves.read(cx).notice_count() + notifier.as_ref().map_or(0, |notifier| notifier.read(cx).unseen());
     let bell = Button::icon_only("notifications", IconName::Bell, "Notifications")
         .ghost()
         .size(ButtonSize::Medium)
@@ -260,13 +259,21 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
         .selected(open)
         .tooltip("Notifications")
         .on_click(cx.listener(|this, _, _, cx| this.toggle_notifications(cx)));
-    let dot = (count > 0).then(|| div().debug_selector(|| "notifications-dot".into()).absolute().top(px(4.)).right(px(4.)).child(status_dot(c.accent)));
+    let dot = (new > 0).then(|| div().debug_selector(|| "notifications-dot".into()).absolute().top(px(4.)).right(px(4.)).child(status_dot(c.accent)));
     let trigger = OwnTrigger::new();
     let card = open.then(|| {
         let mut rows = crate::moves::MovesView::listed(&moves, cx);
         if let Some(notifier) = &notifier {
             rows.extend(notifier.read(cx).in_kuvo().iter().map(|notice| bell_row(notice, notifier, cx)));
         }
+        let count = rows.len();
+        // Clear All, where the box keeps the bell: every computer's notices go, on all of them.
+        let clear = notifier.as_ref().filter(|notifier| notifier.read(cx).keeps() && !notifier.read(cx).in_kuvo().is_empty()).map(|notifier| {
+            let notifier = notifier.clone();
+            div().debug_selector(|| "notifications-clear-all".into()).child(
+                Button::new("notifications-clear-all", "Clear All").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.clear_all(cx))),
+            )
+        });
         let empty = rows.is_empty().then(|| div().px(space::S2).py(px(7.)).text_ui(TypeSize::Small).text_color(c.text_muted).child("Nothing needs you."));
         let card = div()
             .id("notifications-card")
@@ -296,8 +303,10 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
                     .flex()
                     .items_center()
                     .gap(space::S1_5)
-                    .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child("Notifications"))
-                    .children((count > 0).then(|| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(count.to_string()))),
+                    .child(div().debug_selector(|| "notifications-title".into()).text_ui(TypeSize::Small).medium().text_color(c.text).child("Notifications"))
+                    .children((count > 0).then(|| div().debug_selector(|| "notifications-count".into()).text_ui(TypeSize::Caption).text_color(c.text_faint).child(count.to_string())))
+                    .child(div().flex_1())
+                    .children(clear),
             )
             .children(empty)
             .children(rows);

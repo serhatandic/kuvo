@@ -160,6 +160,10 @@ pub enum Act {
     RemoveLabel(String),
     /// The colour picked in a label's sheet (none: the box's choice).
     LabelColor(Option<String>),
+    /// One of the item's notes, by its id, written again in its place.
+    EditNote(String),
+    /// Ask before deleting one of the item's notes, by its id.
+    DeleteNote(String),
 }
 
 /// A sheet over the page.
@@ -170,6 +174,8 @@ pub enum Sheet {
     EditLabel(String),
     /// Removing a label, asked first.
     RemoveLabel(String),
+    /// Deleting one of an item's notes (the item, the note's id), asked first.
+    DeleteNote { item: String, note: String },
 }
 
 /// What a new item is to be, beside what it says: each as picked from what the box offers.
@@ -1222,6 +1228,13 @@ impl QueueView {
                 }
             }
             Act::LabelColor(color) => self.label_color = color,
+            Act::EditNote(note) => self.edit_note(&note, cx),
+            Act::DeleteNote(note) => {
+                if let Some(whole) = self.whole().filter(|whole| whole.notes.iter().any(|each| each.id.as_deref() == Some(note.as_str()))) {
+                    let item = whole.item.id.clone();
+                    self.open_sheet(Sheet::DeleteNote { item, note }, None);
+                }
+            }
         }
         self.rebuild(cx);
     }
@@ -1405,6 +1418,7 @@ impl QueueView {
                     Sheet::NewLabel => Answer::Labels(client.add_label(&name, color.as_deref()).map(|(labels, _)| labels)),
                     Sheet::EditLabel(id) => Answer::Labels(client.change_label(id, Some(&name), color.as_deref()).map(|(labels, _)| labels)),
                     Sheet::RemoveLabel(id) => Answer::Labels(client.remove_label(id).map(|(labels, _)| labels)),
+                    Sheet::DeleteNote { item, note } => Answer::Item(Box::new(client.delete_work_note(item, note))),
                 }
             },
             move |this, answer, cx| {
@@ -1417,6 +1431,10 @@ impl QueueView {
                 let failed = match answer {
                     Answer::Item(item) => match *item {
                         Ok(item) => {
+                            // A comment deleted: gone at once; the item is read again whole.
+                            if let Sheet::DeleteNote { item, note } = &sent {
+                                this.note_changed(item, note, None);
+                            }
                             made = item.label();
                             this.took(item, cx);
                             None
@@ -1451,11 +1469,15 @@ impl QueueView {
                     // (Gone elsewhere meanwhile: nothing is said over another page.)
                     Some(why) if its_sheet => {
                         this.sheet_error = Some(why);
+                        // (A comment gone or changed meanwhile, as it may be: read again.)
+                        if matches!(sent, Sheet::DeleteNote { .. }) {
+                            this.read(cx);
+                        }
                         // The keyboard goes back to its first field, to put it right.
                         this.wants_focus = Some(match sent {
                             Sheet::New => this.title.focus_handle(cx),
                             Sheet::NewLabel | Sheet::EditLabel(_) => this.name.focus_handle(cx),
-                            Sheet::RemoveLabel(_) => this.sheet_focus.clone(),
+                            Sheet::RemoveLabel(_) | Sheet::DeleteNote { .. } => this.sheet_focus.clone(),
                         });
                     }
                     _ => {}

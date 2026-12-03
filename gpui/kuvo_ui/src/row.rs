@@ -284,17 +284,26 @@ impl<E: InteractiveElement + Styled> RowHover for E {
     }
 }
 
-/// A section's header in a sidebar: a quiet label, with actions that show under the pointer.
+/// A section's header in a sidebar: a quiet label, with actions that show under the pointer, and
+/// a mark at rest in their place (where a row's sits), as a row's end does.
 #[derive(IntoElement)]
 pub struct SectionHeader {
     id: ElementId,
     label: SharedString,
     actions: Vec<AnyElement>,
+    mark: Option<AnyElement>,
 }
 
 impl SectionHeader {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), label: label.into(), actions: Vec::new() }
+        Self { id: id.into(), label: label.into(), actions: Vec::new(), mark: None }
+    }
+
+    /// What it shows at rest at its end (a folded section's unread mark); its actions take its
+    /// place under the pointer.
+    pub fn mark(mut self, element: impl IntoElement) -> Self {
+        self.mark = Some(element.into_any_element());
+        self
     }
 
     pub fn action(mut self, element: impl IntoElement) -> Self {
@@ -307,6 +316,7 @@ impl RenderOnce for SectionHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = &cx.theme().colors;
         let group: SharedString = format!("section-{:?}", self.id).into();
+        let has_mark = self.mark.is_some();
         div()
             .id(self.id)
             .group(group.clone())
@@ -325,12 +335,23 @@ impl RenderOnce for SectionHeader {
             .child(div().flex_1().min_w_0().truncate().child(self.label))
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_none()
                     .items_center()
-                    .opacity(0.)
-                    .group_hover(group, |s| s.opacity(1.))
-                    .children(self.actions),
+                    .justify_end()
+                    // (At rest where a row's end is, under the actions, so nothing shifts.)
+                    .children(self.mark.map(|mark| div().mr(space::S2).flex().items_center().group_hover(group.clone(), |s| s.opacity(0.)).child(mark)))
+                    .child(
+                        div()
+                            .when(has_mark, |d| d.absolute().right_0().top_0().bottom_0())
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .opacity(0.)
+                            .group_hover(group, |s| s.opacity(1.))
+                            .children(self.actions),
+                    ),
             )
     }
 }

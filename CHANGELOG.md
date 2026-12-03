@@ -29,6 +29,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - When the main computer changes, Work Queue items and their copies recover together after an interruption, and a confirmed later change is kept until the new main has it.
 
+- Notifications keep your coding agents' update notices after you open the bell, each with an Update button that updates it on its own computer. The rows line up, and Clear All in the bell's header clears them on every computer.
+- A Work Queue item's comments can be edited in place and deleted (Delete asks first), from Edit and Delete beside each comment.
+- A folded project, folded Chats, and a list's Show more or Show all row show a blue dot when an unread conversation is hidden inside; a conversation whose unread subagent isn't listed shows the dot too.
 - A received reply survives an interrupted save and is not delivered again after it has been taken. Group chat Undo keeps the draft through a restart. Corrupt saved Work Queue items, model choices, account lists, personalities and side questions no longer cause other saved entries to be lost.
 
 - Sending a message no longer cuts off a running task; if the coding agent cannot take a message while working, the selected message goes next when that task finishes.
