@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The picture viewer drops its zoom buttons: pinch to zoom around the pointer, drag or swipe to move around a zoomed picture, and double-click (or ⌘0) to switch between Fit and 100%.
 - Settings › Storage gives each part of the bar its own colour, in every theme.
 - A Work Queue item's description opens at its start instead of scrolled to its end, and dragging a selection past the top or bottom of a text field scrolls it on.
 - "Move to…" says a reason that applies to every computer (such as a command still running) once at the top, instead of under each computer.
