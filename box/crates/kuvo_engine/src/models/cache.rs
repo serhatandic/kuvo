@@ -84,6 +84,7 @@ impl CatalogCache {
                 | "model.updated"
                 | "provider.updated"
                 | "config.updated"
+                | "plugin.updated"
                 | "global.disposed"
                 | "kuvo.agent.account.changed"
         ) {
@@ -164,7 +165,8 @@ impl CatalogCache {
             let entries = if refresh { &reads.picker } else { &reads.ordinary };
             entries.get(key).is_some_and(|entry| entry.number == number)
         };
-        if current {
+        // A folder-specific inventory is not the computer-wide offline list.
+        if current && key.directory.is_empty() {
             save(engine, raw, keeping).await;
         }
     }

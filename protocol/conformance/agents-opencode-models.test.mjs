@@ -4,6 +4,7 @@
 // just to list them (its first start fills the list). These cases assert only what the app reads.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import net from "node:net";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -31,7 +32,7 @@ function settingsFor(url) {
 }
 
 describe("OpenCode's models", { skip }, () => {
-  let root, home, work, other, model, relay, box, listener, worker, env;
+  let root, home, work, other, model, relay, box, listener, worker, env, providerName;
 
   /** The box (and, for the reference, its engine) on `home`. */
   async function serve(final = false) {
@@ -84,6 +85,10 @@ describe("OpenCode's models", { skip }, () => {
       npm: "@ai-sdk/openai-compatible", name: "Workshop", options: { baseURL: model.url, apiKey: "stand-in" }, models: { bench: { name: "Bench" } },
     } } }));
     env = { ...isolatedEnv(root), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
+    // v2.4.4's provider/opencode.ts no longer overrides the catalogue's
+    // OpenCode name with the former OpenCode Console integration name.
+    const nativeVersion = execFileSync(program, ["--version"], { env, cwd: root, encoding: "utf8" }).trim();
+    providerName = nativeVersion === "opencode v2.2.6" ? "OpenCode Console" : "OpenCode";
     relay = await localRelay();
     await serve();
     // (Its first conversation is what fills OpenCode's list here.)
@@ -138,7 +143,7 @@ describe("OpenCode's models", { skip }, () => {
     assert.ok(answer.models.filter(each => each.providerID === "opencode").every(each => each.free === true), JSON.stringify(answer.models));
     assert.equal(of("freebie", "zero")?.free, undefined, "Zero pricing isn't free access.");
     assert.deepEqual(answer.providers.filter(each => ["opencode", "freebie", "gateway", "standin"].includes(each.id)), [
-      { id: "opencode", name: "OpenCode Console" }, { id: "freebie", name: "Freebie" },
+      { id: "opencode", name: providerName }, { id: "freebie", name: "Freebie" },
       { id: "gateway", name: "gateway" }, { id: "standin", name: "Stand-in (labelled test model)" },
     ]);
     const efforts = (await offered("?for=defaults")).models.find(each => each.providerID === "gateway" && each.id === "effort");
@@ -183,9 +188,9 @@ describe("OpenCode's models", { skip }, () => {
       action: { do: "signIn", label: "Sign In", help: "Sign in to GitHub Copilot" },
     });
     assert.deepEqual(await readiness({ providerID: "opencode", id: "claude-opus-4-5" }), {
-      model: { providerID: "opencode", id: "claude-opus-4-5" }, runs: false, missing: "signIn", account: { id: "opencode", name: "OpenCode Console" },
-      refusal: "claude-opus-4-5 needs a sign-in to OpenCode Console: sign in, or choose another model.",
-      action: { do: "signIn", label: "Sign In", help: "Sign in to OpenCode Console" },
+      model: { providerID: "opencode", id: "claude-opus-4-5" }, runs: false, missing: "signIn", account: { id: "opencode", name: providerName },
+      refusal: `claude-opus-4-5 needs a sign-in to ${providerName}: sign in, or choose another model.`,
+      action: { do: "signIn", label: "Sign In", help: `Sign in to ${providerName}` },
     });
   });
 
@@ -217,7 +222,9 @@ describe("OpenCode's models", { skip }, () => {
     assert.ok(added.status < 300, added.text);
     await until(async () => (await offered()).models.some(each => each.providerID === "anthropic"),
       "The key's models never reached the picker.", 30000, 250);
-    const ready = await readiness({ providerID: "anthropic", id: "claude-opus-4-5" });
+    // In the 2.4.4 embedded models-dev snapshot claude-opus-4-5 is
+    // deprecated and excluded from models available for new turns.
+    const ready = await readiness({ providerID: "anthropic", id: "claude-opus-4-8" });
     assert.equal(ready.runs, true, JSON.stringify(ready));
   });
 

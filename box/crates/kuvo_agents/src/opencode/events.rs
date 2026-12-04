@@ -178,7 +178,11 @@ impl Projection {
         let mut ended = None;
         for row in &rows[start + 1..] {
             match row["type"].as_str() {
-                Some("assistant") => events.extend(self.replay_step(row)),
+                Some("assistant") => {
+                    ended = None;
+                    events.extend(self.replay_step(row));
+                }
+                Some("user" | "synthetic") => ended = None,
                 Some("idle") => {
                     ended = Some(match row["outcome"].as_str() {
                         Some("interrupted") => Ended::Interrupted,
@@ -265,6 +269,10 @@ impl Projection {
     /// What a tool it called was given.
     pub fn input(&self, call: &str) -> Option<&Value> {
         self.tools.get(call).map(|tool| &tool.input)
+    }
+
+    pub fn is_subagent(&self, call: &str) -> bool {
+        self.tools.get(call).is_some_and(|tool| tool.name == "subagent")
     }
 
     /// Tools still open when its turn ended: they ended with it.
