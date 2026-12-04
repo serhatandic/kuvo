@@ -174,6 +174,9 @@ pub struct InstalledApp {
     pub url: String,
     pub auth: String,
     pub origin: String,
+    /// A server-advertised raster icon on its own origin, or a bounded PNG data URI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -272,6 +275,21 @@ fn non_empty(s: &str, max: usize) -> bool {
     !s.trim().is_empty() && s.len() <= max
 }
 
+pub fn valid_logo_png(bytes: &[u8]) -> bool {
+    bytes.len() >= 24 && bytes.len() <= 128 * 1024 && &bytes[..8] == b"\x89PNG\r\n\x1a\n"
+        && (1..=1024).contains(&u32::from_be_bytes(bytes[16..20].try_into().unwrap()))
+        && (1..=1024).contains(&u32::from_be_bytes(bytes[20..24].try_into().unwrap()))
+}
+
+pub fn valid_custom_logo(endpoint: &str, logo: &str) -> bool {
+    if let Some(data) = logo.strip_prefix("data:image/png;base64,") {
+        return data.len() <= 16 * 1024 && STANDARD.decode(data).is_ok_and(|bytes|
+            valid_logo_png(&bytes) && STANDARD.encode(bytes) == data);
+    }
+    is_endpoint(logo) && Url::parse(logo).ok().zip(Url::parse(endpoint).ok())
+        .is_some_and(|(logo, endpoint)| logo.origin() == endpoint.origin())
+}
+
 pub fn valid_installed_app(a: &InstalledApp) -> bool {
     is_item_id(&a.id)
         && a.id.len() <= 52
@@ -279,6 +297,7 @@ pub fn valid_installed_app(a: &InstalledApp) -> bool {
         && non_empty(&a.category, 50)
         && non_empty(&a.summary, 200)
         && is_endpoint(&a.url)
+        && a.logo.as_ref().is_none_or(|logo| a.origin == "custom" && valid_custom_logo(&a.url, logo))
         && valid_headers(&a.headers)
         && a.installation.as_ref().is_none_or(|id| id.len() == 36
             && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-')))

@@ -1415,6 +1415,37 @@ fn usage_notices_change_as_one_part_from_the_version_read(cx: &mut TestAppContex
     assert_eq!(bodies(&stand_in, "PUT", "kuvo/agents/api/kuvo/usage/settings").last().and_then(|body| body.pointer("/based/notifications").cloned()), Some(json!("4/mac")));
 }
 
+/// #5509: sessions archive by themselves after N days without activity, or once their PR is merged,
+/// both off until chosen, each sent on its own to the box's usage settings. They're among the
+/// settings of sessions (Your settings › Agents), not on the Usage tab where their route is.
+#[gpui::test]
+fn auto_archive_is_two_rows_off_by_default_each_sent_alone(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    cx.simulate_resize(size(px(1280.), px(2400.)));
+    cx.run_until_parked();
+    section(&workspace, cx, "Usage");
+    assert!(shown(cx, "notice-close-switch") && !shown(cx, "auto-archive-days") && !shown(cx, "auto-archive-merged-switch"), "not on Usage");
+    side(&workspace, cx, Side::Yours);
+    click(cx, "setting-agents");
+    assert!(shown(cx, "auto-archive-days") && shown(cx, "auto-archive-merged-switch"));
+    assert!(shown(cx, "auto-archive-days-menu"), "a menu of the days, showing Off");
+    click(cx, "auto-archive-days-menu");
+    for choice in ["Off", "7 days", "14 days", "30 days", "90 days"] {
+        assert!(shown(cx, &format!("menu-item-{choice}")), "{choice}");
+    }
+    click(cx, "menu-item-30 days");
+    click(cx, "auto-archive-merged-switch");
+    assert_eq!(
+        bodies(&stand_in, "PUT", "kuvo/agents/api/kuvo/usage/settings"),
+        vec![json!({ "autoArchiveDays": 30 }), json!({ "autoArchiveMerged": true })]
+    );
+    // What the box answered is what's shown.
+    click(cx, "auto-archive-days-menu");
+    click(cx, "menu-item-Off");
+    assert_eq!(bodies(&stand_in, "PUT", "kuvo/agents/api/kuvo/usage/settings").last(), Some(&json!({ "autoArchiveDays": null })));
+}
+
 #[gpui::test]
 fn the_browsers_settings_change_through_the_box(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -1525,11 +1556,13 @@ fn escape_closes_the_sign_in_and_the_confirm(cx: &mut TestAppContext) {
     click(cx, "account-anthropic-sign-in");
     assert!(shown(cx, "sign-in"));
     // The sidebar waits under the dimming, which covers the whole window: a section clicked there
-    // isn't opened.
+    // isn't opened. (The press dismisses the sheet, as Escape does, and goes no further: #5475.)
     let window = cx.update(|window, _| window.viewport_size());
     assert_eq!(bounds(cx, "settings-sheet").map(|dim| (dim.origin, dim.size)), Some((gpui::Point::default(), window)));
     click(cx, "setting-appearance");
-    assert!(shown(cx, "sign-in") && !shown(cx, "row-theme"));
+    assert!(!shown(cx, "sign-in") && !shown(cx, "row-theme"));
+    click(cx, "account-anthropic-sign-in");
+    assert!(shown(cx, "sign-in"));
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(!shown(cx, "sign-in"));
@@ -2426,10 +2459,11 @@ fn a_computers_vault_lists_what_waits_its_items_and_activity_in_the_boxs_words(c
     click(cx, &format!("{}-allow-once", asks[0]));
     assert_eq!(vault_sent(&stand_in), vec!["once".to_owned()]);
     assert!(!shown(cx, &asks[0]), "answered: gone from the page");
-    // The items, each with how it's used beside its name.
+    // Website Sign-ins, each saying who can use it; a badge only for what's set apart.
     let github = vault_item("GitHub");
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail(&format!("row-{github}"))).as_deref(), Some("Sign-in · octo@example.com · github.com"));
-    assert!(shown(cx, &format!("row-{github}-badge")) && shown(cx, &format!("row-{github}-menu")));
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail(&format!("row-{github}"))).as_deref(), Some("Sign-in · octo@example.com · github.com · My bots, Scout"));
+    assert!(!shown(cx, &format!("row-{github}-badge")) && shown(cx, &format!("row-{github}-menu")));
+    assert!(shown(cx, "row-item-v_vercel0001-badge"), "Paused is set apart");
     assert!(shown(cx, "row-pause-switch") && shown(cx, "row-paused-bot_ranger-let-go-on"));
 }
 
@@ -2463,7 +2497,7 @@ fn add_item_checks_what_is_typed_without_the_value_and_sends_it_only_to_add_it(c
     stand_in.show_vault();
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "vault");
-    click(cx, "row-items-add-add-item");
+    click(cx, "row-items-add-add-sign-in");
     assert!(shown(cx, "settings-form"));
     assert!(shown(cx, "settings-form-password") && !shown(cx, "settings-form-value") && !shown(cx, "settings-form-file"));
     click(cx, "settings-form-name-field");
@@ -2598,6 +2632,155 @@ fn who_can_use_it_asks_its_you_only_to_let_it_be_used_more(cx: &mut TestAppConte
     assert_eq!(asked.lock().unwrap().len(), 1, "more: asked first");
     let sent = stand_in.with_vault(|vault| vault.sent.clone());
     assert_eq!(sent[1].2["add-bot"], json!("bot_ranger"));
+}
+
+/// A vault of a thousand sign-ins (#966: "I have 900 passwords"): its search finds one by its site
+/// or its username, and a keystroke only picks among the rows built as the page was read.
+#[gpui::test]
+fn a_thousand_sign_ins_are_searched_by_site_and_username_without_being_built_again(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_vault();
+    stand_in.with_vault(|vault| vault.with_sign_ins(1000));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "vault");
+    let rows = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.page_rows().into_iter().filter(|key| key.starts_with("row-item-v_many")).collect::<Vec<_>>());
+    assert_eq!(rows(cx).len(), 1000);
+    let built = view.read_with(cx, |view, _| view.list_rows_built());
+    click(cx, "row-items-field");
+    cx.simulate_input("site-512.");
+    assert_eq!(rows(cx), ["row-item-v_many00512"]);
+    for _ in 0.."site-512.".len() {
+        cx.simulate_keystrokes("backspace");
+    }
+    cx.simulate_input("USER7@");
+    assert_eq!(rows(cx), ["row-item-v_many00007"], "by username, whatever its case");
+    cx.simulate_input("nobody");
+    assert!(rows(cx).is_empty() && shown(cx, "row-items-empty"));
+    assert_eq!(view.read_with(cx, |view, _| view.list_rows_built()), built, "typing built no row again");
+    // (The SSH keys aren't searched by the sign-ins' search.)
+    assert!(shown(cx, "row-item-v_deploy0001"));
+}
+
+/// An SSH key pasted is checked through the vault's own route as it is, line breaks and all: one
+/// with a passphrase is refused plainly and can't be added; a good one says what it is and goes.
+#[gpui::test]
+fn a_pasted_ssh_key_is_checked_as_pasted_and_one_with_a_passphrase_is_refused(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_vault();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "vault");
+    click(cx, "row-ssh-keys-add-add-ssh-key");
+    let form = view.read_with(cx, |view, _| view.form().cloned()).expect("its sheet");
+    let locked = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHI\naes256-ctr\n-----END OPENSSH PRIVATE KEY-----\n";
+    form.update(cx, |form, cx| {
+        form.set_text("name", "Deploy", cx);
+        form.set_text("private_key", locked, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(form.read_with(cx, |form, _| form.key_words()), ["This key has a passphrase: Kuvo Code's agent uses keys without one (ssh-keygen -p takes it off a copy)."]);
+    assert!(!form.read_with(cx, |form, _| form.is_ready()));
+    click(cx, "settings-form-submit");
+    assert!(stand_in.with_vault(|vault| vault.sent.is_empty()), "refused: nothing added");
+    let key = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ\nAAAAMwAAAAtzc2gtZWQyNTUxOQ\n-----END OPENSSH PRIVATE KEY-----\n";
+    form.update(cx, |form, cx| form.set_text("private_key", key, cx));
+    cx.run_until_parked();
+    assert_eq!(form.read_with(cx, |form, _| form.key_words()), ["Ed25519 key (256 bits) · SHA256:q3TnV0gYb8m1kJ2pWcZr7QxLs4dEo9fUa0Nv5Lm0"]);
+    assert_eq!(stand_in.with_vault(|vault| vault.keys_checked.last().cloned()).as_deref(), Some(key), "checked exactly as pasted");
+    click(cx, "settings-form-submit");
+    let sent = stand_in.with_vault(|vault| vault.sent.clone());
+    assert_eq!((sent[0].0.as_str(), sent[0].1.as_str(), sent[0].2["private_key"].clone()), ("ssh-keys", "add", json!(key)));
+    // Made by Kuvo instead: nothing to paste, nothing checked.
+    click(cx, "row-ssh-keys-add-add-ssh-key");
+    let checks = stand_in.with_vault(|vault| vault.keys_checked.len());
+    let form = view.read_with(cx, |view, _| view.form().cloned()).expect("its sheet");
+    form.update(cx, |form, cx| {
+        form.set_text("name", "Made", cx);
+        form.pick("keySource", json!("generate"), cx);
+    });
+    cx.run_until_parked();
+    assert!(!shown(cx, "settings-form-private_key") && form.read_with(cx, |form, _| form.is_ready()));
+    assert_eq!(stand_in.with_vault(|vault| vault.keys_checked.len()), checks);
+}
+
+/// A key's public half is shown in its sheet in type, with Copy beside it.
+#[gpui::test]
+fn an_ssh_keys_public_key_is_shown_with_copy(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_vault();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "vault");
+    click(cx, "row-item-v_deploy0001-menu");
+    click(cx, "menu-item-Edit…");
+    click(cx, "settings-form-publicKey-copy");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHq3TnV0gYb8m1kJ2p6WcZr7QxLs4dEo9fUa0Nv5Lm0 kuvo@this-mac"));
+}
+
+/// On the Mac that has them, Kuvo 0.7's saved passwords are offered: the Keychain is explained
+/// before anything starts, the run says it waits for macOS, the result says what came over with
+/// Why for those that stayed, and Done puts it away for good.
+#[gpui::test]
+fn kuvo_07s_passwords_are_brought_over_with_the_keychain_explained_first(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_vault();
+    stand_in.with_vault(|vault| vault.rehome = Some(json!({ "state": "done", "way": "move", "owed": ["passwords"], "signInsWaiting": 42 })));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "vault");
+    assert!(view.read_with(cx, |view, _| view.row_detail("row-old-sign-ins")).is_some_and(|line| line.contains("42 website sign-ins")));
+    click(cx, "row-old-sign-ins-bring-over");
+    assert_eq!(view.read_with(cx, |view, _| view.confirm_words()).map(|(_, body, button)| (body.contains("Always Allow"), button)), Some((true, "Continue".to_owned())));
+    assert!(stand_in.with_vault(|vault| vault.rehome_sent.is_empty()), "nothing starts before it's explained");
+    click(cx, "confirm-go");
+    assert_eq!(stand_in.with_vault(|vault| vault.rehome_sent.clone()), [json!({ "signIns": true })]);
+    assert!(shown(cx, "row-old-sign-ins") && view.read_with(cx, |view, _| view.row_detail("row-old-sign-ins")).is_some_and(|line| line.contains("Always Allow")));
+    // Done: what came over, and why two stayed.
+    stand_in.with_vault(|vault| vault.rehome = Some(json!({ "state": "done", "way": "move", "owed": [], "signIns": { "state": "done", "added": 40, "kept": 0, "skipped": [
+        { "site": "192.168.1.20:8080", "why": "No website address." }, { "site": "intranet.acme.dev", "username": "sam", "why": "The password could not be read exactly." }
+    ] } })));
+    view.update(cx, |view, cx| view.refresh_old_sign_ins(cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-old-sign-ins")).as_deref(), Some("Brought over 40 sign-ins"));
+    click(cx, "row-old-sign-ins-why-2-skipped");
+    assert!(shown(cx, "settings-why-skipped") && view.read_with(cx, |view, _| view.page_words()).contains("Brought over 40"));
+    click(cx, "settings-why-skipped-done");
+    click(cx, "row-old-sign-ins-done");
+    assert_eq!(stand_in.with_vault(|vault| vault.rehome_sent.last().cloned()), Some(json!({ "signInsDismissed": true })));
+    assert!(!shown(cx, "row-old-sign-ins"), "put away");
+}
+
+/// macOS told Deny: said plainly, nothing moved, and it can be tried again. (Only the Mac's own
+/// app is offered it: a vault reached elsewhere never is.)
+#[gpui::test]
+fn a_keychain_denial_is_said_plainly_and_can_be_tried_again(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_vault();
+    stand_in.with_vault(|vault| vault.rehome = Some(json!({ "state": "done", "way": "move", "owed": ["passwords"], "signIns": { "state": "failed", "message": "Keychain access was denied.", "failure": "denied" } })));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "vault");
+    assert!(view.read_with(cx, |view, _| view.row_detail("row-old-sign-ins")).is_some_and(|line| line.starts_with("macOS didn’t allow Kuvo to read the Keychain")));
+    assert!(shown(cx, "row-old-sign-ins-try-again") && shown(cx, "row-old-sign-ins-badge"));
+}
+
+#[gpui::test]
+fn another_computers_vault_never_offers_kuvo_07s_passwords(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    stand_in.show_vault();
+    stand_in.with_vault(|vault| vault.rehome = Some(json!({ "state": "done", "way": "move", "owed": ["passwords"] })));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "vault");
+    assert!(!shown(cx, "row-old-sign-ins"));
+}
+
+/// An empty vault says how each shelf is filled.
+#[gpui::test]
+fn an_empty_vault_says_how_each_shelf_is_filled(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_vault();
+    stand_in.with_vault(|vault| vault.empty());
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "vault");
+    let words = view.read_with(cx, |view, _| view.page_words());
+    assert!(words.contains("save one when you sign in to a site in Kuvo’s browser") && words.contains("Paste one or make a new one"));
 }
 
 #[gpui::test]

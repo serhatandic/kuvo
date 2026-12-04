@@ -50,6 +50,10 @@ not as the authority for the library.
 - **Insights:** each box keeps a SQLite index and swaps pages of usage metadata with its peers (`box/src/usage/insights*.ts`).
 - **Library:** each box keeps what was handed to you there and mails the metadata to its peers. The nearest box filters and combines its kept copies (`library/`, `peers/lists.ts`).
 - **Delivery:** the desktop shows sends immediately and retries the same ID. The box settles interrupted sends and the agents bridge keeps queued messages across restarts. The shared event line carries merged session, waiting and queue lists for clients that subscribe to them. See [Message delivery](message-delivery.md).
+- **Help for agents:** the Rust box embeds the release's app-label map generated from desktop
+  and box drawing declarations, and the pinned website guide. Every native Kuvo MCP server
+  offers `kuvo_help`; it searches these offline and returns allowlisted local setup facts.
+  It doesn't open a view or make changes. See [the help corpus](../../box/help/README.md).
 - **Side panel:** files, terminals, Changes and the browser. Each is a box route that the app draws (`files.ts`, `git.ts`, `areas/*`; `gpui/kuvo`).
 
 ## Where new code goes
@@ -107,6 +111,24 @@ current-model setup creation have landed. Letters still have their own peer loca
 Sparkle updates the installed desktop client. The fleet update runs on the boxes.
 
 See [Kuvo on Windows](windows.md) for the WSL, native box and desktop plan.
+
+### Update All
+
+`POST kuvo/update {"now":true}` on any computer asks the main computer to advance the
+signed release already being prepared, without fetching a different release first. This
+is the same action as the older Update Now: when no usable candidate is known, it checks
+the feed instead. The main still switches automatically as soon as the preparation
+barrier permits (all reachable computers are ready, or the existing five-minute grace
+has elapsed), under its current lease. A click never bypasses verification, active-turn
+safety, or rollback; an away computer catches up when it returns. A member keeps the
+request for the main when it cannot be reached. A request for the version already running
+on the main does not initiate another check.
+
+`GET kuvo/computers` and its events include `setupUpdate` with the setup's state,
+version, away and behind computers, an optional setup-wide `reason`, and a
+`behindReasons` map keyed by computer key. A connected older computer preparing after
+another has switched is catching up, including when its release announcement was delayed.
+The old per-computer update fields and fleet summary remain for older clients.
 
 ### Chrome Stable updates (Rust box)
 

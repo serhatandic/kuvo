@@ -3,8 +3,12 @@
 use super::*;
 use crate::config::{SERVERS, map_value_at};
 
-pub(super) fn app_revision(app: &InstalledApp) -> String {
-    sha256_hex(crate::config::sorted_json(&json!(app)).as_bytes())
+pub(in crate::marketplace) fn app_revision(app: &InstalledApp) -> String {
+    // A logo is presentation metadata, absent on older boxes. Keep their
+    // connection checks compatible with new custom integration cards.
+    let mut value = json!(app);
+    value.as_object_mut().expect("installed app object").remove("logo");
+    sha256_hex(crate::config::sorted_json(&value).as_bytes())
 }
 
 pub(in crate::marketplace) fn same_endpoint(a: &str, b: &str) -> bool {

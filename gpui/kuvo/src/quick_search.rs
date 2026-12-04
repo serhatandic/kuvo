@@ -514,18 +514,11 @@ impl Workspace {
                 );
         Some(
             crate::overlay::over_window(
-                crate::overlay::backdrop("sidebar-search-overlay", cx)
+                crate::overlay::backdrop("sidebar-search-overlay", crate::overlay::closing(cx, |this: &mut Self, window, cx| this.close_quick_search(window, cx)), cx)
                     .flex()
                     .justify_center()
                     .items_start()
                     .pt(px(78.))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            this.close_quick_search(window, cx);
-                            cx.stop_propagation();
-                        }),
-                    )
                     .child(popup),
             ),
         )

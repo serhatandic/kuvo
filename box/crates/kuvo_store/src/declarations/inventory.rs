@@ -1275,6 +1275,14 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
             Location::bytes("home/box/approval.json"),
             Location::bytes("home/box/commands.json"),
             Location {
+                restore: Some(Restore::MachineLocal),
+                ..Location::bytes("home/box/marketplace/removed-here-v1/")
+            },
+            Location {
+                restore: Some(Restore::MachineLocal),
+                ..Location::bytes("home/box/marketplace/refusals-v1/")
+            },
+            Location {
                 restore: Some(Restore::NeedsFreshApproval),
                 ..Location::bytes("home/box/permissions.json")
             },

@@ -8,6 +8,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+agent-runtime-fixture = []
+
 [dependencies]
 aes-gcm = { version = "0.10", features = ["zeroize"] }
 async-stream = "0.3"
@@ -68,3 +71,8 @@ sha1 = { version = "0.11", features = ["oid"] }
 
 [dev-dependencies]
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+
+[build-dependencies]
+serde_json = "1"
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
