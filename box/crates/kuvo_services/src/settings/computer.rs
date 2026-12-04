@@ -37,7 +37,7 @@ pub async fn read(ctx: &Context) -> Value {
         Some(false) => format!("Nothing is at work on {where_} now."),
         None => format!("What agents are doing on {where_} now stops."),
     };
-    let mut state = json!({"id":"state","title":if running{"Running"}else{"Not running"},"kind":"actions","value":running,"line":if !running{"Its engine isn’t running, so no agent works here. Restart starts it again."}else if mac{"Kuvo Helper keeps it running, and starts it at login."}else{"It runs whether or not an app is open."},"actions":[{"id":"restart","title":"Restart…","confirm":{"title":format!("Restart Kuvo on {where_}?"),"body":format!("{stops} Kuvo is back in a moment."),"button":"Restart"}}]});
+    let mut state = json!({"id":"state","title":if running{"Running"}else{"Not running"},"kind":"actions","value":running,"line":if !running{"OpenCode isn’t running here. Other coding agents can still work."}else if mac{"Kuvo Helper keeps it running, and starts it at login."}else{"It runs whether or not an app is open."},"actions":[{"id":"restart","title":"Restart…","confirm":{"title":format!("Restart Kuvo on {where_}?"),"body":format!("{stops} Kuvo is back in a moment."),"button":"Restart"}}]});
     if !running {
         state["tone"] = json!("warning");
     }

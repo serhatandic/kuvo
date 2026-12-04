@@ -257,15 +257,10 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
 
 async fn down(engine: &Engine) -> Refusal {
     if engine.stopped_intentionally().await {
-        return Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running.");
+        return Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode isn't running.");
     }
-    let name = if engine.is_mac_box().await {
-        "This Mac's engine"
-    } else {
-        "This machine's engine"
-    };
     Refusal::new(
         StatusCode::SERVICE_UNAVAILABLE,
-        format!("{name} is starting. Try again in a moment."),
+        "OpenCode is starting. Try again in a moment.",
     )
 }

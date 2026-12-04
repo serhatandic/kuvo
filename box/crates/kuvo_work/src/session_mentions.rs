@@ -264,7 +264,7 @@ pub fn register(
             let kind = query.get("for").map(|value| value.as_ref());
             if !matches!(kind, Some("files" | "agents")) { return Err(Refusal::new(StatusCode::BAD_REQUEST, "Say what's suggested: for=files (\"@\") or for=agents (\"&\").")); }
             let catalog = sessions.catalog();
-            if !catalog.is_listed() { return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running.")); }
+            if !catalog.is_listed() { return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The coding agents on this computer aren't ready yet.")); }
             let Some(row) = catalog.row(session.as_ref()).filter(|row| !row.flag("away")) else { return Err(Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here.")); };
             let result = if kind == Some("agents") {
                 let view = peers.view();

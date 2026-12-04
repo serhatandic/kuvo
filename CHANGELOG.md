@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- OpenCode refusals name OpenCode, and ended sign-ins can be read while it is stopped.
 - Adding a coding-agent account already signed in on this computer is refused when the agent supplies a matching account identity; the original account stays.
 
 - Each computer checks for coding-agent updates in the background and shows available versions in Notifications without opening Accounts.

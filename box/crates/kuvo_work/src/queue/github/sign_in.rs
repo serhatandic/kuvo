@@ -139,7 +139,7 @@ impl SignIn {
                     .decode_utf8().ok().filter(|id| !id.is_empty() && !id.contains('/'))
                     .ok_or_else(|| Refusal::json(StatusCode::NOT_FOUND, json!({})))?;
                 let engine = service.engine.as_ref().ok_or_else(|| {
-                    Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running.")
+                    Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode isn't running.")
                 })?;
                 let forgotten = engine.forget_plan(&provider).await;
                 // Even a partial refusal can remove credentials. Don't return an older discovery
