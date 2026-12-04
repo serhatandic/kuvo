@@ -300,7 +300,7 @@ wake demand and stopped-disk dates in SQLite. It uses only lifecycle calls. The 
 account bearer is not a guest credential. With no Boat settings, billing works as before.
 
 **Do not enable sales yet.** The provider base is intentionally restricted to loopback in this build, so a configuration mistake cannot turn this development broker into live provisioning. The local HTTP scenario exercises the broker with a simulated
-guest; fresh guest enrollment uses the existing Rust installer path in the opt-in scratch scenario. Actual guest drain/fence, entitlement enforcement, export download/reconstruction and production enrollment activation remain unfinished. Encrypted relay custody and the relay-to-broker wake route have a local cross-service scenario; full Rust-engine acceptance after wake remains to prove. Provider acceptance
+guest; fresh guest enrollment uses the existing Rust installer path in the opt-in scratch scenario. Actual guest drain/fence, entitlement enforcement, export download/reconstruction and production enrollment activation remain unfinished. A local two-Rust-computer scenario proves encrypted relay custody, the relay-to-broker wake and ordered agent acceptance after the sender leaves, then sender receipt recovery without duplicate prompts. It simulates provider stop, not real guest drain. Provider acceptance
 is also outstanding. The broker is not yet a complete rented-computer product.
 
 Setup for the eventual provider acceptance test:

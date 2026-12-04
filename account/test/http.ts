@@ -114,7 +114,7 @@ function current(): Running {
 }
 
 /** Starts a fresh service before each test in the file (with `env` overrides) and stops it after. */
-export function useService(env: Env = {}, withBoat = false): void {
+export function useService(env: Env = {}, withBoat = false, trustProxy = true): void {
   beforeEach(async () => {
     clock.at = START;
     mail.sent = [];
@@ -140,7 +140,7 @@ export function useService(env: Env = {}, withBoat = false): void {
       humanCheck,
     };
     const service = createService(deps);
-    const server = createHttpServer(service, { trustProxy: true });
+    const server = createHttpServer(service, { trustProxy });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     running = { folder, db, deps, service, server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, creem, boat };
   });

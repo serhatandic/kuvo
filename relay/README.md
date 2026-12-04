@@ -58,12 +58,12 @@ the shared server settings in `nginx/kuvo-link-proxy.conf` (the edge includes it
 For the custody rollout, the existing writable `/data` volume also needs room for the bounded
 SQLite database. Update the relay image and the two nginx snippets together (the new exact
 `/custody` location permits 48 KiB signed envelopes, rate limits them and disables access logging).
-Before recreating containers, create the dedicated internal Docker network `kuvo-custody`
+Before recreating either container with the revised VPS Compose files (even with rentals disabled), create the dedicated internal Docker network `kuvo-custody`
 (`docker network create --internal kuvo-custody`); attach only the relay and account services
 (the revised VPS compose overrides do this). Set `CUSTODY_WAKE_URL` to
 `http://kuvoaccount-custody:8791/v1/rentals/wake-from-relay` and
 `CUSTODY_WAKE_SECRET` to the same new secret as `BOAT_RELAY_WAKE_SECRET` in Account; never use an
-account/admin or Boat credential. Do not enable a public guest route to that endpoint. The account nginx exact location denies the public route. The account
+account/admin or Boat credential. Do not enable a public guest route to that endpoint. The account nginx exact location denies the public route; before live activation, enforce private transport access on the account listener as well. The account
 broker remains stand-in-only until real guest enrollment/activity fencing is complete.
 
 The deployment checkout at `/root/projects/kuvo-link` is a sparse checkout of

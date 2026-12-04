@@ -9,12 +9,13 @@ import { test } from 'node:test';
 import { boat, clock, mail, minuteJob, pay, serviceBase, setCapacity, useService } from '../../account/test/http.ts';
 import { boxBinary, boxCommand, isolatedEnv, privateHome, request, scratch, startBox, until, write } from '../../protocol/conformance/adapter.mjs';
 import { agentsOn } from '../../protocol/conformance/acp.mjs';
+import { stopFixtureHolders } from '../../protocol/conformance/claude.mjs';
 import { standInEngine } from '../../protocol/conformance/engine.mjs';
 import { SetupLeases } from '../src/leases.ts';
 import { Custody, wakeClient } from '../src/custody.ts';
 import { createRelay } from '../src/relay.ts';
 
-useService({}, true);
+useService({}, true, false); // The fixture's resident talks directly to the local HTTP listener.
 test('a rented Rust computer enrolls through the encrypted invitation and accepts held sends after the sender leaves', {timeout:180000}, async t => {
   clock.at=Date.now();
   const binary=boxBinary(); assert.equal(binary.typescript,false);
@@ -25,17 +26,18 @@ test('a rented Rust computer enrolls through the encrypted invitation and accept
   const relayService=createRelay({leases,custody});
   await new Promise(resolve=>relayService.server.listen(0,'127.0.0.1',resolve));
   const relay={url:`ws://127.0.0.1:${relayService.server.address().port}`};
-  const children=[], engines=[];
-  t.after(async()=>{
+  const children=[], engines=[], homes=[];
+  const cleanup=async()=>{
     for(const child of children.reverse()) await child.stop();
+    for(const home of homes) await stopFixtureHolders(home);
     for(const engine of engines) await engine.close();
     await relayService.close();
     fs.rmSync(root,{recursive:true,force:true,maxRetries:10,retryDelay:200});
-  });
+  };
   async function computer(name,extra={}){
     const dir=path.join(root,name); fs.mkdirSync(dir,{recursive:true});
     const env={...isolatedEnv(dir),KUVO_SANDBOX:'off',...extra};
-    const home=path.join(dir,'box'); privateHome(home);
+    const home=path.join(dir,'box'); privateHome(home); homes.push(home);
     const agents=agentsOn(home,env); Object.assign(env,agents.env);
     const engine=await standInEngine(dir,env); engines.push(engine);
     write(path.join(home,'folder-version.json'),'{"version":23}\n');
@@ -44,6 +46,7 @@ test('a rented Rust computer enrolls through the encrypted invitation and accept
     const start=()=>{const child=startBox({binary,home,env,relay});children.push(child);return child;};
     return {home,env,agents,start};
   }
+  try {
   await setCapacity(2);
   const main=await computer('Main',{KUVO_TEST_ACCOUNT_URL:serviceBase(),KUVO_TEST_RENTAL_BROKER:'1'});
   const mainBox=main.start(), mainRecord=await mainBox.ready();
@@ -84,4 +87,11 @@ test('a rented Rust computer enrolls through the encrypted invitation and accept
   await until(()=>heard().length>=2,'both custody sends reached the real agent',30000,100);
   assert.deepEqual(heard(),['First held rental send','Second held rental send']);
   await until(()=>pending()===0,'owner released relay custody',30000,100);
+  const resumed=await main.start().ready();
+  for(const operation of [first.json.operation,second.json.operation]) {
+    assert.ok(operation);
+    await until(async()=> (await request(resumed,'GET',`kuvo/data/messages/${operation}`,undefined,{'x-kuvo-from':'app'})).json?.status==='committed', 'sender recovered the existing receipt',30000,100);
+  }
+  assert.deepEqual(heard(),['First held rental send','Second held rental send']);
+  } finally { await cleanup(); }
 });
