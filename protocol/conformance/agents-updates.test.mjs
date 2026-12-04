@@ -9,7 +9,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, openLine, request, until, write } from "./adapter.mjs";
+import { boxBinary, launch, openLine, request, until, write } from "./adapter.mjs";
 import { providers as acpProviders, scriptedAcp } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { offShape } from "./match.mjs";
@@ -109,13 +109,15 @@ function terminalUpdate(codex, version) {
   fs.appendFileSync(executable,process.platform==="win32"?"\r\n":"\n");
 }
 
-test("a version read is lazy, and reopening Settings or restarting doesn't run the unchanged binary", {skip:boxBinary().typescript,timeout:90000}, () =>
+test("the background version read is cached, and reopening Settings or restarting doesn't run the unchanged binary", {skip:boxBinary().typescript,timeout:90000}, () =>
   withPrograms({installed:"1.0.0",latest:"2.0.0"}, async box => {
     const versions=()=>box.codex.heard().filter(line=>line.version).length;
-    // Reading the model picker is not opening the agents settings.
+    // The resident now reads versions without the page. The picker does not
+    // restart an unchanged executable on top of that background read.
+    await until(() => versions() === 1, "The resident did not read the version.");
     const picker = await box.ask("kuvo/models/offered","GET");
     assert.equal(picker.status,200,picker.text);
-    assert.equal(versions(),0);
+    assert.equal(versions(),1);
     assert.equal((await box.known())[provider].version,"1.0.0");
     assert.equal(versions(),1);
     await box.rows(true);
@@ -185,11 +187,13 @@ test("the bell's update follows the owner's progress and settles in place", { sk
       const rows = (await box.ask("kuvo/notices", "GET")).value.notices.filter(row => row.notice.data?.service === "codex");
       return rows.length === 1 && rows[0].notice.data.updateState === state && rows[0];
     }, "The update notice never reached " + state, 30000);
-    // The Settings action can start an update before the first version read creates its notice.
-    assert.ok(!(await box.ask("kuvo/notices", "GET")).value.notices.some(row => row.notice.data?.service === "codex"));
+    // The resident offers the update before anyone opens Accounts.
+    const initial = await bell("available");
+    assert.equal(initial.notice.data.action, "update");
     await box.ask(updates + "/" + provider);
     await box.known();
     const running = await bell("updating");
+    assert.equal(running.id, initial.id);
     assert.equal(running.notice.data.action, undefined);
     assert.equal(running.notice.data.updateLabel, "Updating…");
     assert.ok(running.notice.data.computerName);
@@ -1035,44 +1039,73 @@ for (const { label, name, providerId, program, grokNative } of [
   });
 }
 
-// OpenCode's own release archive is the only stand-in. The shared Accounts and update routes
-// install it, offer its next version, and persist the independently installed program.
-test("OpenCode installs and updates through Accounts, independently of a Kuvo release", {
+/** Maker's registry with both independent terminal updates and the former private runtime. */
+async function opencodeRegistry(box, good, initial) {
+  const { createHash } = await import("node:crypto");
+  const { execFileSync } = await import("node:child_process");
+  const pack = path.join(box.root, "fixture");
+  write(path.join(pack,"package","bin","opencode"),good("2.2.6"),{mode:0o700});
+  const archive = execFileSync("tar", ["-czf", "-", "-C", pack, "package"]);
+  const integrity = "sha512-" + createHash("sha512").update(archive).digest("base64");
+  const packageName = `@opencode%2Fcli-${process.platform === "darwin" ? "darwin" : "linux"}-${process.arch === "arm64" ? "arm64" : "x64"}`;
+  const said = { latest: initial, downloads: 0 };
+  const npm = http.createServer((ask,answer) => {
+    const send = value => {answer.setHeader("content-type","application/json"); answer.end(JSON.stringify(value));};
+    if (ask.url === "/@opencode%2Fcli/latest") send({version:said.latest});
+    else if ([`/${packageName}/latest`,`/${packageName}/2.2.6`].includes(ask.url)) {
+      send({version:"2.2.6",dist:{tarball:`http://127.0.0.1:${npm.address().port}/archive`,integrity}});
+    } else if (ask.url === "/archive") { said.downloads++; answer.end(archive); }
+    else { answer.writeHead(404); answer.end("{}"); }
+  });
+  await new Promise(resolve => npm.listen(0,"127.0.0.1",resolve));
+  return { said, url:`http://127.0.0.1:${npm.address().port}`, close:()=>new Promise(resolve => npm.close(resolve)) };
+}
+
+// The maker's shell installer, the terminal's executable and npm are stand-ins. The
+// resident must discover the new login PATH, not its private conversation executable.
+for (const alreadyPrivate of [true,false]) test(alreadyPrivate
+  ? "OpenCode installs on PATH, checks compatibility and updates independently of the private engine"
+  : "a fresh OpenCode Install provisions both the terminal program and private conversation runtime", {
   skip: boxBinary().typescript || process.platform === "win32",
   timeout: 90000,
 }, async () => {
-  const { createHash } = await import("node:crypto");
-  const { execFileSync } = await import("node:child_process");
   const box = await scriptedCodex();
-  let latest = "2.2.6";
-  const packageName = `@opencode%2Fcli-${process.platform === "darwin" ? "darwin" : "linux"}-${process.arch === "arm64" ? "arm64" : "x64"}`;
-  const archive = (version) => {
-    const source = path.join(box.root, "fixture", version);
-    const executable = path.join(source, "package", "bin", "opencode");
-    write(executable, `#!/bin/sh\n[ "$1" = --version ] || exit 2\nprintf '%s\\n' '${version === "2.4.4" ? "opencode v2.4.4" : version}'\n`, { mode: 0o700 });
-    return execFileSync("tar", ["-czf", "-", "-C", source, "package"]);
-  };
-  const releases = new Map(["2.2.6", "2.4.3", "2.4.4", "2.4.5"].map(version => [version, archive(version)]));
-  const downloads = [];
-  let registry;
-  registry = http.createServer((ask, answer) => {
-    const version = ask.url === `/${packageName}/latest` ? latest :
-      ask.url.startsWith(`/${packageName}/`) ? ask.url.split("/").at(-1) : undefined;
-    if (version && releases.has(version)) {
-      const integrity = "sha512-" + createHash("sha512").update(releases.get(version)).digest("base64");
-      answer.setHeader("content-type", "application/json");
-      answer.end(JSON.stringify({ version, dist: { tarball: `http://127.0.0.1:${registry.address().port}/archive/${version}`, integrity } }));
-    } else if (ask.url.startsWith("/archive/") && releases.has(ask.url.split("/").at(-1))) {
-      const version = ask.url.split("/").at(-1);
-      downloads.push(version);
-      answer.end(version === "2.4.5" ? Buffer.from("damaged package") : releases.get(version));
-    } else {
-      answer.writeHead(404); answer.end("{}");
-    }
-  });
-  await new Promise(resolve => registry.listen(0, "127.0.0.1", resolve));
+  const bin = path.join(box.root, ".opencode", "bin");
+  const program = path.join(bin, "opencode");
+  const fixture = path.join(box.root, ".local", "bin");
+  const login = path.join(box.root, "login-shell");
+  const versionFile = path.join(box.root, "opencode-version");
+  const good = (version) => `#!/bin/sh
+case "$*" in
+  --version) printf '%s\\n' 'opencode v${version}';;
+  'serve --help') echo '--hostname --port';;
+  'api --help') echo 'GET POST';;
+  'upgrade') cp "$HOME/opencode-next" "$HOME/.opencode/bin/opencode";;
+  *) exit 2;;
+esac
+`;
+  const install = (version) => write(program, good(version), { mode: 0o700 });
+  const privateProgram = path.join(box.home, "engine", "2.2.6", "opencode");
+  const npm = await opencodeRegistry(box, good, "2.4.4");
   try {
-    box.env.KUVO_TEST_NPM_REGISTRY = `http://127.0.0.1:${registry.address().port}`;
+    box.env.KUVO_TEST_NPM_REGISTRY = npm.url;
+    // A shell in the disposable user's home returns the PATH a new terminal sees.
+    write(login, `#!/bin/sh
+export PATH="$HOME/.local/bin:/usr/bin:/bin"
+[ ! -f "$HOME/installed-path" ] || export PATH="$HOME/.opencode/bin:$PATH"
+exec /bin/sh -c "$2"
+`, {mode:0o700});
+    box.env.SHELL = login;
+    if (alreadyPrivate) write(privateProgram, good("2.2.6"), {mode:0o700});
+    write(versionFile, good("2.2.5"), {mode:0o700});
+    write(path.join(fixture, "curl"), `#!/bin/sh
+[ "$*" = "-fsSL https://opencode.ai/v2/install" ] || exit 2
+cat <<'INSTALL'
+mkdir -p "$HOME/.opencode/bin"
+cp "$HOME/opencode-version" "$HOME/.opencode/bin/opencode"
+touch "$HOME/installed-path"
+INSTALL
+`, {mode:0o700});
     const listener = await box.start();
     const ask = async (method, route, body) => {
       const reply = await request(listener, method, route, body, headers, 30000);
@@ -1080,41 +1113,265 @@ test("OpenCode installs and updates through Accounts, independently of a Kuvo re
       return reply.json;
     };
     const account = async () => (await ask("GET", "kuvo/accounts/catalog?fresh=1")).agents.find(row => row.id === "opencode-agent");
-    const row = async fresh => (await ask("GET", "kuvo/agents/api/integration" + (fresh ? "?fresh=1" : ""))).data.find(row => row.id === "opencode-agent")?.metadata;
-    assert.equal((await account())?.state, "notInstalled");
+    const row = async fresh => (await ask("GET", "kuvo/agents/api/integration" + (fresh ? "?fresh=1" : ""))).data.find(row => row.id === "opencode-agent").metadata;
+    assert.equal((await account())?.state, "notInstalled", "The private engine is not the terminal install.");
     assert.deepEqual((await account()).actions.map(action => action.id), ["install"]);
-    assert.deepEqual((await ask("POST", "kuvo/agents/api/integration/opencode-agent/install", {})).data, { installed: true, version: "2.2.6" });
-    latest = "2.4.3";
+    const result = (await ask("POST", "kuvo/agents/api/integration/opencode-agent/install", {})).data;
+    assert.equal(result.version, "2.2.5");
+    assert.equal(result.installed,true);
+    assert.equal(fs.existsSync(privateProgram),true,"The existing private runtime is ready before Install returns.");
+    assert.equal(npm.said.downloads,alreadyPrivate ? 0 : 1);
+    assert.equal(fs.existsSync(program), true, "The installer put OpenCode in the user's PATH.");
     await row(true);
-    await until(async () => (await row()).latestVersion === latest, "OpenCode's update wasn't offered.");
-    const before = await row();
-    assert.equal(before.version, "2.2.6");
-    assert.equal(before.outdated, true);
-    assert.equal(before.updateAll, true);
-    assert.deepEqual((await account()).actions, [{ id: "update", label: "Update to 2.4.3" }]);
-    assert.deepEqual((await ask("POST", updates, {})).data, { updating: ["opencode"] });
-    await until(async () => (await row()).programUpdate?.state === "updated", "OpenCode's update didn't finish.", 30000);
-    assert.equal((await row()).version, "2.4.3");
-    assert.equal((await row()).outdated, false);
-    assert.deepEqual(downloads, ["2.2.6", "2.4.3"]);
-    latest = "2.4.4";
-    write(path.join(box.home, "box", "agents-update-themselves.json"), "true");
-    await row(true);
-    await until(async () => { const now = await row(); return now.version === latest && now.programUpdate?.state === "updated"; }, "The automatic agent update didn't finish.", 30000);
-    assert.deepEqual(downloads, ["2.2.6", "2.4.3", "2.4.4"]);
-    assert.equal(fs.existsSync(path.join(box.home, "engine", latest, "opencode")), true);
-    assert.equal(fs.existsSync(path.join(box.home, "engine", "2.2.6")), false, "A retired managed version is removed after the server is idle.");
-    assert.equal(fs.existsSync(path.join(box.home, "engine", "2.4.3", "opencode")), true, "The predecessor stays available.");
-    latest = "2.4.5";
-    await row(true);
-    await until(async () => (await row()).programUpdate?.state === "failed", "The damaged download wasn't refused.", 30000);
+    await until(async () => (await row()).latestVersion === "2.4.4", "OpenCode's newest didn't arrive.");
+    assert.equal((await row()).version, "2.2.5");
+    assert.match((await row()).message, /2\.2\.6/);
+    assert.deepEqual((await account()).actions, [{id:"update", label:"Update to 2.4.4"}]);
+    write(path.join(box.root, "opencode-next"), good("2.4.4"), {mode:0o700});
+    assert.deepEqual((await ask("POST", updates, {})).data, {updating:["opencode"]});
+    await until(async () => (await row()).programUpdate?.state === "updated", "OpenCode's update didn't finish.");
     assert.equal((await row()).version, "2.4.4");
+    assert.equal((await row()).outdated, false);
+    assert.equal((await row()).message, undefined);
+    const staged = path.join(box.home, "run", "agents", "programs", "opencode");
+    const current = fs.readFileSync(path.join(staged,"current"),"utf8").trim();
+    assert.equal(fs.readFileSync(path.join(staged,current,"opencode"),"utf8"),good("2.4.4"));
+    // A terminal replacement reporting a high version but missing the required commands
+    // is not a compatible install, and replacing it invalidates the cached probe.
+    write(program, "#!/bin/sh\necho 2.4.5\n", {mode:0o700});
+    npm.said.latest = "2.4.6";
     await row(true);
+    await until(async () => (await row()).version === "2.4.5", "Terminal replacement wasn't found.");
+    assert.match((await row()).message, /compatible|compatibility/i);
+    install("2.4.6");
     await row(true);
-    assert.deepEqual(downloads, ["2.2.6", "2.4.3", "2.4.4", "2.4.5"], "A failed automatic attempt is not immediately retried by Accounts.");
-    assert.equal(fs.existsSync(path.join(box.home, "engine", latest)), false);
+    await until(async () => (await row()).version === "2.4.6", "Terminal update wasn't found.");
+    assert.equal((await row()).message, undefined);
+    // A transient --version failure must be retried on refresh without changing
+    // the executable's identity.
+    const recovering = good("2.4.7").replace("--version) ", '--version) [ -f "$HOME/probe-ready" ] || exit 1; ');
+    write(program,recovering,{mode:0o700});
+    await row(true);
+    await until(async () => /didn't report a version/.test((await row()).message ?? ""), "The failed version probe was not reported.");
+    write(path.join(box.root,"probe-ready"),"");
+    await row(true);
+    await until(async () => (await row()).version === "2.4.7", "An unchanged executable stayed unchecked after recovery.");
+    assert.equal((await row()).message, undefined);
+    assert.equal(fs.readFileSync(privateProgram,"utf8"),good("2.2.6"),"The conversation engine was not updated.");
+    npm.said.latest = "2.4.8";
+    await row(true);
+    const available = async () => (await ask("GET",updates+"/notices")).data.notices.some(each => each.id === "opencode-available-2.4.8");
+    await until(available,"The next update notice was missing.");
+    fs.unlinkSync(program);
+    await row(true);
+    assert.equal((await account()).state,"notInstalled");
+    assert.equal(await available(),false,"A removed terminal program has no update notice.");
   } finally {
     await box.close();
-    await new Promise(resolve => registry.close(resolve));
+    await npm.close();
+  }
+});
+
+// This tests the resident's startup check, not an Accounts page read. A fresh
+// Kuvo home with a terminal-discovered OpenCode gets the existing private download
+// as plumbing, while notices and staged binaries concern the terminal version.
+test("a PATH-only OpenCode gets private conversation plumbing and background notices", {
+  skip: boxBinary().typescript || process.platform === "win32",
+  timeout: 90000,
+}, async () => {
+  const { spawnSync } = await import("node:child_process");
+  const box = await scriptedCodex();
+  let lease;
+  const bin = path.join(box.root, ".local", "bin");
+  const program = path.join(bin, "opencode");
+  const privateProgram = path.join(box.home,"engine","2.2.6","opencode");
+  const good = version => `#!/bin/sh
+case "$*" in
+  --version) echo ${version};;
+  'serve --help') echo '--hostname --port';;
+  'api --help') echo 'GET POST';;
+  'upgrade') cp "$HOME/opencode-next" "$HOME/.local/bin/opencode";;
+  *) exit 2;;
+esac
+`;
+  const npm = await opencodeRegistry(box,good,"2.4.4");
+  try {
+    box.env.KUVO_TEST_NPM_REGISTRY = npm.url;
+    write(program, good("2.2.6"), {mode:0o700});
+    let listener = await box.start();
+    const notices = async () => {
+      const answer = await request(listener, "GET", updates + "/notices", undefined, headers, 30000);
+      assert.equal(answer.status, 200, answer.text);
+      return answer.json.data.notices.filter(each => each.program === "opencode");
+    };
+    await until(async () => (await notices()).some(each => each.id === "opencode-available-2.4.4"), "No background OpenCode update notice.");
+    await until(() => fs.existsSync(privateProgram), "The private conversation program wasn't provisioned.",30000);
+    assert.equal(npm.said.downloads,1);
+    const staged = path.join(box.home,"run","agents","programs","opencode");
+    const current = fs.readFileSync(path.join(staged,"current"),"utf8").trim();
+    assert.equal(fs.readFileSync(path.join(staged,current,"opencode"),"utf8"),good("2.2.6"));
+    // Hold exactly the shared OS file lock used by the program store while a
+    // new terminal version is discovered. No real agent or server is launched.
+    const python = "/usr/bin/python3";
+    if (fs.existsSync(python) && spawnSync(python, ["--version"], {env:box.env}).status === 0) {
+      const ready = path.join(box.root,"lease-ready");
+      lease = launch(python, ["-c", "import fcntl,sys; f=open(sys.argv[1],'rb'); fcntl.flock(f,fcntl.LOCK_SH); open(sys.argv[2],'w').close(); sys.stdin.read()", path.join(staged,current+".lease"),ready],box.env,box.root);
+      await until(() => fs.existsSync(ready), "The staged version's shared lease wasn't acquired.");
+    }
+    await box.stop();
+    // Terminal update with no Accounts page open; a fresh resident reconciles it.
+    write(program, good("2.4.4"), {mode:0o700});
+    listener = await box.start();
+    await until(async () => !(await notices()).some(each => each.id === "opencode-available-2.4.4"), "The terminal update didn't retire the notice.");
+    await until(() => fs.readFileSync(path.join(staged,"current"),"utf8").trim() !== current, "The terminal version wasn't staged.");
+    if (lease) {
+      assert.equal(fs.existsSync(path.join(staged,current)),true,"The leased predecessor must remain.");
+      assert.equal(fs.readFileSync(path.join(staged,current,"opencode"),"utf8"),good("2.2.6"));
+      lease.child.stdin.end();
+      await lease.exited;
+      lease = undefined;
+      // Startup runs the usual store sweep after the last outside lock goes.
+      await box.stop();
+      listener = await box.start();
+      await until(() => !fs.existsSync(path.join(staged,current)), "The unleased predecessor was not retired.");
+    } else {
+      assert.equal(fs.existsSync(path.join(staged,current)),false,"An unused staged predecessor is cleaned up.");
+    }
+    assert.equal(npm.said.downloads,1,"The private runtime was not updated.");
+    // The automatic setting uses the same startup checker and owning updater.
+    await box.stop();
+    const latest = npm.said.latest = "2.4.5";
+    write(path.join(box.root,"opencode-next"),good(latest),{mode:0o700});
+    write(path.join(box.home,"box","agents-update-themselves.json"),"true");
+    // Force the normal four-hour cache to expire rather than wait for it.
+    const cache = path.join(box.home,"run","agents","program-cache");
+    for (const file of fs.readdirSync(cache)) {
+      const where = path.join(cache,file);
+      const value = JSON.parse(fs.readFileSync(where,"utf8"));
+      value.at = 0;
+      write(where, JSON.stringify(value));
+    }
+    listener = await box.start();
+    await until(() => fs.readFileSync(program,"utf8") === good(latest),"Background automatic update did not run.",30000);
+    await until(async () => (await notices()).some(each => each.id === "opencode-updated-2.4.5"), "Automatic update didn't publish its notice.");
+    assert.equal(fs.readFileSync(privateProgram,"utf8"),good("2.2.6"));
+    assert.equal(npm.said.downloads,1);
+  } finally {
+    await lease?.stop();
+    await box.close();
+    await npm.close();
+  }
+});
+
+// Native Windows npm's command shim can stay byte-for-byte identical when its
+// underlying native binary changes. No installer or real registry is used.
+test("Windows OpenCode follows the npm-owned binary behind its unchanged command shim", {
+  skip: boxBinary().typescript || process.platform !== "win32",
+  timeout: 90000,
+}, async () => {
+  const box = await scriptedCodex();
+  const npm = await registry("2.4.4", "@opencode/cli");
+  const bin = path.join(box.root,".local","bin");
+  const shim = path.join(bin,"opencode.cmd");
+  const pkg = path.join(bin,"node_modules","@opencode","cli");
+  const program = path.join(pkg,"bin","opencode.exe");
+  const privateProgram = path.join(box.home,"engine","2.2.6","opencode.exe");
+  try {
+    box.env.KUVO_TEST_NPM_REGISTRY = npm.url;
+    write(privateProgram,"private fixture");
+    write(path.join(pkg,"package.json"),'{"version":"2.2.6"}');
+    write(program,"2.2.6\r\n");
+    const contents = `@echo off
+if "%~1"=="--version" (type "%~dp0node_modules\\@opencode\\cli\\bin\\opencode.exe" & exit /b 0)
+if "%~1"=="serve" (echo --hostname --port & exit /b 0)
+if "%~1"=="api" (echo GET POST & exit /b 0)
+exit /b 2
+`;
+    write(shim,contents.replace(/\n/g,"\r\n"));
+    write(path.join(bin,"npm.cmd"),`@echo off\r\nif not "%~1"=="install" exit /b 2\r\ncopy /y "%USERPROFILE%\\opencode-next" "%~dp0node_modules\\@opencode\\cli\\bin\\opencode.exe" >nul\r\n`);
+    const listener = await box.start();
+    const row = async fresh => {
+      const reply = await request(listener,"GET","kuvo/agents/api/integration"+(fresh?"?fresh=1":""),undefined,headers,30000);
+      assert.equal(reply.status,200,reply.text);
+      return reply.json.data.find(each => each.id === "opencode-agent").metadata;
+    };
+    await row(true);
+    await until(async () => (await row()).version === "2.2.6","The shim wasn't discovered.");
+    assert.equal((await row()).updateCommand,"npm install -g @opencode/cli@latest");
+    write(program,"2.4.3\r\n");
+    await row(true);
+    await until(async () => (await row()).version === "2.4.3","The executable behind the unchanged shim wasn't rechecked.");
+    write(path.join(box.root,"opencode-next"),"2.4.4\r\n");
+    const update = await request(listener,"POST",updates,{},headers,30000);
+    assert.equal(update.status,200,update.text);
+    assert.deepEqual(update.json.data,{updating:["opencode"]});
+    await until(async () => (await row()).programUpdate?.state === "updated","The owning npm updater didn't finish.");
+    assert.equal((await row()).version,"2.4.4");
+    assert.equal(fs.readFileSync(privateProgram,"utf8"),"private fixture");
+  } finally {
+    await box.close();
+    await npm.close();
+  }
+});
+
+// The native Windows method downloads the maker's standalone executable into
+// a user PATH directory. The fixture already has that directory on PATH so
+// it can never edit the real Windows user's registry.
+test("native Windows Install downloads OpenCode to the isolated user's PATH", {
+  skip: boxBinary().typescript || process.platform !== "win32",
+  timeout: 90000,
+}, async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { createHash } = await import("node:crypto");
+  const box = await scriptedCodex();
+  const bin = path.join(box.root,".opencode","bin");
+  const program = path.join(bin,"opencode.exe");
+  const pack = path.join(box.root,"fixture");
+  const standalone = path.join(pack,"package","bin","opencode.exe");
+  const system = path.join(box.env.SystemRoot,"System32");
+  fs.mkdirSync(path.dirname(standalone),{recursive:true});
+  fs.mkdirSync(bin,{recursive:true});
+  const source = path.join(box.root,"opencode.cs");
+  write(source,`using System;
+public class Program {
+  public static int Main(string[] args) {
+    if (args.Length == 1 && args[0] == "--version") { Console.WriteLine("2.2.6"); return 0; }
+    if (args.Length == 2 && args[1] == "--help") {
+      if (args[0] == "serve") { Console.WriteLine("--port --hostname"); return 0; }
+      if (args[0] == "api") { Console.WriteLine("GET POST"); return 0; }
+    }
+    return 2;
+  }
+}`);
+  let downloads = 0, npm;
+  try {
+    // Compile a local stand-in using the OS's compiler. Never execute a vendor installer.
+    execFileSync(path.join(system,"WindowsPowerShell","v1.0","powershell.exe"), [
+      "-NoProfile","-NonInteractive","-Command",
+      "$ErrorActionPreference='Stop'; Add-Type -Path $env:KUVO_TEST_SOURCE -OutputAssembly $env:KUVO_TEST_EXE -OutputType ConsoleApplication",
+    ], {env:{...box.env,KUVO_TEST_SOURCE:source,KUVO_TEST_EXE:standalone},cwd:box.root});
+    const archive = execFileSync(path.join(system,"tar.exe"),["-czf","-","-C",pack,"package"],{env:box.env});
+    const integrity = "sha512-"+createHash("sha512").update(archive).digest("base64");
+    npm = http.createServer((ask,answer)=>{
+      if (ask.url === "/archive") { downloads++; answer.end(archive); }
+      else if (/^\/@opencode%2Fcli(?:-windows-(?:arm64|x64)(?:-baseline)?)?\/(?:latest|2\.2\.6)$/.test(ask.url)){
+        answer.setHeader("content-type","application/json");
+        answer.end(JSON.stringify({version:"2.2.6",dist:{tarball:`http://127.0.0.1:${npm.address().port}/archive`,integrity}}));
+      } else { answer.writeHead(404); answer.end("{}"); }
+    });
+    await new Promise(resolve=>npm.listen(0,"127.0.0.1",resolve));
+    box.env.KUVO_TEST_NPM_REGISTRY = `http://127.0.0.1:${npm.address().port}`;
+    box.env.PATH = [bin,box.env.PATH].join(path.delimiter);
+    const listener = await box.start();
+    const install = await request(listener,"POST","kuvo/agents/api/integration/opencode-agent/install",{},headers,30000);
+    assert.equal(install.status,200,install.text);
+    assert.deepEqual(install.json.data,{installed:true,version:"2.2.6"});
+    assert.equal(fs.existsSync(program),true);
+    assert.equal(execFileSync(program,["--version"],{env:box.env}).toString().trim(),"2.2.6");
+    assert.equal(fs.existsSync(path.join(box.home,"engine","2.2.6","opencode.exe")),true);
+    assert.equal(downloads,2,"The native program and old private plumbing are separate installs.");
+  } finally {
+    await box.close();
+    if (npm) await new Promise(resolve=>npm.close(resolve));
   }
 });

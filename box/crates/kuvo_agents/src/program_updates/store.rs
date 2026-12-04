@@ -17,7 +17,7 @@ use std::{
 use kuvo_store::{files, locks};
 use sha2::{Digest, Sha256};
 
-use super::versions::npm_global_prefix;
+use super::{FileStamp, file_stamp, versions::npm_global_prefix};
 
 const VERSION_PREFIX: &str = "v_";
 const STAGING_PREFIX: &str = ".staging-";
@@ -90,7 +90,23 @@ pub fn prepare(
     source: &Path,
     npm_package: Option<&str>,
 ) -> io::Result<Staged> {
+    prepare_inner(home_root, program, source, npm_package, None)
+}
+
+fn prepare_inner(
+    home_root: &Path,
+    program: &str,
+    source: &Path,
+    npm_package: Option<&str>,
+    expected: Option<&FileStamp>,
+) -> io::Result<Staged> {
+    let validated = || expected.is_none_or(|stamp| file_stamp(source).as_ref() == Some(stamp));
+    let changed = || io::Error::other("The program changed during its compatibility check.");
+    if !validated() { return Err(changed()); }
     let Some(plan) = StagePlan::for_source(source, npm_package)? else {
+        if expected.is_some() {
+            return Err(io::Error::other("The program cannot be staged separately."));
+        }
         return Ok(Staged {
             executable: source.to_owned(),
             version_dir: None,
@@ -108,7 +124,7 @@ pub fn prepare(
     }) {
         // The version already serving goes on serving.
         drop(lease);
-        return serving(&program_dir).ok_or(error);
+        return if expected.is_some() { Err(error) } else { serving(&program_dir).ok_or(error) };
     }
     let published = {
         let _leases = lock_exclusive(&program_dir.join(LEASES_LOCK))?;
@@ -117,8 +133,10 @@ pub fn prepare(
             .flatten()
             .and_then(|now| now.version_key().ok())
             .is_some_and(|now| now == key);
+        if expected.is_some() && (!still_same || !validated()) { return Err(changed()); }
         if still_same && read_current(&program_dir).as_deref() != Some(key.as_str()) {
-            let _ = files::write_atomic(&program_dir.join(CURRENT_FILE), key.as_bytes());
+            let written = files::write_atomic(&program_dir.join(CURRENT_FILE), key.as_bytes());
+            if expected.is_some() { written?; }
             true
         } else {
             false
@@ -208,6 +226,22 @@ pub fn stage_current(
 ) -> io::Result<Option<PathBuf>> {
     let staged = prepare(home_root, program, source, npm_package)?;
     let dir = staged.version_dir.clone();
+    drop(staged);
+    sweep_program(&program_root(home_root, program));
+    Ok(dir)
+}
+
+/// Publish only the exact executable just checked for compatibility. Unlike ordinary
+/// staging of an already-supported program, failure must not quietly return an older copy.
+pub(crate) fn stage_checked(
+    home_root: &Path,
+    program: &str,
+    source: &Path,
+    npm_package: Option<&str>,
+    stamp: &FileStamp,
+) -> io::Result<PathBuf> {
+    let staged = prepare_inner(home_root, program, source, npm_package, Some(stamp))?;
+    let dir = staged.version_dir.clone().ok_or_else(|| io::Error::other("No staged program."))?;
     drop(staged);
     sweep_program(&program_root(home_root, program));
     Ok(dir)
@@ -577,6 +611,9 @@ impl StagePlan {
             hasher.update(dest.as_os_str().as_encoded_bytes());
             hasher.update(b"\0");
             hash_file(&mut hasher, source)?;
+            if let Some(target) = super::opencode::windows_shim_target(source) {
+                hash_file(&mut hasher, &target)?;
+            }
         }
         if let Some(package) = &self.package {
             hasher.update(package.dest.as_os_str().as_encoded_bytes());

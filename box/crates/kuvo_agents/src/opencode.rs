@@ -177,7 +177,9 @@ impl Agent for OpenCode {
 
     fn program_updated(&self) -> AdapterCall<'_, ()> {
         Box::pin(async move {
-            if let Some(server) = &self.server {
+            if !crate::program_updates::COMPUTER_OPENCODE_MAINTENANCE
+                && let Some(server) = &self.server
+            {
                 server.prune_if_stopped().await;
             }
             Ok(())
