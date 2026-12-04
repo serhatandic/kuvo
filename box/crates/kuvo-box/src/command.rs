@@ -22,6 +22,8 @@ pub enum AtHome<'a> {
     Route(ssh::Command),
     /// The installer joins a setup with the code on stdin (`install --join`).
     Join,
+    /// A fresh rented computer obtains its encrypted installer code from the broker.
+    RentalJoin,
     /// An SSH-enrolled computer joins under the given name, with the code on stdin.
     SshEnroll(&'a str),
     /// The SSH copy's seed is applied, or rolled back.
@@ -283,6 +285,7 @@ impl<'a> Command<'a> {
                 install_status(rest)
             }
             [Some("install"), Some("--join")] => home(H::Join),
+            [Some("install"), Some("--rental-join")] => home(H::RentalJoin),
             #[cfg(windows)]
             [Some("install"), Some("--startup")] => home(H::Startup { install: true }),
             #[cfg(windows)]

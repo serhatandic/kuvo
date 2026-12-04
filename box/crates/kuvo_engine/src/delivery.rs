@@ -467,20 +467,23 @@ async fn finish(
     root: &Path,
     mut saved: Saved,
     op: Operation,
+    custody_only: bool,
 ) -> io::Result<Try> {
     let Some(id) = op.body["id"].as_str().map(str::to_owned) else {
         return Ok(Try::NotTaken);
     };
     let result = if op.owner == "here" {
+        if custody_only { return Ok(Try::NotTaken); }
         apply_delivery(engine, list, op, None)
             .await
             .map_err(Unanswered::Refused)
     } else {
-        contact_owner(engine, op, saved.at).await
+        contact_owner(engine, op, saved.at, custody_only).await
     };
     let (status, response) = match result {
         Ok(response) => (StatusCode::OK, response),
         Err(Unanswered::Lost(_)) => return Ok(Try::MaybeThere),
+        Err(Unanswered::Custody) => return Ok(Try::Held),
         Err(Unanswered::Refused(error)) => {
             let response = error.reply();
             if response.status.is_server_error() {
@@ -547,6 +550,8 @@ enum Try {
     NotTaken,
     /// It went, and no answer came (or one that can't say): it may be there.
     MaybeThere,
+    /// The relay holds this operation; later operations can join it in order, not send direct.
+    Held,
 }
 
 /// Whether its conversation here has the message, waiting in its queue or delivered. Unknown
@@ -613,7 +618,7 @@ async fn retry_delivery(at: Option<Instant>) {
 }
 
 /// `saved_at`: when it was saved here, for its computer to keep where it waited.
-async fn contact_owner(engine: &Engine, op: Operation, saved_at: u64) -> Result<Value, Unanswered> {
+async fn contact_owner(engine: &Engine, op: Operation, saved_at: u64, custody_only: bool) -> Result<Value, Unanswered> {
     let unavailable = || {
         Refusal::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -666,7 +671,7 @@ async fn contact_owner(engine: &Engine, op: Operation, saved_at: u64) -> Result<
             }
         },
     };
-    let answer = authority.request(key, request, OWNER_WAIT).await?;
+    let answer = if custody_only { authority.hold(key, request).await? } else { authority.request(key, request, OWNER_WAIT).await? };
     // (An answer that can't be read can't say whether it took it.)
     let status =
         StatusCode::from_u16(answer.status).map_err(|_| Unanswered::Lost(unavailable()))?;
@@ -1053,13 +1058,18 @@ impl Lanes {
             reach.borrow_and_update();
             here.borrow_and_update();
             let (mut retry, mut waiting) = (None, false);
+            let mut custody_only = false;
             for key in keys {
-                match self.try_one(&key).await {
+                match self.try_one(&key, custody_only).await {
                     Tried::Gone => {}
                     Tried::Sent => {
                         self.updates
                             .send_modify(|change| *change = change.wrapping_add(1));
                         self.settled.notify_one();
+                    }
+                    Tried::Held => {
+                        custody_only = true;
+                        retry = Some(Instant::now() + AGAIN);
                     }
                     Tried::Waiting => {
                         waiting = true;
@@ -1080,7 +1090,7 @@ impl Lanes {
         }
     }
 
-    async fn try_one(&self, key: &str) -> Tried {
+    async fn try_one(&self, key: &str, custody_only: bool) -> Tried {
         let (saved, op, first, _out) = {
             let _writer = self
                 .engine
@@ -1119,8 +1129,9 @@ impl Lanes {
             let out = self.sending.begin(key);
             (saved, op, first, out)
         };
-        match finish(&self.engine, &self.list, &self.root, saved, op).await {
+        match finish(&self.engine, &self.list, &self.root, saved, op, custody_only).await {
             Ok(Try::Settled) => Tried::Sent,
+            Ok(Try::Held) => Tried::Held,
             // (Known not there: it's here's again, to change or take back.)
             Ok(Try::NotTaken) if first => {
                 self.untried(key).await;
@@ -1158,6 +1169,7 @@ enum Tried {
     Waiting,
     /// It couldn't go now (no answer, or its record couldn't be read): tried again soon.
     Again,
+    Held,
 }
 
 impl Delivery {

@@ -23,8 +23,15 @@ use crate::{
 
 pub(crate) use join::open_staged_home_at;
 pub use join::{
-    Joined, cancellation_receipts, join, join_ssh, open_staged_home, validate_join_code,
+    Joined, cancellation_receipts, join, join_rental, join_ssh, open_staged_home, validate_join_code,
 };
+
+/// Existing enrolled identity for a rental's restart; callers must also verify its broker record.
+pub fn rental_setup_identity(home: &Home) -> Option<([u8; 32], String)> {
+    let files = crate::storage::Files::new(home.root().to_owned());
+    let link: Link = files.read(crate::actor::LINK).ok()??;
+    Some((crate::model::Identity::read(&link).ok()?.key, link.setup().ok()?.position.id.clone()))
+}
 
 pub fn enrolled_ssh_identity(home: &Home) -> Result<(String, String), Error> {
     let files = crate::storage::Files::new(home.root().to_owned());

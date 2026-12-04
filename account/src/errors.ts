@@ -34,6 +34,7 @@ const STATUS = {
   bad_signature: 401,
   licence_active: 409,
   subscription_ended: 409,
+  rental_not_stopped: 409,
   same_plan: 409,
   no_billing_account: 409,
 } as const;

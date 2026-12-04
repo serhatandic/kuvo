@@ -290,6 +290,7 @@ enum Answers {
     NotNow,
     /// It went, and the answer was lost: it may be there.
     Lost,
+    Custody,
     /// No answer yet: the try stays out.
     Never,
     /// It took it.
@@ -301,11 +302,13 @@ enum Answers {
 struct Answering {
     answers: Mutex<std::collections::VecDeque<Answers>>,
     asked: Mutex<Vec<String>>,
+    held: Mutex<Vec<String>>,
+    change: tokio::sync::Notify,
 }
 
 impl Answering {
     fn new(answers: &[Answers]) -> Arc<Self> {
-        Arc::new(Self { answers: Mutex::new(answers.iter().copied().collect()), asked: Mutex::new(Vec::new()) })
+        Arc::new(Self { answers: Mutex::new(answers.iter().copied().collect()), asked: Mutex::new(Vec::new()), held: Mutex::new(Vec::new()), change: tokio::sync::Notify::new() })
     }
 
     fn asked(&self) -> Vec<String> {
@@ -327,10 +330,18 @@ impl crate::SessionOwnership for Answering {
     fn current_pairing(&self, _: &crate::ComputerKey, _: &str) -> crate::DeviceAccess {
         crate::DeviceAccess::Allowed
     }
+    fn hold(&self, _: crate::ComputerKey, request: crate::OwnedRequest) -> crate::PeerReply<'_> {
+        let crate::OwnerAction::Deliver { message } = &request.action else { panic!("not a held message") };
+        let id = message["draft"]["id"].as_str().unwrap_or_default().to_owned();
+        self.held.lock().unwrap().push(id);
+        self.change.notify_one();
+        Box::pin(async { Err(crate::Unanswered::Custody) })
+    }
     fn request(&self, _: crate::ComputerKey, request: crate::OwnedRequest, _: Duration) -> crate::PeerReply<'_> {
         let crate::OwnerAction::Deliver { message } = &request.action else { panic!("not a held message") };
         let id = message["draft"]["id"].as_str().unwrap_or_default().to_owned();
         self.asked.lock().unwrap().push(id.clone());
+        self.change.notify_one();
         let answer = {
             let mut answers = self.answers.lock().unwrap();
             if answers.len() > 1 { answers.pop_front().unwrap() } else { answers[0] }
@@ -340,6 +351,7 @@ impl crate::SessionOwnership for Answering {
             match answer {
                 Answers::NotNow => Err(crate::Unanswered::Refused(refusal())),
                 Answers::Lost => Err(crate::Unanswered::Lost(refusal())),
+                Answers::Custody => Err(crate::Unanswered::Custody),
                 Answers::Never => std::future::pending().await,
                 Answers::Takes => Ok(crate::OwnedReply { status: 200, body: json!({ "message": id }) }),
             }
@@ -624,4 +636,31 @@ async fn messages_waiting_here_stay_listed_while_the_agents_cant_be_read() {
     assert!(engine.pause_for_user(SESSION, false).await.is_ok(), "the queue could not be paused");
     let shown = feed.until("saying the queue is paused", |line| line["paused"] == true).await;
     assert_eq!(ids(&shown), Some(vec![json!("msg_waitsHere")]), "the waiting message dropped out of the queue");
+}
+
+/// A custody receipt is not an owner receipt, but permits the following sends to join the same
+/// encrypted relay lane. They must never be delivered directly ahead of its first operation.
+#[tokio::test]
+async fn a_sleeping_computers_held_messages_all_reach_custody_in_order() {
+    let other = Answering::new(&[Answers::Custody]);
+    let (_home, dispatcher) = held_for(other.clone());
+    let first = hold(&dispatcher, "msg_custody1", "First").await;
+    until_asked(&other, 1).await;
+    let second = hold(&dispatcher, "msg_custody2", "Second").await;
+    let third = hold(&dispatcher, "msg_custody3", "Third").await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let changed = other.change.notified();
+            if other.held.lock().unwrap().iter().any(|id| id == "msg_custody3") { break }
+            changed.await;
+        }
+    }).await.expect("all queued sends reach relay custody");
+    let held = other.held.lock().unwrap().clone();
+    assert!(held.starts_with(&["msg_custody2".to_owned()]));
+    assert_eq!(held.last().map(String::as_str), Some("msg_custody3"));
+    assert!(other.asked().iter().all(|id| id == "msg_custody1"), "a later operation bypassed custody");
+    for operation in [first, second, third] {
+        let (_, receipt) = request(&dispatcher, Method::GET, &format!("kuvo/data/messages/{operation}"), json!({})).await;
+        assert_eq!(receipt["status"], "pending");
+    }
 }
