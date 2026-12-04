@@ -11,6 +11,9 @@ use serde_json::{Value, json};
 
 use super::bots::Bots;
 
+mod fleet;
+pub use fleet::Layout;
+
 /// The catalog the box ships (`catalog/index.json`), logos and all.
 const CATALOG: &str = include_str!("../../../../catalog/index.json");
 
@@ -55,6 +58,8 @@ pub struct Market {
     pub filtered_words: Option<String>,
     /// Add Integration advertised in words of its own: the button, the sheet, its field, its button.
     pub add_words: Option<[String; 4]>,
+    /// Each computer's sign-in (a box with `marketplace.remote-sign-in`), once made.
+    fleet: Option<fleet::Fleet>,
     next: usize,
 }
 
@@ -79,6 +84,7 @@ impl Default for Market {
             first_integrations: false,
             filtered_words: None,
             add_words: None,
+            fleet: None,
             next: 1,
         }
     }
@@ -193,7 +199,9 @@ impl Market {
             let Some(host) = host else {
                 return (400, json!({ "message": "Enter a valid HTTPS address." }));
             };
-            let title = title.unwrap_or_else(|| host.clone());
+            // (A server that names itself, with its own icon, as a box that kept each computer's sign-in reads it.)
+            let discovered = (self.fleet.is_some() && host == "mcp.cloudflare.com").then_some("Cloudflare");
+            let title = title.or_else(|| discovered.map(str::to_owned)).unwrap_or_else(|| host.clone());
             let id: String = title.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join("-");
             if body["headers"].as_object().is_some_and(|headers| headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("authorization") && !value.as_str().unwrap_or_default().contains("{env:"))) {
                 return (400, json!({ "message": "Use an environment reference for Authorization, for example Bearer {env:NAME}. File references aren't supported." }));
@@ -205,7 +213,7 @@ impl Market {
             }
             let taken = catalog || self.apps.iter().any(|(app, _)| app["id"] == json!(id));
             if check {
-                let mut answer = json!({ "kind": "web", "ready": true, "title": title, "id": id, "url": input });
+                let mut answer = json!({ "kind": "web", "ready": true, "title": title, "name": title, "id": id, "url": input, "host": host });
                 if !self.first_integrations {
                     answer["nameTaken"] = json!(taken);
                 }
@@ -215,12 +223,18 @@ impl Market {
                 return (409, json!({ "message": "An app already uses that name." }));
             }
             // (A server that asks for a sign-in, here one whose address says so.)
-            let oauth = host.contains("signin");
-            self.apps.push((json!({ "id": id, "title": title, "category": "", "summary": "Custom MCP server.", "origin": "custom", "auth": if oauth { "oauth" } else { "open" }, "url": input }), false));
+            let oauth = host.contains("signin") || discovered.is_some();
+            let mut app = json!({ "id": id, "title": title, "category": "", "summary": "Custom MCP server.", "origin": "custom", "auth": if oauth { "oauth" } else { "open" }, "url": input });
+            if discovered.is_some() {
+                app["logoRoute"] = json!("kuvo/marketplace/apps/cloudflare-docs/logo");
+            }
+            self.apps.push((app, false));
             let mut answer = json!({ "id": id, "kind": "web", "problems": [] });
-            if host.contains("broken") {
+            // (Asked to sign in everywhere: the checklist and Sign In on All do it, not this answer.)
+            let leads = body["signInAll"] != json!(true);
+            if leads && host.contains("broken") {
                 answer["signInError"] = json!("The service didn’t provide a sign-in page.");
-            } else if oauth {
+            } else if leads && oauth {
                 let attempt = format!("attempt-{}", self.next);
                 self.next += 1;
                 self.attempts.insert(attempt.clone(), id.clone());
@@ -315,6 +329,8 @@ impl Market {
         }
         if app["origin"] == json!("catalog") {
             card["logo"] = json!(format!("kuvo/marketplace/apps/{}/logo", app["id"].as_str().unwrap_or_default()));
+        } else if let Some(route) = app["logoRoute"].as_str() {
+            card["logo"] = json!(route);
         }
         if ready {
             card["status"] = json!({ "words": if open { "Added" } else { "Connected" }, "tone": "good" });
@@ -345,10 +361,16 @@ impl Market {
                 card["form"] = form;
             }
         }
+        if installed {
+            self.checklist_card(app, &mut card);
+        }
         card
     }
 
     fn computers(&self, name: &str) -> Value {
+        if let Some(computers) = self.fleet_computers() {
+            return json!(computers);
+        }
         let mut list = vec![json!({ "key": "here-key", "name": name, "here": true, "available": true, "integrations": self.integrations })];
         if let Some((key, name)) = &self.other {
             list.push(json!({ "key": key, "name": name, "here": false, "available": true, "integrations": self.integrations }));
@@ -495,14 +517,19 @@ impl Market {
         } }]) };
         let mut skills_area = area("skills", "Skills", "Instructions that teach an agent a task.", skills, json!([{ "id": "preview", "title": "Add from Link or Folder", "form": preview_form() }, { "id": "create", "title": "New Skill", "form": create_form() }]));
         skills_area["here"] = self.here_skills(name);
-        json!({
+        let mut market = json!({
             "title": "Marketplace", "computers": self.computers(name), "searchPlaceholder": "Search, or paste a GitHub link",
             "areas": [
                 area("apps", if integrations { "Integrations" } else { "Apps" }, "Connect services once for all your computers.", apps, custom),
                 area("agents", "Agents", "Ready-made bots, with their instructions, skills and the apps they need.", agents, json!([])),
                 skills_area,
             ],
-        })
+        });
+        let reminders = self.reminders();
+        if !reminders.is_empty() {
+            market["reminders"] = json!(reminders);
+        }
+        market
     }
 
     fn skill_details(&self, id: &str) -> Option<Value> {
@@ -632,6 +659,14 @@ impl Market {
             ("DELETE", ["apps", id]) => {
                 self.apps.retain(|(app, _)| app["id"] != json!(id));
                 json_answer(200, json!({ "installed": false, "problems": [] }))
+            }
+            ("POST", ["apps", id, action]) if self.fleet_on() && matches!(*action, "sign-in" | "sign-in-again" | "try-again" | "sign-out" | "sign-in-all" | "rename" | "remove" | "finish" | "cancel") => {
+                let (status, value) = self.fleet_post(id, action, body);
+                json_answer(status, value)
+            }
+            ("POST", ["reminders", "later"]) if self.fleet_on() => {
+                let (status, value) = self.dismiss_reminder(body["computer"].as_str().unwrap_or_default());
+                json_answer(status, value)
             }
             ("POST", ["apps", id, action]) => {
                 let Some(at) = self.apps.iter().position(|(app, _)| app["id"] == json!(id)) else {

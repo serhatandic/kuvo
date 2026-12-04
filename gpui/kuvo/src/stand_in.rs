@@ -1245,6 +1245,32 @@ impl StandIn {
         self.state().marketplace.sample(sample);
     }
 
+    /// The Marketplace as a box that keeps each computer's sign-in (#5457) answers it, over these
+    /// computers (after the sample is chosen).
+    pub fn marketplace_fleet(&self, layout: marketplace::Layout) {
+        self.state().marketplace.fleet(layout);
+    }
+
+    /// Cloudflare is among the integrations: your own link, named as the server names itself.
+    pub fn marketplace_cloudflare(&self) {
+        self.state().marketplace.add_cloudflare();
+    }
+
+    /// The sign-in of `app` finished on `computer`, as its browser page would end.
+    pub fn marketplace_sign_in_done(&self, app: &str, computer: &str) {
+        self.state().marketplace.sign_in_done(app, computer);
+    }
+
+    /// The service refused the sign-in of `app` on `computer`.
+    pub fn marketplace_sign_in_refused(&self, app: &str, computer: &str) {
+        self.state().marketplace.sign_in_refused(app, computer);
+    }
+
+    /// `computer` was away and is back: its reminder is raised.
+    pub fn marketplace_computer_back(&self, computer: &str) {
+        self.state().marketplace.computer_back(computer);
+    }
+
     /// The Marketplace as the first box with one Integrations list answers it (#5311): Add Custom
     /// advertised, a taken name refused before what's typed is said, no filtered line or address.
     pub fn marketplace_first_integrations(&self) {
@@ -3313,6 +3339,9 @@ impl StandIn {
                     kuvo_box::sessions::LIST_START, kuvo_box::models::MODEL_DEFAULTS, kuvo_box::models::MODEL_START_CHOICE,
                     kuvo_box::marketplace::INTEGRATIONS,
                 ]);
+                if state.marketplace.fleet_advertised() {
+                    features.extend([kuvo_box::marketplace::REMOTE_SIGN_IN, kuvo_box::marketplace::SIGN_IN_ALL]);
+                }
                 features.extend(state.queue.features());
                 if state.output_kind_filter { features.push("outputs.kind"); }
                 if !state.before_update_here { features.push("computers.update.here"); }
