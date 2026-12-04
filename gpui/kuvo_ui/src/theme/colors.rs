@@ -88,9 +88,9 @@ pub struct Shadows {
 /// The tints of what's drawn in code.
 #[derive(Clone, Debug)]
 pub struct Art {
-    /// The parts of a whole (a storage bar), in order: blue, green, amber, violet. (The last part
-    /// of several, what's left, is `text_faint`.)
-    pub parts: [Hsla; 4],
+    /// The parts of a whole (a storage bar), in order: blue, green, amber, violet, rose, teal,
+    /// olive, each its own. (The last part of several, what's left, is `text_faint`.)
+    pub parts: [Hsla; 7],
     /// A chart's line and its points: the accent's hue, softened to sit among words.
     pub chart: Hsla,
     /// The wash under a chart's line.
@@ -343,6 +343,9 @@ fn art(dark: bool, p: &Palette) -> Art {
             hsla(146. / 360., saturation - 0.15, lightness - 0.06, 1.),
             hsla(38. / 360., 0.88, lightness + 0.04, 1.),
             hsla(268. / 360., saturation - 0.12, lightness + 0.04, 1.),
+            hsla(340. / 360., saturation - 0.10, lightness + 0.02, 1.),
+            hsla(180. / 360., saturation - 0.12, lightness - if dark { 0.08 } else { 0.12 }, 1.),
+            hsla(84. / 360., saturation - 0.22, lightness - if dark { 0.06 } else { 0.14 }, 1.),
         ],
         chart,
         chart_area: chart.opacity(if dark { 0.13 } else { 0.095 }),

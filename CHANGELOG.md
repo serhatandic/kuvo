@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Settings › Storage gives each part of the bar its own colour, in every theme.
 - A Work Queue item's description opens at its start instead of scrolled to its end, and dragging a selection past the top or bottom of a text field scrolls it on.
 - "Move to…" says a reason that applies to every computer (such as a command still running) once at the top, instead of under each computer.
 - The Library's "Show in conversation" scrolls to the message the file came in, reading back through older messages when it's further up.
