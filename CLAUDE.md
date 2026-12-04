@@ -42,7 +42,7 @@ Every session reads this file first (`AGENTS.md` and `GEMINI.md` link here). Rul
 - `docs/testing.md`: read before writing a test; how to run them, Linux (lokum) and Windows checks.
 - `docs/your-settings-pages.md`: adding a page to the desktop app's Your settings.
 - `docs/footprint.md`: what Kuvo may leave on a computer, and the exceptions.
-- `docs/releases.md`: releases only from tags, through the pipeline, on the user's word.
+- `docs/releases.md`: the local release path; tags and public publication only on the user's word.
 - `docs/upstreams.md`: the engine and other upstreams; the lead checks them weekly.
 - `docs/docs-map.md`: which website page each change touches (parked).
 - `CONTRIBUTING.md`: setup, builds, Rust through `scripts/cargo-locked.sh`, route scenarios, what branches don't edit by hand, compatibility markers.

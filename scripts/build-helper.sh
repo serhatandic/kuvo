@@ -3,9 +3,8 @@
 # Mac's box runs under in ~/.kuvo-code, and kuvo-keys, the one-time hand-over of Kuvo Code 0.7's
 # Keychain items to it, from their own package (mac/helper), on their own: no app is built or
 # needed. The helper signed, so it can be notarized as it is and packed into the box's release;
-# kuvo-keys only as KUVO_SIGNED_KEYS says, below.
+# kuvo-keys is included in every build.
 #   scripts/build-helper.sh <folder>      makes <folder>/Kuvo Helper.app, and <folder>/kuvo-keys
-#                                         for an ad hoc build (or when asked: KUVO_SIGNED_KEYS)
 #   SIGN_IDENTITY      codesigning identity (default "-": ad hoc, for local use); with one, a
 #                      secure timestamp too, as notarization requires. The hardened runtime always.
 #   APP_ID             Kuvo Code's bundle ID (default run.kuvo.code): kuvo-keys is signed with it,
@@ -14,14 +13,9 @@
 #   VERSION, BUILD     the helper's version and build number (default 0.0.0 and 0: a local build)
 #   ICON               an .icns for the helper (Kuvo Code's: what Login Items and macOS's
 #                      questions show); none, and it has macOS's plain one
-#   KUVO_SIGNED_KEYS   1: kuvo-keys built and signed with SIGN_IDENTITY too. Without it, a build
-#                      signed with a real identity makes NO kuvo-keys, and nothing asks for one
-#                      yet: signed as Kuvo Code by its team, it
-#                      reads Kuvo Code's Keychain items with no prompt, and what keeps it to the
-#                      box's move (the move's lock) holds only against a sandboxed command, not
-#                      against another program of yours. No signed kuvo-keys is to exist until
-#                      #713 piece 4 settles that guard. An ad hoc build (tests) always has one:
-#                      it's no one to the Keychain.
+#   KUVO_SIGNED_KEYS   1: explicit consent to sign kuvo-keys with a real identity.
+#                      Without it a real-identity build is refused; the private feed opts in.
+#                      A signed kuvo-keys can read 0.7's Keychain items without a prompt.
 #   HELPER_EXECUTABLE, KEYS_EXECUTABLE   each built already (a test's debug build), not built here
 # The helper's identifier, its signer and its place stay the same from version to version: macOS
 # keeps what you allowed it, and its Keychain items, by them. Nothing here installs or runs it.
@@ -34,6 +28,10 @@ set -eu
 
 if [ $# -ne 1 ] || [ -z "$1" ]; then
     echo "Usage: scripts/build-helper.sh <folder>" >&2
+    exit 2
+fi
+if [ "${SIGN_IDENTITY:--}" != "-" ] && [ "${KUVO_SIGNED_KEYS:-}" != 1 ]; then
+    echo "Signing kuvo-keys with a real identity requires KUVO_SIGNED_KEYS=1." >&2
     exit 2
 fi
 mkdir -p "$1"
@@ -72,13 +70,8 @@ if [ -z "${HELPER_EXECUTABLE:-}" ]; then
         [ "$minimum" = 13.0 ] || { echo "Kuvo Helper ($arch) must target macOS 13.0, got ${minimum:-no slice}." >&2; exit 1; }
     done
 fi
-WITH_KEYS=0
-if [ "$SIGN_IDENTITY" = "-" ] || [ "${KUVO_SIGNED_KEYS:-}" = 1 ]; then WITH_KEYS=1; fi
-KEYS_BUILT=""
-if [ "$WITH_KEYS" = 1 ]; then
-    if [ -n "${KEYS_EXECUTABLE:-}" ]; then KEYS_BUILT=$KEYS_EXECUTABLE; else KEYS_BUILT=$(built kuvo-keys); fi
-    test -x "$KEYS_BUILT" || { echo "No kuvo-keys at $KEYS_BUILT" >&2; exit 1; }
-fi
+if [ -n "${KEYS_EXECUTABLE:-}" ]; then KEYS_BUILT=$KEYS_EXECUTABLE; else KEYS_BUILT=$(built kuvo-keys); fi
+test -x "$KEYS_BUILT" || { echo "No kuvo-keys at $KEYS_BUILT" >&2; exit 1; }
 test -x "$EXECUTABLE" || { echo "No KuvoHelper at $EXECUTABLE" >&2; exit 1; }
 
 # Each made beside where it goes, then put in place whole.
@@ -90,10 +83,8 @@ trap 'rm -rf "$NEW" "$NEW_KEYS"' EXIT
 mkdir -p "$NEW/Contents/MacOS" "$NEW/Contents/Resources"
 cp "$EXECUTABLE" "$NEW/Contents/MacOS/$NAME"
 [ -n "${HELPER_EXECUTABLE:-}" ] || strip -rSTx "$NEW/Contents/MacOS/$NAME"
-if [ "$WITH_KEYS" = 1 ]; then
-    cp "$KEYS_BUILT" "$NEW_KEYS"
-    [ -n "${KEYS_EXECUTABLE:-}" ] || strip -rSTx "$NEW_KEYS"
-fi
+cp "$KEYS_BUILT" "$NEW_KEYS"
+[ -n "${KEYS_EXECUTABLE:-}" ] || strip -rSTx "$NEW_KEYS"
 INFO="$NEW/Contents/Info.plist"
 # Its names, and what macOS says as it asks, for what the box's agents and integrations reach.
 cp "$PACKAGE/Info.plist" "$INFO"
@@ -120,17 +111,11 @@ fi
 codesign "$@" --identifier "$HELPER_ID" --entitlements "$PACKAGE/KuvoHelper.entitlements" "$NEW"
 codesign --verify --strict --deep "$NEW"
 # kuvo-keys is Kuvo Code itself to the Keychain: its identifier, and no entitlements.
-if [ "$WITH_KEYS" = 1 ]; then
-    codesign "$@" --identifier "$APP_ID" "$NEW_KEYS"
-    codesign --verify --strict "$NEW_KEYS"
-fi
+codesign "$@" --identifier "$APP_ID" "$NEW_KEYS"
+codesign --verify --strict "$NEW_KEYS"
 
 rm -rf "$OUT"
 mv "$NEW" "$OUT"
-if [ "$WITH_KEYS" = 1 ]; then
-    mv -f "$NEW_KEYS" "$FOLDER/kuvo-keys"
-    echo "Built $OUT ($HELPER_ID) and $FOLDER/kuvo-keys ($APP_ID)"
-else
-    echo "Built $OUT ($HELPER_ID); no kuvo-keys (signed with a real identity only with KUVO_SIGNED_KEYS=1)"
-fi
+mv -f "$NEW_KEYS" "$FOLDER/kuvo-keys"
+echo "Built $OUT ($HELPER_ID) and $FOLDER/kuvo-keys ($APP_ID)"
 trap - EXIT

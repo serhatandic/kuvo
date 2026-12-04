@@ -10,14 +10,10 @@
 # reaches nothing; 0 where Sparkle loads, with the feed it names).
 #   scripts/sign-desktop-app.sh <Kuvo.app>
 #   SIGN_IDENTITY     "-" (the default): ad hoc, as every local build is. A Developer ID (its
-#                     SHA-1, as release.yml names it) is the release's step: with a secure
+#                     SHA-1) is the release's step: with a secure
 #                     timestamp too, as notarization requires.
-#   KUVO_SIGNED_KEYS  1: kuvo-keys is signed with that Developer ID too. Without it, a release
-#                     signing takes kuvo-keys OUT of the app, and says so: signed as Kuvo Code by
-#                     its team it reads Kuvo Code 0.7's Keychain items with no prompt, and no such
-#                     kuvo-keys is to exist until #713 piece 4 settles what keeps it to the box's
-#                     move (scripts/build-helper.sh). Such an app can't hand 0.7's Keychain items
-#                     over, so it isn't one to publish (release.yml checks).
+#   KUVO_SIGNED_KEYS  1: explicit consent to sign kuvo-keys with a real identity.
+#                     Without it a real-identity signing is refused. The private feed opts in.
 # In order:
 #   Contents/Frameworks/Sparkle.framework   Autoupdate and Updater.app (the programs that install
 #                                           an update and show its progress), then the framework
@@ -36,6 +32,12 @@ if [ $# -ne 1 ] || [ ! -d "$1/Contents" ]; then
 fi
 APP=$1
 IDENTITY="${SIGN_IDENTITY:--}"
+if [ "$IDENTITY" != "-" ] && [ "${KUVO_SIGNED_KEYS:-}" != 1 ]; then
+    echo "Signing kuvo-keys with a real identity requires KUVO_SIGNED_KEYS=1." >&2
+    exit 2
+fi
+KEYS="$APP/Contents/MacOS/kuvo-keys"
+test -x "$KEYS" || { echo "No kuvo-keys at $KEYS" >&2; exit 1; }
 ID=$(plutil -extract CFBundleIdentifier raw -o - "$APP/Contents/Info.plist")
 if [ "$IDENTITY" = "-" ]; then
     set -- --force --sign - --options runtime
@@ -52,15 +54,7 @@ if [ -d "$FRAMEWORK" ]; then
     codesign "$@" "$FRAMEWORK"
 fi
 
-KEYS="$APP/Contents/MacOS/kuvo-keys"
-if [ -e "$KEYS" ]; then
-    if [ "$IDENTITY" = "-" ] || [ "${KUVO_SIGNED_KEYS:-}" = 1 ]; then
-        codesign "$@" --identifier "$ID" "$KEYS"
-    else
-        rm -f "$KEYS"
-        echo "No kuvo-keys in this app: signed with a real identity only with KUVO_SIGNED_KEYS=1 (#713 piece 4). It can't hand Kuvo Code 0.7's Keychain items over." >&2
-    fi
-fi
+codesign "$@" --identifier "$ID" "$KEYS"
 
 INSTALLER="$APP/Contents/Resources/box-release/kuvo-install-bin"
 if [ -f "$INSTALLER" ]; then
