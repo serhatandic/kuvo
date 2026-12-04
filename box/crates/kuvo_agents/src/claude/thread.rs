@@ -3074,9 +3074,7 @@ fn mark_child_background(
 }
 fn task_for(call: &str, input: &Value, model: ModelRef, background: bool) -> crate::subagent::Task {
     let messages = match input["agent"].as_str() {
-        Some(kind @ ("Explore" | "Plan")) => crate::subagent::Messages::None {
-            note: format!("Claude Code's {kind} agents can't take messages."),
-        },
+        Some("Explore" | "Plan") => crate::subagent::Messages::unavailable(),
         _ => crate::subagent::Messages::Parent,
     };
     crate::subagent::Task {

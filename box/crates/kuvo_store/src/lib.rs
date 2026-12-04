@@ -27,6 +27,14 @@ pub fn now_ms() -> i64 {
 
 pub mod settings;
 pub mod subagents;
+
+/// What to do when a helper cannot take messages itself.
+pub fn helper_message_note(parent_title: Option<&str>) -> String {
+    match parent_title.filter(|title| !title.trim().is_empty()) {
+        Some(title) => format!("This is a helper of “{title}”. Write to it there instead."),
+        None => "This helper doesn't take messages.".into(),
+    }
+}
 pub mod queue_session;
 
 pub mod projects;

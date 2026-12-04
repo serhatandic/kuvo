@@ -1334,7 +1334,7 @@ impl Actor {
                                 variant: active.variant.clone(),
                             },
                             background: false,
-                            messages: crate::subagent::Messages::unavailable(&active.provider),
+                            messages: crate::subagent::Messages::unavailable(),
                         })
                         .await?;
                     metadata.insert("sessionID".into(), json!(handle.id()));

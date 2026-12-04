@@ -34,13 +34,17 @@ pub enum Messages {
 }
 
 impl Messages {
-    pub fn unavailable(provider: &str) -> Self {
-        let name = Provider::of_model(provider)
-            .map(|agent| agent.kind.display_name())
-            .unwrap_or("Its agent");
+    pub fn unavailable() -> Self {
         Self::None {
-            note: format!("{name} can't take messages for its subagents."),
+            note: kuvo_store::helper_message_note(None),
         }
+    }
+
+    fn with_parent(mut self, title: Option<&str>) -> Self {
+        if let Self::None { note } = &mut self {
+            *note = kuvo_store::helper_message_note(title);
+        }
+        self
     }
 }
 
@@ -194,6 +198,20 @@ impl ChildTurn {
     }
 
     pub(crate) async fn messages(&self, messages: Messages) -> io::Result<()> {
+        let messages = if matches!(&messages, Messages::None { .. }) {
+            let parent = match self.store.read(&self.id).await?
+                .and_then(|header| header.parent().map(str::to_owned))
+            {
+                Some(parent) => self.store.read(&parent).await?,
+                None => None,
+            };
+            let title = parent.as_ref()
+                .and_then(|header| header.shared_fields().get("title"))
+                .and_then(Value::as_str);
+            messages.with_parent(title)
+        } else {
+            messages
+        };
         let messages = serde_json::to_value(messages)?;
         self.store
             .change_header(&self.id, move |header| {
@@ -304,7 +322,7 @@ impl ChildTurn {
                 "tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}},
                 "time":{"created":at,"updated":at}, "title":task.title,
                 "location":{"directory":directory},
-                "metadata":{"kuvoSubagent":true,"kuvo":{"messages":task.messages}},
+                "metadata":{"kuvoSubagent":true,"kuvo":{"messages":task.messages.with_parent(parent_fields["title"].as_str())}},
             });
             if let Some(model) = &task.requested_model {
                 header["metadata"]["kuvo"]["requestedModel"] = json!(model);
