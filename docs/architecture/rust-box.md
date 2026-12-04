@@ -1014,6 +1014,6 @@ all subprocesses are spawned through the common wrapper.
 3. **Light freeze on the TypeScript box.** Keep taking fixes and small features with scenarios.
    Start larger areas in Rust or wait.
 4. **Windows signing.** 8.2 builds are unsigned. Buy the code-signing certificate or service just
-   before release and wire it into the release pipeline then.
+   before release and wire it into the local release path then.
 5. **The TypeScript code** stays in the repository until four weeks after the user's computers
    switched, then is removed.

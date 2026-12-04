@@ -1,7 +1,7 @@
 #!/bin/sh
 # Prints the folder of Sparkle's release as this checkout pins it: Sparkle.framework, which the
 # desktop app carries to update itself (scripts/build-desktop-app.sh), and its tools in bin/
-# (sign_update for the feed, scripts/appcast.sh; generate_keys, scripts/set-update-key.sh).
+# (sign_update for the feed, scripts/appcast.sh).
 #   scripts/sparkle.sh            downloads it the first time, checked against its SHA-256, into
 #                                 build/sparkle/<version> (git ignores build/), and prints that
 # The version is the one Kuvo Code 0.7 shipped with (its Package.resolved), so 0.7's copies and

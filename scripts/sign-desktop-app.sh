@@ -10,14 +10,14 @@
 # reaches nothing; 0 where Sparkle loads, with the feed it names).
 #   scripts/sign-desktop-app.sh <Kuvo.app>
 #   SIGN_IDENTITY     "-" (the default): ad hoc, as every local build is. A Developer ID (its
-#                     SHA-1, as release.yml names it) is the release's step: with a secure
+#                     SHA-1) is the release's step: with a secure
 #                     timestamp too, as notarization requires.
 #   KUVO_SIGNED_KEYS  1: kuvo-keys is signed with that Developer ID too. Without it, a release
 #                     signing takes kuvo-keys OUT of the app, and says so: signed as Kuvo Code by
 #                     its team it reads Kuvo Code 0.7's Keychain items with no prompt, and no such
 #                     kuvo-keys is to exist until #713 piece 4 settles what keeps it to the box's
 #                     move (scripts/build-helper.sh). Such an app can't hand 0.7's Keychain items
-#                     over, so it isn't one to publish (release.yml checks).
+#                     over, so it isn't one to publish.
 # In order:
 #   Contents/Frameworks/Sparkle.framework   Autoupdate and Updater.app (the programs that install
 #                                           an update and show its progress), then the framework

@@ -16,8 +16,8 @@ Kuvo Code is built on other projects, and keeps up with them. **The lead (Kuvo F
 
 Also check, and update the same way (build, test, its own commit):
 
-- Sparkle: version and checksum in `scripts/sparkle.sh`. Test updates through the desktop release workflow.
-- `dmgbuild` in `scripts/build-dmg.sh`, the GitHub Actions in `.github/workflows/*.yml` (Dependabot also opens pull requests for these), and the `xcode-27` runner label once a newer Xcode's runner is out.
+- Sparkle: version and checksum in `scripts/sparkle.sh`. Test updates through the local desktop update rehearsal.
+- `dmgbuild` in `scripts/build-dmg.sh`.
 - kuvo-web's npm packages (`npm outdated` there), when you work on the site. Pushing kuvo-web deploys kuvo.run, so push only when the user says so.
 
 ## Every update

@@ -175,7 +175,7 @@ column. The loop declarations cover each cut or outcome described by that loop.
   repair after an old Mac has overwritten installation files.
 - The beta.30 items, layout.4 setup, and migrations 11 and 17 are excluded.
   The beta.1 tag packages a Mac app and Unix machine scripts. Its
-  `.github/workflows/release.yml` has no native Windows installer or release
+  historical release workflow has no native Windows installer or release
   asset. The Windows beta.1 coverage uses synthetic storage inputs.
 
 ## Verification
