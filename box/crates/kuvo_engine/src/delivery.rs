@@ -411,6 +411,14 @@ async fn pending(root: &Path) -> io::Result<Vec<(Saved, Operation)>> {
     pending_with_retry(root).await.map(|(rows, _)| rows)
 }
 
+impl Engine {
+    /// Unsettled delivery work must be flushed or handed to its owner before sleeping.
+    pub async fn rental_delivery_pending(&self) -> bool {
+        pending_with_retry(&self.home.join("run/owned-data")).await
+            .map_or(true, |(rows, retry)| retry || !rows.is_empty())
+    }
+}
+
 async fn pending_with_retry(root: &Path) -> io::Result<(Vec<(Saved, Operation)>, bool)> {
     let mut list = match tokio::fs::read_dir(root.join("outbox")).await {
         Ok(list) => list,

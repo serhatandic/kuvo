@@ -161,6 +161,7 @@ enum Change {
     Local(Arc<Local>, oneshot::Sender<()>),
     QueueWaiting(Arc<lists::QueueWaiting>),
     RefreshNotices,
+    RefreshAfterWake,
     FollowAsks(kuvo_agents::session_runs::NoticeRequests, oneshot::Sender<()>),
     Bell(notices::Action, oneshot::Sender<io::Result<()>>),
     Archives(Arc<Archives>),
@@ -472,6 +473,12 @@ impl ResidentPeers {
         let _ = self.changes.send(Change::RefreshNotices).await;
     }
 
+    /// A rental's warm resume may preserve an old relay socket. Ask for fresh signed release
+    /// announcements rather than waiting for the ordinary minute heartbeat.
+    pub async fn refresh_after_wake(&self) {
+        let _ = self.changes.send(Change::RefreshAfterWake).await;
+    }
+
     /// Use the native resident's current asks, not a history of answered events.
     /// On return the first view already filters local answered/cancelled questions.
     pub async fn follow_notice_asks(&self, asks: kuvo_agents::session_runs::NoticeRequests) -> io::Result<()> {
@@ -746,6 +753,9 @@ impl Resident {
                         if let Some(publisher) = &mut publisher {
                             publisher.request(self.view.clone(), clock(), Refresh::None);
                         }
+                    },
+                    Some(Change::RefreshAfterWake) => {
+                        if let Some(publisher) = &mut publisher { publisher.request(self.view.clone(), clock(), Refresh::All); }
                     },
                     Some(Change::Archives(archives)) => {
                         if self.view.local_archives.as_deref() != Some(&archives) {

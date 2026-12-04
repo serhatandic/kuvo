@@ -141,11 +141,12 @@ pub fn register(
     let listed = listing.clone();
     let plan_services = limits.clone();
     let cloud = rentals.clone();
+    let wake = follows.clone();
     let poll = cloud.is_some().then_some(std::time::Duration::from_secs(10));
     follow_with_changes::<get_kuvo_computers_events::Spec>(
         registry,
         &peers,
-        move |view, now| Some(computers(view, now, listed(), &ComputerLimits::listed(plan_services.as_ref()), read_rentals(cloud.as_ref()).as_deref())),
+        move |view, now| Some(computers(view, now, listed(), &ComputerLimits::listed(plan_services.as_ref()), read_rentals(cloud.as_ref()).as_deref(), &wake)),
         None,
         limits.as_ref().map(|source| source.changes.clone()),
         poll,
@@ -157,15 +158,19 @@ pub fn register(
         Access::DesktopOrPaired,
         move |call| {
             let state = state.clone();
-            let reach_again = reach_again.reach_again().clone();
+            let follows = reach_again.clone();
             async move {
                 let key = call.param("key").unwrap_or_default();
-                connect(&state.view(), state.now(), key, &reach_again).await
+                if let Some(target) = kuvo_wire::keys::decode_exact::<32>(key) && follows.request_wake(target, true).await {
+                    return Ok(RouteReply::json::<202>(serde_json::from_value(json!({})).expect("an empty answer fits the route")));
+                }
+                connect(&state.view(), state.now(), key, follows.reach_again()).await
             }
         },
     );
+    let wake = follows.clone();
     read::<get_kuvo_computers::Spec>(registry, &peers, move |view, now| {
-        Some(computers(view, now, listing(), &ComputerLimits::listed(limits.as_ref()), read_rentals(rentals.as_ref()).as_deref()))
+        Some(computers(view, now, listing(), &ComputerLimits::listed(limits.as_ref()), read_rentals(rentals.as_ref()).as_deref(), &wake))
     });
     read::<get_kuvo_setup_waiting_counts::Spec>(registry, &peers, View::waiting_counts);
 
@@ -475,6 +480,7 @@ pub(crate) fn location(
                     computer,
                     standing,
                     here: false,
+                    rental: view.advertises(&peer.key, "rental.guest"),
                 }
                 .remote(&[SessionAction::Open]),
             },
@@ -584,6 +590,7 @@ fn computers(
     listing: crate::manage::Listing,
     services: &LimitServices,
     rentals: Option<&[GetKuvoComputersStatus200ComputersItemSandbox]>,
+    wake: &crate::session_follow::Follows,
 ) -> get_kuvo_computers::Status200 {
     let crate::manage::Listing {
         wipe_pending: pending_wipes,
@@ -821,6 +828,22 @@ fn computers(
         if let Some(row) = existing {
             row.sandbox = Some(rental.clone());
             row.actions.retain(|action| !matches!(action.id, Action::Remove | Action::Uninstall));
+            if let Some(key) = kuvo_wire::keys::decode_exact::<32>(&row.key) && let Some(status) = wake.wake_status(key) {
+                let (_, words) = status.words();
+                row.title = words.into();
+                row.reach_titles.insert("connecting".into(), words.into());
+                row.reach_titles.insert("away".into(), words.into());
+                row.notice = None;
+                row.settings_notice = None;
+                row.detail = Some(words.into());
+                if row.reach == Reach::Away && !matches!(status, crate::ownership::WakeStatus::Retry) { row.reach = Reach::Connecting; }
+            } else if row.reach == Reach::Away {
+                row.title = "Sleeping".into();
+                row.reach_titles.insert("away".into(), "Sleeping".into());
+                row.notice = None;
+                row.settings_notice = None;
+                row.detail = Some("Open it or send work to start it.".into());
+            }
         } else {
             let name = rental.name.as_deref().unwrap_or("Sandbox");
             let mut row = computer_row(format!("sandbox:{}", rental.id), name.into(), Reach::Connecting, Via::Relay, false, &here.name);

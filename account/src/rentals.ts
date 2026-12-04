@@ -24,7 +24,7 @@ type Row = {
   machine_id: string | null; create_body: string | null; create_started: number; claim_hash: string | null; claim_until: number | null;
   guest_key: string | null; guest_nonce: number; joined_at: number | null; setup_id: string | null; invitation: string | null; invitation_until: number | null;
   phase: string; stopped_at: number | null; demand: number; demand_revision: number; ready_to_stop: number; heart_at: number | null;
-  deadline: number | null; deadline_revision: number; refreshed: number; retry_at: number;
+  deadline: number | null; deadline_revision: number; deadline_wake_revision: number; refreshed: number; retry_at: number;
   ended_at: number | null; reminder_day: number; erase_requested: number; deleted_at: number | null;
 };
 type Body = Record<string, unknown>;
@@ -89,6 +89,7 @@ export class Rentals {
     const row = this.own(who, id);
     return { phase: row.phase, computerKey: row.guest_key, setupId: row.setup_id, brokerKey: this.brokerKey,
       invitationUntil: row.invitation_until, joined: row.joined_at !== null,
+      paid: this.paid(row), revoke: row.erase_requested === 1 || row.deleted_at !== null,
       exportUntil: row.ended_at === null ? null : row.ended_at + EXPORT };
   }
   bind(who: Signedin, id: string, body: Body) {
@@ -158,14 +159,18 @@ export class Rentals {
     if (revision === row.deadline_revision && deadline !== row.deadline) throw new ApiError("invalid_request");
     const current = revision >= row.deadline_revision;
     const due = current ? deadline : row.deadline;
-    const joined = body.joined && row.joined_at !== null && paid && !["sleeping", "stopping"].includes(row.phase);
+    // A new demand may arrive while a provider stop is still in progress. Its generation
+    // alone does not authorize work; only an observed running provider after resume does.
+    const mayWork = paid && ["getting_ready","ready","starting"].includes(row.phase);
+    const joined = body.joined && row.joined_at !== null && mayWork;
     const ackDemand = demandRevision === row.demand_revision && joined && !body.drained;
     const drained = joined && body.drained && !row.demand && demandRevision === row.demand_revision && current && Math.abs(now - at) <= 30_000 && (due === null || due > now + 2 * MINUTE);
     this.update(id, `guest_nonce=?, heart_at=?, ready_to_stop=?, deadline=?, deadline_revision=?,
       demand=CASE WHEN ? THEN 0 ELSE demand END, refreshed=CASE WHEN ? THEN 0 ELSE refreshed END,
       phase=CASE WHEN ? THEN 'ready' ELSE phase END`,
     nonce, now, Number(drained), due, Math.max(revision, row.deadline_revision), Number(ackDemand), Number(ackDemand), Number(joined));
-    return { paid, demandRevision: row.demand_revision, revision: Math.max(revision, row.deadline_revision), invitation: paid && row.setup_id && (row.invitation_until ?? 0) > now ? row.invitation : null, setupId: row.setup_id };
+    return { paid, mayWork, paidUntil: paid ? row.period_end : null, serverAt: now,
+      demandRevision: row.demand_revision, revision: Math.max(revision, row.deadline_revision), invitation: paid && row.setup_id && (row.invitation_until ?? 0) > now ? row.invitation : null, setupId: row.setup_id };
   }
   async exportManifest(who: Signedin, id: string) {
     const eligible = (row: Row) => !this.paid(row) && row.ended_at !== null &&
@@ -315,31 +320,46 @@ export class Rentals {
     row = this.row(id); // demand and payment may have changed while polling the provider
     if (!this.paid(row)) return;
     const deadlineDue = row.deadline !== null && row.deadline <= now + 2 * MINUTE;
+    if (deadlineDue && row.deadline_wake_revision !== row.deadline_revision) {
+      // The still-running guest may already have fenced its work before the deadline came due.
+      // Reopen it only through the same generation fence used by an external wake.
+      this.update(id, "demand=1, demand_revision=demand_revision+CASE WHEN demand=0 THEN 1 ELSE 0 END, ready_to_stop=0, refreshed=0, deadline_wake_revision=?", row.deadline_revision);
+      row = this.row(id);
+    }
     if (STOPPED.has(info.state)) {
       if (row.stopped_at === null) {
         this.update(id, "stopped_at=?, refreshed=0", now);
         row = this.row(id);
       }
       if (row.demand || deadlineDue) {
-        this.update(id, "phase='starting', ready_to_stop=0, heart_at=NULL, refreshed=0");
+        this.update(id, "phase='resuming', ready_to_stop=0, heart_at=NULL, refreshed=0");
         await this.boat.resume(row.machine_id!, PLANS[row.plan].boatSize, this.ttl(row));
-        this.update(id, "stopped_at=NULL");
+        this.update(id, "stopped_at=NULL,retry_at=0");
+        if (RUNNING.has((await this.boat.get(row.machine_id!)).state)) this.update(id,"phase='starting'");
       } else if (now - row.stopped_at! >= REFRESH) {
+        this.update(id, "phase='sleeping'");
         await this.boat.resume(row.machine_id!, PLANS[row.plan].boatSize, Math.min(60, this.ttl(row)));
         this.update(id, "refreshed=CASE WHEN demand_revision=? AND demand=0 THEN 1 ELSE 0 END, stopped_at=NULL, ready_to_stop=0, heart_at=NULL", row.demand_revision);
       } else this.update(id, "phase='sleeping'");
     } else if (RUNNING.has(info.state)) {
-      const freshHeart = row.heart_at !== null && now - row.heart_at <= 2 * MINUTE;
-      if (row.refreshed && freshHeart && !row.ready_to_stop) {
-        this.update(id, "refreshed=0");
-        await this.boat.lease(row.machine_id!, this.ttl(row));
+      // A stop acceptance is not proof that its snapshot has finished. Wait for archived
+      // before authorizing a wake, even when demand arrived during the stop.
+      if (row.phase === "stopping") {
+        if (row.retry_at > 0 && row.retry_at <= now) {
+          await this.boat.stop(row.machine_id!);
+          this.update(id,"retry_at=0,ready_to_stop=0,stopped_at=NULL,refreshed=0");
+        }
         return;
+      }
+      if (row.phase === "resuming" || row.phase === "sleeping" && row.demand) {
+        this.update(id,"phase='starting',stopped_at=NULL,refreshed=0");
+        row=this.row(id);
       }
       if ((!row.demand && !deadlineDue && row.refreshed) ||
           (!row.demand && !deadlineDue && row.ready_to_stop && row.heart_at !== null && now - row.heart_at <= 2 * MINUTE)) {
         this.update(id, "phase='stopping'");
         await this.boat.stop(row.machine_id!);
-        this.update(id, "ready_to_stop=0, stopped_at=NULL, refreshed=0");
+        this.update(id, "ready_to_stop=0, stopped_at=NULL, refreshed=0,retry_at=0");
       } else if (row.heart_at !== null && now - row.heart_at <= 2 * MINUTE) {
         await this.boat.lease(row.machine_id!, this.ttl(row));
       }

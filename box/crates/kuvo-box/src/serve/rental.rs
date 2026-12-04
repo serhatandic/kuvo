@@ -1,7 +1,7 @@
 //! A rented resident renews its own lease and mirrors scheduled wake/check deadlines. This
-//! also bootstraps a fresh computer through the existing installer. It deliberately does not
-//! assert a drained state until activity fencing is present.
+//! also bootstraps a fresh computer through the existing installer.
 use kuvo_wire::keys::{Identity, RentalHeartbeat, decode_exact, encode};
+use kuvo_os::rental::{Blocked, Gate};
 use kuvo_work::wakes::{self, Wakes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -9,6 +9,8 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+
+pub(crate) fn is_rental(home: &Path) -> bool { super::account_plans::is_rental(home) }
 
 #[derive(Serialize, Deserialize)]
 struct State {
@@ -88,9 +90,11 @@ impl Guest {
             .json(body)
             .send()
             .await
-            .ok()?
-            .error_for_status()
             .ok()?;
+        if route == "heartbeat" && matches!(response.status().as_u16(), 401 | 403) {
+            return Some(json!({"paid":false}));
+        }
+        response.error_for_status_ref().ok()?;
         let mut bytes = Vec::new();
         while let Some(part) = response.chunk().await.ok()? {
             if bytes.len() + part.len() > 96 * 1024 {
@@ -147,6 +151,8 @@ impl Guest {
         state: &mut State,
         deadline: Option<u64>,
         setup: Option<String>,
+        drained: bool,
+        demand: Option<u64>,
     ) -> Option<Value> {
         if deadline != state.deadline {
             let Some(revision) = state.revision.checked_add(1) else {
@@ -170,9 +176,9 @@ impl Guest {
             at,
             revision: state.revision,
             deadline: state.deadline,
-            drained: false,
+            drained,
             joined: setup.is_some() && setup == state.setup,
-            demand_revision: state.demand_revision,
+            demand_revision: demand.unwrap_or(state.demand_revision),
         };
         let Some(broker) = decode_exact(&state.broker) else {
             return None;
@@ -190,7 +196,7 @@ impl Guest {
             if let Some(revision) = answer["demandRevision"].as_u64() {
                 state.demand_revision = revision;
             }
-            state.setup = answer["setupId"].as_str().map(str::to_owned);
+            if let Some(setup) = answer["setupId"].as_str() { state.setup = Some(setup.to_owned()); }
             // A roster confirmation may clear the broker copy before the installer finishes
             // activation. Keep the encrypted offer locally until the installer returns success.
             if !state.enrolled
@@ -205,27 +211,77 @@ impl Guest {
     }
 }
 
-pub(super) fn start(
+pub(super) struct Runtime {
+    guest: Guest,
+    state: State,
+    gate: Gate,
+}
+
+fn grant(gate: &Gate, answer: &Value, elapsed: Duration) -> bool {
+    let lease = answer["paidUntil"].as_u64().zip(answer["serverAt"].as_u64())
+        .and_then(|(until, now)| until.checked_sub(now))
+        .map(Duration::from_millis).and_then(|remaining| remaining.checked_sub(elapsed));
+    if answer["paid"] == true && let Some(lease) = lease && !lease.is_zero()
+        && let Some(demand) = answer["demandRevision"].as_u64() {
+        if answer["mayWork"] == true { gate.authorize(lease, demand); }
+        else { gate.keep_fenced(lease); }
+        true
+    } else { gate.revoke(); false }
+}
+
+/// Authorize before constructing agents or starting any automatic work. A guest whose identity
+/// or entitlement cannot be verified does not run an ordinary, unmetered resident instead.
+pub(super) async fn authorize(
     home: &Path,
     key: [u8; 32],
+    setup: &kuvo_setup::SetupHandle,
+) -> Option<Runtime> {
+    let mut guest = Guest::from_environment(home, key)?;
+    let mut state = guest.open().await?;
+    let accepted = setup.queue_setup()?.id;
+    if !state.enrolled || state.setup.as_deref() != Some(accepted.as_str()) { return None; }
+    let gate = Gate::new();
+    let started = std::time::Instant::now();
+    let deadline = state.deadline;
+    let answer = guest.heartbeat(&mut state, deadline, Some(accepted), false, None).await?;
+    if !grant(&gate, &answer, started.elapsed()) || gate.blocked().is_some() || !kuvo_os::rental::activate(gate.clone()) { return None; }
+    Some(Runtime { guest, state, gate })
+}
+
+pub(super) fn start(
+    runtime: Runtime,
     wakes: Wakes,
     setup: kuvo_setup::SetupHandle,
-) -> Option<tokio::task::JoinHandle<()>> {
-    let mut guest = Guest::from_environment(home, key)?;
-    Some(tokio::spawn(async move {
+    engine: kuvo_engine::Engine,
+    local: kuvo_engine::LocalSessions,
+    runs: Option<kuvo_agents::session_runs::SessionRuns>,
+    terminals: kuvo_services::terminals::Terminals,
+    resident_peers: std::sync::Arc<kuvo_peers::setup_lists::ResidentPeers>,
+    updates: Option<crate::updates::RentalWake>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let Runtime { guest, mut state, gate } = runtime;
+        let peers = resident_peers.reader();
+        resident_peers.refresh_after_wake().await;
+        if let Some(updates) = &updates { updates.woke().await; }
+        // Only a debug process fixture can shorten the clock or supply a non-Linux process
+        // census. Real guests always require their private service cgroup and fifteen minutes.
+        #[cfg(debug_assertions)]
+        let fixture_idle = (std::env::var("KUVO_TEST_PATH_ONLY").as_deref() == Ok("1"))
+            .then(|| std::env::var("KUVO_TEST_RENTAL_IDLE_MS").ok()?.parse::<u64>().ok())
+            .flatten().map(|ms| Duration::from_millis(ms.max(1)));
         let mut changes = wakes.changes();
-        let mut timer = tokio::time::interval(Duration::from_secs(60));
+        let mut timer = tokio::time::interval(Duration::from_secs(5));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut state = None;
+        let mut last = None;
+        let mut was_drained = false;
+        let mut revoked = false;
+        let mut last_handover = None;
         loop {
-            tokio::select! {
-                _ = timer.tick() => {},
-                result = changes.changed() => if result.is_err() { break },
-            }
-            if state.is_none() {
-                state = guest.open().await;
-            }
-            if let Some(state) = state.as_mut() {
+            let changed = tokio::select! {
+                _ = timer.tick() => false,
+                result = changes.changed() => if result.is_err() { break } else { true },
+            };
                 let roots = wakes.roots().clone();
                 let deadline = tokio::task::spawn_blocking(move || {
                     let scheduled = wakes::next_wake(&roots)
@@ -245,14 +301,63 @@ pub(super) fn start(
                     }
                 })
                 .await;
-                if let Ok(deadline) = deadline {
-                    let _ = guest
-                        .heartbeat(state, deadline, setup.queue_setup().map(|scope| scope.id))
-                        .await;
+            let Ok(deadline) = deadline else { continue; };
+            let accepted = setup.queue_setup().map(|scope| scope.id);
+            if accepted != state.setup { gate.revoke(); }
+            // A main cannot abandon its lease. Prefer an acknowledged handover first; until
+            // then it stays awake rather than marooning the setup's authority.
+            let main = { let view = peers.view(); view.roster.here == view.roster.main };
+            let near = deadline.is_some_and(|at| at <= (wakes::now() as u64 + 120) * 1000);
+            let busy = near || terminals.has_live() || !engine.running_sessions().is_empty()
+                || updates.as_ref().is_some_and(crate::updates::RentalWake::busy)
+                || engine.rental_delivery_pending().await || match &runs {
+                    Some(runs) => tokio::time::timeout(Duration::from_secs(3), runs.rental_busy()).await.map_or(true, |v| v.unwrap_or(true)),
+                    None => true,
+                };
+            if main && !busy && last_handover.is_none_or(|at: std::time::Instant| at.elapsed() >= Duration::from_secs(60)) {
+                last_handover = Some(std::time::Instant::now());
+                let _ = setup.rental_handover(&peers).await;
+            }
+            let busy = main || busy;
+            #[cfg(debug_assertions)]
+            let drained = if let Some(idle) = fixture_idle { gate.fixture_drain(busy, idle) } else {
+                gate.drain(busy || tokio::task::spawn_blocking(kuvo_os::rental::service_has_other_processes).await.unwrap_or(true))
+            };
+            #[cfg(not(debug_assertions))]
+            let drained = gate.drain(busy || tokio::task::spawn_blocking(kuvo_os::rental::service_has_other_processes).await.unwrap_or(true));
+            if gate.blocked() == Some(Blocked::Unpaid) && !revoked {
+                revoked = true;
+                terminals.stop_all();
+                if let Some(runs) = &runs {
+                    if let Ok(ids) = runs.rental_revoke().await {
+                        for session in ids { let _ = engine.pause_for_user(&session, false).await; }
+                    }
                 }
             }
+            let heartbeat_every = if gate.blocked() == Some(Blocked::Sleeping) { Duration::from_secs(5) } else { Duration::from_secs(60) };
+            #[cfg(debug_assertions)]
+            let heartbeat_every = if fixture_idle.is_some() { Duration::from_secs(5) } else { heartbeat_every };
+            if !changed && !drained && drained == was_drained && last.is_some_and(|sent: std::time::Instant| sent.elapsed() < heartbeat_every) { continue; }
+            if drained && !was_drained {
+                if tokio::time::timeout(Duration::from_secs(3), local.flush()).await.is_err() { continue; }
+                let disk = guest.file.clone();
+                if !tokio::task::spawn_blocking(move || kuvo_os::files::sync_file_system(&disk)).await.is_ok_and(|result| result.is_ok()) { continue; }
+            }
+            let started = std::time::Instant::now();
+            if let Some(answer) = guest.heartbeat(&mut state, deadline, accepted.clone(), drained, Some(gate.demand_generation())).await {
+                let sleeping = gate.blocked() == Some(Blocked::Sleeping);
+                if accepted.is_some() && accepted == state.setup && grant(&gate, &answer, started.elapsed()) {
+                    revoked = false;
+                    if sleeping && gate.blocked().is_none() {
+                        resident_peers.refresh_after_wake().await;
+                        if let Some(updates) = &updates { updates.woke().await; }
+                    }
+                }
+                last = Some(started);
+                was_drained = drained;
+            }
         }
-    }))
+    })
 }
 
 /// Runs before the template's keeper, not while a resident holds the enrollment home lock.
@@ -302,7 +407,7 @@ pub(crate) async fn bootstrap(
             state = guest.open().await;
         }
         if let Some(saved) = state.as_mut()
-            && let Some(answer) = guest.heartbeat(saved, None, None).await
+            && let Some(answer) = guest.heartbeat(saved, None, None, false, None).await
         {
             if answer["paid"] != true {
                 return Err(std::io::Error::other("Rental entitlement ended").into());

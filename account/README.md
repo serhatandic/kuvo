@@ -299,9 +299,7 @@ provider machines and stores the provider ID, bootstrap claim, guest key, deadli
 wake demand and stopped-disk dates in SQLite. It uses only lifecycle calls. The existing
 account bearer is not a guest credential. With no Boat settings, billing works as before.
 
-**Do not enable sales yet.** The provider base is intentionally restricted to loopback in this build, so a configuration mistake cannot turn this development broker into live provisioning. The local HTTP scenario exercises the broker with a simulated
-guest; fresh guest enrollment uses the existing Rust installer path in the opt-in scratch scenario. Actual guest drain/fence, entitlement enforcement, export download/reconstruction and production enrollment activation remain unfinished. A local two-Rust-computer scenario proves encrypted relay custody, the relay-to-broker wake and ordered agent acceptance after the sender leaves, then sender receipt recovery without duplicate prompts. It simulates provider stop, not real guest drain. Provider acceptance
-is also outstanding. The broker is not yet a complete rented-computer product.
+**Do not enable sales yet.** The provider base is intentionally restricted to loopback in this build. The stand-in exercises the lifecycle, and the scratch Rust guest uses the normal installer path, a bounded paid lease and a real admission/drain fence. A signed open intent wakes an away rental without holding a message; the nearest computer reports the starting state until the guest reconnects. Production enrollment activation, provider acceptance, and the isolation checks below are still required.
 
 Setup for the eventual provider acceptance test:
 
@@ -316,8 +314,10 @@ Setup for the eventual provider acceptance test:
   the sign-in HMAC secret. Rotation requires a coordinated guest-key migration.
 - `BOAT_RELAY_WAKE_SECRET`: at least 32 random characters; share only with the relay as
   `CUSTODY_WAKE_SECRET`. Restrict `/v1/rentals/wake-from-relay` to the private relay network.
+- `BOAT_EXPORT_HOSTS`: comma-separated exact hostnames allowed in short-lived signed snapshot download URLs. Confirm the provider's actual download hosts before enabling exports.
 - `BOAT_TEMPLATE`: name of a saved Ubuntu template containing the signed Rust box and keeper,
   enabled to start through systemd. Supply the create-time `KUVO_RENTAL_ID`, `KUVO_RENTAL_CLAIM` and `KUVO_RENTAL_BROKER` to the template service, run `kuvo-box install --rental-join` as its pre-start command before starting the keeper; **no** account sign-ins, provider keys, user data or identities in the template.
+- `KUVO_RENTAL_CGROUP_CONFINED=1` in the guest service: set **only** once the template/host has been verified to contain every workload (including detached jobs, Docker and systemd scope creation) within the guest service's private cgroup subtree. Without that guarantee the guest conservatively stays awake. Verify the Linux process census, drain and provider stop/resume on the actual template.
 - `BOAT_NETWORK_ALLOW`: comma-separated host-enforced outbound allowlist for the broker,
   relay, signed update feed, and permitted Internet services. Create uses `noEnv`, private
   visibility, allowlist outbound and Boat-only inbound. Confirm the actual policy excludes other
@@ -334,8 +334,9 @@ Setup for the eventual provider acceptance test:
 setup before provisioning, then confirms membership after enrollment. `POST .../claim` binds a short-lived rental claim to one computer's X25519 key;
 `POST .../heartbeat` authenticates a monotonic nonce and deadline revision using the shared
 secret with that key. The Rust main obtains its normal installer code, seals it to the claimed guest key and passes only an opaque encrypted invitation through `bind`. It confirms the key after observing it in the accepted roster. The export endpoint returns short-lived provider chunk
-URLs to the owner only during the data window; the service does not download or store the files.
-A configured, already-enrolled Rust resident can renew its lease and mirror wake/check deadlines using its existing computer key. The `kuvo-box install --rental-join` bootstrap obtains the invitation before the keeper starts, using the existing enrollment path and retaining the claimed computer key on disk. The main enrollment driver is enabled only on a scratch box with `KUVO_TEST_RENTAL_BROKER=1` and `KUVO_TEST_ACCOUNT_URL`. The real guest never reports drain-ready until real activity fences and entitlement enforcement are implemented. If provisioning cannot
+URLs to the owner only during the data window; the service does not download or store the files. The owning Rust computer can download the complete base-plus-increment chain and inventory into its private exports folder, checking each chunk's length and SHA-256 before publishing the folder. This is a verified archive bundle, not a reconstructed filesystem. Confirm that the provider exposes a complete signed chain, including after snapshot compaction; incomplete manifests are rejected rather than delivering a misleading export.
+
+A configured, already-enrolled Rust resident can renew its paid lease and mirror wake/check deadlines using its existing computer key. The `kuvo-box install --rental-join` bootstrap obtains the invitation before the keeper starts, using the existing enrollment path and retaining the claimed computer key on disk. The main enrollment driver is enabled only on a scratch box with `KUVO_TEST_RENTAL_BROKER=1` and `KUVO_TEST_ACCOUNT_URL`. The guest fences new work before reporting safe to stop and observes a broker wake generation before reopening admission; it denies work after the paid lease ends, and the main removes the ordinary setup membership after the export deadline. An awakened guest refreshes release announcements before participating in normal signed fleet updates. If provisioning cannot
 be confirmed before the bootstrap claim expires, the broker stops retrying new creates rather
 than risk duplicate machines; recovering such an unjoined claim still needs implementation. No recovery backups
 are added by this broker.

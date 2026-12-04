@@ -57,7 +57,15 @@ pub struct Worker {
     task: JoinHandle<()>,
 }
 
+#[derive(Clone)]
+pub(crate) struct RentalWake { checks: mpsc::Sender<Check>, step: watch::Receiver<Option<Step>> }
+impl RentalWake {
+    pub(crate) async fn woke(&self) { let _ = self.checks.send(Check::RentalWake).await; }
+    pub(crate) fn busy(&self) -> bool { self.step.borrow().is_some() }
+}
+
 impl Worker {
+    pub(crate) fn rental_wake(&self) -> RentalWake { RentalWake { checks: self.checks.clone(), step: self.step.clone() } }
     pub async fn stop(mut self) {
         self.task.abort();
         let _ = (&mut self.task).await;
@@ -71,6 +79,7 @@ impl Drop for Worker {
 }
 
 enum Check {
+    RentalWake,
     Local(oneshot::Sender<io::Result<CheckReply>>),
     Peer(Option<String>),
     Offered,
@@ -185,7 +194,9 @@ pub fn start(
     engine: kuvo_engine::Engine,
 ) -> Option<Worker> {
     let (url, key, scratch) = feed(&home, profile)?;
-    let delay = if scratch {
+    let rental = crate::serve::rental::is_rental(home.root());
+    let jitter = if scratch { Duration::ZERO } else { Duration::from_secs((check_offset(&home) as u64 / 1000) % 30) };
+    let delay = if rental { jitter } else if scratch {
         Duration::ZERO
     } else {
         Duration::from_secs(60)
@@ -234,6 +245,11 @@ pub fn start(
         pending: None,
         mail,
         pack_server,
+        rental,
+        wake_prepare_after: Instant::now() + if rental { jitter } else { Duration::ZERO },
+        wake_jitter: jitter,
+        wake_seen: 0,
+        wake_fresh_after: 0,
     };
     let task = tokio::spawn(async move {
         let mut peers = fleet.peers.reader();
@@ -266,6 +282,7 @@ pub fn start(
                 changed = engine.changed() => if changed.is_err() { return },
                 _ = files.changed() => {},
                 request = requests.recv() => match request {
+                    Some(Check::RentalWake) => {}, // shared admission stamp is read before the round
                     Some(Check::Local(answer)) => { let _ = answer.send(fleet.request_check(true, None)); }
                     Some(Check::Peer(target)) => { let _ = fleet.request_check(false, target.as_deref()); }
                     Some(Check::Offered) => {}
@@ -536,6 +553,11 @@ struct Fleet {
     pending: Option<JoinHandle<Result<PreparedRelease, retry::Failure>>>,
     mail: Option<mail::Mail>,
     pack_server: Option<JoinHandle<()>>,
+    rental: bool,
+    wake_prepare_after: Instant,
+    wake_jitter: Duration,
+    wake_seen: u64,
+    wake_fresh_after: i64,
 }
 
 impl Drop for Fleet {
@@ -559,6 +581,14 @@ impl Drop for Fleet {
 }
 
 impl Fleet {
+    fn rental_wake_current(&self) -> bool {
+        !self.rental || kuvo_os::rental::wake_stamp().is_some_and(|stamp| stamp.generation == self.wake_seen)
+    }
+
+    fn rental_fresh(&self, view: &View) -> bool {
+        !self.rental || view.roster.main.is_none_or(|main| Some(main) == view.roster.here ||
+            view.announcement(&kuvo_wire::keys::encode(&main)).and_then(|a| a.received_at).is_some_and(|at| at >= self.wake_fresh_after))
+    }
     /// An idle fleet waits for its next check. An actual release in flight still needs a
     /// short deadline for progress, waiting for the engine to drain and the switch barrier.
     fn next_round(&self) -> Option<Instant> {
@@ -753,6 +783,13 @@ impl Fleet {
     }
 
     async fn round(&mut self) -> io::Result<()> {
+        if self.rental && let Some(stamp) = kuvo_os::rental::wake_stamp() && stamp.generation != self.wake_seen {
+            self.wake_seen = stamp.generation;
+            self.wake_fresh_after = stamp.wall_ms;
+            self.wake_prepare_after = Instant::from_std(stamp.at) + self.wake_jitter;
+            self.next_member_check = self.wake_prepare_after;
+            self.next_check = self.wake_prepare_after;
+        }
         update_status::settle_shell_trial(&self.home)?;
         update_status::settle_legacy_trial(&self.home)?;
         if self.pending.as_ref().is_some_and(JoinHandle::is_finished)
@@ -962,7 +999,7 @@ impl Fleet {
             candidate = None;
             let (away, facts) = view.peer_updates(&main, now);
             let main_runs = (!away).then(|| facts.kuvo.clone()).flatten();
-            if !away {
+            if !away && self.rental_fresh(&view) {
                 if let (Some(running), Some(envelope)) =
                     (facts.kuvo.as_deref(), facts.running_manifest)
                     && let Ok(offer) = Candidate::verify(envelope, &self.key)
@@ -1045,7 +1082,7 @@ impl Fleet {
             if transfer.0 != prepared {
                 *transfer = (prepared.clone(), mail::PullProgress::default());
             }
-            let progress = &transfer.1;
+            let progress = transfer.1.clone();
             facts.candidate = Some(candidate.version().into());
             facts.release_manifest = Some(candidate.envelope().into());
             if retry::Failure::forget_when_due(&self.home, &prepared, now)?
@@ -1063,8 +1100,12 @@ impl Fleet {
                 && !update_status::legacy_updating(&self.home)
                 && !self.home.run().join("previous").exists()
                 && self.attempted.as_ref() != Some(&prepared)
+                && (!self.rental || (Instant::now() >= self.wake_prepare_after && kuvo_os::rental::blocked().is_none()))
+                && self.rental_fresh(&view)
                 && self.busy.is_none_or(|(until, _)| Instant::now() >= until)
                 && !fleet::stopped(&self.home)
+                && let Ok(permit) = kuvo_os::rental::enter()
+                && self.rental_wake_current()
             {
                 self.attempted = Some(prepared.clone());
                 let candidate = candidate.clone();
@@ -1077,6 +1118,7 @@ impl Fleet {
                 let step = self.step.clone();
                 step.send_replace(Some(Step::Downloading));
                 self.pending = Some(tokio::spawn(async move {
+                    let _permit = permit;
                     let pack = match candidate.download_or_held(&home, &key, &fetcher).await {
                         Ok(pack) => pack,
                         Err(error) => {
@@ -1217,6 +1259,9 @@ impl Fleet {
                 && !update_status::legacy_updating(&self.home)
                 && !fleet::stopped(&self.home)
                 && !self.home.run().join("previous").exists()
+                && let Ok(_permit) = kuvo_os::rental::enter()
+                && self.rental_wake_current() && self.rental_fresh(&view)
+                && (!self.rental || Instant::now() >= self.wake_prepare_after)
             {
                 let fresh = reader.view();
                 let now = reader.now();
@@ -1357,10 +1402,13 @@ impl Fleet {
         if let Some((seen, since)) = &self.unoffered
             && self.member_fetch.is_none()
             && since.elapsed() >= self.member_wait
+            && let Ok(permit) = kuvo_os::rental::enter()
+            && self.rental_wake_current() && (!self.rental || Instant::now() >= self.wake_prepare_after)
         {
             let (release, home, key, fetcher) =
                 (seen.clone(), self.home.clone(), self.key.clone(), self.fetcher.clone());
             self.member_fetch = Some(tokio::spawn(async move {
+                let _permit = permit;
                 release.offer_fetched(&home, &key, &fetcher).await
             }));
         }

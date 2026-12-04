@@ -1349,6 +1349,33 @@ async fn ordinary_mail_does_not_make_stale_release_announcements_fresh() {
     }).await.expect("stale release facts must be requested even while reach is healthy");
 }
 
+#[tokio::test]
+async fn rental_wake_refreshes_release_facts_without_waiting_for_heartbeat() {
+    use kuvo_peers::{directory::{Member, Roster}, setup_lists::ResidentPeers};
+    use std::sync::Arc;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let home = tempfile::tempdir().unwrap();
+        let here = public(RUST_KEY);
+        let peer = public(PEER_KEY);
+        let (relay, mut wire, _) = TestRelay::welcome(|_| {}).await;
+        let resident = ResidentPeers::start(home.path(), Roster {
+            here: Some(here), main: Some(peer), name: "Rental".into(),
+            members: vec![Member { id: None, key: peer, address: Some(PEER_ADDRESS), name: "Main".into(), kind: ComputerKind::Machine }],
+        }, Some(relay), None, false, Arc::new(|| 1_700_000)).await.unwrap();
+        async fn ask(wire: &mut TestRelay, here: [u8;32]) {
+            loop {
+                let (kind, _, body) = wire.frame().await;
+                if kind != Kind::Mail { continue; }
+                let mail = Envelope::open(&body, &PEER_KEY, &here).unwrap();
+                if mail.0.get("ask") == Some(&json!("agents")) && mail.0.contains_key("agents") { break; }
+            }
+        }
+        ask(&mut wire, here).await; // ordinary startup announcement
+        resident.refresh_after_wake().await;
+        ask(&mut wire, here).await; // warm resume while the same relay socket remains alive
+    }).await.unwrap();
+}
+
 // The real directory publisher sends a signed release's facts even when the
 // conversation directory would not fit in an authenticated relay message.
 #[tokio::test]

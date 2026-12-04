@@ -111,7 +111,10 @@ impl Request {
     }
 
     fn while_editing(self) {
-        let busy = || refused("A message edit is under way.");
+        self.while_unavailable(|| refused("A message edit is under way."));
+    }
+
+    fn while_unavailable(self, busy: impl Fn() -> io::Error) {
         match self {
             Self::ArchiveIdle { reply, .. } => { let _ = reply.send(Ok(None)); }
             Self::Prompt { reply, .. } | Self::SetDelivery { reply, .. } => {
@@ -181,6 +184,15 @@ fn missing(session: &str) -> io::Error {
 
 impl Service {
     pub(super) async fn line_request(&self, state: &mut State, request: Request) {
+        let _rental = if matches!(&request, Request::Prompt { .. } | Request::SetDelivery { .. } | Request::Compact { .. } | Request::OwnTurn { .. }) {
+            match kuvo_os::rental::enter() {
+                Ok(permit) => permit,
+                Err(_) => {
+                    request.while_unavailable(|| io::Error::new(ErrorKind::WouldBlock, "The rented computer cannot take work right now."));
+                    return;
+                }
+            }
+        } else { None };
         let conversation = if matches!(&request, Request::ArchiveIdle { .. }) {
             state.conversations.get(request.session())
         } else {
@@ -1779,7 +1791,7 @@ impl Service {
         !children.is_empty()
     }
 
-    async fn stop_background(&self, session: &str) -> io::Result<bool> {
+    pub(super) async fn stop_background(&self, session: &str) -> io::Result<bool> {
         if self.store.read(session).await?.is_none() {
             return Ok(false);
         }
@@ -1913,6 +1925,7 @@ impl Service {
     /// more starts until you say. `ended`: whether the turn that just ended
     /// went through.
     pub(super) async fn advance(&self, state: &mut State, session: &str, ended: Option<bool>) {
+        let Ok(_rental) = kuvo_os::rental::enter() else { return; };
         let closing = state.closing;
         let conversation = state.conversation(session);
         if !matches!(conversation.doing, Doing::Idle) || conversation.retired || closing {

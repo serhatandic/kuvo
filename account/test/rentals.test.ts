@@ -58,6 +58,18 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   assert.equal((await subscription()).computerKey, computerKey);
   assert.equal("lifecycle" in await subscription(), false);
   assert.equal(machine.ttlSeconds, 7200);
+  // A wake received in the middle of the stop must not reopen the still-running guest.
+  const stopGate=boat().pauseNextStop();
+  await heartbeat(true);
+  const stopping=minuteJob();await stopGate.received;
+  try {
+    assert.equal((await own("wake")).status,202);
+    assert.equal((await heartbeat(true)).mayWork,false);
+    assert.equal((await heartbeat(true)).mayWork,false,"even a new generation is fenced until stop/resume completes");
+  } finally { stopGate.release(); await stopping; }
+  await minuteJob();
+  assert.equal(machine.state,"ready");
+  assert.equal((await heartbeat(false)).mayWork,true);
   clock.advance(15 * MINUTE);
   await heartbeat(true);
   await minuteJob();
@@ -86,6 +98,7 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   assert.equal(machine.state, "ready");
   // The guest mirrors a cancellation at a higher revision.
   await heartbeat(false, 2, null);
+  await heartbeat(false, 2, null); // acknowledge the newly authorized scheduled wake generation
   clock.advance(15 * MINUTE);
   await heartbeat(true, 2, null);
   await minuteJob();
@@ -94,6 +107,7 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   clock.advance(7 * DAY);
   await minuteJob();
   assert.equal(machine.state, "ready");
+  assert.equal((await heartbeat(false, 2, null)).mayWork,false,"retention-only boot must stay fenced");
   await minuteJob();
   assert.equal(machine.state, "archived");
   await minuteJob();
@@ -105,10 +119,16 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   const expiry = (await read()).exportUntil;
   assert.equal(expiry, clock.now() + 14 * DAY);
   assert.equal((await own("wake")).status, 409);
+  boat().exportWrongHost=true;
+  assert.notEqual((await call("GET", `${path}/export`, { token })).status,200);
+  boat().exportWrongHost=false;
   const exportResult = await call("GET", `${path}/export`, { token });
   assert.equal(exportResult.status, 200, exportResult.text);
   assert.equal(exportResult.json.sandboxId, machine.id);
-  assert.equal(exportResult.json.chunks[0].signedUrl, "https://export.test/chunk");
+  assert.equal(exportResult.json.chunks[0].signedUrl, `${boat().base}/export-chunks/0?sig=fixture`);
+  const chunk = await fetch(exportResult.json.chunks[0].signedUrl);
+  assert.equal(chunk.status, 200);
+  assert.deepEqual(Buffer.from(await chunk.arrayBuffer()), boat().exportBytes.subarray(0,Math.floor(boat().exportBytes.length / 2)));
   const stranger = await signIn("stranger@example.com");
   assert.equal((await call("GET", `${path}/export`, { token: stranger })).status, 404);
   clock.advance(7 * DAY);

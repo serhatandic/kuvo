@@ -495,11 +495,13 @@ impl BoxClient {
 
     /// The conversation's latest page, through this box.
     pub fn conversation_page(&self, session: &str, location: &Location, place: Where, limit: usize) -> Result<Page> {
+        self.transport.open_intent();
         self.get(&location.message_route(session, messages::newest_route(place, session, limit)))
     }
 
     /// The conversation's newest `limit` messages, oldest first.
     pub fn messages(&self, session: &str, place: Where, limit: usize) -> Result<Vec<Message>> {
+        self.transport.open_intent();
         let page: Page = self.get(&messages::newest_route(place, session, limit))?;
         let mut messages = page.data;
         messages.reverse();

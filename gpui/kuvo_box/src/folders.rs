@@ -114,6 +114,7 @@ impl BoxClient {
     }
 
     fn read_folder(&self, route: String, with_files: bool) -> std::result::Result<Folder, std::result::Result<Unreadable, Error>> {
+        self.transport().open_intent();
         let has_paths = self.has_feature(FOLDER_PATHS).map_err(Err)?;
         let response = self.send(&Request::get(route)).map_err(Err)?;
         if response.is_success() {
@@ -142,6 +143,7 @@ impl BoxClient {
 
     /// A file as a viewer shows it, at most [`SHOWN_MOST`] of it (a `413` refusal past it).
     pub fn read_text(&self, path: &str) -> Result<FileText> {
+        self.transport().open_intent();
         if self.has_feature(FILE_TEXT_PATH)? {
             return self.get(&format!("kuvo/file/text?path64={}&max={SHOWN_MOST}", URL_SAFE_NO_PAD.encode(path)));
         }
