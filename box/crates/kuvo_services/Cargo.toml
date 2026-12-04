@@ -8,6 +8,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+agent-runtime-fixture = []
+
 [dependencies]
 aes-gcm = { version = "0.10", features = ["zeroize"] }
 async-stream = "0.3"

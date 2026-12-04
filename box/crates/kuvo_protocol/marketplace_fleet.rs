@@ -7,10 +7,10 @@ use serde_json::json;
 use std::error::Error;
 
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
-    let computer = json!({"object":{"key":"string","name":"string","state":"string","signedInAt?":"number","skipped?":"bool","problem?":"string"}});
+    let computer = json!({"object":{"key":"string","name":"string","state":"string","signedInAt?":"number","skipped?":"bool","problem?":"string","removed?":"bool"}});
     let connections = json!({"object":{"computers":{"list":computer},"offered":{"list":"string"}}});
     let progress = json!({"object":{"attempt":"string","state":"string","computers":{"list":computer},
-        "current?":{"object":{"computer":"string","signIn?":{"object":{"attempt":"string","opens":"string","title":"string","callbackLabel":"string","submit":"string"}}}},"cancelPending?":"string"}});
+        "current?":{"object":{"computer":"string","callbackComputer?":"string","signIn?":{"object":{"attempt":"string","opens":"string","title":"string","callbackLabel":"string","submit":"string"}}}},"cancelPending?":"string"}});
     let duplicates = json!({"list":{"object":{"id":"string","title":"string","kind":"string","revision":"string","computer?":"string","computerName?":"string"}}});
     let unchecked = json!({"list":{"object":{"key":"string","name":"string"}}});
     let duplicate_view = json!({"object":{"duplicates":duplicates,"uncheckedComputers":unchecked}});
@@ -39,6 +39,43 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         "body":{"object":{"folder":"string"}},
         "answers":{"200":{"map":"any"}}
     }))?);
+    // Additive checklist fields to the existing map-valued cards. Browse has
+    // a closed object shape, so its notices need an explicit optional field.
+    let reminder = json!({"object":{"computer":"string","name":"string","words":"string",
+        "integrations":{"list":{"object":{"id":"string","name":"string"}}},
+        "actions":{"list":{"object":{"id":"string","title":"string"}}}}});
+    let browse = answers.routes.iter_mut().find(|r| r.route == "GET kuvo/marketplace")
+        .ok_or("Missing marketplace browse route")?;
+    let Some(Shape::Compound(Compound::Object(fields))) = browse.answers.get_mut(&200) else {
+        return Err("Changed marketplace browse shape".into());
+    };
+    fields.0.to_mut().push(Field { name: "reminders".into(), optional: true,
+        shape: serde_json::from_value(json!({"list":reminder}))? });
+    for action in ["sign-in", "sign-in-again", "try-again", "sign-out", "rename"] {
+        let body = if action == "rename" { json!({"object":{"name":"string"}}) }
+            else if action == "sign-out" { json!({"object":{"computer":"string"}}) }
+            else { json!({"object":{"computer":"string","token?":"string"}}) };
+        let answer = match action {
+            "sign-in" | "sign-in-again" | "try-again" =>
+                json!({"oneOf":[{"object":{"attempt":"string","opens":"string","title":"string","callbackLabel":"string","submit":"string"}},
+                    {"object":{"connection":"string","problems":{"list":"string"}}}]}),
+            "sign-out" => json!({"object":{"connection":"string","problems":{"list":"string"}}}),
+            _ => json!({"map":"any"}),
+        };
+        answers.routes.push(serde_json::from_value(json!({
+            "route":format!("POST kuvo/marketplace/apps/:id/{action}"),
+            "feature":"marketplace.remote-sign-in","body":body,"answers":{"200":answer}
+        }))?);
+    }
+    answers.routes.push(serde_json::from_value(json!({
+        "route":"POST kuvo/marketplace/reminders/later","feature":"marketplace.remote-sign-in",
+        "body":{"object":{"computer":"string"}},"answers":{"200":{"object":{"dismissed":"bool"}}}
+    }))?);
+    answers.routes.push(serde_json::from_value(json!({
+        "route":"POST kuvo/marketplace/apps/:id/remove","feature":"marketplace.remote-sign-in",
+        "body":{"object":{"scope":{"oneOf":[{"literal":"here"},{"literal":"all"}]}}},
+        "answers":{"200":{"map":"any"}}
+    }))?);
     let custom = answers
         .routes
         .iter_mut()
@@ -55,6 +92,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             return Err("Changed custom integration fields".into());
         };
         fields.0.to_mut().extend([
+            Field { name:"name".into(), optional:true, shape:serde_json::from_value(json!("string"))? },
+            Field { name:"address".into(), optional:true, shape:serde_json::from_value(json!("string"))? },
+            Field { name:"host".into(), optional:true, shape:serde_json::from_value(json!("string"))? },
             Field {
                 name: "duplicates".into(),
                 optional: true,

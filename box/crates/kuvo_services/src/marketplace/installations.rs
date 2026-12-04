@@ -86,6 +86,33 @@ impl InstallationsStore {
         }
     }
 
+    /// This computer can opt out of a shared installation without editing the
+    /// setup's library. The marker is tied to the installation identity, so
+    /// it cannot hide a new installation of the same app.
+    fn local_removal(&self, app: &InstalledApp) -> (PathBuf, String) {
+        let identity = kuvo_setup::marketplace_data::sha256_hex(
+            serde_json::to_vec(&json!([app.id, app.url, app.installation])).unwrap_or_default().as_slice());
+        (self.marketplace_dir.join("removed-here-v1").join(&app.id), identity)
+    }
+
+    pub fn removed_here(&self, app: &InstalledApp) -> bool {
+        let (path, identity) = self.local_removal(app);
+        match fs::read_to_string(path) {
+            Ok(text) => text == identity,
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        }
+    }
+
+    pub fn set_removed_here(&self, app: &InstalledApp, removed: bool) -> Result<(), String> {
+        if !valid_installed_app(app) { return Err("The integration changed. Read it again.".into()); }
+        let (path, identity) = self.local_removal(app);
+        if removed {
+            kuvo_store::files::write_atomic(&path, identity.as_bytes())
+        } else {
+            kuvo_store::files::remove_file_synced(&path).map(|_| ())
+        }.map_err(|_| "Couldn’t keep the integration setting on this computer.".into())
+    }
+
     pub async fn save<F>(&self, mut change: F) -> SaveOutcome where F: FnMut(Installations) -> Result<Installations, (u16, Value)> {
         if let Some(setup) = &self.setup && let Some(shared) = setup.marketplace_setup() {
             let before = match parse_installations(shared.value.as_ref()) { Ok(v) => v, Err(m) => return done(503, &m) };

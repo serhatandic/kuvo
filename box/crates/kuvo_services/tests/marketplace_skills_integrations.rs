@@ -562,11 +562,11 @@ async fn one_field_integration_check_add_and_remove() {
     assert!(kuvo_services::config::map_value_at(&cfg, &["mcp","servers","Files_test"]).is_none());
 
     let (status, checked) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
-        "input":"https://docs.example.com/mcp", "check":true
+        "input":"https://0.0.0.0/mcp", "check":true
     }))).await;
     assert_eq!(status, 200, "{checked}");
     assert_eq!(checked["kind"], "web");
-    assert_eq!(checked["title"], "docs.example.com");
+    assert_eq!(checked["title"], "0.0.0.0");
     assert!(checked.get("computer").is_none());
 
     // Bare executable names and paths are commands, not inferred web addresses.
