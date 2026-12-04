@@ -94,9 +94,15 @@ impl Bots {
                     let mut scout = elsewhere("bot_scout", "ses_scout", "Scout", json!({ "color": "amber", "shape": "gem", "face": "calm" }), "Watches the checks", ("studio-mini", "mac"));
                     scout["away"] = json!(true);
                     scout["lastSeen"] = json!(now - 3.0 * HOUR);
+                    scout["now"] = json!({ "working": 0, "asking": 0, "finished": now - 5.0 * HOUR, "state": "idle" });
                     scout
                 },
-                elsewhere("bot_wren", "ses_wren", "Wren", json!({ "color": "mint", "shape": "bloom", "face": "calm" }), "Builds the nightly", ("lab", "machine")),
+                // (On lab, idle: what it did last, as lab last said.)
+                {
+                    let mut wren = elsewhere("bot_wren", "ses_wren", "Wren", json!({ "color": "mint", "shape": "bloom", "face": "calm" }), "Builds the nightly", ("lab", "machine"));
+                    wren["now"] = json!({ "working": 0, "asking": 0, "finished": now - 40.0 * 60_000.0, "state": "idle" });
+                    wren
+                },
             ],
             made: HashMap::new(),
             edited_personality: None,
