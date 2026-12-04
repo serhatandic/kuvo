@@ -93,6 +93,17 @@ pub enum SendAs {
 /// The placeholder while the agent works (0.7's).
 const WHILE_RUNNING: &str = "Add to the task…";
 
+/// A conversation's model that can't run where it is, as its box says ([`Composer::unavailable`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unavailable {
+    /// Beside its name on the chip: "not signed in here".
+    pub said: String,
+    /// Why a message on it can't go, and what to do, in its box's words.
+    pub why: String,
+    /// What to offer doing about it ("Sign In"), where its box offers one.
+    pub action: Option<kuvo_box::models::Action>,
+}
+
 /// What the composer tells its owner.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ComposerEvent {
@@ -105,6 +116,9 @@ pub enum ComposerEvent {
     RunsOn(Option<String>),
     /// A group chat took what was written, or stopped: it's to be read again.
     Wrote,
+    /// The accounts of the computer `session` runs on, where its model's agent is signed in to
+    /// (or installed, or given a key).
+    Accounts { session: String },
     /// What's on its way from here changed (`outgoing`): the conversation draws it again.
     Outgoing,
 }
@@ -1181,6 +1195,13 @@ impl Composer {
     pub fn open_picker_notice(&self, cx: &App) -> Option<String> {
         let picker = self.model_menu.view()?.downcast::<ModelPicker>().ok()?;
         picker.read(cx).notice_shown().map(|notice| notice.to_string())
+    }
+
+    /// Why the conversation's model can't run here, as the open picker says it over its list
+    /// (tests).
+    pub fn open_picker_unavailable(&self, cx: &App) -> Option<String> {
+        let picker = self.model_menu.view()?.downcast::<ModelPicker>().ok()?;
+        picker.read(cx).unavailable_shown().map(|why| why.to_string())
     }
 
     /// The models the open picker lists now, by their ids (tests).
@@ -2700,6 +2721,22 @@ impl Composer {
         let catalog = self.catalog();
         let starred = self.models.offered.as_ref().and_then(|offered| offered.starred.clone());
         let notice = self.picker_notice();
+        // The conversation's model where it can't run here: why, over the list, with its box's
+        // action (Sign In: its computer's accounts).
+        let unavailable = self.unavailable().map(|unavailable| {
+            let this = cx.entity().downgrade();
+            let action = unavailable.action.map(|action| {
+                let on_action: crate::model_picker::OnAction = Rc::new(move |window: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| {
+                        this.model_menu.close(window, cx);
+                        this.take_model_action(cx);
+                    })
+                    .ok();
+                });
+                (SharedString::from(action.label), on_action)
+            });
+            (SharedString::from(unavailable.why), action)
+        });
         // Another side's models (the engine's, or the coding agents') carry the conversation
         // over to a new session there, which this app can't do yet.
         let note = self.picker_note();
@@ -2750,6 +2787,7 @@ impl Composer {
             .with_speed()
             .permissions(permissions)
             .notice(notice)
+            .unavailable(unavailable)
             .note(note)
             .on_starred(Rc::new(move |starred: Vec<Starred>, cx| {
                 kept.update(cx, |this, _| {
@@ -2830,7 +2868,37 @@ impl Composer {
             }
         });
         // (Where it asks first for now is said on the mode's chip, beside it: #5269.)
-        crate::model_picker::ChipWords { provider: model.map(|model| model.provider_id), name, effort, holding: None }
+        let unavailable = self.unavailable().map(|unavailable| (unavailable.said, unavailable.why.into()));
+        crate::model_picker::ChipWords { provider: model.map(|model| model.provider_id), name, effort, holding: None, unavailable }
+    }
+
+    /// The conversation's model where its box says it can't run on the computer it's on (its
+    /// agent not signed in there, say) and another can be picked: what the chip says beside its
+    /// name, the box's words for why, and what it offers doing about it. None where it runs, or
+    /// where the chip asks for a model already.
+    pub fn unavailable(&self) -> Option<Unavailable> {
+        if !matches!(self.target, Target::Session { .. }) || self.needs_model() {
+            return None;
+        }
+        let state = self.models.state.as_ref().filter(|state| !state.runs && state.model.is_some())?;
+        let why = state.refusal.clone()?;
+        // BOX-NEEDED: the chip's few words for what's missing; the box says only which it is
+        // (`missing`) and its sentence (`refusal`) for now.
+        let said = match state.missing.as_deref() {
+            Some("signIn") => "not signed in here",
+            Some("install") => "not installed here",
+            Some("key") => "no key here",
+            _ => "can’t run here",
+        };
+        Some(Unavailable { said: said.to_owned(), why, action: state.action.clone().filter(|action| action.kind != "choose") })
+    }
+
+    /// The box's action for a model that can't run here (Sign In, Install, Add Key): its account's
+    /// settings on the conversation's computer, where that's done.
+    pub fn take_model_action(&mut self, cx: &mut Context<Self>) {
+        if let Target::Session { id, .. } = &self.target {
+            cx.emit(ComposerEvent::Accounts { session: id.clone() });
+        }
     }
 
     /// "Local ⌄" or "Worktree ⌄", for a new conversation in a project: whether it works in the

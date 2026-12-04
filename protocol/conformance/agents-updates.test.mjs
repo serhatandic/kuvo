@@ -199,7 +199,8 @@ test("the bell's update follows the owner's progress and settles in place", { sk
     assert.equal(done.notice.data.version, "2.0.0");
     assert.equal(done.notice.data.action, undefined);
     assert.equal(done.notice.data.updateLabel, "Updated");
-    assert.equal(done.notice.body, "You have 2.0.0.");
+    // (Its title says the version it has now: nothing repeats it under it.)
+    assert.equal(done.notice.body, "");
     await box.codex.stop();
     box.listener = await box.codex.start();
     assert.equal((await bell("updated")).id, done.id);
@@ -819,7 +820,7 @@ function assertUpdatedBell(row, offered) {
   assert.equal(row.id, offered.id);
   assert.equal(row.notice.data.updateLabel, "Updated");
   assert.equal(row.notice.data.action, undefined);
-  assert.equal(row.notice.body, "You have 2.0.0.");
+  assert.equal(row.notice.body, "");
 }
 
 test("Codex updates side by side while a turn runs: new turns use the new version at once, the running turn finishes on the old, then the old version is removed", { skip: boxBinary().typescript && "Side-by-side agent updates are implemented in the Rust box only.", timeout: 90000 }, () =>

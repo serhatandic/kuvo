@@ -158,6 +158,13 @@ impl UserMessage {
         self.metadata.as_ref().and_then(|metadata| metadata.get("kuvo")?.get("note")).is_some()
     }
 
+    /// One of the box's notes' line (`kuvo.note.line`): what happened, in its box's words, shown as
+    /// a line in the conversation, never as your words.
+    pub fn note_line(&self) -> Option<String> {
+        let line = self.metadata.as_ref()?.get("kuvo")?.get("note")?.get("line")?.as_str()?.trim();
+        (!line.is_empty()).then(|| line.to_owned())
+    }
+
     /// What its sessions told a lead, for one of the box's notes that tells it (`kuvo.news`, as its
     /// box reads the note): each a message from that session.
     pub fn news(&self) -> Vec<News> {
