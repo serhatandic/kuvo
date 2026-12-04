@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Sent messages show their files the way the composer did: a tile each with its preview, name, kind and size, over the message, for pictures, PDFs and every other file, without the folder a file is kept in and without its name written in the words.
 - An agent whose process stops unexpectedly resumes its interrupted turn on its own, before taking the next waiting message. Claude Code also carries on when a background subagent or command finishes, instead of reporting the conversation finished before handling the result.
 - New releases contain the native computer program; returning older computers still receive their signed transition release.
 

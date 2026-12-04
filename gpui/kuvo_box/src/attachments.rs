@@ -10,6 +10,8 @@ use serde::Deserialize;
 
 use crate::client::{BoxClient, decode};
 use crate::error::{Error, Result};
+use crate::messages::UserMessage;
+use crate::parts::{Parts, Pasted};
 use crate::paths;
 use crate::transport::Request;
 
@@ -140,6 +142,171 @@ impl BoxClient {
     }
 }
 
+/// A file a sent message carries, to draw as the tile the composer drew it as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Carried {
+    /// Its name, as a tile says it: never where its box keeps it.
+    pub name: String,
+    pub how: How,
+}
+
+/// Where a carried file is, so a tile can say more of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum How {
+    /// A picture, by its id among the conversation's pictures (`pictures::of_user`).
+    Picture(String),
+    /// A file on its box's disk, by its full path: its box can say what it is and show it.
+    Path(String),
+    /// A file on this computer, by its full path, sent from here (still on its way, or its box's
+    /// copy came without it): what the composer's box said of it, opened here.
+    Here(String),
+    /// Nothing but its name (and its size, where it came in the message).
+    Bare { size: Option<u64> },
+}
+
+/// What a sent message of yours shows: its words without the names the composer wrote in them for
+/// each file (`[crash.log]`, only for the agent, which still gets them), and its files, in the order
+/// they were attached (as their names stand in the words).
+pub struct Sent {
+    pub parts: Parts,
+    pub carried: Vec<Carried>,
+}
+
+/// The files `user` carried: those in the message, then those it sent as paths (its parts name
+/// them), each once, ordered as their names stand in its words.
+pub fn of_message(user: &UserMessage) -> Sent {
+    of_message_with(user, Vec::new())
+}
+
+/// [`of_message`], with `more` it carried as well (what was sent from here, where its box's copy
+/// came without it), each that isn't among its own.
+pub fn of_message_with(user: &UserMessage, more: Vec<Carried>) -> Sent {
+    let parts = user.parts();
+    let mut carried = Vec::new();
+    let mut own = Vec::new();
+    for (n, file) in user.files.iter().enumerate() {
+        let part = crate::pictures::part_of(file);
+        let path = part.uri.and_then(|uri| uri.strip_prefix("file://")).map(crate::pictures::percent_decoded);
+        // (A name that's a path, as an engine may give one, is named by its file.)
+        let name = part.name.as_deref().map(|name| name.trim_end_matches('/').rsplit(['/', '\\']).next().unwrap_or(name).to_owned()).filter(|name| !name.is_empty()).or_else(|| path.as_deref().and_then(|path| path.rsplit('/').next()).map(str::to_owned)).unwrap_or_else(|| "Attachment".into());
+        if part.is_picture {
+            if part.uri.is_some() || file.get("data").is_some() {
+                carried.push(Carried { name, how: How::Picture(format!("{}#{n}", user.id)) });
+            }
+        } else if let Some(path) = &path {
+            carried.push(Carried { name, how: How::Path(path.clone()) });
+        } else {
+            let size = part.uri.and_then(|uri| uri.split_once(',')).map(|(_, data)| data.trim_end_matches('=').len() as u64 * 3 / 4);
+            carried.push(Carried { name, how: How::Bare { size } });
+        }
+        own.extend(path);
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for path in &parts.paths {
+        if own.contains(path) || seen.contains(&path.as_str()) {
+            continue;
+        }
+        seen.push(path);
+        // (Never the folder its box keeps it in: that's where it is, not what it's called.)
+        let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_owned();
+        let how = if crate::pictures::is_picture_path(path) { How::Picture(format!("{}@{path}", user.id)) } else { How::Path(path.clone()) };
+        carried.push(Carried { name, how });
+    }
+    for each in more {
+        if !carried.contains(&each) {
+            carried.push(each);
+        }
+    }
+    let (parts, carried) = without_names(parts, carried);
+    Sent { parts, carried }
+}
+
+/// `parts`' words without the `[name]` written for each of `carried`, and `carried` ordered as
+/// their names stand. A name stands once for each file; a second "notes.md" is "[notes (2).md]".
+/// What was pasted is never touched.
+pub fn without_names(mut parts: Parts, carried: Vec<Carried>) -> (Parts, Vec<Carried>) {
+    let words = parts.words.as_str();
+    let pasted = |at: usize| parts.pasted.iter().any(|each| each.start <= at && at < each.end);
+    let mut tokens: Vec<(std::ops::Range<usize>, &str)> = Vec::new();
+    for (start, _) in words.match_indices('[') {
+        let Some(end) = words[start + 1..].find([']', '[', '\n']).filter(|end| words.as_bytes()[start + 1 + end] == b']') else { continue };
+        if !pasted(start) {
+            tokens.push((start..start + end + 2, &words[start + 1..start + 1 + end]));
+        }
+    }
+    let mut taken = vec![false; tokens.len()];
+    // (Its own name first, for every file; then a numbered one: a file called "notes (2).md" keeps
+    // its own name from a second "notes.md".)
+    let mut at: Vec<Option<usize>> = vec![None; carried.len()];
+    for exact in [true, false] {
+        for (n, each) in carried.iter().enumerate() {
+            if at[n].is_some() {
+                continue;
+            }
+            let matches = |token: &str| if exact { token == each.name } else { is_reference(token, &each.name) };
+            if let Some(t) = tokens.iter().enumerate().position(|(t, (_, token))| !taken[t] && matches(token)) {
+                taken[t] = true;
+                at[n] = Some(t);
+            }
+        }
+    }
+    let found: Vec<(Option<std::ops::Range<usize>>, Carried)> = carried.into_iter().zip(at).map(|(each, at)| (at.map(|t| tokens[t].0.clone()), each)).collect();
+    let mut found = found;
+    let mut cut: Vec<std::ops::Range<usize>> = found.iter().filter_map(|(range, _)| range.clone()).collect();
+    cut.sort_by_key(|range| range.start);
+    // Each name goes with one space beside it: the one after, else the one before.
+    let spaced: Vec<std::ops::Range<usize>> = cut
+        .iter()
+        .map(|range| {
+            let space = |at: usize| words.as_bytes().get(at) == Some(&b' ') && !pasted(at);
+            if space(range.end) {
+                range.start..range.end + 1
+            } else if range.start > 0 && space(range.start - 1) {
+                range.start - 1..range.end
+            } else {
+                range.clone()
+            }
+        })
+        .collect();
+    let mut without = String::with_capacity(words.len());
+    let mut from = 0;
+    let mut gone = 0;
+    let mut moved: Vec<(usize, usize)> = Vec::new();
+    for range in &spaced {
+        // (The space before one may be the one after the last.)
+        let start = range.start.max(from);
+        without.push_str(&words[from..start]);
+        gone += range.end.max(start) - start;
+        moved.push((range.end, gone));
+        from = range.end.max(from);
+    }
+    without.push_str(&words[from..]);
+    let shift = |at: usize| at - moved.iter().take_while(|(end, _)| *end <= at).last().map_or(0, |(_, gone)| *gone);
+    for each in &mut parts.pasted {
+        *each = Pasted { start: shift(each.start), end: shift(each.end) };
+    }
+    parts.words = without;
+    found.sort_by_key(|(range, _)| range.as_ref().map_or(usize::MAX, |range| range.start));
+    (parts, found.into_iter().map(|(_, each)| each).collect())
+}
+
+/// Whether `token` is how the composer writes `name` in the words: as it is, or numbered ("notes
+/// (2).md") where it's a second of that name.
+fn is_reference(token: &str, name: &str) -> bool {
+    if token == name {
+        return true;
+    }
+    let (stem, extension) = match name.rfind('.') {
+        Some(at) if at > 0 && at + 1 < name.len() => (&name[..at], &name[at..]),
+        _ => (name, ""),
+    };
+    token
+        .strip_prefix(stem)
+        .and_then(|rest| rest.strip_suffix(extension))
+        .and_then(|rest| rest.strip_prefix(" (")?.strip_suffix(')'))
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) && number.parse::<u32>().is_ok_and(|number| number >= 2))
+}
+
 /// The name a file is written as until its box says (at once as it's attached), and where a box
 /// before `file.preview` can't: its own, "(2)", "(3)" … where it's among `taken`, as a box names
 /// it (`reference`).
@@ -170,6 +337,52 @@ mod tests {
         assert_eq!(later.tile.unwrap().kind, TileKind::Other);
         let pdf: Tile = serde_json::from_value(serde_json::json!({ "name": "a.pdf", "size": 1, "kind": "pdf", "kindLabel": "PDF", "pages": 3 })).unwrap();
         assert_eq!(pdf.detail(), "PDF · 3 pages");
+    }
+
+    fn user(files: serde_json::Value, words: &str, paths: serde_json::Value) -> UserMessage {
+        serde_json::from_value(serde_json::json!({
+            "id": "msg_1", "time": { "created": 1.0 }, "text": words, "files": files,
+            "metadata": { "kuvo": { "parts": { "words": words, "paths": paths } } }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_file_kept_in_a_folder_is_named_by_its_file_alone_and_its_name_in_the_words_goes() {
+        let sent = of_message(&user(serde_json::json!([]), "[kasım.pdf] read this", serde_json::json!(["/box/attachments/ses_a/dd13b45d/kasım.pdf"])));
+        assert_eq!(sent.carried, [Carried { name: "kasım.pdf".into(), how: How::Path("/box/attachments/ses_a/dd13b45d/kasım.pdf".into()) }]);
+        assert_eq!(sent.parts.words, "read this");
+    }
+
+    #[test]
+    fn files_are_in_the_order_their_names_stand_and_a_name_not_of_a_file_stays() {
+        let picture = serde_json::json!({ "mime": "image/png", "name": "Pasted Image.png", "source": { "type": "uri", "uri": "data:image/png;base64,AQID" } });
+        let sent = of_message(&user(serde_json::json!([picture]), "see [notes.md] and [Pasted Image.png], then [Image 3] and [notes (2).md]", serde_json::json!(["/b/x/notes.md", "/b/y/notes.md"])));
+        let names: Vec<&str> = sent.carried.iter().map(|each| each.name.as_str()).collect();
+        assert_eq!(names, ["notes.md", "Pasted Image.png", "notes.md"]);
+        assert_eq!(sent.carried[1].how, How::Picture("msg_1#0".into()));
+        // (A second "notes.md" is "[notes (2).md]": the first path goes with the first name.)
+        assert_eq!(sent.parts.words, "see and, then [Image 3] and");
+    }
+
+    #[test]
+    fn a_file_whose_own_name_is_numbered_keeps_it() {
+        let carried = vec![Carried { name: "notes.md".into(), how: How::Bare { size: None } }, Carried { name: "notes (2).md".into(), how: How::Bare { size: None } }];
+        let (shown, ordered) = without_names(Parts::words("[notes (2).md] [notes.md] ok"), carried);
+        assert_eq!(shown.words, "ok");
+        assert_eq!(ordered.iter().map(|each| each.name.as_str()).collect::<Vec<_>>(), ["notes (2).md", "notes.md"]);
+    }
+
+    #[test]
+    fn what_was_pasted_keeps_its_words_and_its_place() {
+        let mut parts = Parts::words("[a.log] check:\n[b.log]\nline");
+        parts.pasted = vec![Pasted { start: 15, end: parts.words.len() }];
+        let carried = vec![Carried { name: "a.log".into(), how: How::Bare { size: None } }, Carried { name: "b.log".into(), how: How::Bare { size: None } }];
+        let (shown, ordered) = without_names(parts, carried);
+        // (The "[b.log]" inside the paste is part of it, not a file's name.)
+        assert_eq!(shown.words, "check:\n[b.log]\nline");
+        assert_eq!(&shown.words[shown.pasted[0].range()], "[b.log]\nline");
+        assert_eq!(ordered.len(), 2);
     }
 
     #[test]

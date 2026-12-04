@@ -105,6 +105,8 @@ pub enum OpenState {
 pub struct Actions {
     pub open_picture: Rc<dyn Fn(&str, &mut Window, &mut App)>,
     pub open_file: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    /// Opens a file a message carried, by its full path on the conversation's computer.
+    pub open_path: Rc<dyn Fn(&str, &mut Window, &mut App)>,
     pub preview_file: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
     pub retry: Rc<dyn Fn(&str, &mut Window, &mut App)>,
     /// Opens the folder's changes in the side panel.
@@ -116,6 +118,7 @@ impl Actions {
         Self {
             open_picture: Rc::new(|_, _, _| {}),
             open_file: Rc::new(|_, _, _| {}),
+            open_path: Rc::new(|_, _, _| {}),
             preview_file: None,
             retry: Rc::new(|_, _, _| {}),
             show_changes: None,
