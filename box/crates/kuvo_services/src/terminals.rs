@@ -118,6 +118,18 @@ pub fn register(routes: &mut Registry, home: &Path) -> Terminals {
 }
 
 impl Terminals {
+    /// A live terminal keeps a rented computer running, even without a connected view.
+    pub fn has_live(&self) -> bool {
+        self.list().iter().any(|terminal| terminal.info().status == "running")
+    }
+    pub fn stop_all(&self) {
+        let terminals = std::mem::take(&mut *self.list());
+        for terminal in terminals {
+            if let Some(removed) = terminal.removed.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                let _ = removed.send(());
+            }
+        }
+    }
     fn new(workspace: PathBuf) -> Self {
         Self(Arc::new(Inner {
             workspace,

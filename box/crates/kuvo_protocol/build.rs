@@ -14,6 +14,7 @@ mod generate;
 mod project_removal;
 mod rehome_import;
 mod queue_preferences;
+mod rental_export;
 mod session_prs;
 mod marketplace_fleet;
 mod vault_ssh;
@@ -302,6 +303,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     extend_edit_resend(&mut answers)?;
     project_removal::extend(&mut answers)?;
     queue_preferences::extend(&mut answers)?;
+    rental_export::extend(&mut answers)?;
     marketplace_fleet::extend(&mut answers)?;
     vault_ssh::extend(&mut answers)?;
     vault_display::extend(&mut answers)?;

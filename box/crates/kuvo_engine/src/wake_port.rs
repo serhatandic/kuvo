@@ -206,6 +206,7 @@ impl WakeEngine {
             words,
             steer,
         } = message;
+        let _rental = kuvo_os::rental::enter().map_err(|_| Unreachable("The rented computer cannot take work right now.".into()))?;
         let _turn = self.engine.turn(session).await;
         let _admitted = crate::session_move::admit(&self.engine, session, None)
             .await

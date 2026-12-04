@@ -594,6 +594,7 @@ pub struct Origin {
     pub computer: Computer,
     pub standing: Standing,
     pub here: bool,
+    pub rental: bool,
 }
 
 impl Origin {
@@ -604,8 +605,14 @@ impl Origin {
             away: self.standing.away(),
             updating: self.standing.updating(),
             last_seen: self.standing.last_seen().map(Number::from),
-            actions: self.actions(actions),
+            actions: self.session_actions(actions),
         }
+    }
+
+    fn session_actions(&self, actions: &[SessionAction]) -> Vec<SessionAction> {
+        if self.rental && self.standing.away() {
+            actions.iter().filter(|action| **action == SessionAction::Open).cloned().collect()
+        } else { self.actions(actions) }
     }
 
     fn actions<T: Clone>(&self, actions: &[T]) -> Vec<T> {
@@ -634,6 +641,7 @@ impl View {
                     computer: peer.computer(),
                     standing: self.copy_standing(peer.key, copy.seen, now),
                     here: false,
+                    rental: self.advertises(&peer.key, "rental.guest"),
                 },
             ))
         })
@@ -653,6 +661,7 @@ impl View {
                         computer: self.roster.local(),
                         standing: Standing::Live,
                         here: true,
+                        rental: false,
                     },
                 )
             })
@@ -747,7 +756,7 @@ impl View {
                     .map(|row| GetKuvoSetupSessionsEventsStatus200SessionsItem {
                         id: row.id.clone(),
                         facts: row.facts.clone(),
-                        actions: origin.actions(&row.actions),
+                        actions: origin.session_actions(&row.actions),
                         computer: origin.computer.clone(),
                         away: origin.standing.away(),
                         last_seen: origin.last_seen(),

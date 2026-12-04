@@ -44,6 +44,7 @@ export class Custody {
   private readonly now: () => number;
   private readonly wake?: WakeRental;
   private waking: Promise<void> | null = null;
+  private readonly wakeOnly = new Map<string,{ setup:string; until:number; result:Promise<boolean> }>();
   constructor(folder: string, leases: SetupLeases, now: () => number = Date.now, limits: CustodyLimits = {}, wake?: WakeRental) {
     this.leases = leases;
     this.now = now;
@@ -63,7 +64,11 @@ export class Custody {
       CREATE INDEX IF NOT EXISTS held_recipient ON held(setup, recipient, sequence);`);
     this.expire();
   }
-  expire() { this.db.prepare('DELETE FROM held WHERE expires<=?').run(this.now()); }
+  expire() {
+    const now=this.now();
+    this.db.prepare('DELETE FROM held WHERE expires<=?').run(now);
+    for(const [key,value] of this.wakeOnly) if(value.until<=now) this.wakeOnly.delete(key);
+  }
   wakePending(): Promise<void> {
     if (!this.wake) return Promise.resolve();
     if (this.waking) return this.waking;
@@ -132,6 +137,21 @@ export class Custody {
       if (!verify(null, Buffer.concat([DOMAIN, data]), publicKey, signature)) return reply(403);
     } catch { return reply(403); }
     this.expire();
+    if (action === 'wake') {
+      const {recipient} = body;
+      if (!valid(recipient, KEY) || recipient === computer) return reply(400);
+      if (!this.leases.signingKey(setup, recipient)) return reply(403);
+      if (!this.wake) return reply(503);
+      const now = this.now();
+      const key = `${setup}:${recipient}`;
+      let existing = this.wakeOnly.get(key);
+      if (!existing) {
+        if (this.wakeOnly.size >= this.limits.totalCount || [...this.wakeOnly.values()].filter(value => value.setup === setup).length >= this.limits.setupCount) return reply(429);
+        existing = {setup, until: now + 10_000, result: this.wake(setup, recipient)};
+        this.wakeOnly.set(key, existing);
+      }
+      return (await existing.result.catch(() => false)) ? reply(202, {accepted:true}) : reply(503);
+    }
     if (action === 'hold') {
       const { id, recipient } = body;
       if (!valid(id, ID) || !valid(recipient, KEY) || recipient === computer) return reply(400);

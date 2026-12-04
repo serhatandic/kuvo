@@ -136,3 +136,16 @@ test('a member removed from the signing roster cannot recover ciphertext or wake
   assert.equal((await f.post(f.receiver,'take')).status,403);
   assert.equal((await f.hold('message_2',sealed(80))).status,403);
 });
+
+test('explicit view wake is signed, coalesced and leaves no held message', async t => {
+  let calls=0;
+  const f=await fixture(t,{},async()=>{calls++;return true;});
+  const wake=()=>f.post(f.sender,'wake',{recipient:f.receiver.computer});
+  assert.equal((await f.post(f.stranger,'wake',{recipient:f.receiver.computer})).status,403);
+  assert.equal((await f.post(f.sender,'wake',{recipient:f.stranger.computer})).status,403);
+  assert.equal((await wake()).status,202);
+  assert.equal((await wake()).status,202);
+  assert.equal(calls,1);
+  assert.deepEqual((await f.post(f.receiver,'take')).messages,[]);
+  f.advance(10_000);assert.equal((await wake()).status,202);assert.equal(calls,2);
+});

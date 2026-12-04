@@ -229,6 +229,7 @@ struct Via {
     name: String,
     binding: Mutex<Binding>,
     boxes: Weak<Inner>,
+    target: Option<String>,
 }
 
 #[derive(Default)]
@@ -249,8 +250,8 @@ struct StableClient {
 }
 
 impl Via {
-    fn new(name: String, route: Option<Arc<dyn Transport>>, boxes: Weak<Inner>) -> Self {
-        Self { name, binding: Mutex::new(Binding { route, ..Binding::default() }), boxes }
+    fn new(name: String, route: Option<Arc<dyn Transport>>, boxes: Weak<Inner>, target: Option<String>) -> Self {
+        Self { name, binding: Mutex::new(Binding { route, ..Binding::default() }), boxes, target }
     }
 
     fn binding(&self) -> MutexGuard<'_, Binding> {
@@ -307,6 +308,19 @@ impl Via {
 }
 
 impl Transport for Via {
+    fn open_intent(&self) {
+        let (Some(target), Some(inner)) = (&self.target, self.boxes.upgrade()) else { return; };
+        let sleeping = {
+            let state = inner.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.list.iter().any(|computer|
+                &computer.key == target && computer.reach != "connected"
+                    && computer.sandbox.as_ref().is_some_and(|rental| rental.state == "ready"))
+        };
+        if sleeping && let Some(nearest) = &inner.nearest {
+            // No file path, terminal command, or conversation ID is sent to the broker.
+            let _ = nearest.send(&Request::post(format!("kuvo/computers/{}/connect", crate::paths::segment(target)), json!({})));
+        }
+    }
     fn send(&self, request: &Request) -> Result<Response> {
         let (route, _) = self.current()?;
         route.send(request).map_err(|error| self.reach_error(route.as_ref(), error))
@@ -419,6 +433,7 @@ impl OwnerPeer {
 }
 
 impl Transport for OwnerPeer {
+    fn open_intent(&self) { if let Some(peer) = self.current() { peer.open_intent(); } }
     fn send(&self, request: &Request) -> Result<Response> {
         self.reached()?.send(request)
     }
@@ -485,7 +500,7 @@ impl Boxes {
     pub fn new(options: Options) -> Boxes {
         let Options { nearest, keeper, dial, name, app, kept, timing } = options;
         let inner = Arc::new_cyclic(|weak: &Weak<Inner>| Inner {
-            nearest: nearest.clone().map(|transport| BoxClient::new(Via::new(transport.describe(), Some(transport), weak.clone()))),
+            nearest: nearest.clone().map(|transport| BoxClient::new(Via::new(transport.describe(), Some(transport), weak.clone(), None))),
             #[cfg(feature = "stand-in")]
             raw: nearest,
             keeper,
@@ -598,7 +613,7 @@ impl Boxes {
 
     fn stable<'a>(&self, state: &'a mut State, key: &str, name: &str) -> &'a mut StableClient {
         state.transports.entry(key.to_owned()).or_insert_with(|| {
-            let transport = Arc::new(Via::new(name.to_owned(), None, Arc::downgrade(&self.inner)));
+            let transport = Arc::new(Via::new(name.to_owned(), None, Arc::downgrade(&self.inner), Some(key.to_owned())));
             let client = BoxClient::over(transport.clone());
             StableClient { transport, client, made: None }
         })
