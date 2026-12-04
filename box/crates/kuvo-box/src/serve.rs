@@ -613,7 +613,10 @@ pub async fn run(
         memory.clone(),
     );
     let library_reader = library_artifacts.clone();
+    let marketplace_reader = Arc::new(std::sync::OnceLock::<Arc<kuvo_services::marketplace::routes::MarketplaceService>>::new());
+    let sign_ins = marketplace_reader.clone();
     let memory_reads = memory.serve(move |from, read| {
+        let sign_ins = sign_ins.clone();
         let project_removal = project_removal.clone();
         let owner = read_owner.clone();
         let queues = queue_reads.clone();
@@ -627,6 +630,15 @@ pub async fn run(
                 Some("library") => library_reader.answer_library_read(read).await,
                 Some("projects") => project_removal.answer(read).await,
                 Some("outputs") => library_reader.answer_outputs_read(from, read).await,
+                Some("marketplace") if read.kind == kuvo_peers::memory_read::Kind::MarketplaceSignIn => {
+                    let (status, value) = match sign_ins.get() {
+                        Some(service) => service.marketplace_memory_sign_in(kuvo_services::marketplace::routes::PeerAct {
+                            method: "POST".into(), item: read.item, body: serde_json::Value::Object(read.body.unwrap_or_default()),
+                        }).await,
+                        None => (503, serde_json::json!({"message":"Marketplace is starting. Try again."})),
+                    };
+                    kuvo_peers::memory_read::Answer { status, value }
+                },
                 _ => queues.answer(read).await,
             }
         }
@@ -692,9 +704,11 @@ pub async fn run(
         Arc::new(marketplace::PeerBridge::new(
             peers.reader(),
             work_queue.marketplace_forward(),
+            memory.clone(),
         )),
     )
     .await;
+    let _ = marketplace_reader.set(resident_marketplace.service.clone());
     resident_marketplace.service.give_tool_relay(tools.clone());
     if let Some(tools) = browser_tools.as_ref() {
         tools.set_marketplace(&resident_marketplace.service);

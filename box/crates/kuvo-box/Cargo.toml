@@ -10,7 +10,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-agent-runtime-fixture = []
+agent-runtime-fixture = ["kuvo_services/agent-runtime-fixture"]
 
 [dependencies]
 base64 = "0.22"
