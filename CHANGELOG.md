@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- An agent whose process stops unexpectedly resumes its interrupted turn on its own, before taking the next waiting message. Claude Code also carries on when a background subagent or command finishes, instead of reporting the conversation finished before handling the result.
 - New releases contain the native computer program; returning older computers still receive their signed transition release.
 
 - Open conversations and their side panels keep their connection to the right computer when its connection changes, without needing to open the conversation again.

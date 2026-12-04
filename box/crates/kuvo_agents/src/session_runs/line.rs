@@ -341,6 +341,15 @@ impl Service {
                 let _ = reply.send(answer);
             }
             Request::StopBackground { session, reply } => {
+                if self.store.background().has_helpers(&session) {
+                    state.conversation(&session).decline_own = true;
+                    if let Some(own) = state.conversation(&session).own.take() {
+                        self.discard_own(&session, &own.model.provider).await;
+                    }
+                    if matches!(state.conversation(&session).doing, Doing::Idle) {
+                        self.discard_pending_own(&session).await;
+                    }
+                }
                 let _ = reply.send(self.stop_background(&session).await);
             }
             Request::Compact { session, reply } => {
@@ -360,7 +369,7 @@ impl Service {
 
     /// Taken now, when nothing runs; or once the turn under way ends, when it runs on the same
     /// agent (it begins its own only after finishing that one). Not while another agent works,
-    /// as it starts or stops, or as the conversation goes.
+    /// as another maker starts or the conversation stops or goes.
     async fn own_turn(
         &self,
         state: &mut State,
@@ -391,14 +400,19 @@ impl Service {
             return false;
         };
         let conversation = state.conversation(session);
-        if closing || conversation.retired || conversation.editing || conversation.own.is_some() {
+        if closing || conversation.retired || conversation.editing || conversation.own.is_some()
+            || conversation.decline_own
+        {
             return false;
         }
         let taken = match &conversation.doing {
             Doing::Idle => true,
             Doing::Running(live) => live.turn.control().model.provider == provider,
             Doing::Files => true,
-            Doing::Starting { .. } | Doing::Stopping(_) => false,
+            Doing::Starting { provider: starting, stop, .. } => {
+                starting == &provider && !stop.is_cancelled()
+            }
+            Doing::Stopping(_) => false,
         };
         if taken {
             conversation.own = Some(OwnStart { model, text });
@@ -999,7 +1013,7 @@ impl Service {
             let mut receipt = None;
             let mut handed = !cancelled.load(Ordering::SeqCst);
             if handed {
-                let native = live.turn.steer_receipt(&prompt).await;
+                let native = live.turn.steer_receipt(&prompt, control.replay_from).await;
                 let unconfirmed = native.as_ref().is_none_or(|receipt| receipt.turn.is_empty());
                 let saved = SavedReceipt {
                     provider: control.model.provider.clone(),
@@ -1043,7 +1057,7 @@ impl Service {
             }
             let answer = if handed {
                 live.turn
-                    .steer(prompt)
+                    .steer(prompt, control.replay_from)
                     .await
                     .unwrap_or_else(|_| {
                         // A transport error after handing off is not a refusal.
@@ -1852,6 +1866,20 @@ impl Service {
         }
     }
 
+    /// A native completion may have been offered but not yet reached this
+    /// actor. Only ask agents that already have this conversation open.
+    async fn discard_pending_own(&self, session: &str) -> bool {
+        let mut discarded = false;
+        for entry in self.agents.roster().all() {
+            if entry.agent.open_sessions().await
+                .is_ok_and(|open| open.iter().any(|id| id == session))
+            {
+                discarded |= self.discard_own(session, &entry.account.provider().to_string()).await;
+            }
+        }
+        discarded
+    }
+
     async fn stop_native_child(&self, parent: &str, child: &str, provider: Option<&str>) -> bool {
         let mut stopped = false;
         if let Some(provider) = provider
@@ -1952,7 +1980,10 @@ impl Service {
             self.store.background().stop_child(session);
             return Stopping::Child;
         }
-        let declined_own = if !resume && let Some(own) = state.conversation(session).own.take() {
+        if !resume {
+            state.conversation(session).decline_own = true;
+        }
+        let mut declined_own = if !resume && let Some(own) = state.conversation(session).own.take() {
             self.discard_own(session, &own.model.provider).await
         } else {
             false
@@ -1963,6 +1994,9 @@ impl Service {
                 || doing.live().is_some_and(|live| live.turn.is_finishing())
         };
         if !resume && parent_ended {
+            // Discard the native offer even if its asynchronous message has
+            // not yet reached us. The decline flag also catches a late offer.
+            declined_own |= self.discard_pending_own(session).await;
             if self.stop_native_children(session).await {
                 state.conversation(session).continue_after_exit = false;
                 return Stopping::Child;
@@ -1976,9 +2010,9 @@ impl Service {
                 conversation.go = resume;
                 Stopping::Turn(turn)
             }
-            Doing::Starting { id, stop } => {
+            Doing::Starting { id, stop, provider } => {
                 stop.cancel();
-                conversation.doing = Doing::Starting { stop, id };
+                conversation.doing = Doing::Starting { stop, id, provider };
                 conversation.go = resume;
                 Stopping::Starting
             }

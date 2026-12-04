@@ -26,8 +26,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     hold::{
-        Controller, ControllerInput, Directory, Exit, HoldKind, Limits, Metadata, Output, Start,
-        TurnNote,
+        AgentProcess, Controller, ControllerInput, Directory, Exit, HoldKind, Limits, Metadata,
+        Output, Start, TurnNote,
     },
     runtime::AdapterCall,
     session::{
@@ -59,18 +59,22 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const OWN_QUIET: Duration = Duration::from_secs(20);
 /// One the conversation said it takes but no turn took this long after is stopped.
 const OWN_TAKEN: Duration = Duration::from_secs(60);
+/// Give Claude Code a chance to deliver its task notification internally before supplying it.
+const NOTIFICATION_GRACE: Duration = Duration::from_secs(5);
 
 struct Pipe {
     input: ControllerInput,
     output: mpsc::Receiver<io::Result<Output>>,
     reader: JoinHandle<()>,
     sequence: u64,
+    task_checkpoint: Option<u64>,
     replay_through: Option<u64>,
     replay_cursor: u64,
     reconnect: Option<String>,
     can_reconnect: bool,
     needs_initialize: bool,
     exited: bool,
+    process: AgentProcess,
     compact_at: Option<u64>,
     said: Said,
     /// The sign-in it started under, as a fingerprint: what it hears of the plan's limits counts
@@ -106,6 +110,11 @@ impl Pipe {
             output,
             reader,
             sequence: controller.welcome.seq,
+            task_checkpoint: controller
+                .welcome
+                .meta
+                .get("claudeTasksThrough")
+                .and_then(Value::as_u64),
             replay_through: replay.then_some(controller.welcome.seq),
             replay_cursor: controller.cursor,
             reconnect: None,
@@ -113,6 +122,7 @@ impl Pipe {
                 == Some(&Value::Bool(true)),
             needs_initialize: false,
             exited: controller.welcome.exited.is_some(),
+            process: AgentProcess::capture(&controller.welcome),
             compact_at: controller
                 .welcome
                 .meta
@@ -160,6 +170,20 @@ impl Pipe {
         }
     }
 
+    fn task_meta(&mut self, snapshot: Value, through: Option<u64>) -> Metadata {
+        if let Some(through) = through {
+            self.task_checkpoint = Some(
+                self.task_checkpoint
+                    .map_or(through, |prior| prior.max(through)),
+            );
+        }
+        let mut meta = Metadata::from_iter([("claudeTasks".into(), snapshot)]);
+        if let Some(through) = self.task_checkpoint {
+            meta.insert("claudeTasksThrough".into(), json!(through));
+        }
+        meta
+    }
+
     async fn next(&mut self) -> io::Result<Output> {
         self.output
             .recv()
@@ -171,6 +195,32 @@ impl Pipe {
         let id = unique_id()?;
         wire::request(&mut self.input, &id, request).await?;
         Ok(id)
+    }
+
+    fn confirmed_exit(&self) -> bool {
+        self.exited || self.process.gone()
+    }
+
+    fn classify_loss(&self, error: io::Error) -> io::Error {
+        if self.confirmed_exit() {
+            crate::session::process_lost(error)
+        } else if matches!(
+            error.kind(),
+            io::ErrorKind::BrokenPipe
+                | io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::NotConnected
+                | io::ErrorKind::ConnectionAborted
+        ) {
+            io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                format!(
+                    "Claude Code's connection was lost. Kuvo could not safely resume while the previous process may still be running: {error}"
+                ),
+            )
+        } else {
+            error
+        }
     }
 
     async fn reply(&mut self, id: &str, body: Result<Value, &str>) -> io::Result<()> {
@@ -240,7 +290,12 @@ impl Recovery {
             .map(str::to_owned);
         let saved_children = child_checkpoints(&controller.welcome.meta);
         let resume_from = controller.welcome.gap.then_some(controller.cursor);
-        let mut pipe = Pipe::new(controller, note.is_some() || !saved_children.is_empty());
+        let mut pipe = Pipe::new(
+            controller,
+            note.is_some()
+                || !saved_children.is_empty()
+                || tasks::completion_replay(&tasks).is_some(),
+        );
         pipe.needs_initialize = true;
         pipe.program = program;
         Self {
@@ -417,6 +472,28 @@ impl Conversation {
                 )
             });
 
+        let mut legacy_task_ids = tasks.live_ids();
+        legacy_task_ids.extend(child_tasks.keys().cloned());
+        let handling = recovery
+            .as_ref()
+            .and_then(|note| note.state.as_ref())
+            .and_then(|state| state["completionIds"].as_array());
+        let pending_completions = tasks
+            .completing()
+            .into_iter()
+            .filter(|completion| {
+                recovery.is_none()
+                    || (!completion.handling
+                        && !handling.is_some_and(|ids| {
+                            ids.iter().any(|id| *id == completion.message["task_id"])
+                        }))
+            })
+            .map(|completion| PendingCompletion {
+                sequence: completion.sequence,
+                text: completion.text,
+                message: completion.message,
+            })
+            .collect();
         let owner: Arc<dyn Thread> = Arc::new(conversation.clone());
         for child in children.values() {
             child
@@ -458,6 +535,11 @@ impl Conversation {
                 offered: JoinSet::new(),
                 owns: 0,
                 last_ended: None,
+                notification: None,
+                pending_completions,
+                native_notifications: HashSet::new(),
+                assumed_native: None,
+                legacy_task_ids,
                 last_rules: None,
             }
             .run(receiver),
@@ -532,11 +614,16 @@ impl Thread for Conversation {
             else {
                 return Ok(false);
             };
-            tasks::Calls::call(
+            self.tasks.mark_stopping(&task, true);
+            let result = tasks::Calls::call(
                 &Calls(self.commands.downgrade()),
                 json!({"subtype":"stop_task","task_id":task}),
             )
-            .await?;
+            .await;
+            if result.is_err() {
+                self.tasks.mark_stopping(&task, false);
+            }
+            result?;
             Ok(true)
         })
     }
@@ -546,7 +633,13 @@ impl Thread for Conversation {
             let tasks = self.send(Command::HelperTasks).await?;
             let calls = Calls(self.commands.downgrade());
             for task in tasks {
-                tasks::Calls::call(&calls, json!({"subtype":"stop_task","task_id":task})).await?;
+                self.tasks.mark_stopping(&task, true);
+                let result =
+                    tasks::Calls::call(&calls, json!({"subtype":"stop_task","task_id":task})).await;
+                if result.is_err() {
+                    self.tasks.mark_stopping(&task, false);
+                }
+                result?;
             }
             Ok(())
         })
@@ -649,8 +742,29 @@ struct Actor {
     owns: u64,
     /// What the last command or task it had going did as it ended, for a turn it begins after.
     last_ended: Option<String>,
+    /// A background completion Claude has not yet started answering on its own.
+    notification: Option<Notification>,
+    pending_completions: Vec<PendingCompletion>,
+    /// Native task-notification delivery may precede the task lifecycle event.
+    native_notifications: HashSet<String>,
+    /// Older native state frames say a follow-up began, but not which task it is for.
+    /// Assume its first completion only if no explicit native task ID arrives before its result.
+    assumed_native: Option<String>,
+    legacy_task_ids: HashSet<String>,
     /// The last turn's rules, for its hooks between turns.
     last_rules: Option<Arc<dyn crate::session::AskSink>>,
+}
+
+struct Notification {
+    at: Instant,
+    tasks: Vec<Value>,
+}
+
+/// A task that ended as a preceding turn was still underway, for the turn after it.
+struct PendingCompletion {
+    sequence: u64,
+    text: String,
+    message: Value,
 }
 
 struct Preparing {
@@ -665,6 +779,7 @@ struct Own {
     /// Which of the turns it began on its own this is, for the answer to its offer.
     number: u64,
     said: Vec<OwnFrame>,
+    notifications: Vec<Value>,
     turned_away: bool,
     /// The holder sequence just before it began.
     from: u64,
@@ -678,18 +793,23 @@ enum OwnFrame {
 }
 
 impl Own {
+    fn spoke(&self) -> bool {
+        self.said.iter().any(|said| match said {
+            OwnFrame::Message(_, message) => main_turn_frame(message),
+            OwnFrame::Ask(_, request) => matches!(
+                request["subtype"].as_str(),
+                Some("can_use_tool" | "hook_callback")
+            ),
+        })
+    }
+
     /// Whether its last turn is still under way: one began (its main conversation spoke) after
     /// the last that ended.
     fn unfinished(&self) -> bool {
-        let main = self.said.iter().filter_map(|said| match said {
-            OwnFrame::Message(_, message) if !message["parent_tool_use_id"].is_string() => {
-                message["type"].as_str()
+        self.said.iter().fold(false, |open, said| match said {
+            OwnFrame::Message(_, message) if main_turn_frame(message) => {
+                message["type"] != "result"
             }
-            _ => None,
-        });
-        main.fold(false, |open, kind| match kind {
-            "result" => false,
-            "assistant" | "stream_event" => true,
             _ => open,
         })
     }
@@ -780,6 +900,14 @@ impl Actor {
     /// configuring it, project every intervening frame in holder order before
     /// acknowledging it. No raw output is kept in another unbounded buffer.
     async fn control(&mut self, request: Value) -> io::Result<wire::ReplyBody> {
+        let result = self.control_inner(request).await;
+        result.map_err(|error| match &self.pipe {
+            Some(pipe) => pipe.classify_loss(error),
+            None => error,
+        })
+    }
+
+    async fn control_inner(&mut self, request: Value) -> io::Result<wire::ReplyBody> {
         let id = self
             .pipe
             .as_mut()
@@ -823,11 +951,19 @@ impl Actor {
                     pipe.exited = true;
                     let reason = pipe.stopped(&exit);
                     self.output(Output::Exited { exit }).await?;
-                    return Err(io::Error::other(reason));
+                    return Err(crate::session::process_lost(io::Error::other(reason)));
                 }
                 other => {
+                    let error =
+                        self.pipe
+                            .as_ref()
+                            .ok_or_else(stopped)?
+                            .classify_loss(io::Error::new(
+                                io::ErrorKind::ConnectionAborted,
+                                "Claude Code stopped before answering.",
+                            ));
                     self.output(other).await?;
-                    return Err(io::Error::other("Claude Code stopped before answering."));
+                    return Err(error);
                 }
             }
         }
@@ -875,6 +1011,9 @@ impl Actor {
         {
             eprintln!("Claude Code could not reconnect: {error}");
         }
+        if self.recovery.is_none() && !self.pending_completions.is_empty() {
+            self.offer_pending(None);
+        }
         while !self.closing {
             let deferred = self
                 .pipe
@@ -886,6 +1025,10 @@ impl Actor {
                     let _ = self.ended().await;
                 }
             }
+            let replaying = self
+                .pipe
+                .as_ref()
+                .is_some_and(|pipe| pipe.replay_through.is_some());
             let read = async {
                 match &mut self.pipe {
                     Some(pipe) => pipe.next().await,
@@ -903,6 +1046,18 @@ impl Actor {
                 match quiet {
                     Some(at) => timer_fires::sleep_until(Timer::AgentTurnDeadline, at).await,
                     None => pending().await,
+                }
+            };
+            let notification = async {
+                match self
+                    .notification
+                    .as_ref()
+                    .map(|notification| notification.at)
+                {
+                    Some(at) if !replaying => {
+                        timer_fires::sleep_until(Timer::AgentTurnDeadline, at).await
+                    }
+                    _ => pending().await,
                 }
             };
             let output = tokio::select! {
@@ -927,10 +1082,18 @@ impl Actor {
                     }
                     // (One for a turn of its own that's gone already says nothing of the next.)
                     Ok((number, false)) if self.own.as_ref().is_none_or(|own| own.number != number) => Ok(()),
+                    // The next resident can take this completion; a closing line is not an
+                    // instruction from the user to discard its checkpoint.
+                    _ if self.own_turns.handing_over() && self.own.as_ref().is_some_and(|own| !own.notifications.is_empty()) => Ok(()),
                     _ => self.turn_away().await,
                 },
                 () = timer => self.expired().await,
-                () = forget => match &self.own {
+                () = notification => self.deliver_notification().await,
+                () = forget => match &mut self.own {
+                    Some(own) if self.own_turns.handing_over() && !own.notifications.is_empty() => {
+                        own.forget_at = None;
+                        Ok(())
+                    }
                     Some(own) if !own.turned_away => self.turn_away().await,
                     _ => {
                         self.own = None;
@@ -1029,10 +1192,22 @@ impl Actor {
                 let _ = reply.send(Ok(()));
             }
             Command::Prepare(reply) => {
-                // A turn of its own waiting to be taken doesn't go with it: it's stopped, and
-                // what it asked is answered here (by the last turn's rules) before this goes.
-                for (id, request) in self.stop_own().await? {
-                    self.answer_now(id, request).await?;
+                let own_from = self
+                    .own
+                    .as_ref()
+                    .filter(|own| !own.turned_away && !own.notifications.is_empty())
+                    .map(|own| own.from);
+                if let Some(from) = own_from {
+                    if let Some(own) = &self.own {
+                        for id in notification_ids(&own.notifications) {
+                            self.tasks.resume_from(&id, from.saturating_add(1));
+                        }
+                    }
+                } else {
+                    // An unrelated native turn still awaiting admission is stopped as before.
+                    for (id, request) in self.stop_own().await? {
+                        self.answer_now(id, request).await?;
+                    }
                 }
                 if let Err(error) = self.drain_answers().await {
                     let _ = reply.send(Err(error));
@@ -1045,14 +1220,31 @@ impl Actor {
                     .map(|turn| turn.note.from)
                     .into_iter()
                     .chain(children.iter().map(|child| child.from))
+                    .chain(own_from)
                     .min();
                 if let Some(pipe) = &mut self.pipe {
-                    pipe.input
-                        .note(Metadata::from_iter([
-                            ("claudeTasks".into(), self.tasks.snapshot()),
-                            ("claudeChildren".into(), json!(children)),
-                        ]))
-                        .await?;
+                    if let Some(turn) = &mut self.running
+                        && let Some(state) = turn.note.state.as_mut().and_then(Value::as_object_mut)
+                    {
+                        let pending = self
+                            .notification
+                            .as_ref()
+                            .map(|notification| json!(notification.tasks));
+                        if state.get("taskNotifications") != pending.as_ref()
+                            || state.contains_key("completionIds")
+                        {
+                            if let Some(pending) = pending {
+                                state.insert("taskNotifications".into(), pending);
+                            } else {
+                                state.remove("taskNotifications");
+                            }
+                            pipe.input.note(turn_note(Some(&turn.note))?).await?;
+                        }
+                    }
+                    let through = pipe.replay_through.is_none().then_some(pipe.sequence);
+                    let mut meta = pipe.task_meta(self.tasks.snapshot(), through);
+                    meta.insert("claudeChildren".into(), json!(children));
+                    pipe.input.note(meta).await?;
                 }
                 if let Some(pipe) = &mut self.pipe
                     && let Some(from) = from.or_else(|| {
@@ -1087,6 +1279,9 @@ impl Actor {
                 }
             }
             Command::Stop(shutdown, reply) => {
+                if let Some(turn) = &mut self.running {
+                    turn.stop = StopRequest::User;
+                }
                 let result = match self.pipe.take() {
                     Some(pipe) => pipe.stop().await,
                     None => Ok(()),
@@ -1177,6 +1372,19 @@ impl Actor {
                 return Err(error);
             }
             self.replay_sink = pipe.replay_through.map(|_| sink.clone());
+            self.assumed_native = note
+                .state
+                .as_ref()
+                .and_then(|state| state["assumedNativeCompletion"].as_str())
+                .map(str::to_owned);
+            self.notification = note
+                .state
+                .as_ref()
+                .and_then(|state| state["taskNotifications"].as_array())
+                .map(|tasks| Notification {
+                    at: Instant::now() + NOTIFICATION_GRACE,
+                    tasks: tasks.clone(),
+                });
             // Replay starts from the saved turn boundary. The old native result must
             // be ignored again unless its recorded end is already before the replay.
             let after_own = note.state.as_ref().is_some_and(|state| {
@@ -1188,7 +1396,11 @@ impl Actor {
             let prompt = note
                 .state
                 .as_ref()
-                .and_then(|state| state["promptUuid"].as_str())
+                .and_then(|state| {
+                    state["taskNotificationPrompt"]
+                        .as_str()
+                        .or_else(|| state["promptUuid"].as_str())
+                })
                 .map(str::to_owned);
             self.running = Some(Running {
                 id,
@@ -1339,6 +1551,15 @@ impl Actor {
             .as_ref()
             .is_some_and(|own| own.turned_away || own.unfinished());
         let pipe = self.pipe.as_mut().expect("Claude process created above");
+        let completion_ids: Vec<_> = self
+            .own
+            .as_ref()
+            .filter(|own| !own.turned_away)
+            .map(|own| notification_ids(&own.notifications))
+            .unwrap_or_default();
+        for id in &completion_ids {
+            self.tasks.mark_handling(id);
+        }
         let note = TurnNote {
             session: self.session.clone(),
             from: pipe.sequence,
@@ -1351,6 +1572,9 @@ impl Actor {
                 if explicit_compaction {
                     state["compact"] = json!(true);
                 }
+                if !completion_ids.is_empty() {
+                    state["completionIds"] = json!(completion_ids);
+                }
                 if after_own {
                     state["afterOwn"] = json!(true);
                     state["promptUuid"] = json!(prompt);
@@ -1358,10 +1582,21 @@ impl Actor {
                 state
             }),
         };
-        pipe.input.note(turn_note(Some(&note))?).await?;
+        let mut meta = turn_note(Some(&note))?;
+        if !completion_ids.is_empty() {
+            meta.extend(pipe.task_meta(self.tasks.snapshot(), None));
+        }
+        pipe.input
+            .note(meta)
+            .await
+            .map_err(|error| pipe.classify_loss(error))?;
         // One it began on its own that nobody took: what it asked is asked in this turn, and its
         // end, if it's still to come, isn't this turn's.
+        let mut notification = Vec::new();
         if let Some(own) = self.own.take() {
+            if !own.turned_away && !own.spoke() {
+                notification = own.notifications.clone();
+            }
             pipe.deferred
                 .extend(own.said.into_iter().filter_map(|said| match said {
                     OwnFrame::Ask(id, request) => Some((id, request)),
@@ -1384,9 +1619,21 @@ impl Actor {
             prompt,
             after_own,
         });
+        let mut message = message;
+        if !notification.is_empty() {
+            if let Some(content) = message["message"]["content"].as_array_mut() {
+                content.insert(
+                    0,
+                    json!({"type":"text", "text": notification_text(&notification)}),
+                );
+            }
+        }
         if let Err(error) = pipe.input.write(message.to_string()).await {
+            let error = pipe.classify_loss(error);
             self.running.take();
             self.pipe.take();
+            self.pending_completions.clear();
+            self.tasks.finish_completions();
             return Err(error);
         }
         Ok(())
@@ -1395,7 +1642,14 @@ impl Actor {
     /// A turn it began on its own, taken here with what it said and asked so far.
     async fn take_own(&mut self, input: TurnInput, sink: Arc<dyn TurnSink>) -> io::Result<()> {
         if input.start_cancel.is_cancelled() {
-            self.turn_away().await?;
+            if !(self.own_turns.handing_over()
+                && self
+                    .own
+                    .as_ref()
+                    .is_some_and(|own| !own.notifications.is_empty()))
+            {
+                self.turn_away().await?;
+            }
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
                 "The turn was stopped before it was taken.",
@@ -1420,6 +1674,18 @@ impl Actor {
                 .event(envelope(None, Delivery::Live, TurnEvent::Finished(done)))
                 .await;
         };
+        if pipe
+            .replay_through
+            .is_some_and(|through| through <= own.from)
+        {
+            pipe.replay_through = None;
+            pipe.input.unpin().await?;
+        }
+        let pending_notification = !own.notifications.is_empty();
+        let completion_ids = notification_ids(&own.notifications);
+        for id in &completion_ids {
+            self.tasks.mark_handling(id);
+        }
         let note = TurnNote {
             session: self.session.clone(),
             from: own.from,
@@ -1427,9 +1693,20 @@ impl Actor {
             turn: Some(input.id.clone()),
             request: None,
             sent_at: None,
-            state: Some(json!({ "model": input.model })),
+            state: Some(if pending_notification {
+                json!({ "model": input.model, "taskNotifications": own.notifications, "completionIds": completion_ids })
+            } else {
+                json!({ "model": input.model, "completionIds": completion_ids })
+            }),
         };
-        pipe.input.note(turn_note(Some(&note))?).await?;
+        let mut meta = turn_note(Some(&note))?;
+        if !completion_ids.is_empty() {
+            meta.extend(pipe.task_meta(self.tasks.snapshot(), None));
+        }
+        pipe.input
+            .note(meta)
+            .await
+            .map_err(|error| pipe.classify_loss(error))?;
         self.answered.clear();
         self.last_ended = None;
         self.running = Some(Running {
@@ -1447,6 +1724,12 @@ impl Actor {
             prompt: None,
             after_own: false,
         });
+        if pending_notification {
+            self.notification = Some(Notification {
+                at: Instant::now() + NOTIFICATION_GRACE,
+                tasks: own.notifications.clone(),
+            });
+        }
         // (What it said after that turn's end begins another of its own, offered in turn.)
         for said in own.said {
             match said {
@@ -1478,23 +1761,31 @@ impl Actor {
         {
             self.last_ended = Some(ended);
         }
-        let begins = main && matches!(message["type"].as_str(), Some("assistant" | "stream_event"));
+        let begins = main && message["type"] != "result" && main_turn_frame(message);
         if !begins {
             return;
         }
-        self.owns += 1;
-        let number = self.owns;
-        self.own = Some(Own {
-            number,
-            said: vec![OwnFrame::Message(sequence, message.clone())],
-            turned_away: false,
-            from: sequence.saturating_sub(1),
-            forget_at: None,
-        });
         let text = self
             .last_ended
             .take()
             .unwrap_or_else(|| "Claude Code carried on by itself.".into());
+        self.offer_own(sequence, text);
+        if let Some(own) = &mut self.own {
+            own.said.push(OwnFrame::Message(sequence, message.clone()));
+        }
+    }
+
+    fn offer_own(&mut self, sequence: u64, text: String) {
+        self.owns += 1;
+        let number = self.owns;
+        self.own = Some(Own {
+            number,
+            said: Vec::new(),
+            notifications: Vec::new(),
+            turned_away: false,
+            from: sequence.saturating_sub(1),
+            forget_at: None,
+        });
         let (own_turns, session, provider) = (
             self.own_turns.clone(),
             self.session.clone(),
@@ -1504,6 +1795,206 @@ impl Actor {
             let taken = own_turns.offer(&session, &provider, text).await;
             (number, taken)
         });
+    }
+
+    /// A task finished between turns. Offer the continuation before publishing the task's end,
+    /// even if Claude Code hasn't spoken yet. Some CLI versions only report the task notification.
+    fn task_completed(&mut self, sequence: u64, message: &Value) {
+        if self.own.as_ref().is_some_and(|own| own.turned_away) {
+            return;
+        }
+        let Some(task_id) = message["task_id"].as_str() else {
+            return;
+        };
+        let background_child = self
+            .child_tasks
+            .get(task_id)
+            .is_some_and(|(_, background)| *background);
+        let reserved = self.tasks.completion_reserved(task_id);
+        let Some(text) = self
+            .tasks
+            .keep_completion(sequence, message, background_child)
+        else {
+            return;
+        };
+        if self.native_notifications.contains(task_id) {
+            self.pending_completions
+                .retain(|pending| pending.message["task_id"] != task_id);
+            if self.running.is_some() {
+                self.tasks.mark_handling(task_id);
+            } else if let Some(own) = &mut self.own {
+                self.tasks.resume_from(task_id, own.from.saturating_add(1));
+                remember_notification(&mut own.notifications, message);
+            } else {
+                // Native delivery and its result were observed already. The late lifecycle
+                // event only finishes the task; it does not need another turn.
+                self.tasks.finish_completion(task_id);
+            }
+            return;
+        }
+        if let Some(pending) = self
+            .pending_completions
+            .iter_mut()
+            .find(|pending| pending.message["task_id"] == task_id)
+        {
+            pending.message = message.clone();
+            return;
+        }
+        if let Some(notification) = &mut self.notification {
+            self.tasks.mark_handling(task_id);
+            remember_notification(&mut notification.tasks, message);
+            return;
+        }
+        if let Some(own) = &mut self.own
+            && own
+                .notifications
+                .iter()
+                .any(|task| task["task_id"] == task_id)
+        {
+            remember_notification(&mut own.notifications, message);
+            return;
+        }
+        if reserved {
+            return; // The current turn already took this completion.
+        }
+        if self.running.is_some() || self.own.as_ref().is_some_and(Own::spoke) {
+            self.pending_completions.push(PendingCompletion {
+                sequence,
+                text,
+                message: message.clone(),
+            });
+            return;
+        }
+        if self.own.is_none() {
+            self.offer_own(sequence, text);
+        }
+        if let Some(own) = &mut self.own {
+            self.tasks.resume_from(task_id, own.from.saturating_add(1));
+            remember_notification(&mut own.notifications, message);
+        }
+    }
+
+    fn offer_pending(&mut self, after: Option<u64>) {
+        let pending = std::mem::take(&mut self.pending_completions);
+        if let Some(first) = pending.first() {
+            let sequence = after
+                .map(|seq| seq.saturating_add(1))
+                .unwrap_or(first.sequence);
+            for item in &pending {
+                if let Some(id) = item.message["task_id"].as_str() {
+                    self.tasks.resume_from(id, sequence);
+                }
+            }
+            self.offer_own(sequence, first.text.clone());
+            if let Some(own) = &mut self.own {
+                own.notifications
+                    .extend(pending.into_iter().map(|pending| pending.message));
+            }
+        }
+    }
+
+    /// Native activity cancels fallback injection, but an explicit notification of B does not
+    /// mean A was handled as well. Keep the other completions queued after this native turn.
+    fn native_activity(&mut self, ids: &[String]) -> bool {
+        let mut changed = false;
+        if let Some(notification) = self.notification.take() {
+            changed = true;
+            let kept = self.tasks.completing();
+            if ids.is_empty() {
+                self.assumed_native = notification
+                    .tasks
+                    .first()
+                    .and_then(|task| task["task_id"].as_str())
+                    .map(str::to_owned);
+            }
+            for task in notification.tasks {
+                let Some(id) = task["task_id"].as_str() else {
+                    continue;
+                };
+                if ids.iter().any(|native| native == id) {
+                    self.tasks.mark_handling(id);
+                    continue;
+                }
+                self.tasks.mark_pending(id);
+                if let Some(completion) = kept
+                    .iter()
+                    .find(|completion| completion.message["task_id"] == id)
+                    && !self
+                        .pending_completions
+                        .iter()
+                        .any(|pending| pending.message["task_id"] == id)
+                {
+                    self.pending_completions.push(PendingCompletion {
+                        sequence: completion.sequence,
+                        text: completion.text.clone(),
+                        message: completion.message.clone(),
+                    });
+                }
+            }
+        }
+        if !ids.is_empty() {
+            changed |= self.assumed_native.take().is_some();
+            self.pending_completions.retain(|pending| {
+                let Some(id) = pending.message["task_id"].as_str() else {
+                    return true;
+                };
+                if ids.iter().any(|native| native == id) {
+                    self.tasks.mark_handling(id);
+                    changed = true;
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        if changed
+            && let Some(state) = self
+                .running
+                .as_mut()
+                .and_then(|turn| turn.note.state.as_mut())
+                .and_then(Value::as_object_mut)
+        {
+            state.remove("taskNotifications");
+            let handling: Vec<_> = self
+                .tasks
+                .completing()
+                .into_iter()
+                .filter(|completion| completion.handling)
+                .filter_map(|completion| completion.message["task_id"].as_str().map(str::to_owned))
+                .collect();
+            state.insert("completionIds".into(), json!(handling));
+            if let Some(id) = &self.assumed_native {
+                state.insert("assumedNativeCompletion".into(), json!(id));
+            } else {
+                state.remove("assumedNativeCompletion");
+            }
+        }
+        changed
+    }
+
+    async fn deliver_notification(&mut self) -> io::Result<()> {
+        let Some(notification) = self.notification.take() else {
+            return Ok(());
+        };
+        let Some(turn) = self.running.as_mut().filter(|turn| !turn.stop.stopping()) else {
+            return Ok(());
+        };
+        let id = unique_id()?;
+        turn.prompt = Some(id.clone());
+        let frame = user_frame(
+            id,
+            vec![json!({ "type":"text", "text":notification_text(&notification.tasks) })],
+            false,
+        );
+        let pipe = self.pipe.as_mut().ok_or_else(stopped)?;
+        pipe.input.write(frame.to_string()).await?;
+        if let Some(state) = turn.note.state.as_mut().and_then(Value::as_object_mut) {
+            state.remove("taskNotifications");
+            state.insert("taskNotificationSent".into(), json!(true));
+            state.insert("taskNotificationPrompt".into(), json!(turn.prompt));
+            pipe.input.note(turn_note(Some(&turn.note))?).await?;
+        }
+        Ok(())
     }
 
     /// A turn it began on its own that isn't taken: it stops (nothing would show what it does),
@@ -1521,6 +2012,12 @@ impl Actor {
             return Ok(Vec::new());
         };
         own.turned_away = true;
+        self.pending_completions.clear();
+        self.tasks.finish_completions();
+        if let Some(pipe) = &mut self.pipe {
+            let meta = pipe.task_meta(self.tasks.snapshot(), None);
+            pipe.input.note(meta).await?;
+        }
         own.forget_at = Some(Instant::now() + OWN_QUIET);
         let over = !own.unfinished();
         let asks = own
@@ -1652,7 +2149,8 @@ impl Actor {
                             pipe.sign_in.clone().map_or(Value::Null, Value::String),
                         ),
                     ]))
-                    .await?;
+                    .await
+                    .map_err(|error| pipe.classify_loss(error))?;
                 Ok(())
             }
             other => {
@@ -1781,6 +2279,9 @@ impl Actor {
                 Ok(())
             }
             Output::Exited { .. } => {
+                if let Some(pipe) = &mut self.pipe {
+                    pipe.exited = true;
+                }
                 self.replay_caught_up().await?;
                 if let Some(pipe) = &mut self.pipe {
                     let _ = pipe.input.bye().await;
@@ -1915,18 +2416,54 @@ impl Actor {
                     pipe.said.forget();
                 }
                 let message: Value = serde_json::from_str(line)?;
-                if self.tasks.frame(&message)
+                let checkpoint = self.pipe.as_ref().and_then(|pipe| pipe.task_checkpoint);
+                let unseen = !replay || checkpoint.is_some_and(|through| sequence > through);
+                let legacy_completion = replay
+                    && checkpoint.is_none()
+                    && message["subtype"] == "task_notification"
+                    && message["task_id"]
+                        .as_str()
+                        .is_some_and(|id| self.legacy_task_ids.remove(id));
+                if unseen
+                    || self
+                        .running
+                        .as_ref()
+                        .is_some_and(|turn| sequence > turn.note.from)
+                {
+                    self.native_notifications
+                        .extend(native_notification_ids(&message));
+                }
+                if unseen
+                    && message["subtype"] == "task_started"
+                    && let Some(id) = message["task_id"].as_str()
+                {
+                    self.native_notifications.remove(id);
+                }
+                if unseen {
+                    for task in self.tasks.disappeared(&message) {
+                        self.task_completed(sequence, &task);
+                    }
+                }
+                if unseen || legacy_completion {
+                    self.task_completed(sequence, &message);
+                    if message["subtype"] == "task_notification"
+                        && let Some(id) = message["task_id"].as_str()
+                    {
+                        self.native_notifications.remove(id);
+                    }
+                }
+                if (unseen || checkpoint.is_none())
+                    && self.tasks.frame(&message)
+                    && (unseen || legacy_completion)
                     && let Some(pipe) = &mut self.pipe
                 {
-                    pipe.input
-                        .note(Metadata::from_iter([(
-                            "claudeTasks".into(),
-                            self.tasks.snapshot(),
-                        )]))
-                        .await?;
+                    let meta = pipe.task_meta(self.tasks.snapshot(), Some(sequence));
+                    pipe.input.note(meta).await?;
                 }
+                // Unseen replay while idle is new native work.
+                let old = replay && !(unseen && self.running.is_none());
                 let children = self.children.len();
-                self.message(sequence, replay, &message).await?;
+                self.message(sequence, old, &message).await?;
                 if self.running.is_none() && self.children.len() != children {
                     self.note_children().await?;
                 }
@@ -1935,6 +2472,22 @@ impl Actor {
         }
         if let Some(pipe) = &mut self.pipe {
             pipe.input.acknowledge(sequence).await?;
+            if pipe
+                .replay_through
+                .is_some_and(|through| sequence >= through)
+            {
+                pipe.replay_through = None;
+                let meta = pipe.task_meta(self.tasks.snapshot(), Some(sequence));
+                pipe.input.note(meta).await?;
+                pipe.input.unpin().await?;
+                self.legacy_task_ids.clear();
+                if self.running.is_some() {
+                    self.replay_caught_up().await?;
+                } else {
+                    // The replay's result is already written; there is no open sink left.
+                    self.replay_sink = None;
+                }
+            }
         }
         if !starting {
             self.retire_if_quiet().await;
@@ -1955,7 +2508,7 @@ impl Actor {
         pipe.reconnect.take();
         let wire::ReplyBody::Success {
             pending_permission_requests: Some(asks),
-            ..
+            response,
         } = body
         else {
             let pipe = self.pipe.take().expect("reconnecting process");
@@ -1967,6 +2520,16 @@ impl Actor {
         };
         pipe.can_reconnect = true;
         pipe.needs_initialize = false;
+        if matches!(
+            response["session_state"].as_str(),
+            Some("running" | "requires_action")
+        ) {
+            let sequence = pipe.sequence;
+            self.native_activity(&[]);
+            if let Some(own) = &mut self.own {
+                own.said.push(OwnFrame::Message(sequence, json!({"type":"system","subtype":"session_state_changed","state":response["session_state"]})));
+            }
+        }
         for frame in asks {
             if let wire::Frame::ControlRequest {
                 request_id,
@@ -2270,8 +2833,8 @@ impl Actor {
         } else {
             None
         };
-        let Some(turn) = &mut self.running else {
-            if !replay {
+        let Some(turn) = &self.running else {
+            if !replay || self.own.as_ref().is_some_and(|own| sequence > own.from) {
                 self.own_frame(sequence, message);
             }
             return Ok(());
@@ -2279,6 +2842,27 @@ impl Actor {
         if replay && sequence <= turn.note.from {
             return Ok(());
         }
+        if main_turn_frame(message) {
+            let ids = native_notification_ids(message);
+            if self.native_activity(&ids)
+                && let Some(pipe) = &mut self.pipe
+            {
+                let mut meta = turn_note(self.running.as_ref().map(|turn| &turn.note))?;
+                meta.extend(pipe.task_meta(self.tasks.snapshot(), None));
+                pipe.input.note(meta).await?;
+            }
+            if let Some(state) = self
+                .running
+                .as_mut()
+                .and_then(|turn| turn.note.state.as_mut())
+                .and_then(Value::as_object_mut)
+                && state.get("taskNotificationSent") == Some(&Value::Bool(true))
+                && !ids.is_empty()
+            {
+                state.insert("nativeNotificationCrossed".into(), json!(true));
+            }
+        }
+        let turn = self.running.as_mut().expect("turn checked above");
         if turn.after_own && !message["parent_tool_use_id"].is_string() {
             // Claude is serial: if an older CLI doesn't identify the messages in a result,
             // the first result while the preceding turn is still ending belongs to that turn.
@@ -2479,6 +3063,27 @@ impl Actor {
             }
             return Ok(());
         }
+        if turn
+            .note
+            .state
+            .as_ref()
+            .is_some_and(|state| state["taskNotificationSent"] == true)
+            && !turn.stop.stopping()
+            && acknowledged.is_some_and(|ids| {
+                !ids.iter().any(|id| id.as_str() == turn.prompt.as_deref())
+                    && (!ids.is_empty()
+                        || turn
+                            .note
+                            .state
+                            .as_ref()
+                            .is_some_and(|state| state["nativeNotificationCrossed"] == true))
+            })
+        {
+            if let Some(state) = turn.note.state.as_mut().and_then(Value::as_object_mut) {
+                state.remove("nativeNotificationCrossed");
+            }
+            return Ok(());
+        }
         let failure = turn.projection.failure(message);
         if failure.is_none()
             && !turn.stop.stopping()
@@ -2514,10 +3119,17 @@ impl Actor {
         let request = serde_json::from_value::<Request>(data.clone())?;
         let stable = request.stable_id(&request_id).to_owned();
         let stopped = request.stopped();
-        let child = request
+        let child_call = request
             .agent_id()
             .and_then(|agent| self.child_tasks.get(agent))
-            .and_then(|(call, _)| self.children.get(call));
+            .map(|(call, _)| call.clone());
+        let is_child = child_call
+            .as_ref()
+            .is_some_and(|call| self.children.contains_key(call));
+        if !is_child && self.running.is_some() && !matches!(&request, Request::Other) {
+            self.native_activity(&[]);
+        }
+        let child = child_call.as_ref().and_then(|call| self.children.get(call));
         let (mut sink, plan, is_child) = if let Some(child) = child {
             (child.handle.asks(), false, true)
         } else if let Some(turn) = &self.running {
@@ -2697,6 +3309,7 @@ impl Actor {
     ) -> io::Result<()> {
         self.cancel_all().await?;
         self.deadline = None;
+        self.notification = None;
         let Some(turn) = self.running.take() else {
             return Ok(());
         };
@@ -2733,6 +3346,29 @@ impl Actor {
                 .insert("claudeTold".into(), Value::String(told.clone()));
             turn.sink.save_state(self.state.clone()).await?;
         }
+        if let Some(id) = self.assumed_native.take() {
+            self.pending_completions
+                .retain(|pending| pending.message["task_id"] != id);
+            self.tasks.mark_handling(&id);
+        }
+        let continue_pending =
+            keep && matches!(outcome, Outcome::Succeeded) && !self.pending_completions.is_empty();
+        if continue_pending {
+            let pending_ids = self
+                .pending_completions
+                .iter()
+                .filter_map(|pending| pending.message["task_id"].as_str().map(str::to_owned))
+                .collect();
+            self.tasks.finish_completions_except(&pending_ids);
+            self.offer_pending(
+                position
+                    .map(|position| position.sequence)
+                    .or_else(|| self.pipe.as_ref().map(|pipe| pipe.sequence)),
+            );
+        } else {
+            self.pending_completions.clear();
+            self.tasks.finish_completions();
+        }
         turn.sink
             .event(envelope(
                 position,
@@ -2746,7 +3382,9 @@ impl Actor {
             .await?;
         self.note_children().await?;
         if let Some(pipe) = &mut self.pipe {
-            pipe.input.note(turn_note(None)?).await?;
+            let mut meta = turn_note(None)?;
+            meta.extend(pipe.task_meta(self.tasks.snapshot(), None));
+            pipe.input.note(meta).await?;
         }
         if !keep && let Some(pipe) = self.pipe.take() {
             let _ = pipe.stop().await;
@@ -2780,9 +3418,17 @@ impl Actor {
     }
 
     async fn ended(&mut self) -> io::Result<()> {
+        let exited = match &self.pipe {
+            Some(pipe) if pipe.exited => true,
+            Some(pipe) => pipe.process.gone_after_loss().await,
+            None => false,
+        };
         // What it left running went with it, and any turn it began on its own.
         self.tasks.gone();
         self.own = None;
+        self.pending_completions.clear();
+        self.native_notifications.clear();
+        self.assumed_native = None;
         self.child_tasks.clear();
         for (_, child) in self.children.drain() {
             child.handle.finish(Outcome::Interrupted).await?;
@@ -2795,12 +3441,21 @@ impl Actor {
             .as_ref()
             .and_then(|turn| turn.stop.outcome())
             .unwrap_or_else(|| {
-                Outcome::AgentExited(last.map(|line| TurnError {
-                    kind: "agent".into(),
-                    message: format!("Claude Code stopped: {line}"),
-                    status: None,
-                    limit: None,
-                }))
+                if exited {
+                    Outcome::AgentExited(last.map(|line| TurnError {
+                        kind: "agent".into(),
+                        message: format!("Claude Code stopped: {line}"),
+                        status: None,
+                        limit: None,
+                    }))
+                } else {
+                    Outcome::Failed(TurnError {
+                        kind: "agent-connection-lost".into(),
+                        message: "Claude Code's connection was lost. Kuvo could not safely resume while the previous process may still be running.".into(),
+                        status: None,
+                        limit: None,
+                    })
+                }
             });
         if let Some(preparing) = self.prepare.take() {
             let _ = preparing.reply.send(Err(stopped()));
@@ -3109,7 +3764,11 @@ fn initialize(instructions: &str, subagents: &crate::custom_subagents::ClaudeSet
 }
 
 async fn reinitialize(pipe: &mut Pipe, instructions: &str) -> io::Result<()> {
-    pipe.reconnect = Some(pipe.send(initialize(instructions, &pipe.subagents)).await?);
+    pipe.reconnect = Some(
+        pipe.send(initialize(instructions, &pipe.subagents))
+            .await
+            .map_err(|error| pipe.classify_loss(error))?,
+    );
     Ok(())
 }
 
@@ -3255,6 +3914,103 @@ fn image_bytes(path: &Path) -> Option<String> {
         .read_to_end(&mut bytes)
         .ok()?;
     (bytes.len() as u64 <= LIMIT).then(|| base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+fn main_turn_frame(message: &Value) -> bool {
+    if message["parent_tool_use_id"].is_string() {
+        return false;
+    }
+    matches!(
+        message["type"].as_str(),
+        Some("assistant" | "stream_event" | "result")
+    ) || message["type"] == "system"
+        && (message["subtype"] == "session_state_changed"
+            && matches!(
+                message["state"].as_str(),
+                Some("running" | "requires_action")
+            )
+            || message["subtype"] == "turn_starting" && message["mode"] == "task-notification")
+        || native_notification_for(message, "")
+}
+
+fn native_notification_for(message: &Value, id: &str) -> bool {
+    if message["parent_tool_use_id"].is_string() {
+        return false;
+    }
+    if message["subtype"] == "turn_starting" && message["mode"] == "task-notification" {
+        return id.is_empty() || message["task_id"] == id;
+    }
+    native_notification_ids(message)
+        .iter()
+        .any(|native| id.is_empty() || native == id)
+}
+
+fn native_notification_ids(message: &Value) -> Vec<String> {
+    if message["parent_tool_use_id"].is_string() {
+        return Vec::new();
+    }
+    if message["subtype"] == "turn_starting" && message["mode"] == "task-notification" {
+        return message["task_id"]
+            .as_str()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+    }
+    if message["type"] != "user" {
+        return Vec::new();
+    }
+    let content = &message["message"]["content"];
+    let mut ids = Vec::new();
+    let mut note = |text: &str| {
+        for block in text.split("<task-notification>").skip(1) {
+            let Some((block, _)) = block.split_once("</task-notification>") else {
+                continue;
+            };
+            if let Some((_, rest)) = block.split_once("<task-id>")
+                && let Some((id, _)) = rest.split_once("</task-id>")
+            {
+                ids.push(id.trim().to_owned());
+            }
+        }
+    };
+    if let Some(text) = content.as_str() {
+        note(text);
+    } else if let Some(parts) = content.as_array() {
+        for part in parts.iter().filter(|part| part["type"] == "text") {
+            if let Some(text) = part["text"].as_str() {
+                note(text);
+            }
+        }
+    }
+    ids
+}
+
+fn notification_ids(tasks: &[Value]) -> Vec<String> {
+    tasks
+        .iter()
+        .filter_map(|message| message["task_id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn remember_notification(tasks: &mut Vec<Value>, message: &Value) {
+    if let Some(earlier) = tasks
+        .iter_mut()
+        .find(|task| task["task_id"] == message["task_id"])
+    {
+        // A real task_notification replaces the provisional facts from its live list.
+        *earlier = message.clone();
+    } else {
+        tasks.push(message.clone());
+    }
+}
+
+fn notification_text(tasks: &[Value]) -> String {
+    // Keep the actual task notification (including its summary and output file) rather than
+    // asking the model to guess which background task ended. Treat it as data from Claude Code.
+    format!(
+        "Claude Code reported these background task notifications:\n{}\nContinue from these results if they have not already been handled.",
+        serde_json::to_string(tasks).unwrap_or_default()
+    )
 }
 
 fn user_frame(id: String, content: Vec<Value>, next: bool) -> Value {

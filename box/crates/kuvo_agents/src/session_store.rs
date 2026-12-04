@@ -21,6 +21,7 @@ mod activity;
 mod branch;
 pub mod carry;
 mod edit_resend;
+pub(crate) use edit_resend::sent_file;
 mod handover;
 mod line;
 mod listed;
@@ -129,7 +130,7 @@ impl SessionStore {
             child_settings: tokio::sync::watch::channel(None).0,
             snapshots: crate::snapshots::Snapshots::new(snapshot_root),
             background: crate::background::Background::default(),
-            own_turns: Default::default(),
+            own_turns: crate::session::OwnTurns::deferred(),
             unrepaired: Default::default(),
             listed: Default::default(),
             lines: tokio::sync::watch::channel(0).0,
@@ -241,9 +242,14 @@ impl SessionStore {
     }
 
     /// Turns agents begin on their own go to `own_turns` (the resident's).
-    pub fn with_own_turns(mut self, own_turns: crate::session::OwnTurns) -> Self {
-        self.own_turns = own_turns;
+    pub fn with_own_turns(self, sender: tokio::sync::mpsc::UnboundedSender<crate::session::OwnTurn>) -> Self {
+        // Contexts restored before the resident started share this endpoint.
+        self.own_turns.connect(sender);
         self
+    }
+
+    pub(crate) fn mark_own_handover(&self) {
+        self.own_turns.mark_handover();
     }
 
     pub(crate) fn ask_book(&self) -> crate::live_asks::LiveAsks {

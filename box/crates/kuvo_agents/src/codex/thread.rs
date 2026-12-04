@@ -559,6 +559,15 @@ fn failure(message: impl Into<String>) -> TurnError {
     }
 }
 
+fn lost_connection() -> TurnError {
+    TurnError {
+        kind: "agent-connection-lost".into(),
+        message: "Lost the connection to Codex. Its previous process may still be running, so the turn was not restarted.".into(),
+        status: None,
+        limit: None,
+    }
+}
+
 impl Actor {
     async fn run(
         mut self,
@@ -770,6 +779,14 @@ impl Actor {
         cancel: &tokio_util::sync::CancellationToken,
     ) -> io::Result<Arc<Server>> {
         let _used = self.shared.using();
+        // A failed replacement startup must not borrow death proof from the
+        // previous process. Keep only the server actually used by this attempt.
+        if self.server.as_ref().is_some_and(|old| old.closed()) {
+            self.server = None;
+            self.loaded = false;
+            self.terminals.reset();
+            self.route();
+        }
         let server = self.shared.server_cancellable(cancel).await?;
         if self.server.as_ref().is_none_or(|old| old.id != server.id) {
             self.server = Some(server.clone());
@@ -1038,10 +1055,17 @@ impl Actor {
                 &input.start_cancel,
             )
             .await;
-        if result.is_err() {
+        if let Err(error) = result {
             self.set_busy();
+            return Err(if error.kind() == io::ErrorKind::ConnectionAborted
+                && self.server.as_ref().is_some_and(|server| server.rpc.confirmed_gone())
+            {
+                crate::session::process_lost(error)
+            } else {
+                error
+            });
         }
-        result
+        Ok(())
     }
 
     async fn begin(
@@ -1194,6 +1218,16 @@ impl Actor {
             Err(error) => {
                 if !compact {
                     server.note_turn(&native, None).await;
+                }
+                if matches!(&error, Failure::Closed(_)) {
+                    // The server can disappear before its turn/start answer arrives. Keep the
+                    // attempt's completion on the same path as an exit during streamed output.
+                    let outcome = if server.rpc.confirmed_gone_after_loss().await {
+                        Outcome::AgentExited(Some(failure(error.to_string())))
+                    } else {
+                        Outcome::Failed(lost_connection())
+                    };
+                    return self.finish(outcome).await;
                 }
                 let first = self
                     .active
@@ -1372,6 +1406,10 @@ impl Actor {
                 {
                     return Ok(());
                 }
+                let gone = match self.server.as_ref() {
+                    Some(server) if self.active.is_some() => server.rpc.confirmed_gone_after_loss().await,
+                    _ => false,
+                };
                 self.loaded = false;
                 self.server = None;
                 self.terminals.reset();
@@ -1388,7 +1426,12 @@ impl Actor {
                         .clone()
                         .or(gap)
                         .unwrap_or_else(|| "Codex stopped.".into());
-                    return self.finish(Outcome::AgentExited(Some(failure(why)))).await;
+                    let outcome = if gone {
+                        Outcome::AgentExited(Some(failure(why)))
+                    } else {
+                        Outcome::Failed(lost_connection())
+                    };
+                    return self.finish(outcome).await;
                 }
                 Ok(())
             }

@@ -25,7 +25,15 @@ struct Rewind {
     selected: Option<String>,
 }
 
-/// A prompt's native ID normally equals its Kuvo ID. Older automatic selections
+/// Preserve the original native prompt ahead of later recovery attempts.
+pub(super) fn remember_original(state: &mut VendorState, prompt: &str) {
+    let attempts = state.entry(ATTEMPTS).or_insert_with(|| json!({}));
+    if let Some(attempts) = attempts.as_object_mut() {
+        attempts.entry(prompt).or_insert_with(|| json!([prompt]));
+    }
+}
+
+/// A prompt's native ID normally equals its Kuvo ID. Older automatic selections and recovery attempts
 /// need distinct native IDs, so keep their mapping before sending them.
 pub(super) fn remember_attempt(state: &mut VendorState, prompt: &str, native: &str) {
     let attempts = state.entry(ATTEMPTS).or_insert_with(|| json!({}));

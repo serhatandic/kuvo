@@ -573,7 +573,7 @@ fn moved_pastes(given: Option<&Value>, before: &str, after: &str) -> Option<Vec<
 /// A file as the message's row lists it (`{mime, name, source}`), as an input
 /// carries it again (`{uri, name, mime}`): a file by its address, or one kept inline
 /// as a `data:` address.
-fn sent_file(file: &Value) -> Option<Value> {
+pub(crate) fn sent_file(file: &Value) -> Option<Value> {
     let uri = match file["source"]["type"].as_str() {
         Some("uri") => file["source"]["uri"].as_str()?.to_owned(),
         Some("inline") => format!(
