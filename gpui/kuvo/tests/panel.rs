@@ -275,7 +275,11 @@ fn a_discard_waiting_for_its_confirm_goes_once_its_file_changes(cx: &mut TestApp
     let files: Vec<serde_json::Value> = files
         .iter()
         .map(|file| {
-            let mut value = json!({ "path": file.path, "group": format!("{:?}", file.group).to_lowercase(), "status": file.status, "scope": file.scope, "additions": file.additions, "deletions": file.deletions });
+            let mut value = json!({ "path": file.path, "group": format!("{:?}", file.group).to_lowercase(), "status": file.status, "scope": file.scope });
+            if let (Some(additions), Some(deletions)) = (file.additions, file.deletions) {
+                value["additions"] = json!(additions);
+                value["deletions"] = json!(deletions);
+            }
             if let Some(discard) = &file.discard {
                 value["discard"] = json!(discard);
                 value["stamp"] = json!(file.stamp);
@@ -298,7 +302,8 @@ fn a_files_button_does_what_the_box_says_whatever_group_it_is_in(cx: &mut TestAp
     cx.simulate_keystrokes("cmd-alt-i");
     cx.run_until_parked();
     // The box's word alone picks the button: here one that goes against the file's group, and one
-    // this app doesn't know.
+    // this app doesn't know (from a newer box).
+    stand_in.newer_than_today();
     stand_in.set_git_files(
         &website(),
         vec![

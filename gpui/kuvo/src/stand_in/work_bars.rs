@@ -86,6 +86,11 @@ impl WorkBars {
     /// What runs for `session`, each one.
     pub fn of(&self, session: &str) -> Value {
         let mut work = self.background.get(session).cloned().unwrap_or_else(|| json!({ "commands": [], "subagents": [] }));
+        for rows in ["commands", "subagents"] {
+            if !work[rows].is_array() {
+                work[rows] = json!([]);
+            }
+        }
         if let Some(rows) = work["subagents"].as_array().filter(|rows| !rows.is_empty()) {
             // (Its subagents after the sessions it was given, as a box lists them together.)
             let mut sessions = work["activity"]["sessions"].as_array().cloned().unwrap_or_default();

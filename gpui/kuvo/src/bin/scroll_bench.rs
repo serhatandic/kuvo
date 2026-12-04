@@ -38,6 +38,8 @@ fn conversation(count: usize) -> Conversation {
 }
 
 fn main() -> anyhow::Result<()> {
+    // (A screen set up as no test does may meet drift from the box: said, not stopped on.)
+    StandIn::drift_said_only();
     let frames: usize = std::env::args().nth(1).and_then(|n| n.parse().ok()).unwrap_or(1000);
     let text_system = gpui_platform::current_platform(true).text_system();
     let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(Assets), gpui_platform::current_headless_renderer);

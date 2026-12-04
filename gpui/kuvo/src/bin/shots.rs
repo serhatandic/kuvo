@@ -3978,6 +3978,8 @@ fn long_messages(stand_in: &StandIn, typed: bool) {
 }
 
 fn main() -> anyhow::Result<()> {
+    // (A screen set up as no test does may meet drift from the box: said, not stopped on.)
+    StandIn::drift_said_only();
     let only: Vec<String> = std::env::args().skip(1).collect();
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../shots");
     std::fs::create_dir_all(&out)?;

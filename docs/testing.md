@@ -12,7 +12,14 @@ Where tests live:
   first import `./test-safety.js`; route scenarios in `box/test/fixtures/routes/*.json` (CONTRIBUTING.md,
   "Route scenarios").
 - **Desktop** (Rust): `gpui/kuvo/tests/*.rs` (views, against the stand-in box `kuvo::stand_in`),
-  `gpui/kuvo_box/tests/*.rs` (the client of a box).
+  `gpui/kuvo_box/tests/*.rs` (the client of a box). The stand-in is held to the box's route contract
+  (`kuvo_protocol`, the shapes the real box is built from): every request the app sends it and every
+  answer it gives is checked, and a test that meets one the real box wouldn't give stops its run,
+  naming the route and the field. Fix the stand-in (or the app's request); where the real box sends
+  more than its contract says, add it to `kuvo_protocol`'s Rust additions. A test playing a newer
+  box says so (`StandIn::newer_than_today`). With `STAND_IN_DRIFT=list` set the run carries on and
+  lists every drift instead. It can't see the app reading a field no box sends: that still needs a
+  real box (`two_computers`).
 
 ## 1. Test what the user gets
 

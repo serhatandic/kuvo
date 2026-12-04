@@ -10,6 +10,14 @@ use serde_json::{Map, Value, json};
 
 use super::{HOME, HOUR};
 
+/// When a bot was made, as the box writes it (an ISO 8601 time).
+fn made_at(ms: f64) -> String {
+    let seconds = (ms / 1000.).floor() as i64;
+    let (year, month, day) = crate::time::civil(seconds.div_euclid(86_400));
+    let of_day = seconds.rem_euclid(86_400);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z", of_day / 3600, of_day / 60 % 60, of_day % 60)
+}
+
 const COLORS: &[&str] = &["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite"];
 const SHAPES: &[&str] = &["round", "squircle", "pebble", "gem", "bloom", "loaf", "capsule", "dome"];
 const FACES: &[&str] = &["calm", "happy", "sleepy", "wink", "curious", "bright"];
@@ -53,7 +61,7 @@ impl Bots {
                 "look": { "color": color, "shape": shape, "face": "calm" },
                 "job": job, "jobDetails": details, "paused": false, "watching": 0, "agents": false,
                 "model": { "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" },
-                "folder": format!("{HOME}/.kuvo-code/bots/{short}"), "created": now - 30.0 * 24.0 * HOUR,
+                "folder": format!("{HOME}/.kuvo-code/bots/{short}"), "created": made_at(now - 30.0 * 24.0 * HOUR),
                 "now": now_,
             });
             if let Some(personality) = personality {
@@ -107,7 +115,7 @@ impl Bots {
         self.bots.push(json!({
             "id": id, "session": format!("ses_{short}"), "name": name, "look": look,
             "job": "Keeps the docs in step", "jobDetails": "", "paused": false, "watching": 0, "agents": false,
-            "folder": format!("{HOME}/.kuvo-code/bots/{short}"), "created": now - 30.0 * 24.0 * HOUR,
+            "folder": format!("{HOME}/.kuvo-code/bots/{short}"), "created": made_at(now - 30.0 * 24.0 * HOUR),
             "now": { "working": 0, "asking": 0, "state": "idle", "since": now },
         }));
     }
@@ -232,7 +240,7 @@ impl Bots {
                     (Some(name), Some(description)) if !name.is_empty() && !description.is_empty() => {
                         let changed = json!({ "id": "custom.pirate", "name": name, "description": description });
                         self.edited_personality = Some(changed.clone());
-                        (200, changed)
+                        (200, json!({ "id": "custom.pirate", "name": name, "description": description, "symbol": "person.crop.circle", "updated": now }))
                     }
                     _ => (400, json!({ "message": "A personality needs a name and a description." })),
                 }
@@ -256,7 +264,8 @@ impl Bots {
             },
             ("POST", ["kuvo", "bots", id, "stop-all"]) => {
                 self.stopped_work.insert((*id).to_owned());
-                (200, json!({}))
+                let working = self.bots.iter().find(|bot| bot["id"] == json!(id)).and_then(|bot| bot["now"]["working"].as_u64()).unwrap_or(0);
+                (200, json!({ "stopped": working }))
             }
             ("DELETE", ["kuvo", "bots", id]) => self.delete(id, now),
             ("GET", ["kuvo", "work"]) => match query("bot") {
@@ -320,7 +329,7 @@ impl Bots {
             "id": format!("bot_{short}"), "session": format!("ses_{short}"), "name": name, "look": look,
             "job": "", "jobDetails": "", "paused": false, "watching": 0, "agents": false,
             "model": if body["model"].is_object() { body["model"].clone() } else { starting() },
-            "folder": format!("{HOME}/.kuvo-code/bots/{short}"), "created": now,
+            "folder": format!("{HOME}/.kuvo-code/bots/{short}"), "created": made_at(now),
         });
         let of_template = || template.as_ref().and_then(|template| template["personality"].as_str().map(str::to_owned));
         // (A null personality is the default tone where it keeps the typed job; before, the template's.)

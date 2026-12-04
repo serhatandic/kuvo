@@ -370,7 +370,7 @@ impl Market {
                     self.mark(id, &computer, "signed-in");
                     return (200, json!({ "connection": "ready", "problems": [] }));
                 }
-                (202, self.page(&app, &computer))
+                (200, self.page(&app, &computer))
             }
             "sign-out" => {
                 self.mark(id, &computer, "not-signed-in");
