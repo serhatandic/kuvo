@@ -51,6 +51,8 @@ pub struct Session {
     pub id: String,
     pub facts: Facts,
     pub actions: Vec<SessionAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "hasRun")]
+    pub has_run: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -127,6 +129,9 @@ pub struct BotActivity {
     pub marketplace_agent: Option<String>,
     #[serde(default, skip_serializing)]
     pub unfinished: Option<bool>,
+    /// The setup that originally made this guide. Announced, but not sent with activity.
+    #[serde(default, rename = "primarySetup", skip_serializing)]
+    pub primary_setup: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -136,6 +141,9 @@ pub struct Lists {
     pub waiting: Vec<Waiting>,
     pub queues: Vec<Queued>,
     pub catalog: Catalog,
+    /// A confirmed account on this computer, independent of whether its model catalog is ready.
+    #[serde(default, rename = "agentSignedIn", skip_serializing_if = "Option::is_none")]
+    pub agent_signed_in: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bots: Option<BTreeMap<String, BotActivity>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -168,6 +176,8 @@ pub struct LocalSession {
     /// The provider or coding agent its model is from, kept beside its facts.
     #[serde(default)]
     pub provider: Option<String>,
+    #[serde(default, rename = "hasRun")]
+    pub has_run: bool,
 }
 
 impl LocalSession {
@@ -355,6 +365,7 @@ pub struct Local {
     pub list: Option<LocalList>,
     pub catalog: Catalog,
     pub catalog_pending: bool,
+    pub agent_signed_in: Option<bool>,
     pub queues: Vec<Queued>,
     pub bots: Option<BTreeMap<String, BotActivity>>,
     pub ownership: Ownership,
@@ -442,6 +453,7 @@ impl Local {
                     id: id.clone(),
                     facts: row.facts.clone(),
                     actions,
+                    has_run: row.has_run.then_some(true),
                 }
             })
             .collect();
@@ -494,6 +506,7 @@ impl Local {
             waiting,
             queues,
             catalog: self.catalog.clone(),
+            agent_signed_in: self.agent_signed_in,
             bots: self.bots.clone(),
             pull_reason: list.pull_reason.clone(),
         })
@@ -693,6 +706,30 @@ impl View {
                 })
             })
             .collect()
+    }
+
+    /// The confirmed sign-in fact from every accepted computer. Older peers may only
+    /// have a model catalog; a Custom Auto list or a free model alone is not a sign-in.
+    pub fn agent_signed_in(&self, now: Millis) -> bool {
+        self.all_origins(now, &self.local_lists).any(|(lists, _)| {
+            lists.agent_signed_in.unwrap_or_else(|| {
+                let offered = &lists.catalog.offered;
+                offered.listing.as_ref().is_some_and(|listing| !listing.is_empty()) ||
+                    offered.models.iter().any(|model| {
+                        model.provider_id != "auto" && model.free != Some(true)
+                            && model.retiring != Some(true) && model.hidden != Some(true)
+                    })
+            })
+        })
+    }
+
+    /// Has a normal session run on an accepted computer? Older peers still provide the
+    /// running/unread evidence. New peers report the fact even after the user reads the reply.
+    pub fn first_session_run(&self, now: Millis) -> bool {
+        self.all_origins(now, &self.local_lists).any(|(lists, _)| lists.sessions.iter().any(|row| {
+            matches!(row.facts.kind, Kind::Chat | Kind::Project)
+                && (row.has_run == Some(true) || row.facts.running == Some(true) || row.facts.unread.is_some())
+        }))
     }
 
     pub fn sessions(&self, now: Millis) -> routes::get_kuvo_setup_sessions_events::Status200 {

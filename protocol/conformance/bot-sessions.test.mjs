@@ -57,6 +57,7 @@ function botHarness(env = {}) {
   before(async () => {
     claude = await scriptedClaude({ env });
     write(path.join(claude.home, "bin", "bot-words.json"), fs.readFileSync(words));
+    if (!boxBinary().typescript) write(path.join(claude.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
     listener = await claude.start();
     await until(async () => (await ask("GET", "kuvo/models/offered?refresh=1")).json?.models?.some(each => each.providerID === provider && each.id === "opus"),
       "Claude Code's model was never offered.", 45000, 250);

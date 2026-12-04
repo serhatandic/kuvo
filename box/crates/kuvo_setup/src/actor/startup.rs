@@ -88,6 +88,15 @@ impl PreparedSetup {
             .transpose()
     }
 
+    /// Only the computer that actually originated this fresh setup receives the creation intent.
+    /// A joined computer or an older setup never gets one.
+    pub fn primary_bot_origin(&self) -> Option<(String, String)> {
+        let setup = self.link.setup.as_ref()?;
+        let origin = self.link.extra.get("primaryBotOrigin")?;
+        (!setup.aside && origin["setup"].as_str() == Some(&setup.position.id))
+            .then(|| Some((origin["id"].as_str()?.to_owned(), setup.position.id.clone()))).flatten()
+    }
+
     pub fn peer_roster(&self) -> Option<Roster> {
         peer_roster(&self.link, self.identity.as_ref())
     }
@@ -289,7 +298,11 @@ pub(super) fn open(
 ) -> Result<(Link, Option<Identity>), Error> {
     let _lock = files.lock_link()?;
     validate_disk(files)?;
-    let mut link = files.read::<Link>(LINK)?.unwrap_or_default();
+    let saved = files.read::<Link>(LINK)?;
+    let fresh = saved.is_none() && !read_welcome(files)?
+        && files.names("bots")?.iter().all(|name| !name.starts_with("bot_"))
+        && files.names("agents/sessions")?.is_empty();
+    let mut link = saved.unwrap_or_default();
     let native = overlay.is_some();
     if let Some(overlay) = overlay {
         overlay.apply(&mut link);
@@ -350,6 +363,13 @@ pub(super) fn open(
     link.name.get_or_insert_with(|| name.into());
     let own = Identity::read(&link)?;
     bootstrap(files, &mut link, &own, kind)?;
+    if fresh {
+        let id = format!("bot_primary{}", random::<10>()?.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+        let setup_id = link.setup()?.position.id.clone();
+        link.extra.insert("primaryBotOrigin".into(), json!({
+            "setup": setup_id, "id": id,
+        }));
+    }
     write_link(files, &link, kind)?;
     Ok((link, Some(own)))
 }

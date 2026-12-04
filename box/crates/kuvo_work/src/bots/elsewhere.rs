@@ -36,6 +36,7 @@ pub struct Elsewhere {
     pub activity: Option<BotActivity>,
     /// Its making never finished there: there only to be deleted.
     pub unfinished: bool,
+    pub primary_setup: Option<String>,
 }
 
 /// Where a deleted bot's folder ends up on `computer`, as it said: the Finder's Trash, or Kuvo
@@ -110,6 +111,7 @@ pub fn bots_elsewhere(view: &View, run: &Path, bots: &Path, now: Millis) -> Vec<
                     .filter(|activity| activity.session == bot.session)
                     .cloned(),
                 unfinished: bot.unfinished == Some(true),
+                primary_setup: bot.primary_setup.clone(),
             });
         }
     }

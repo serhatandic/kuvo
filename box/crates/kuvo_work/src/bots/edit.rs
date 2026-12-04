@@ -662,6 +662,9 @@ impl Bots {
                     id: id.into(), session: here.session.clone(), trash, retired: false, groups: true,
                     conversation: !here.session.is_empty(),
                 };
+                if super::primary::is_primary(id) {
+                    self.seal_primary(id).map_err(|error| (503, error.to_string()))?;
+                }
                 self.keep_delete(&intent).map_err(|error| (503, error.to_string()))?;
                 intent
             }
