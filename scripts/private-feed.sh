@@ -39,7 +39,7 @@
 #                   scripts/build-desktop-app.sh takes them; every pack it carries goes in the feed.
 #                   Unset, they're the folders built for the version, where both are there:
 #                   ~/.kuvo-code-build/rust-release/<VERSION>/programs (rust-program-<target>/…, as
-#                   the release workflow keeps them) and …/bridge (the TypeScript bridge's signed
+#                   scripts/rust-release.sh stages them) and …/bridge (the TypeScript bridge's signed
 #                   boxes.json and its pack). From 0.8 a build carrying no Rust release is refused:
 #                   it would put every computer that takes it back on the TypeScript box.
 #

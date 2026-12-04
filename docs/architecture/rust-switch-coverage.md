@@ -85,7 +85,7 @@ OpenCode's history from its database as the list first fills, without starting O
 
 ## Release packaging
 
-The Windows pack carries `bin/kuvo-starter.exe`: the release workflow builds it, and
+The Windows pack carries `bin/kuvo-starter.exe`: scripts/rust-release.sh builds it, and
 `box-release.sh`, the pack writer, the release signer and the keeper's staging and repair checks
 all require it, as they require `libunwind.dll`. The keeper's checks are one list of programs per
 platform (`staging::PROGRAMS`). Other packs: the Rust box reads from `bin/` only files every pack

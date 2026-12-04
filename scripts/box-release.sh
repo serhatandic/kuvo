@@ -4,7 +4,7 @@
 # box/src/keeper, the link, the agents' bridge and the browser as built, the catalogs from
 # box/src/shared/integrations, the bots' words, and box.json naming them), with each Mac bundle given (Kuvo Helper, signed already,
 # scripts/build-helper.sh) as `bin/<name>.app`, packed as `box-<version>.tar.gz`, and
-# `boxes.json`, its manifest, signed (scripts/sign-box.mjs). The release workflow publishes both,
+# `boxes.json`, its manifest, signed (scripts/sign-box.mjs). The private feed serves both,
 # for boxes to update themselves with; an app that carries them offers them to the box on its
 # computer (`kuvo/box/update {from}`), and installs a computer's first box from them with
 # `kuvo-install` (box/src/install), written beside them.

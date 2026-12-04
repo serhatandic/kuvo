@@ -23,8 +23,6 @@
 #   NODE   the Node to read the release with (default: node)
 #   PRIVATE_FEED   1: Kuvo Code itself may read a private feed (https, never the real feed or key):
 #          the user's own copy, scripts/private-feed.sh.
-#   WITHOUT_KEYS   1: an app with no kuvo-keys passes, said (a release signing's dry run, which takes
-#          it out: scripts/sign-desktop-app.sh). Never for an app that's published.
 set -eu
 
 RUN=0
@@ -57,14 +55,9 @@ if signed "$APP" | grep -q '^Signature=adhoc$'; then SIGNER="ad hoc"; else SIGNE
 # kuvo-keys, where the box's move looks for it (<bundle>/Contents/MacOS/kuvo-keys), as the app
 # itself to the Keychain.
 KEYS="$APP/Contents/MacOS/kuvo-keys"
-KEYS_SAY="kuvo-keys"
-if [ ! -e "$KEYS" ] && [ "${WITHOUT_KEYS:-}" = 1 ]; then
-    KEYS_SAY="NO kuvo-keys (it can't hand Kuvo Code 0.7's Keychain items over)"
-else
-    test -x "$KEYS" || fail "it carries no kuvo-keys (Contents/MacOS/kuvo-keys): the move from Kuvo Code 0.7 couldn't hand over its Keychain items."
-    codesign --verify --strict "$KEYS" || fail "kuvo-keys's signature doesn't hold."
-    [ "$(identifier "$KEYS")" = "$ID" ] || fail "kuvo-keys is signed as $(identifier "$KEYS"), not as $ID."
-fi
+test -x "$KEYS" || fail "it carries no kuvo-keys (Contents/MacOS/kuvo-keys): the move from Kuvo Code 0.7 couldn't hand over its Keychain items."
+codesign --verify --strict "$KEYS" || fail "kuvo-keys's signature doesn't hold."
+[ "$(identifier "$KEYS")" = "$ID" ] || fail "kuvo-keys is signed as $(identifier "$KEYS"), not as $ID."
 
 # Sparkle, the app's updater (updates/sparkle.rs loads it from here), and its feed and key.
 SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
@@ -185,7 +178,7 @@ if [ -e "$INSTALLER" ]; then
     codesign --verify --strict "$INSTALLER" || fail "its release's kuvo-install-bin isn't signed."
 fi
 
-echo "Checked $APP: $ID $VERSION, signed $SIGNER; $KEYS_SAY; Sparkle $SPARKLE_VERSION $FEED_SAY; the box's $VERSION release (signed with $KEY_SAYS) with Kuvo Helper."
+echo "Checked $APP: $ID $VERSION, signed $SIGNER; kuvo-keys; Sparkle $SPARKLE_VERSION $FEED_SAY; the box's $VERSION release (signed with $KEY_SAYS) with Kuvo Helper."
 [ "$RUN" = 1 ] || exit 0
 
 # The dry run: a copy with an ID of its own, in a home of its own. Never the bundle itself, which

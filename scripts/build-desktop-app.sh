@@ -11,10 +11,8 @@
 #   Contents/Frameworks/Sparkle.framework  the app's updater, as 0.7 had it (scripts/sparkle.sh's
 #                                          pinned release, trimmed as 0.7's was), with its feed and
 #                                          key in Info.plist: SUFeedURL, SUPublicEDKey
-# ALWAYS signed ad hoc, here and in everything it carries (scripts/sign-desktop-app.sh, inside
-# out): a release's signing with a Developer ID is scripts/sign-desktop-app.sh again, then
-# notarization, the disk image and the update feed: the release's own steps (release.yml), never
-# this script's.
+# Signed inside out by scripts/sign-desktop-app.sh, ad hoc by default or using SIGN_IDENTITY.
+# The disk image and private update feed are made by scripts/private-feed.sh.
 #   scripts/build-desktop-app.sh
 #   VERSION     the version to stamp (default 0.0.0: a local build); a beta's is like 0.8.0-beta.1.
 #               A box takes the release an app carries only when it's newer than itself.
@@ -33,15 +31,15 @@
 #               that's there already won't take it as an update.
 #   BOX_URL     where the pack is published (default: this version's GitHub release)
 #   BOX_RELEASE a box release packed already (boxes.json, box-<version>.tar.gz and kuvo-install in a
-#               folder: the release workflow's, with Kuvo Helper signed and notarized in it), carried
+#               folder: with Kuvo Helper signed in it), carried
 #               as it is, so the app carries the very files published beside it (the helper built
 #               here goes in none). A Rust release's target packs and the TypeScript bridge's pack,
 #               where its boxes.json names them, come with it: every one named must be there; and
 #               its kuvo-install-bin, the Mac's program kuvo-install hands making and moving to.
-#   RUST_PROGRAMS  a folder of the Rust box's programs, one folder per target as the release
-#               workflow keeps them (rust-program-<target>/kuvo-box; Windows's kuvo-box.exe with
+#   RUST_PROGRAMS  a folder of the Rust box's programs, one folder per target as scripts/rust-release.sh
+#               stages them (rust-program-<target>/kuvo-box; Windows's kuvo-box.exe with
 #               kuvo-starter.exe and libunwind.dll), for all five targets: the release built here is
-#               then the Rust one, as release.yml's rust_packs makes it, carried whole in the app
+#               then the Rust one, as scripts/rust-release.sh prepares it, carried whole in the app
 #               (a box given the app's folder takes the pack for its target from beside boxes.json):
 #               the TypeScript compatibility pack, each target's pack (scripts/box-release.sh
 #               --rust-pack) and boxes.json naming them all (scripts/sign-box.mjs), at BOX_URL's
@@ -53,7 +51,7 @@
 #               TypeScript beta takes first.
 #   FEED        1: the app reads Kuvo Code's own update feed, with its own key (which 0.7 reads
 #               too), and updates itself from the releases. Only for run.kuvo.code, and only the
-#               release asks for it (release.yml). Without it the app carries Sparkle all the same
+#               public release would ask for it. Without it the app carries Sparkle all the same
 #               but names no feed, so it never updates itself and says so: a local build, a demo
 #               copy or a test's is never offered a real release (0.7's own builds had none either).
 #   FEED_URL, UPDATE_PUBLIC_KEY   a feed of its own and the EdDSA key its updates are signed with,
@@ -103,7 +101,7 @@ case "$APP_ID" in
 esac
 # Updates: Sparkle reads the feed from the newest GitHub release and installs only updates signed
 # with the private half of this key, the one every Kuvo app shares (0.7 read the same feed with the
-# same key, so it updates into this app). scripts/set-update-key.sh uploads it for the release.
+# same key, so it updates into this app).
 REAL_FEED_URL="https://github.com/serhatandic/kuvo-code/releases/latest/download/appcast.xml"
 REAL_UPDATE_PUBLIC_KEY="uG/YbzL4kf+DAYCiTTfK8ztEOBo96hkEAuKk9rw9BE4="
 if [ "${PRIVATE_FEED:-}" = 1 ]; then
@@ -292,7 +290,7 @@ else
     fi
     env -u BOX_SOURCES KUVO_BOX_SIGNING_KEY="$BOX_SIGNING_KEY" NODE="$NODE" ./scripts/box-release.sh "$VERSION" "$BOX_URL" "$RELEASE_DIR" "$work/helper/Kuvo Helper.app"
     if [ -n "${RUST_PROGRAMS:-}" ]; then
-        # The Rust release, as release.yml's rust_packs makes it: each target's pack beside the
+        # The Rust release, as scripts/rust-release.sh prepares it: each target's pack beside the
         # compatibility pack, at the same folder's address, and boxes.json signed again naming them.
         set --
         for target in $RUST_TARGETS; do

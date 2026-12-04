@@ -107,7 +107,7 @@ esac
   const linkPid = () => { try { return Number(fs.readFileSync(path.join(RUN, "link.pid"), "utf8")) || 0; } catch { return 0; } };
   const oldLink = await until(() => (runs(linkPid()) ? linkPid() : 0), "the link from before");
 
-  // This release, packed as the release workflow does, for the same engine.
+  // This release, packed as the release scripts do, for the same engine.
   const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519");
   const root = path.join(scratch, "sources");
   for (const file of ["box/src/keeper/kuvo-start", "box/src/keeper/kuvo-launch", "box/src/keeper/kuvo-setsid", "box/src/keeper/kuvo-wake", "box/src/keeper/kuvo-npx", "box/src/keeper/runtime/node", "box/src/plugins/kuvo-code.js", "box/src/shared/bot-words.json", "box/dist/kuvo-browser.js", "box/dist/kuvo-agents.js", "box/dist/kuvo-link.js"]) {
