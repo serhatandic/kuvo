@@ -15,9 +15,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, Global, Hsla, Image, ImageFormat,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ObjectFit, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage as _, Task, WeakEntity, Window,
+    AnyElement, App, Bounds, Context, CursorStyle, Entity, FocusHandle, Focusable, Global, Hsla, Image, ImageFormat,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ObjectFit, ParentElement, PinchEvent, Pixels, Point, Render,
+    ScrollHandle, SharedString, Size, StatefulInteractiveElement, Styled, StyledImage as _, Task, WeakEntity, Window,
     WindowId, anchored, deferred, div, img, point, prelude::FluentBuilder as _, px,
 };
 use kuvo_ui::{
@@ -34,8 +34,10 @@ use crate::pictures::{self, Read};
 const TINY_SIDE: u32 = 96;
 /// Maximum number of thumbnails rendered in the bottom filmstrip pill at once.
 const FILMSTRIP_WINDOW: usize = 7;
-/// Discrete zoom steps for +/- controls.
+/// Discrete zoom steps for the keyboard's ⌘+ and ⌘−.
 const ZOOM_STEPS: &[f32] = &[0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
+/// The most a picture is zoomed in to, by a pinch too.
+const ZOOM_MOST: f32 = 8.0;
 
 /// A single image entry presented in the unified Stage viewer.
 #[derive(Clone)]
@@ -150,6 +152,10 @@ struct Session {
     copied_task: Option<Task<()>>,
     save_error: Option<String>,
     tasks: Vec<Task<()>>,
+    /// Where the picture is scrolled to, zoomed in past the stage.
+    scroll: ScrollHandle,
+    /// A drag panning it: where the pointer went down, and where it was scrolled to then.
+    pan: Option<(Point<Pixels>, Point<Pixels>)>,
 }
 
 /// Root-mounted Stage image viewer entity owned by [`crate::Workspace`].
@@ -209,6 +215,8 @@ impl ImageViewer {
             copied_task: None,
             save_error: None,
             tasks: Vec::new(),
+            scroll: ScrollHandle::new(),
+            pan: None,
         });
         window.focus(&self.focus, cx);
         self.ensure_loaded(active, cx);
@@ -251,6 +259,8 @@ impl ImageViewer {
             }
             session.active = index;
             session.zoom = default_zoom(&session.items[index].read);
+            session.scroll.set_offset(Point::default());
+            session.pan = None;
             session.copied = false;
             session.copied_task = None;
             session.save_error = None;
@@ -388,6 +398,56 @@ impl ImageViewer {
             }
             cx.notify();
         }
+    }
+
+    /// A pinch on the trackpad: zoomed by it around the pointer, the point under it staying there;
+    /// back to Fit once it's as small as that.
+    fn pinch(&mut self, event: &PinchEvent, window: &Window, cx: &mut Context<Self>) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let Read::Shown { width, height, .. } = &session.items[session.active].read else {
+            return;
+        };
+        let (width, height) = (*width, *height);
+        let (stage_w, stage_h) = stage_bounds(window, session.items.len() > 1);
+        let fit = {
+            let (w, h) = pictures::fitted(width, height, stage_w, stage_h);
+            (w / width.max(1) as f32).min(h / height.max(1) as f32)
+        };
+        let old = effective_scale(session, window);
+        let new = pinched(old, event.delta, fit);
+        if (new - old).abs() < f32::EPSILON {
+            return;
+        }
+        let view = session.scroll.bounds();
+        let to_f32 = |p: Point<Pixels>| Point { x: f32::from(p.x), y: f32::from(p.y) };
+        let offset = zoom_about(
+            to_f32(event.position),
+            Bounds { origin: to_f32(view.origin), size: Size { width: f32::from(view.size.width), height: f32::from(view.size.height) } },
+            to_f32(session.scroll.offset()),
+            old,
+            new,
+            Size { width: width as f32, height: height as f32 },
+            Size { width: stage_w, height: stage_h },
+        );
+        session.zoom = if new <= fit + 0.001 && !is_tiny(width, height) { Zoom::Fit } else { Zoom::Scale(new) };
+        session.scroll.set_offset(point(px(offset.x), px(offset.y)));
+        cx.notify();
+    }
+
+    /// A drag on a picture zoomed past the stage pans it.
+    fn pan_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let Some((from, start)) = session.pan else {
+            return;
+        };
+        let most = session.scroll.max_offset();
+        let to = start + (position - from);
+        session.scroll.set_offset(point(to.x.clamp(-most.x, px(0.)), to.y.clamp(-most.y, px(0.))));
+        cx.notify();
     }
 
     fn copy_active(&mut self, cx: &mut Context<Self>) {
@@ -692,34 +752,50 @@ impl Render for ImageViewer {
                                 .child(img(image.clone()).size_full().object_fit(ObjectFit::Contain)),
                         )
                         .into_any_element()
-                } else if scrollable {
+                } else {
+                    // One view for it, Fit or zoomed: past the stage, it scrolls (two fingers) and
+                    // pans (a drag); a double click goes between Fit and 100%.
+                    let panning = session.pan.is_some();
                     div()
-                        .id("picture-stage-scroll")
+                        .id("picture-stage-view")
+                        .debug_selector(move || if scrollable { "picture-stage-scroll".into() } else { "picture-stage-frame".into() })
                         .max_w(px(stage_w))
                         .max_h(px(stage_h))
                         .rounded(radius::CARD)
                         .overflow_scroll()
+                        .track_scroll(&session.scroll)
                         .border_1()
-                        .border_color(v.ink.opacity(0.18))
-                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .border_color(v.ink.opacity(if scrollable { 0.18 } else { 0.14 }))
+                        .when(scrollable, |d| d.cursor(if panning { CursorStyle::ClosedHand } else { CursorStyle::OpenHand }))
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            if let Some(session) = this.session.as_mut().filter(|_| scrollable) {
+                                session.pan = Some((event.position, session.scroll.offset()));
+                                cx.notify();
+                            }
+                        }))
+                        .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                            if event.pressed_button == Some(MouseButton::Left) {
+                                this.pan_to(event.position, cx);
+                            }
+                        }))
+                        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                            if let Some(session) = this.session.as_mut().filter(|session| session.pan.is_some()) {
+                                session.pan = None;
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            if event.click_count() == 2 {
+                                this.toggle_zoom(cx);
+                            }
+                        }))
                         .child(
                             div()
                                 .w(px(draw_w))
                                 .h(px(draw_h))
                                 .child(img(image.clone()).size_full().object_fit(ObjectFit::Contain)),
                         )
-                        .into_any_element()
-                } else {
-                    div()
-                        .id("picture-stage-frame")
-                        .w(px(draw_w))
-                        .h(px(draw_h))
-                        .rounded(radius::CARD)
-                        .overflow_hidden()
-                        .border_1()
-                        .border_color(v.ink.opacity(0.14))
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(img(image.clone()).size_full().object_fit(ObjectFit::Contain))
                         .into_any_element()
                 };
                 frame
@@ -787,6 +863,8 @@ impl Render for ImageViewer {
         };
 
         let stage_canvas = div()
+            .id("picture-stage-canvas")
+            .on_pinch(cx.listener(|this, event: &PinchEvent, window, cx| this.pinch(event, window, cx)))
             .flex_1()
             .min_h_0()
             .w_full()
@@ -866,7 +944,8 @@ impl Render for ImageViewer {
                 ))
             });
 
-        // Bottom floating dock: filmstrip pill (multi-image only) + zoom pill
+        // Bottom floating dock: the filmstrip pill (several pictures). Zoom is a pinch, a double
+        // click, or ⌘+ ⌘− ⌘0: no buttons.
         let filmstrip = multi.then(|| {
             let range = filmstrip_range(session.active, total);
             let active = session.active;
@@ -930,97 +1009,6 @@ impl Render for ImageViewer {
                 )
         });
 
-        let zoom_pill = match &item.read {
-            Read::Shown { width, height, .. } => {
-                let tiny = is_tiny(*width, *height);
-                let scale = effective_scale(session, window);
-                let pct = (scale * 100.).round() as u32;
-                let zoom_label = match session.zoom {
-                    Zoom::Fit => format!("Fit \u{00b7} {pct}%"),
-                    Zoom::Scale(_) => format!("{pct}%"),
-                };
-                let toggle_label = if tiny {
-                    match session.zoom {
-                        Zoom::Scale(s) if (s - 1.0).abs() < 0.05 => {
-                            format!("{}%", (tiny_default_scale(*width, *height) * 100.).round() as u32)
-                        }
-                        _ => "1:1".into(),
-                    }
-                } else {
-                    match session.zoom {
-                        Zoom::Fit => "100%".into(),
-                        Zoom::Scale(_) => "Fit".into(),
-                    }
-                };
-                let is_custom = matches!(session.zoom, Zoom::Scale(_));
-                Some(
-                    div()
-                        .id("picture-zoom-pill")
-                        .h(px(34.))
-                        .px(space::S2)
-                        .rounded(radius::PILL)
-                        .bg(pill_bg)
-                        .border_1()
-                        .border_color(pill_edge)
-                        .flex()
-                        .items_center()
-                        .gap(space::S1_5)
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(stage_action_btn(
-                            "picture-zoom-out",
-                            &v,
-                            IconName::Minus,
-                            "Zoom out (-)",
-                            fg_muted,
-                            cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.zoom_out(window, cx);
-                            }),
-                        ))
-                        .child(
-                            div()
-                                .debug_selector(|| "picture-zoom-label".into())
-                                .min_w(px(58.))
-                                .text_center()
-                                .text_mono(TypeSize::Caption)
-                                .text_color(fg)
-                                .child(zoom_label),
-                        )
-                        .child(stage_action_btn(
-                            "picture-zoom-in",
-                            &v,
-                            IconName::Plus,
-                            "Zoom in (+)",
-                            fg_muted,
-                            cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.zoom_in(window, cx);
-                            }),
-                        ))
-                        .child(div().w(px(1.)).h(px(14.)).bg(pill_edge))
-                        .child(
-                            div()
-                                .id("picture-zoom-toggle")
-                                .debug_selector(|| "picture-zoom-toggle".into())
-                                .px(space::S1_5)
-                                .py(px(2.))
-                                .rounded(radius::SMALL)
-                                .when(is_custom, |d| d.bg(v.ink.opacity(0.14)))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(v.ink.opacity(0.20)))
-                                .text_ui(TypeSize::Caption)
-                                .text_color(if is_custom { fg } else { fg_muted })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.toggle_zoom(cx);
-                                }))
-                                .child(toggle_label),
-                        ),
-                )
-            }
-            _ => None,
-        };
-
         let bottom_dock = div()
             .flex_none()
             .w_full()
@@ -1030,8 +1018,7 @@ impl Render for ImageViewer {
             .items_center()
             .justify_center()
             .gap(space::S3)
-            .children(filmstrip)
-            .children(zoom_pill);
+            .children(filmstrip);
 
         let overlay = div()
             .id("picture-viewer-layer")
@@ -1147,6 +1134,33 @@ fn displayed_size(width: u32, height: u32, zoom: Zoom, max_w: f32, max_h: f32) -
             let scrollable = w > max_w + 1. || h > max_h + 1.;
             (w, h, scrollable)
         }
+    }
+}
+
+/// The scale a pinch of `delta` takes a picture at `scale` to: no smaller than it fits the stage
+/// (or than 100%, for one smaller than that), no bigger than [`ZOOM_MOST`].
+fn pinched(scale: f32, delta: f32, fit: f32) -> f32 {
+    (scale * (1. + delta)).clamp(fit.min(1.), ZOOM_MOST)
+}
+
+/// Where a picture's view is scrolled to (≤ 0, as GPUI's offsets go) as it's zoomed from `old` to
+/// `new` about `pointer`: the picture's point under the pointer stays under it, and the view never
+/// scrolls past the picture's edges. `view` is the view as it was drawn, scrolled to `offset`; it
+/// stays centred in the stage, sized to the zoomed picture up to `stage`. `picture`: its size at
+/// 100%.
+fn zoom_about(pointer: Point<f32>, view: Bounds<f32>, offset: Point<f32>, old: f32, new: f32, picture: Size<f32>, stage: Size<f32>) -> Point<f32> {
+    let content = Size { width: picture.width * new, height: picture.height * new };
+    let size = Size { width: content.width.min(stage.width), height: content.height.min(stage.height) };
+    let center = Point { x: view.origin.x + view.size.width / 2., y: view.origin.y + view.size.height / 2. };
+    let origin = Point { x: center.x - size.width / 2., y: center.y - size.height / 2. };
+    let axis = |pointer: f32, old_origin: f32, old_offset: f32, origin: f32, content: f32, size: f32| {
+        // The picture's point under the pointer, at 100%; then where the view puts it now.
+        let at = (pointer - old_origin - old_offset) / old.max(f32::EPSILON);
+        (pointer - origin - at * new).clamp(-(content - size).max(0.), 0.)
+    };
+    Point {
+        x: axis(pointer.x, view.origin.x, offset.x, origin.x, content.width, size.width),
+        y: axis(pointer.y, view.origin.y, offset.y, origin.y, content.height, size.height),
     }
 }
 
@@ -1273,6 +1287,51 @@ mod tests {
         let uri = "file:///tmp/scene%20%231%3F%20100%25%20%C3%BC.png";
         assert_eq!(file_uri("/tmp/scene #1? 100% ü.png"), uri);
         assert_eq!(file_uri(uri), uri);
+    }
+
+    fn at(x: f32, y: f32) -> Point<f32> {
+        Point { x, y }
+    }
+
+    /// A 2000×1000 picture fitted to a 1000×600 stage (half size), its view at (100, 50).
+    fn fitted() -> (Bounds<f32>, Size<f32>, Size<f32>) {
+        (Bounds { origin: at(100., 50.), size: Size { width: 1000., height: 500. } }, Size { width: 2000., height: 1000. }, Size { width: 1000., height: 600. })
+    }
+
+    /// The user's (12-02): zoom by pinching, about the pointer. The picture's point under the
+    /// pointer stays under it as it's zoomed in, then out again.
+    #[test]
+    fn a_pinch_zooms_about_the_pointer() {
+        let (view, picture, stage) = fitted();
+        // At the view's centre: the picture's centre stays there, the view scrolled to it.
+        let offset = zoom_about(at(600., 300.), view, at(0., 0.), 0.5, 1., picture, stage);
+        assert_eq!(offset, at(-500., -200.));
+        // At a point off centre, the point under the pointer (the picture's 400, 200) stays put:
+        // at 100% the view is the stage, centred where the fitted view was.
+        let offset = zoom_about(at(300., 150.), view, at(0., 0.), 0.5, 1., picture, stage);
+        let view_now = Bounds { origin: at(100., 0.), size: Size { width: 1000., height: 600. } };
+        let under = |offset: Point<f32>, scale: f32| at((300. - view_now.origin.x - offset.x) / scale, (150. - view_now.origin.y - offset.y) / scale);
+        assert_eq!(under(offset, 1.), at(400., 200.));
+        // And back out to where it fits: no scroll left.
+        assert_eq!(zoom_about(at(300., 150.), view_now, offset, 1., 0.5, picture, stage), at(0., 0.));
+    }
+
+    /// Zoomed in about a corner, the view stays on the picture: never scrolled past its edges.
+    #[test]
+    fn a_pinch_never_scrolls_past_the_pictures_edges() {
+        let (view, picture, stage) = fitted();
+        assert_eq!(zoom_about(at(100., 50.), view, at(0., 0.), 0.5, 2., picture, stage), at(0., 0.), "its top left stays at the view's");
+        let corner = zoom_about(at(1100., 550.), view, at(0., 0.), 0.5, 2., picture, stage);
+        assert_eq!(corner, at(-(4000. - 1000.), -(2000. - 600.)), "its bottom right at the view's");
+    }
+
+    /// A pinch goes no smaller than the picture fits (100% for a small one) and no bigger than 800%.
+    #[test]
+    fn a_pinch_stays_between_fit_and_its_most() {
+        assert_eq!(pinched(0.5, -0.5, 0.5), 0.5);
+        assert_eq!(pinched(0.5, 0.2, 0.5), 0.6);
+        assert_eq!(pinched(7.0, 0.5, 0.5), ZOOM_MOST);
+        assert_eq!(pinched(1.2, -0.9, 3.0), 1.0, "a small picture: no smaller than 100%");
     }
 
     #[test]
