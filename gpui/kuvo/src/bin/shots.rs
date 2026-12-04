@@ -576,6 +576,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "panel-terminal-refused", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_terminal) },
     Screen { slug: "panel-new-tab", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_new_tab) },
     Screen { slug: "panel-file-markdown", width: 1600., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file_markdown) },
+    Screen { slug: "panel-file-selected", width: 1600., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file_selected) },
+    Screen { slug: "panel-file-source-selected", width: 1600., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file_source_selected) },
     Screen { slug: "panel-file-source", width: 1600., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file_source) },
     Screen { slug: "panel-file-csv", width: 1600., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file_csv) },
     Screen { slug: "panel-file-picture", width: 1600., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file_picture) },
@@ -2558,6 +2560,19 @@ fn panel_file_source(workspace: &mut Workspace, window: &mut Window, cx: &mut Co
 }
 fn panel_file_csv(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     panel_preview(workspace, "results.csv", false, window, cx);
+/// (#5302) Text selected in a file in the side panel, rendered and as its source.
+fn panel_file_selected(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    panel_preview(workspace, "guide.md", false, window, cx);
+    if let Some(file) = workspace.panel().read(cx).file() {
+        file.update(cx, |file, cx| file.select_text("The new form", "typed.", window, cx));
+    }
+}
+fn panel_file_source_selected(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    panel_preview(workspace, "guide.md", true, window, cx);
+    if let Some(file) = workspace.panel().read(cx).file() {
+        file.update(cx, |file, cx| file.select_text("fn valid", "contains('@')", window, cx));
+    }
+}
 }
 fn panel_file_picture(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     panel_preview(workspace, "hero.png", false, window, cx);

@@ -1044,6 +1044,62 @@ fn markdown_files_open_rendered_with_tables_pictures_code_and_a_remembered_sourc
     assert!(bounds(cx, "file-markdown-table").is_some(), "returning to the first tab uses the new choice");
 }
 
+/// Drags across file `file`'s text from the start of `from` to the end of the first `to` after it,
+/// as a pointer does.
+fn drag_across(cx: &mut VisualTestContext, file: &Entity<kuvo::panel::FileView>, from: &str, to: &str) {
+    let (start, end) = file.read_with(cx, |file, cx| {
+        let units = file.units(cx);
+        let unit = units.iter().find(|unit| unit.text.contains(from) && unit.text.contains(to)).unwrap_or_else(|| panic!("{from:?}…{to:?} isn't in {units:?}"));
+        let id = kuvo_ui::selection::UnitId::new("file", unit.path.as_slice());
+        let at = unit.text.find(from).unwrap();
+        let end = unit.text[at..].find(to).unwrap() + at + to.len();
+        let point = |offset: usize| file.selection().point_for(&id, offset).expect("drawn");
+        (point(at), point(end))
+    });
+    // (Just left of the first glyph: where it starts.)
+    let start = point(start.x - px(1.), start.y);
+    let modifiers = Modifiers::default();
+    cx.simulate_mouse_down(start, MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_up(end, MouseButton::Left, modifiers);
+    cx.run_until_parked();
+}
+
+fn copied(cx: &mut VisualTestContext) -> Option<String> {
+    cx.simulate_keystrokes("cmd-c");
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+/// The user's (12-01): a file opened in the side panel couldn't be selected, so nothing in it could
+/// be copied. Its text is dragged across and copied (⌘C) as a conversation's is, rendered or as
+/// code, and ⌘A takes all of it.
+#[gpui::test]
+fn a_files_text_in_the_panel_is_selected_and_copied(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let path = format!("{}/steps.md", website());
+    stand_in.put_file(&path, b"# Steps\n\nMake the request with the key below.\n\n```sh\nopenssl req -new -key server.key\n```\n".to_vec());
+    let (workspace, cx) = open(cx, stand_in, "ses_signup");
+    workspace.update_in(cx, |workspace, window, cx| workspace.preview_file(&path, window, cx));
+    cx.run_until_parked();
+    let file = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).file().expect("the file's tab"));
+    assert!(bounds(cx, "file-markdown").is_some(), "rendered");
+
+    drag_across(cx, &file, "the key", "below.");
+    assert_eq!(copied(cx).as_deref(), Some("the key below."));
+    // Its code block too.
+    drag_across(cx, &file, "openssl", "server.key");
+    assert_eq!(copied(cx).as_deref(), Some("openssl req -new -key server.key"));
+    // ⌘A: all of it.
+    cx.simulate_keystrokes("cmd-a");
+    assert_eq!(copied(cx).as_deref(), Some("Steps\n\nMake the request with the key below.\n\nopenssl req -new -key server.key"));
+
+    // As its source, a file of code.
+    click(cx, "file-source");
+    assert!(bounds(cx, "file-source-view").is_some());
+    drag_across(cx, &file, "```sh", "openssl req");
+    assert_eq!(copied(cx).as_deref(), Some("```sh\nopenssl req"));
+}
+
 fn preview_png() -> Vec<u8> {
     let mut png = std::io::Cursor::new(Vec::new());
     image::DynamicImage::new_rgb8(40, 30).write_to(&mut png, image::ImageFormat::Png).unwrap();
