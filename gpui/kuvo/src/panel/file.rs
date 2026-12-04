@@ -1,24 +1,30 @@
 //! A read-only file tab: previews from its owning computer, using the same drawing as the
-//! conversation. Its folder's files can be shown or hidden beside it.
+//! conversation. Its folder's files can be shown or hidden beside it. Its text is selected and
+//! copied as a conversation's is: a drag, double and triple click, ⌘A, ⌘C and a right-click's Copy.
 
 use std::{rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, StyledImage as _, Subscription, Task, Window, ObjectFit, div, img, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::BoxClient;
 use kuvo_ui::code_block::CodeBlock;
+use kuvo_ui::menu::{Menu, MenuEntry};
+use kuvo_ui::selection::{self, Lead, SelectionState, Unit, UnitId};
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize, theme::{radius, space}};
 
 use super::files::{FilesView, Shown};
 use super::file_preview::{self, Drawing, Kind, Preview};
 use crate::pictures::Read;
-use kuvo_ui::markdown::Markdown;
+use kuvo_ui::markdown::{self, Markdown, Selectable};
 use super::{Load, Place};
 
 /// The tree's width beside a file.
 pub const TREE_WIDTH: gpui::Pixels = px(220.);
+
+/// The one row a file's text is selected in.
+const ROW: &str = "file";
 
 pub struct FileView {
     client: BoxClient,
@@ -36,6 +42,10 @@ pub struct FileView {
     /// The editor a file opens in (Your settings › General), where it's on this Mac.
     editor: Option<crate::yours::editors::Editor>,
     focus: FocusHandle,
+    /// Its text's selection, and what takes the keyboard when it's selected in.
+    selection: SelectionState,
+    text_focus: FocusHandle,
+    scroll: gpui::ScrollHandle,
     _yours: Subscription,
 }
 
@@ -48,11 +58,74 @@ impl FileView {
         });
         let editor = if client.here() { crate::yours::editors::picked(cx) } else { None };
         let kind = Kind::of(&path);
-        FileView { client, live, path, place: None, on_screen: false, preview: None, kind, refresh: None, open_error: None, tree, tree_shown: true, editor, focus: cx.focus_handle(), _yours: yours }
+        let selection = SelectionState::new();
+        selection.set_rows([ROW]);
+        FileView {
+            client, live, path, place: None, on_screen: false, preview: None, kind, refresh: None, open_error: None, tree, tree_shown: true, editor,
+            focus: cx.focus_handle(), selection, text_focus: cx.focus_handle(), scroll: gpui::ScrollHandle::new(), _yours: yours,
+        }
     }
 
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    pub fn selection(&self) -> &SelectionState {
+        &self.selection
+    }
+
+    /// The text shown, as copying sees it: the rendered Markdown or table's paragraphs and cells, or
+    /// the file's text (its source, its code, its JSON).
+    pub fn units(&self, cx: &App) -> Vec<Unit> {
+        let Some(preview) = self.preview.as_ref() else { return Vec::new() };
+        let source = self.source(cx);
+        match &preview.drawing {
+            Drawing::Markdown { blocks, .. } | Drawing::Table(blocks) if !source => markdown::block_units(blocks, &[]),
+            Drawing::Json(text) if !source => vec![Unit::new(&[0], text.trim_end_matches('\n'), Lead::Paragraph)],
+            Drawing::Picture(_) | Drawing::Pdf(_) | Drawing::Unknown => Vec::new(),
+            _ => vec![Unit::new(&[0], preview.cut.trim_end_matches('\n'), Lead::Paragraph)],
+        }
+    }
+
+    /// What's selected, as it's copied.
+    pub fn selected_text(&self, cx: &App) -> String {
+        let Some((start, end)) = self.selection.range() else { return String::new() };
+        selection::copy_text(&self.selection.order(), [(SharedString::from(ROW), self.units(cx))], &start, &end)
+    }
+
+    /// Selects from the first `from` to the end of the first `to` after it (for tests and shots).
+    pub fn select_text(&mut self, from: &str, to: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let found = self.selection.select_text(&[(SharedString::from(ROW), self.units(cx))], from, to);
+        window.focus(&self.text_focus, cx);
+        cx.notify();
+        found
+    }
+
+    fn copy(&mut self, _: &selection::Copy, _: &mut Window, cx: &mut Context<Self>) {
+        selection::copy_to_clipboard(self.selected_text(cx), cx);
+    }
+
+    fn select_all(&mut self, _: &selection::SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.units(cx).is_empty() {
+            self.selection.select_all(ROW, ROW);
+            cx.notify();
+        }
+    }
+
+    /// What a right-click on its text offers: Copy and Select All.
+    fn text_menu(view: &Entity<FileView>, cx: &mut App) -> Entity<Menu> {
+        let has_selection = !view.read(cx).selection.is_empty();
+        let (copy_view, all_view) = (view.clone(), view.clone());
+        cx.new(|cx| {
+            Menu::new(cx)
+                .entry(MenuEntry::new("Copy").shortcut(selection::COPY_KEYS).disabled(!has_selection).on_select(move |_, cx| {
+                    let text = copy_view.read(cx).selected_text(cx);
+                    selection::copy_to_clipboard(text, cx);
+                }))
+                .entry(MenuEntry::new("Select All").shortcut(selection::SELECT_ALL_KEYS).on_select(move |window, cx| {
+                    all_view.update(cx, |this, cx| this.select_all(&selection::SelectAll, window, cx));
+                }))
+        })
     }
 
     pub fn read(&self) -> &Load<Shown> {
@@ -295,12 +368,12 @@ impl FileView {
                     }
                 });
                 div().id("file-markdown").debug_selector(|| "file-markdown".into()).min_w_0().p(space::S4)
-                    .child(Markdown::from_blocks("file-markdown", blocks.clone()).pictures(draw).wrap_code().wide_tables()).into_any_element()
+                    .child(Markdown::from_blocks("file-markdown", blocks.clone()).pictures(draw).wrap_code().wide_tables().selectable(Selectable::new(self.selection.clone(), ROW, &[]))).into_any_element()
             }
             Drawing::Table(blocks) if !source => div().id("file-table").debug_selector(|| "file-table".into()).min_w_0().p(space::S3)
-                .child(Markdown::from_blocks("file-table", blocks.clone()).wide_tables()).into_any_element(),
+                .child(Markdown::from_blocks("file-table", blocks.clone()).wide_tables().selectable(Selectable::new(self.selection.clone(), ROW, &[]))).into_any_element(),
             Drawing::Json(text) if !source => div().id("file-json").debug_selector(|| "file-json".into()).min_w_0()
-                .child(CodeBlock::new("file-json", text.clone()).language("json").flush().wrap(true)).into_any_element(),
+                .child(CodeBlock::new("file-json", text.clone()).language("json").flush().wrap(true).selectable(Some((self.selection.clone(), UnitId::new(ROW, &[0]))))).into_any_element(),
             Drawing::Picture(Read::Shown { thumb, width, height, .. }) => div().id("file-picture").debug_selector(|| "file-picture".into())
                 .flex().flex_col().items_center().gap(space::S3).p(space::S4)
                 .child(div().w_full().max_w(px(*width as f32)).aspect_ratio(*width as f32 / *height as f32).max_h(px(520.))
@@ -332,14 +405,22 @@ impl FileView {
                     _ => "",
                 };
                 div().id("file-source-view").debug_selector(|| "file-source-view".into()).min_w_0()
-                    .child(CodeBlock::new("file-code", preview.cut.clone()).language(language.to_owned()).line_numbers(true).flush()).into_any_element()
+                    .child(CodeBlock::new("file-code", preview.cut.clone()).language(language.to_owned()).line_numbers(true).flush().selectable(Some((self.selection.clone(), UnitId::new(ROW, &[0]))))).into_any_element()
             }
         };
-        div().id("file-scroll").debug_selector(|| "file-viewer".into()).flex().flex_col().flex_1().min_h_0().min_w_0().overflow_y_scroll()
+        let scrolled = div().id("file-scroll").debug_selector(|| "file-viewer".into()).flex().flex_col().size_full().min_h_0().min_w_0().overflow_y_scroll().track_scroll(&self.scroll)
             .when(capped, |d| d.child(div().id("file-capped").debug_selector(|| "file-capped".into())
                 .px(space::S4).py(space::S2).text_ui(TypeSize::Caption).text_color(c.text_muted)
                 .child("This file is too large to show in full.")))
-            .child(body).into_any_element()
+            .child(body);
+        // Selected in as a conversation is: held past its top or bottom, it scrolls on.
+        let scroll = self.scroll.clone();
+        div().flex().flex_col().flex_1().min_h_0().min_w_0()
+            .child(crate::composer::dock::transcript("file-text-menu", &self.selection, &self.text_focus, scrolled, move |by| {
+                let (at, most) = (scroll.offset(), scroll.max_offset());
+                scroll.set_offset(gpui::point(at.x, (at.y - by).clamp(-most.y, px(0.))));
+            }, cx))
+            .into_any_element()
     }
 }
 
@@ -381,5 +462,23 @@ impl Render for FileView {
                         )
                     }),
             )
+    }
+}
+
+impl crate::composer::dock::Transcript for FileView {
+    fn selection(&self) -> &SelectionState {
+        &self.selection
+    }
+
+    fn copy(&mut self, action: &selection::Copy, window: &mut Window, cx: &mut Context<Self>) {
+        FileView::copy(self, action, window, cx)
+    }
+
+    fn select_all(&mut self, action: &selection::SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+        FileView::select_all(self, action, window, cx)
+    }
+
+    fn menu(view: &Entity<Self>, _: &mut Window, cx: &mut App) -> Entity<Menu> {
+        FileView::text_menu(view, cx)
     }
 }

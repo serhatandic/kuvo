@@ -617,6 +617,15 @@ pub fn units(source: &str, base: &[u32]) -> Vec<Unit> {
     out
 }
 
+/// The selectable text of `blocks` already parsed, as [`Markdown::from_blocks`] draws them with
+/// `base`: [`units`], for a file shown from its blocks.
+pub fn block_units(blocks: &[Block], base: &[u32]) -> Vec<Unit> {
+    let mut out = Vec::new();
+    let mut path: Vec<u32> = base.to_vec();
+    collect(blocks, &mut path, Lead::Paragraph, Lead::Paragraph, 0, &mut out);
+    out
+}
+
 /// `blocks`' units: the first block joins with `first`, the rest with `rest`; lists in them are
 /// nested `depth` deep.
 fn collect(blocks: &[Block], path: &mut Vec<u32>, first: Lead, rest: Lead, depth: usize, out: &mut Vec<Unit>) {
