@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Vault settings describe copying SSH public keys, checking pasted private keys and bringing over earlier saved passwords. A browser save prompt can remember never to offer saving on that site.
+
 - Agents’ help follows the current Computers buttons for adding, handing over the main role and unlinking computers.
 
 - The new-session view no longer has a dotted background, so Settings › Appearance has no Dotted background switch either.
