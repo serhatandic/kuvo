@@ -295,7 +295,11 @@ pub enum Content {
     /// none for any other step, and from a box that names none. `answered`: the session an
     /// `answer_ask` step answered, as its box names it (`answeredSession`), likewise. `sent`: how a
     /// `send_message` step went, as its box words it (`sendResult`); none from a box before it did.
-    Tool { id: String, name: String, state: Value, title: Option<String>, doing: Option<String>, failure: Option<Failure>, started: Option<StartedSession>, answered: Option<StartedSession>, sent: Option<SendResult> },
+    /// `reply`: the answer an old `send_message` step waited for, as its box names it (`sendReply`).
+    /// `wake_at`: when a wake-up a `schedule_wake_up` step scheduled is due, in milliseconds since
+    /// the epoch, as its box says it (`wakeAt`). Each none for any other step, and from a box
+    /// before it said it.
+    Tool { id: String, name: String, state: Value, title: Option<String>, doing: Option<String>, failure: Option<Failure>, started: Option<StartedSession>, answered: Option<StartedSession>, sent: Option<SendResult>, reply: Option<SendReply>, wake_at: Option<i64> },
     Other { kind: String, raw: Value },
 }
 
@@ -311,6 +315,14 @@ pub struct SendResult {
     pub outcome: SendOutcome,
     pub target: String,
     pub words: String,
+}
+
+/// The answer a message waited for, from a release when `send_message` could wait (PROTOCOL.md,
+/// "Tool steps"): who answered, and what they wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SendReply {
+    pub from: String,
+    pub text: String,
 }
 
 /// What came of a message sent: `refused`, nothing was sent (the call was wrong); `sent`,
@@ -381,6 +393,8 @@ impl<'de> Deserialize<'de> for Content {
                 started: named_session(&raw, "startedSession"),
                 answered: named_session(&raw, "answeredSession"),
                 sent: raw.get("sendResult").cloned().and_then(|sent| serde_json::from_value::<SendResult>(sent).ok()),
+                reply: raw.get("sendReply").cloned().and_then(|reply| serde_json::from_value::<SendReply>(reply).ok()).filter(|reply| !reply.text.trim().is_empty()),
+                wake_at: raw.get("wakeAt").and_then(Value::as_i64).filter(|at| *at > 0),
             },
             _ => Content::Other { kind, raw },
         })
@@ -810,7 +824,7 @@ impl Conversation {
                 *previous = name.to_owned();
             } else {
                 step.content.push(Content::Tool {
-                    id: id.to_owned(), name: name.to_owned(), state: serde_json::json!({ "status": "streaming", "input": "" }), title: None, doing: None, failure: None, started: None, answered: None, sent: None,
+                    id: id.to_owned(), name: name.to_owned(), state: serde_json::json!({ "status": "streaming", "input": "" }), title: None, doing: None, failure: None, started: None, answered: None, sent: None, reply: None, wake_at: None,
                 });
             }
             return Applied::Changed;

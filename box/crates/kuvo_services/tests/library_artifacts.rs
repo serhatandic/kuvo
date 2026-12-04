@@ -1223,6 +1223,8 @@ async fn outputs_list_a_file_reached_two_ways_once() {
     assert_eq!(paths, vec![project.join("a.png").to_string_lossy(), project.join("b.png").to_string_lossy()]);
     assert_eq!(value["total"], 2);
     assert_eq!(value["imageTotal"], 2);
+    // Each row says the shelf it goes on, so a client files it as told (#5196).
+    assert!(value["artifacts"].as_array().unwrap().iter().all(|row| row["shelf"] == "images"), "{value}");
     let picture_route = "kuvo/setup/outputs?session=ses_code&kind=picture&limit=1";
     let (_, first, _) = call_route(&dispatcher, Method::GET, picture_route, None).await;
     assert_eq!(first["total"], 2);

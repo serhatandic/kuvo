@@ -3210,30 +3210,16 @@ fn format_uptime(started_ms: f64, now_ms: f64) -> Option<String> {
     }
 }
 
-/// Classifies an output artifact into a user-facing kind for kind-filtered "+N more" drill-downs.
+/// The Outputs shelf an output goes on, for kind-filtered "+N more" drill-downs: as its box files
+/// it (`shelf`); from a box before it did, by its kind alone, never by its name.
 pub fn output_kind(artifact: &Artifact) -> OutputKind {
-    if artifact.kind == "image" || crate::image_viewer::is_image_path(&artifact.name) {
-        return OutputKind::Images;
-    }
-    let ext = artifact
-        .name
-        .rsplit('.')
-        .next()
-        .filter(|e| *e != artifact.name)
-        .map(|e| e.to_ascii_lowercase());
-    match ext.as_deref() {
-        Some("csv" | "tsv" | "xlsx" | "xls" | "parquet" | "sql" | "sqlite" | "db" | "ndjson") => {
-            OutputKind::Data
-        }
-        Some(
-            "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "java" | "kt"
-            | "swift" | "c" | "h" | "cpp" | "hpp" | "cs" | "rb" | "php" | "sh" | "zsh" | "bash"
-            | "json" | "toml" | "yaml" | "yml" | "xml" | "css" | "scss" | "less",
-        ) => OutputKind::Code,
-        Some("md" | "markdown" | "txt" | "pdf" | "doc" | "docx" | "rtf" | "html" | "htm" | "org" | "rst") => {
-            OutputKind::Docs
-        }
+    match artifact.shelf.as_deref() {
+        Some("images") => OutputKind::Images,
+        Some("data") => OutputKind::Data,
+        Some("code") => OutputKind::Code,
+        Some("docs") => OutputKind::Docs,
         _ => match artifact.kind.as_str() {
+            "image" => OutputKind::Images,
             "code" => OutputKind::Code,
             "download" => OutputKind::Data,
             _ => OutputKind::Docs,
@@ -3581,6 +3567,29 @@ mod tests {
     use super::*;
     use crate::stand_in::{Replies, StandIn};
     use serde_json::json;
+
+    /// An output goes on the shelf its box files it on (#5196); from a box before it did, by its
+    /// kind alone, never guessed from its name.
+    #[test]
+    fn an_output_goes_on_the_shelf_its_box_says() {
+        let output = |kind: &str, name: &str, shelf: Option<&str>| {
+            let mut row = json!({ "id": "o1", "path": format!("/tmp/{name}"), "name": name, "kind": kind, "type": "text/plain", "latest": { "n": 1 } });
+            if let Some(shelf) = shelf {
+                row["shelf"] = json!(shelf);
+            }
+            output_kind(&serde_json::from_value::<Artifact>(row).unwrap())
+        };
+        assert_eq!(output("document", "sales.csv", Some("data")), OutputKind::Data);
+        assert_eq!(output("file", "main.rs", Some("code")), OutputKind::Code);
+        assert_eq!(output("download", "shot.png", Some("images")), OutputKind::Images);
+        assert_eq!(output("code", "notes.md", Some("docs")), OutputKind::Docs);
+        // A box before it filed them: by its kind alone.
+        assert_eq!(output("document", "sales.csv", None), OutputKind::Docs);
+        assert_eq!(output("file", "shot.png", None), OutputKind::Docs);
+        assert_eq!(output("image", "shot", None), OutputKind::Images);
+        assert_eq!(output("code", "Makefile", None), OutputKind::Code);
+        assert_eq!(output("download", "bundle.zip", None), OutputKind::Data);
+    }
 
     #[gpui::test]
     fn failed_activity_is_last_known_and_work_retries_the_same_timestamp(cx: &mut gpui::TestAppContext) {

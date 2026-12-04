@@ -1735,9 +1735,12 @@ impl Composer {
 
     /// The one quiet line while its computer isn't answering.
     fn unanswered_words(&self) -> String {
-        let name = self.delivery_box.as_ref().map_or(&self.client, |delivery| &delivery.client).describe();
-        let name = if name == "this Mac" { "This Mac".to_owned() } else { name };
-        format!("{name} isn’t answering · your messages will go when it’s back")
+        format!("{} isn’t answering · your messages will go when it’s back", self.delivery_place())
+    }
+
+    /// The computer a draft goes to, as a sentence starts with it ("This Mac", or its name).
+    fn delivery_place(&self) -> String {
+        place_words(&self.delivery_box.as_ref().map_or(&self.client, |delivery| &delivery.client).describe())
     }
 
     /// The way to its box didn't answer: it stays on its way (Edit and Remove meanwhile), the ones
@@ -1815,6 +1818,7 @@ impl Composer {
             return;
         }
         let client = self.delivery_box.as_ref().map_or(&self.client, |delivery| &delivery.client).clone();
+        let place = self.delivery_place();
         self.tasks.push(cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let mut wait = RETRY_FIRST;
@@ -1829,8 +1833,7 @@ impl Composer {
                     Ok(receipt) if receipt.status == DraftReceiptStatus::Committed => None,
                     Ok(receipt) if receipt.status == DraftReceiptStatus::Interrupted =>
                         Some(receipt.message.unwrap_or_else(|| "Check the conversation before sending this draft again.".into())),
-                    Err(error) if error.status() == Some(404) =>
-                        Some("The Box no longer has this draft’s receipt. Check the conversation before sending again.".into()),
+                    Err(error) if error.status() == Some(404) => Some(receipt_gone_words(&place)),
                     _ => {
                         wait = (wait * 2).min(RETRY_MOST);
                         continue;
@@ -3494,9 +3497,35 @@ impl Composer {
     }
 }
 
+/// A computer as a sentence starts with it: this one in plain words ("This Mac" on a Mac, "This
+/// computer" elsewhere), another by its name.
+fn place_words(described: &str) -> String {
+    match described {
+        "this Mac" if cfg!(target_os = "macos") => "This Mac".to_owned(),
+        "this Mac" | "this computer" => "This computer".to_owned(),
+        name => name.to_owned(),
+    }
+}
+
+/// A draft's receipt its computer no longer keeps, naming that computer (`place`, as a sentence
+/// starts with it).
+fn receipt_gone_words(place: &str) -> String {
+    format!("{place} no longer has this draft’s receipt. Check the conversation before sending again.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A lost receipt names the computer in plain words, never "the Box" (#5196).
+    #[test]
+    fn a_lost_receipt_names_its_computer() {
+        let here = if cfg!(target_os = "macos") { "This Mac" } else { "This computer" };
+        let words = receipt_gone_words(&place_words("this Mac"));
+        assert!(words.starts_with(&format!("{here} no longer has this draft’s receipt.")), "{words}");
+        let there = receipt_gone_words(&place_words("Studio"));
+        assert!(there.starts_with("Studio no longer has") && !there.to_lowercase().contains("box"), "{there}");
+    }
 
     #[test]
     fn full_access_confirmation_describes_what_runs_and_when_it_asks() {
