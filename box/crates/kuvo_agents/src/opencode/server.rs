@@ -262,10 +262,10 @@ impl Process {
         }
     }
 
-    fn alive(&self) -> bool {
+    fn confirmed_dead(&self) -> bool {
         match self {
-            Self::Spawned(child) => child.has_exited().is_ok_and(|exited| !exited),
-            Self::Adopted(child) => child.identity().state() == ProcessState::Live,
+            Self::Spawned(child) => child.has_exited().is_ok_and(|exited| exited),
+            Self::Adopted(child) => child.identity().state() == ProcessState::Stale,
         }
     }
 
@@ -384,6 +384,15 @@ impl Use {
 
     pub fn server(&self) -> &Server {
         &self.server
+    }
+
+    /// A failed admission request is a process loss only if its server is actually gone.
+    pub(super) async fn process_gone(&self) -> bool {
+        let state = self.server.0.state.lock().await;
+        match state.running.as_ref() {
+            Some(running) if running.record == self.record => running.process.confirmed_dead(),
+            _ => self.record.identity().state() == ProcessState::Stale,
+        }
     }
 
     /// Its calls, for what lives as long as this use is held.
@@ -658,16 +667,10 @@ impl Inner {
     /// it doesn't.
     async fn adopt(self: &Arc<Self>, state: &mut State) {
         if let Some(running) = &state.running {
-            if running.process.alive() {
+            if !running.process.confirmed_dead() {
                 return;
             }
-            let _ = fs::remove_file(self.record_file());
-            if let Some(running) = state.running.take() {
-                #[cfg(unix)]
-                retire_ssh(&self.root, &running.record);
-                running.feed.abort();
-            }
-            let _ = self.events.send(Arc::new(Event::own(Kind::Exited)));
+            self.forget_exited(state);
         }
         let Ok(bytes) = fs::read(self.record_file()) else {
             return;
@@ -1002,7 +1005,11 @@ impl Inner {
             crate::program_updates::retire_opencode_releases(&self.root);
         }
         let _ = fs::remove_file(self.record_file());
-        let _ = self.events.send(Arc::new(Event::own(Kind::Exited)));
+        let mut event = Event::own(Kind::Exited);
+        // This is an explicit server stop (normally only when idle). The active
+        // listener, if one remains during shutdown, must not start it again.
+        event.data = serde_json::json!({"intentional": true});
+        let _ = self.events.send(Arc::new(event));
     }
 
     /// A request to one of its routes, as every one to it is made: its address and password.
@@ -1050,6 +1057,17 @@ impl Inner {
         Ok(value)
     }
 
+    /// Release a confirmed dead process and notify its turns before a new process can start.
+    fn forget_exited(&self, state: &mut State) {
+        let _ = fs::remove_file(self.record_file());
+        if let Some(running) = state.running.take() {
+            #[cfg(unix)]
+            retire_ssh(&self.root, &running.record);
+            running.feed.abort();
+        }
+        let _ = self.events.send(Arc::new(Event::own(Kind::Exited)));
+    }
+
     /// Its events, read for as long as it runs, again after a drop.
     fn follow(self: Arc<Self>, record: Record) -> tokio::task::AbortHandle {
         tokio::spawn(async move {
@@ -1075,6 +1093,20 @@ impl Inner {
                                 let _ = self.events.send(Arc::new(event));
                             }
                         }
+                    }
+                }
+                // A crashed server has no reconnect event. Check the owned process rather
+                // than treating a temporary feed/network drop as a stopped conversation.
+                {
+                    let mut state = self.state.lock().await;
+                    match state.running.as_ref() {
+                        Some(running) if running.record == record => {
+                            if running.process.confirmed_dead() {
+                                self.forget_exited(&mut state);
+                                return;
+                            }
+                        }
+                        _ => return,
                     }
                 }
                 first = false;

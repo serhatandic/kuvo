@@ -31,6 +31,12 @@ struct Task {
     tool_use: Option<String>,
     since: u64,
     order: Option<WorkOrder>,
+    #[serde(default)]
+    backgrounded: bool,
+    #[serde(default)]
+    notified: bool,
+    #[serde(default)]
+    stopping: bool,
     /// Its id in the bar, for a command.
     shell: Option<String>,
     output_file: Option<String>,
@@ -45,6 +51,31 @@ struct Known {
     live: HashSet<String>,
     /// Each Bash call's command, by its call.
     commands: HashMap<String, String>,
+    /// A completed task still holds its conversation until the next turn ends.
+    #[serde(default)]
+    completing: HashMap<String, Completion>,
+}
+
+/// Kept until a turn has acted on the completion; the holder also keeps these facts across
+/// a resident reconnect between the task ending and the turn being admitted.
+#[derive(Clone, Deserialize, Serialize)]
+pub(super) struct Completion {
+    helper: Helper,
+    pub sequence: u64,
+    pub text: String,
+    pub message: Value,
+    #[serde(default)]
+    pub handling: bool,
+}
+
+/// First frame needed to recover a background completion that has not ended its turn.
+pub(super) fn completion_replay(saved: &Value) -> Option<u64> {
+    let known = serde_json::from_value::<Known>(saved.clone()).ok()?;
+    known
+        .completing
+        .values()
+        .map(|completion| completion.sequence.saturating_sub(1))
+        .min()
 }
 
 /// One Claude Code's tasks, for its conversation.
@@ -74,19 +105,38 @@ impl Tasks {
 
     /// Commands or tasks it keeps going: closing it would end them.
     pub fn keeps_working(&self) -> bool {
-        !self.known().live.is_empty()
+        let known = self.known();
+        !known.live.is_empty() || !known.completing.is_empty()
+    }
+
+    pub fn live_ids(&self) -> HashSet<String> {
+        let known = self.known();
+        known
+            .live
+            .iter()
+            .chain(known.completing.keys())
+            .cloned()
+            .collect()
     }
 
     pub fn snapshot(&self) -> Value {
         let known = self.known();
-        if known.live.is_empty() {
+        if known.live.is_empty() && known.completing.is_empty() {
             return Value::Null;
         }
         let tasks: HashMap<_, _> = known
             .tasks
             .iter()
-            .filter(|(id, _)| known.live.contains(*id))
-            .map(|(id, task)| (id.clone(), task.clone()))
+            .filter(|(id, _)| known.live.contains(*id) || known.completing.contains_key(*id))
+            .map(|(id, task)| {
+                let mut task = task.clone();
+                if !known.live.contains(id) {
+                    // Older readers restore every saved shell; a completed task only needs its
+                    // description for a late notification, never a shell to restore.
+                    task.shell = None;
+                }
+                (id.clone(), task)
+            })
             .collect();
         let commands = tasks
             .values()
@@ -101,7 +151,8 @@ impl Tasks {
         json!(Known {
             tasks,
             live: known.live.clone(),
-            commands
+            commands,
+            completing: known.completing.clone(),
         })
     }
 
@@ -115,6 +166,7 @@ impl Tasks {
             known
                 .tasks
                 .iter()
+                .filter(|(id, _)| known.live.contains(*id))
                 .filter_map(|(id, task)| {
                     let shell = task.shell.clone()?;
                     Some((
@@ -236,6 +288,12 @@ impl Tasks {
                 id.clone(),
                 Task {
                     kind,
+                    backgrounded: message["is_backgrounded"]
+                        .as_bool()
+                        .unwrap_or(was.backgrounded)
+                        && message["ambient"] != true,
+                    notified: false,
+                    stopping: false,
                     description: message["description"]
                         .as_str()
                         .map_or(was.description.clone(), str::to_owned),
@@ -256,7 +314,11 @@ impl Tasks {
 
     fn updated(&self, message: &Value) {
         if message["patch"]["is_backgrounded"] == true {
-            self.shell_for(&string(&message["task_id"]));
+            let id = string(&message["task_id"]);
+            if let Some(task) = self.known().tasks.get_mut(&id) {
+                task.backgrounded = true;
+            }
+            self.shell_for(&id);
         }
     }
 
@@ -268,6 +330,7 @@ impl Tasks {
             let Some(task) = known.tasks.get_mut(&id) else {
                 return;
             };
+            task.notified = true;
             if let Some(file) = message["output_file"].as_str() {
                 task.output_file = Some(file.to_owned());
             }
@@ -278,6 +341,142 @@ impl Tasks {
             let exit = exit_code(summary).or((message["status"] == "completed").then_some(0));
             self.background.end(&shell, exit);
         }
+    }
+
+    /// A task may disappear from Claude Code's live list before it reports the completion.
+    /// Reserve the follow-up now; use the exact notification if it arrives, or these facts
+    /// if this CLI never reports one. The native child lane itself holds subagents until their
+    /// notification, so an omitted child needs no separate reservation here.
+    pub fn disappeared(&self, message: &Value) -> Vec<Value> {
+        if message["subtype"] != "background_tasks_changed" {
+            return Vec::new();
+        }
+        let Some(listed) = message["tasks"].as_array() else {
+            return Vec::new();
+        };
+        let live: HashSet<_> = listed
+            .iter()
+            .filter_map(|task| task["task_id"].as_str())
+            .collect();
+        let known = self.known();
+        let mut gone = Vec::new();
+        for id in &known.live {
+            let Some(task) = known.tasks.get(id) else {
+                continue;
+            };
+            if live.contains(id.as_str())
+                || task.notified
+                || task.stopping
+                || task.kind == "local_agent"
+            {
+                continue;
+            }
+            gone.push(json!({
+                "type":"system", "subtype":"task_notification", "task_id":id,
+                "task_type":task.kind, "tool_use_id":task.tool_use,
+                "summary":format!("Claude Code no longer lists this background task as running: {}", task.description),
+            }));
+        }
+        gone.sort_by(|a, b| a["task_id"].as_str().cmp(&b["task_id"].as_str()));
+        gone
+    }
+
+    pub fn mark_stopping(&self, id: &str, stopping: bool) {
+        if let Some(task) = self.known().tasks.get_mut(id) {
+            task.stopping = stopping;
+        }
+    }
+
+    /// Before removing a native command or subagent, retain its place in the work list until
+    /// its completion has been handled. The watcher must never see idle in this gap.
+    pub fn keep_completion(
+        &self,
+        sequence: u64,
+        message: &Value,
+        background_child: bool,
+    ) -> Option<String> {
+        if message["subtype"] != "task_notification" {
+            return None;
+        }
+        let id = message["task_id"].as_str()?;
+        let text = self.ended(message)?;
+        {
+            let mut known = self.known();
+            let task = known.tasks.get(id)?;
+            if task.notified
+                || task.stopping
+                || !(task.backgrounded
+                    || background_child
+                    || task.shell.is_some()
+                    || known.live.contains(id))
+            {
+                return None;
+            }
+            let helper = Helper {
+                id: id.into(),
+                since: task.since,
+                order: task.order.clone(),
+            };
+            if let Some(completion) = known.completing.get_mut(id) {
+                completion.message = message.clone();
+                completion.text = text.clone();
+            } else {
+                known.completing.insert(
+                    id.into(),
+                    Completion {
+                        helper,
+                        sequence,
+                        text: text.clone(),
+                        message: message.clone(),
+                        handling: false,
+                    },
+                );
+            }
+        }
+        self.tell_tasks();
+        Some(text)
+    }
+
+    pub fn completion_reserved(&self, id: &str) -> bool {
+        self.known().completing.contains_key(id)
+    }
+
+    pub fn completing(&self) -> Vec<Completion> {
+        let mut completing: Vec<_> = self.known().completing.values().cloned().collect();
+        completing.sort_by_key(|completion| completion.sequence);
+        completing
+    }
+
+    pub fn resume_from(&self, id: &str, sequence: u64) {
+        if let Some(completion) = self.known().completing.get_mut(id) {
+            completion.sequence = sequence;
+        }
+    }
+
+    pub fn mark_pending(&self, id: &str) {
+        if let Some(completion) = self.known().completing.get_mut(id) {
+            completion.handling = false;
+        }
+    }
+
+    pub fn mark_handling(&self, id: &str) {
+        if let Some(completion) = self.known().completing.get_mut(id) {
+            completion.handling = true;
+        }
+    }
+
+    pub fn finish_completion(&self, id: &str) {
+        self.known().completing.remove(id);
+        self.tell_tasks();
+    }
+
+    pub fn finish_completions(&self) {
+        self.finish_completions_except(&HashSet::new());
+    }
+
+    pub fn finish_completions_except(&self, pending: &HashSet<String>) {
+        self.known().completing.retain(|id, _| pending.contains(id));
+        self.tell_tasks();
     }
 
     /// What the conversation says of a task that ended (its `task_notification`), for a turn
@@ -316,6 +515,7 @@ impl Tasks {
                 known.tasks.insert(
                     id,
                     Task {
+                        backgrounded: true,
                         kind: task["task_type"]
                             .as_str()
                             .map_or(was.kind.clone(), str::to_owned),
@@ -406,7 +606,16 @@ impl Tasks {
     }
 
     fn tell_tasks(&self) {
-        self.background.set_tasks(&self.session, self.helpers());
+        let mut helpers = self.helpers();
+        helpers.extend(
+            self.known()
+                .completing
+                .values()
+                .map(|completion| completion.helper.clone()),
+        );
+        helpers.sort_by(|a, b| a.since.cmp(&b.since).then_with(|| a.id.cmp(&b.id)));
+        helpers.dedup_by(|a, b| a.id == b.id);
+        self.background.set_tasks(&self.session, helpers);
     }
 
     /// Claude Code stopped (or crashed): what it left running went with it.
@@ -414,6 +623,7 @@ impl Tasks {
         let shells: Vec<String> = {
             let mut known = self.known();
             known.live.clear();
+            known.completing.clear();
             known
                 .tasks
                 .values()
@@ -488,9 +698,27 @@ impl CommandSource for ClaudeCommand {
 
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            if let Some(task) = self
+                .known
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .tasks
+                .get_mut(&self.task)
+            {
+                task.stopping = true;
+            }
             let request = json!({"subtype":"stop_task","task_id":self.task});
             if self.calls.call(request).await.is_err() {
                 // Claude Code is gone, and the command with it.
+                if let Some(task) = self
+                    .known
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .tasks
+                    .get_mut(&self.task)
+                {
+                    task.stopping = false;
+                }
                 let known = self.task();
                 if let Some(shell) = known.and_then(|task| task.shell) {
                     self.background.end(&shell, None);

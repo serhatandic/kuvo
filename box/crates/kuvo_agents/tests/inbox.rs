@@ -1693,3 +1693,118 @@ async fn a_helper_started_after_the_archive_decision_keeps_its_parent() {
         .get("metadata").and_then(|m| m.get("kuvo.archived")), Some(&json!(true)));
     case.release(Outcome::Succeeded);
 }
+
+#[tokio::test]
+async fn agent_exit_resumes_the_same_turn_before_the_waiting_message() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_agentexit");
+    case.with(|script| script.mode = Mode::Works);
+    case.send(&id, "original work", Delivery::Queue).await;
+    until("the original turn", || case.runs().len() == 1).await;
+    case.send(&id, "next message", Delivery::Queue).await;
+
+    case.release(Outcome::AgentExited(None));
+    until("the interrupted turn starts again", || case.runs().len() == 2).await;
+    assert!(case.runs()[1].contains("interrupted"), "{:?}", case.runs());
+    assert!(case.idles(&id).await.is_empty());
+    assert!(case.runs.running().contains(&id));
+    assert_eq!(case.inbox(&id).await.len(), 1);
+
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 2).await;
+    assert_eq!(case.runs()[2], "next message");
+    assert!(case.idles(&id).await.iter().all(|row| row["outcome"] == "succeeded"));
+}
+
+#[tokio::test]
+async fn agent_exit_recovery_can_be_stopped_before_it_reopens() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_exitstop");
+    case.with(|script| script.mode = Mode::Works);
+    case.send(&id, "original work", Delivery::Queue).await;
+    until("the original turn", || case.runs().len() == 1).await;
+    case.send(&id, "next message", Delivery::Queue).await;
+    case.with(|script| script.opening = Some(Arc::new(Notify::new())));
+    case.release(Outcome::AgentExited(None));
+    // The recovery notice is saved before the restart delay. Stop while the
+    // logical turn remains live, rather than interrupting the next message.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if case.rows(&id).await.iter().any(|row| {
+                row["type"] == "synthetic"
+                    && row["text"].as_str().is_some_and(|text| text.contains("Resuming"))
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await.unwrap();
+    assert!(case.runs.interrupt(id.clone()).await.unwrap());
+    case.settled(&id, 1).await;
+    assert_eq!(case.runs(), vec!["original work"]);
+    assert_eq!(case.inbox(&id).await.len(), 1);
+    assert_eq!(case.idles(&id).await[0]["outcome"], "interrupted");
+}
+
+#[tokio::test]
+async fn agent_exit_repeatedly_is_failure_not_a_user_stop() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_exitlimit");
+    case.with(|script| script.mode = Mode::Works);
+    case.send(&id, "original work", Delivery::Queue).await;
+    for attempt in 1..=4 {
+        until("the next recovery attempt", || case.runs().len() == attempt).await;
+        case.release(Outcome::AgentExited(None));
+    }
+    case.settled(&id, 1).await;
+    assert_eq!(case.runs().len(), 4);
+    assert_eq!(case.idles(&id).await[0]["outcome"], "failed");
+}
+
+#[tokio::test]
+async fn late_native_offer_after_stop_is_declined_until_next_user_message() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_lateown");
+    case.with(|script| script.mode = Mode::Works);
+    case.send(&id, "first", Delivery::Steer).await;
+    until("the first turn", || case.runs().len() == 1).await;
+    let own = case.with(|script| script.own_turns.clone()).unwrap();
+    assert!(case.runs.interrupt(id.clone()).await.unwrap());
+    case.settled(&id, 1).await;
+    assert!(!own.offer(&id, "codex-cli", "Late task result".into()).await);
+    assert_eq!(case.runs(), ["first"]);
+
+    case.with(|script| script.mode = Mode::Replies);
+    case.send(&id, "another message", Delivery::Steer).await;
+    case.settled(&id, 2).await;
+    assert!(own.offer(&id, "codex-cli", "New task result".into()).await);
+    case.settled(&id, 3).await;
+}
+
+#[tokio::test]
+async fn an_idle_thread_opened_before_the_resident_can_offer_its_next_turn() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().to_owned();
+    let store = SessionStore::new(root.join("agents/sessions"));
+    let id = "ses_restoredown";
+    store.create(json!({
+        "id":id, "projectID":"stand", "agent":"build",
+        "location":{"directory":root},
+        "model":{"providerID":"codex-cli","id":"one"},
+        "time":{"created":1,"updated":1}
+    }).as_object().unwrap().clone()).await.unwrap();
+
+    // Idle holder adoption uses the context before SessionRuns starts.
+    let own = store.context(id, "codex-cli").await.unwrap().unwrap().own_turns;
+    let offering = tokio::spawn(async move {
+        own.offer(id, "codex-cli", "The background result came in".into()).await
+    });
+    let script = script();
+    let runs = start(&root, &store, &script).await;
+    assert!(tokio::time::timeout(Duration::from_secs(5), offering).await.unwrap().unwrap(),
+        "a restored idle agent never reached the resident's own-turn endpoint");
+    let case = Case { _scratch:scratch, root, store, script, runs, sent:0 };
+    case.settled(id, 1).await;
+    assert!(case.rows(id).await.iter().any(|row| row["text"] == "The background result came in"));
+}

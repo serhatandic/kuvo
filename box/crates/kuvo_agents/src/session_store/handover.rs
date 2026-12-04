@@ -433,6 +433,7 @@ impl SessionStore {
         Ok(crate::session::Handover {
             history: handover(before, rest, &names),
             has_prompt,
+            ..Default::default()
         })
     }
 

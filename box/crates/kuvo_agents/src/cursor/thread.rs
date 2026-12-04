@@ -351,6 +351,17 @@ impl Actor {
                         Command::LetGo(n, r) => { let _ = r.send(self.let_go(n).await); }
                         Command::Stop(r) => {
                             self.stop_worker().await;
+                            if let Some(mut live) = self.live.take()
+                                && !self.handed_over.iter().any(|sink| Arc::ptr_eq(sink, &live.sink))
+                            {
+                                // An explicit account shutdown isn't a lost process. End the turn
+                                // here instead of dropping its live sink and triggering recovery.
+                                let (events, _) = live.projection.finish_error(
+                                    &Value::Null, true, false, &live.model.id, now_ms(),
+                                );
+                                live.finish_children().await;
+                                emit_batch(&live.sink, events, None, Delivery::Live).await;
+                            }
                             if let Some(relay) = &self.shared.relay { relay.drop_relayed(&self.session_id, self.holder_id); }
                             let _ = r.send(Ok(()));
                             break;
@@ -358,7 +369,7 @@ impl Actor {
                     }
                 }
                 msg = async { match self.worker.as_mut() { Some(w) => w.incoming.recv().await, None => std::future::pending().await } } => {
-                    match msg { Some(f) => self.on_incoming(f).await, None => self.on_worker_gone(-1).await }
+                    match msg { Some(f) => self.on_incoming(f).await, None => self.on_worker_gone(true).await }
                 }
             }
         }
@@ -370,6 +381,7 @@ impl Actor {
         sink: Arc<dyn TurnSink>,
     ) -> io::Result<Arc<dyn ActiveTurn>> {
         let TurnInput {
+            id,
             kind,
             model,
             instructions,
@@ -388,7 +400,7 @@ impl Actor {
                 "Cursor doesn't start turns on its own.",
             )),
             TurnKind::Prompt(prompt) => {
-                self.prompt_turn(prompt, model, instructions, permissions, start_cancel, sink)
+                self.prompt_turn(id, prompt, model, instructions, permissions, start_cancel, sink)
                     .await
             }
         }
@@ -438,8 +450,10 @@ impl Actor {
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn prompt_turn(
         &mut self,
+        id: String,
         mut prompt: Prompt,
         model: ModelRef,
         instructions: String,
@@ -570,11 +584,12 @@ impl Actor {
         w.next_run = run.saturating_add(1);
         let started = projection.started();
         let mut note = Metadata::new();
-        note.insert("turns".into(),json!({&agent_id:{"session":self.session_id,"turn":prompt.id,"from":from_seq,"state":{"cursorRun":run,"model":model}}}));
+        note.insert("turns".into(),json!({&agent_id:{"session":self.session_id,"turn":id,"from":from_seq,"state":{"cursorRun":run,"model":model}}}));
         w.rpc.note(note).await;
 
         let params = json!({ "agent": agent_id, "run": run, "message": message, "options": { "model": selection, "mode": "agent" } });
-        match w.rpc.request("send", Some(params), Some(RPC_TIMEOUT)).await {
+        let rpc = w.rpc.clone();
+        match rpc.request("send", Some(params), Some(RPC_TIMEOUT)).await {
             Ok(_) => {
                 self.live = Some(LiveTurn {
                     run,
@@ -591,17 +606,24 @@ impl Actor {
             }
             Err(failure) => {
                 self.clear_holder_turns().await;
-                let (err_val, exited) = failure_to_value(&failure);
-                if exited {
+                let (mut err_val, closed) = failure_to_value(&failure);
+                let exited = closed && rpc.confirmed_gone_after_loss().await;
+                if closed {
                     self.worker = None;
+                    if !exited {
+                        err_val = json!({"message": "Lost the connection to Cursor. Its previous process may still be running, so the turn was not restarted."});
+                    }
                 }
-                let (events, _) = Projection::default().finish_error(
+                let (mut events, _) = Projection::default().finish_error(
                     &err_val,
                     cancel.is_cancelled(),
                     exited,
                     &model.id,
                     now_ms(),
                 );
+                if closed && !exited {
+                    unresolved_connection(&mut events);
+                }
                 emit_batch(&sink, events, None, Delivery::Live).await;
             }
         }
@@ -721,8 +743,13 @@ impl Actor {
                     }
                 }
                 Err(Failure::Closed(why)) => {
+                    let exited = rpc.confirmed_gone_after_loss().await;
                     self.stop_worker().await;
-                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, why));
+                    return Err(if exited {
+                        crate::session::process_lost(io::Error::new(io::ErrorKind::BrokenPipe, why))
+                    } else {
+                        io::Error::new(io::ErrorKind::ConnectionAborted, "Lost the connection to Cursor. Its previous process may still be running, so the turn was not restarted.")
+                    });
                 }
                 Err(_) if resume.is_some() => {}
                 Err(err) => return Err(err.into()),
@@ -943,8 +970,8 @@ impl Actor {
                 w.buffered.push(frame);
                 return;
             }
-            if let Incoming::Exited { code, .. } = frame {
-                self.on_worker_gone(code).await;
+            if let Incoming::Exited { code, signal } = frame {
+                self.on_worker_gone(code == -1 && signal.as_deref() != Some("lost")).await;
             }
             return;
         }
@@ -1020,7 +1047,9 @@ impl Actor {
                 emit_batch(&live.sink, events, None, Delivery::Live).await;
                 self.after_turn_ended().await;
             }
-            Incoming::Exited { code, .. } => self.on_worker_gone(code).await,
+            Incoming::Exited { code, signal } => {
+                self.on_worker_gone(code == -1 && signal.as_deref() != Some("lost")).await;
+            }
             Incoming::Request { id, method, .. } => {
                 if let Some(w) = self.worker.as_ref() {
                     w.rpc.respond(id, Err(RpcError::not_found(&method))).await;
@@ -1030,7 +1059,11 @@ impl Actor {
         }
     }
 
-    async fn on_worker_gone(&mut self, code: i32) {
+    async fn on_worker_gone(&mut self, handed_over: bool) {
+        let confirmed = match self.worker.as_ref() {
+            Some(w) if !handed_over && self.live.is_some() => w.rpc.confirmed_gone_after_loss().await,
+            _ => false,
+        };
         let stderr = self
             .worker
             .as_ref()
@@ -1040,20 +1073,27 @@ impl Actor {
         let Some(mut live) = self.live.take() else {
             return;
         };
-        if code == -1 {
+        if handed_over {
             self.handed_over.push(live.sink);
             return;
         }
-        let msg = worker::stderr_tail(&stderr, "Cursor stopped.");
+        let msg = if confirmed {
+            worker::stderr_tail(&stderr, "Cursor stopped.")
+        } else {
+            "Lost the connection to Cursor. Its previous process may still be running, so the turn was not restarted.".into()
+        };
         let (mut events, took) = live.projection.finish_error(
             &json!({ "message": msg }),
             live.aborted.load(Ordering::SeqCst),
-            true,
+            confirmed,
             &live.model.id,
             now_ms(),
         );
         live.finish_children().await;
         self.commit_instructions(&mut live, took, &mut events).await;
+        if !confirmed {
+            unresolved_connection(&mut events);
+        }
         emit_batch(&live.sink, events, None, Delivery::Live).await;
     }
 
@@ -1121,6 +1161,16 @@ impl Actor {
             }
             w.rpc.stop().await;
             let _ = w.rpc.ended(Duration::from_secs(5)).await;
+        }
+    }
+}
+
+fn unresolved_connection(events: &mut [TurnEvent]) {
+    for event in events {
+        if let TurnEvent::Finished(result) = event
+            && let Outcome::Failed(error) = &mut result.outcome
+        {
+            error.kind = "agent-connection-lost".into();
         }
     }
 }

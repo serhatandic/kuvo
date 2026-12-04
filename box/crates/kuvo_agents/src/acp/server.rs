@@ -55,6 +55,8 @@ pub(super) struct Exit {
     pub young: bool,
     /// It ended by itself (not stopped here, nor for a sign-in).
     pub by_itself: bool,
+    /// The connection ended without proof that the process ended.
+    pub connection_lost: bool,
 }
 
 /// What made a process stop that the filter saw.
@@ -592,7 +594,11 @@ impl Shared {
                 ),
             );
         }
-        failure.into()
+        if matches!(failure, crate::rpc::Failure::Closed(_)) && process.rpc.confirmed_gone() {
+            crate::session::process_lost(io::Error::from(failure))
+        } else {
+            failure.into()
+        }
     }
 
     /// A process an earlier resident left held, this resident's own again as it is. One running an
@@ -896,29 +902,35 @@ impl Shared {
                     });
                 }
             }
-            Incoming::Exited { code, .. } => {
+            Incoming::Exited { code, signal } => {
                 self.slots
                     .lock()
                     .await
                     .processes
                     .retain(|running| running.id != process.id);
                 self.note_activity();
+                let gone = process.rpc.confirmed_gone_after_loss().await;
                 let stopping = lock(&process.stopping);
                 let stderr = process.rpc.stderr();
                 let lines: Vec<_> = stderr.trim().lines().collect();
                 let said = lines[lines.len().saturating_sub(3)..].join("\n");
+                let connection_lost = code == -1 && signal.as_deref() == Some("lost")
+                    && !gone;
                 let exit = Exit {
                     said: if stopping.asks_sign_in {
                         format!(
                             "{} needs you to sign in again: Settings › Accounts.",
                             self.name()
                         )
+                    } else if connection_lost {
+                        format!("Lost the connection to {}. Its previous process may still be running, so the turn was not restarted.", self.name())
                     } else {
                         said
                     },
                     asks_sign_in: stopping.asks_sign_in,
                     young: process.young(),
-                    by_itself: code != -1 && !stopping.asks_sign_in,
+                    by_itself: gone && !stopping.asks_sign_in,
+                    connection_lost,
                 };
                 drop(stopping);
                 if exit.asks_sign_in && exit.young {
