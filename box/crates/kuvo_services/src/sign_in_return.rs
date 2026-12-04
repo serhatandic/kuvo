@@ -98,12 +98,19 @@ const KNOWN: &[&str] = &[
     "That code didn't work. Start again, and paste the code from the page this sign-in opens.",
     "Claude didn't take that code. Start again for a new one.",
     "GitHub didn’t finish signing in. Start again for a new code.",
+    kuvo_agents::resident::ACCOUNT_ALREADY_ADDED,
 ];
 
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_account_failure_keeps_the_box_words() {
+        let message = serde_json::json!(kuvo_agents::resident::ACCOUNT_ALREADY_ADDED);
+        assert_eq!(failure_words(false, Some(&message)), kuvo_agents::resident::ACCOUNT_ALREADY_ADDED);
+    }
 
     #[test]
     fn only_this_computers_own_return_is_loaded() {

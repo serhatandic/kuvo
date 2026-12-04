@@ -871,7 +871,7 @@ async fn offer(
     if lease.is_none() && engine.agent_models.is_none() && !kept::known(&engine.home) {
         return Err(Refusal::new(
             StatusCode::SERVICE_UNAVAILABLE,
-            "The engine isn't running.",
+            "OpenCode isn't running.",
         ));
     }
     let place = match query("session") {

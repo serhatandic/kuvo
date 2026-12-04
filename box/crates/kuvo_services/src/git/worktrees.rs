@@ -90,7 +90,7 @@ fn storage(error: impl std::fmt::Display) -> Refusal {
 
 fn inventory_unknown(tree: &Tree, error: std::io::Error) -> Refusal {
     let why = if error.kind() == std::io::ErrorKind::NotConnected {
-        format!("The engine isn't running, so the worktree of {} stays. Try again once it's started.", tree.branch)
+        format!("The coding agents aren't ready, so the worktree of {} stays. Try again once they're ready.", tree.branch)
     } else {
         format!("It couldn't be told whether an agent is working in the worktree of {}, so it stays. Try again in a moment.", tree.branch)
     };

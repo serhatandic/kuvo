@@ -450,7 +450,7 @@ impl LetterDeliveryError {
 impl fmt::Display for MoveEngineError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unavailable => out.write_str("The engine isn’t running."),
+            Self::Unavailable => out.write_str("The coding agents on this computer aren’t ready yet."),
             Self::InvalidTree => out.write_str("Its conversations aren’t its own."),
             Self::MissingOwnership => {
                 out.write_str("The conversation copy has no import ownership receipt")

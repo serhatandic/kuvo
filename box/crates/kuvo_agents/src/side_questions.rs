@@ -585,7 +585,7 @@ impl SideQuestions {
         let roster = self.agents.roster();
         let candidates = vec![own.native()];
         let find = |provider: &str| {
-            Provider::of_model(provider).and_then(|provider| roster.find(&provider))
+            Provider::of_model(provider).and_then(|provider| roster.find(&provider)).filter(|entry| !entry.account.pending_sign_in)
         };
         let name = |provider: &str| find(provider).map(|entry| entry.account.kind.display_name());
         if let Some(model) = question.model.as_ref().filter(|model| model.provider != "auto") {
@@ -613,7 +613,7 @@ impl SideQuestions {
         for other in roster
             .all()
             .iter()
-            .filter(|entry| entry.agent.can_generate())
+            .filter(|entry| !entry.account.pending_sign_in && entry.agent.can_generate())
         {
             let provider = other.account.provider();
             if candidates

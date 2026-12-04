@@ -548,3 +548,194 @@ async fn a_sign_in_made_or_ended_outside_kuvo_is_seen_and_a_renewed_one_is_not_n
     assert_eq!(who().await, None);
     assert_eq!(moved.load(Ordering::SeqCst), 2);
 }
+
+/// The resident uses the maker's account identity, not the user's label, to
+/// settle a new sign-in. The stand-in has an independent sign-in file per slot.
+#[tokio::test]
+async fn adding_the_same_sign_in_refuses_it_without_changing_the_first_account() {
+    use futures_util::future::BoxFuture;
+    use kuvo_agents::{
+        account_check::{AccountStatus, CheckFailure},
+        catalog::Models,
+        hold::{Controller, Record, TurnNote},
+        resident::ResidentAgents,
+        roster::{Agent, Factory, PlanSignIn},
+        runtime::{AdapterCall, Adoption, Runtime},
+        sign_in::{Attempt, Mode, Page, Request, Status},
+    };
+    use std::{collections::{BTreeMap, HashMap}, io, path::PathBuf, sync::Arc};
+
+    #[derive(Default)]
+    struct CancelGate {
+        started: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+    struct Stand(PathBuf, Arc<std::sync::atomic::AtomicUsize>, Arc<CancelGate>);
+    struct Login {
+        file: PathBuf,
+        status: std::sync::Mutex<Status>,
+        terminal: tokio::sync::Notify,
+        cancellation: Arc<CancelGate>,
+    }
+    impl Attempt for Login {
+        fn status(&self) -> Status { self.status.lock().unwrap().clone() }
+        fn terminal(&self) -> AdapterCall<'_, Status> {
+            Box::pin(async {
+                loop {
+                    let next = self.terminal.notified();
+                    tokio::pin!(next);
+                    next.as_mut().enable();
+                    let status = self.status();
+                    if !matches!(status, Status::Pending { .. }) { return Ok(status); }
+                    next.await;
+                }
+            })
+        }
+        fn submit_code(&self, fake_identity: String) -> AdapterCall<'_, ()> {
+            Box::pin(async move {
+                std::fs::write(&self.file, fake_identity)?;
+                *self.status.lock().unwrap() = Status::Complete;
+                self.terminal.notify_waiters();
+                Ok(())
+            })
+        }
+        fn cancel(&self) {}
+        fn cancel_and_wait(&self) -> AdapterCall<'_, ()> {
+            Box::pin(async {
+                self.cancellation.started.notify_one();
+                self.cancellation.release.notified().await;
+                // A native writer can still touch its own file up to the
+                // point where cancellation is acknowledged.
+                std::fs::write(&self.file, "unfinished-fixture")?;
+                Ok(())
+            })
+        }
+    }
+    impl Factory for Stand {
+        fn create(&self, _: &kuvo_agents::accounts::Account, folder: Option<PathBuf>) -> io::Result<Arc<dyn Agent>> {
+            Ok(Arc::new(Stand(folder.unwrap_or_else(|| self.0.clone()).join("who"), self.1.clone(), self.2.clone())))
+        }
+    }
+    impl Agent for Stand {
+        fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
+            Box::pin(async {
+                let identity = std::fs::read_to_string(&self.0).ok();
+                Ok(AccountStatus { signed_in: identity.is_some(), identity, ..known_sign_in("Shared display name") })
+            })
+        }
+        fn plan_sign_in(&self) -> BoxFuture<'_, Option<PlanSignIn>> {
+            Box::pin(async {
+                let identity = std::fs::read_to_string(&self.0).ok()?;
+                Some(PlanSignIn { mark: identity.clone(), identity, login: None })
+            })
+        }
+        fn models(&self, _: bool) -> AdapterCall<'_, Models> {
+            Box::pin(async { Ok(Models::default()) })
+        }
+        fn sign_in(&self, _: Request) -> AdapterCall<'_, Arc<dyn Attempt>> {
+            Box::pin(async {
+                Ok(Arc::new(Login {
+                    file: self.0.clone(),
+                    status: std::sync::Mutex::new(Status::Pending { page: Page {
+                        url: "https://example.invalid/sign-in".into(), instructions: "Fixture".into(),
+                        mode: Mode::Code, accepts_code: true, user_code: None,
+                    }}),
+                    terminal: tokio::sync::Notify::new(),
+                    cancellation: self.2.clone(),
+                }) as Arc<dyn Attempt>)
+            })
+        }
+        fn key_identity<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Option<String>> {
+            Box::pin(async move { Some(key.to_owned()) })
+        }
+        fn sign_in_with_key(&self, fake_identity: String) -> AdapterCall<'_, ()> {
+            Box::pin(async move {
+                self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::fs::write(&self.0, fake_identity)
+            })
+        }
+        fn shutdown(&self) -> AdapterCall<'_, ()> { Box::pin(async { Ok(()) }) }
+    }
+    impl Adoption for Stand {
+        fn accepts(&self, _: &Record, _: &BTreeMap<String, TurnNote>) -> bool { false }
+        fn attach<'a>(&'a self, _: &'a kuvo_agents::accounts::Account, _: Record, _: BTreeMap<String, TurnNote>, _: Controller) -> AdapterCall<'a, ()> {
+            Box::pin(async { unreachable!("no held process") })
+        }
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let home = Home::new(temp.path().join("box")).unwrap();
+    let own = temp.path().join("own");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("who"), "workspace-one").unwrap();
+    let runtime = Runtime::for_home(&home);
+    let index = runtime.accounts().clone();
+    let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let cancellation = Arc::new(CancelGate::default());
+    let (agents, _) = ResidentAgents::start(runtime, HashMap::from([
+        (AgentKind::Codex, Arc::new(Stand(own.clone(), writes.clone(), cancellation.clone())) as Arc<dyn Factory>)
+    ])).await.unwrap();
+
+    let different = agents.add(AgentKind::Codex, Some("Shared display name".into())).await.unwrap();
+    assert!(index.all().await.unwrap().iter().all(|row| row.provider() != different.provider()), "the slot isn't persisted before sign-in");
+    agents.sign_in_with_key(&different.provider(), "workspace-two".into()).await.unwrap();
+    assert!(index.all().await.unwrap().iter().any(|row| row.provider() == different.provider()));
+    let saved = std::fs::read(home.root().join("agents/accounts.json")).unwrap();
+    let duplicate = agents.add(AgentKind::Codex, Some("Another display name".into())).await.unwrap();
+    let refused = agents.sign_in_with_key(&duplicate.provider(), "workspace-one".into()).await.unwrap_err();
+    assert_eq!(refused.to_string(), "That account is already added on this computer.");
+    assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 1, "the duplicate's native key must not be written");
+    assert_eq!(std::fs::read(home.root().join("agents/accounts.json")).unwrap(), saved);
+    assert!(agents.roster().find(&duplicate.provider()).is_some(), "the user can enter a different key");
+    assert!(index.all().await.unwrap().iter().all(|row| row.provider() != duplicate.provider()));
+    agents.remove(duplicate.provider(), true).await.unwrap();
+    assert!(agents.roster().find(&duplicate.provider()).is_none());
+    assert_eq!(std::fs::read_to_string(own.join("who")).unwrap(), "workspace-one");
+    assert_eq!(std::fs::read_to_string(index.home(&different).unwrap().join("who")).unwrap(), "workspace-two");
+
+    // The browser sign-in is also settled on the resident without a status poll.
+    let duplicate = agents.add(AgentKind::Codex, None).await.unwrap();
+    let mut changed = agents.feed().subscribe();
+    let attempt = agents.start_sign_in(&duplicate.provider(), Request {
+        method: "chatgpt".into(), remote: false, browser_return: false,
+    }).await.unwrap();
+    assert!(agents.start_sign_in(&duplicate.provider(), Request {
+        method: "chatgpt".into(), remote: false, browser_return: false,
+    }).await.is_err(), "one provisional slot cannot start a second sign-in");
+    agents.submit_code(&duplicate.provider(), &attempt.id, "workspace-two".into()).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let event = changed.recv().await.unwrap();
+            if event.kind == "kuvo.agent.account.changed" {
+                assert_eq!(event.data["integrationID"], duplicate.provider().to_string());
+                break;
+            }
+        }
+    }).await.unwrap();
+    assert!(agents.roster().find(&duplicate.provider()).is_none(), "the resident settles before the client asks");
+    assert_eq!(std::fs::read(home.root().join("agents/accounts.json")).unwrap(), saved, "the duplicate's account record was never written");
+    for _ in 0..2 {
+        assert_eq!(agents.sign_in_status(&duplicate.provider(), &attempt.id).await.unwrap(),
+            Status::Failed { message: "That account is already added on this computer.".into() });
+    }
+    assert_eq!(std::fs::read_to_string(index.home(&different).unwrap().join("who")).unwrap(), "workspace-two");
+    // Closing an already-refused browser sheet can clean up twice.
+    agents.remove(duplicate.provider(), true).await.unwrap();
+
+    let unfinished = agents.add(AgentKind::Codex, None).await.unwrap();
+    let folder = index.home(&unfinished).unwrap();
+    agents.start_sign_in(&unfinished.provider(), Request {
+        method: "chatgpt".into(), remote: false, browser_return: false,
+    }).await.unwrap();
+    let close = tokio::spawn({
+        let agents = agents.clone();
+        let provider = unfinished.provider();
+        async move { agents.remove(provider, true).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), cancellation.started.notified()).await.unwrap();
+    assert!(folder.is_dir(), "the stage must stay until its native writer finishes");
+    assert!(!close.is_finished());
+    cancellation.release.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(5), close).await.unwrap().unwrap().unwrap();
+    assert!(!folder.exists());
+    assert_eq!(std::fs::read(home.root().join("agents/accounts.json")).unwrap(), saved);
+}

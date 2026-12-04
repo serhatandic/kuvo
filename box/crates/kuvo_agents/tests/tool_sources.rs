@@ -33,7 +33,7 @@ impl EngineApi for Engine {
         async move {
             self.asked.lock().unwrap().push(format!("{method} {path}"));
             if !*self.running.lock().unwrap() {
-                return Err("The engine isn't running.".into());
+                return Err("OpenCode isn't running.".into());
             }
             if method == Method::GET && path.starts_with("/api/session/") {
                 return self.session.lock().unwrap().clone().ok_or_else(|| "Unknown conversation.".into());

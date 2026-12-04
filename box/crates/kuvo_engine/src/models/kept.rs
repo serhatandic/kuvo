@@ -238,6 +238,17 @@ pub(super) fn provider_sign_in_files(home: &Path) -> Vec<PathBuf> {
     vec![file(home), agent_file(home), db, PathBuf::from(wal)]
 }
 
+/// The active credential IDs, not their secrets. An unavailable database is
+/// different from an available database with no active credentials.
+pub(crate) fn active_credential_ids(home: &Path) -> Option<BTreeSet<(String, String)>> {
+    let connection = open(&database(home))?;
+    let mut statement = connection.prepare(
+        "SELECT integration_id, id FROM credential WHERE active = 1 AND integration_id IS NOT NULL"
+    ).ok()?;
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).ok()?;
+    rows.collect::<Result<_, _>>().ok()
+}
+
 /// Actual active model-provider credentials, even when the saved model catalog
 /// was reconstructed from disk and its synthesized connection arrays are empty.
 pub(super) fn has_provider_sign_in(home: &Path) -> bool {
