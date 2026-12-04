@@ -228,6 +228,16 @@ impl Projection {
         self.write(Vec::new()).await
     }
 
+    /// A note in the conversation from Kuvo itself (not the agent), told and saved like any event.
+    pub(crate) async fn notice(&mut self, text: String) -> io::Result<()> {
+        self.apply(&EventEnvelope {
+            position: None,
+            delivery: crate::session::Delivery::Live,
+            event: TurnEvent::Notice(text),
+        })
+        .await
+    }
+
     /// A piece streamed (words, or a tool's input as it's written): told now, saved with the
     /// next write or once `SAVE_EVERY` has gone by.
     async fn stream(&mut self, rows: Vec<Value>) -> io::Result<()> {
