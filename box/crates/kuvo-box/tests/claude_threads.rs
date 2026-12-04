@@ -31,6 +31,30 @@ const SESSION: &str = "ses_claude_holder";
 
 #[test]
 fn claude_reconnects_with_the_same_pids_and_answers_an_open_ask_once() {
+    run_fixture("reconnect");
+}
+
+#[test]
+fn a_slow_steer_is_answered_in_the_same_running_turn() {
+    run_fixture("slow-steer");
+}
+
+#[test]
+fn an_old_result_without_message_uuids_does_not_end_the_next_prompt() {
+    run_fixture("own-result");
+}
+
+#[test]
+fn a_prior_result_also_stays_separate_across_replacement() {
+    run_fixture("own-result-handover");
+}
+
+#[test]
+fn a_decision_being_answered_reaches_claude_before_replacement() {
+    run_fixture("drain-ask");
+}
+
+fn run_fixture(case: &str) {
     #[cfg(unix)]
     let root = tempfile::Builder::new()
         .prefix("kc-")
@@ -71,6 +95,7 @@ fn claude_reconnects_with_the_same_pids_and_answers_an_open_ask_once() {
         .env("KUVO_TEST_PATH_ONLY", "1")
         .env("KUVO_SANDBOX", "off")
         .env("CLAUDE_FIXTURE_ROOT", root.path())
+        .env("CLAUDE_FIXTURE_CASE", case)
         .args(["--exact", "run_claude_adapter", "--ignored", "--nocapture"])
         .output()
         .unwrap();
@@ -149,9 +174,19 @@ fn run_claude_adapter() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(20), scenario(root))
-            .await
-            .unwrap();
+        let case = env::var("CLAUDE_FIXTURE_CASE").unwrap();
+        tokio::time::timeout(Duration::from_secs(40), async {
+            match case.as_str() {
+                "reconnect" => scenario(root).await,
+                "slow-steer" => slow_steer(root).await,
+                "own-result" => own_result(root, false).await,
+                "own-result-handover" => own_result(root, true).await,
+                "drain-ask" => drain_ask(root).await,
+                _ => panic!("unexpected fixture case"),
+            }
+        })
+        .await
+        .unwrap();
     });
 }
 
@@ -523,6 +558,244 @@ async fn scenario(root: PathBuf) {
     assert!(events.try_recv().is_ok());
 }
 
+fn fixture_prompt(id: &str, text: &str) -> TurnInput {
+    input(id, TurnKind::Prompt(prompt(&format!("msg_{id}"), text)))
+}
+
+fn fixture_runtime(root: &Path) -> (Runtime, Arc<ClaudeFactory>) {
+    let home = Home::new(root.to_owned()).unwrap();
+    let runtime = Runtime::for_home(&home);
+    let factory = Arc::new(ClaudeFactory::new(
+        home,
+        PathBuf::from(env::var_os("CLAUDE_FIXTURE_BINARY").unwrap()),
+    ));
+    (runtime, factory)
+}
+
+async fn slow_steer(root: PathBuf) {
+    let (runtime, factory) = fixture_runtime(&root);
+    let roster = activate(&runtime, factory).await;
+    let agent = claude(&roster);
+    let holder = agent
+        .open_thread(context(&root, VendorState::default()))
+        .await
+        .unwrap();
+    // Claude acknowledges the first prompt but not a steer. The next native result
+    // may take more than five seconds. Advance the actor's real deadline with a
+    // paused clock, not a wall-clock sleep, and keep the CLI gated on another steer.
+    let (sink, mut slow_frames, _) = Sink::new();
+    let active = holder
+        .start(fixture_prompt("turn_slow", "slow steer"), sink)
+        .await
+        .unwrap();
+    let first_steer = prompt("msg_slow_first", "first steer");
+    let receipt = active.steer_receipt(&first_steer).unwrap();
+    assert_eq!(active.steer(first_steer).await.unwrap(), Steer::Accepted);
+    loop {
+        let event = slow_frames.recv().await.unwrap();
+        if matches!(
+            event.event,
+            TurnEvent::Context {
+                window: Some(120000),
+                ..
+            }
+        ) {
+            break;
+        }
+    }
+    // A command handled after that result establishes that the actor already
+    // installed its missed-message deadline.
+    assert_eq!(holder.resolve_steer(receipt).await.unwrap(), None);
+    tokio::time::pause();
+    let premature = tokio::time::timeout(Duration::from_secs(6), slow_frames.recv()).await;
+    tokio::time::resume();
+    assert!(
+        premature.is_err(),
+        "the turn ended before Claude answered the steer: {premature:?}"
+    );
+    assert_eq!(
+        active
+            .steer(prompt("msg_slow_second", "second steer"))
+            .await
+            .unwrap(),
+        Steer::Accepted
+    );
+    let end = finish(&mut slow_frames).await;
+    assert!(end.iter().any(|event| matches!(&event.event,
+        TurnEvent::TextDelta { delta, .. } if delta == "Both steers answered"
+    )));
+    assert!(matches!(&end.last().unwrap().event,
+        TurnEvent::Finished(result) if matches!(result.outcome, Outcome::Succeeded) && result.missed.is_empty()
+    ));
+
+    agent.shutdown().await.unwrap();
+}
+
+async fn own_result(root: PathBuf, replacement: bool) {
+    let (runtime, factory) = fixture_runtime(&root);
+    let roster = activate(&runtime, factory.clone()).await;
+    let agent = claude(&roster);
+    // Older Claude Code results have no user_message_uuids. An own turn is rejected,
+    // but Claude only emits its final result after the next user prompt reaches its pipe.
+    let (offers, mut offered) = mpsc::unbounded_channel();
+    let mut own_context = context(&root, VendorState::default());
+    own_context.own_turns = kuvo_agents::session::OwnTurns::new(offers);
+    let holder = agent.open_thread(own_context).await.unwrap();
+    let (sink, mut initial, _) = Sink::new();
+    holder
+        .start(fixture_prompt("turn_own", "leave own turn"), sink)
+        .await
+        .unwrap();
+    finish(&mut initial).await;
+    let offer = offered.recv().await.unwrap();
+    // Reject it, then explicitly discard to ensure the native interrupt was sent before
+    // the next prompt, without waiting for a wall clock or for an unrelated result.
+    offer.taken.send(false).unwrap();
+    assert!(holder.discard_own().await.unwrap());
+    let before = runtime.holders().records().await.unwrap().pop().unwrap();
+    let (sink, mut next_turn, _) = Sink::new();
+    holder
+        .start(
+            fixture_prompt(
+                "turn_after_own",
+                if replacement {
+                    "answer next prompt after replacement"
+                } else {
+                    "answer next prompt"
+                },
+            ),
+            sink.clone(),
+        )
+        .await
+        .unwrap();
+    let end = if replacement {
+        agent.prepare_replacement().await.unwrap();
+        drop(holder);
+        drop(roster);
+        let next = activate(&runtime, factory).await;
+        let adopted = claude(&next);
+        let note = runtime
+            .holders()
+            .records()
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .turns()
+            .unwrap()
+            .remove("main")
+            .unwrap();
+        let state = sink.state.lock().unwrap().clone();
+        let holder = adopted.open_thread(context(&root, state)).await.unwrap();
+        let (sink, mut replayed, _) = Sink::new();
+        holder
+            .start(input("turn_after_own", TurnKind::Recover { note }), sink)
+            .await
+            .unwrap();
+        let end = finish(&mut replayed).await;
+        let after = runtime.holders().records().await.unwrap().pop().unwrap();
+        assert_eq!(
+            after.child, before.child,
+            "replacement must preserve the native conversation"
+        );
+        adopted.shutdown().await.unwrap();
+        end
+    } else {
+        let end = finish(&mut next_turn).await;
+        let after = runtime.holders().records().await.unwrap().pop().unwrap();
+        assert_eq!(
+            after.child, before.child,
+            "the same native conversation must take the prompt"
+        );
+        agent.shutdown().await.unwrap();
+        end
+    };
+
+    assert!(
+        end.iter().any(|event| matches!(
+            &event.event, TurnEvent::TextDelta { delta, .. } if delta == "Your next prompt"
+        )),
+        "{end:?}"
+    );
+    assert!(
+        matches!(&end.last().unwrap().event, TurnEvent::Finished(result) if matches!(result.outcome, Outcome::Succeeded))
+    );
+}
+
+async fn drain_ask(root: PathBuf) {
+    let (runtime, factory) = fixture_runtime(&root);
+    let roster = activate(&runtime, factory.clone()).await;
+    let agent = claude(&roster);
+    let holder = agent
+        .open_thread(context(&root, VendorState::default()))
+        .await
+        .unwrap();
+    // A user decision has already been made when the update starts. Its policy
+    // future has one final asynchronous step before the control reply can be sent.
+    // Preparing the holder must wait for that answer, not reopen the ask next time.
+    let (mut sink, _frames, mut asks) = Sink::new();
+    Arc::get_mut(&mut sink).unwrap().draining = true;
+    holder
+        .start(
+            fixture_prompt("turn_draining", "approve during update"),
+            sink.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(asks.recv().await.unwrap(), "tool-approve");
+    sink.allow.notify_one();
+    sink.decision_started.notified().await;
+    {
+        let preparing = agent.prepare_replacement();
+        tokio::pin!(preparing);
+        tokio::select! {
+            result = &mut preparing => panic!("Prepared while the accepted reply was still blocked: {result:?}"),
+            () = sink.preparing.notified() => {}
+        }
+        // While the actor is still waiting for the first answer, let the native
+        // CLI send a second request. Wait for the real holder to journal it so
+        // it must arrive before the first Prepared boundary.
+        fs::write(root.join("send-late-approval"), "").unwrap();
+        let record = runtime.holders().records().await.unwrap().pop().unwrap();
+        let journal = root
+            .join("run/agents/hold")
+            .join(format!("{}.journal", record.id));
+        while !fs::read_to_string(&journal)
+            .unwrap_or_default()
+            .contains("approval-late")
+        {
+            tokio::task::yield_now().await;
+        }
+        sink.complete.notify_one();
+        tokio::select! {
+            result = &mut preparing => panic!("Prepared before the late request was drained: {result:?}"),
+            ask = asks.recv() => assert_eq!(ask.unwrap(), "tool-approve-late"),
+        }
+        sink.allow.notify_one();
+        sink.decision_started.notified().await;
+        tokio::select! {
+            result = &mut preparing => panic!("Prepared while the late reply was still blocked: {result:?}"),
+            () = sink.preparing.notified() => sink.complete.notify_one(),
+        }
+        preparing.await.unwrap();
+    }
+    // Both answers really reached the native CLI, including the one that crossed
+    // the first Prepare boundary while the actor was answering another request.
+    for name in ["approval", "approval-late"] {
+        let boundary = root.join(format!("{name}-during-update"));
+        while !boundary.exists() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(fs::read_to_string(boundary).unwrap(), "allow");
+    }
+
+    // The held process now belongs to the next runtime, not this one.
+    drop(holder);
+    drop(roster);
+    let replacement = activate(&runtime, factory).await;
+    claude(&replacement).shutdown().await.unwrap();
+}
+
 async fn activate(runtime: &Runtime, factory: Arc<ClaudeFactory>) -> Roster {
     let (roster, failures) = runtime
         .activate(&HashMap::from([(
@@ -593,6 +866,10 @@ struct Sink {
     state: Mutex<VendorState>,
     withdrawn: Mutex<Vec<String>>,
     allow: Notify,
+    draining: bool,
+    decision_started: Notify,
+    preparing: Notify,
+    complete: Notify,
 }
 
 impl Sink {
@@ -610,6 +887,10 @@ impl Sink {
                 state: Mutex::default(),
                 withdrawn: Mutex::default(),
                 allow: Notify::new(),
+                draining: false,
+                decision_started: Notify::new(),
+                preparing: Notify::new(),
+                complete: Notify::new(),
             }),
             events,
             asks,
@@ -644,17 +925,35 @@ impl kuvo_agents::session::AskSink for Sink {
 
     fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, Decision> {
         Box::pin(async move {
-            assert_eq!(ask.tool_call_id.as_deref(), Some("tool-approve"));
+            assert!(
+                ask.tool_call_id.as_deref() == Some("tool-approve")
+                    || (self.draining && ask.tool_call_id.as_deref() == Some("tool-approve-late"))
+            );
             assert_eq!(ask.action, "shell");
             assert_eq!(ask.resources, ["echo fixture"]);
             self.asks.send(ask.id).unwrap();
             self.allow.notified().await;
+            if self.draining {
+                self.decision_started.notify_one();
+                self.complete.notified().await;
+            }
             Ok(Decision::Always)
         })
     }
 
     fn question(&self, _: QuestionAsk) -> AdapterCall<'_, Answer> {
         Box::pin(async { panic!("no question expected") })
+    }
+
+    fn wait_for_pending_ask<'a>(&'a self, _: &'a str) -> AdapterCall<'a, ()> {
+        Box::pin(async move {
+            if self.draining {
+                self.preparing.notify_one();
+                std::future::pending().await
+            } else {
+                Ok(())
+            }
+        })
     }
 
     fn cancel_ask<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()> {
@@ -707,6 +1006,10 @@ fn claude_wire_fixture() {
         }
     });
     let mut open = false;
+    let mut own = false;
+    let mut own_waiting = false;
+    let mut update_approval = false;
+    let mut slow = None;
     let mut steered = None;
     for line in io::stdin().lock().lines() {
         let message: Value = serde_json::from_str(&line.unwrap()).unwrap();
@@ -721,6 +1024,11 @@ fn claude_wire_fixture() {
                     "subtype":"success","request_id":message["request_id"],"response":{},
                     "pending_permission_requests":pending
                 }}));
+                if own_waiting && message["request"]["subtype"] == "initialize" {
+                    own_waiting = false;
+                    own = false;
+                    old_own_result();
+                }
                 if open && message["request"]["subtype"] == "initialize" {
                     emit(json!({"type":"control_cancel_request","request_id":"old-hook"}));
                     emit(ask.clone());
@@ -734,7 +1042,19 @@ fn claude_wire_fixture() {
                 }
             }
             Some("user") if message["priority"] == "next" => {
-                if message["message"]["content"][0]["text"] == "withdraw" {
+                if let Some(first) = slow.as_ref() {
+                    if let Some(steered) = steered.take() {
+                        took(&steered);
+                        took(&message["uuid"]);
+                        assistant("slow-next", "Both steers answered");
+                        result(vec![steered, message["uuid"].clone()]);
+                        slow = None;
+                    } else {
+                        steered = Some(message["uuid"].clone());
+                        emit(json!({"type":"result","subtype":"success","is_error":false,
+                            "user_message_uuids":[first], "modelUsage":{"haiku":{"contextWindow":120000}}}));
+                    }
+                } else if message["message"]["content"][0]["text"] == "withdraw" {
                     emit(json!({"type":"control_cancel_request", "request_id":"approval"}));
                     open = false;
                     took(&message["uuid"]);
@@ -794,6 +1114,41 @@ fn claude_wire_fixture() {
                         assistant("resume", &format!("resumed {}", resume.as_deref().unwrap()));
                         result(Vec::new());
                     }
+                    "slow steer" => {
+                        slow = Some(message["uuid"].clone());
+                        assistant("slow-first", "Working on the first prompt");
+                    }
+                    "leave own turn" => {
+                        assistant("first", "First prompt");
+                        result(vec![message["uuid"].clone()]);
+                        own = true;
+                        assistant("own", "Continuing by myself");
+                    }
+                    "approve during update" => {
+                        update_approval = true;
+                        open = true;
+                        emit(ask.clone());
+                        let mut late = ask.clone();
+                        late["request_id"] = json!("approval-late");
+                        late["request"]["tool_use_id"] = json!("tool-approve-late");
+                        let gate =
+                            PathBuf::from(env::var_os("HOME").unwrap()).join("send-late-approval");
+                        std::thread::spawn(move || {
+                            while !gate.exists() {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            emit(late);
+                        });
+                    }
+                    "answer next prompt" => {
+                        assert!(own, "the old native turn must still be ending");
+                        own = false;
+                        old_own_result();
+                    }
+                    "answer next prompt after replacement" => {
+                        assert!(own, "the old native turn must still be ending");
+                        own_waiting = true;
+                    }
                     _ => {
                         emit(json!({"type":"system","subtype":"init","session_id":INITIAL}));
                         assistant("first", "starts here");
@@ -818,6 +1173,23 @@ fn claude_wire_fixture() {
             }
             Some("control_response") => {
                 assert!(open);
+                if update_approval {
+                    let name = message["response"]["request_id"].as_str().unwrap();
+                    assert!(matches!(name, "approval" | "approval-late"));
+                    assert_eq!(message["response"]["response"]["behavior"], "allow");
+                    let root = PathBuf::from(env::var_os("HOME").unwrap());
+                    kuvo_store::files::write_atomic(
+                        &root.join(format!("{name}-during-update")),
+                        b"allow",
+                    )
+                    .unwrap();
+                    if name == "approval-late" {
+                        update_approval = false;
+                        open = false;
+                        result(Vec::new());
+                    }
+                    continue;
+                }
                 assert_eq!(message["response"]["request_id"], "approval");
                 assert_eq!(message["response"]["response"]["behavior"], "allow");
                 assert_eq!(
@@ -834,6 +1206,12 @@ fn claude_wire_fixture() {
             _ => panic!("unexpected fixture input"),
         }
     }
+}
+
+fn old_own_result() {
+    emit(json!({"type":"result","subtype":"error_during_execution","is_error":true}));
+    assistant("next", "Your next prompt");
+    emit(json!({"type":"result","subtype":"success","is_error":false}));
 }
 
 fn assistant(id: &str, text: &str) {

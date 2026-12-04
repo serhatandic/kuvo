@@ -1322,6 +1322,25 @@ describe("what Claude Code says as it stops", { skip }, () => {
   });
 });
 
+test("background output during model configuration reaches the conversation", { skip: boxBinary().typescript, timeout: 60000 }, async t => {
+  const claude = await scriptedClaude();
+  t.after(() => claude.close());
+  const id = "ses_controlOutput";
+  const directory = path.join(claude.home, "projects", id);
+  fs.mkdirSync(directory, { recursive: true });
+  claude.seed(id, { directory, model: "default" });
+  const task = { task_id: "t_during_control", task_type: "local_bash", description: "Build during configuration" };
+  claude.script("control:set_model", [
+    { type: "system", subtype: "task_started", ...task, tool_use_id: "tool_during_control", is_backgrounded: true, session_id: "$SESSION" },
+    { type: "system", subtype: "background_tasks_changed", tasks: [task], session_id: "$SESSION" },
+  ]);
+  claude.script("Configure", [result(["$UUID"])]);
+  await claude.start();
+  await claude.prompt(id, "Configure");
+  await claude.idles(id, 1);
+  assertMatch(await claude.work(), { sessions: { [id]: { commands: 1 } } });
+});
+
 describe("Claude Code's background commands", { skip }, () => {
   const box = resident();
   const bash = (call, command) => ({ type: "assistant", message: { id: `m_${call}`, role: "assistant", model: "opus", content: [{ type: "tool_use", id: call, name: "Bash", input: { command, run_in_background: true } }] }, parent_tool_use_id: null, session_id: "$SESSION" });

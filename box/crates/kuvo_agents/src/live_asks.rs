@@ -243,6 +243,16 @@ impl TurnAsks {
         }
     }
 
+    pub(crate) async fn wait_for_pending(&self, id: &str) -> io::Result<()> {
+        let key = self.key(id);
+        let mut pending = self.book.pending();
+        pending
+            .wait_for(|asks| asks.contains_key(&key))
+            .await
+            .map_err(|_| stopped())?;
+        Ok(())
+    }
+
     pub async fn permission(&self, ask: PermissionAsk) -> io::Result<Decision> {
         self.permission_with(ask, None).await
     }
