@@ -671,6 +671,13 @@ pub trait AskSink: Send + Sync {
     fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, Decision>;
     fn question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer>;
 
+    /// During a handover, distinguish a request still waiting for the person from one
+    /// whose answer is being computed or delivered. External sinks without an ask book
+    /// may conservatively leave their requests for the next resident.
+    fn wait_for_pending_ask<'a>(&'a self, _id: &'a str) -> AdapterCall<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Withdraw an ask the vendor cancelled. The matching future resolves as
     /// a rejection or dismissal. Calling again after resolution is harmless.
     fn cancel_ask<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()>;
