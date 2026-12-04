@@ -730,6 +730,11 @@ impl Work {
                 (kept, answered)
             }
         };
+        // Record the settlement here as well as on the feed: the answering
+        // lead may be on another computer and miss the reply event.
+        if let Some(ask) = kept["ask"].as_str() {
+            self.kept().forget_ask(id, ask);
+        }
         let _ = engine
             .rewrite(id, |now| {
                 let before = now["metadata"]["kuvo"]["answers"]

@@ -269,7 +269,7 @@ pub(super) async fn answer(
                     Answer::Dismissed {
                         reason: Some(words),
                     } if question["isSecret"] != true => Some(json!(words)),
-                    Answer::Dismissed { .. } => None,
+                    Answer::Queued { .. } | Answer::Dismissed { .. } => None,
                 };
                 let said: Vec<Value> = match value {
                     None | Some(Value::Null) => Vec::new(),

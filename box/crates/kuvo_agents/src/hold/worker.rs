@@ -10,7 +10,7 @@ use kuvo_os::{
     process::{ChildGroup, GroupSignal, Spawn, Stdio},
 };
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
@@ -162,7 +162,16 @@ pub(super) async fn run(
         portable_requests: boot.spec.portable_requests,
         lifecycle: folder.join("lifecycle.log"),
         sessions: BTreeSet::new(),
+        ask_answer_requests: BTreeMap::new(),
+        ask_answer_replies: BTreeMap::new(),
+        ask_answer_waiters: BTreeMap::new(),
     };
+    if kind == protocol::HoldKind::JsonRpc {
+        state
+            .record
+            .meta
+            .insert("askAnswerReceipts".into(), serde_json::json!({}));
+    }
     state.note_sessions();
     let stopping = termination(state.files.stop.clone())?;
     state.publish()?;
@@ -377,6 +386,11 @@ struct State {
     portable_requests: Option<Vec<String>>,
     lifecycle: PathBuf,
     sessions: BTreeSet<String>,
+    /// Native RPC request IDs for stable card-answer messages. These are
+    /// owned by the held process, not by a replaceable controller.
+    ask_answer_requests: BTreeMap<String, String>,
+    ask_answer_replies: BTreeMap<String, serde_json::Value>,
+    ask_answer_waiters: BTreeMap<String, Vec<serde_json::Value>>,
 }
 
 struct Connection {
@@ -427,6 +441,92 @@ impl Controller {
 impl State {
     fn publish(&self) -> io::Result<()> {
         kuvo_store::files::write_atomic(&self.files.record, &serde_json::to_vec(&self.record)?)
+    }
+
+    /// A card-answer message has one native delivery, even if controllers
+    /// overlap or a rollback reader retries the same durable inbox entry.
+    /// Coalesce repeats and tell them the original native RPC result.
+    fn note_answer_input(&mut self, line: &str) -> io::Result<bool> {
+        if self.record.kind != protocol::HoldKind::JsonRpc {
+            return Ok(true);
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            return Ok(true);
+        };
+        let Some(message) = value["params"]["clientUserMessageId"]
+            .as_str()
+            .filter(|id| id.starts_with("msg_ask_"))
+        else {
+            return Ok(true);
+        };
+        if !matches!(value["method"].as_str(), Some("turn/start" | "turn/steer"))
+            || value["id"].is_null()
+        {
+            return Ok(true);
+        }
+        if let Some(mut reply) = self.ask_answer_replies.get(message).cloned() {
+            reply["id"] = value["id"].clone();
+            self.append(&reply.to_string())?;
+            return Ok(false);
+        }
+        if self
+            .ask_answer_requests
+            .values()
+            .any(|in_flight| in_flight == message)
+        {
+            self.ask_answer_waiters
+                .entry(message.to_owned())
+                .or_default()
+                .push(value["id"].clone());
+            return Ok(false);
+        }
+        self.ask_answer_requests
+            .insert(value["id"].to_string(), message.to_owned());
+        self.note_answer_receipt(message, "sent")?;
+        Ok(true)
+    }
+
+    fn note_answer_receipt(&mut self, message: &str, status: &str) -> io::Result<()> {
+        let receipts = self
+            .record
+            .meta
+            .get_mut("askAnswerReceipts")
+            .and_then(serde_json::Value::as_object_mut)
+            .expect("holder answer receipts");
+        receipts.insert(message.to_owned(), status.into());
+        self.publish()
+    }
+
+    fn received_line(&mut self, line: &str) -> io::Result<()> {
+        if !self.ask_answer_requests.is_empty()
+            && let Ok(mut value) = serde_json::from_str::<serde_json::Value>(line)
+            && value.get("method").is_none()
+            && !value["id"].is_null()
+            && let Some(message) = self.ask_answer_requests.remove(&value["id"].to_string())
+        {
+            if value.get("result").is_some() {
+                self.note_answer_receipt(&message, "accepted")?;
+                self.ask_answer_replies
+                    .insert(message.clone(), value.clone());
+            } else if value["error"]["code"]
+                .as_i64()
+                .is_some_and(|code| (-32602..=-32600).contains(&code))
+            {
+                self.note_answer_receipt(&message, "refused")?;
+            } else {
+                // This outcome cannot establish a refusal. Never send that
+                // message a second time merely because its result was uncertain.
+                self.ask_answer_replies
+                    .insert(message.clone(), value.clone());
+            }
+            self.append(line)?;
+            for id in self.ask_answer_waiters.remove(&message).unwrap_or_default() {
+                value["id"] = id;
+                self.append(&value.to_string())?;
+            }
+            return Ok(());
+        }
+        self.append(line)
     }
 
     async fn serve(
@@ -548,7 +648,7 @@ impl State {
                     if finished { return Ok(()); }
                 }
                 line = agent.stdout.recv(), if !stdout_closed => match line {
-                    Some(line) => self.append(&line)?,
+                    Some(line) => self.received_line(&line)?,
                     None => stdout_closed = true,
                 },
                 chunk = agent.stderr.recv(), if !stderr_closed => match chunk {
@@ -561,8 +661,12 @@ impl State {
                 permit = async { stdin.as_ref().expect("stdin available").reserve().await }, if pending_input.is_some() => {
                     let line = pending_input.take().expect("pending input");
                     if let Ok(permit) = permit {
-                        self.journal.acknowledge_answer(&line);
-                        permit.send(line);
+                        // The previous controller may have submitted the answer
+                        // just as its successor replayed the open request. Only
+                        // the first response reaches the same native process.
+                        if self.journal.acknowledge_answer(&line) && self.note_answer_input(&line)? {
+                            permit.send(line);
+                        }
                     } else {
                         agent.stdin.take();
                     }
@@ -588,7 +692,7 @@ impl State {
                         let seen = *exit_seen.get_or_insert_with(Instant::now);
                         if seen.elapsed() >= OUTPUT_AFTER_EXIT {
                             while let Ok(line) = agent.stdout.try_recv() {
-                                self.append(&line)?;
+                                self.received_line(&line)?;
                             }
                             while let Ok(text) = agent.stderr.try_recv() {
                                 self.stderr(text);

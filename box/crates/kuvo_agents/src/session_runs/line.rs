@@ -443,6 +443,7 @@ impl Service {
             text: own.text,
             files: Vec::new(),
             synthetic: true,
+            card_answer: None,
         };
         let note = crate::inbox::RowDetails {
             description: None,
@@ -641,7 +642,15 @@ impl Service {
             Doing::Starting { id: starting, .. } => starting == &id,
             _ => false,
         };
-        if line.iter().any(|waiting| waiting.id == id) {
+        if let Some(waiting) = line.iter().find(|waiting| waiting.id == id) {
+            if input.card_answer.is_some()
+                && (waiting.text != input.text || waiting.card_answer != input.card_answer)
+            {
+                return Err(io::Error::new(
+                    ErrorKind::AlreadyExists,
+                    "That question was answered already.",
+                ));
+            }
             // A previous rename could have been visible before its namespace
             // barrier failed. Confirm again before accepting the duplicate.
             if self.confirm(session, &id).await? {
@@ -649,6 +658,12 @@ impl Service {
             }
         }
         if starting || self.store.has_message(session, &id).await? {
+            if input.card_answer.is_some() {
+                return Err(io::Error::new(
+                    ErrorKind::AlreadyExists,
+                    "That question was answered already.",
+                ));
+            }
             return Ok(());
         }
         // (Sent as the resident makes way: kept for the next, which sends it.)
@@ -988,9 +1003,14 @@ impl Service {
                 let unconfirmed = native.as_ref().is_none_or(|receipt| receipt.turn.is_empty());
                 let saved = SavedReceipt {
                     provider: control.model.provider.clone(),
-                    receipt: native.unwrap_or_else(|| crate::session::SteerReceipt {
-                        thread: String::new(), turn: String::new(), message: input.id.clone(),
-                    }).into(),
+                    receipt: native
+                        .unwrap_or_else(|| crate::session::SteerReceipt {
+                            thread: String::new(),
+                            turn: String::new(),
+                            message: input.id.clone(),
+                            holder: None,
+                        })
+                        .into(),
                     unconfirmed,
                     order: None,
                 };
@@ -1002,6 +1022,14 @@ impl Service {
                 handed = store
                     .edit_line(&session, move |line| match line.find_mut(&id) {
                         Some(waiting) if !flag.load(Ordering::SeqCst) => {
+                            if let Some(holder) = &keep.receipt.holder {
+                                // Older readers keep unknown input fields but may
+                                // rewrite their narrower receipt object.
+                                waiting.other.insert(
+                                    "askAnswerHolder".into(),
+                                    Value::String(holder.clone()),
+                                );
+                            }
                             waiting.steer_receipt = Some(keep);
                             (true, true)
                         }
@@ -1090,6 +1118,12 @@ impl Service {
                         .store
                         .edit_line(&session, move |line| match line.find_mut(&id) {
                             Some(waiting) => {
+                                if let Some(holder) = &saved.receipt.holder {
+                                    waiting.other.insert(
+                                        "askAnswerHolder".into(),
+                                        Value::String(holder.clone()),
+                                    );
+                                }
                                 waiting.steer_receipt = Some(saved);
                                 ((), true)
                             }
@@ -1144,6 +1178,29 @@ impl Service {
                 let _ = self
                     .set_delivery(state, &session, &id, Delivery::Steer, false, true, false)
                     .await;
+                if id.starts_with("msg_ask_") {
+                    // A native refusal (not an uncertain receipt) can mean
+                    // Codex hasn't entered its sleep yet. Retry the durable
+                    // answer rather than waiting for a step a sleep won't emit.
+                    let commands = self.commands.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(CHECK_STEERS).await;
+                        if let Some(commands) = commands.upgrade() {
+                            let (reply, _) = tokio::sync::oneshot::channel();
+                            let _ = commands
+                                .send(Command::Line(Request::SetDelivery {
+                                    session,
+                                    id,
+                                    delivery: Delivery::Steer,
+                                    into: true,
+                                    now: true,
+                                    retry: false,
+                                    reply,
+                                }))
+                                .await;
+                        }
+                    });
+                }
             } else if next || continue_after_exit {
                 self.advance(state, &session, None).await;
             } else {
@@ -1308,9 +1365,16 @@ impl Service {
                 }
                 continue;
             }
-            let Some(saved) = input.steer_receipt.clone() else {
+            let Some(mut saved) = input.steer_receipt.clone() else {
                 continue;
             };
+            if saved.receipt.holder.is_none() && input.id.starts_with("msg_ask_") {
+                saved.receipt.holder = input
+                    .other
+                    .get("askAnswerHolder")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+            }
             let recorded = match self.store.has_message(session, &input.id).await {
                 Ok(recorded) => recorded,
                 Err(error) => {
@@ -1357,12 +1421,21 @@ impl Service {
                 continue;
             }
             let id = input.id.clone();
+            let observed = input.steer_receipt.clone();
+            let source = input.other.get("askAnswerHolder").cloned();
             let changed = self
                 .store
                 .edit_line(session, move |line| {
                     let Some(waiting) = line.find_mut(&id) else {
                         return (false, false);
                     };
+                    // A second controller may already have started another
+                    // attempt. A refusal proves only the receipt we checked.
+                    if waiting.steer_receipt != observed
+                        || waiting.other.get("askAnswerHolder") != source.as_ref()
+                    {
+                        return (false, false);
+                    }
                     waiting.steer_receipt = None;
                     (true, true)
                 })
@@ -1406,7 +1479,18 @@ impl Service {
                     && !state.conversation(session).handing.contains_key(&input.id)
             })
         {
-            let _ = self.set_delivery(state, session, &input.id, Delivery::Steer, false, true, false).await;
+            let into = input.id.starts_with("msg_ask_");
+            let _ = self
+                .set_delivery(
+                    state,
+                    session,
+                    &input.id,
+                    Delivery::Steer,
+                    into,
+                    true,
+                    false,
+                )
+                .await;
             return;
         }
         self.arm_idle(state, session);
@@ -1568,6 +1652,9 @@ impl Service {
         id: &str,
         defer: bool,
     ) -> io::Result<Cancelled> {
+        if id.starts_with("msg_ask_") {
+            return Ok(Cancelled::Busy);
+        }
         if matches!(&state.conversation(session).doing, Doing::Starting { id: starting, .. } if starting == id)
         {
             return Ok(Cancelled::Busy);
@@ -1584,7 +1671,13 @@ impl Service {
             .store
             .edit_line(session, move |line| match line.find(&wanted) {
                 None => (Cancelled::Missing, false),
-                Some(input) if input.steer_receipt.is_some() || input.start_state.is_some() => (Cancelled::Busy, false),
+                Some(input)
+                    if input.id.starts_with("msg_ask_")
+                        || input.steer_receipt.is_some()
+                        || input.start_state.is_some() =>
+                {
+                    (Cancelled::Busy, false)
+                }
                 Some(_) => {
                     line.take(&wanted);
                     (Cancelled::Removed, true)
@@ -1624,7 +1717,11 @@ impl Service {
         let outcome = self
             .store
             .edit_line(session, move |line| match line.find_mut(&wanted) {
-                Some(input) if input.synthetic.is_some() || input.is_compaction() => {
+                Some(input)
+                    if input.id.starts_with("msg_ask_")
+                        || input.synthetic.is_some()
+                        || input.is_compaction() =>
+                {
                     (Edited::Missing, false)
                 }
                 None => (Edited::Missing, false),
@@ -1998,6 +2095,14 @@ impl Service {
             if !matches!(self.store.remove_messages(session, ids).await, Ok(true)) {
                 return;
             }
+        }
+        if line[index].card_answer == Some(crate::session::CardAnswer::DismissedWithoutReason) {
+            if let Ok(row) = self.record(session, &line[index]).await
+                && matches!(self.leave_line(session, &id, row, None).await, Ok(true))
+            {
+                Box::pin(self.advance(state, session, ended)).await;
+            }
+            return;
         }
         // The preparation owns this input, but the saved line is its durable
         // handoff receipt until the writer records its message. An accepted

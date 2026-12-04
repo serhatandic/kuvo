@@ -611,6 +611,7 @@ impl ActiveTurn for Turn {
             thread: session.clone(),
             turn: self.id.clone(),
             message: prompt_id(session, prompt.id.clone()),
+            holder: None,
         })
     }
 
@@ -1617,6 +1618,7 @@ impl Actor {
                 thread: self.session.clone(),
                 turn: turn.into(),
                 message: native.into(),
+                holder: None,
             }));
         }
         Ok(Steer::Accepted)

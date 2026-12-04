@@ -3,8 +3,10 @@
 use kuvo_agents::{
     accounts::{Account, AgentKind},
     hold::{Controller, Directory, HoldKind, Limits, Output, Record, Start, TurnNote},
+    live_asks::{LiveAsks, Reply},
     roster::{Agent, Factory},
     runtime::{AdapterCall, Adoption, Runtime},
+    session::{Answer, QuestionAsk},
 };
 use kuvo_os::platform::Environment;
 use kuvo_store::home::Home;
@@ -93,6 +95,195 @@ fn replace_controller(root: &Path) {
     assert!(successor.0.wait().unwrap().success());
 }
 
+#[test]
+fn an_answer_survives_a_controller_restart_and_reaches_the_agent_once() {
+    answered_ask(false);
+}
+
+#[test]
+fn an_answer_survives_a_release_switch_and_rollback_and_reaches_the_agent_once() {
+    answered_ask(true);
+}
+
+fn answered_ask(rollback: bool) {
+    let root = scratch();
+    let binary = PathBuf::from(env!("CARGO_BIN_EXE_kuvo-box"));
+    let original = env::current_exe().unwrap();
+    let switched = root.path().join("switched");
+    fs::create_dir(&switched).unwrap();
+    let driver = switched.join(original.file_name().unwrap());
+    fs::hard_link(&original, &driver)
+        .or_else(|_| fs::copy(&original, &driver).map(drop))
+        .unwrap();
+    let session = root.path().join("agents/sessions/ses_held");
+    fs::create_dir_all(&session).unwrap();
+    fs::write(session.join("session.json"), br#"{"id":"ses_held"}"#).unwrap();
+    let first_mode = if rollback {
+        "answer-original"
+    } else {
+        "answer-crash"
+    };
+    let mut first = probe(
+        &original,
+        root.path(),
+        "controller_probe",
+        first_mode,
+        &binary,
+    );
+    let before = report(&mut BufReader::new(first.0.stdout.take().unwrap()));
+    first.0.kill().unwrap();
+    assert!(!first.0.wait().unwrap().success());
+    if rollback {
+        let mut trial = probe(
+            &driver,
+            root.path(),
+            "controller_probe",
+            "answer-trial",
+            &binary,
+        );
+        let during = report(&mut BufReader::new(trial.0.stdout.take().unwrap()));
+        assert_eq!(during["child"], before["child"]);
+        assert_eq!(during["generation"], 2);
+        trial.0.kill().unwrap();
+        assert!(!trial.0.wait().unwrap().success());
+    }
+    let mut next = probe(
+        &original,
+        root.path(),
+        "controller_probe",
+        "answer-next",
+        &binary,
+    );
+    let mut next_output = BufReader::new(next.0.stdout.take().unwrap());
+    let after = report(&mut next_output);
+    assert_eq!(after["child"], before["child"]);
+    assert_eq!(after["generation"], if rollback { 3 } else { 2 });
+    assert!(next.0.wait().unwrap().success());
+}
+
+#[test]
+fn an_answer_the_holder_delivered_is_not_sent_again_after_restart() {
+    let root = scratch();
+    let binary = PathBuf::from(env!("CARGO_BIN_EXE_kuvo-box"));
+    let driver = env::current_exe().unwrap();
+    let session = root.path().join("agents/sessions/ses_held");
+    fs::create_dir_all(&session).unwrap();
+    fs::write(session.join("session.json"), br#"{"id":"ses_held"}"#).unwrap();
+    let mut first = probe(
+        &driver,
+        root.path(),
+        "controller_probe",
+        "answer-accepted",
+        &binary,
+    );
+    let before = report(&mut BufReader::new(first.0.stdout.take().unwrap()));
+    first.0.kill().unwrap();
+    first.0.wait().unwrap();
+    let mut next = probe(
+        &driver,
+        root.path(),
+        "controller_probe",
+        "answer-confirm",
+        &binary,
+    );
+    let mut next_output = BufReader::new(next.0.stdout.take().unwrap());
+    let after = report(&mut next_output);
+    assert_eq!(before["child"], after["child"]);
+    assert!(next.0.wait().unwrap().success());
+}
+
+async fn keep_answer(root: &Path, mode: &str, active: &mut Controller) {
+    // This scripted adapter maps the holder's native question to the same stable
+    // turn-scoped key on every controller. The real resident ask book owns the answer.
+    let asks = LiveAsks::start_with(Some(root.join("agents/sessions")));
+    let turn = asks.for_turn("ses_held".into(), "msg_held".into());
+    let mut pending = asks.pending();
+    let answer = tokio::spawn(async move {
+        turn.question(QuestionAsk {
+            id: "17".into(),
+            title: "Continue?".into(),
+            fields: vec![],
+            tool_call_id: None,
+            metadata: Default::default(),
+        })
+        .await
+        .unwrap()
+    });
+    let first = matches!(mode, "answer-original" | "answer-crash" | "answer-accepted");
+    if first {
+        let key = pending
+            .wait_for(|asks| !asks.is_empty())
+            .await
+            .unwrap()
+            .keys()
+            .next()
+            .unwrap()
+            .clone();
+        asks.reply(
+            key,
+            Reply::Question(Answer::Submitted(
+                json!({"allow":true}).as_object().unwrap().clone(),
+            )),
+        )
+        .await
+        .unwrap();
+    }
+    // For a successor the answer must arrive without publishing a card.
+    let answer = tokio::select! {
+        answer = answer => answer.unwrap(),
+        pending = pending.wait_for(|asks| !asks.is_empty()), if !first => {
+            panic!("An answered ask came back: {:?}", pending.unwrap());
+        }
+    };
+    let Answer::Submitted(fields) = answer else {
+        panic!("Unexpected dismissal")
+    };
+    assert_eq!(fields["allow"], true);
+    if mode != "answer-next" && mode != "answer-accepted" {
+        if mode != "answer-crash" {
+            active.input.prepare(0).await.unwrap();
+            loop {
+                if let Output::Prepared { prepared } = active.output.next().await.unwrap() {
+                    assert!(prepared);
+                    break;
+                }
+            }
+        }
+        announce(active);
+        std::future::pending::<()>().await;
+    }
+    active.input.unpin().await.unwrap();
+    active
+        .input
+        .write(json!({"id":17,"result":fields}).to_string())
+        .await
+        .unwrap();
+    loop {
+        if matches!(active.output.next().await.unwrap(), Output::Line { line, .. } if line == "after")
+        {
+            break;
+        }
+    }
+    if mode == "answer-accepted" {
+        announce(active);
+        std::future::pending::<()>().await;
+    }
+    finish_answer(active).await;
+}
+
+async fn finish_answer(active: &mut Controller) {
+    active.input.end().await.unwrap();
+    loop {
+        if let Output::Exited { exit } = active.output.next().await.unwrap() {
+            // The stand-in fails if it receives anything beyond its one answer.
+            assert_eq!(exit.code, Some(0));
+            break;
+        }
+    }
+    active.input.bye().await.unwrap();
+    announce(active);
+}
+
 fn scratch() -> tempfile::TempDir {
     #[cfg(unix)]
     return tempfile::Builder::new()
@@ -176,7 +367,10 @@ fn controller_probe() {
 
 async fn drive(root: PathBuf, binary: PathBuf, mode: String) {
     let runtime = Runtime::for_home(&Home::new(root.clone()).unwrap());
-    if mode == "original" {
+    if matches!(
+        mode.as_str(),
+        "original" | "answer-original" | "answer-crash" | "answer-accepted"
+    ) {
         let mut active = runtime
             .holders()
             .start(
@@ -215,6 +409,10 @@ async fn drive(root: PathBuf, binary: PathBuf, mode: String) {
                 break;
             }
         }
+        if mode != "original" {
+            keep_answer(&root, &mode, &mut active).await;
+            return;
+        }
         active.input.prepare(0).await.unwrap();
         assert!(matches!(
             active.output.next().await.unwrap(),
@@ -222,6 +420,36 @@ async fn drive(root: PathBuf, binary: PathBuf, mode: String) {
         ));
         announce(&active);
         std::future::pending::<()>().await;
+    } else if mode.starts_with("answer-") {
+        let record = runtime.holders().records().await.unwrap().pop().unwrap();
+        let mut active = runtime
+            .holders()
+            .adopt(&record, kuvo_agents::hold::Replay::Complete(0))
+            .await
+            .unwrap();
+        if mode == "answer-confirm" {
+            loop {
+                if let Output::Line { line, .. } = active.output.next().await.unwrap() {
+                    assert_ne!(line, ASK, "An already delivered ask was replayed");
+                    if line == "after" {
+                        break;
+                    }
+                }
+            }
+            active.input.unpin().await.unwrap();
+            // Also fence out a stale answer from a successor that had already
+            // received the open request when the previous controller answered.
+            active.input.write(REPLY).await.unwrap();
+            finish_answer(&mut active).await;
+        } else {
+            loop {
+                if matches!(active.output.next().await.unwrap(), Output::Line { line, .. } if line == ASK)
+                {
+                    break;
+                }
+            }
+            keep_answer(&root, &mode, &mut active).await;
+        }
     } else {
         let factories = HashMap::from([(
             AgentKind::Codex,

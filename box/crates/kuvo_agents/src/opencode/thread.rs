@@ -666,6 +666,7 @@ impl Live {
             // Native input ID receipts prove acceptance, not a particular turn's refusal.
             turn: String::new(),
             message: prompt.id.clone(),
+            holder: None,
         }
     }
 
@@ -1402,7 +1403,7 @@ impl Listener {
                     };
                     let _ = turn.caller.call(Method::DELETE, &at, None, None).await;
                 }
-                Err(_) => {}
+                Ok(Answer::Queued { .. }) | Err(_) => {}
             }
         });
     }
