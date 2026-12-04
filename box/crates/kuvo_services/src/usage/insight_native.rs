@@ -30,9 +30,9 @@ impl Service {
                             .filter(|root| !scanned.contains(*root))
                             .cloned()
                             .collect();
-                        service
-                            .native_ready
-                            .store(false, std::sync::atomic::Ordering::Release);
+                        if !pending.is_empty() {
+                            service.native_ready.store(false, std::sync::atomic::Ordering::Release);
+                        }
                     }
                     native_index::Change::Scan(root) | native_index::Change::Removed(root) => {
                         pending.remove(root);
@@ -127,7 +127,7 @@ impl Service {
                 changed = dirty;
             }
         }
-        self.reconcile_native(affected, now)?;
+        changed |= self.reconcile_native(affected, now)?;
         if changed {
             self.changed_index();
         }
@@ -200,12 +200,13 @@ impl Service {
         }
         Ok((affected, dirty))
     }
-    pub(super) fn reconcile_native(&self, affected: BTreeSet<String>, now: i64) -> Result<()> {
+    pub(super) fn reconcile_native(&self, affected: BTreeSet<String>, now: i64) -> Result<bool> {
         if !affected.is_empty() {
             let _gate = self.gate.lock().expect("insights gate");
             let mut db = self.open()?;
             let pricing = self.pricing()?;
             let tx = db.transaction()?;
+            let before = tx.total_changes();
             let mut seq = get(&tx, "sequence")?.and_then(|v| v.as_u64()).unwrap_or(0);
             for session in affected {
                 let steps = {
@@ -235,9 +236,11 @@ impl Service {
                 }
             }
             set(&tx, "sequence", &json!(seq))?;
+            let changed = tx.total_changes() != before;
             tx.commit()?;
+            return Ok(changed);
         }
-        Ok(())
+        Ok(false)
     }
 }
 
