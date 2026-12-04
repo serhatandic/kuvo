@@ -78,6 +78,7 @@ impl Transport for StandInBox {
                 }
                 None => json(404, json!({})),
             },
+            ("POST", route) if route.starts_with("kuvo/computers/") && route.ends_with("/connect") => json(202, json!({})),
             ("GET", "whoami") => json(200, json!({ "name": self.name })),
             ("GET", "blocked-read") => {
                 let blocked = self.blocked_read.lock().unwrap().take();
@@ -212,6 +213,46 @@ fn named(boxes: &Boxes, name: &str) -> String {
 
 fn whoami(boxes: &Boxes, name: &str) -> kuvo_box::Result<Value> {
     boxes.client(&named(boxes, name)).expect("a client").get("whoami")
+}
+
+#[test]
+fn explicit_rental_open_intent_reaches_the_nearest_box_only_while_sleeping() {
+    let setup = Setup::new();
+    let mut list = setup.list();
+    let key = setup.devbox.1.key_text();
+    list["computers"][2]["sandbox"] = json!({"id":"sbx_fixture","state":"ready","plan":"starter"});
+    *setup.macbook.computers.lock().unwrap() = list.clone();
+    let boxes = setup.boxes();
+    boxes.read_list().unwrap();
+    boxes.settle();
+    let peer = boxes.client(&key).unwrap();
+    let owner = boxes.nearest().unwrap().peer_for_owner(&key, "devbox");
+    assert!(Arc::ptr_eq(&peer.transport(), &owner.transport()), "owner view shares the stable transport");
+    let intents = || setup.macbook.seen.lock().unwrap().iter().filter(|request| request.route() == format!("kuvo/computers/{key}/connect")).cloned().collect::<Vec<_>>();
+    peer.transport().open_intent();
+    assert!(intents().is_empty(), "an awake rental opens without an extra request");
+    setup.devbox.1.stop();
+    list["computers"][2]["reach"] = json!("away");
+    *setup.macbook.computers.lock().unwrap() = list.clone();
+    boxes.read_list().unwrap();
+    assert!(intents().is_empty());
+    // The nearest box can observe sleep before the app’s cached direct reach changes.
+    assert!(Arc::ptr_eq(&peer.transport(), &boxes.client(&key).unwrap().transport()));
+    owner.transport().open_intent();
+    let asked = intents();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].method, "POST");
+    assert_eq!(asked[0].body, Some(json!({})));
+    let _ = boxes.check(&key);
+    assert_eq!(intents().len(), 1, "a passive reach probe does not request wake");
+    // Even with no bound route, the same already-open view can forward another explicit intent.
+    list["computers"][2].as_object_mut().unwrap().remove("address");
+    *setup.macbook.computers.lock().unwrap() = list;
+    boxes.read_list().unwrap();
+    assert!(Arc::ptr_eq(&owner.transport(), &boxes.client(&key).unwrap().transport()));
+    assert_eq!(intents().len(), 1, "route changes alone never wake");
+    owner.transport().open_intent();
+    assert_eq!(intents().len(), 2);
 }
 
 #[test]

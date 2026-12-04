@@ -10,6 +10,7 @@ pub mod ssh_address;
 
 pub mod power;
 pub mod process;
+pub mod rental;
 pub mod pty;
 pub mod usage_server;
 pub mod timer_fires;

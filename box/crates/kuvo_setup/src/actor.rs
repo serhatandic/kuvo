@@ -133,6 +133,24 @@ impl PersonalityChanges {
 }
 
 impl SetupHandle {
+    /// A rental must not stop while it holds the setup's main lease. Prefer a reachable
+    /// ordinary computer (it advertises account support; rental guests deliberately do not).
+    pub async fn rental_handover(&self, peers: &kuvo_peers::setup_lists::Reader) -> bool {
+        let (mut facts, epoch) = {
+            let view = self.views.borrow();
+            (view.manage.setup.clone(), view.setup["epoch"].as_u64())
+        };
+        let Some(facts) = facts.as_mut().filter(|facts| facts.main_here) else { return false; };
+        let view = peers.view();
+        facts.boxes.retain(|candidate| kuvo_wire::keys::decode_exact::<32>(&candidate.key)
+            .is_some_and(|key| !view.away(&key) && view.advertises(&key, "account.plans")));
+        let Some(next) = kuvo_peers::manage::next_main(facts, &view, &facts.primary, peers.now()) else { return false; };
+        let primary = next.key.clone();
+        drop(view);
+        self.request(Command::Handover { primary, epoch, submitter: edits::Submitter::Computer, unlink: None })
+            .await.is_ok_and(|answer| matches!(answer.status, 200 | 202))
+    }
+
     pub fn with_legacy(mut self, devices: kuvo_peers::devices::Devices) -> Self {
         self.legacy = Some(devices);
         self

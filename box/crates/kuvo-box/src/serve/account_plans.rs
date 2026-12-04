@@ -929,9 +929,11 @@ impl Account {
         if (self.setup)() != scope || self.owner() != self.peers.view().roster.here { return None; }
         let mut bytes = Vec::new();
         while let Some(part) = response.chunk().await.ok()? {
-            if bytes.len() + part.len() > 64 * 1024 { return None; }
+            let limit = if tail == "/export" { 8 * 1024 * 1024 } else { 64 * 1024 };
+            if bytes.len() + part.len() > limit { return None; }
             bytes.extend(part);
         }
+        if (self.setup)() != scope || self.owner() != self.peers.view().roster.here { return None; }
         serde_json::from_slice(&bytes).ok()
     }
 
@@ -958,8 +960,15 @@ impl Account {
                     let Some(view) = account.rental_call(&scope, &id, "", None).await else { continue };
                     // The hold recorded which setup actually bought it. Another setup signed into
                     // the same account is not allowed to enroll the rental merely by polling first.
-                    if view["setupId"] != scope || view["joined"] == true { continue; }
+                    if view["setupId"] != scope { continue; }
                     let Some(key) = view["computerKey"].as_str().and_then(kuvo_wire::keys::decode_exact::<32>) else { continue };
+                    if view["revoke"] == true {
+                        if account.peers.view().roster.member(&key).is_some() {
+                            let _ = setup.rental_revoke(key, &scope).await;
+                        }
+                        continue;
+                    }
+                    if view["paid"] != true || view["joined"] == true { continue; }
                     if account.peers.view().roster.member(&key).is_some() {
                         let _ = account.rental_call(&scope, &id, "/joined", Some(json!({"setupId":scope,"computerKey":encode(&key)}))).await;
                     } else if view["invitationUntil"].as_i64().is_none_or(|until| until <= kuvo_peers::setup_lists::system_clock())
@@ -1157,4 +1166,20 @@ pub fn register(registry: &mut Registry, account: &Account) {
         post_kuvo_account_waitlist,
         delete_kuvo_account_waitlist,
     );
+    let account = account.clone();
+    registry.register::<post_kuvo_account_rentals_id_export::Spec, _, _>(Access::LocalApp, move |call| {
+        let account = account.clone();
+        async move {
+            let unavailable = || kuvo_server::Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The snapshot export is not available right now.");
+            let scope = (account.setup)().ok_or_else(unavailable)?;
+            let id = call.param("id").unwrap_or_default();
+            let view = account.rental_call(&scope, id, "", None).await.ok_or_else(unavailable)?;
+            if view["setupId"] != scope || view["paid"] != false || view["revoke"] != false {
+                return Err(kuvo_server::Refusal::new(StatusCode::CONFLICT, "This rental is not in its export window."));
+            }
+            let manifest = account.rental_call(&scope, id, "/export", None).await.ok_or_else(unavailable)?;
+            let (path, generations) = super::rental_export::download(&account.home, manifest, call.cancel).await.map_err(|_| unavailable())?;
+            Ok(RouteReply::json::<200>(serde_json::from_value(json!({"path":path,"generations":generations})).map_err(|_| unavailable())?))
+        }
+    });
 }

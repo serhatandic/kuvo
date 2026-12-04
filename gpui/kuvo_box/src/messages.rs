@@ -457,7 +457,13 @@ pub struct Page {
     pub cursor: Option<Cursor>,
     #[serde(default)]
     pub away: Option<Away>,
+    /// The nearest box's wake attempt, independently of the cached transcript's reach.
+    #[serde(default)]
+    pub wake: Option<RentalWake>,
 }
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RentalWake { pub state: String, pub message: String }
 
 /// The conversation's computer isn't answering: what's shown is the last copy the client's own box
 /// carried of it (PROTOCOL.md, "Opening a conversation through another box").
@@ -521,6 +527,7 @@ pub struct Conversation {
     pub earlier: Option<String>,
     /// Its computer isn't answering: these are its last copy, as the client's own box kept it.
     pub away: Option<Away>,
+    pub wake: Option<RentalWake>,
     /// Whether an earlier page has been read (the way back is then its own, not the newest's).
     paged: bool,
     /// How many times the box's accounts, models, or settings (or this
@@ -604,6 +611,7 @@ impl Conversation {
             running: false,
             earlier: None,
             away: None,
+            wake: None,
             paged: false,
             models_changed: 0,
             revisions: HashMap::new(),

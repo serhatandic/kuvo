@@ -161,6 +161,10 @@ pub fn is_sockets_not_here(error: &Error) -> bool {
 
 /// How a client reaches one box.
 pub trait Transport: Send + Sync {
+    /// A user is opening live content, not polling the fleet's cached lists. A collection's
+    /// sleeping rental forwards this intent to the nearest computer; other transports do nothing.
+    fn open_intent(&self) {}
+
     /// Sends `request` and reads its whole answer.
     fn send(&self, request: &Request) -> Result<Response>;
 

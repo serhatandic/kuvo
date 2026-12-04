@@ -27,6 +27,9 @@ pub(super) fn advertised(
     // advertise itself as a candidate to hold the account bearer.
     if !rental {
         features.push(super::account_plans::FEATURE);
+        features.push("rental.export");
+    } else {
+        features.push("rental.guest");
     }
     features.push("browser");
     features.push("browser.view");

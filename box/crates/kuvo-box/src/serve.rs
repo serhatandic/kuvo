@@ -2,6 +2,7 @@ pub(crate) mod agents;
 mod analytics;
 mod account_plans;
 pub(crate) mod rental;
+mod rental_export;
 mod found;
 mod features;
 mod session_prs;
@@ -122,6 +123,10 @@ pub async fn run(
         }
     }
     let setup = prepared.start(relay.as_ref().map(Relay::handle))?;
+    let rental_runtime = if account_plans::is_rental(home) {
+        let key = rental_identity.ok_or_else(|| std::io::Error::other("Rental setup identity is not available"))?;
+        Some(rental::authorize(home, key, &setup.handle()).await.ok_or_else(|| std::io::Error::other("Rental entitlement could not be verified"))?)
+    } else { None };
     steps.push(("link", std::time::Instant::now()));
     let devices = if managed {
         bootstrap.devices.with_managed(Arc::new(setup.handle()))
@@ -657,7 +662,7 @@ pub async fn run(
     if memory_reads.is_some() {
         peers.advertise_conversation_search().await?;
     }
-    kuvo_services::terminals::register(&mut routes, home);
+    let terminals = kuvo_services::terminals::register(&mut routes, home);
     kuvo_services::programs::register(&mut routes, account.clone());
     kuvo_services::browser::register(&mut routes, home);
     let browser_install = kuvo_services::browser::install::InstallTask::start(home.to_owned())?;
@@ -731,9 +736,6 @@ pub async fn run(
     }
     let wakes = kuvo_work::wakes::Wakes::new(home, engine.clone());
     wakes.register(&mut routes);
-    // A configured guest that has already adopted its setup can identify to the broker.
-    // Enrollment and drain fencing are separate from this lease/deadline path.
-    let rental_lease = rental_identity.and_then(|key| rental::start(home, key, wakes.clone(), setup.handle()));
     // (A machine names itself on its asks; a Mac's own aren't named.)
     let asks_machine = (kind != ComputerKind::Mac).then(|| bot_name.clone());
     kuvo_work::asks::Asks::new(home, asks_machine, engine.clone())
@@ -1053,6 +1055,7 @@ pub async fn run(
         setup.handle(),
         engine.clone(),
     );
+    let rental_lease = rental_runtime.map(|runtime| rental::start(runtime, wakes.clone(), setup.handle(), engine.clone(), sessions.clone(), agent_handover.as_ref().map(|(runs, _)| runs.clone()), terminals.clone(), peers.clone(), updates.as_ref().map(crate::updates::Worker::rental_wake)));
     crate::updates::register_check(
         &mut routes,
         kuvo_store::home::Home::new(home.to_owned())?,
@@ -1104,7 +1107,7 @@ pub async fn run(
         peers.reader(),
         peers.relay_handle(),
         peers.reach_again(),
-    );
+    ).with_rentals(owners.clone());
     let account_plans = account_plans::Account::new(home, peers.reader(), peers.relay_handle(), {
         let setup = setup.handle();
         move || setup.queue_setup().map(|scope| scope.id)
@@ -1113,7 +1116,7 @@ pub async fn run(
         move || setup.queue_setup().map(|scope| scope.epoch)
     })?;
     account_plans::register(&mut routes, &account_plans);
-    account_plans.follow_rental_enrollment(setup.handle());
+    account_plans.follow_rental_enrollment(setup_routes.clone());
     let rental_read: Option<kuvo_peers::routes::RentalRead> = if account_plans.enabled() {
         let mut changes = account_plans.subscribe();
         tokio::spawn(async move {
@@ -1145,7 +1148,9 @@ pub async fn run(
         let home = info_home.clone();
         async move { Ok(RouteReply::json::<200>(engine_info(info, engine.state().await, &home))) }
     });
-    let dispatcher = routes.build(LineTiming::default());
+    let mut timing = LineTiming::default();
+    if account_plans::is_rental(home) { timing.retention = std::time::Duration::from_secs(60); }
+    let dispatcher = routes.build(timing);
     #[cfg(debug_assertions)]
     if std::env::var("KUVO_TEST_ROUTE_INVENTORY").as_deref() == Ok("1")
         && kuvo_keeper::prepare_command::is_scratch(&kuvo_store::home::Home::new(home.to_owned())?)?

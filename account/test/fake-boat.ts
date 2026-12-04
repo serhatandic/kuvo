@@ -3,15 +3,28 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { createHash } from "node:crypto";
+import { zstdCompressSync } from "node:zlib";
 
 export class FakeBoat {
   readonly machines = new Map<string, any>();
   readonly calls: { method: string; path: string; body: any }[] = [];
   readonly key = "boat_test_not_a_real_key";
+  readonly exportBytes = zstdCompressSync(Buffer.alloc(1024)); // Empty synthetic tar; never customer data.
+  exportBadDigest = false;
+  exportWrongHost = false;
+  exportMissingBase = false;
   base = "";
   loseCreate = false;
   hideMachines = false;
   private resumeGate: { arrived:()=>void; release:Promise<void> } | null = null;
+  private stopGate: { arrived:()=>void; release:Promise<void> } | null = null;
+  pauseNextStop() {
+    let arrived!:()=>void, release!:()=>void;
+    const received=new Promise<void>(resolve=>{arrived=resolve;});
+    this.stopGate={arrived,release:new Promise<void>(resolve=>{release=resolve;})};
+    return {received,release};
+  }
   pauseNextResume() {
     let arrived!:()=>void, release!:()=>void;
     const received=new Promise<void>(resolve=>{arrived=resolve;});
@@ -22,8 +35,17 @@ export class FakeBoat {
     wallet: { balanceDollars: 1000 }, planIncluded: { vmHoursRemaining: 0 },
     starts: { minute: { limit: 10, used: 0 }, hour: { limit: 50, used: 0 }, day: { limit: 150, used: 0 } } };
   private server = createServer(async (req, res) => {
-    assert.equal(req.headers.authorization, `Bearer ${this.key}`);
     const url = new URL(req.url!, "http://localhost");
+    if (url.pathname.startsWith("/export-chunks/")) {
+      assert.equal(req.headers.authorization, undefined, "no provider bearer goes to object storage");
+      if (url.searchParams.get("sig") !== "fixture") return res.writeHead(403).end();
+      const index = Number(url.pathname.split("/").at(-1));
+      const half = Math.floor(this.exportBytes.length / 2);
+      const bytes = index === 0 ? this.exportBytes.subarray(0,half) : index === 1 ? this.exportBytes.subarray(half) : null;
+      if (!bytes) return res.writeHead(404).end();
+      return res.writeHead(200,{"content-length":bytes.length}).end(bytes);
+    }
+    assert.equal(req.headers.authorization, `Bearer ${this.key}`);
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString() || "null");
@@ -50,8 +72,14 @@ export class FakeBoat {
     if (resource === "snapshots" && action === "download") {
       const sandboxId = id!.replace("snapshot-", "");
       if (!this.machines.has(sandboxId)) return reply(404, {});
-      return reply(200, { type: "snapshot.download", snapshotId: id, sandboxId, expiresInSeconds: 3600,
-        chunks: [{ signedUrl: "https://export.test/chunk", generation: 0, chunkIndex: 0 }] });
+      const half = Math.floor(this.exportBytes.length / 2);
+      const generation=this.exportMissingBase?1:0;
+      const chunks = [this.exportBytes.subarray(0,half),this.exportBytes.subarray(half)].map((bytes,index)=>({
+        snapshotId:id,generation,chunkIndex:index,sizeBytes:bytes.length,
+        sha256:this.exportBadDigest ? "0".repeat(64) : createHash("sha256").update(bytes).digest("hex"),
+        signedUrl:`${this.exportWrongHost ? "https://wrong.test" : this.base}/export-chunks/${index}?sig=fixture`,
+      }));
+      return reply(200, { type: "snapshot.download", snapshotId: id, sandboxId, generation, expiresInSeconds: 3600, chunks, inventory:null });
     }
     const machine = this.machines.get(id!);
     if (!machine) return reply(404, {});
@@ -59,7 +87,11 @@ export class FakeBoat {
     if (method === "GET") return reply(200, { sandbox: machine });
     if (method === "DELETE") { this.machines.delete(id!); return reply(200, {}); }
     if (method === "PATCH") { machine.ttlSeconds = body.ttlSeconds; return reply(200, { sandbox: machine }); }
-    if (method === "POST" && action === "stop") { machine.state = "archived"; return reply(202, {}); }
+    if (method === "POST" && action === "stop") {
+      const gate=this.stopGate; this.stopGate=null;
+      if(gate){gate.arrived();await gate.release;}
+      machine.state = "archived"; return reply(202, {});
+    }
     if (method === "POST" && action === "resume") {
       assert.equal(machine.state, "archived"); machine.state = "ready"; machine.ttlSeconds = body.ttlSeconds;
       const gate=this.resumeGate; this.resumeGate=null;

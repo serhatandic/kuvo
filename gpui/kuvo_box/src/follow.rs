@@ -467,6 +467,7 @@ impl ShownLately {
         let mut copy = conversation.clone();
         copy.running = false;
         copy.away = None;
+        copy.wake = None;
         kept.push(copy);
     }
 
@@ -564,6 +565,7 @@ fn last_copy(client: &BoxClient, session: &str) -> Option<Conversation> {
     let page = client.conversation_page(session, &location, Where::Engine, READ).ok().filter(|page| page.away.is_some())?;
     let mut conversation = Conversation::new(session, Where::Engine);
     conversation.away = page.away.clone();
+    conversation.wake = page.wake.clone();
     conversation.catch_up(page.data, None, &[], Some(false));
     Some(conversation)
 }
@@ -581,6 +583,7 @@ pub fn read_at_once(client: &BoxClient, session: &str) -> crate::Result<Conversa
     let mut conversation = Conversation::new(session, place);
     if page.away.is_some() {
         conversation.away = page.away.clone();
+        conversation.wake = page.wake.clone();
         conversation.catch_up(page.data, None, &[], Some(false));
     } else {
         let earlier = page.earlier(READ);
@@ -617,6 +620,7 @@ fn read(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>,
                 now.reconnecting = known;
             }
             // (What its computer last said stays as it is: only that it's away now is added.)
+            now.conversation.wake = page.wake.clone();
             if now.live {
                 now.conversation.away = page.away;
             } else {
@@ -660,6 +664,7 @@ fn read(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>,
             now.parts.take(parts);
             now.conversation.catch_up(messages, earlier, &during, running);
             now.conversation.away = None;
+            now.conversation.wake = None;
             now.live = true;
             let Shown { conversation, parts, .. } = &mut *now;
             conversation.take_parts(parts);

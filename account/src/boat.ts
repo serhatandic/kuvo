@@ -16,6 +16,7 @@ export interface BoatConfig {
   relayWakeSecret: string;
   /** Host-enforced allowlist, not an in-guest firewall. */
   allow: string[];
+  exportHosts: string[];
 }
 export interface Machine { id: string; state: string; labels?: Record<string, string> }
 export class BoatError extends Error {
@@ -85,8 +86,26 @@ export class BoatClient implements BoatWatch {
     const snapshot = (await this.request("GET", `${this.path(id)}/snapshots/latest`)).snapshot;
     if (!snapshot || snapshot.sandboxId !== id || snapshot.status !== "completed" || typeof snapshot.id !== "string") throw new BoatError(409, 30);
     const manifest = await this.request("GET", `/snapshots/${encodeURIComponent(snapshot.id)}/download`);
-    if (manifest.sandboxId !== id || manifest.snapshotId !== snapshot.id) throw new Error("Boat snapshot mismatch");
-    return manifest;
+    if (manifest.sandboxId !== id || manifest.snapshotId !== snapshot.id || manifest.type !== "snapshot.download") throw new Error("Boat snapshot mismatch");
+    const url = (given: unknown) => {
+      if (typeof given !== "string" || given.length > 4096) throw new Error("Invalid snapshot URL");
+      const parsed = new URL(given);
+      if (parsed.username || parsed.password || parsed.hash || !this.config.exportHosts.includes(parsed.hostname) ||
+          !(parsed.protocol === "https:" || parsed.protocol === "http:" && parsed.origin === this.config.base.origin && parsed.hostname === "127.0.0.1")) throw new Error("Unexpected snapshot storage origin");
+      return parsed.toString();
+    };
+    if (!Number.isSafeInteger(manifest.generation) || manifest.generation < 0 || !Array.isArray(manifest.chunks) || !manifest.chunks.length || manifest.chunks.length > 8192) throw new Error("Invalid snapshot chain");
+    let total = 0;
+    const chunks = manifest.chunks.map((chunk: any) => {
+      if (!Number.isSafeInteger(chunk.generation) || chunk.generation < 0 || chunk.generation > manifest.generation ||
+          !Number.isSafeInteger(chunk.chunkIndex) || chunk.chunkIndex < 0 || !Number.isSafeInteger(chunk.sizeBytes) || chunk.sizeBytes < 1 ||
+          typeof chunk.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(chunk.sha256) || typeof chunk.snapshotId !== "string") throw new Error("Invalid snapshot chunk");
+      total += chunk.sizeBytes;
+      if (total > 1024 ** 4) throw new Error("Snapshot export too large");
+      return {snapshotId:chunk.snapshotId,generation:chunk.generation,chunkIndex:chunk.chunkIndex,sizeBytes:chunk.sizeBytes,sha256:chunk.sha256,signedUrl:url(chunk.signedUrl)};
+    });
+    return {type:manifest.type,sandboxId:id,snapshotId:snapshot.id,generation:manifest.generation,
+      chunks,inventory:manifest.inventory ? {signedUrl:url(manifest.inventory.signedUrl)} : null};
   }
   async alarms(): Promise<BoatAlarm[]> {
     const alarms: BoatAlarm[] = this.refused ? [{ kind: "boat_refused", reason: "Boat refused provisioning" }] : [];

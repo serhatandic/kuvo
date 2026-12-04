@@ -92,6 +92,8 @@ pub enum Cancelled {
 }
 
 enum Command {
+    RentalBusy { reply: Reply<bool> },
+    RentalRevoke { reply: Reply<Vec<String>> },
     MoveProject { session: String, directory: String, folders: Vec<String>, reply: Reply<Value> },
     ToolAskSink {
         session: String,
@@ -236,6 +238,13 @@ pub struct SessionRuns {
 }
 
 impl SessionRuns {
+    /// Ask the same actor that admits work, rather than relying on a cached session list.
+    pub async fn rental_busy(&self) -> io::Result<bool> {
+        self.call(|reply| Command::RentalBusy { reply }).await
+    }
+    pub async fn rental_revoke(&self) -> io::Result<Vec<String>> {
+        self.call(|reply| Command::RentalRevoke { reply }).await
+    }
     pub fn start(
         agents: ResidentAgents,
         store: SessionStore,
@@ -1063,6 +1072,57 @@ impl Service {
 
     async fn handle(&self, state: &mut State, command: Command) {
         match command {
+            Command::RentalRevoke { reply } => {
+                let mut ids: BTreeSet<_> = state.conversations.keys().cloned().collect();
+                ids.extend(self.store.background().child_ids());
+                ids.extend(self.store.background().commands().into_iter().filter(|job| job.running).map(|job| job.session));
+                for session in &ids {
+                    let _ = self.store.edit_line(session, |line| {
+                        let mut changed = false;
+                        for input in &mut line.inputs {
+                            changed |= input.send_now || input.held;
+                            input.send_now = false;
+                            input.held = false; // a restart marker is not permission to replay an expired turn
+                            if input.start_state == Some(crate::inbox::StartState::Preparing) {
+                                input.start_state = None; changed = true;
+                            }
+                        }
+                        ((), changed)
+                    }).await;
+                    if let line::Stopping::Turn(turn) = self.interrupt(state, session, false).await {
+                        tokio::spawn(async move { let _ = turn.interrupt().await; });
+                    }
+                    let conversation = state.conversation(session);
+                    conversation.continue_after_exit = false;
+                    conversation.go = false;
+                    let _ = self.stop_background(session).await;
+                }
+                for job in self.store.background().commands().into_iter().filter(|job| job.running) {
+                    self.store.background().stop(&job.id).await;
+                }
+                let _ = reply.send(Ok(ids.into_iter().collect()));
+            }
+            Command::RentalBusy { reply } => {
+                let busy = !state.preparations.is_empty() || !state.files.is_empty() || !state.turns.is_empty()
+                    || state.conversations.values().any(|c| !matches!(c.doing, Doing::Idle)
+                        || c.go || c.continue_after_exit || c.editing || c.checking || c.own.is_some()
+                        || c.recovered.is_some() || !c.handing.is_empty()
+                        || !c.child_inputs.is_empty() || !c.waiting_files.is_empty())
+                    || self.store.background().commands().iter().any(|job| job.running)
+                    || !self.store.background().child_ids().is_empty();
+                let result = async {
+                    if busy { return Ok(true); }
+                    for header in self.store.headers().await? {
+                        if let Some((line, held, _)) = self.store.admitted_line(header.id()).await?
+                            && line.iter().any(|input| input.start_state.is_some() || input.steer_receipt.is_some()
+                                || ((input.send_now || input.held) && !held.contains(&input.id))) {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                }.await;
+                let _ = reply.send(result);
+            }
             Command::MoveProject { session, directory, folders, reply } => {
                 let closing = state.closing;
                 let conversation = state.conversation(&session);
@@ -1457,8 +1517,8 @@ impl Service {
             }
         }
         let conversation = state.conversation(&session);
-        let stop =
-            matches!(&conversation.doing, Doing::Starting { stop, .. } if stop.is_cancelled());
+        let stop = kuvo_os::rental::blocked() == Some(kuvo_os::rental::Blocked::Unpaid)
+            || matches!(&conversation.doing, Doing::Starting { stop, .. } if stop.is_cancelled());
         if conversation.retired
             && let Ok(live) = &outcome
         {

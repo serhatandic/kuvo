@@ -252,6 +252,7 @@ impl BotEngine {
 
     /// A coding agent's conversation made, `body` as `POST api/session` takes it: as made.
     pub async fn agent_create(&self, body: Value) -> Result<Value, Unreachable> {
+        let _rental = kuvo_os::rental::enter().map_err(|_| Unreachable("The rented computer cannot take work right now.".into()))?;
         let source = self.engine.agent_sessions.get().cloned();
         let source = source
             .ok_or_else(|| Unreachable("The coding agents aren’t on this computer.".into()))?;
@@ -264,6 +265,7 @@ impl BotEngine {
     pub async fn agent_create_primary(
         &self, id: &str, body: Value, greeting: &str,
     ) -> Result<Value, Unreachable> {
+        let _rental = kuvo_os::rental::enter().map_err(|_| Unreachable("The rented computer cannot take work right now.".into()))?;
         let source = self.engine.agent_sessions.get()
             .ok_or_else(|| Unreachable("The coding agents aren’t on this computer.".into()))?;
         let new = crate::NewAgentSession {
@@ -319,6 +321,7 @@ impl BotEngine {
 
     /// `text` sent into the conversation as `message`, its turn started; whether it got there.
     pub async fn agent_prompt(&self, session: &str, message: &str, text: &str) -> bool {
+        let Ok(_rental) = kuvo_os::rental::enter() else { return false; };
         let Some(source) = self.theirs(session).await else {
             return false;
         };
@@ -333,6 +336,7 @@ impl BotEngine {
 
     /// A message from Kuvo Code into a coding agent's conversation.
     pub async fn agent_synthetic(&self, session: &str, text: &str, description: &str) -> bool {
+        let Ok(_rental) = kuvo_os::rental::enter() else { return false; };
         let Some(source) = self.theirs(session).await else {
             return false;
         };

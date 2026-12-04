@@ -1,12 +1,13 @@
 // Opt-in process scenario: real account, Boat stand-in, real signed relay, two real Rust residents,
 // and a scripted coding agent. The stand-in represents provider stop/start by stopping and
-// starting the resident; the real guest deliberately never claims drain-ready until fencing lands.
+// starting the resident. The debug guest's idle interval is shortened, not bypassed; its real
+// route, terminal and turn activity still decides whether the broker can stop it.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { boat, clock, mail, minuteJob, pay, serviceBase, setCapacity, useService } from '../../account/test/http.ts';
+import { boat, clock, creem, DAY, deliver, mail, minuteJob, pay, serviceBase, setCapacity, useService } from '../../account/test/http.ts';
 import { boxBinary, boxCommand, isolatedEnv, privateHome, request, scratch, startBox, until, write } from '../../protocol/conformance/adapter.mjs';
 import { agentsOn } from '../../protocol/conformance/acp.mjs';
 import { stopFixtureHolders } from '../../protocol/conformance/claude.mjs';
@@ -16,7 +17,7 @@ import { Custody, wakeClient } from '../src/custody.ts';
 import { createRelay } from '../src/relay.ts';
 
 useService({}, true, false); // The fixture's resident talks directly to the local HTTP listener.
-test('a rented Rust computer enrolls through the encrypted invitation and accepts held sends after the sender leaves', {timeout:180000}, async t => {
+test('a rented Rust computer drains only while idle, wakes for a view and accepts held sends after the sender leaves', {timeout:240000}, async t => {
   clock.at=Date.now();
   const binary=boxBinary(); assert.equal(binary.typescript,false);
   const root=fs.realpathSync(scratch());
@@ -56,10 +57,10 @@ test('a rented Rust computer enrolls through the encrypted invitation and accept
   const code=await ask('POST','kuvo/account/signin/start',{email});assert.equal(code.status,202,code.text);
   const signed=await ask('POST','kuvo/account/signin/verify',{challengeId:code.json.challengeId,code:mail.codeFor(email)});assert.equal(signed.status,200,signed.text);
   const hold=await ask('POST','kuvo/account/holds',{plan:'starter',billing:'monthly'});assert.equal(hold.status,201,hold.text);
-  await pay(hold.json.checkoutUrl);
+  const subscription=await pay(hold.json.checkoutUrl);
   await until(async()=>{await minuteJob();return boat().machines.size===1;},'main bound paid rental to setup',30000,100);
   const machine=[...boat().machines.values()][0];
-  const guest=await computer('Rental',{...machine.env,KUVO_RENTAL_BROKER:serviceBase()});
+  const guest=await computer('Rental',{...machine.env,KUVO_RENTAL_BROKER:serviceBase(),KUVO_TEST_RENTAL_IDLE_MS:'10000'});
   const installer=boxCommand(binary,guest.home,guest.env,relay,['install','--rental-join']);children.push(installer);
   installer.child.stdin.end();
   const joined=await installer.exited; assert.equal(joined.code,0,installer.log());
@@ -68,11 +69,22 @@ test('a rented Rust computer enrolls through the encrypted invitation and accept
   const guestAsk=(method,route,body)=>request(guestRecord,method,route,body,{'x-kuvo-from':'app'});
   const member=(await guestAsk('GET','kuvo/setup')).json;assert.equal(member.setup,setup);
   const key=member.you.key;
+  const terminal=await guestAsk('POST','api/pty',{cwd:guest.home,command:'/bin/sh',args:['-c','sleep 60']});
+  assert.equal(terminal.status,200,terminal.text);
   await until(async()=> (await ask('GET','kuvo/computers')).json?.computers?.some(row=>row.key===key&&row.sandbox?.state==='ready'), 'main confirmed rental membership',30000,100);
   await until(async()=> (await ask('GET',`kuvo/sessions/${session}/submissions?scope=1`)).json?.currentOwner===key,'main learned guest session',30000,100);
-  // Simulate provider stop; the guest does not provide an unsafe drain-ready signal yet.
-  await guestBox.stop();machine.state='archived';await minuteJob();
+  await new Promise(resolve=>setTimeout(resolve,12000));
+  clock.at=Date.now();await minuteJob();assert.equal(machine.state,'ready','an open terminal prevents idle stop');
+  assert.equal((await guestAsk('DELETE',`api/pty/${terminal.json.data.id}`)).status,204);
+  await until(async()=>{clock.at=Date.now();await guestAsk('GET','kuvo/info');await minuteJob();return machine.state==='archived';},'real idle fence requested provider stop despite passive health reads',35000,500);
+  assert.equal((await guestAsk('POST','api/pty',{})).status,503,'the fenced guest cannot start a terminal before its snapshot stop');
+  // The stand-in changes provider state; stop the actual test process to model a cold resume.
+  await guestBox.stop();await minuteJob();
   await until(async()=> (await ask('GET','kuvo/computers')).json?.computers?.some(row=>row.key===key&&row.reach==='away'),'guest away',30000,100);
+  const view=await ask('GET',`kuvo/peer-session/${key}/${session}/messages?limit=100&order=desc`);
+  assert.equal(view.status,200,view.text);
+  assert.equal(view.json.away?.wake,'starting',view.text);
+  await until(async()=>{await minuteJob();return machine.state==='ready';},'an explicit view wakes the provider',30000,100);
   const first=await ask('POST',`kuvo/sessions/${session}/delivery?computer=${key}`,{id:'msg_rent1',text:'First held rental send',message:{}});
   assert.equal(first.status,202,first.text);
   // Current desktop uses the scoped submission route rather than the earlier delivery route.
@@ -93,5 +105,21 @@ test('a rented Rust computer enrolls through the encrypted invitation and accept
     await until(async()=> (await request(resumed,'GET',`kuvo/data/messages/${operation}`,undefined,{'x-kuvo-from':'app'})).json?.status==='committed', 'sender recovered the existing receipt',30000,100);
   }
   assert.deepEqual(heard(),['First held rental send','Second held rental send']);
+  // Expiry fences new work on a still-alive fixture; provider stop preserves disk for export.
+  await deliver(creem().setStatus(subscription,'canceled'));await minuteJob();
+  await until(async()=> (await guestAsk('POST','api/pty',{})).status===402,'the guest refused work after entitlement ended',30000,200);
+  assert.equal(machine.state,'archived');
+  await guestBox.stop();
+  const exportRoute=`kuvo/account/rentals/${machine.env.KUVO_RENTAL_ID}/export`;
+  const exported=await request(resumed,'POST',exportRoute,{}, {'x-kuvo-from':'app'});
+  assert.equal(exported.status,200,exported.text);
+  assert.deepEqual(fs.readFileSync(path.join(exported.json.path,'generation-000000.tar.zst')),boat().exportBytes);
+  boat().exportBadDigest=true;
+  assert.equal((await request(resumed,'POST',exportRoute,{}, {'x-kuvo-from':'app'})).status,503);
+  boat().exportBadDigest=false;boat().exportMissingBase=true;
+  assert.equal((await request(resumed,'POST',exportRoute,{}, {'x-kuvo-from':'app'})).status,503);
+  assert.equal(fs.readdirSync(path.join(main.home,'exports')).length,1,'only the verified export remains');
+  clock.advance(14*DAY);await minuteJob();assert.equal(boat().machines.size,0);
+  await until(async()=>!(await request(resumed,'GET','kuvo/setup',undefined,{'x-kuvo-from':'app'})).json?.computers?.some(row=>row.key===key),'main revoked the deleted rental membership',30000,100);
   } finally { await cleanup(); }
 });
