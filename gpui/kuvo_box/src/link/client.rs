@@ -12,6 +12,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -252,7 +253,7 @@ impl LinkClient {
 
     /// What `host` said of itself, opening a session if there's none.
     pub fn hello(&self, host: &Host) -> Result<BoxHello> {
-        let state = self.session(self.state(), host, None, false)?;
+        let state = self.session(self.state(), host, None, false, None)?;
         match state.sessions.get(&host.address).map(|session| &session.phase) {
             Some(Phase::Open(_, hello)) => Ok(hello.clone()),
             _ => Err(Error::Unreachable(words::CLOSED.into())),
@@ -264,7 +265,7 @@ impl LinkClient {
     pub fn pair(&self, host: &Host, token: &str) -> Result<BoxHello> {
         let mut state = self.state();
         self.end(&mut state, &host.address, Error::Unreachable(words::CLOSED.into()), true);
-        let state = self.session(state, host, Some(token.to_owned()), false)?;
+        let state = self.session(state, host, Some(token.to_owned()), false, None)?;
         match state.sessions.get(&host.address).map(|session| &session.phase) {
             Some(Phase::Open(_, hello)) => Ok(hello.clone()),
             _ => Err(Error::Unreachable(words::CLOSED.into())),
@@ -275,6 +276,15 @@ impl LinkClient {
     pub fn close(&self, host: &Host) {
         let mut state = self.state();
         self.end(&mut state, &host.address, Error::Unreachable(words::CLOSED.into()), true);
+    }
+
+    /// Retires one route under the same lock that starts its requests. It can no longer
+    /// open a session, including a read or a send retry already in flight.
+    pub(crate) fn retire(&self, host: &Host, retired: &AtomicBool) {
+        let mut state = self.state();
+        retired.store(true, Ordering::Release);
+        self.end(&mut state, &host.address, Error::Unreachable(words::CLOSED.into()), true);
+        self.inner.changed.notify_all();
     }
 
     /// Lets the relay connection go, with every session on it (the computer woke, the network
@@ -322,13 +332,13 @@ impl LinkClient {
 
     /// Waits until a relay connection after the `after`th is up, the message under `key` is taken
     /// back, or `until`: whether the relay's up.
-    pub(crate) fn wait_for_relay(&self, after: u64, until: Instant, key: &str) -> bool {
+    pub(crate) fn wait_for_relay(&self, after: u64, until: Instant, key: &str, retired: &AtomicBool) -> bool {
         let mut state = self.state();
         loop {
             if state.connections > after && matches!(state.connection, Connection::Up { .. }) {
                 return true;
             }
-            if state.taken_back.contains(key) {
+            if retired.load(Ordering::Acquire) || state.taken_back.contains(key) {
                 return false;
             }
             let left = until.saturating_duration_since(Instant::now());
@@ -478,11 +488,17 @@ impl LinkClient {
     // MARK: Sessions
 
     /// With a session with `host` open, opening one if there's none.
-    fn session<'a>(&'a self, mut state: MutexGuard<'a, State>, host: &Host, pair: Option<String>, eager: bool) -> Result<MutexGuard<'a, State>> {
+    fn session<'a>(&'a self, mut state: MutexGuard<'a, State>, host: &Host, pair: Option<String>, eager: bool, retired: Option<&AtomicBool>) -> Result<MutexGuard<'a, State>> {
         let inner = &self.inner;
         let mut mine: Option<(u64, Instant)> = None;
         loop {
+            if retired.is_some_and(|retired| retired.load(Ordering::Acquire)) {
+                return Err(Error::Unreachable(words::CLOSED.into()));
+            }
             state = self.connected(state, eager)?;
+            if retired.is_some_and(|retired| retired.load(Ordering::Acquire)) {
+                return Err(Error::Unreachable(words::CLOSED.into()));
+            }
             let found = state.sessions.get(&host.address).map(|session| (session.token, session.key == host.key, matches!(session.phase, Phase::Open(..))));
             match (found, mine) {
                 // Another box's key at that address: never that session.
@@ -723,13 +739,13 @@ impl LinkClient {
 
     /// Sends `request` to `host`: its answer, to read as it comes.
     pub fn request(&self, host: &Host, request: &Request) -> Result<Answer> {
-        self.request_now(host, request, false)
+        self.request_now(host, request, false, None)
     }
 
     /// As [`LinkClient::request`]; `eager`: the relay is dialed now even within its wait after a
     /// try that failed (a message sent again, which someone waits on).
-    pub(crate) fn request_now(&self, host: &Host, request: &Request, eager: bool) -> Result<Answer> {
-        let mut state = self.session(self.state(), host, None, eager)?;
+    pub(crate) fn request_now(&self, host: &Host, request: &Request, eager: bool, retired: Option<&AtomicBool>) -> Result<Answer> {
+        let mut state = self.session(self.state(), host, None, eager, retired)?;
         let session = state.sessions.get_mut(&host.address).ok_or_else(|| Error::Unreachable(words::CLOSED.into()))?;
         let (id, token) = (session.next, session.token);
         session.next += 1;
@@ -766,9 +782,13 @@ impl LinkClient {
     /// with its words, if it won't open); then each `data` message for it is one message on the
     /// socket, both ways. Its messages are read on a thread of its own, which ends with it.
     pub fn socket(&self, host: &Host, request: &Request) -> Result<Socket> {
+        self.socket_now(host, request, None)
+    }
+
+    pub(crate) fn socket_now(&self, host: &Host, request: &Request, retired: Option<&AtomicBool>) -> Result<Socket> {
         let mut asked = request.clone().header("upgrade", "websocket");
         asked.body = None;
-        let mut answer = self.request(host, &asked)?;
+        let mut answer = self.request_now(host, &asked, false, retired)?;
         let (status, _) = answer.head()?;
         if status != 101 {
             let body = answer.body().unwrap_or_default();
