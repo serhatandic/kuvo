@@ -133,10 +133,14 @@ impl RenderOnce for OutputWell {
         well(self.id.clone(), cx)
             .debug_selector(move || selector)
             .child(
+                // (A flex row, so what's in it takes its own width and scrolls sideways: in a
+                // block it would be held to the well's.)
                 div()
                     .id(self.id.clone())
+                    .flex()
                     .w_full()
                     .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
                     .text_mono(TypeSize::Small)
                     .whitespace_nowrap()
                     .child(div().flex().flex_col().flex_none().gap(space::S0_5).px(space::S3).py(space::S2).children(command).children(body).children(empty).children(more)),
@@ -405,30 +409,37 @@ impl RenderOnce for DiffView {
         let id = self.id.clone();
         let selectable = self.selectable.clone();
         let base_bg = if self.flush { c.surface } else { c.sunken };
-        let rows = shown.iter().map(|row| {
+        // Each row in two parts: its numbers and sign in a gutter that stays put, and its code,
+        // which scrolls sideways under the gutter's edge.
+        let rows: Vec<(AnyElement, AnyElement)> = shown.iter().map(|row| {
             let (line, ix) = match *row {
                 Shown::Line(ix) => (&self.lines[ix], ix),
                 Shown::Fold { start, count } => {
-                    let expand = expand.clone();
-                    let selector = format!("{id}-unchanged-{start}");
                     let pressed = c.pressed;
                     let fold_color = ensure_minimum_contrast(c.text_muted, base_bg.blend(c.hover), APCA_MUTED);
-                    return div()
-                        .id((id.clone(), SharedString::from(format!("unchanged-{start}"))))
-                        .debug_selector(move || selector)
-                        .flex()
-                        .items_center()
-                        .w_full()
-                        .h(px(22.))
-                        .pl(gutter + gutter + px(16.))
-                        .bg(c.hover)
-                        .text_ui(TypeSize::Caption)
-                        .text_color(fold_color)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(pressed))
-                        .when_some(expand, |d, expand| d.on_click(move |_, window, cx| expand(start, window, cx)))
-                        .child(if count == 1 { "1 unchanged line".to_owned() } else { format!("{count} unchanged lines") })
-                        .into_any_element();
+                    let part = |which: &'static str| {
+                        let expand = expand.clone();
+                        div()
+                            .id((id.clone(), SharedString::from(format!("unchanged-{start}-{which}"))))
+                            .h(px(22.))
+                            .bg(c.hover)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(pressed))
+                            .when_some(expand, |d, expand| d.on_click(move |_, window, cx| expand(start, window, cx)))
+                    };
+                    let selector = format!("{id}-unchanged-{start}");
+                    return (
+                        part("gutter").w(gutter + gutter + px(16.)).into_any_element(),
+                        part("code")
+                            .debug_selector(move || selector)
+                            .flex()
+                            .items_center()
+                            .w_full()
+                            .text_ui(TypeSize::Caption)
+                            .text_color(fold_color)
+                            .child(if count == 1 { "1 unchanged line".to_owned() } else { format!("{count} unchanged lines") })
+                            .into_any_element(),
+                    );
                 }
             };
             let (wash, sign, sign_color) = match line.kind {
@@ -437,7 +448,7 @@ impl RenderOnce for DiffView {
                 _ => (None, " ", c.text_faint),
             };
             if line.kind == LineKind::Hunk {
-                return div().w_full().h(px(10.)).bg(c.hover).into_any_element();
+                return (div().h(px(10.)).bg(c.hover).into_any_element(), div().w_full().h(px(10.)).bg(c.hover).into_any_element());
             }
             let row_bg = wash.map_or(base_bg, |wash| base_bg.blend(wash));
             let line_number_color = if wash.is_some() {
@@ -447,25 +458,25 @@ impl RenderOnce for DiffView {
             };
             let sign_color = ensure_minimum_contrast(sign_color, row_bg, if wash.is_some() { APCA_MUTED } else { APCA_FAINT });
             let plain_color = ensure_minimum_contrast(c.syntax.plain, row_bg, APCA_MUTED);
-            div()
+            let numbers = div()
                 .flex()
-                .w_full()
                 .when_some(wash, |d, wash| d.bg(wash))
                 .child(number(line.old, line_number_color))
                 .child(number(line.new, line_number_color))
-                .child(div().w(px(16.)).flex_none().text_center().text_color(sign_color).child(sign))
-                .child(div().flex_none().pr(space::S3).text_color(plain_color).child({
-                    // (An empty line is drawn as a space, to keep its height; it copies as nothing.)
-                    let text = if line.text.is_empty() { " ".to_owned() } else { capped(&line.text).into_owned() };
-                    let text_runs = language.as_ref().map(|language| crate::code_block::runs_on(&text, language, &c.syntax, row_bg));
-                    let text = SelectableText::new((id.clone(), SharedString::from(format!("line-{ix}"))), text).selectable(selectable.as_ref().map(|sel| sel.unit(&[ix as u32])));
-                    match text_runs {
-                        Some(text_runs) => text.runs(text_runs),
-                        None => text,
-                    }
-                }))
-                .into_any_element()
-        });
+                .child(div().w(px(16.)).flex_none().text_center().text_color(sign_color).child(sign));
+            let code = div().w_full().pr(space::S3).when_some(wash, |d, wash| d.bg(wash)).text_color(plain_color).child({
+                // (An empty line is drawn as a space, to keep its height; it copies as nothing.)
+                let text = if line.text.is_empty() { " ".to_owned() } else { capped(&line.text).into_owned() };
+                let text_runs = language.as_ref().map(|language| crate::code_block::runs_on(&text, language, &c.syntax, row_bg));
+                let text = SelectableText::new((id.clone(), SharedString::from(format!("line-{ix}"))), text).selectable(selectable.as_ref().map(|sel| sel.unit(&[ix as u32])));
+                match text_runs {
+                    Some(text_runs) => text.runs(text_runs),
+                    None => text,
+                }
+            });
+            (numbers.into_any_element(), code.into_any_element())
+        }).collect();
+        let (gutters, codes): (Vec<AnyElement>, Vec<AnyElement>) = rows.into_iter().unzip();
         let header = self.title.clone().map(|title| {
             div()
                 .flex()
@@ -481,7 +492,7 @@ impl RenderOnce for DiffView {
                     div().flex().flex_none().gap(space::S1).child(div().text_color(c.diff_added).child(format!("+{added}"))).child(div().text_color(c.diff_removed).child(format!("−{removed}")))
                 }))
         });
-        let more = (unshown > 0).then(|| div().px(space::S3).text_color(c.text_faint).child(format!("… and {unshown} more lines")));
+        let more = (unshown > 0).then(|| div().px(space::S3).pb(space::S1).text_mono(TypeSize::Small).text_color(c.text_faint).child(format!("… and {unshown} more lines")));
         let selector = self.id.to_string();
         let flush = self.flush;
         well(self.id.clone(), cx)
@@ -490,13 +501,29 @@ impl RenderOnce for DiffView {
             .children(header)
             .child(
                 div()
-                    .id(self.id.clone())
+                    .flex()
                     .w_full()
-                    .overflow_x_scroll()
                     .text_mono(TypeSize::Small)
                     .whitespace_nowrap()
-                    .child(div().flex().flex_col().flex_none().min_w_full().py(space::S1).children(rows).children(more)),
+                    .child({
+                        let selector = format!("{}-gutter", self.id);
+                        div().debug_selector(move || selector).flex().flex_col().flex_none().py(space::S1).children(gutters)
+                    })
+                    .child(
+                        // (A flex row, so its lines take their own width and scroll sideways: a
+                        // trackpad's sideways swipe, or Shift and the wheel. Up and down is the
+                        // conversation's.)
+                        div()
+                            .id(self.id.clone())
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_x_scroll()
+                            .restrict_scroll_to_axis()
+                            .child(div().flex().flex_col().flex_none().min_w_full().py(space::S1).children(codes)),
+                    ),
             )
+            .children(more)
             .children(fold_button(self.id, button, self.on_toggle, cx))
     }
 }
@@ -504,6 +531,73 @@ impl RenderOnce for DiffView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command's well and a diff, in a column narrower than their longest lines.
+    struct Narrow {
+        selection: crate::selection::SelectionState,
+        focus: gpui::FocusHandle,
+    }
+
+    const LONG: &str = "Compiling kuvo-box v0.1.0 (/Users/sam/.kuvo-code/tmp/sol/box/crates/kuvo_box) with every feature and the end of the line";
+    const PATCH: &str = "@@ -1,1 +1,2 @@\n fn keep() {}\n+description: a memory that says what it holds in one long line, cut off at the card's edge until now\n";
+
+    impl gpui::Render for Narrow {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            // (In a transcript's selection area, as a conversation draws them: what's laid out is
+            // where it is this frame.)
+            let blocks = div()
+                .w(px(320.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(div().h(px(120.)).child(OutputWell::new("well", LONG).command("cargo build").selectable(Selectable::new(self.selection.clone(), "well", &[]))))
+                .child(div().h(px(120.)).child(DiffView::new("diff", Rc::new(parse_patch(PATCH))).selectable(Selectable::new(self.selection.clone(), "diff", &[]))));
+            crate::selection::SelectionArea::new(self.selection.clone(), self.focus.clone(), blocks)
+        }
+    }
+
+    /// The user's (11-17, 11-28): a command's output and a diff cut their long lines at the card's
+    /// edge, with no way to scroll sideways. A sideways swipe (or Shift and the wheel, which a Mac
+    /// sends as one) over either scrolls it to the end of its lines; the diff's line numbers stay
+    /// put; a swipe up or down leaves them where they are, for the conversation to scroll.
+    #[gpui::test]
+    fn wide_blocks_scroll_sideways_and_the_diffs_numbers_stay(cx: &mut gpui::TestAppContext) {
+        use gpui::{Pixels, ScrollDelta, ScrollEvent, point};
+        cx.update(|cx| crate::Theme::init(crate::Appearance::Light, cx));
+        let selection = crate::selection::SelectionState::new();
+        let (_, cx) = cx.add_window_view(|_, cx| Narrow { selection: selection.clone(), focus: cx.focus_handle() });
+        cx.run_until_parked();
+        let at = |cx: &mut gpui::VisualTestContext, row: &str, path: &[u32], offset: usize| {
+            cx.update(|_, _| selection.point_for(&crate::selection::UnitId::new(row.to_owned(), path), offset).expect("drawn"))
+        };
+        // (The pointer over it first, as a trackpad's is; each swipe a gesture of its own.)
+        let scroll = |cx: &mut gpui::VisualTestContext, over: gpui::Point<Pixels>, by: gpui::Point<Pixels>| {
+            cx.simulate_mouse_move(over, None, gpui::Modifiers::default());
+            cx.run_until_parked();
+            cx.simulate_event(ScrollEvent { position: over, delta: ScrollDelta::Pixels(by), touch_phase: gpui::TouchPhase::Started, ..Default::default() });
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        };
+        // The well: its output's end is past the card's right edge, then scrolled into view.
+        let end = at(cx, "well", &[1], LONG.len());
+        assert!(end.x > px(320.), "its line runs past the card: {end:?}");
+        scroll(cx, point(px(100.), end.y), point(px(0.), px(-200.)));
+        assert_eq!(at(cx, "well", &[1], LONG.len()), end, "up and down doesn't move it sideways");
+        scroll(cx, point(px(100.), end.y), point(px(-2000.), px(0.)));
+        let scrolled = at(cx, "well", &[1], LONG.len());
+        assert!(scrolled.x <= px(320.) && scrolled.x < end.x, "scrolled to its end: {scrolled:?}");
+
+        // The diff: its added line's end comes into view; its numbers don't move.
+        let line = parse_patch(PATCH)[1].text.clone();
+        let (start, end) = (at(cx, "diff", &[1], 0), at(cx, "diff", &[1], line.len()));
+        assert!(end.x > px(320.), "its line runs past the card: {end:?}");
+        let numbers = cx.debug_bounds("diff-gutter").expect("its numbers");
+        scroll(cx, point(px(200.), end.y), point(px(-2000.), px(0.)));
+        let scrolled = at(cx, "diff", &[1], line.len());
+        assert!(scrolled.x <= px(320.) && scrolled.x < end.x, "scrolled to its end: {scrolled:?}");
+        assert!(at(cx, "diff", &[1], 0).x < start.x, "its code moved");
+        assert_eq!(cx.debug_bounds("diff-gutter"), Some(numbers), "its numbers stayed put");
+    }
 
     #[test]
     fn a_patch_reads_as_numbered_lines_without_its_headers() {
