@@ -768,16 +768,18 @@ async fn sync_peer_snapshots(
                                 None => Some(copy.clone()),
                             };
                             if let Some(mut doc) = whole {
+                                let path = run.join("peers").join(&key_str).join(file);
+                                if !keep_copy(&path, &mut doc, now) {
+                                    if library {
+                                        updated |= news.receiving.lock().unwrap().remove(key).is_some();
+                                    }
+                                    continue;
+                                }
                                 if library {
                                     news.receiving.lock().unwrap().remove(key);
                                     news.library_came();
                                 } else {
                                     news.bump(Some(*key));
-                                }
-                                doc.insert("at".into(), Value::from(now));
-                                doc.insert("seen".into(), Value::from(now));
-                                if let Ok(bytes) = serde_json::to_vec(&Value::Object(doc)) {
-                                    let _ = kuvo_store::files::write_secret(&run.join("peers").join(&key_str).join(file), &bytes);
                                 }
                                 updated = true;
                             }
@@ -1123,5 +1125,43 @@ async fn follow_agents(recorder: Recorder, source: Arc<AgentsSource>) {
             Err(kuvo_engine::NotHeard::Missed) => {}
             Err(kuvo_engine::NotHeard::Closed) => break,
         }
+    }
+}
+
+/// Keep the sender's clock separate from our receipt time, including across restarts.
+fn keep_copy(path: &std::path::Path, doc: &mut Map<String, Value>, now: i64) -> bool {
+    let Some(at) = doc.get("at").and_then(Value::as_i64) else { return false };
+    let prior = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    // Old Rust copies stamped both clocks with receipt time; that clock
+    // cannot establish the ordering of another computer's mail.
+    if prior.as_ref().filter(|copy| copy["at"] != copy["seen"])
+        .and_then(|copy| copy["at"].as_i64()).is_some_and(|old| at <= old) {
+        return false;
+    }
+    // Keep a distinguishable receipt stamp even when both clocks agree to
+    // the millisecond (the previous format used identical stamps).
+    doc.insert("seen".into(), Value::from(if now == at { now.saturating_add(1) } else { now }));
+    serde_json::to_vec(doc).ok().is_some_and(|bytes| kuvo_store::files::write_secret(path, &bytes).is_ok())
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+
+    #[test]
+    fn older_copy_cannot_replace_newer_copy() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("library.json");
+        let copy = |at| Map::from_iter([("at".into(), json!(at))]);
+        assert!(keep_copy(&path, &mut copy(20), 100));
+        assert!(!keep_copy(&path, &mut copy(19), 101));
+        assert!(!keep_copy(&path, &mut copy(20), 102));
+        let kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(kept, json!({"at":20,"seen":100}));
+        assert!(keep_copy(&path, &mut copy(21), 103));
+        assert!(keep_copy(&path, &mut copy(104), 104));
+        assert!(!keep_copy(&path, &mut copy(103), 105));
+        std::fs::write(&path, br#"{"at":999,"seen":999}"#).unwrap();
+        assert!(keep_copy(&path, &mut copy(105), 1000));
     }
 }

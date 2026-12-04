@@ -1455,7 +1455,7 @@ async fn a_library_partway_in_is_said_to_be_still_coming() {
         peer.sender.mail(host(1), mail(json!({"at": at, "agents": {"at": at, "list": [], "features": [
             "info", "line.setup-lists", "library", "line.merged-library", "data.library-change-copy",
         ]}}))).await.unwrap();
-        let copy = |count: usize| {
+        let copy = |count: usize, at: i64| {
             let items = (0..count).map(|n| {
                 let path = format!("/scratch/attachments/ses_fixture{:03}/{n:08x}/Pasted Image {n}.png", n % 40);
                 json!({
@@ -1471,18 +1471,18 @@ async fn a_library_partway_in_is_said_to_be_still_coming() {
         assert_eq!(status, 200);
         let client = |state: &Value| state["computers"].as_array().unwrap().iter().find(|computer| computer["key"] == encode(&public(2))).cloned();
         // Its first copy, whole in one mail: one item.
-        peer.sender.mail(host(1), mail(json!({"libraryCopy": copy(1)}))).await.unwrap();
+        peer.sender.mail(host(1), mail(json!({"libraryCopy": copy(1, at)}))).await.unwrap();
         loop {
             let state = next_line(&mut library).await;
             if client(&state).is_some_and(|computer| computer["state"] == "there") && state["items"].as_array().unwrap().len() == 1 { break; }
         }
         // A newer one, of 1,300 items, too large for one mail: half its parts come.
-        let bytes = serde_json::to_vec(&copy(1300)).unwrap();
+        let bytes = serde_json::to_vec(&copy(1300, at + 1)).unwrap();
         let parts = kuvo_peers::parts::split(&bytes).expect("in parts");
         assert!(parts.len() > 2, "several parts");
         let half = parts.len() / 2;
         for part in &parts[..half] {
-            peer.sender.mail(host(1), mail(json!({"libraryCopy": {"part": part}, "at": at}))).await.unwrap();
+            peer.sender.mail(host(1), mail(json!({"libraryCopy": {"part": part}, "at": at + 1}))).await.unwrap();
         }
         let partway = loop {
             let state = next_line(&mut library).await;
@@ -1493,7 +1493,7 @@ async fn a_library_partway_in_is_said_to_be_still_coming() {
         assert_eq!(partway["items"].as_array().unwrap().len(), 1, "what came whole, not the part that came");
         // The rest: all of it, and the line goes.
         for part in &parts[half..] {
-            peer.sender.mail(host(1), mail(json!({"libraryCopy": {"part": part}, "at": at}))).await.unwrap();
+            peer.sender.mail(host(1), mail(json!({"libraryCopy": {"part": part}, "at": at + 1}))).await.unwrap();
         }
         loop {
             let state = next_line(&mut library).await;
@@ -1505,6 +1505,24 @@ async fn a_library_partway_in_is_said_to_be_still_coming() {
                 break;
             }
         }
+        // An older complete multipart must not replace the copy already shown.
+        let stale = kuvo_peers::parts::split(&serde_json::to_vec(&copy(1200, at)).unwrap()).unwrap();
+        peer.sender.mail(host(1), mail(json!({"libraryCopy": {"part": &stale[0]}, "at": at}))).await.unwrap();
+        loop {
+            let state = next_line(&mut library).await;
+            if client(&state).is_some_and(|computer| computer["state"] == "receiving") { break; }
+        }
+        for part in &stale[1..] {
+            peer.sender.mail(host(1), mail(json!({"libraryCopy": {"part": part}, "at": at}))).await.unwrap();
+        }
+        loop {
+            let state = next_line(&mut library).await;
+            if client(&state).is_some_and(|computer| computer["state"] == "there") { break; }
+        }
+        let file = home.join("run/peers").join(encode(&public(2))).join("library-v1.json");
+        let kept: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(kept["items"].as_array().unwrap().len(), 1300);
+        assert_eq!(kept["at"], at + 1);
     })
     .await
     .expect("the Library said its copy was coming, then listed it whole");

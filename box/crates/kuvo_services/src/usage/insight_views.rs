@@ -100,7 +100,6 @@ pub(super) enum View {
 }
 impl Service {
     pub(super) fn view(&self, params: BTreeMap<String, String>, view: View) -> Result<Value> {
-        let _gate = self.gate.lock().expect("insights gate");
         let now = super::super::limits::now() as i64;
         let period = params
             .get("period")
@@ -123,8 +122,14 @@ impl Service {
             .and_then(|z| TimeZone::get(z).ok())
             .unwrap_or_else(TimeZone::system);
         let days = time_bounds(now, &zone, period)?;
-        let mut db = self.open()?;
-        self.ensure(&mut db, now)?;
+        let mut db = {
+            let _gate = self.gate.lock().expect("insights gate");
+            let mut db = self.open()?;
+            self.ensure(&mut db, now)?;
+            db
+        };
+        // A WAL read transaction keeps the page consistent without blocking indexing.
+        let db = db.transaction()?;
         let scope = self.scope();
         let (keys, selected) = self.keys(&scope, params.get("computer").map(String::as_str));
         let filter = Filter::new(&keys, &selected, &params, days[0].1, now + 1);
