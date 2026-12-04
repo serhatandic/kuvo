@@ -19,6 +19,13 @@ const ROOT: &str = "kuvo/marketplace";
 /// Integrations list (`added`, `kind`, `computer`), filters it by `added`, and adds from one field.
 pub const INTEGRATIONS: &str = "marketplace.integrations";
 
+/// The box keeps each computer's sign-in and says it per computer (`signIns`, `signedIn`,
+/// `checklistActions`), with the actions under `apps/:id/` and the reminders.
+pub const REMOTE_SIGN_IN: &str = "marketplace.remote-sign-in";
+
+/// Sign in on all computers in turn (`apps/:id/sign-in-all`).
+pub const SIGN_IN_ALL: &str = "marketplace.sign-in-all";
+
 /// What the Marketplace shows now: its computers and its three areas (Apps, Agents, Skills).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Market {
@@ -29,6 +36,9 @@ pub struct Market {
     pub search_placeholder: String,
     #[serde(default)]
     pub areas: Vec<MarketArea>,
+    /// Computers that are back with sign-ins missing (the box leaves it out when none).
+    #[serde(default)]
+    pub reminders: Vec<Reminder>,
     /// Whether the box said [`INTEGRATIONS`]: one list with filters, not categories and Your Servers.
     #[serde(skip)]
     pub integrations: bool,
@@ -114,6 +124,61 @@ impl Status {
     }
 }
 
+/// One computer's sign-in to an integration, as the box says it: its state (`signed-in`,
+/// `not-signed-in`, `signing-in`, `refused`, `away`, `cant-keep`, `vault-locked`), its words, a
+/// quiet line beside them and what can be done there.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct SignInRow {
+    pub computer: String,
+    pub name: String,
+    #[serde(default)]
+    pub here: bool,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub words: String,
+    #[serde(default)]
+    pub line: Option<String>,
+    #[serde(default)]
+    pub actions: Vec<MarketAction>,
+    /// Removed from this computer only: it isn't asked to sign in.
+    #[serde(default, rename = "removedHere")]
+    pub removed_here: bool,
+}
+
+impl SignInRow {
+    pub fn action(&self, id: &str) -> Option<&MarketAction> {
+        self.actions.iter().find(|action| action.id == id)
+    }
+}
+
+/// How many computers are signed in (`words`: "Signed in on 2 of 5 computers").
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct SignedIn {
+    pub count: usize,
+    pub of: usize,
+    #[serde(default)]
+    pub words: String,
+}
+
+/// A computer that's back and isn't signed in to these integrations yet.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct Reminder {
+    pub computer: String,
+    pub name: String,
+    pub words: String,
+    #[serde(default)]
+    pub integrations: Vec<ReminderApp>,
+    #[serde(default)]
+    pub actions: Vec<MarketAction>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct ReminderApp {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Routine {
     pub id: String,
@@ -183,9 +248,27 @@ pub struct MarketItem {
     /// A link of your own: where it is (its web address's origin only).
     #[serde(default)]
     pub address: Option<String>,
+    /// A link of your own: its host, as the server named itself or its address says.
+    #[serde(default)]
+    pub host: Option<String>,
+    /// Each computer's own sign-in, in the box's words (an integration that asks for one; a box
+    /// from before says none).
+    #[serde(default, rename = "signIns")]
+    pub sign_ins: Vec<SignInRow>,
+    /// How many computers are signed in, in the box's words.
+    #[serde(default, rename = "signedIn")]
+    pub signed_in: Option<SignedIn>,
+    /// What can be done to the integration as a whole: Sign In on All, Rename, Remove…
+    #[serde(default, rename = "checklistActions")]
+    pub checklist_actions: Vec<MarketAction>,
 }
 
 impl MarketItem {
+    /// The checklist action `id`, as the box offers it now.
+    pub fn checklist_action(&self, id: &str) -> Option<&MarketAction> {
+        self.checklist_actions.iter().find(|action| action.id == id)
+    }
+
     pub fn is_local(&self) -> bool {
         self.kind.as_deref() == Some("local")
     }
@@ -212,6 +295,11 @@ pub struct MarketAction {
     /// A filter's count (Added).
     #[serde(default)]
     pub count: Option<usize>,
+    /// Where a removal can go (this computer only, all computers), and which is offered first.
+    #[serde(default)]
+    pub scopes: Vec<Choice>,
+    #[serde(default, rename = "defaultScope")]
+    pub default_scope: Option<String>,
 }
 
 impl MarketAction {
@@ -322,6 +410,8 @@ pub struct AddIntegration {
     pub headers: std::collections::BTreeMap<String, String>,
     pub environment: std::collections::BTreeMap<String, String>,
     pub codemode: bool,
+    /// Sign in on every computer from the sheet, not on this one as it's added.
+    pub sign_in_all: bool,
 }
 
 /// What the box made of a link or a command: its kind (`web`, `local`), the name it suggests, where
@@ -385,6 +475,53 @@ pub struct SignIn {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct SignInState {
     pub state: String,
+}
+
+/// Signing in on every computer in turn: where it is, and the one computer being asked now.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct SignInAll {
+    #[serde(default)]
+    pub attempt: String,
+    /// `running`, `finished` or `cancelled`.
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub computers: Vec<FleetRow>,
+    #[serde(default)]
+    pub current: Option<Current>,
+    /// A computer where cancelling couldn't be confirmed.
+    #[serde(default, rename = "cancelPending")]
+    pub cancel_pending: Option<String>,
+}
+
+impl SignInAll {
+    pub fn running(&self) -> bool {
+        self.state == "running"
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct FleetRow {
+    pub key: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub problem: Option<String>,
+    #[serde(default)]
+    pub skipped: bool,
+}
+
+/// The computer being asked now. Its sign-in page opens here; what's pasted or cancelled goes to
+/// `callback_computer`. A token integration has no page: its token is typed on that computer.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Current {
+    pub computer: String,
+    #[serde(default, rename = "callbackComputer")]
+    pub callback_computer: Option<String>,
+    #[serde(default, rename = "signIn")]
+    pub sign_in: Option<SignIn>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -534,6 +671,15 @@ pub struct Available {
     pub revision: String,
 }
 
+/// A step of signing in on every computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignInStep<'a> {
+    Start,
+    Next { attempt: &'a str, computer: Option<&'a str> },
+    Skip { attempt: &'a str, computer: &'a str },
+    Cancel { attempt: &'a str },
+}
+
 /// What the Marketplace is asked for: search words, a category, Kuvo's or yours, and only what's
 /// added (Integrations).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -591,6 +737,9 @@ impl BoxClient {
         if add.codemode {
             body["codemode"] = json!(true);
         }
+        if add.sign_in_all {
+            body["signInAll"] = json!(true);
+        }
         self.value(&Request::post(format!("{ROOT}/apps/custom"), body))
     }
 
@@ -637,6 +786,43 @@ impl BoxClient {
 
     pub fn disconnect_marketplace_app(&self, id: &str) -> Result<Value> {
         self.value(&Request::post(format!("{ROOT}/apps/{}/disconnect", segment(id)), json!({})))
+    }
+
+    /// One computer's sign-in action (`sign-in`, `sign-in-again`, `try-again`, `sign-out`), with
+    /// the token a token integration's form asked for. A page to open, or done.
+    pub fn app_sign_in_on(&self, id: &str, action: &str, computer: &str, token: Option<&str>) -> Result<Connected> {
+        let mut body = json!({ "computer": computer });
+        if let Some(token) = token {
+            body["token"] = json!(token);
+        }
+        self.value(&Request::post(format!("{ROOT}/apps/{}/{}", segment(id), segment(action)), body))
+    }
+
+    /// Signs in on every computer in turn (`start`), or goes on (`next`, `skip`, `cancel`).
+    pub fn sign_in_all(&self, id: &str, step: SignInStep<'_>) -> Result<SignInAll> {
+        let body = match step {
+            SignInStep::Start => json!({ "action": "start" }),
+            SignInStep::Next { attempt, computer: Some(computer) } => json!({ "action": "next", "attempt": attempt, "computer": computer }),
+            SignInStep::Next { attempt, computer: None } => json!({ "action": "next", "attempt": attempt }),
+            SignInStep::Skip { attempt, computer } => json!({ "action": "skip", "attempt": attempt, "computer": computer }),
+            SignInStep::Cancel { attempt } => json!({ "action": "cancel", "attempt": attempt }),
+        };
+        self.value(&Request::post(format!("{ROOT}/apps/{}/sign-in-all", segment(id)), body))
+    }
+
+    /// A shared name of your own integration (not what identifies it, nor its sign-ins).
+    pub fn rename_marketplace_app(&self, id: &str, name: &str) -> Result<Value> {
+        self.value(&Request::post(format!("{ROOT}/apps/{}/rename", segment(id)), json!({ "name": name })))
+    }
+
+    /// Removes it from this computer only (`here`) or from every computer (`all`).
+    pub fn remove_marketplace_app_from(&self, id: &str, scope: &str) -> Result<Value> {
+        self.value(&Request::post(format!("{ROOT}/apps/{}/remove", segment(id)), json!({ "scope": scope })))
+    }
+
+    /// "Later" on a returning computer's reminder.
+    pub fn dismiss_sign_in_reminder(&self, computer: &str) -> Result<()> {
+        self.done(&Request::post(format!("{ROOT}/reminders/later"), json!({ "computer": computer })))
     }
 
     pub fn remove_marketplace_app(&self, id: &str) -> Result<Value> {
