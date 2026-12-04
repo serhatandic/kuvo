@@ -17,6 +17,7 @@ test("a bot seen is no longer new, its own conversation read, and stays so after
   const harness = await scriptedClaude({});
   try {
     write(path.join(harness.home, "bin", "bot-words.json"), fs.readFileSync(words));
+    if (!boxBinary().typescript) write(path.join(harness.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
     let listener = await harness.start();
     const ask = (method, route, body) => request(listener, method, route, body, headers, 45000);
     const model = { providerID: claude, id: "opus" };

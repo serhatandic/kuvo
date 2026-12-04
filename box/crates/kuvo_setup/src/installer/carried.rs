@@ -245,15 +245,31 @@ pub(super) fn map_bots(files: &Files, work: &JoinedWork, key: &str) -> Result<()
                 continue;
             }
         };
-        if record["personalityJoined"] == key {
-            continue;
+        let mut changed = false;
+        // Membership has been accepted. The former setup's primary is no longer
+        // primary here. The resident settles this marker before publishing bots,
+        // using the normal conversation/cleanup machinery.
+        if record["id"] == bot
+            && record["primarySetup"] == work.setup
+            && bot.strip_prefix("bot_primary").is_some_and(|tail| {
+                tail.len() == 20 && tail.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+            && let Some(fields) = record.as_object_mut()
+        {
+            fields.remove("primarySetup");
+            fields.insert("primaryJoin".into(), json!(work.setup));
+            changed = true;
         }
-        if let Some(id) = record["personality"].as_str()
+        if record["personalityJoined"] != key
+            && let Some(id) = record["personality"].as_str()
             && let Some(mapped) = work.personalities.get(id)
             && id != mapped
         {
             record["personality"] = json!(mapped);
             record["personalityJoined"] = json!(key);
+            changed = true;
+        }
+        if changed {
             files.write(&relative, &record)?;
         }
     }

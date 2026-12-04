@@ -1,0 +1,345 @@
+// A fresh setup creates one welcome bot with no account required. This runs real Rust
+// resident processes, a stand-in relay and (for the signed-in case) the scripted Grok.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { boxBinary, readJSON, until, write, openLine } from "./adapter.mjs";
+import { bench, setEngineCredentials } from "./bench.mjs";
+import { seedGrokAuth } from "./acp.mjs";
+
+const skip = boxBinary().typescript && "The frozen reference predates the welcome bot.";
+const kit = fs.readFileSync(new URL("../../box/src/shared/bot-words.json", import.meta.url));
+const headers = { "x-kuvo-from": "app" };
+
+function installKit(computer, fresh = false) {
+  write(path.join(computer.home, "bin/bot-words.json"), kit);
+  // bench ordinarily represents an already configured computer; this one is new.
+  if (fresh) fs.unlinkSync(path.join(computer.home, "run/link.json"));
+}
+
+async function primary(ask) {
+  return until(async () => {
+    const answer = await ask("GET", "kuvo/bots");
+    const id = answer.json?.primaryBot;
+    return id && answer.json.bots.find(bot => bot.id === id);
+  }, "The welcome bot was not listed.", 30000, 150);
+}
+
+async function transcript(ask, session) {
+  const result = await ask("GET", `kuvo/agents/api/session/${session}/message`);
+  assert.equal(result.status, 200, result.text);
+  return result.json.data;
+}
+
+const welcome = "Hi, I'm Chief. I run things for you in Kuvo: I can start sessions, hand work to your other bots and agents, keep track of what they're doing, and tell you when something needs you. I'm also here to show you around. Want to start by connecting a coding agent?";
+const job = "Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you, and shows new users around";
+function instructions(computer, bot) {
+  return readJSON(path.join(computer.home, "agents/sessions", bot.session, "agent.json")).kuvoInstructions["kuvo.bot"];
+}
+function assertCoordinator(text) {
+  for (const word of ["start_session", "send_message", "list_agents", "read_conversation", "list_sessions", "Work Queue", "kuvo_help"]) {
+    assert.ok(text.includes(word), word);
+  }
+}
+
+
+test("a fresh setup has its greeting before sign-in, and restarting or deleting it never makes another", { skip, timeout: 180000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const a = await computer("Studio");
+  // The CLI is installed but not signed in; its account is the fixture's scratch home.
+  fs.unlinkSync(path.join(a.agents.root, ".grok", "auth.json"));
+  installKit(a, true);
+  let process = a.start();
+  let record = await process.ready();
+  let ask = a.connect(record);
+  const bot = await primary(ask);
+  assert.equal(bot.name, "Chief");
+  assert.deepEqual(bot.look, { color: "indigo", shape: "round", face: "bright" });
+  assert.equal(bot.personality, "preset.mentor");
+  assert.equal(bot.job, job);
+  assertCoordinator(instructions(a, bot));
+  assert.match(instructions(a, bot), /setup-state\.json/);
+  assert.match(bot.jobDetails, /kuvo_help/);
+  assert.equal(bot.model, undefined);
+  assert.equal((await ask("GET", "kuvo/bots")).json.bots.length, 1);
+  assert.equal((await ask("GET", "kuvo/bots")).json.primaryOnboardingDone, false);
+  const rows = await transcript(ask, bot.session);
+  assert.deepEqual(rows.filter(row => row.type === "assistant").flatMap(row => row.content.map(part => part.text)), [welcome]);
+  assert.equal(rows.filter(row => row.type === "user").length, 0);
+  assert.deepEqual(a.agents.prompts(), [], "The greeting must not spend a model turn.");
+  await until(async () => (await ask("GET", "kuvo/sessions/list")).json?.sessions?.[bot.session]?.unread !== undefined,
+    "The greeting did not arrive as unread.");
+  const checklist = path.join(a.home, "bots", bot.id, "setup-state.json");
+  assert.deepEqual(readJSON(checklist), { formatVersion: 1, computerAdded: false, agentSignedIn: false, firstSessionRun: false, firstBotMade: false });
+  assert.deepEqual(fs.readdirSync(path.join(a.home, "bots", bot.id, "wakes")), []);
+
+  // A saved OpenCode provider is a sign-in even when its disk-derived model
+  // catalog has no connections array entries. Neither a listed model nor an
+  // installed engine by itself is evidence of a sign-in.
+  write(path.join(a.home, "run", "engine", "catalog.json"), JSON.stringify({
+    source: "disk", agent: 0, raw: {
+      providers: [{ id: "anthropic" }],
+      models: [{ providerID: "anthropic", id: "fixture-model" }],
+      accounts: [{ id: "anthropic", connections: [] }]
+    }
+  }));
+  setEngineCredentials(a, [{ integrationID: "anthropic", value: { key: "fixture-only" } }]);
+  await until(() => readJSON(checklist).agentSignedIn, "An offline provider sign-in was missed.", 30000, 100);
+  setEngineCredentials(a, []);
+  await until(() => !readJSON(checklist).agentSignedIn, "An ended provider sign-in stayed in the checklist.", 30000, 100);
+
+  const line = await openLine(record, "", "kuvo/bots/events", headers);
+  try {
+    const { value } = await line.frames().next();
+    assert.equal(value.primaryBot, bot.id);
+  } finally { line.close(); }
+
+  await process.stop();
+  // A crash could have happened after the description was sealed but before the
+  // independent creation receipt. The existing bot itself is then the receipt.
+  const receipt = path.join(a.home, "run", "primary-bots", bot.id + ".json");
+  fs.unlinkSync(receipt);
+  process = a.start();
+  ask = a.connect(await process.ready());
+  assert.equal((await primary(ask)).id, bot.id);
+  assert.ok(fs.existsSync(receipt));
+  assert.deepEqual((await transcript(ask, bot.session)).filter(row => row.type === "assistant").flatMap(row => row.content.map(part => part.text)), [welcome]);
+  const dismissed = await ask("PATCH", `kuvo/bots/${bot.id}`, { onboardingDismissed: true }, headers);
+  assert.equal(dismissed.status, 200, dismissed.text);
+  assert.equal((await ask("GET", "kuvo/bots")).json.primaryOnboardingDone, true);
+  assertCoordinator(instructions(a, bot));
+  assert.doesNotMatch(instructions(a, bot), /setup-state\.json|shows new users around|show them around/);
+  // Sign in and choose a model the usual way, without replacing the conversation.
+  await process.stop();
+  seedGrokAuth(path.join(a.agents.root, ".grok"));
+  process = a.start();
+  ask = a.connect(await process.ready());
+  assert.doesNotMatch(instructions(a, bot), /setup-state\.json|shows new users around|show them around/);
+  const selected = await until(async () => {
+    const offered = await ask("GET", "kuvo/models/offered?refresh=1");
+    return offered.json?.models?.find(row => row.providerID === "grok-cli");
+  }, "The signed-in agent never offered a model.", 30000, 150);
+  const changed = await ask("PATCH", `kuvo/bots/${bot.id}`, { model: selected }, headers);
+  assert.equal(changed.status, 200, changed.text);
+  const sent = await ask("POST", `kuvo/sessions/${bot.session}/send`, { id: "msg_afterlogin", words: "How do I start?", delivery: "steer" }, headers);
+  assert.equal(sent.status, 200, sent.text);
+  const answer = await until(async () => {
+    const rows = await transcript(ask, bot.session);
+    return rows.some(row => row.type === "idle" && row.outcome === "succeeded") && rows;
+  }, "The guide could not answer after sign-in.");
+  assert.equal(answer.filter(row => row.type === "assistant" && row.content.some(part => part.text === welcome)).length, 1);
+  assert.ok(answer.some(row => row.type === "assistant" && row.content.some(part => part.text === "Done.")));
+  assert.equal(a.agents.prompts().length, 1);
+  const removed = await ask("DELETE", `kuvo/bots/${bot.id}`, undefined, headers);
+  assert.equal(removed.status, 200, removed.text);
+  await process.stop();
+  process = a.start();
+  ask = a.connect(await process.ready());
+  const after = await ask("GET", "kuvo/bots");
+  assert.equal(after.status, 200, after.text);
+  assert.deepEqual(after.json.bots, []);
+  assert.equal(after.json.primaryBot, undefined);
+  assert.ok(!fs.existsSync(path.join(a.home, "bots", bot.id)));
+});
+
+test("joining a second computer shares the existing welcome bot and advances its checklist", { skip, timeout: 180000 }, async t => {
+  const { computer, leases } = await bench(t, { agents: true });
+  const a = await computer("Studio");
+  const b = await computer("Lab");
+  // Only the joining computer is signed in at first.
+  fs.unlinkSync(path.join(a.agents.root, ".grok", "auth.json"));
+  installKit(a, true);
+  installKit(b, true);
+  let mainProcess = a.start();
+  let main = a.connect(await mainProcess.ready());
+  const bot = await primary(main);
+  const setup = await main("GET", "kuvo/setup");
+  const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
+  const joined = await b.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  let memberProcess = b.start();
+  let member = b.connect(await memberProcess.ready());
+  await until(async () => {
+    const result = await member("GET", "kuvo/bots");
+    return result.json?.primaryBot === bot.id;
+  }, "The joined computer never listed the welcome bot.");
+  const listed = (await member("GET", "kuvo/bots")).json;
+  assert.deepEqual(listed.bots, []);
+  assert.equal(readJSON(path.join(b.home, "run/link.json")).primaryBotOrigin, undefined);
+  assert.deepEqual(listed.elsewhere.map(row => row.id), [bot.id]);
+  const checklist = path.join(a.home, "bots", bot.id, "setup-state.json");
+  await member("GET", "kuvo/models/offered?refresh=1");
+  await until(() => readJSON(checklist).computerAdded && readJSON(checklist).agentSignedIn, "Setup facts did not reach the guide.");
+  assert.equal(readJSON(checklist).firstSessionRun, false);
+  assert.equal(readJSON(checklist).firstBotMade, false);
+  // The sign-in fact updates on the merged list, including a false delta.
+  fs.unlinkSync(path.join(b.agents.root, ".grok", "auth.json"));
+  await until(() => !readJSON(checklist).agentSignedIn, "A signed-out computer's old sign-in stayed.", 30000, 100);
+  seedGrokAuth(path.join(b.agents.root, ".grok"));
+  await until(() => readJSON(checklist).agentSignedIn, "The new sign-in did not reach the guide.", 30000, 100);
+  // The guide's computer is away while the new computer runs and reads a session.
+  // A transient unread/working bit is not sufficient evidence when it comes back.
+  await mainProcess.stop();
+  const session = "ses_firstnormal";
+  const directory = path.join(b.home, "chats", session);
+  fs.mkdirSync(directory, { recursive: true });
+  b.agents.seed(session, { directory, title: "First chat" });
+  const sent = await member("POST", `kuvo/agents/api/session/${session}/prompt`, { id: "msg_firstnormal", text: "Hello" }, headers);
+  assert.equal(sent.status, 200, sent.text);
+  await until(async () => (await transcript(member, session)).some(row => row.type === "idle" && row.outcome === "succeeded"), "The normal session did not finish.");
+  await until(async () => (await member("GET", "kuvo/sessions/list")).json?.sessions?.[session]?.unread !== undefined,
+    "The completed normal session did not arrive in the local list.");
+  const read = await member("POST", `kuvo/sessions/${session}/read`, {}, headers);
+  assert.equal(read.status, 200, read.text);
+  await until(async () => {
+    const row = (await member("GET", "kuvo/sessions/list")).json?.sessions?.[session];
+    return row && row.unread === undefined && row.running !== true;
+  }, "The already-read session stayed unread.");
+  seedGrokAuth(path.join(a.agents.root, ".grok"));
+  mainProcess = a.start();
+  main = a.connect(await mainProcess.ready());
+  await until(() => readJSON(checklist).firstSessionRun, "The guide never learned that a session ran.");
+  const model = await until(async () => {
+    const offered = await member("GET", "kuvo/models/offered?refresh=1");
+    return offered.json?.models?.find(row => row.providerID === "grok-cli");
+  }, "The signed-in agent never offered a model.", 30000, 150);
+  const made = await member("POST", "kuvo/bots", { name: "My bot", model, job: { line: "My first bot", details: "" } }, headers);
+  assert.equal(made.status, 201, made.text);
+  await until(() => readJSON(checklist).firstBotMade, "The guide never learned that a bot was made.");
+  await until(() => readJSON(checklist).onboardingDone && !instructions(a, bot).includes("setup-state.json"),
+    "Chief kept its onboarding instructions after completing the checklist.");
+  assertCoordinator(instructions(a, bot));
+  assert.doesNotMatch(instructions(a, bot), /shows new users around|show them around/);
+  assert.equal((await main("GET", "kuvo/bots")).json.primaryOnboardingDone, true);
+  await until(async () => (await member("GET", "kuvo/bots")).json?.primaryOnboardingDone === true,
+    "The joined computer did not learn onboarding was finished.");
+  assert.doesNotMatch((await main("GET", "kuvo/bots")).json.bots[0].job, /shows new users around/);
+  // The canonical latch survives a lost checklist projection.
+  await mainProcess.stop();
+  fs.unlinkSync(checklist);
+  mainProcess = a.start();
+  main = a.connect(await mainProcess.ready());
+  assert.equal((await main("GET", "kuvo/bots")).json.primaryOnboardingDone, true);
+  assert.doesNotMatch(instructions(a, bot), /setup-state\.json/);
+  // The primary can answer a user on an already signed-in setup.
+  const primaryModel = await until(async () => (await main("GET", "kuvo/models/offered?refresh=1")).json?.models?.find(row => row.providerID === "grok-cli"), "Main never offered a model.", 30000, 150);
+  assert.equal((await main("PATCH", `kuvo/bots/${bot.id}`, { model: primaryModel }, headers)).status, 200);
+  const prompted = await main("POST", `kuvo/sessions/${bot.session}/send`, { id: "msg_askchief", words: "How does Kuvo work?", delivery: "steer" }, headers);
+  assert.equal(prompted.status, 200, prompted.text);
+  await until(async () => (await transcript(main, bot.session)).some(row => row.type === "idle" && row.outcome === "succeeded"), "The guide did not answer.");
+  assert.match(JSON.stringify(a.agents.heard()), /kuvo_help/);
+
+  const removed = await main("DELETE", `kuvo/bots/${bot.id}`, undefined, headers);
+  assert.equal(removed.status, 200, removed.text);
+  await until(async () => {
+    const result = await member("GET", "kuvo/bots");
+    const listed = result.json;
+    return result.status === 200 && Array.isArray(listed?.bots) &&
+      listed.primaryBot === undefined && !listed.elsewhere?.some(row => row.id === bot.id);
+  }, "The other computer kept a deleted welcome bot.");
+  await memberProcess.stop();
+  memberProcess = b.start();
+  member = b.connect(await memberProcess.ready());
+  const after = await member("GET", "kuvo/bots");
+  assert.equal(after.status, 200, after.text);
+  assert.equal(after.json.primaryBot, undefined);
+  assert.deepEqual(after.json.bots.map(row => row.id), [made.json.bot.id]);
+});
+
+for (const [used, brokenJob] of [[false, false], [true, false], [true, true]]) {
+  test(`joining a standalone computer ${brokenJob ? "keeps serving when its former Chief's job is unreadable" : used ? "keeps a used welcome bot as ordinary" : "drops its unused welcome bot"}`, { skip, timeout: 180000 }, async t => {
+    const { computer, leases } = await bench(t, { agents: true });
+    const a = await computer("Studio");
+    const b = await computer("Lab");
+    installKit(a, true);
+    installKit(b, true);
+    if (!used) fs.unlinkSync(path.join(b.agents.root, ".grok", "auth.json"));
+    const main = a.connect(await a.start().ready());
+    const own = await primary(main);
+    let process = b.start();
+    let member = b.connect(await process.ready());
+    const former = await primary(member);
+    assert.notEqual(former.id, own.id);
+    let before;
+    if (used) {
+      const model = await until(async () =>
+        (await member("GET", "kuvo/models/offered?refresh=1")).json?.models?.find(row => row.providerID === "grok-cli"),
+        "The signed-in agent never offered a model.");
+      assert.equal((await member("PATCH", `kuvo/bots/${former.id}`, { model }, headers)).status, 200);
+      const sent = await member("POST", `kuvo/sessions/${former.session}/send`,
+        { id: "msg_beforejoin", words: "Hello Chief", delivery: "steer" }, headers);
+      assert.equal(sent.status, 200, sent.text);
+      before = await until(async () => {
+        const rows = await transcript(member, former.session);
+        return rows.some(row => row.type === "idle" && row.outcome === "succeeded") && rows;
+      }, "The standalone guide did not answer.");
+    } else {
+      // Reading the greeting is not sending it a message.
+      assert.equal((await member("POST", `kuvo/sessions/${former.session}/read`, {}, headers)).status, 200);
+    }
+    await process.stop();
+    const folder = path.join(b.home, "bots", former.id);
+    const descriptor = path.join(folder, "bot.json");
+    let savedJob;
+    if (brokenJob) {
+      const saved = readJSON(descriptor);
+      savedJob = saved.offlineJob;
+      write(descriptor, JSON.stringify({ ...saved, offlineJob: "unreadable" }));
+    }
+    const setup = await main("GET", "kuvo/setup");
+    const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+    assert.equal(invite.status, 201, invite.text);
+    await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
+    const joined = await b.join(invite.json.code);
+    assert.equal(joined.code, 0, joined.log);
+    process = b.start();
+    member = b.connect(await process.ready());
+    await until(async () => (await member("GET", "kuvo/bots")).json?.primaryBot === own.id,
+      "The joined computer did not list the setup's welcome bot.");
+    const local = (await member("GET", "kuvo/bots")).json;
+    assert.deepEqual(local.bots.map(row => row.id), used ? [former.id] : []);
+    assert.deepEqual(local.elsewhere.map(row => row.id), [own.id]);
+    await until(async () => {
+      const list = (await main("GET", "kuvo/bots")).json;
+      return list?.primaryBot === own.id && list.elsewhere.some(row => row.id === former.id) === used;
+    }, "The setup did not list the retained bots.");
+    if (used) {
+      assert.equal(readJSON(descriptor).primarySetup, undefined);
+      if (brokenJob) {
+        assert.ok(readJSON(descriptor).primaryJoin, "The interrupted cleanup has no retry marker.");
+      } else {
+        await until(() => !instructions(b, former).includes("setup-state.json"), "The former Chief retained obsolete onboarding instructions.");
+      }
+      assert.deepEqual(await transcript(member, former.session), before);
+    } else {
+      assert.ok(!fs.existsSync(folder));
+      const gone = await member("GET", `kuvo/agents/api/session/${former.session}`);
+      assert.equal(gone.status, 404, gone.text);
+    }
+    await process.stop();
+    if (brokenJob) write(descriptor, JSON.stringify({ ...readJSON(descriptor), offlineJob: savedJob }));
+    process = b.start();
+    member = b.connect(await process.ready());
+    assert.deepEqual((await member("GET", "kuvo/bots")).json.bots.map(row => row.id), used ? [former.id] : []);
+    if (brokenJob) {
+      assert.equal(readJSON(descriptor).primaryJoin, undefined);
+      assert.doesNotMatch(instructions(b, former), /setup-state\.json/);
+      assert.deepEqual(await transcript(member, former.session), before);
+    }
+    if (used && !brokenJob) {
+      await until(async () => (await member("GET", "kuvo/bots")).json?.primaryBot === own.id,
+        "The joined computer did not restore the primary after restart.");
+      // A remote user can dismiss the retained setup's onboarding, just like Edit Bot.
+      const dismissed = await member("PATCH", `kuvo/bots/${own.id}`, { onboardingDismissed: true }, headers);
+      assert.equal(dismissed.status, 202, dismissed.text);
+      await until(async () => (await member("GET", "kuvo/bots")).json?.primaryOnboardingDone === true,
+        "The remote dismissal did not reach the primary's computer.");
+      await until(() => !instructions(a, own).includes("setup-state.json"), "Chief did not receive the dismissed instructions.");
+      assertCoordinator(instructions(a, own));
+      assert.doesNotMatch(instructions(a, own), /setup-state\.json|shows new users around/);
+    }
+  });
+}

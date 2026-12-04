@@ -363,6 +363,12 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
+    /// Make the initial guide conversation, with its prewritten assistant greeting and no
+    /// model if the user has not connected one. Only the resident's setup path calls this.
+    fn create_primary<'a>(&'a self, _new: NewAgentSession, _greeting: &'a str) -> AgentCall<'a, Map<String, Value>> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
     /// Give the conversation a message, starting its turn.
     fn prompt<'a>(&'a self, _id: &'a str, _prompt: AgentPrompt) -> AgentCall<'a, ()> {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })

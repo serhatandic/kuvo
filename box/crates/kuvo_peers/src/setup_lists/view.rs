@@ -705,6 +705,8 @@ impl View {
                             .filter(|agent| crate::directory::valid_marketplace_agent(agent))
                             .map(str::to_owned),
                         unfinished: bot.and_then(|bot| bot.unfinished),
+                        primary_setup: bot.and_then(|bot| bot.primary_setup.clone()),
+                        primary_onboarding_done: bot.and_then(|bot| bot.primary_onboarding_done),
                     })
                 })
                 .take(120)

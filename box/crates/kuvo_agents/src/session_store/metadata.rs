@@ -200,11 +200,23 @@ impl SessionStore {
 
     /// Save a new conversation's header. Answers it as saved.
     pub async fn begin(&self, new: NewSession) -> io::Result<Map<String, Value>> {
+        self.begin_with_greeting(new, false).await
+    }
+
+    /// The guide's own conversation exists before any model or turn is needed.
+    pub async fn begin_primary(&self, new: NewSession) -> io::Result<Map<String, Value>> {
+        self.begin_with_greeting(new, true).await
+    }
+
+    async fn begin_with_greeting(&self, new: NewSession, greeting: bool) -> io::Result<Map<String, Value>> {
         use sha1::{Digest, Sha1};
-        let kind = new.model["providerID"]
-            .as_str()
-            .and_then(crate::accounts::Provider::model_kind)
-            .ok_or(ErrorKind::InvalidInput)?;
+        let kind = if greeting && new.model.is_null() {
+            None
+        } else {
+            Some(new.model["providerID"].as_str()
+                .and_then(crate::accounts::Provider::model_kind)
+                .ok_or(ErrorKind::InvalidInput)?)
+        };
         let now = crate::turn_projection::now();
         let project = hex::encode(Sha1::digest(new.directory.as_bytes()));
         let mut header = Map::new();
@@ -223,10 +235,11 @@ impl SessionStore {
             "tokens".into(),
             serde_json::json!({"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}),
         );
-        header.insert(
-            "time".into(),
-            serde_json::json!({ "created": now, "updated": now }),
-        );
+        let mut time = serde_json::json!({ "created": now, "updated": now });
+        if greeting {
+            time["idle"] = now.into();
+        }
+        header.insert("time".into(), time);
         if let Some(title) = new.title {
             header.insert("title".into(), title.into());
         }
@@ -238,7 +251,9 @@ impl SessionStore {
             header.insert("permissions".into(), permissions);
         }
         let mut metadata = new.metadata;
-        metadata.insert("kuvoAgent".into(), kind.into());
+        if let Some(kind) = kind {
+            metadata.insert("kuvoAgent".into(), kind.into());
+        }
         header.insert("metadata".into(), Value::Object(metadata));
         self.create(header.clone()).await?;
         Ok(header)

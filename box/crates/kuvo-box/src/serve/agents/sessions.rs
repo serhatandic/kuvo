@@ -718,6 +718,28 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn create_primary<'a>(&'a self, new: NewAgentSession, greeting: &'a str) -> AgentCall<'a, Map<String, Value>> {
+        Box::pin(async move {
+            let id = new.id.clone();
+            let session = self.store.begin_primary(NewSession {
+                id: new.id, directory: new.directory, agent: new.agent, model: new.model,
+                title: new.title, permissions: new.permissions, metadata: new.metadata,
+            }).await?;
+            let now = session["time"]["created"].clone();
+            let message = format!("msg_{}", id.trim_start_matches("ses_"));
+            let row = serde_json::json!({
+                "id": message, "type": "assistant", "agent": "build",
+                "time": {"created": now, "completed": now},
+                "content": [{"type": "text", "text": greeting}],
+                "finish": "stop"
+            });
+            if !self.store.write_messages(&id, vec![row]).await? {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            Ok(session)
+        })
+    }
+
     fn prompt<'a>(&'a self, id: &'a str, prompt: AgentPrompt) -> AgentCall<'a, ()> {
         Box::pin(async move {
             self.taken(id).await?;

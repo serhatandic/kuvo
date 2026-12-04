@@ -6,6 +6,11 @@ use std::{
 };
 pub(crate) const DRAFT_PREFIX: &str = ".kuvo-write-";
 
+/// A name reserved for the store's unpublished atomic-write drafts.
+pub fn is_write_draft(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|name| name.starts_with(DRAFT_PREFIX))
+}
+
 pub(crate) use kuvo_os::files::parent;
 
 pub fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {

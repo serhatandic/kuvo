@@ -78,15 +78,18 @@ impl Bots {
             .and_then(Value::as_str)
             .unwrap_or_default();
         let project = described.get("project").and_then(Value::as_str);
+        let job = JobText { line: job.line, section: job.details };
+        let job = if super::primary::is_primary(&here.id) {
+            let primary = here.field("primarySetup").is_some_and(|setup|
+                self.inner.setup.setup_id().as_deref() == Some(setup));
+            super::primary::instruction_job(job, primary, primary && super::primary::onboarding_active(here))
+        } else { job };
         Ok(kit.instructions_for(
             name,
             &here.folder.display().to_string(),
             personality.as_deref(),
             project,
-            Some(&JobText {
-                line: job.line,
-                section: job.details,
-            }),
+            Some(&job),
         ) + &own_keys::keys_gone_note(&here.folder, &self.config(), &self.inner.computer))
     }
 
