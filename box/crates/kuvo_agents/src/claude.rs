@@ -833,6 +833,12 @@ impl Adoption for Claude {
         thread::child_checkpoints(&record.meta)
             .iter()
             .map(|child| child.from)
+            .chain(
+                record
+                    .meta
+                    .get("claudeTasks")
+                    .and_then(tasks::completion_replay),
+            )
             .min()
     }
 

@@ -26,6 +26,81 @@ const RUST_HOLDER: &str = "kuvo-box/1";
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const SAFE_INTEGER: u64 = (1 << 53) - 1;
 
+/// The exact processes seen at holder attachment. A broken holder socket by
+/// itself says nothing about whether the agent still has a turn under way.
+#[derive(Clone, Default)]
+pub(crate) struct AgentProcess {
+    holder: ProcessEvidence,
+    child: ProcessEvidence,
+    exited: bool,
+}
+
+#[derive(Clone, Default)]
+enum ProcessEvidence {
+    Known(kuvo_os::process::ProcessIdentity),
+    Gone,
+    #[default]
+    Unknown,
+}
+
+impl ProcessEvidence {
+    fn capture(pid: Option<u32>) -> Self {
+        match pid.map(kuvo_os::process::ProcessIdentity::read) {
+            Some(Ok(Some(identity))) => Self::Known(identity),
+            Some(Ok(None)) => Self::Gone,
+            _ => Self::Unknown,
+        }
+    }
+
+    fn gone(&self) -> bool {
+        match self {
+            Self::Known(identity) => identity.state() == kuvo_os::process::ProcessState::Stale,
+            Self::Gone => true,
+            Self::Unknown => false,
+        }
+    }
+
+    fn known(&self) -> bool {
+        !matches!(self, Self::Unknown)
+    }
+}
+
+impl AgentProcess {
+    pub(crate) fn capture(welcome: &Welcome) -> Self {
+        Self {
+            holder: ProcessEvidence::capture(Some(welcome.pid)),
+            child: ProcessEvidence::capture(welcome.child),
+            exited: welcome.exited.is_some(),
+        }
+    }
+
+    pub(crate) fn gone(&self) -> bool {
+        // An actual native exit is sufficient; if only the transport was lost,
+        // both processes must be gone, so a live holder cannot keep or replay
+        // the old attempt alongside a new one.
+        self.exited || (self.holder.gone() && self.child.gone())
+    }
+
+    /// The holder and its child may be restarted together; allow a short
+    /// grace for the captured identities to become stale after the holder's
+    /// connection went. Never signal uncertain processes or wait for an
+    /// orphan timeout.
+    pub(crate) async fn gone_after_loss(&self) -> bool {
+        if self.gone() {
+            return true;
+        }
+        if self.holder.known() && self.child.known() {
+            for _ in 0..4 {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if self.gone() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
 pub fn run(args: &[OsString]) -> io::Result<()> {
     let [folder, id, kind] = args else {
         return Err(invalid("Expected hold <folder> <id> <kind>"));

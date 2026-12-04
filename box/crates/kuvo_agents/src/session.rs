@@ -3,6 +3,7 @@
 use crate::{hold::TurnNote, runtime::AdapterCall};
 use serde_json::{Map, Value};
 use std::{
+    io,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -33,18 +34,49 @@ pub struct OwnTurn {
     pub taken: tokio::sync::oneshot::Sender<bool>,
 }
 
-/// The resident's end for turns agents begin on their own: none takes them until it's set.
+/// The resident's end for turns agents begin on their own. An idle native
+/// thread can be opened during holder adoption, before SessionRuns exists:
+/// those clones wait for the same endpoint. Default is for standalone
+/// adapter contexts with no resident (they decline autonomous turns).
 #[derive(Clone, Default)]
-pub struct OwnTurns(Option<tokio::sync::mpsc::UnboundedSender<OwnTurn>>);
+pub struct OwnTurns(
+    Option<tokio::sync::watch::Sender<Option<tokio::sync::mpsc::UnboundedSender<OwnTurn>>>>,
+    Arc<std::sync::atomic::AtomicBool>,
+);
 
 impl OwnTurns {
     pub fn new(sender: tokio::sync::mpsc::UnboundedSender<OwnTurn>) -> Self {
-        Self(Some(sender))
+        Self(Some(tokio::sync::watch::channel(Some(sender)).0), Default::default())
+    }
+
+    pub(crate) fn deferred() -> Self {
+        Self(Some(tokio::sync::watch::channel(None).0), Default::default())
+    }
+
+    pub(crate) fn connect(&self, sender: tokio::sync::mpsc::UnboundedSender<OwnTurn>) {
+        self.1.store(false, std::sync::atomic::Ordering::Release);
+        if let Some(endpoint) = &self.0 {
+            endpoint.send_replace(Some(sender));
+        }
+    }
+
+    pub(crate) fn mark_handover(&self) {
+        self.1.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn handing_over(&self) -> bool {
+        self.1.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Offers one: whether it's taken (never, with no resident to take it).
     pub async fn offer(&self, session: &str, provider: &str, text: String) -> bool {
-        let Some(sender) = &self.0 else { return false };
+        let Some(endpoint) = &self.0 else { return false };
+        let mut ready = endpoint.subscribe();
+        let sender = {
+            let Ok(current) = ready.wait_for(Option::is_some).await else { return false };
+            current.as_ref().cloned()
+        };
+        let Some(sender) = sender else { return false };
         let (taken, answer) = tokio::sync::oneshot::channel();
         let offer = OwnTurn {
             session: session.into(),
@@ -231,17 +263,40 @@ pub struct SteerReceipt {
     pub holder: Option<String>,
 }
 
+/// An adapter confirmed that its owned process has gone away during startup.
+#[derive(Debug)]
+struct ProcessLost(Box<dyn std::error::Error + Send + Sync>);
+impl std::fmt::Display for ProcessLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
+impl std::error::Error for ProcessLost {}
+pub(crate) fn process_lost(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, ProcessLost(error.into()))
+}
+pub(crate) fn is_process_lost(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|error| error.is::<ProcessLost>())
+}
+
+pub(crate) const PROCESS_CARRY_ON: &str = "Your previous step was interrupted when your process stopped. Carry on with the user's request and any added messages from where you left off; check what already happened before repeating any actions.";
+
 /// What a native maker needs before the original user prompt. A maker that took the same
 /// message in an earlier attempt is asked to carry on, not to run it twice.
 #[derive(Default)]
 pub struct Handover {
     pub history: Option<String>,
     pub has_prompt: bool,
+    pub(crate) process_recovery: bool,
 }
 impl Handover {
     pub fn apply(self, prompt: &mut Prompt) {
         if self.has_prompt {
-            prompt.text="Carry on with my last message from where you left off: you're on another model now.".into();
+            prompt.text = if self.process_recovery {
+                PROCESS_CARRY_ON
+            } else {
+                "Carry on with my last message from where you left off: you're on another model now."
+            }.into();
             prompt.files.clear();
         }
         if let Some(history) = self.history {
@@ -395,6 +450,7 @@ pub enum Outcome {
     Succeeded,
     Failed(TurnError),
     Interrupted,
+    /// Its native process is known gone, so a new attempt may safely resume.
     AgentExited(Option<TurnError>),
 }
 

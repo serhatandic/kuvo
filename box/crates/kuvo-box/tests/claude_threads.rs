@@ -54,7 +54,41 @@ fn a_decision_being_answered_reaches_claude_before_replacement() {
     run_fixture("drain-ask");
 }
 
+#[test]
+fn claude_carries_on_after_a_background_command_finishes() {
+    run_private("run_claude_background");
+}
+
+#[test]
+fn claude_carries_on_automatically_after_a_background_subagent_finishes() {
+    run_private("run_claude_background_native");
+}
+
+#[test]
+fn claude_carries_on_after_background_completion_during_handover() {
+    run_private("run_claude_background_handover");
+}
+
+#[test]
+fn claude_carries_on_for_each_background_completion() {
+    run_private("run_claude_multiple_background");
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_recovers_after_native_process_dies() {
+    run_private("run_claude_recovery");
+}
+
 fn run_fixture(case: &str) {
+    run_private_case("run_claude_adapter", Some(case));
+}
+
+fn run_private(test: &str) {
+    run_private_case(test, None);
+}
+
+fn run_private_case(test: &str, case: Option<&str>) {
     #[cfg(unix)]
     let root = tempfile::Builder::new()
         .prefix("kc-")
@@ -89,14 +123,16 @@ fn run_fixture(case: &str) {
         )
         .canonicalize()
         .unwrap();
+    if let Some(case) = case {
+        process.env("CLAUDE_FIXTURE_CASE", case);
+    }
     let output = process
         .env("CLAUDE_FIXTURE_BINARY", binary)
         .env("PATH", bin)
         .env("KUVO_TEST_PATH_ONLY", "1")
         .env("KUVO_SANDBOX", "off")
         .env("CLAUDE_FIXTURE_ROOT", root.path())
-        .env("CLAUDE_FIXTURE_CASE", case)
-        .args(["--exact", "run_claude_adapter", "--ignored", "--nocapture"])
+        .args(["--exact", test, "--ignored", "--nocapture"])
         .output()
         .unwrap();
     if !output.status.success() {
@@ -188,6 +224,488 @@ fn run_claude_adapter() {
         .await
         .unwrap();
     });
+}
+
+#[test]
+#[ignore = "Runs in a private environment with the local Claude fixture"]
+fn run_claude_background() {
+    run_background(false, false);
+}
+
+#[test]
+#[ignore = "Runs in a private environment with the local Claude fixture"]
+fn run_claude_background_native() {
+    run_background(true, false);
+}
+
+#[test]
+#[ignore = "Runs in a private environment with the local Claude fixture"]
+fn run_claude_background_handover() {
+    run_background(true, true);
+}
+
+fn run_background(native: bool, handover: bool) {
+    let root = PathBuf::from(env::var_os("CLAUDE_FIXTURE_ROOT").expect("private test home"));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(25),
+                background_scenario(root, native, handover),
+            )
+            .await
+            .expect("Claude's background completion did not settle on its own");
+        });
+}
+
+async fn resident_fixture(
+    root: &Path,
+) -> (
+    Runtime,
+    kuvo_agents::resident::ResidentAgents,
+    kuvo_agents::session_runs::SessionRuns,
+) {
+    // The public session runner checks Claude's local sign-in before starting a holder. Keep
+    // the stand-in's entirely synthetic account in this scenario's private home.
+    fs::create_dir_all(root.join(".claude")).unwrap();
+    fs::write(
+        root.join(".claude.json"),
+        json!({"oauthAccount":{"accountUuid":"A-0","organizationUuid":"O-1"}}).to_string(),
+    )
+    .unwrap();
+    fs::write(root.join(".claude/.credentials.json"), "{}").unwrap();
+    let folder = root.join("agents/sessions").join(SESSION);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("session.json"),
+        json!({
+            "id": SESSION, "projectID": "fixture", "agent": "build",
+            "location": {"directory": root},
+            "model": {"providerID": "claude-code", "id": "haiku"},
+            "time": {"created": 1, "updated": 1}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    open_resident(root).await
+}
+
+async fn open_resident(
+    root: &Path,
+) -> (
+    Runtime,
+    kuvo_agents::resident::ResidentAgents,
+    kuvo_agents::session_runs::SessionRuns,
+) {
+    use kuvo_agents::{
+        permissions::ConfigLocation, resident::ResidentAgents, session_runs::SessionRuns,
+    };
+    let home = Home::new(root.to_owned()).unwrap();
+    let runtime = Runtime::for_home(&home);
+    let store = runtime.sessions().clone();
+    let factories = HashMap::from([(
+        AgentKind::Claude,
+        Arc::new(ClaudeFactory::new(
+            home,
+            PathBuf::from(env::var_os("CLAUDE_FIXTURE_BINARY").unwrap()),
+        )) as Arc<dyn Factory>,
+    )]);
+    let (agents, failures) = ResidentAgents::start(runtime.clone(), factories)
+        .await
+        .unwrap();
+    assert!(failures.is_empty(), "{failures:?}");
+    let account = agents.roster().all()[0]
+        .agent
+        .probe_account()
+        .await
+        .unwrap();
+    assert!(
+        account.installed && account.signed_in,
+        "Claude fixture is not signed in: {account:?}"
+    );
+    let runs = SessionRuns::start(
+        agents.clone(),
+        store.clone(),
+        root.to_owned(),
+        ConfigLocation::Machine,
+    );
+    (runtime, agents, runs)
+}
+
+async fn background_scenario(root: PathBuf, native: bool, handover: bool) {
+    use kuvo_agents::{
+        inbox::{Delivery, InboxEvent, Input},
+        session_store::MessageOrder,
+    };
+    let (mut runtime, mut agents, mut runs) = resident_fixture(&root).await;
+    let mut store = runtime.sessions().clone();
+    let mut events = runs.events();
+    if handover {
+        fs::write(root.join("handover-mode"), "yes").unwrap();
+    }
+    let words = if native {
+        "wait for a background subagent"
+    } else {
+        "wait for a background command"
+    };
+    runs.prompt(
+        SESSION.into(),
+        Input::new(
+            "msg_wait00000001".into(),
+            words.into(),
+            vec![],
+            Delivery::Steer,
+        ),
+        None,
+    )
+    .await
+    .unwrap();
+    let mut changed = store.background().changes();
+    if !native {
+        while !store
+            .background()
+            .work(false)
+            .get(SESSION)
+            .is_some_and(|work| work.commands.len() == 1)
+        {
+            tokio::select! {
+                _ = changed.changed() => {},
+                event = events.recv() => match event.unwrap() {
+                    InboxEvent::Idle { session } | InboxEvent::Ended { session, .. } if session == SESSION => {
+                        panic!("Initial Claude command turn ended before starting its background task");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        fs::write(root.join("task-done"), "done").unwrap();
+    }
+    loop {
+        tokio::select! {
+            biased;
+            _ = changed.changed(), if !native => {
+                assert!(store.background().work(false).contains_key(SESSION), "a task disappearing before its first result must not release the conversation");
+                fs::write(root.join("allow-task-notification"), "ready").unwrap();
+            },
+            event = events.recv() => match event.unwrap() {
+                InboxEvent::Ended { session, outcome, stopped, .. } if session == SESSION => {
+                    assert!(!stopped && matches!(outcome, Some(Outcome::Succeeded)), "{outcome:?}");
+                    break;
+                }
+                InboxEvent::Idle { session } if session == SESSION => panic!("Initial Claude turn became idle without an outcome"),
+                _ => {}
+            }
+        }
+    }
+    let work = store.background().work(false);
+    if native {
+        assert_eq!(work[SESSION].subagents.len(), 1);
+        if handover {
+            let before = runtime
+                .holders()
+                .records()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|record| record.child.is_some())
+                .unwrap();
+            runs.hand_over(Default::default()).await.unwrap();
+            assert!(agents.prepare_replacement().await.is_empty());
+            // Complete after the old resident checkpoint, before the new one attaches.
+            fs::write(root.join("task-done"), "done").unwrap();
+            let journal = root
+                .join("run/agents/hold")
+                .join(format!("{}.journal", before.id));
+            while !fs::read_to_string(&journal)
+                .is_ok_and(|text| text.contains("fixture task completed"))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            (runtime, agents, runs) = open_resident(&root).await;
+            store = runtime.sessions().clone();
+            changed = store.background().changes();
+            events = runs.events();
+            let after = runtime
+                .holders()
+                .records()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|record| record.child.is_some())
+                .unwrap();
+            assert_eq!((after.pid, after.child), (before.pid, before.child));
+            assert_ne!(after.generation, before.generation);
+            fs::write(root.join("handover-attached"), "yes").unwrap();
+        } else {
+            fs::write(root.join("task-done"), "done").unwrap();
+        }
+    } else {
+        assert!(
+            work.contains_key(SESSION),
+            "the completed command must still hold the conversation"
+        );
+    }
+    // No background change may leave the conversation unaccounted for while the next turn starts.
+    loop {
+        tokio::select! {
+            biased;
+            _ = changed.changed() => assert!(store.background().work(false).contains_key(SESSION), "a completed task must hold the conversation open until its next turn"),
+            event = events.recv() => match event.unwrap() {
+                InboxEvent::Started { session } if session == SESSION => break,
+                _ => {}
+            }
+        }
+    }
+    assert!(store.background().work(false).contains_key(SESSION));
+    if native {
+        // The native follow-up's state frame was processed before its first model token. A slow
+        // model must not cause a duplicate fallback; advance the clock past the grace period.
+        while !root.join("native-running-ack").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(6)).await;
+        tokio::time::resume();
+        fs::write(root.join("native-assistant-go"), "go").unwrap();
+    }
+    // The stand-in does not end its new turn until the test has observed the hold.
+    fs::write(root.join("finish-notification"), "done").unwrap();
+    loop {
+        if let InboxEvent::Ended {
+            session,
+            outcome,
+            stopped,
+            ..
+        } = events.recv().await.unwrap()
+            && session == SESSION
+        {
+            assert!(
+                !stopped && matches!(outcome, Some(Outcome::Succeeded)),
+                "{outcome:?}"
+            );
+            break;
+        }
+    }
+    assert!(!store.background().work(false).contains_key(SESSION));
+    let rows = store
+        .message_page(SESSION, None, 500, MessageOrder::OldestFirst)
+        .await
+        .unwrap()
+        .unwrap()
+        .messages;
+    assert!(
+        rows.iter()
+            .any(|row| row.to_string().contains("background notification received")),
+        "{rows:?}"
+    );
+    assert!(!root.join("duplicate-notification").exists());
+    agents.roster().all()[0].agent.shutdown().await.unwrap();
+}
+
+#[test]
+#[ignore = "Runs in a private environment with the local Claude fixture"]
+fn run_claude_multiple_background() {
+    let root = PathBuf::from(env::var_os("CLAUDE_FIXTURE_ROOT").expect("private test home"));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(30), multiple_background_scenario(root))
+                .await
+                .expect("Claude did not handle both background completions")
+        });
+}
+
+async fn multiple_background_scenario(root: PathBuf) {
+    use kuvo_agents::{
+        inbox::{Delivery, InboxEvent, Input},
+        session_store::MessageOrder,
+    };
+    let (runtime, agents, runs) = resident_fixture(&root).await;
+    let store = runtime.sessions();
+    let mut events = runs.events();
+    runs.prompt(
+        SESSION.into(),
+        Input::new(
+            "msg_wait00000002".into(),
+            "wait for two background commands".into(),
+            vec![],
+            Delivery::Steer,
+        ),
+        None,
+    )
+    .await
+    .unwrap();
+    async fn ended(events: &mut tokio::sync::broadcast::Receiver<InboxEvent>) {
+        loop {
+            if let InboxEvent::Ended {
+                session,
+                outcome,
+                stopped,
+                ..
+            } = events.recv().await.unwrap()
+                && session == SESSION
+            {
+                assert!(
+                    !stopped && matches!(outcome, Some(Outcome::Succeeded)),
+                    "{outcome:?}"
+                );
+                return;
+            }
+        }
+    }
+    ended(&mut events).await;
+    assert_eq!(store.background().work(false)[SESSION].commands.len(), 2);
+    fs::write(root.join("task-done"), "done").unwrap();
+    // Claude starts task B's native turn while A's notification is waiting for a fallback.
+    loop {
+        if let InboxEvent::Started { session } = events.recv().await.unwrap()
+            && session == SESSION
+        {
+            break;
+        }
+    }
+    assert!(store.background().work(false).contains_key(SESSION));
+    fs::write(root.join("finish-native-B"), "done").unwrap();
+    ended(&mut events).await;
+    assert!(
+        store.background().work(false).contains_key(SESSION),
+        "task B's result must not finish task A's pending completion"
+    );
+    ended(&mut events).await;
+    assert!(!store.background().work(false).contains_key(SESSION));
+    let rows = store
+        .message_page(SESSION, None, 500, MessageOrder::OldestFirst)
+        .await
+        .unwrap()
+        .unwrap()
+        .messages;
+    assert!(
+        rows.iter()
+            .any(|row| row.to_string().contains("native task B handled")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.to_string().contains("fallback task A handled")),
+        "{rows:?}"
+    );
+    agents.roster().all()[0].agent.shutdown().await.unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "Runs in a private environment with the local Claude fixture"]
+fn run_claude_recovery() {
+    let root = PathBuf::from(env::var_os("CLAUDE_FIXTURE_ROOT").expect("private test home"));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(25), recovery_scenario(root))
+                .await
+                .expect("Claude did not resume its interrupted turn")
+        });
+}
+
+#[cfg(unix)]
+async fn recovery_scenario(root: PathBuf) {
+    use kuvo_agents::{
+        inbox::{Delivery, InboxEvent, Input},
+        session_store::MessageOrder,
+    };
+    let (runtime, agents, runs) = resident_fixture(&root).await;
+    let store = runtime.sessions();
+    let mut events = runs.events();
+    runs.prompt(
+        SESSION.into(),
+        Input::new(
+            "msg_interrupted0001".into(),
+            "die mid-turn".into(),
+            vec![],
+            Delivery::Steer,
+        ),
+        None,
+    )
+    .await
+    .unwrap();
+    while !root.join("accepted").exists()
+        || !runs.running().contains(SESSION)
+        || !store
+            .saved_state(SESSION, "claude-code")
+            .await
+            .unwrap()
+            .is_some_and(|state| state.get("claudeStarted") == Some(&Value::Bool(true)))
+    {
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(10)) => {},
+            event = events.recv() => match event.unwrap() {
+                InboxEvent::Idle { session } | InboxEvent::Ended { session, .. } if session == SESSION => panic!("Claude ended before the fixture's process could be killed"),
+                _ => {}
+            }
+        }
+    }
+    let pid = fs::read_to_string(root.join("accepted"))
+        .unwrap()
+        .parse::<u32>()
+        .unwrap();
+    assert!(
+        runtime
+            .holders()
+            .records()
+            .await
+            .unwrap()
+            .iter()
+            .any(|record| record.child == Some(pid))
+    );
+    assert!(
+        Command::new("/bin/kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    loop {
+        match events.recv().await.unwrap() {
+            InboxEvent::Ended {
+                session,
+                outcome,
+                stopped,
+                ..
+            } if session == SESSION => {
+                assert!(
+                    !stopped && matches!(outcome, Some(Outcome::Succeeded)),
+                    "{outcome:?}"
+                );
+                break;
+            }
+            InboxEvent::Idle { session } if session == SESSION => {
+                panic!("The interrupted turn became idle before resuming")
+            }
+            _ => {}
+        }
+    }
+    let resumed_pid = fs::read_to_string(root.join("resumed"))
+        .unwrap()
+        .parse::<u32>()
+        .unwrap();
+    assert_ne!(resumed_pid, pid);
+    let rows = store
+        .message_page(SESSION, None, 500, MessageOrder::OldestFirst)
+        .await
+        .unwrap()
+        .unwrap()
+        .messages;
+    assert!(
+        rows.iter()
+            .any(|row| row.to_string().contains("Finished after restart")),
+        "{rows:?}"
+    );
+    agents.roster().all()[0].agent.shutdown().await.unwrap();
 }
 
 async fn scenario(root: PathBuf) {
@@ -1068,6 +1586,171 @@ fn claude_wire_fixture() {
                 took(&message["uuid"]);
                 let text = message["message"]["content"][0]["text"].as_str().unwrap();
                 match text {
+                    "wait for two background commands" => {
+                        emit(json!({"type":"system","subtype":"init","session_id":INITIAL}));
+                        for id in ["A", "B"] {
+                            let call = format!("call-{id}");
+                            emit(
+                                json!({"type":"assistant","message":{"id":format!("background-{id}"),"model":"haiku","content":[{"type":"tool_use","id":call,"name":"Bash","input":{"command":format!("echo {id}"),"run_in_background":true}}]}}),
+                            );
+                            emit(
+                                json!({"type":"system","subtype":"task_started","task_id":id,"task_type":"local_bash","tool_use_id":call,"description":format!("fixture task {id}"),"is_backgrounded":true}),
+                            );
+                        }
+                        emit(
+                            json!({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"A","task_type":"local_bash"},{"task_id":"B","task_type":"local_bash"}]}),
+                        );
+                        assistant("waiting-multiple", "Waiting for both tasks.");
+                        result(vec![message["uuid"].clone()]);
+                        std::thread::spawn(|| {
+                            wait_for_file("task-done");
+                            emit(
+                                json!({"type":"system","subtype":"task_notification","task_id":"A","tool_use_id":"call-A","status":"completed","summary":"fixture task A completed"}),
+                            );
+                            emit(
+                                json!({"type":"system","subtype":"turn_starting","mode":"task-notification","task_id":"B"}),
+                            );
+                            emit(
+                                json!({"type":"system","subtype":"task_notification","task_id":"B","tool_use_id":"call-B","status":"completed","summary":"fixture task B completed"}),
+                            );
+                            emit(
+                                json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}),
+                            );
+                            assistant("native-B", "native task B handled");
+                            wait_for_file("finish-native-B");
+                            result(Vec::new());
+                        });
+                    }
+                    notification if notification.contains("fixture task A completed") => {
+                        assert!(
+                            !notification.contains("fixture task B completed"),
+                            "B's native turn already handled it"
+                        );
+                        assistant("fallback-A", "fallback task A handled");
+                        result(vec![message["uuid"].clone()]);
+                    }
+                    "wait for a background command" | "wait for a background subagent" => {
+                        let native = text.ends_with("subagent");
+                        let (tool, input, task_type) = if native {
+                            (
+                                "Agent",
+                                json!({"description":"Review","prompt":"Check the change","subagent_type":"general-purpose","run_in_background":true}),
+                                "local_agent",
+                            )
+                        } else {
+                            (
+                                "Bash",
+                                json!({"command":"echo fixture","run_in_background":true}),
+                                "local_bash",
+                            )
+                        };
+                        emit(json!({"type":"system","subtype":"init","session_id":INITIAL}));
+                        emit(
+                            json!({"type":"assistant","message":{"id":"background","model":"haiku","content":[{"type":"tool_use","id":"background-call","name":tool,"input":input}]}}),
+                        );
+                        emit(
+                            json!({"type":"system","subtype":"task_started","task_id":"background-task","task_type":task_type,"tool_use_id":"background-call","description":"fixture task","is_backgrounded":true}),
+                        );
+                        emit(
+                            json!({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"background-task","task_type":task_type,"description":"fixture task"}]}),
+                        );
+                        assistant("waiting", "Waiting for the background task.");
+                        let uuid = message["uuid"].clone();
+                        if native {
+                            result(vec![uuid.clone()]);
+                        }
+                        std::thread::spawn(move || {
+                            wait_for_file("task-done");
+                            if !native {
+                                // The background list can clear before the exact notification.
+                                emit(
+                                    json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}),
+                                );
+                                wait_for_file("allow-task-notification");
+                                result(vec![uuid]);
+                            }
+                            if native {
+                                // Native task delivery can start before its lifecycle notification.
+                                emit(
+                                    json!({"type":"system","subtype":"turn_starting","mode":"task-notification","task_id":"background-task"}),
+                                );
+                            }
+                            emit(
+                                json!({"type":"system","subtype":"task_notification","task_id":"background-task","tool_use_id":"background-call","status":"completed","summary":"fixture task completed"}),
+                            );
+                            if native {
+                                emit(
+                                    json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}),
+                                );
+                            }
+                            if native {
+                                fs::write(
+                                    PathBuf::from(env::var_os("HOME").unwrap())
+                                        .join("native-notification"),
+                                    "started",
+                                )
+                                .unwrap();
+                                emit(
+                                    json!({"type":"system","subtype":"session_state_changed","state":"running"}),
+                                );
+                                if PathBuf::from(env::var_os("HOME").unwrap())
+                                    .join("handover-mode")
+                                    .exists()
+                                {
+                                    // Control requests are live-only; issue this barrier only after the new
+                                    // resident has attached, so it proves the prior state frame was replayed.
+                                    wait_for_file("handover-attached");
+                                }
+                                emit(
+                                    json!({"type":"control_request","request_id":"native-barrier","request":{"subtype":"fixture_barrier"}}),
+                                );
+                                wait_for_file("native-assistant-go");
+                                assistant("notification", "background notification received");
+                                wait_for_file("finish-notification");
+                                result(Vec::new());
+                            }
+                        });
+                    }
+                    notification if notification.contains("fixture task completed") => {
+                        if PathBuf::from(env::var_os("HOME").unwrap())
+                            .join("native-notification")
+                            .exists()
+                        {
+                            fs::write(
+                                PathBuf::from(env::var_os("HOME").unwrap())
+                                    .join("duplicate-notification"),
+                                "duplicate",
+                            )
+                            .unwrap();
+                            panic!("Native notification was delivered twice");
+                        }
+                        assistant("notification", "background notification received");
+                        wait_for_file("finish-notification");
+                        result(vec![message["uuid"].clone()]);
+                    }
+                    "die mid-turn" => {
+                        emit(json!({"type":"system","subtype":"init","session_id":INITIAL}));
+                        assistant("partial", "Started before restart");
+                        fs::write(
+                            PathBuf::from(env::var_os("HOME").unwrap()).join("accepted"),
+                            std::process::id().to_string(),
+                        )
+                        .unwrap();
+                    }
+                    continuation if continuation.contains("previous step was interrupted") => {
+                        assert_eq!(
+                            resume.as_deref(),
+                            Some(INITIAL),
+                            "the restarted Claude must resume its native conversation"
+                        );
+                        fs::write(
+                            PathBuf::from(env::var_os("HOME").unwrap()).join("resumed"),
+                            std::process::id().to_string(),
+                        )
+                        .unwrap();
+                        assistant("continued", "Finished after restart");
+                        result(vec![message["uuid"].clone()]);
+                    }
                     "/clear" => {
                         emit(
                             json!({"type":"conversation_reset","session_id":INITIAL,"new_conversation_id":CLEARED}),
@@ -1166,6 +1849,13 @@ fn claude_wire_fixture() {
                     }
                 }
             }
+            Some("control_response") if message["response"]["request_id"] == "native-barrier" => {
+                fs::write(
+                    PathBuf::from(env::var_os("HOME").unwrap()).join("native-running-ack"),
+                    "ack",
+                )
+                .unwrap();
+            }
             // Stopped while it asked: it's told no.
             Some("control_response") if message["response"]["response"]["behavior"] == "deny" => {
                 assert!(!open);
@@ -1205,6 +1895,18 @@ fn claude_wire_fixture() {
             }
             _ => panic!("unexpected fixture input"),
         }
+    }
+}
+
+fn wait_for_file(name: &str) {
+    let file = PathBuf::from(env::var_os("HOME").unwrap()).join(name);
+    let start = Instant::now();
+    while !file.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "waiting for {name}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

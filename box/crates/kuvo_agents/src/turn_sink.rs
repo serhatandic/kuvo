@@ -63,6 +63,9 @@ pub struct ResidentSink {
     feed: Option<crate::feed::Feed>,
     subagents: Option<crate::custom_subagents::Source>,
     events: mpsc::Sender<EventWrite>,
+    // A retry's native message ID differs from the original transcript prompt.
+    // Other/steered messages retain their own native IDs.
+    recovery_anchor: Option<(String, String)>,
 }
 
 impl ResidentSink {
@@ -86,8 +89,15 @@ impl ResidentSink {
             feed,
             subagents,
             events,
+            recovery_anchor: None,
         };
         (Arc::new(sink), writes)
+    }
+
+    /// Set before handing the newly created sink to its adapter.
+    pub(crate) fn anchor_recovery(sink: &mut Arc<Self>, prompt: &str, turn: &str) {
+        Arc::get_mut(sink).expect("new turn sink").recovery_anchor =
+            Some((prompt.into(), turn.into()));
     }
 
     pub(crate) fn ask_port(&self) -> Arc<dyn AskSink> {
@@ -153,13 +163,19 @@ impl TurnSink for ResidentSink {
         prompt: &'a str,
         fresh: bool,
     ) -> AdapterCall<'a, crate::session::Handover> {
-        Box::pin(self.store.handover(
-            &self.session,
-            &self.provider,
-            prompt,
-            fresh,
-            self.roster.as_deref(),
-        ))
+        Box::pin(async move {
+            let anchor = self.recovery_anchor.as_ref()
+                .filter(|(retry, _)| retry == prompt);
+            let mut handover = self.store.handover(
+                &self.session,
+                &self.provider,
+                anchor.map_or(prompt, |(_, original)| original.as_str()),
+                fresh,
+                self.roster.as_deref(),
+            ).await?;
+            handover.process_recovery = anchor.is_some();
+            Ok(handover)
+        })
     }
 
     fn custom_subagents(&self) -> AdapterCall<'_, crate::custom_subagents::Subagents> {

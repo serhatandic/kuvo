@@ -169,6 +169,11 @@ import {{ join }} from "node:path"
 const gate = {gate}
 appendFileSync(join(gate, "pids"), process.pid + "\n")
 export class JsonlLocalAgentStore {{ constructor(root) {{ this.root = root }} }}
+// The real worker validates the picked model through this SDK catalog before every prompt.
+export const Cursor = {{
+  me: async () => ({{ userEmail: "fixture@example.invalid" }}),
+  models: {{ list: async () => [{{ id: "composer-2", displayName: "Composer 2", parameters: [] }}] }},
+}}
 let runs = 0
 const wait = (file) => new Promise((resolve) => {{
   const check = () => (existsSync(join(gate, file)) ? resolve() : setTimeout(check, 20))
@@ -416,6 +421,8 @@ fn run_cursor_holder_scenario() {
             let records = runtime_b.holders().records().await.unwrap();
             assert_eq!(records.len(), 1);
             let note = records[0].turns().unwrap().into_values().next().unwrap();
+            // A recovery can send a fresh native prompt ID under the same logical turn.
+            assert_eq!(note.turn.as_deref(), Some("t1"));
 
             let state = sink_a.state.lock().unwrap().clone();
             let thread_b = agent_b
