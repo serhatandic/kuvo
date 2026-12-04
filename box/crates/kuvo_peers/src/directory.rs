@@ -159,6 +159,8 @@ pub struct AnnouncedAgent {
     pub unfinished: Option<bool>,
     #[serde(default, rename = "primarySetup", skip_serializing_if = "Option::is_none")]
     pub primary_setup: Option<String>,
+    #[serde(default, rename = "primaryOnboardingDone", skip_serializing_if = "Option::is_none")]
+    pub primary_onboarding_done: Option<bool>,
 }
 
 impl AnnouncedAgent {

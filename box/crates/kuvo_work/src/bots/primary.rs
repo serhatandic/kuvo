@@ -4,16 +4,46 @@ use std::{io, path::Path};
 
 use serde_json::{Value, json};
 
-use super::{Bots, here::BotHere, reach};
+use super::{Bots, here::{self, BotHere}, reach};
 
-pub(super) const GREETING: &str = "Hi! I’m Compass, your guide to Kuvo. I can help you connect a coding agent, try your first session, add another computer, or make a bot of your own. You can also ask me how anything works. Where would you like to start?";
-const JOB: &str = "Shows you around Kuvo and answers how-to questions";
-const INSTRUCTIONS: &str = "You are the user's optional guide to Kuvo. Use kuvo_help first for questions about Kuvo, rather than guessing how a feature works. Read setup-state.json in your own bot folder before suggesting a setup step. It records milestones observed on this setup, not requirements; false means not observed. If a free model is ready, no sign-in is needed just to try a session. One computer is enough. Answer the user's question first; offer at most one relevant next step if useful. Never ask for credentials in chat, change settings, create other bots, start sessions, or set wake-ups without the user's explicit request. Do not send unsolicited check-ins. If the user is happy with their setup, just be available for questions.";
+pub(super) const GREETING: &str = "Hi, I'm Chief. I run things for you in Kuvo: I can start sessions, hand work to your other bots and agents, keep track of what they're doing, and tell you when something needs you. I'm also here to show you around. Want to start by connecting a coding agent?";
+const MAIN_JOB: &str = "Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you";
+const JOB: &str = concat!("Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you", ", and shows new users around");
+const INSTRUCTIONS: &str = "Coordinate the user's work across Kuvo, following the shared bot playbook. Use start_session for work that needs a new session; hand work to existing bots and agents with send_message, find them with list_agents, and follow their reports with read_conversation and list_sessions when needed. Use the Work Queue to keep track of tasks and progress. Delegate the work rather than doing it yourself, and report back concisely, especially what needs the user. Use kuvo_help first for questions about Kuvo rather than guessing how a feature works.";
+const ONBOARDING: &str = "While the user is getting started, show them around Kuvo. Read setup-state.json in your own bot folder before suggesting a setup step. It records milestones observed on this setup, not requirements; false means not observed. If a free model is ready, no sign-in is needed just to try a session. One computer is enough. Answer their question first and offer at most one relevant next step. Never ask for credentials in chat or send unsolicited onboarding check-ins.";
+pub(super) const DISMISS_ERROR: &str = "This bot has no getting-started checklist to dismiss.";
 const CHECKLIST: &str = "setup-state.json";
 
 pub(super) fn is_primary(id: &str) -> bool {
     id.strip_prefix("bot_primary")
         .is_some_and(|tail| tail.len() == 20 && tail.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// The setup-only paragraph is not part of the user's editable job. It can
+/// disappear without overwriting a job they have changed.
+pub(super) fn job_line(line: String, primary: bool, active: bool) -> String {
+    if line == JOB && !primary {
+        "Coordinates work across Kuvo, starts and follows sessions, hands work to other bots and agents, and tells you what needs you".to_owned()
+    } else if line == JOB && !active {
+        MAIN_JOB.to_owned()
+    } else {
+        line
+    }
+}
+
+pub(super) fn instruction_job(mut job: super::kit::JobText, primary: bool, active: bool) -> super::kit::JobText {
+    job.line = job_line(job.line, primary, active);
+    if active {
+        job.section.push_str("\n\n");
+        job.section.push_str(ONBOARDING);
+    }
+    job
+}
+
+pub(super) fn onboarding_active(bot: &BotHere) -> bool {
+    bot.field("primarySetup").is_some()
+        && bot.described.get("onboardingDismissed") != Some(&Value::Bool(true))
+        && bot.described.get("onboardingDone") != Some(&Value::Bool(true))
 }
 
 impl Bots {
@@ -57,7 +87,7 @@ impl Bots {
                 None => None,
             };
             let mut given = json!({
-                "name": "Compass",
+                "name": "Chief",
                 "look": {"color": "indigo", "shape": "round", "face": "bright"},
                 "personality": "preset.mentor",
                 "job": {"line": JOB, "details": INSTRUCTIONS}
@@ -73,6 +103,80 @@ impl Bots {
         self.seal_primary(id)?;
         self.update_primary_checklists();
         Ok(())
+    }
+
+    /// Finish the accepted installer join before bots are published. Keep a used
+    /// guide as an ordinary bot; only discard a provably untouched greeting.
+    /// An unreadable conversation is never evidence that it was unused.
+    pub async fn finish_joined_primaries(&self) {
+        for id in crate::wakes::folder::names(&self.inner.bots)
+            .into_iter()
+            .filter(|id| is_primary(id))
+        {
+            let Some(bot) = BotHere::read(&self.inner.bots, &id)
+                .filter(|bot| bot.field("primaryJoin").is_some())
+            else {
+                continue;
+            };
+            if !bot.moving() && self.untouched_primary(&bot).await {
+                if let Err((_, reason)) = self.delete(&id).await {
+                    eprintln!("Kuvo could not retire the former Chief: {reason}");
+                }
+            } else {
+                // Reconcile any valid user-edited job before marking a retell pending.
+                if let Err(error) = super::job::reconcile_job(&bot).and_then(|()|
+                    here::change_description(&bot.folder, |record| {
+                        Ok(record.map(|mut fields| {
+                            fields.remove("primaryJoin");
+                            fields.insert("jobPending".into(), json!(true));
+                            fields
+                        }))
+                    }, true))
+                {
+                    // This ordinary bot is still safe to retain. Keep the join
+                    // marker to retry on startup, rather than block the computer.
+                    eprintln!("Kuvo could not finish the former Chief's job: {error}");
+                    continue;
+                }
+                // Tell the retained bot before it can be used on its new setup.
+                if let Some(engine) = self.inner.engine.bot_engine() {
+                    self.freshen(&engine, &bot).await;
+                }
+            }
+        }
+    }
+
+    async fn untouched_primary(&self, bot: &BotHere) -> bool {
+        let Some(source) = self.inner.engine.agent_source() else {
+            return false;
+        };
+        let Ok(Some(header)) = source.session(&bot.session).await else {
+            return false;
+        };
+        let header = Value::Object(header);
+        let created = &header["time"]["created"];
+        if header["metadata"]["kuvo"]["bot"] != bot.id
+            || !created.is_number()
+            || header["time"]["idle"] != *created
+            || self.inner.engine.running_sessions().contains(&bot.session)
+            || !matches!(source.line(&bot.session).await, Ok(Some(line)) if line.is_empty())
+            || !matches!(self.inner.engine.owner_queue(&bot.session).await,
+                Ok(queue) if queue["held"].as_array().is_some_and(Vec::is_empty)
+                    && queue.get("waiting").is_none_or(|rows| rows.as_array().is_some_and(Vec::is_empty)))
+        {
+            return false;
+        }
+        let Ok(Some(rows)) = source.transcript(&bot.session).await else {
+            return false;
+        };
+        let mut messages = rows.iter().filter(|row|
+            !matches!(row["type"].as_str(), Some("model-switched" | "agent-switched")));
+        messages.next().is_some_and(|row|
+            row["id"] == format!("msg_{}", bot.session.trim_start_matches("ses_"))
+                && row["type"] == "assistant"
+                && row["time"]["created"] == *created
+                && row["content"].as_array().is_some_and(|parts| parts.len() == 1 && parts[0]["type"] == "text"))
+            && messages.next().is_none()
     }
 
     /// Seal the initial creation (also before deleting an unfinished welcome bot).
@@ -95,13 +199,21 @@ impl Bots {
             let mut sessions = bots.inner.sessions.clone();
             loop {
                 let snapshot = bots.clone();
-                if tokio::task::spawn_blocking(move || snapshot.update_primary_checklists())
-                    .await
-                    .is_err()
-                {
+                let Ok(completed) = tokio::task::spawn_blocking(move || snapshot.update_primary_checklists()).await else {
                     break;
+                };
+                if let Some(engine) = bots.inner.engine.bot_engine() {
+                    for id in completed {
+                        if let Some(here) = BotHere::read(&bots.inner.bots, &id) {
+                            bots.freshen(&engine, &here).await;
+                        }
+                    }
                 }
+                let retry = crate::wakes::folder::names(&bots.inner.bots).iter().any(|id|
+                    is_primary(id) && BotHere::read(&bots.inner.bots, id).is_some_and(|bot|
+                        !onboarding_active(&bot) && bot.described.get("jobPending") == Some(&Value::Bool(true))));
                 tokio::select! {
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(2)), if retry => {},
                     result = peers.changed() => if result.is_err() { break; },
                     result = changes.changed() => if result.is_err() { break; },
                     result = sessions.changed() => if !result { break; },
@@ -110,10 +222,11 @@ impl Bots {
         })
     }
 
-    fn update_primary_checklists(&self) {
+    fn update_primary_checklists(&self) -> Vec<String> {
+        let mut completed = Vec::new();
         let names = crate::wakes::folder::names(&self.inner.bots);
         let Some(setup_id) = self.inner.setup.setup_id() else {
-            return;
+            return completed;
         };
         for id in names.iter().filter(|id| is_primary(id)) {
             let claims = self.inner.run.join("bots-deleting");
@@ -126,11 +239,15 @@ impl Bots {
             if !matches!(claims.join(format!("{id}.json")).try_exists(), Ok(false)) {
                 continue;
             }
-            let Some(primary) = BotHere::read(&self.inner.bots, id).filter(|bot| {
-                !bot.moving() && bot.field("primarySetup") == Some(setup_id.as_str())
-            }) else {
+            let Some(primary) = BotHere::read(&self.inner.bots, id).filter(|bot| !bot.moving()) else {
                 continue;
             };
+            if primary.field("primarySetup") != Some(setup_id.as_str()) {
+                if primary.described.get("jobPending") == Some(&Value::Bool(true)) {
+                    completed.push(id.clone());
+                }
+                continue;
+            }
             let view = self.inner.peers.view();
             let now = self.inner.peers.now();
             let elsewhere = view.bots_told(now);
@@ -139,7 +256,7 @@ impl Bots {
                 .ok()
                 .flatten()
                 .unwrap_or_default();
-            let state = json!({
+            let mut state = json!({
                 "formatVersion": 1,
                 "computerAdded": !view.roster.members.is_empty(),
                 "agentSignedIn": view.agent_signed_in(now),
@@ -151,12 +268,37 @@ impl Bots {
                         bot.id.as_deref().is_some_and(|id| !is_primary(id)) && bot.unfinished != Some(true)
                     }))
             });
+            let mut done = !onboarding_active(&primary);
+            let mut pending = primary.described.get("jobPending") == Some(&Value::Bool(true));
+            if !done && ["computerAdded", "agentSignedIn", "firstSessionRun", "firstBotMade"]
+                .iter().all(|step| state[*step] == true)
+            {
+                match super::job::reconcile_job(&primary).and_then(|()| here::change_description(&primary.folder, |record| {
+                    Ok(record.map(|mut fields| {
+                        fields.insert("onboardingDone".into(), json!(true));
+                        fields.insert("jobPending".into(), json!(true));
+                        fields
+                    }))
+                }, true)) {
+                    Ok(()) => {
+                        done = true;
+                        pending = true;
+                        self.changed();
+                    }
+                    Err(error) => eprintln!("Kuvo could not finish Chief's setup checklist: {error}"),
+                }
+            }
+            if done {
+                state["onboardingDone"] = json!(true);
+                if pending { completed.push(id.clone()); }
+            }
             if prior != state {
                 if let Err(error) = write_checklist(&path, &state) {
-                    eprintln!("Kuvo could not keep the welcome bot's setup checklist: {error}");
+                    eprintln!("Kuvo could not keep Chief's setup checklist: {error}");
                 }
             }
         }
+        completed
     }
 }
 

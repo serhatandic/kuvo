@@ -1000,9 +1000,12 @@ What a client must know that the routes don't say.
 - **Bots on another computer** (`bots.held`). Any box takes a change to a bot that lives elsewhere
   (`202 {held}`), and delivers it by id, once. Each field carries its age, so no box reads another's
   clock, and a field changed there since is never overwritten by an older one.
-- **The welcome bot** (`bots.primary`). `GET kuvo/bots` and its events can name `primaryBot`
+- **Chief** (`bots.primary`). `GET kuvo/bots` and its events can name `primaryBot`
   (a bot ID from `bots` or `elsewhere`). Follow its ordinary conversation; no separate greeting
   call. Absence is not a request to create one, including on a joined computer.
+  With `bots.primary.dismiss`, `primaryOnboardingDone` is optional: true stays true, false means
+  still getting started, absence means unknown or no primary. Dismiss with
+  `PATCH kuvo/bots/<id>` and `{"onboardingDismissed":true}`, including ordinary held edits.
 - **Vault.** Each box keeps its own vault, and nothing is synced. No answer an agent can get holds a
   value: the box fills an item into a page, a command's environment or a temporary file. The vault's
   files are signed and counted by generation; one that goes back pauses agents' use.

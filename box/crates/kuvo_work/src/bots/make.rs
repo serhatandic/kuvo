@@ -490,9 +490,9 @@ impl Bots {
             personality.map(|(_, instruction)| instruction),
             project,
             job.as_ref()
-                .map(|job| JobText {
-                    line: job.line.clone(),
-                    section: job.details.clone(),
+                .map(|job| {
+                    let text = JobText { line: job.line.clone(), section: job.details.clone() };
+                    if primary.is_some() { super::primary::instruction_job(text, true, true) } else { text }
                 })
                 .as_ref(),
         );

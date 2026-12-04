@@ -78,7 +78,9 @@ for (const variant of infoShape.answers[200].oneOf) {
 
 // The Rust resident's optional welcome bot designation.
 for (const name of ["GET kuvo/bots", "GET kuvo/bots/events"]) {
-  shapes.routes.find(route => route.route === name).answers[200].object["primaryBot?"] = "string";
+  const object = shapes.routes.find(route => route.route === name).answers[200].object;
+  object["primaryBot?"] = "string";
+  object["primaryOnboardingDone?"] = "bool";
 }
 
 // The Rust box's additive Activity fields extend the frozen reference export,
