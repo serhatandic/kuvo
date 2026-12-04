@@ -9,6 +9,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Write and review skills in a full-page editor, with supporting files and a held draft. An agent can draft directly into it; only you save the skill. Names are checked on your computers, and earlier Kuvo-owned skills join the shared library when opened.
 
 - Agents no longer suggest in-chat widgets or Mermaid diagrams until the desktop app can display them.
+- A bot on another computer reads its model, files and Files tab from that computer, even when its connection arrives after the bot’s conversation opens or changes during an update.
+
 - Agents’ help follows the current Computers buttons for adding, handing over the main role and unlinking computers.
 
 - The new-session view no longer has a dotted background, so Settings › Appearance has no Dotted background switch either.
