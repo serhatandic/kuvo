@@ -90,8 +90,8 @@ pub enum SendAs {
     Now,
 }
 
-/// The placeholder while the agent works (0.7's).
-const WHILE_RUNNING: &str = "Add to the task…";
+/// The placeholder while the agent works: what Send does then (Steer, whichever key sends).
+const WHILE_RUNNING: &str = "Sent to the agent at its next step…";
 
 /// A conversation's model that can't run where it is, as its box says ([`Composer::unavailable`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -3312,7 +3312,7 @@ impl Render for Composer {
                 field.set_disabled(held, cx);
             });
         }
-        // (0.7's words while the agent works: what's sent goes into its task.)
+        // (While the agent works, what Send does: what's written reaches it at its next step.)
         if !held {
             let wanted: SharedString = if self.running && matches!(self.target, Target::Session { .. }) { WHILE_RUNNING.into() } else { self.placeholder.clone() };
             if self.field.read(cx).placeholder_text() != wanted.as_ref() {

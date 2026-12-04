@@ -1286,15 +1286,23 @@ impl AreaView {
                 let (hover, selected_bg) = (c.hover, c.selected);
                 let selector = format!("elsewhere-{}", there.id);
                 let computer = there.computer.as_str();
-                // What waits for it or was refused, else where it lives.
-                let line = if there.waiting {
-                    format!("Waiting for {computer}")
+                // What waits for it or was refused; else what it's doing, as its computer last
+                // said, as a bot here reads ("1 at work · lab"), with where it lives after it.
+                let (line, waiting) = if there.waiting {
+                    (format!("Waiting for {computer}"), None)
                 } else if there.refused {
-                    format!("{computer} didn’t take a change")
+                    (format!("{computer} didn’t take a change"), None)
                 } else if there.unfinished {
-                    "Unfinished".to_owned()
+                    ("Unfinished".to_owned(), None)
                 } else {
-                    format!("On {computer}")
+                    // (Its computer away, what it last said isn't now: only where it lives.)
+                    match listed.now.as_ref().filter(|_| !listed.away).and_then(|now| doing_parts(now, self.now())) {
+                        Some(doing) => {
+                            let (words, waiting) = doing.into_parts();
+                            (format!("{words} · {computer}"), waiting)
+                        }
+                        None => (format!("On {computer}"), None),
+                    }
                 };
                 // Its computer away: the box's word on its name, muted, never a pill.
                 let away = self.away_words(listed).filter(|words| !words.is_empty() && !there.waiting && !there.refused);
@@ -1316,7 +1324,7 @@ impl AreaView {
                         .child({
                             // (What it says, for tests: "bot-line-bot_wren-On lab".)
                             let said = format!("bot-line-{}-{line}", there.id);
-                            div().debug_selector(move || said).min_w_0().truncate().text_role(TextRole::RowDetail).text_color(detail_color).child(line)
+                            div().debug_selector(move || said).min_w_0().truncate().text_role(TextRole::RowDetail).text_color(detail_color).child(status_words(line, waiting, cx))
                         })
                         .children(away.map(|words| {
                             // (What it says, for tests: "seen 2h".)
@@ -1622,7 +1630,7 @@ pub fn computer_line(computer: &Computer) -> String {
 
 /// What a bot is doing, in words, from the box's facts: "1 at work, 1 waiting on you", "Waiting
 /// on you", "2 at work"; stopped where nothing waits on you ("Hit a usage limit", "Stopped on an
-/// error"); with none of them, "Finished 3h ago" from when its newest session last changed; none
+/// error"); with none of them, "Last active 3h ago" from when its newest session last changed; none
 /// where the box says none of them (its row shows its job).
 #[cfg(test)]
 pub(crate) fn doing(now: &BotNow, at: f64) -> Option<String> {
@@ -1659,8 +1667,8 @@ pub(crate) fn doing_parts(now: &BotNow, at: f64) -> Option<Doing> {
         (Some(at_work), None) => Doing { words: at_work, waiting: None },
         (None, None) => Doing {
             words: match time::ago(now.finished?, at).as_str() {
-                "now" => "Finished just now".to_owned(),
-                ago => format!("Finished {ago} ago"),
+                "now" => "Last active just now".to_owned(),
+                ago => format!("Last active {ago} ago"),
             },
             waiting: None,
         },
@@ -1821,8 +1829,8 @@ mod tests {
         assert_eq!(doing(&now(1, 1, None), 0.).as_deref(), Some("1 at work, 1 waiting on you"));
         assert_eq!(doing(&now(0, 1, None), 0.).as_deref(), Some("Waiting on you"));
         assert_eq!(doing(&now(2, 0, None), 0.).as_deref(), Some("2 at work"));
-        assert_eq!(doing(&now(0, 0, Some(hour)), 4. * hour).as_deref(), Some("Finished 3h ago"));
-        assert_eq!(doing(&now(0, 0, Some(hour)), hour).as_deref(), Some("Finished just now"));
+        assert_eq!(doing(&now(0, 0, Some(hour)), 4. * hour).as_deref(), Some("Last active 3h ago"));
+        assert_eq!(doing(&now(0, 0, Some(hour)), hour).as_deref(), Some("Last active just now"));
         assert_eq!(doing(&now(0, 0, None), 0.), None, "a bot with no session listed shows its job");
         // Only the part that waits on you is coloured: "1 at work" stays quiet.
         let words = |n| doing_parts(&n, 0.).map(|doing| doing.waiting.map(|range| doing.words[range].to_owned()));
