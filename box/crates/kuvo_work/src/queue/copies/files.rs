@@ -108,7 +108,32 @@ pub fn write_main(store: &Store, mark: &MainMark) -> Result<(), Error> {
     write_state(&store.root.join("main.json"), mark)
 }
 
+/// The optional fingerprint cache is not authority. Write it before the
+/// small authoritative mark, and use it only when both name the exact same
+/// position. An interrupted write or a rollback to an older box may leave it
+/// unmatched, in which case the next publish renews the whole copy once.
+#[derive(Serialize, Deserialize)]
+struct Counted {
+    position: MainMark,
+    rows: HashMap<String, String>,
+}
+
+fn counted_path(store: &Store) -> PathBuf {
+    store.root.join("main-counted.json")
+}
+
+pub fn counted_digests(store: &Store, mark: &MainMark) -> Option<HashMap<String, String>> {
+    let counted: Counted = read_state(&counted_path(store)).ok().flatten()?;
+    (counted.position == *mark).then_some(counted.rows)
+}
+
+pub fn write_counted(store: &Store, mark: &MainMark, rows: HashMap<String, String>) -> Result<(), Error> {
+    write_state(&counted_path(store), &Counted { position: mark.clone(), rows })?;
+    write_main(store, mark)
+}
+
 pub fn remove_main(store: &Store) -> Result<(), Error> {
+    disk::remove_file_synced(&counted_path(store))?;
     disk::remove_file_synced(&store.root.join("main.json"))?;
     Ok(())
 }
@@ -274,7 +299,7 @@ fn replace_at(folder: &Path, rows: Vec<Row>) -> Result<(), Error> {
 }
 
 fn replace_plan(folder: &Path, rows: Vec<Row>) -> Result<Changes, Error> {
-    let before: BTreeSet<String> = load(folder)?.into_keys().collect();
+    let mut before = load(folder)?;
     let mut queues: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut ids = std::collections::HashSet::new();
     for row in rows {
@@ -282,9 +307,10 @@ fn replace_plan(folder: &Path, rows: Vec<Row>) -> Result<Changes, Error> {
             queues.entry(row.owner).or_default().push(row.item);
         }
     }
-    for owner in before {
-        queues.entry(owner).or_default();
+    for owner in before.keys() {
+        queues.entry(owner.clone()).or_default();
     }
+    queues.retain(|owner, rows| rows.is_empty() || before.remove(owner).as_ref() != Some(&*rows));
     Ok(queues)
 }
 

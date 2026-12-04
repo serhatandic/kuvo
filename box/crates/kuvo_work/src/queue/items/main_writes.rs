@@ -407,9 +407,10 @@ impl Writer {
             ));
         }
         // (One made while others wait goes after them, in order; one that can't wait goes now.)
+        let mut main_answered = false;
         if !behind || shown.is_none() {
             match self.forward.main_call(main, computer.clone(), kind.item(), act.clone(), act_id(&id)).await {
-                Ok(reply) if reply.status == 503 => {}
+                Ok(reply) if reply.status == 503 => main_answered = true,
                 Ok(reply) => return answer(reply, &kind),
                 Err(error) => {
                     let reply = error.reply();
@@ -420,16 +421,29 @@ impl Writer {
             }
         }
         let Some(shown) = shown else {
-            return Err(Refusal::json(
-                StatusCode::SERVICE_UNAVAILABLE,
-                json!({"message":format!("{name} keeps the Work Queue and didn't answer, so this may not have been done. Try again once it's back."),"computer":computer}),
-            ));
+            let message = if main_answered {
+                format!("{name} isn't ready to take Work Queue writes yet. Try again in a moment.")
+            } else {
+                format!("{name} keeps the Work Queue and didn't answer, so this may not have been done. Try again in a moment.")
+            };
+            return Err(Refusal::json(StatusCode::SERVICE_UNAVAILABLE, json!({"message":message,"computer":computer})));
         };
         let entry = Waiting { id, at: now, act, session, main: name.clone(), shown };
         let waits = if after_move {
             format!("This item is on its way to {name} with this computer's other items, so this waits and is made there once it arrives.")
+        } else if behind {
+            format!("This waits behind earlier Work Queue changes and is sent to {name} in order.")
         } else {
-            format!("{name} keeps the Work Queue and is away now, so this waits for it and is made once it's back.")
+            let view = self.peers.view();
+            if !main_answered && !view.relay_connected {
+                format!("This computer isn't connected to {name} now, so this waits and is made once they're connected again.")
+            } else if !main_answered && view.standing(main, self.peers.now()).updating() == Some(true) {
+                format!("{name} is updating, so this waits and is made once it's ready.")
+            } else if !main_answered && view.away(&main) {
+                format!("{name} keeps the Work Queue and is away now, so this waits for it and is made once it's back.")
+            } else {
+                format!("{name} isn't ready to take Work Queue writes yet (it may be restarting or busy), so this waits and is made once it's ready.")
+            }
         };
         let (store, kept) = (self.store.clone(), entry.clone());
         blocking(move || waiting::stage(&store, &kept)).await?;
@@ -471,6 +485,7 @@ impl Writer {
         if !matches!(self.copies.role(), Role::Main { .. }) {
             return Reply { status: 503, value: json!({"message":format!("{here} isn't the main computer now.")}) };
         }
+        let operation = key(json!(["forwarded-tool", sender, act.id]));
         let body = act.body.unwrap_or_default();
         // (Its conversations are on the computer that sent it: their links say so.)
         for session in [body["agent"]["session"].as_str(), body["session"].as_str()].into_iter().flatten() {
@@ -478,7 +493,7 @@ impl Writer {
         }
         match act.item.as_str() {
             "route" => self.member_route(body).await,
-            "tool" => self.member_tool(body).await,
+            "tool" => self.member_tool(body, operation).await,
             "link" => {
                 let (Some(session), true) = (body["session"].as_str().filter(|id| store::session_id(id)), body["task"].is_string()) else {
                     return Reply { status: 400, value: json!({"message":"That isn't a Work Queue write."}) };
@@ -534,7 +549,7 @@ impl Writer {
         Reply { status, value }
     }
 
-    async fn member_tool(&self, body: Value) -> Reply {
+    async fn member_tool(&self, body: Value, fallback_operation: String) -> Reply {
         let agent = &body["agent"];
         let (Some(name), Some(session)) = (
             body["name"].as_str().filter(|name| matches!(*name, "queue_add" | "queue_import" | "queue_update" | "queue_remove" | "queue_hand")),
@@ -550,7 +565,7 @@ impl Writer {
             group: agent["group"].as_str().map(str::to_owned),
             directory: None,
         };
-        let operation = body["operation"].as_str().map(str::to_owned);
+        let operation = body["operation"].as_str().map(str::to_owned).or(Some(fallback_operation));
         let args = body["args"].clone();
         if !carried(&args["files"]) {
             return Reply { status: 200, value: tools::refused("Files from another computer come with the call itself.") };
@@ -587,7 +602,7 @@ impl Writer {
                     return Ok(());
                 };
                 let view = self.peers.view();
-                if !view.relay_connected || view.away(&main) || !view.advertises(&main, copies::FEATURE) {
+                if !view.relay_connected || view.away(&main) || view.lacks(&main, copies::FEATURE) {
                     return Ok(());
                 }
                 Some((main, computer))
@@ -635,7 +650,9 @@ impl Writer {
                 None => match kind {
                     Kind::Route => self.member_route(entry.act.clone()).await,
                     Kind::Tool => {
-                        let reply = self.member_tool(entry.act.clone()).await;
+                        let here = self.peers.view().roster.here.map(|key| kuvo_wire::keys::encode(&key));
+                        let operation = key(json!(["forwarded-tool", here, act_id(&entry.id)]));
+                        let reply = self.member_tool(entry.act.clone(), operation).await;
                         self.copies.confirm().await;
                         reply
                     }
