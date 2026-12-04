@@ -1031,6 +1031,9 @@ impl Actor {
             "state":{"model":crate::session::ModelRef{provider:active.provider.clone(),id:active.model.clone(),variant:active.variant.clone()}}
         }));
         active.request = None;
+        if let Some(note) = &turn_note {
+            process.note_turn(&native, Some(note.clone())).await;
+        }
         match process.rpc.send("session/prompt", Some(params)).await {
             Ok(id) => {
                 // (Its answer comes in order with what it says, as an event.)
@@ -2265,8 +2268,6 @@ impl Actor {
         let native = self.native.clone().unwrap_or_default();
         if !active.process.closed() {
             active.process.close_children(&self.session);
-            active.process.note_turn(&native, None).await;
-            active.process.touch();
         }
         // The instructions went with a message it took.
         let failed = matches!(outcome, Outcome::Failed(_) | Outcome::AgentExited(_));
@@ -2328,6 +2329,10 @@ impl Actor {
         }));
         for event in events {
             active.sink.event(envelope(event)).await?;
+        }
+        if !active.process.closed() {
+            active.process.note_turn(&native, None).await;
+            active.process.touch();
         }
         self.set_busy();
         Ok(())

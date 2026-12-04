@@ -56,17 +56,72 @@ impl Journal {
         from.saturating_add(1) >= self.first()
     }
 
-    pub fn paused(&self) -> bool {
-        self.pinned && self.bytes > self.limit
+    /// Keep a small safety tail: a controller may have received lines before its
+    /// adapter records the start of a child turn. Acknowledgement alone is not
+    /// a durable checkpoint for reconstructing an already-running turn.
+    pub fn trim_acknowledged(&mut self, through: u64, force: bool) -> io::Result<()> {
+        let reserve = if force {
+            0
+        } else {
+            (self.limit / 16).min(256_000)
+        };
+        let mut bytes = self.bytes;
+        let mut count = 0;
+        let first = self.first();
+        for (index, entry) in self.entries.iter().enumerate() {
+            if first + index as u64 > through || bytes <= reserve {
+                break;
+            }
+            bytes -= entry.bytes as u64;
+            count += 1;
+        }
+        // Batch partial rewrites; truncating the entire file is cheap.
+        if force || bytes == 0 || self.bytes - bytes >= reserve.max(1) {
+            self.discard(count)?;
+        }
+        Ok(())
     }
 
-    pub fn append(&mut self, line: &str) -> io::Result<()> {
+    /// Append without ever exceeding the byte budget. Return false for a line
+    /// that cannot fit even on its own (the live controller can still receive it).
+    pub fn append(&mut self, line: &str, acked: u64) -> io::Result<bool> {
+        let bytes = line.len() + 1;
+        if self.bytes.saturating_add(bytes as u64) > self.limit {
+            let needed = self
+                .bytes
+                .saturating_add(bytes as u64)
+                .saturating_sub(self.limit);
+            let acked_bytes = self
+                .entries
+                .iter()
+                .take(acked.saturating_add(1).saturating_sub(self.first()) as usize)
+                .map(|entry| entry.bytes as u64)
+                .sum::<u64>();
+            // If acknowledged history can make room, don't evict unacknowledged
+            // lines merely to reach the usual half-full compaction target.
+            let target = (self.limit / 2).min(self.limit.saturating_sub(bytes as u64));
+            let drop_bytes = if acked_bytes >= needed {
+                acked_bytes.min(self.bytes - target)
+            } else {
+                self.bytes - target
+            };
+            let mut dropped = 0;
+            let count = self
+                .entries
+                .iter()
+                .take_while(|entry| {
+                    if dropped >= drop_bytes {
+                        return false;
+                    }
+                    dropped += entry.bytes as u64;
+                    true
+                })
+                .count();
+            self.discard(count)?;
+        }
         self.seq += 1;
         let live_only = match self.kind {
-            HoldKind::JsonRpc => {
-                self.note_ask(line);
-                false
-            }
+            HoldKind::JsonRpc => false,
             HoldKind::ControlJson => {
                 line.contains("\"control_request\"")
                     && serde_json::from_str::<Value>(line)
@@ -74,52 +129,44 @@ impl Journal {
             }
             HoldKind::Raw => false,
         };
+        if bytes as u64 > self.limit {
+            if self.kind == HoldKind::JsonRpc {
+                self.note_ask(line);
+            }
+            return Ok(false);
+        }
         self.file.seek(SeekFrom::Start(self.bytes))?;
         self.file.write_all(line.as_bytes())?;
         self.file.write_all(b"\n")?;
-        let bytes = line.len() + 1;
         self.entries.push_back(Entry {
             offset: self.bytes,
             bytes,
             live_only,
         });
         self.bytes += bytes as u64;
-        if !self.pinned && self.bytes > self.limit {
-            self.prune()?;
+        if self.kind == HoldKind::JsonRpc {
+            self.note_ask(line);
         }
-        Ok(())
+        Ok(true)
     }
 
-    pub fn unpin(&mut self) -> io::Result<()> {
-        self.pinned = false;
-        if self.bytes > self.limit {
-            self.prune()?;
-        }
-        Ok(())
-    }
-
-    fn prune(&mut self) -> io::Result<()> {
-        let mut newest = self.entries.iter().rev();
-        let Some(last) = newest.next() else {
-            return Ok(());
-        };
-        let mut remaining = last.bytes as u64;
-        let mut keep = 1;
-        for entry in newest {
-            if remaining + entry.bytes as u64 > self.limit / 2 {
-                break;
-            }
-            remaining += entry.bytes as u64;
-            keep += 1;
-        }
-        let start = self.bytes - remaining;
-        if start == 0 {
+    fn discard(&mut self, count: usize) -> io::Result<()> {
+        if count == 0 {
             return Ok(());
         }
-        self.file.seek(SeekFrom::Start(start))?;
-        replace_from(&self.path, (&mut self.file).take(remaining))?;
-        self.file = File::options().read(true).write(true).open(&self.path)?;
-        self.entries.drain(..self.entries.len() - keep);
+        let start = self
+            .entries
+            .get(count)
+            .map_or(self.bytes, |entry| entry.offset);
+        let remaining = self.bytes - start;
+        if remaining == 0 {
+            self.file.set_len(0)?;
+        } else {
+            self.file.seek(SeekFrom::Start(start))?;
+            replace_from(&self.path, (&mut self.file).take(remaining))?;
+            self.file = File::options().read(true).write(true).open(&self.path)?;
+        }
+        self.entries.drain(..count);
         for entry in &mut self.entries {
             entry.offset -= start;
         }

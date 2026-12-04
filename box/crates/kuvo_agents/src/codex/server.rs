@@ -51,6 +51,7 @@ pub(super) struct Server {
     #[cfg(unix)]
     pub holder_process: Option<kuvo_os::process::ProcessIdentity>,
     pub rpc: Rpc,
+    pub(super) resume_from: Option<u64>,
     skill_roots: Mutex<SkillRoots>,
     // Set before releasing the slot so a pending user cannot take up this server again.
     stopping: AtomicBool,
@@ -60,6 +61,10 @@ pub(super) struct Server {
     compaction: String,
     /// The turns under way in it, by Codex thread, as its holder keeps them for a next resident.
     turns: Plain<serde_json::Map<String, Value>>,
+    // Serialize snapshots with their enqueue, so an old empty snapshot
+    // cannot arrive after a concurrent turn's new replay checkpoint.
+    notes: Mutex<()>,
+    pending_replay: Plain<serde_json::Map<String, Value>>,
     children: Plain<HashMap<String, String>>,
     /// The conversations with commands left running in it, as its holder keeps them.
     background: Plain<serde_json::Map<String, Value>>,
@@ -106,6 +111,7 @@ impl Server {
 
     /// Keeps `thread`'s turn (none: it ended) in its holder's record, for a resident taking it up.
     pub async fn note_turn(&self, thread: &str, note: Option<Value>) {
+        let _notes = self.notes.lock().await;
         let turns = {
             let mut turns = lock(&self.turns);
             match note {
@@ -124,6 +130,7 @@ impl Server {
 
     /// Keeps whether `session` has commands left running in it in its holder's record.
     pub(crate) async fn note_background(&self, session: &str, snapshot: Option<Value>) {
+        let _notes = self.notes.lock().await;
         let sessions = {
             let mut sessions = lock(&self.background);
             if sessions.get(session) == snapshot.as_ref() {
@@ -138,6 +145,26 @@ impl Server {
         };
         let note = Metadata::from_iter([("backgroundSessions".into(), Value::Object(sessions))]);
         self.rpc.note(note).await;
+    }
+
+    /// Protect a child startup's output until its native turn is known and
+    /// the real background checkpoint can be recorded.
+    pub(super) async fn note_pending_replay(&self, native: &str, from: Option<u64>) {
+        let _notes = self.notes.lock().await;
+        let pending = {
+            let mut pending = lock(&self.pending_replay);
+            match from {
+                Some(from) => pending.insert(native.into(), json!(from)),
+                None => pending.remove(native),
+            };
+            pending.clone()
+        };
+        self.rpc
+            .note(Metadata::from_iter([(
+                "pendingReplay".into(),
+                Value::Object(pending),
+            )]))
+            .await;
     }
 
     /// Where the earliest turn under way in it began: what the next resident replays from.
@@ -192,7 +219,7 @@ pub(super) enum Event {
         params: Value,
     },
     /// The app-server stopped: its threads must be loaded again, and a turn on it is over.
-    Stopped { server: u64 },
+    Stopped { server: u64, gap: Option<String> },
 }
 
 /// A conversation's thread, as the app-server's words find it.
@@ -393,6 +420,23 @@ impl Shared {
             .collect()
     }
 
+    /// A saved turn may be on a retired app-server; never start new work
+    /// there, but recover its actual turn on that process until it finishes.
+    pub(super) async fn for_turn(&self, native: &str, session: &str) -> Option<Arc<Server>> {
+        self.all_running().await.into_iter().find(|server| {
+            lock(&server.turns)
+                .get(native)
+                .is_some_and(|note| note["session"] == session)
+        })
+    }
+
+    pub(super) async fn for_background(&self, session: &str) -> Option<Arc<Server>> {
+        self.all_running()
+            .await
+            .into_iter()
+            .find(|server| lock(&server.background).contains_key(session))
+    }
+
     async fn start(
         self: &Arc<Self>,
         compaction: &str,
@@ -481,6 +525,7 @@ impl Shared {
         self: &Arc<Self>,
         controller: Controller,
         program_path: &std::path::Path,
+        legacy_holder: bool,
     ) -> io::Result<Arc<Server>> {
         let meta = controller.welcome.meta.clone();
         // (Its own IDs past those any earlier resident sent it.)
@@ -506,18 +551,22 @@ impl Shared {
             .unwrap_or_default();
         let settings_changed = LaunchSettings::recorded(&meta) != self.program.launch_settings();
         let server = self.serve(controller, compaction, identity, first, turns);
-        // The earlier resident pinned the holder's journal for this one. A resident that took up
-        // active turns asked for their replay complete, and the holder keeps the pin until it's
-        // told to let go; left pinned, the journal fills, the holder stops reading the app-server
-        // and every request to it (thread/start included) goes unanswered. The holder holds back
-        // the release until what was kept has been sent here; it doesn't wait for the turns to
-        // be recovered, which would leave the journal full for as long as that takes.
+        // Also releases the replay reservation on a predecessor that
+        // could otherwise stop draining its app-server when the journal fills.
         server.rpc.unpin().await;
-        let outdated = crate::program_updates::store::is_outdated_executable(
-            self.program.home.root(),
-            "codex",
-            program_path,
-        );
+        if meta.contains_key("pendingReplay") {
+            // No startup RPC from the previous resident is still ours.
+            server
+                .rpc
+                .note(Metadata::from_iter([("pendingReplay".into(), json!({}))]))
+                .await;
+        }
+        let outdated = legacy_holder
+            || crate::program_updates::store::is_outdated_executable(
+                self.program.home.root(),
+                "codex",
+                program_path,
+            );
         let mut slot = self.slot.lock().await;
         let has_active = slot
             .server
@@ -574,6 +623,7 @@ impl Shared {
         // A fresh (or pre-delivery) Rust holder has no extra roots. Otherwise
         // tell the adopted server again, including clearing its old roots.
         let current_roots = kept_skills.is_empty().then(Vec::new);
+        let resume_from = controller.welcome.gap.then_some(controller.cursor);
         let (rpc, mut incoming) = Rpc::over(
             controller,
             Options {
@@ -594,11 +644,17 @@ impl Shared {
             #[cfg(unix)]
             holder_process,
             rpc,
-            skill_roots: Mutex::new(SkillRoots { current: current_roots, kept: kept_skills }),
+            resume_from,
+            skill_roots: Mutex::new(SkillRoots {
+                current: current_roots,
+                kept: kept_skills,
+            }),
             stopping: AtomicBool::new(false),
             signed_in_as: Plain::new(identity),
             compaction,
             turns: Plain::new(turns),
+            notes: Mutex::new(()),
+            pending_replay: Plain::default(),
             children: Plain::default(),
             background: Plain::new(background),
             waiting: Plain::new(waiting),
@@ -774,7 +830,7 @@ impl Shared {
                 }
             }
             Incoming::Stray { .. } | Incoming::Answer { .. } => {}
-            Incoming::Exited { .. } => {
+            Incoming::Exited { signal, .. } => {
                 {
                     let mut slot = self.slot.lock().await;
                     if slot
@@ -789,7 +845,19 @@ impl Shared {
                 self.account.server_stopped(server.id);
                 self.note_activity();
                 for route in self.routes().values() {
-                    let _ = route.events.send(Event::Stopped { server: server.id });
+                    let gap = (signal.as_deref() == Some("replay-gap")).then(|| {
+                        server
+                            .rpc
+                            .stderr()
+                            .lines()
+                            .last()
+                            .unwrap_or("Some agent output could not be replayed.")
+                            .to_owned()
+                    });
+                    let _ = route.events.send(Event::Stopped {
+                        server: server.id,
+                        gap,
+                    });
                 }
             }
         }
@@ -929,7 +997,7 @@ impl Shared {
     fn stopped(&self, server: u64) {
         self.note_activity();
         for route in self.routes().values() {
-            let _ = route.events.send(Event::Stopped { server });
+            let _ = route.events.send(Event::Stopped { server, gap: None });
         }
     }
 

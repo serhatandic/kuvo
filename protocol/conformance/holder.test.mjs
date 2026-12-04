@@ -270,7 +270,7 @@ test("Claude's CLI control requests go to the live controller once and are exclu
 
 test("a pinned turn replays more than four megabytes without dropping any lines",
   { timeout: 15000 }, t => withHolder(t, {
-    spec: { journalBytes: 5_100_000 },
+    spec: { journalBytes: 5_200_000 },
     agent: `
 import { createInterface } from "node:readline";
 for await (const line of createInterface({ input: process.stdin })) {
@@ -302,11 +302,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.deepEqual(await original.read(), { fenced: true });
     assert.equal((await replacement.read()).first, 1);
     await burst(replacement);
+    replacement.send({ ack: 64 });
     replacement.send({ unpin: true });
     replacement.send({ i: "next" });
     assert.deepEqual(await replacement.read(), { s: 65, o: "next turn" });
     const trimmed=readFileSync(journalPath);
-    assert.ok(trimmed.byteLength < 5_100_000, JSON.stringify({bytes:trimmed.byteLength,first:trimmed.subarray(0,40).toString(),last:trimmed.subarray(-40).toString()}));
+    const retainedBudget = boxBinary().typescript ? 5_200_000 : 512_000;
+    assert.ok(trimmed.byteLength < retainedBudget, JSON.stringify({bytes:trimmed.byteLength,first:trimmed.subarray(0,40).toString(),last:trimmed.subarray(-40).toString()}));
     await finish(replacement);
 }));
 
@@ -367,7 +369,7 @@ test("a finished holder keeps private evidence of its last journal and the sessi
     assert.deepEqual(await holder.exited, { code: 0, signal: null });
     assert.equal(existsSync(path.join(folder, id + ".journal")), false);
     const evidence = path.join(evidenceFolder, id + ".journal");
-    assert.equal(readFileSync(evidence, "utf8"), ["before", ask, "after"].join("\n") + "\n");
+    assert.equal(readFileSync(evidence, "utf8"), "after\n");
     if (!windows) assert.equal(statSync(evidence).mode & 0o077, 0);
     const lifecycle = readFileSync(path.join(folder, "lifecycle.log"), "utf8").trim().split("\n").map(JSON.parse);
     assert.ok(lifecycle.some(row => row.id === id && row.sessions?.includes("ses_held")));
@@ -376,7 +378,7 @@ test("a finished holder keeps private evidence of its last journal and the sessi
     // Clearing the active turn must not erase the earlier mapping from
     // holder to conversation, and later events needn't repeat its history.
     assert.deepEqual(final.sessions, []);
-    assert.deepEqual([final.first, final.seq, final.acked], [1, 3, 2]);
+    assert.deepEqual([final.first, final.seq, final.acked], [3, 3, 2]);
     assert.ok(!JSON.stringify(lifecycle).includes(key));
     assert.equal(existsSync(stale), false);
     assert.equal(readdirSync(evidenceFolder).length, 16);

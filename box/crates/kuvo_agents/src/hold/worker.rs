@@ -1,5 +1,5 @@
 use super::{
-    HANDSHAKE, PROTOCOL, RUST_HOLDER, SAFE_INTEGER, endpoint, invalid,
+    BOUNDED_JOURNAL, HANDSHAKE, PROTOCOL, RUST_HOLDER, SAFE_INTEGER, endpoint, invalid,
     journal::Journal,
     protocol::{self, Exit, Hello, Identity, Input, Launch, Output, Ready, Record, Welcome},
 };
@@ -142,6 +142,7 @@ pub(super) async fn run(
                 .as_millis() as u64,
             bridge: boot.spec.bridge,
             generation: 0,
+            journal_policy: BOUNDED_JOURNAL,
             exited: None,
             meta: boot.spec.meta,
             key: boot.key,
@@ -151,6 +152,7 @@ pub(super) async fn run(
         journal,
         controller: None,
         acked: 0,
+        pin_from: None,
         stderr: std::mem::take(&mut child.diagnostic),
         orphan: duration(boot.spec.orphan),
         linger: duration(boot.spec.linger),
@@ -365,6 +367,7 @@ struct State {
     journal: Journal,
     controller: Option<Controller>,
     acked: u64,
+    pin_from: Option<u64>,
     stderr: String,
     orphan: Duration,
     linger: Duration,
@@ -402,7 +405,9 @@ struct Controller {
     replay_through: Option<u64>,
     release_replay: bool,
     heard_end: bool,
-    prepared: Option<bool>,
+    prepared: Option<(bool, u64)>,
+    gap_sent: bool,
+    pending_stderr: String,
 }
 
 impl Drop for Controller {
@@ -450,11 +455,6 @@ impl State {
             if agent.status.is_some() {
                 exit_seen.get_or_insert_with(Instant::now);
             }
-            // A full controller stream holds back agent output. Keep accepting
-            // successors even when the current controller has stopped reading.
-            let has_room = self.controller.as_ref().is_none_or(|controller| {
-                controller.sent == self.journal.seq && controller.writer.capacity() > 0
-            });
             if self.record.exited.is_none()
                 && stdout_closed
                 && stderr_closed
@@ -481,7 +481,14 @@ impl State {
                 .controller
                 .as_ref()
                 .map(|controller| controller.writer.clone());
-            let waiting_to_pump = !has_room && writer.is_some();
+            let waiting_to_pump = self.controller.as_ref().is_some_and(|controller| {
+                !controller.gap_sent
+                    && (controller.sent < self.journal.seq
+                        || !controller.asks.is_empty()
+                        || controller.prepared.is_some()
+                        || !controller.pending_stderr.is_empty()
+                        || (self.record.exited.is_some() && !controller.heard_end))
+            });
             let stdin = agent.stdin.clone();
             if stdin.is_none() {
                 pending_input = None;
@@ -526,7 +533,8 @@ impl State {
                 Some(control) = input.recv(), if pending_input.is_none()
                     && self.controller.as_ref().is_none_or(|controller| controller.prepared.is_none()) => {
                     let finished = match control {
-                        Control::Input(connection, frame) if self.current(connection) => {
+                        Control::Input(connection, frame) if self.current(connection)
+                            && self.controller.as_ref().is_some_and(|controller| !controller.gap_sent) => {
                             if let Some(line) = frame.line {
                                 pending_input = Some(line);
                                 false
@@ -539,11 +547,11 @@ impl State {
                     };
                     if finished { return Ok(()); }
                 }
-                line = agent.stdout.recv(), if !stdout_closed && has_room && !self.journal.paused() => match line {
-                    Some(line) => self.journal.append(&line)?,
+                line = agent.stdout.recv(), if !stdout_closed => match line {
+                    Some(line) => self.append(&line)?,
                     None => stdout_closed = true,
                 },
-                chunk = agent.stderr.recv(), if !stderr_closed && has_room => match chunk {
+                chunk = agent.stderr.recv(), if !stderr_closed => match chunk {
                     Some(text) => self.stderr(text),
                     None => stderr_closed = true,
                 },
@@ -579,10 +587,8 @@ impl State {
                     if agent.status.is_some() && !(stdout_closed && stderr_closed) {
                         let seen = *exit_seen.get_or_insert_with(Instant::now);
                         if seen.elapsed() >= OUTPUT_AFTER_EXIT {
-                            while !self.journal.paused()
-                                && let Ok(line) = agent.stdout.try_recv()
-                            {
-                                self.journal.append(&line)?;
+                            while let Ok(line) = agent.stdout.try_recv() {
+                                self.append(&line)?;
                             }
                             while let Ok(text) = agent.stderr.try_recv() {
                                 self.stderr(text);
@@ -626,9 +632,102 @@ impl State {
             (self.record.exited.is_some() && self.controller.is_none()).then(Instant::now);
         agent.stdin.take();
         if self.controller.is_none() {
-            // No successor came to claim the pin. Drain the remaining pipe data
-            // so exit can be recorded even if the abandoned journal was full.
-            self.journal.unpin()?;
+            self.unpin()?;
+        }
+        Ok(())
+    }
+
+    /// The earliest cursor needed to reconstruct a running turn. Read the
+    /// recorded parent and child checkpoints, not just the transport ACK.
+    fn metadata_replay_from(&self) -> Option<u64> {
+        let meta = &self.record.meta;
+        let turns = meta
+            .get("turns")
+            .and_then(serde_json::Value::as_object)
+            .into_iter()
+            .flat_map(|turns| turns.values());
+        let children = meta
+            .get("claudeChildren")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .chain(
+                meta.get("backgroundSessions")
+                    .and_then(serde_json::Value::as_object)
+                    .into_iter()
+                    .flat_map(|sessions| sessions.values())
+                    .flat_map(|session| {
+                        session
+                            .get("children")
+                            .and_then(serde_json::Value::as_array)
+                            .into_iter()
+                            .flatten()
+                    }),
+            );
+        turns
+            .chain(children)
+            .filter_map(|note| note.get("from").and_then(serde_json::Value::as_u64))
+            .chain(
+                meta.get("pendingReplay")
+                    .and_then(serde_json::Value::as_object)
+                    .into_iter()
+                    .flat_map(|pending| pending.values())
+                    .filter_map(serde_json::Value::as_u64),
+            )
+            .min()
+    }
+
+    fn replay_from(&self) -> Option<u64> {
+        self.metadata_replay_from()
+            .into_iter()
+            .chain(self.pin_from)
+            .min()
+    }
+
+    fn trim(&mut self, force: bool) -> io::Result<()> {
+        let through = self.acked.min(self.replay_from().unwrap_or(u64::MAX)).min(
+            self.controller
+                .as_ref()
+                .map_or(u64::MAX, |controller| controller.sent),
+        );
+        self.journal.trim_acknowledged(through, force)
+    }
+
+    fn unpin(&mut self) -> io::Result<()> {
+        self.journal.pinned = false;
+        self.pin_from = None;
+        self.trim(self.replay_from().is_none() && self.record.meta.contains_key("turns"))
+    }
+
+    fn append(&mut self, line: &str) -> io::Result<()> {
+        let before = self.journal.first();
+        let retained = self.journal.append(line, self.acked)?;
+        if self.journal.first() > before {
+            self.report(
+                "holder replay gap",
+                serde_json::json!({
+                    "firstMissing": before,
+                    "lastMissing": self.journal.first() - 1,
+                    "acked": self.acked,
+                }),
+            );
+        }
+        if !retained {
+            // A single oversized line is still deliverable to a caught-up
+            // live reader; it just cannot be retained in the replay buffer.
+            if let Some(controller) = &mut self.controller
+                && !controller.gap_sent
+                && controller.sent + 1 == self.journal.seq
+                && controller.asks.is_empty()
+                && let Ok(permit) = controller.writer.try_reserve()
+            {
+                controller.sent = self.journal.seq;
+                permit.send(Frame::Output(Output::Line {
+                    sequence: self.journal.seq,
+                    line: line.to_owned(),
+                    again: false,
+                }));
+            }
         }
         Ok(())
     }
@@ -675,18 +774,13 @@ impl State {
     }
 
     fn stderr(&mut self, text: String) {
-        self.stderr.push_str(&text);
-        let mut trim = self.stderr.len().saturating_sub(8000);
-        while !self.stderr.is_char_boundary(trim) {
-            trim += 1;
-        }
-        self.stderr.drain(..trim);
-        self.send(Output::Stderr { text });
-    }
-
-    fn send(&mut self, output: Output) {
-        if let Some(controller) = &self.controller {
-            let _ = controller.writer.try_send(Frame::Output(output));
+        keep_stderr(&mut self.stderr, &text);
+        if let Some(controller) = &mut self.controller
+            && !controller.gap_sent
+        {
+            // Draining diagnostics must not depend on the socket either. If
+            // the writer is busy, retain its unsent diagnostic tail.
+            keep_stderr(&mut controller.pending_stderr, &text);
         }
     }
 
@@ -748,6 +842,11 @@ impl State {
         let record = &self.record;
         self.connection_id += 1;
         let connection_id = self.connection_id;
+        let gap = !self.journal.range_available(from);
+        // An ACK proves transport receipt, not that the adapter durably
+        // projected the line. Replay the surviving tail, including any
+        // acknowledged terminal events, so a recovered turn can still end.
+        let resume_from = hello.recover.then_some(from.max(self.journal.first() - 1));
         let welcome = Welcome {
             hello: PROTOCOL.into(),
             pid: record.pid,
@@ -755,7 +854,8 @@ impl State {
             generation: record.generation,
             seq: self.journal.seq,
             first: self.journal.first(),
-            gap: !self.journal.range_available(from),
+            gap,
+            resume_from,
             exited: record.exited.clone(),
             stderr: self.stderr.clone(),
             meta: record.meta.clone(),
@@ -780,6 +880,7 @@ impl State {
             }
             let _ = commands.send(Control::Closed(connection_id)).await;
         });
+        let from = resume_from.unwrap_or(from);
         let sent = from.max(self.journal.first() - 1);
         self.controller = Some(Controller {
             writer: output.clone(),
@@ -787,11 +888,13 @@ impl State {
             fence: Some(fence),
             sent,
             live_from: self.journal.seq,
-            asks: self.journal.open_asks(from).collect(),
+            asks: self.journal.open_asks(sent).collect(),
             replay_through: self.journal.pinned.then_some(self.journal.seq),
             release_replay: !hello.complete,
             heard_end: false,
             prepared: None,
+            gap_sent: false,
+            pending_stderr: String::new(),
         });
         let _ = output.try_send(Frame::Welcome(welcome));
         Ok(())
@@ -801,14 +904,40 @@ impl State {
         let Some(controller) = &mut self.controller else {
             return Ok(());
         };
+        if controller.gap_sent {
+            return Ok(());
+        }
         while let Ok(permit) = controller.writer.try_reserve() {
+            if controller.sent.saturating_add(1) < self.journal.first() {
+                // A reader that fell behind must never mistake a partial
+                // stream for a complete turn. The writer closes after this
+                // marker while the agent continues and can be taken up again.
+                controller.gap_sent = true;
+                controller.prepared = None;
+                permit.send(Frame::Output(Output::Refused {
+                    refused: format!(
+                        "Some agent output could not be replayed (missing lines {} through {}).",
+                        controller.sent + 1,
+                        self.journal.first() - 1
+                    ),
+                }));
+                return Ok(());
+            }
             let output = if let Some(seq) = controller.asks.pop_front() {
                 self.journal.ask(seq)
+            } else if controller
+                .prepared
+                .is_some_and(|(_, through)| controller.sent >= through)
+            {
+                let (prepared, _) = controller.prepared.take().expect("prepared");
+                Some(Output::Prepared { prepared })
             } else if controller.sent < self.journal.seq {
                 controller.sent += 1;
                 self.journal.replay(controller.sent, controller.live_from)?
-            } else if let Some(prepared) = controller.prepared.take() {
-                Some(Output::Prepared { prepared })
+            } else if !controller.pending_stderr.is_empty() {
+                Some(Output::Stderr {
+                    text: std::mem::take(&mut controller.pending_stderr),
+                })
             } else {
                 break;
             };
@@ -816,31 +945,48 @@ impl State {
                 permit.send(Frame::Output(frame));
             }
         }
-        if controller.release_replay
+        let release = controller.release_replay
             && controller
                 .replay_through
-                .is_some_and(|through| through <= controller.sent)
-        {
+                .is_some_and(|through| through <= controller.sent);
+        if release {
             controller.replay_through = None;
-            self.journal.unpin()?;
+            self.journal.pinned = false;
+            self.pin_from = None;
         }
         if let Some(exit) = &self.record.exited
             && controller.sent == self.journal.seq
             && controller.asks.is_empty()
+            && controller.pending_stderr.is_empty()
             && !controller.heard_end
             && let Ok(permit) = controller.writer.try_reserve()
         {
             permit.send(Frame::Output(Output::Exited { exit: exit.clone() }));
             controller.heard_end = true;
         }
+        if release {
+            self.trim(self.replay_from().is_none() && self.record.meta.contains_key("turns"))?;
+        }
         Ok(())
     }
 
     fn handle(&mut self, frame: Input, agent: &mut Agent) -> io::Result<bool> {
         if let Some(ack) = frame.ack.filter(|ack| *ack <= SAFE_INTEGER) {
-            self.acked = self.acked.max(ack.min(self.journal.seq));
+            let sent = self.controller.as_ref().expect("current controller").sent;
+            self.acked = self.acked.max(ack.min(sent));
+            self.trim(self.replay_from().is_none() && self.record.meta.contains_key("turns"))?;
         } else if let Some(meta) = frame.meta {
+            let before = self.metadata_replay_from();
             self.record.meta.extend(meta);
+            // New checkpoints supersede a handover reservation for turns that
+            // have since finished, including an update that was postponed.
+            let after = self.metadata_replay_from();
+            let advanced = before.is_some() && after.is_none_or(|after| before < Some(after));
+            if advanced && self.pin_from.is_some() {
+                self.pin_from = after;
+                self.journal.pinned = after.is_some();
+            }
+            self.trim(advanced)?;
             self.publish()?;
             self.note_sessions();
         } else if let Some(from) = frame.prepare {
@@ -850,23 +996,25 @@ impl State {
                 .is_none_or(|methods| self.journal.asks_are_portable(methods));
             let ready = portable
                 && self.record.exited.is_none()
-                && u64::try_from(from).is_ok_and(|from| {
-                    from <= self.journal.seq && self.journal.range_available(from)
-                });
+                && u64::try_from(from).is_ok_and(|from| from <= self.journal.seq);
             if ready {
+                // The reservation protects acknowledged replay history only
+                // while it fits. It can never stop reading the agent.
                 self.journal.pinned = true;
+                self.pin_from = Some(from as u64);
             }
             self.controller
                 .as_mut()
                 .expect("current controller")
-                .prepared = Some(ready);
+                .prepared = Some((ready, self.journal.seq));
         } else if frame.unpin {
             let controller = self.controller.as_mut().expect("current controller");
             controller.release_replay = true;
+            let heard_end = controller.heard_end;
             if controller.replay_through.is_none() {
-                self.journal.unpin()?;
+                self.unpin()?;
             }
-            return Ok(controller.heard_end && !self.journal.pinned);
+            return Ok(heard_end && !self.journal.pinned);
         } else if frame.end {
             self.report("controller closed stdin", serde_json::json!({}));
             agent.stdin.take();
@@ -883,6 +1031,15 @@ impl State {
         }
         Ok(false)
     }
+}
+
+fn keep_stderr(tail: &mut String, text: &str) {
+    tail.push_str(text);
+    let mut trim = tail.len().saturating_sub(8000);
+    while !tail.is_char_boundary(trim) {
+        trim += 1;
+    }
+    tail.drain(..trim);
 }
 
 async fn write_frames(
@@ -905,7 +1062,12 @@ async fn write_frames(
                 return;
             }
             item = frames.recv() => match item {
-                Some(frame) => timeout(HUNG, write_frame(&mut writer, frame)).await,
+                Some(frame) => {
+                    let gap = matches!(&frame, Frame::Output(Output::Refused { .. }));
+                    let sent = timeout(HUNG, write_frame(&mut writer, frame)).await;
+                    if gap { return; }
+                    sent
+                },
                 None => return,
             }
         };

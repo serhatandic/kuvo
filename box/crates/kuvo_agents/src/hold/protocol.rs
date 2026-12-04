@@ -79,6 +79,9 @@ pub struct Record {
     pub started: u64,
     pub bridge: Option<u32>,
     pub generation: u64,
+    /// Missing on holders that can stop reading a full pinned journal.
+    #[serde(default, rename = "journalPolicy")]
+    pub journal_policy: u32,
     pub exited: Option<Exit>,
     pub meta: Metadata,
     pub(super) key: String,
@@ -108,6 +111,8 @@ pub(super) struct Hello {
     pub from: Option<i64>,
     #[serde(default)]
     pub complete: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recover: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -119,6 +124,14 @@ pub struct Welcome {
     pub seq: u64,
     pub first: u64,
     pub gap: bool,
+    /// Actual cursor for a recovery request (ordinary hold/1
+    /// clients still see exactly the same welcome).
+    #[serde(
+        default,
+        rename = "resumeFrom",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub resume_from: Option<u64>,
     pub exited: Option<Exit>,
     pub stderr: String,
     pub meta: Metadata,

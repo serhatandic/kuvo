@@ -171,6 +171,13 @@ impl Projection {
             }
             _ => false,
         };
+        if matches!(&input.kind, TurnKind::Recover { note } if note.replay_gap) {
+            // Full replay normally regenerates the saved rows by ID. When its
+            // beginning was evicted, keep those rows instead of overwriting
+            // them with an unrelated suffix, and continue below a gap notice.
+            projection.close_prior().await?;
+            projection.notice("Some agent output could not be replayed after reconnecting. The saved conversation is kept; the remaining output follows and may overlap it.".into()).await?;
+        }
         if matches!(input.kind, TurnKind::Compact) {
             let created = now();
             projection.summary_started = Some(created);

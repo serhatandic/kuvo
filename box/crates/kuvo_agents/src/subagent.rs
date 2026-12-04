@@ -368,6 +368,7 @@ impl ChildTurn {
                 note: TurnNote {
                     session: id.clone(),
                     from: 0,
+                    replay_gap: false,
                     turn: Some(child_turn.clone()),
                     request: None,
                     sent_at: None,
@@ -562,6 +563,17 @@ impl ResumeChild {
         turn: String,
         background: bool,
     ) -> io::Result<ChildTurn> {
+        Self::start_for_replay(store, feed, id, turn, background, false).await
+    }
+
+    pub(crate) async fn start_for_replay(
+        store: SessionStore,
+        feed: Option<Feed>,
+        id: &str,
+        turn: String,
+        background: bool,
+        gap: bool,
+    ) -> io::Result<ChildTurn> {
         let header = store.read(id).await?.ok_or(ErrorKind::NotFound)?;
         let parent = header.parent().ok_or(ErrorKind::InvalidData)?.to_owned();
         let directory = header.directory().ok_or(ErrorKind::InvalidData)?.to_owned();
@@ -579,13 +591,14 @@ impl ResumeChild {
             variant: fields["model"]["variant"].as_str().map(str::to_owned),
         };
         let prior = store.turn_messages(id, format!("msg_{turn}_")).await?;
-        let kind = if prior.is_empty() {
+        let kind = if prior.is_empty() && !gap {
             TurnKind::AgentStarted
         } else {
             TurnKind::Recover {
                 note: TurnNote {
                     session: id.into(),
                     from: 0,
+                    replay_gap: gap,
                     turn: Some(turn.clone()),
                     request: None,
                     sent_at: None,

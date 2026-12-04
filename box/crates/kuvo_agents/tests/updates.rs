@@ -273,6 +273,7 @@ impl Case {
             note: TurnNote {
                 session: "ses_held".into(),
                 from: 0,
+                replay_gap: false,
                 turn: Some(TURN.into()),
                 request: None,
                 sent_at: None,
