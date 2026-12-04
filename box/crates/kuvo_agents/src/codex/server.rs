@@ -46,8 +46,8 @@ struct SkillRoots {
 /// An app-server, as it runs now.
 pub(super) struct Server {
     pub id: u64,
-    #[cfg(unix)]
     pub holder_id: String,
+    pub holder_generation: u64,
     #[cfg(unix)]
     pub holder_process: Option<kuvo_os::process::ProcessIdentity>,
     pub rpc: Rpc,
@@ -107,6 +107,14 @@ impl Server {
     }
     pub fn closed(&self) -> bool {
         self.stopping.load(Ordering::Acquire) || self.rpc.is_closed()
+    }
+
+    pub(super) fn answer_source(&self) -> String {
+        format!("{}:{}", self.holder_id, self.holder_generation)
+    }
+
+    pub(super) fn turn_note(&self, thread: &str) -> Option<Value> {
+        lock(&self.turns).get(thread).cloned()
     }
 
     /// Keeps `thread`'s turn (none: it ended) in its holder's record, for a resident taking it up.
@@ -614,8 +622,8 @@ impl Shared {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
-        #[cfg(unix)]
         let holder_id = controller.holder_id.clone();
+        let holder_generation = controller.welcome.generation;
         #[cfg(unix)]
         let holder_process = kuvo_os::process::ProcessIdentity::read(controller.welcome.pid).ok().flatten();
         let kept_skills: BTreeSet<PathBuf> = controller.welcome.meta.get("codexSkills").cloned()
@@ -639,8 +647,8 @@ impl Shared {
         let (gate, mut open) = tokio::sync::watch::channel(waiting.is_empty());
         let server = Arc::new(Server {
             id: self.next.fetch_add(1, Ordering::Relaxed) + 1,
-            #[cfg(unix)]
             holder_id,
+            holder_generation,
             #[cfg(unix)]
             holder_process,
             rpc,

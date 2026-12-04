@@ -1,6 +1,7 @@
 //! Ask ownership lives with the resident; vendors keep waiting asynchronously.
 
 use crate::session::{Answer, Decision, PermissionAsk, QuestionAsk};
+mod replies;
 use std::{
     collections::BTreeMap,
     io::{self, ErrorKind},
@@ -30,6 +31,16 @@ impl AskKey {
             hex::encode(&self.id)
         )
     }
+    /// Codex's asynchronous question is answered as a user message, not an
+    /// RPC response. Reuse one message ID for the card, including on rollback.
+    pub fn answer_message(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        self.id.starts_with("codex-question-").then(|| {
+            let bytes =
+                serde_json::to_vec(&(&self.session, &self.turn, &self.id)).expect("string tuple");
+            format!("msg_ask_{}", hex::encode(Sha256::digest(bytes)))
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -45,7 +56,8 @@ pub struct PendingAsk {
     pub at: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Reply {
     Permission(Decision),
     Question(Answer),
@@ -62,6 +74,7 @@ enum Command {
         ResultSender<Reply>,
     ),
     Policy(AskKey, ResultSender<Arc<dyn crate::turn_sink::TurnPolicy>>),
+    Replay(AskKey, Ask, ResultSender<Option<Reply>>),
     Answer(AskKey, Reply, ResultSender<()>),
     Cancel(AskKey, ResultSender<()>),
     End(String, String, ResultSender<()>),
@@ -109,7 +122,9 @@ impl LiveAsks {
         Self::start_with(None)
     }
 
-    pub(crate) fn start_with(sessions: Option<PathBuf>) -> Self {
+    /// Use the conversations folder to keep answers across resident replacement.
+    /// Without it, asks belong only to this resident (for ephemeral callers).
+    pub fn start_with(sessions: Option<PathBuf>) -> Self {
         let (commands, requests) = mpsc::channel(32);
         let (published, pending) = watch::channel(Arc::new(BTreeMap::new()));
         let ended = broadcast::channel(64).0;
@@ -172,6 +187,10 @@ impl LiveAsks {
     ) -> io::Result<Arc<dyn crate::turn_sink::TurnPolicy>> {
         self.call(|reply| Command::Policy(key, reply)).await
     }
+    pub(crate) async fn saved_reply(&self, key: AskKey, ask: Ask) -> io::Result<Option<Reply>> {
+        self.call(|result| Command::Replay(key, ask, result)).await
+    }
+
     pub async fn reply(&self, key: AskKey, answer: Reply) -> io::Result<()> {
         self.call(|reply| Command::Answer(key, answer, reply)).await
     }
@@ -230,6 +249,16 @@ impl TurnAsks {
     pub(crate) fn child(&self, turn: String) -> Self {
         self.book.for_turn(self.session.clone(), turn)
     }
+    /// Explicit answers precede a new automatic permission decision. The
+    /// caller still checks current blocks before replaying an approval.
+    pub(crate) async fn replay_permission(&self, ask: &PermissionAsk) -> io::Result<Option<Decision>> {
+        match self.book.call(|reply| Command::Replay(self.key(&ask.id), Ask::Permission(ask.clone()), reply)).await? {
+            Some(Reply::Permission(decision)) => Ok(Some(decision)),
+            None => Ok(None),
+            Some(Reply::Question(_)) => Err(io::Error::other("Expected a permission decision.")),
+        }
+    }
+
     pub(crate) async fn permission_with_policy(
         &self,
         ask: PermissionAsk,
@@ -322,6 +351,14 @@ async fn run(
         };
         let mut answered = None;
         let reply = match command {
+            Command::Replay(key, ask, result) => {
+                let replay = if kept { Err(stopped()) } else { replies::read(sessions.as_deref(), &key, &ask).await };
+                if let Ok(Some(reply)) = &replay {
+                    let _ = ended.send(Ended { key, ask, reply: Some(reply.clone()) });
+                }
+                let _ = result.send(replay);
+                continue;
+            }
             Command::Policy(key, reply) => {
                 let _ = reply.send(
                     pending
@@ -355,6 +392,22 @@ async fn run(
                     )));
                     continue;
                 }
+                if !kept {
+                    match replies::read(sessions.as_deref(), &key, &ask).await {
+                        Ok(Some(reply)) => {
+                            let _ = answer.send(Ok(reply.clone()));
+                            let _ = ended.send(Ended { key, ask, reply: Some(reply) });
+                            continue;
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            eprintln!("Kuvo could not restore an answered ask: {error}");
+                            // Keep the native request waiting. An older reader may not
+                            // understand a newer answer, but must not settle it with an
+                            // error or replace it with a different answer.
+                        }
+                    }
+                }
                 let at = match pending.get(&key) {
                     Some(existing) => existing.at,
                     None => {
@@ -373,20 +426,20 @@ async fn run(
                 None
             }
             Command::Answer(key, reply, result) => {
-                answered = Some((key.clone(), reply.clone()));
-                let found = pending.get(&key);
-                let outcome = match found {
-                    Some(Pending {
-                        ask: Ask::Permission(_),
-                        ..
-                    }) if matches!(reply, Reply::Permission(_)) => {
-                        deliver(pending.remove(&key), reply)
-                    }
-                    Some(Pending {
-                        ask: Ask::Question(_),
-                        ..
-                    }) if matches!(reply, Reply::Question(_)) => {
-                        deliver(pending.remove(&key), reply)
+                let outcome = match pending.get(&key) {
+                    Some(entry) if matches!((&entry.ask, &reply),
+                        (Ask::Permission(_), Reply::Permission(_)) |
+                        (Ask::Question(_), Reply::Question(_))) => {
+                        match replies::keep(sessions.as_deref(), &key, &reply).await {
+                            Ok(()) => {
+                                answered = Some((key.clone(), reply.clone()));
+                                let delivered = deliver(pending.remove(&key), reply);
+                                // A durable answer belongs to the native ask even if the
+                                // adapter detached while the file was being sealed.
+                                if sessions.is_some() { Ok(()) } else { delivered }
+                            }
+                            Err(error) => Err(error),
+                        }
                     }
                     Some(_) => Err(io::Error::new(
                         ErrorKind::InvalidInput,

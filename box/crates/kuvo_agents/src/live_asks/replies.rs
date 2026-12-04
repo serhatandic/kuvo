@@ -1,0 +1,146 @@
+//! Immutable, turn-scoped answers. The holder/native server is the authority
+//! on whether it still needs one. Reading a reply is not proof of delivery:
+//! never consume it on read or on resident handover. These files live with
+//! the conversation, separate from the disposable handover and ask times.
+
+use super::{Ask, AskKey, Reply};
+use kuvo_store::{files, locks::OwnedLock};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+const VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Saved {
+    format_version: u32,
+    reply: Reply,
+}
+
+fn location(sessions: &Path, key: &AskKey, question: bool) -> io::Result<(PathBuf, PathBuf)> {
+    if !crate::session_store::valid_id(&key.session) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid ask session.",
+        ));
+    }
+    let folder = sessions.join(&key.session);
+    let name = hex::encode(Sha256::digest(key.client_id(question)));
+    let record = folder.join("ask-replies").join(format!("{name}.json"));
+    Ok((folder, record))
+}
+
+fn load(path: &Path) -> io::Result<Option<Reply>> {
+    // Decode the envelope before the reply so an unknown version cannot
+    // be mistaken for a missing answer or overwritten by an older reader.
+    let Some(value) = files::read_json::<serde_json::Value>(path)? else {
+        return Ok(None);
+    };
+    if value["formatVersion"].as_u64() != Some(VERSION.into()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "Unsupported ask answer record {}; its bytes were kept.",
+                path.display()
+            ),
+        ));
+    }
+    let saved: Saved = serde_json::from_value(value)?;
+    Ok(Some(saved.reply))
+}
+
+pub(super) async fn read(
+    sessions: Option<&Path>,
+    key: &AskKey,
+    ask: &Ask,
+) -> io::Result<Option<Reply>> {
+    let Some(sessions) = sessions else {
+        return Ok(None);
+    };
+    let question = matches!(ask, Ask::Question(_));
+    let (_, path) = location(sessions, key, question)?;
+    let reply = tokio::task::spawn_blocking(move || {
+        let reply = load(&path)?;
+        if reply
+            .as_ref()
+            .is_some_and(|reply| matches!(reply, Reply::Question(_)) != question)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Saved answer has the wrong kind.",
+            ));
+        }
+        Ok(reply)
+    })
+    .await??;
+    if reply.is_none()
+        && question
+        && let Some(message) = key.answer_message()
+    {
+        // The message line is committed first, in the old-readable agent
+        // record. A crash between that commit and the reply marker must not
+        // publish an unanswered card again.
+        let store = crate::session_store::SessionStore::new(sessions.to_owned());
+        if let Some(input) = store
+            .line(&key.session)
+            .await?
+            .and_then(|line| line.into_iter().find(|input| input.id == message))
+        {
+            let dismissed = input
+                .card_answer
+                .is_some_and(|kind| kind != crate::session::CardAnswer::Submitted);
+            return Ok(Some(Reply::Question(crate::session::Answer::Queued {
+                message,
+                dismissed,
+            })));
+        }
+        if store.has_message(&key.session, &message).await? {
+            return Ok(Some(Reply::Question(crate::session::Answer::Queued {
+                message,
+                dismissed: false,
+            })));
+        }
+    }
+    Ok(reply)
+}
+
+pub(super) async fn keep(sessions: Option<&Path>, key: &AskKey, reply: &Reply) -> io::Result<()> {
+    let Some(sessions) = sessions else {
+        return Ok(());
+    };
+    let (folder, path) = location(sessions, key, matches!(reply, Reply::Question(_)))?;
+    let session = key.session.clone();
+    let reply = reply.clone();
+    tokio::task::spawn_blocking(move || {
+        let lock = folder.with_file_name(format!(".{session}.lock"));
+        let _guard = OwnedLock::acquire(&lock, Duration::from_secs(1))?;
+        if !folder.join("session.json").is_file() {
+            return Err(io::Error::from(io::ErrorKind::NotFound));
+        }
+        // The first accepted answer wins. No writer, including a rollback,
+        // may replace a record it does not understand.
+        let saved = Saved {
+            format_version: VERSION,
+            reply,
+        };
+        let bytes = serde_json::to_vec(&saved)?;
+        let _ = load(&path)?;
+        match files::write_new(&path, &bytes) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                // A previous publish may have failed while sealing the directory.
+                // Only a byte-identical record can be confirmed on retry.
+                if files::read(&path)?.as_deref() != Some(bytes.as_slice()) {
+                    return Err(error);
+                }
+                files::sync_parent(&path)
+            }
+            outcome => outcome,
+        }
+    })
+    .await?
+}

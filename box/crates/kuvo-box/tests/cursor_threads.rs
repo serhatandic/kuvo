@@ -342,6 +342,7 @@ fn run_cursor_holder_scenario() {
                             text: "first".into(),
                             files: vec![],
                             synthetic: false,
+                            card_answer: None,
                         }),
                         model: ModelRef {
                             provider: "cursor".into(),
@@ -472,6 +473,7 @@ fn run_cursor_holder_scenario() {
                             text: "second".into(),
                             files: vec![],
                             synthetic: false,
+                            card_answer: None,
                         }),
                         model: ModelRef {
                             provider: "cursor".into(),
@@ -529,6 +531,7 @@ fn run_cursor_holder_scenario() {
                             text: "third".into(),
                             files: vec![],
                             synthetic: false,
+                            card_answer: None,
                         }),
                         model: ModelRef {
                             provider: "cursor".into(),
@@ -591,6 +594,7 @@ fn run_cursor_holder_scenario() {
                             text: "fourth".into(),
                             files: vec![],
                             synthetic: false,
+                            card_answer: None,
                         }),
                         model: ModelRef {
                             provider: "cursor".into(),

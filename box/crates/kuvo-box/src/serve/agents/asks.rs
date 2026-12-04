@@ -92,8 +92,7 @@ pub(crate) fn register(runs: SessionRuns, store: SessionStore, routes: &mut Regi
         async move {
             let (key, _) = pending(&runs, call.param("id"), call.param("request"), true)?;
             let fields = call.body["answer"].as_object().cloned().unwrap_or_default();
-            runs.asks()
-                .reply(key, Reply::Question(Answer::Submitted(fields)))
+            runs.reply_question(key, Answer::Submitted(fields))
                 .await
                 .map_err(refuse)?;
             Ok(RouteReply::json::<200>(answer_form::Status200 {}))
@@ -113,8 +112,7 @@ pub(crate) fn register(runs: SessionRuns, store: SessionStore, routes: &mut Regi
                         .map(|words| words.into_owned())
                 })
             });
-            runs.asks()
-                .reply(key, Reply::Question(Answer::Dismissed { reason }))
+            runs.reply_question(key, Answer::Dismissed { reason })
                 .await
                 .map_err(refuse)?;
             Ok(RouteReply::json::<200>(dismiss::Status200 {}))
@@ -256,7 +254,7 @@ pub(crate) fn follow(runs: SessionRuns, store: SessionStore, feed: Feed) {
                                 at,
                             ),
                             Ask::Question(_) => {
-                                let answered = matches!(reply, Some(Reply::Question(answer)) if !matches!(answer, Answer::Dismissed { .. }));
+                                let answered = matches!(reply, Some(Reply::Question(answer)) if !matches!(answer, Answer::Dismissed { .. } | Answer::Queued { dismissed: true, .. }));
                                 feed.emit_from(
                                     if answered { "form.replied" } else { "form.cancelled" },
                                     json!({ "id": key.client_id(true), "sessionID": key.session }),
@@ -281,7 +279,7 @@ pub(crate) async fn answer(runs: &SessionRuns, session: &str, ask: &str, body: &
     let (key, _) = pending(runs, Some(session), Some(ask), questions).map_err(|_| missing())?;
     if questions {
         let fields = body["answer"].as_object().cloned().unwrap_or_default();
-        return runs.asks().reply(key, Reply::Question(Answer::Submitted(fields))).await;
+        return runs.reply_question(key, Answer::Submitted(fields)).await;
     }
     let decision = match body["decision"].as_str() {
         Some("once") => Decision::Once,
@@ -360,7 +358,7 @@ fn field(field: &Field) -> Value {
 
 fn refuse(error: io::Error) -> Refusal {
     match error.kind() {
-        io::ErrorKind::NotFound => gone(),
+        io::ErrorKind::NotFound | io::ErrorKind::AlreadyExists => gone(),
         io::ErrorKind::PermissionDenied => Refusal::new(
             StatusCode::FORBIDDEN,
             "This computer’s permissions no longer allow that action.",

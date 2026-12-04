@@ -3,7 +3,7 @@
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     path::PathBuf,
     sync::{
@@ -26,9 +26,10 @@ use crate::{
     rpc::{Failure, Rpc, RpcError},
     runtime::AdapterCall,
     session::{
-        ActiveTurn, Answer, Delivery, EventEnvelope, Field, FieldKind, FormOption, Limit, Outcome,
-        PermissionMode, Prompt, PromptFile, QuestionAsk, SessionContext, Steer, SteerReceipt,
-        Thread, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult, TurnSink, VendorState,
+        ActiveTurn, Answer, CardAnswer, Delivery, EventEnvelope, Field, FieldKind, FormOption,
+        Limit, Outcome, PermissionMode, Prompt, PromptFile, QuestionAsk, SessionContext, Steer,
+        SteerReceipt, Thread, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult, TurnSink,
+        VendorState,
     },
     session_view::Compaction,
     told::instructions_note,
@@ -117,7 +118,7 @@ enum Command {
 pub(super) struct Conversation {
     commands: mpsc::Sender<Command>,
     /// The thread and the turn under way, for a steered message's receipt before it's sent.
-    current: Arc<Plain<Option<(String, String)>>>,
+    current: Arc<Plain<Option<(String, String, String)>>>,
     /// Where a turn handed to the next resident reports, kept open while this one is here.
     _handed: Arc<Plain<Vec<Arc<dyn TurnSink>>>>,
 }
@@ -175,6 +176,7 @@ impl Conversation {
                 cards: HashMap::new(),
                 answers: Vec::new(),
                 turned_down: 0,
+                declined_cards: HashSet::new(),
                 deadline: None,
                 closing: false,
                 answered: Vec::new(),
@@ -290,11 +292,12 @@ struct Turn {
 
 impl ActiveTurn for Turn {
     fn steer_receipt(&self, prompt: &Prompt) -> Option<SteerReceipt> {
-        let (thread, turn) = lock(&self.conversation.current).clone()?;
+        let (thread, turn, holder) = lock(&self.conversation.current).clone()?;
         Some(SteerReceipt {
             thread,
             turn,
             message: prompt.id.clone(),
+            holder: prompt.id.starts_with("msg_ask_").then_some(holder),
         })
     }
 
@@ -507,7 +510,7 @@ struct Actor {
     loaded: bool,
     loaded_with: Option<Loaded>,
     busy: Arc<AtomicBool>,
-    current: Arc<Plain<Option<(String, String)>>>,
+    current: Arc<Plain<Option<(String, String, String)>>>,
     handed: Arc<Plain<Vec<Arc<dyn TurnSink>>>>,
     active: Option<Active>,
     children: HashMap<String, ChildLane>,
@@ -518,6 +521,7 @@ struct Actor {
     /// Answers no native turn took as they came: the next starts with them.
     answers: Vec<Said>,
     turned_down: u32,
+    declined_cards: HashSet<String>,
     deadline: Option<Instant>,
     closing: bool,
     /// Answers gone into the turn under way, for the first sleep that starts after them.
@@ -1109,6 +1113,11 @@ impl Actor {
         active.turn = None;
         active.between = false;
         let start = active.input.clone();
+        let answer_message = message
+            .as_ref()
+            .and_then(|(_, _, id)| id.as_ref())
+            .filter(|id| id.starts_with("msg_ask_"))
+            .cloned();
         let request = match message {
             None => ("thread/compact/start", json!({ "threadId": native })),
             Some((text, files, message)) => {
@@ -1149,7 +1158,17 @@ impl Actor {
             "state":{"model":crate::session::ModelRef{provider:active.input.provider.clone(),id:active.input.model.clone(),variant:active.input.effort.clone()}}
         }));
         if let Some(note) = &turn_note {
-            server.note_turn(&native, Some(note.clone())).await;
+            // Starting a new native turn to deliver a card answer changes the
+            // replay boundary. Keep the old one until native acceptance is
+            // known; otherwise a crash before turn/start would lose its card.
+            let pending = answer_message.as_ref().and_then(|message| {
+                let mut previous = server.turn_note(&native)?;
+                previous["state"]["pendingAnswer"] = json!({"message":message,"from":from});
+                Some(previous)
+            });
+            server
+                .note_turn(&native, Some(pending.unwrap_or_else(|| note.clone())))
+                .await;
         }
         let answer = server
             .rpc
@@ -1163,7 +1182,8 @@ impl Actor {
                     active.turn.get_or_insert_with(|| turn.to_owned());
                     active.took_prompt = true;
                     let turn = active.turn.clone().unwrap_or_default();
-                    *lock(&self.current) = Some((native.clone(), turn.clone()));
+                    *lock(&self.current) =
+                        Some((native.clone(), turn.clone(), server.answer_source()));
                     if let Some(mut note) = turn_note.take() {
                         note["state"]["codexTurn"] = json!(turn);
                         server.note_turn(&native, Some(note)).await;
@@ -1215,7 +1235,7 @@ impl Actor {
     async fn recover(
         &mut self,
         id: String,
-        note: TurnNote,
+        mut note: TurnNote,
         start: TurnStart,
         sink: Arc<dyn TurnSink>,
     ) -> io::Result<()> {
@@ -1235,13 +1255,43 @@ impl Actor {
         self.loaded = true;
         self.route();
         self.shared.set_busy(&self.busy, true);
+        // A card's turn/start may have reached Codex just before this
+        // resident died. Its own tagged user message identifies the new
+        // native turn, even if the holder didn't get the new boundary yet.
+        let pending = note.state.as_ref().and_then(|state| {
+            let answer = &state["pendingAnswer"];
+            Some((
+                answer["message"].as_str()?.to_owned(),
+                answer["from"].as_u64()?,
+            ))
+        });
+        if let Some((message, from)) = pending {
+            let history = server
+                .rpc
+                .request(
+                    "thread/read",
+                    Some(json!({"threadId":native,"includeTurns":true})),
+                    Some(STOP),
+                )
+                .await?;
+            if let Some(turn) = answer_turn(&history["thread"], &message) {
+                note.from = from;
+                if let Some(state) = note.state.as_mut().and_then(Value::as_object_mut) {
+                    state.insert("codexTurn".into(), json!(turn));
+                    state.remove("pendingAnswer");
+                }
+                server
+                    .note_turn(&native, Some(serde_json::to_value(&note)?))
+                    .await;
+            }
+        }
         let turn = note
             .state
             .as_ref()
             .and_then(|state| state["codexTurn"].as_str())
             .map(str::to_owned);
         if let Some(turn) = &turn {
-            *lock(&self.current) = Some((native.clone(), turn.clone()));
+            *lock(&self.current) = Some((native.clone(), turn.clone(), server.answer_source()));
         }
         let mut lane = Lane::new(&id, &start.model, false);
         lane.start_step();
@@ -1452,6 +1502,34 @@ impl Actor {
                 Ok(())
             }
             Settled::Card(stable, answer) => {
+                if let Ok(Answer::Queued { message, .. }) = &answer {
+                    // The resident's durable message line owns the delivery.
+                    // Keep the internal card until the steer closes it (the
+                    // published card has already gone). On replay an answer
+                    // the native thread has taken must not hold the turn open.
+                    let current = lock(&self.current).clone();
+                    if self.cards.contains_key(&stable)
+                        && self
+                            .active
+                            .as_ref()
+                            .is_some_and(|active| active.from.is_some())
+                        && let Some((thread, turn, holder)) = current
+                    {
+                        let receipt = SteerReceipt {
+                            thread,
+                            turn,
+                            message: message.clone(),
+                            holder: Some(holder),
+                        };
+                        if self.resolve(receipt).await? == Some(true) {
+                            self.cards.remove(&stable);
+                            if self.active.as_ref().is_some_and(|active| active.between) {
+                                self.settle_between().await?;
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
                 if self.cards.remove(&stable).is_none() {
                     return Ok(());
                 }
@@ -2269,8 +2347,11 @@ impl Actor {
             "turn/started" => {
                 if let Some(turn) = params["turn"]["id"].as_str() {
                     active.turn.get_or_insert_with(|| turn.to_owned());
-                    if let Some(native) = self.native.clone() {
-                        *lock(&self.current) = Some((native, turn.to_owned()));
+                    if let (Some(native), Some(server)) =
+                        (self.native.clone(), self.server.as_ref())
+                    {
+                        *lock(&self.current) =
+                            Some((native, turn.to_owned(), server.answer_source()));
                     }
                 }
                 active.between = false;
@@ -2340,6 +2421,8 @@ impl Actor {
         };
         active.lane.close_plan();
         active.lane.end_step(None);
+        // A question can outlive its native turn. Keep the holder checkpoint
+        // until this Kuvo turn actually finishes or starts another native one.
         let status = params["turn"]["status"].as_str().unwrap_or_default();
         let error = &params["turn"]["error"];
         // A limit only when the turn didn't go through: one it got past on a retry doesn't count.
@@ -2383,12 +2466,12 @@ impl Actor {
         {
             active.between = true;
             active.turn = None;
-            *lock(&self.current) = None;
+            // Keep the last native turn as the receipt's anchor: an answer
+            // between native turns starts a new one under the same thread.
             self.flush().await?;
             self.note_background().await;
-            if let (Some(server), Some(native)) = (&self.server, &self.native) {
-                server.note_turn(native, None).await;
-            }
+            // The outer turn still owns the async cards. Its replay cursor
+            // is needed until their answers start a native turn or it ends.
             return self.settle_between().await;
         }
         self.finish(outcome).await
@@ -2397,6 +2480,7 @@ impl Actor {
     async fn finish(&mut self, outcome: Outcome) -> io::Result<()> {
         self.deadline = None;
         self.retries.clear();
+        self.declined_cards.clear();
         self.answered.clear();
         self.retelling.clear();
         self.sleep = None;
@@ -2554,10 +2638,96 @@ impl Actor {
         if active.stopping {
             return Ok(Steer::Declined);
         }
+        let between = active.between;
+        let native_turn = active.turn.clone();
+        let active_id = active.id.clone();
+        let card_answer = prompt.id.starts_with("msg_ask_");
+        let matching_card = card_answer
+            .then(|| {
+                self.cards
+                    .keys()
+                    .find(|stable| {
+                        crate::live_asks::AskKey {
+                            session: self.session.clone(),
+                            turn: active_id.clone(),
+                            id: (*stable).clone(),
+                        }
+                        .answer_message()
+                        .as_deref()
+                            == Some(prompt.id.as_str())
+                    })
+                    .cloned()
+            })
+            .flatten();
         let answers_cards = !prompt.synthetic && !self.cards.is_empty();
+        if card_answer
+            && prompt.card_answer == Some(CardAnswer::Dismissed)
+            && self.declined_cards.insert(prompt.id.clone())
+        {
+            self.turned_down += 1;
+            let limit = if between {
+                TURNED_DOWN_TURNS
+            } else {
+                TURNED_DOWN_IN_TURN
+            };
+            if self.turned_down > limit {
+                if let Some(active) = self.active.as_mut() {
+                    active.stopped_asking = true;
+                }
+                self.answers.clear();
+                if let Some(stable) = matching_card {
+                    self.close_card(&stable).await;
+                }
+                if between {
+                    self.settle_between().await?;
+                } else {
+                    self.stop_native().await?;
+                }
+                return Ok(Steer::Accepted);
+            }
+        }
         // Between native turns, waiting on its questions: your message is the answer, and starts
         // the next.
-        if active.between || active.turn.is_none() {
+        if between || native_turn.is_none() {
+            if card_answer && between {
+                if prompt.card_answer == Some(CardAnswer::DismissedWithoutReason) {
+                    if let Some(stable) = matching_card {
+                        self.close_card(&stable).await;
+                    }
+                    self.settle_between().await?;
+                    return Ok(Steer::Accepted);
+                }
+                // A durable card answer is itself a message. Don't claim
+                // acceptance while only keeping its text in this actor's
+                // volatile answers vector: start the native turn now.
+                let current = lock(&self.current).clone();
+                let Some((thread, prior, holder)) = current else {
+                    return Ok(Steer::Declined);
+                };
+                let receipt = SteerReceipt {
+                    thread,
+                    turn: prior.clone(),
+                    message: prompt.id.clone(),
+                    holder: Some(holder),
+                };
+                if let Some(stable) = matching_card {
+                    self.close_card(&stable).await;
+                }
+                self.native_turn(Some((prompt.text, prompt.files, Some(prompt.id))))
+                    .await?;
+                return Ok(
+                    if self
+                        .active
+                        .as_ref()
+                        .and_then(|active| active.turn.as_deref())
+                        .is_some_and(|turn| turn != prior)
+                    {
+                        Steer::Accepted
+                    } else {
+                        Steer::InDoubt(receipt)
+                    },
+                );
+            }
             if !answers_cards {
                 return Ok(Steer::Declined);
             }
@@ -2573,17 +2743,16 @@ impl Actor {
             }
             return Ok(Steer::Accepted);
         }
-        let (Some(server), Some(native), Some(codex_turn)) = (
-            self.server.clone(),
-            self.native.clone(),
-            active.turn.clone(),
-        ) else {
+        let (Some(server), Some(native), Some(codex_turn)) =
+            (self.server.clone(), self.native.clone(), native_turn)
+        else {
             return Ok(Steer::Declined);
         };
         let receipt = SteerReceipt {
             thread: native.clone(),
             turn: codex_turn.clone(),
             message: prompt.id.clone(),
+            holder: card_answer.then(|| server.answer_source()),
         };
         let params = json!({
             "threadId": native, "expectedTurnId": codex_turn, "clientUserMessageId": prompt.id,
@@ -2595,7 +2764,22 @@ impl Actor {
             .await
         {
             Ok(_) => {
-                if answers_cards {
+                if card_answer {
+                    if let Some(stable) = matching_card {
+                        self.close_card(&stable).await;
+                    }
+                    // If Codex starts a sleep after the answer reached it,
+                    // keep the existing one intentional reminder behaviour.
+                    if self.sleep.is_none() {
+                        let id = self.next_answer();
+                        self.answered.push(Answered {
+                            id,
+                            text: prompt.text,
+                            files: prompt.files,
+                            heard: false,
+                        });
+                    }
+                } else if answers_cards {
                     self.close_cards().await;
                 }
                 Ok(Steer::Accepted)
@@ -2609,6 +2793,15 @@ impl Actor {
     }
 
     /// A message you typed answers its open questions: their cards go, and it hears your words.
+    async fn close_card(&mut self, stable: &str) {
+        if let Some(card) = self.cards.remove(stable) {
+            card.task.abort();
+            if let Some(active) = &self.active {
+                let _ = active.sink.cancel_ask(&card.stable).await;
+            }
+        }
+    }
+
     async fn close_cards(&mut self) {
         for (_, card) in self.cards.drain() {
             card.task.abort();
@@ -2621,7 +2814,10 @@ impl Actor {
     /// Whether Codex took a steered message: its thread keeps the message's client ID.
     async fn resolve(&mut self, receipt: SteerReceipt) -> io::Result<Option<bool>> {
         let _used = self.shared.using();
-        let server = self.shared.server().await?;
+        let server = match self.server.clone().filter(|server| !server.closed()) {
+            Some(server) => server,
+            None => self.shared.server().await?,
+        };
         let answer = server
             .rpc
             .request(
@@ -2632,6 +2828,47 @@ impl Actor {
             .await?;
         let thread = &answer["thread"];
         if thread["id"].as_str() != Some(&receipt.thread) {
+            return Ok(None);
+        }
+        if receipt.message.starts_with("msg_ask_") {
+            if answer_turn(thread, &receipt.message).is_some() {
+                return Ok(Some(true));
+            }
+            // thread/read crossed the holder's input fence: anything the
+            // preceding controller could still write was handed off before
+            // this request, or discarded with its fenced connection. The
+            // same holder can distinguish never-sent from sent-but-unknown.
+            if let Some((holder, generation)) = receipt
+                .holder
+                .as_deref()
+                .and_then(|source| source.split_once(':'))
+                && holder == server.holder_id
+                && let Ok(generation) = generation.parse::<u64>()
+                && let Some(record) = crate::hold::Directory::for_home(&self.shared.program.home)
+                    .record(&server.holder_id)
+                && let Some(receipts) = record
+                    .meta
+                    .get("askAnswerReceipts")
+                    .and_then(Value::as_object)
+            {
+                return Ok(
+                    match receipts.get(&receipt.message).and_then(Value::as_str) {
+                        Some("accepted") => Some(true),
+                        // Do not clear a pre-send receipt while its own controller
+                        // can still submit the input. Only its successor's fenced
+                        // generation can establish that it was never sent.
+                        None | Some("refused")
+                            if record.generation == server.holder_generation
+                                && record.generation > generation =>
+                        {
+                            Some(false)
+                        }
+                        _ => None,
+                    },
+                );
+            }
+            // A pre-feature holder or a different native process cannot
+            // prove non-delivery on this evidence, even in a finished turn.
             return Ok(None);
         }
         let Some(turn) = thread["turns"]
@@ -2910,7 +3147,18 @@ fn terminate(server: Arc<Server>, thread: String, process: String, relist: Arc<N
     })
 }
 
-fn field_text(value: Option<&Value>) -> String {
+/// Native evidence for an async answer is its stable client message ID,
+/// not the text (two questions can have identical answers).
+fn answer_turn<'a>(thread: &'a Value, message: &str) -> Option<&'a str> {
+    thread["turns"].as_array()?.iter().find_map(|turn| {
+        let found = turn["items"].as_array()?.iter().any(|item| {
+            item["type"] == "userMessage" && item["clientId"].as_str() == Some(message)
+        });
+        found.then(|| turn["id"].as_str()).flatten()
+    })
+}
+
+pub(super) fn field_text(value: Option<&Value>) -> String {
     match value {
         Some(Value::Array(items)) => items
             .iter()

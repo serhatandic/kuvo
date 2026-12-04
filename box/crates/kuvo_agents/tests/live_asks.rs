@@ -201,3 +201,217 @@ async fn the_turn_sink_waits_for_a_checkpoint_and_saves_the_native_conversation(
         Preflight::Deny
     );
 }
+
+// Real resident ask books reading the same conversation, without a holder (the
+// process-level holder scenarios exercise the native transport separately).
+#[tokio::test]
+async fn a_saved_permission_is_not_an_approval_for_a_different_turn() {
+    let temp = tempfile::tempdir().unwrap();
+    let session = "ses_one";
+    let folder = temp.path().join(session);
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("session.json"), b"{}").unwrap();
+    let first = LiveAsks::start_with(Some(temp.path().into()));
+    let turn = first.for_turn(session.into(), "turn_1".into());
+    let mut pending = first.pending();
+    let waiting = tokio::spawn(async move { turn.permission(permission("same_id")).await });
+    let key = pending
+        .wait_for(|asks| !asks.is_empty())
+        .await
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    first
+        .reply(key.clone(), Reply::Permission(Decision::Once))
+        .await
+        .unwrap();
+    assert_eq!(waiting.await.unwrap().unwrap(), Decision::Once);
+
+    let next = LiveAsks::start_with(Some(temp.path().into()));
+    let recovered = next.for_turn(session.into(), "turn_1".into());
+    assert_eq!(
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            recovered.permission(permission("same_id"))
+        )
+        .await
+        .unwrap()
+        .unwrap(),
+        Decision::Once
+    );
+    assert!(next.pending().borrow().is_empty());
+    let other = next.for_turn(session.into(), "turn_2".into());
+    let mut pending = next.pending();
+    let waiting = tokio::spawn(async move { other.permission(permission("same_id")).await });
+    let other_key = pending
+        .wait_for(|asks| !asks.is_empty())
+        .await
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    assert_ne!(key, other_key);
+    next.reply(other_key, Reply::Permission(Decision::Reject))
+        .await
+        .unwrap();
+    assert_eq!(waiting.await.unwrap().unwrap(), Decision::Reject);
+}
+
+#[tokio::test]
+async fn a_future_answer_format_is_kept_and_cannot_be_overwritten() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("ses_one");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("session.json"), b"{}").unwrap();
+    let asks = LiveAsks::start_with(Some(temp.path().into()));
+    let turn = asks.for_turn("ses_one".into(), "turn_1".into());
+    let mut pending = asks.pending();
+    let waiting = tokio::spawn(async move { turn.permission(permission("same_id")).await });
+    let key = pending
+        .wait_for(|asks| !asks.is_empty())
+        .await
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    asks.reply(key, Reply::Permission(Decision::Once))
+        .await
+        .unwrap();
+    assert_eq!(waiting.await.unwrap().unwrap(), Decision::Once);
+    let file = std::fs::read_dir(folder.join("ask-replies"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let future = br#"{"formatVersion":2,"reply":{"new":"unknown"}}"#;
+    std::fs::write(&file, future).unwrap();
+    let next = LiveAsks::start_with(Some(temp.path().into()));
+    let recovered = next.for_turn("ses_one".into(), "turn_1".into());
+    let mut pending = next.pending();
+    let waiting = tokio::spawn(async move { recovered.permission(permission("same_id")).await });
+    let key = tokio::time::timeout(
+        Duration::from_secs(1),
+        pending.wait_for(|asks| !asks.is_empty()),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .keys()
+    .next()
+    .unwrap()
+    .clone();
+    let error = next
+        .reply(key, Reply::Permission(Decision::Reject))
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    assert!(
+        !waiting.is_finished(),
+        "the native ask must stay available for a newer reader"
+    );
+    assert_eq!(std::fs::read(file).unwrap(), future);
+    waiting.abort();
+}
+
+#[tokio::test]
+async fn a_recovered_rejection_is_not_replaced_by_an_automatic_approval() {
+    struct Policy(Option<Decision>);
+    impl TurnPolicy for Policy {
+        fn preflight(&self, _: PermissionAsk, _: bool) -> AdapterCall<'_, Preflight> {
+            Box::pin(async { Ok(Preflight::Ask) })
+        }
+        fn permission(&self, _: &PermissionAsk) -> AdapterCall<'_, Option<Decision>> {
+            Box::pin(async { Ok(self.0) })
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("ses_one");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("session.json"), b"{}").unwrap();
+    let make = |policy| {
+        let store = SessionStore::new(temp.path().into());
+        let asks = LiveAsks::start_with(Some(temp.path().into()));
+        let (sink, events) = ResidentSink::channel(
+            "ses_one".into(),
+            "codex-cli".into(),
+            store,
+            None,
+            asks.for_turn("ses_one".into(), "turn_1".into()),
+            None,
+            None,
+            Arc::new(Policy(policy)),
+        );
+        (asks, sink, events)
+    };
+    let (first, sink, _events) = make(None);
+    let mut pending = first.pending();
+    let waiting = tokio::spawn(async move { sink.permission(permission("same_id")).await });
+    let key = tokio::time::timeout(
+        Duration::from_secs(1),
+        pending.wait_for(|asks| !asks.is_empty()),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .keys()
+    .next()
+    .unwrap()
+    .clone();
+    first
+        .reply(key, Reply::Permission(Decision::Reject))
+        .await
+        .unwrap();
+    assert_eq!(waiting.await.unwrap().unwrap(), Decision::Reject);
+
+    let (next, sink, _events) = make(Some(Decision::Once));
+    assert_eq!(
+        sink.permission(permission("same_id")).await.unwrap(),
+        Decision::Reject
+    );
+    assert!(next.pending().borrow().is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_is_not_confirmed_until_its_record_can_be_saved() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("ses_one");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("session.json"), b"{}").unwrap();
+    // An existing non-directory at the answer store makes publication fail,
+    // even when the test runs as a user who can bypass ordinary mode bits.
+    let blocked = folder.join("ask-replies");
+    std::fs::write(&blocked, b"blocked").unwrap();
+    let asks = LiveAsks::start_with(Some(temp.path().into()));
+    let turn = asks.for_turn("ses_one".into(), "turn_1".into());
+    let mut pending = asks.pending();
+    let waiting = tokio::spawn(async move { turn.permission(permission("same_id")).await });
+    let key = tokio::time::timeout(
+        Duration::from_secs(1),
+        pending.wait_for(|asks| !asks.is_empty()),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .keys()
+    .next()
+    .unwrap()
+    .clone();
+    assert!(
+        asks.reply(key.clone(), Reply::Permission(Decision::Once))
+            .await
+            .is_err()
+    );
+    assert!(pending.borrow().contains_key(&key));
+    assert!(!waiting.is_finished());
+    std::fs::remove_file(blocked).unwrap();
+    asks.reply(key, Reply::Permission(Decision::Once))
+        .await
+        .unwrap();
+    assert_eq!(waiting.await.unwrap().unwrap(), Decision::Once);
+}

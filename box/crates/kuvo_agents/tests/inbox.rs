@@ -248,6 +248,7 @@ impl ActiveTurn for StandTurn {
             thread: "native".into(),
             turn: "turn".into(),
             message: prompt.id.clone(),
+            holder: None,
         })
     }
 
@@ -271,6 +272,7 @@ impl ActiveTurn for StandTurn {
                     thread: "native".into(),
                     turn: "turn".into(),
                     message: prompt.id,
+                    holder: None,
                 }),
                 Steering::TurnsAway | Steering::Never => Steer::Declined,
             })

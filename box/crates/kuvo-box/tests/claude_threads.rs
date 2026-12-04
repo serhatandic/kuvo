@@ -571,6 +571,7 @@ fn prompt(id: &str, text: &str) -> Prompt {
         text: text.into(),
         files: Vec::new(),
         synthetic: false,
+        card_answer: None,
     }
 }
 

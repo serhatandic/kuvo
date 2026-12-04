@@ -456,6 +456,83 @@ impl SessionRuns {
         self.events.subscribe()
     }
 
+    /// Native forms take a reply; Codex asynchronous question cards take
+    /// an ordinary user message. Keep that message in the existing durable
+    /// line, using the card's ID so both a retry and a rollback send it once.
+    pub async fn reply_question(
+        &self,
+        key: AskKey,
+        answer: crate::session::Answer,
+    ) -> io::Result<()> {
+        use crate::session::{Answer, CardAnswer};
+        if matches!(answer, Answer::Queued { .. }) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let ask = {
+            let pending = self.asks.pending();
+            let current = pending.borrow();
+            match current.get(&key).map(|found| &found.ask) {
+                Some(Ask::Question(ask)) => ask.clone(),
+                _ => return Err(ErrorKind::NotFound.into()),
+            }
+        };
+        let words = key.answer_message().and_then(|message| {
+            let text = crate::codex::question_answer_text(&ask, &answer)?;
+            Some((message, text))
+        });
+        let Some((message, text)) = words else {
+            return self.asks.reply(key, AskReply::Question(answer)).await;
+        };
+        if self
+            .asks
+            .saved_reply(key.clone(), Ask::Question(ask))
+            .await?
+            .is_some()
+        {
+            return Err(io::Error::new(
+                ErrorKind::AlreadyExists,
+                "That question was answered already.",
+            ));
+        }
+        let mut input = Input::new(message.clone(), text, vec![], Delivery::Steer);
+        let kind = match answer {
+            Answer::Submitted(_) => CardAnswer::Submitted,
+            Answer::Dismissed { reason: Some(_) } => CardAnswer::Dismissed,
+            Answer::Dismissed { reason: None } => CardAnswer::DismissedWithoutReason,
+            Answer::Queued { .. } => return Err(ErrorKind::InvalidInput.into()),
+        };
+        input.card_answer = Some(kind);
+        input.metadata = Some(
+            serde_json::json!({"kuvo":{"note":"askAnswer"}})
+                .as_object()
+                .expect("object")
+                .clone(),
+        );
+        // An answer wakes the waiting turn even if the resident is replaced
+        // before it can hand the message over. Use the same receipt as Send Now.
+        input.send_now = true;
+        self.prompt(key.session.clone(), input, None).await?;
+        // The line is durable now, even if the adapter has already cancelled
+        // the card or the resident is making way. The marker is only for
+        // suppressing a duplicate card; the line and its receipt own delivery.
+        if let Err(error) = self
+            .asks
+            .reply(
+                key,
+                AskReply::Question(Answer::Queued {
+                    message,
+                    dismissed: kind != CardAnswer::Submitted,
+                }),
+            )
+            .await
+            && error.kind() != ErrorKind::NotFound
+            && error.kind() != ErrorKind::BrokenPipe
+        {
+            eprintln!("Kuvo could not mark a queued answer: {error}");
+        }
+        Ok(())
+    }
+
     pub async fn reply_permission(
         &self,
         key: AskKey,
@@ -545,7 +622,10 @@ impl SessionRuns {
         handoff: Option<String>,
     ) -> io::Result<()> {
         kuvo_telemetry::origins::arrived(&input.id);
-        if input.synthetic.is_none() && self.running().contains(&session) {
+        if input.synthetic.is_none()
+            && input.card_answer.is_none()
+            && self.running().contains(&session)
+        {
             use kuvo_telemetry::catalog::{Feature, FeatureUsed};
             let feature = match input.delivery {
                 crate::inbox::Delivery::Steer => Feature::MessageSteered,

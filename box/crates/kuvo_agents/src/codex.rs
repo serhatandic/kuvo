@@ -44,6 +44,41 @@ use server::Shared;
 pub(crate) use asks::elicitation_form;
 pub(crate) use program::{codex_home, fingerprint};
 
+/// The words Codex hears from an asynchronous card (as distinct from its
+/// synchronous requestUserInput RPC). The ordinary message line owns them.
+pub(crate) fn question_answer_text(
+    ask: &crate::session::QuestionAsk,
+    answer: &crate::session::Answer,
+) -> Option<String> {
+    use crate::session::Answer;
+    match answer {
+        Answer::Submitted(values) if ask.fields.len() > 1 => Some(
+            ask.fields
+                .iter()
+                .map(|field| {
+                    format!(
+                        "{}\n{}",
+                        field.description.as_deref().unwrap_or_default(),
+                        thread::field_text(values.get(&field.key))
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+        ),
+        Answer::Submitted(values) => Some(thread::field_text(
+            ask.fields.first().and_then(|field| values.get(&field.key)),
+        )),
+        Answer::Dismissed {
+            reason: Some(reason),
+        } => Some(reason.clone()),
+        Answer::Dismissed { reason: None } => Some(
+            "The user dismissed this question without answering it. Don't wait for an answer."
+                .into(),
+        ),
+        _ => None,
+    }
+}
+
 /// A reply of Codex's kept from before its directives in its words were read (an older bridge
 /// kept them as words), as it reads now; any other row as it is. Each row is read so as it's
 /// read, a page at a time: a long conversation's history is never searched for them.
