@@ -97,6 +97,8 @@ pub struct Stream {
 #[derive(Clone)]
 pub struct Closer(Arc<dyn Fn() + Send + Sync>);
 
+pub(crate) type WeakCloser = std::sync::Weak<dyn Fn() + Send + Sync>;
+
 impl Closer {
     pub fn new(close: impl Fn() + Send + Sync + 'static) -> Closer {
         Closer(Arc::new(close))
@@ -109,6 +111,10 @@ impl Closer {
 
     pub fn close(&self) {
         (self.0)()
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakCloser {
+        Arc::downgrade(&self.0)
     }
 }
 
@@ -203,6 +209,12 @@ pub trait Transport: Send + Sync {
     /// How another of your computers' boxes is reached from where this one is, by its key
     /// (`kuvo/computers`): none where this client can't reach it yet.
     fn peer(&self, _key: &str) -> Option<std::sync::Arc<dyn Transport>> {
+        None
+    }
+
+    /// A stable transport for an owner, including one not yet reachable. Collections
+    /// can supply it before their computers list arrives.
+    fn owner_peer(&self, _key: &str, _name: &str) -> Option<std::sync::Arc<dyn Transport>> {
         None
     }
 

@@ -41,6 +41,7 @@ struct State {
     before_the_line: bool,
     restarts: usize,
     session_info: Option<(u16, Value)>,
+    blocked_watch: Option<(Sender<()>, Receiver<()>)>,
 }
 
 #[derive(Clone, Default)]
@@ -122,6 +123,12 @@ impl Transport for StandIn {
                 json(200, json!({ "data": state.messages.iter().rev().cloned().collect::<Vec<_>>() }))
             }
             ("POST", "kuvo/line/watch") => {
+                if let Some((started, release)) = state.blocked_watch.take() {
+                    drop(state);
+                    started.send(()).unwrap();
+                    let _ = release.recv();
+                    return json(404, json!({"fresh": true, "message": "Open the line again."}));
+                }
                 let body = request.body.clone().unwrap_or_default();
                 if body["line"].as_str() != Some(state.line.as_str()) {
                     return json(404, json!({ "fresh": true, "message": "Open the line again." }));
@@ -205,8 +212,20 @@ impl Transport for StandIn {
             let _ = live.send(format!("{}\n", json!({ "t": name, "d": { "sessions": sessions, "bots": 0, "queue": 0 } })).into_bytes());
         }
         state.live = Some(live);
-        hold(Closer::nothing());
-        Ok(Stream { status: 200, content_type: Some("application/x-ndjson".into()), reader: Box::new(BufReader::new(Pipe(receiver, Vec::new()))), closer: Closer::nothing() })
+        let opening = state.opened.len();
+        drop(state);
+        let box_ = self.clone();
+        let closer = Closer::new(move || {
+            let mut state = box_.state();
+            if state.opened.len() == opening {
+                state.live = None;
+            }
+        });
+        if !hold(closer.clone()) {
+            closer.close();
+            return Err(Error::Unreachable("Closed".into()));
+        }
+        Ok(Stream { status: 200, content_type: Some("application/x-ndjson".into()), reader: Box::new(BufReader::new(Pipe(receiver, Vec::new()))), closer })
     }
 
     fn streams(&self) -> bool {
@@ -552,4 +571,98 @@ fn the_desktop_reads_and_resumes_a_real_residents_line() {
         kuvo_box::follow::Followed::Failed(Error::Refused(refusal)) if refusal.status == 404
     ));
     assert!(client.line().heard_within(Duration::from_secs(10)));
+}
+
+/// The local transport supplies a stand-in peer without involving the network.
+#[derive(Default)]
+struct PeerRoutes(Mutex<Option<Arc<StandIn>>>);
+
+impl Transport for PeerRoutes {
+    fn send(&self, _: &Request) -> kuvo_box::Result<Response> { Err(Error::Unreachable("Not used".into())) }
+    fn open(&self, _: &Request, _: &dyn Fn(Closer) -> bool) -> kuvo_box::Result<Stream> { Err(Error::Unreachable("Not used".into())) }
+    fn streams(&self) -> bool { true }
+    fn describe(&self) -> String { "MacBook".into() }
+    fn peer(&self, key: &str) -> Option<Arc<dyn Transport>> {
+        (key == "mini").then(|| self.0.lock().unwrap().clone()).flatten().map(|peer| peer as Arc<dyn Transport>)
+    }
+}
+
+fn until(what: &str, check: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !check() {
+        assert!(std::time::Instant::now() < deadline, "waiting for {what}");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn bot_and_sidebar_watches_share_the_line_and_keep_receiving_after_relink() {
+    use kuvo_box::areas::Computer;
+    use kuvo_box::boxes::{Boxes, Options};
+    use kuvo_box::follow::Followed;
+    use kuvo_box::link::{MemoryKeeper, stand_in::Relay};
+
+    let routes = Arc::new(PeerRoutes::default());
+    let boxes = Boxes::new(Options {
+        nearest: Some(routes.clone()), keeper: Arc::new(MemoryKeeper::default()),
+        dial: Relay::new().dial(), name: "MacBook".into(), app: "test".into(),
+        kept: None, timing: Default::default(),
+    });
+    let computer = |address: &str| Computer { key: "mini".into(), name: "Mac mini".into(), address: Some(address.into()), ..Default::default() };
+    let bot = boxes.nearest().unwrap().peer_for_owner("mini", "Mac mini");
+    let line = bot.line();
+    line.set_timing(LineTiming { retry_after: Duration::from_millis(5), most: Duration::from_millis(5), ..Default::default() });
+    let first = Arc::new(StandIn::default());
+    *routes.0.lock().unwrap() = Some(first.clone());
+    boxes.take(&[computer("first")], true);
+    let direct = boxes.client("mini").unwrap();
+    let sidebar = direct.follow_waiting();
+    until("sidebar's topic", || first.state().names.contains_key("kuvo/setup/waiting/counts/events"));
+    let activity = bot.follow_session_background(SESSION);
+    until("bot's topic", || first.state().names.contains_key("kuvo/work/background/ses_1/events"));
+    assert_eq!(first.opened().len(), 1, "both views should watch a single event stream");
+
+    // While the old line's watch update is in flight, replace the connection.
+    let (started, on_started) = channel();
+    let (release, on_release) = channel();
+    first.state().blocked_watch = Some((started, on_release));
+    let usage = direct.follow_usage();
+    on_started.recv_timeout(Duration::from_secs(5)).expect("the old line's watch POST");
+    *routes.0.lock().unwrap() = None;
+    boxes.take(&[computer("unlinked")], true);
+    assert!(first.state().live.is_none(), "the old event stream was closed");
+    let second = Arc::new(StandIn::default());
+    *routes.0.lock().unwrap() = Some(second.clone());
+    boxes.take(&[computer("second")], true);
+    until("both topics on the replacement", || {
+        let state = second.state();
+        state.names.contains_key("kuvo/setup/waiting/counts/events") && state.names.contains_key("kuvo/work/background/ses_1/events")
+    });
+    // Wait for an event actually delivered on the replacement, not merely its open request.
+    second.push("kuvo/setup/waiting/counts/events", json!({"sessions": 3, "bots": 0, "queue": 0}));
+    until("the replacement stream is live", || {
+        matches!(sidebar.updates().try_recv(), Ok(Followed::Now(waiting)) if waiting.sessions == 3)
+    });
+    // The old POST's failure must not close the replacement stream. Adding a fourth
+    // topic forces its response to be processed before this topic is received.
+    release.send(()).unwrap();
+    let computers = direct.follow_computers();
+    until("the fourth topic", || second.state().names.contains_key("kuvo/computers/events"));
+    second.push("kuvo/setup/waiting/counts/events", json!({"sessions": 7, "bots": 0, "queue": 0}));
+    second.push("kuvo/work/background/ses_1/events", json!({
+        "commands": [{"id": "cmd_1", "command": "run tests", "started": 1}]
+    }));
+    until("new bot activity", || !activity.updates().is_empty());
+    let Followed::Now(background) = activity.updates().try_recv().unwrap() else { panic!("activity from replacement") };
+    assert_eq!(background.commands.iter().map(|command| command.command.as_str()).collect::<Vec<_>>(), ["run tests"]);
+    until("new sidebar count", || {
+        matches!(sidebar.updates().try_recv(), Ok(Followed::Now(waiting)) if waiting.sessions == 7)
+    });
+    assert_eq!(second.opened().len(), 1);
+    activity.stop();
+    sidebar.stop();
+    usage.stop();
+    computers.stop();
+    boxes.take(&[], true);
+    assert!(second.state().live.is_none(), "removal closes the line as well");
 }

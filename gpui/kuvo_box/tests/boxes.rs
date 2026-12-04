@@ -35,6 +35,7 @@ struct StandInBox {
     lines: Mutex<Option<Receiver<String>>>,
     /// Whether its `kuvo/info` fails now (a slow or busy box), while its line goes on.
     info_fails: std::sync::atomic::AtomicBool,
+    blocked_read: Mutex<Option<(Sender<()>, Receiver<()>)>>,
 }
 
 struct Lines(Receiver<String>, Vec<u8>);
@@ -80,6 +81,14 @@ impl Transport for StandInBox {
                 None => json(404, json!({})),
             },
             ("GET", "whoami") => json(200, json!({ "name": self.name })),
+            ("GET", "blocked-read") => {
+                let blocked = self.blocked_read.lock().unwrap().take();
+                if let Some((started, release)) = blocked {
+                    started.send(()).unwrap();
+                    let _ = release.recv();
+                }
+                json(200, json!({ "name": self.name }))
+            },
             _ => json(404, json!({})),
         }
     }
@@ -665,10 +674,19 @@ fn a_computer_dropped_later_is_let_go_and_its_session_ended() {
     boxes.read_list().unwrap();
     assert!(boxes.client(&devbox).is_none() && boxes.client_made(&devbox).is_none());
     assert!(!reach(&boxes).iter().any(|(name, _)| name == "devbox"));
-    // Its session was ended there, not left open: devbox sees a new hello only if asked again.
+    // Its session was ended and a held view must not dial the removed computer again.
     let hellos = setup.devbox.1.hellos().len();
-    let _ = held.get::<Value>("whoami");
-    assert_eq!(setup.devbox.1.hellos().len(), hellos + 1, "the session it had was closed");
+    assert!(held.get::<Value>("whoami").is_err());
+    assert_eq!(setup.devbox.1.hellos().len(), hellos, "the removed computer was not dialed");
+    // Adding it back starts a new membership; a removed view cannot regain its route.
+    *setup.macbook.computers.lock().unwrap() = setup.list();
+    boxes.read_list().unwrap();
+    boxes.settle();
+    let added = boxes.client(&devbox).unwrap();
+    assert_ne!(boxes.client_made(&devbox), before);
+    assert!(!held.same_connection(&added));
+    assert!(held.get::<Value>("whoami").is_err());
+    assert_eq!(added.get::<Value>("whoami").unwrap()["name"], "devbox");
 }
 
 #[test]
@@ -740,4 +758,93 @@ fn the_list_taken_again_while_a_message_goes_keeps_the_computers_client_and_sess
     held.get::<Value>("whoami").unwrap();
     assert_eq!(boxes.client_made(&devbox), before, "the same client");
     assert_eq!(setup.devbox.1.hellos().len(), hellos, "on the same session");
+}
+
+#[test]
+fn bot_and_direct_views_share_one_event_line_even_before_the_peer_is_listed() {
+    let setup = Setup::new();
+    let boxes = setup.boxes();
+    let key = setup.mini.1.key_text();
+    let bot = boxes.nearest().unwrap().peer_for_owner(&key, "Mac mini");
+    let line = bot.line();
+    boxes.read_list().unwrap();
+    boxes.settle();
+    let direct = boxes.client(&key).unwrap();
+    assert_eq!(bot.get::<Value>("whoami").unwrap()["name"], "Mac mini");
+    assert!(Arc::ptr_eq(&line, &direct.line()), "both watches must use the same event line");
+    assert!(Arc::ptr_eq(&line, &direct.peer_for_owner(&key, "Mac mini").line()));
+}
+
+#[test]
+fn a_view_keeps_its_transport_when_a_list_temporarily_has_no_peer_address() {
+    let setup = Setup::new();
+    let boxes = setup.boxes();
+    boxes.read_list().unwrap();
+    boxes.settle();
+    let key = named(&boxes, "Mac mini");
+    let direct = boxes.client(&key).unwrap();
+    let made = boxes.client_made(&key);
+    let line = direct.line();
+    assert_eq!(direct.get::<Value>("whoami").unwrap()["name"], "Mac mini");
+    let mut list = setup.list();
+    list["computers"][1].as_object_mut().unwrap().remove("address");
+    *setup.macbook.computers.lock().unwrap() = list;
+    boxes.read_list().unwrap();
+    assert!(direct.get::<Value>("whoami").is_err(), "the old route must not be used");
+    assert_eq!(boxes.client_made(&key), made, "the workspace must not be discarded");
+    *setup.macbook.computers.lock().unwrap() = setup.list();
+    boxes.read_list().unwrap();
+    boxes.settle();
+    assert_eq!(direct.get::<Value>("whoami").unwrap()["name"], "Mac mini");
+    assert_eq!(boxes.client_made(&key), made);
+    assert!(Arc::ptr_eq(&line, &boxes.client(&key).unwrap().line()));
+}
+
+#[test]
+fn removing_a_computer_ends_an_outstanding_read_without_redialing_it() {
+    let setup = Setup::new();
+    let boxes = setup.boxes();
+    boxes.read_list().unwrap();
+    boxes.settle();
+    let key = named(&boxes, "devbox");
+    let view = boxes.client(&key).unwrap();
+    let (started, on_started) = channel();
+    let (release, on_release) = channel();
+    *setup.devbox.0.blocked_read.lock().unwrap() = Some((started, on_release));
+    let reading = std::thread::spawn(move || view.get::<Value>("blocked-read"));
+    on_started.recv_timeout(Duration::from_secs(5)).expect("the view asked the peer");
+    let hellos = setup.devbox.1.hellos().len();
+    let mut list = setup.list();
+    list["computers"].as_array_mut().unwrap().remove(2);
+    *setup.macbook.computers.lock().unwrap() = list;
+    boxes.read_list().unwrap();
+    release.send(()).unwrap();
+    assert!(reading.join().unwrap().is_err(), "the old route must not retry after removal");
+    assert_eq!(setup.devbox.1.hellos().len(), hellos);
+}
+
+#[test]
+fn an_owner_view_can_still_read_setup_facts_when_its_peer_is_unlinked_and_no_box_is_local() {
+    let setup = Setup::new();
+    let keeper = Arc::new(MemoryKeeper::default());
+    let identity = keys::identity(&*keeper).unwrap();
+    setup.mini.1.pair(identity.public());
+    setup.devbox.1.pair(identity.public());
+    let boxes = Boxes::new(Options {
+        nearest: None, keeper, dial: setup.relay.dial(), name: "Client".into(),
+        app: "test".into(), kept: None, timing: Setup::timing(),
+    });
+    let mut list = setup.list();
+    list["computers"].as_array_mut().unwrap().remove(0);
+    let computers: kuvo_box::areas::Computers = serde_json::from_value(list).unwrap();
+    boxes.take(&computers.computers, false);
+    boxes.settle();
+    let origin = boxes.client(&setup.mini.1.key_text()).unwrap();
+    let owner = origin.peer_for_owner(&setup.devbox.1.key_text(), "devbox");
+    let mut without_route = computers.computers;
+    without_route[1].address = None;
+    boxes.take(&without_route, false);
+    assert!(owner.get::<Value>("whoami").is_err());
+    let reader = owner.transport().setup_client().expect("a setup reader");
+    assert_eq!(reader.get::<Value>("whoami").unwrap()["name"], "Mac mini");
 }
