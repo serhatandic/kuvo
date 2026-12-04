@@ -191,7 +191,12 @@ impl RunningTurn {
     }
 
     pub async fn steer(&self, prompt: Prompt, number: u64) -> io::Result<Steer> {
-        self.active(number).await?.steer(prompt).await
+        // Selecting an already-ended turn cannot have sent anything to
+        // the agent. Only errors from the adapter call are ambiguous.
+        let Ok(turn) = self.active(number).await else {
+            return Ok(Steer::Declined);
+        };
+        turn.steer(prompt).await
     }
 
     pub async fn steer_receipt(&self, prompt: &Prompt, number: u64) -> Option<SteerReceipt> {
