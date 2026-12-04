@@ -2695,6 +2695,11 @@ impl Workspace {
                 });
                 cx.notify();
             }
+            // Its model's Sign In (or Install, Add Key): the accounts of the computer it runs on.
+            ComposerEvent::Accounts { session } => {
+                let computer = self.listing.computer_of(session).map(|on| on.id.clone()).or_else(|| self.started_on.get(session).cloned()).unwrap_or_default();
+                self.show_setting(&crate::settings::box_key(&computer, "accounts"), window, cx);
+            }
             // (A group chat's composer is its chat's; what's on its way, its conversation's.)
             ComposerEvent::Wrote | ComposerEvent::Outgoing => {}
         }

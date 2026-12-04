@@ -836,6 +836,8 @@ const SCREENS: &[Screen] = &[
     // Projects header's menu and Mark as Read in a project's; a refused send, folded and whole.
     Screen { slug: "bell5382-kept", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5382_kept) },
     Screen { slug: "bell5534-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5534_states) },
+    Screen { slug: "chip5533-unavailable", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_unavailable) },
+    Screen { slug: "chip5533-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_picker) },
     Screen { slug: "queue5261-note-hover", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item_activity) },
     Screen { slug: "queue5261-note-editing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue5261_note_editing) },
     Screen { slug: "queue5261-note-delete", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue5261_note_delete) },
@@ -2148,6 +2150,23 @@ fn bell5534_states(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Wor
     })).expect("told");
     notifier.update(cx, |notifier, cx| notifier.take_setup(told, Some(client), cx));
     w.toggle_notifications(cx);
+}
+
+/// Mira's conversation on a computer where Claude Code isn't signed in (#5533): its chip says so.
+fn chip5533_unavailable(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.show_area(Area::Bots, window, cx);
+    workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx);
+    if let Some((_, view)) = workspace.bot_chat() {
+        view.read(cx).composer().clone().update(cx, |composer, cx| composer.read_at_once(cx));
+    }
+}
+
+/// The same, its picker open: why over the models that run, with Sign In.
+fn chip5533_picker(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    chip5533_unavailable(workspace, window, cx);
+    if let Some((_, view)) = workspace.bot_chat() {
+        view.read(cx).composer().clone().update(cx, |composer, cx| composer.open_model_picker(window, cx));
+    }
 }
 
 /// A note written again in its place (#5261).
@@ -4218,6 +4237,12 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug == "bell5382-kept" {
                 stand_in.keep_bell(bell5382_rows());
+            }
+            if screen.slug.starts_with("chip5533") {
+                stand_in.set_model_state("ses_mira", serde_json::json!({
+                    "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": "signIn",
+                    "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": "opus needs a sign-in to Claude Code: sign in, or choose another model.",
+                    "action": { "do": "signIn", "label": "Sign In", "help": "Sign in to Claude Code" } }));
             }
             if screen.slug == "sidebar5386-unread-hidden" {
                 use kuvo_box::transport::Transport as _;
