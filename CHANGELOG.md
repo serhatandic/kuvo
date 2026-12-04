@@ -17,6 +17,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Open conversations and their side panels keep their connection to the right computer when its connection changes, without needing to open the conversation again.
 - Large Work Queues no longer rewrite the whole item file to save or copy one change. Existing queues upgrade automatically after the release is confirmed.
 - Custom Auto model lists are gone. Conversations that used one now use the coding agent’s default model.
+- Answers to an agent’s questions and approvals are kept before they are confirmed, so a restart or an update does not ask for the same answer again.
 
 - When a computer no longer has a sent draft’s receipt, the warning names that computer (“This Mac no longer has this draft’s receipt…”) instead of saying “the Box”.
 - An integration’s sheet shows each computer and where its sign-in stands, with Sign In, Try Again and Sign Out on each row and Sign In on All going through your computers one after another, skipping any that are away or need an update. A computer that comes back asks to be signed in, with Later to leave it. A link of your own is named as the server names itself, shows its host and icon, can be renamed, and is removed from this computer only or from all.

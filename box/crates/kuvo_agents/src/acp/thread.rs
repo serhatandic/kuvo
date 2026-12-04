@@ -1566,7 +1566,7 @@ impl Actor {
                         match sink.question(ask).await {
                             Ok(Answer::Submitted(values)) => OwnAnswer::Answered(values),
                             Ok(Answer::Dismissed { reason }) => OwnAnswer::Declined(reason),
-                            Err(_) => OwnAnswer::Declined(None),
+                            Ok(Answer::Queued { .. }) | Err(_) => OwnAnswer::Declined(None),
                         }
                     }
                     (OwnRequest::ExitPlan { plan }, Some(sink)) => {
@@ -1693,7 +1693,7 @@ impl Actor {
                     Ok(Answer::Dismissed { reason }) => {
                         (cancelled(), reason.map(|words| (call_id, words)))
                     }
-                    Err(_) => (cancelled(), None),
+                    Ok(Answer::Queued { .. }) | Err(_) => (cancelled(), None),
                 };
                 Settled::Asked {
                     process,

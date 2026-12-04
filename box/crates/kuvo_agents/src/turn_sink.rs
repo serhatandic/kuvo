@@ -234,10 +234,43 @@ impl AskSink for AskPort {
             if self.asks.is_ended() {
                 return Ok(Decision::Reject);
             }
-            if let Some(decision) = self.policy.permission(&ask).await? {
-                let decision = if self.asks.is_ended() { Decision::Reject } else { decision };
-                crate::turn_facts::decided(self.asks.session(), decision, false);
-                return Ok(decision);
+            match self.asks.replay_permission(&ask).await {
+                Ok(Some(decision)) => {
+                    // The saved permission was checked before it was accepted. A
+                    // current explicit block still takes precedence on recovery.
+                    if decision == Decision::Reject || self.asks.is_ended() {
+                        return Ok(Decision::Reject);
+                    }
+                    let card = self.policy.card(ask).await?;
+                    match self.policy.verify_reply(&card).await {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                            return Ok(Decision::Reject);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                    if self.asks.is_ended() {
+                        return Ok(Decision::Reject);
+                    }
+                    if decision == Decision::Always {
+                        self.policy.remember(&card);
+                    }
+                    return Ok(decision);
+                }
+                Ok(None) => {
+                    if let Some(decision) = self.policy.permission(&ask).await? {
+                        let decision = if self.asks.is_ended() {
+                            Decision::Reject
+                        } else {
+                            decision
+                        };
+                        crate::turn_facts::decided(self.asks.session(), decision, false);
+                        return Ok(decision);
+                    }
+                }
+                // An unreadable answer must not silently become an automatic
+                // decision. Keep the ask waiting without overwriting its record.
+                Err(_) => {}
             }
             let ask = self.policy.card(ask).await?;
             let asked = std::time::Instant::now();

@@ -240,6 +240,31 @@ impl Kept {
         })
     }
 
+    /// A settled ask is no longer news that has been told. If the same native
+    /// request genuinely returns (for instance on a rollback to an older
+    /// resident), its starter must hear of it again.
+    pub fn forget_ask(&self, session: &str, ask: &str) {
+        self.locked(".wakes.lock-asks", || {
+            self.change_told(
+                |told| {
+                    let Some(row) = told["sessions"].get_mut(session) else {
+                        return;
+                    };
+                    let Ok(mut its) = serde_json::from_value::<SessionTold>(row.clone()) else {
+                        return;
+                    };
+                    its.asks.retain(|each| each != ask);
+                    its.ask_news.remove(ask);
+                    its.ask_news_pending.retain(|each| each != ask);
+                    its.ask_news_suppressed.retain(|each| each != ask);
+                    *row = json!(its);
+                },
+                None,
+                now(),
+            );
+        });
+    }
+
     /// Keep the id assigned to a news message for each of its specific asks. An old
     /// question's message can never stand for another pending ask.
     pub fn note_ask_news(&self, asks: impl Iterator<Item = AskLine>, message: &str) {
@@ -509,5 +534,21 @@ mod tests {
         assert_eq!(waiting.lines, ["[Session asks] per_one", "[Session asks] per_two"]);
         assert!(waiting.asks);
         assert_eq!(kept.session_told("ses_one").asks, ["per_one", "per_two"]);
+    }
+
+    #[test]
+    fn a_settled_ask_that_returns_is_told_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let kept = Kept::new(temp.path());
+        let asks = || {
+            vec![(
+                Some("frm_one".to_owned()),
+                "[Session asks] Where next?".to_owned(),
+            )]
+        };
+        assert!(kept.tell_asks("ses_one", "ses_bot", asks(), None));
+        kept.forget_ask("ses_one", "frm_one");
+        assert!(kept.tell_asks("ses_one", "ses_bot", asks(), None));
+        assert!(!kept.tell_asks("ses_one", "ses_bot", asks(), None));
     }
 }

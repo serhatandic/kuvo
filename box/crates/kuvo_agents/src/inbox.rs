@@ -1,7 +1,7 @@
 //! What waits to go to a coding agent, kept in the conversation's
 //! `agent.json` (`inbox`), and the rules for what goes next.
 
-use crate::session::{Prompt, PromptFile, SteerReceipt};
+use crate::session::{CardAnswer, Prompt, PromptFile, SteerReceipt};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
@@ -49,6 +49,8 @@ pub struct ReceiptFields {
     pub thread: String,
     pub turn: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<String>,
 }
 
 impl From<SteerReceipt> for ReceiptFields {
@@ -57,6 +59,7 @@ impl From<SteerReceipt> for ReceiptFields {
             thread: receipt.thread,
             turn: receipt.turn,
             message: receipt.message,
+            holder: receipt.holder,
         }
     }
 }
@@ -67,6 +70,7 @@ impl From<ReceiptFields> for SteerReceipt {
             thread: receipt.thread,
             turn: receipt.turn,
             message: receipt.message,
+            holder: receipt.holder,
         }
     }
 }
@@ -122,6 +126,8 @@ pub struct Input {
     pub metadata: Option<Map<String, Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub synthetic: Option<Synthetic>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_answer: Option<CardAnswer>,
     /// Kept for a resident that takes this one's place: it goes first there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
@@ -156,6 +162,7 @@ impl Input {
             start_state: None,
             metadata: None,
             synthetic: None,
+            card_answer: None,
             held: false,
             revision: 0,
             other: Map::new(),
@@ -245,6 +252,7 @@ impl Input {
             text: self.text.clone(),
             files: self.files.iter().filter_map(prompt_file).collect(),
             synthetic: self.synthetic.is_some(),
+            card_answer: self.card_answer,
         }
     }
 
@@ -262,6 +270,7 @@ impl Input {
             text,
             files,
             synthetic: self.synthetic.is_some(),
+            card_answer: self.card_answer,
         }
     }
 }
@@ -593,6 +602,7 @@ mod tests {
                 thread: "t".into(),
                 turn: "u".into(),
                 message: "b".into(),
+                holder: None,
             },
             order: None,
             unconfirmed: false,

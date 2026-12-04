@@ -1,7 +1,7 @@
 use super::protocol::{HoldKind, Output};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -24,6 +24,7 @@ pub(super) struct Journal {
     file: File,
     entries: VecDeque<Entry>,
     pending: BTreeMap<u64, Ask>,
+    settled: BTreeSet<String>,
     pub seq: u64,
     bytes: u64,
     limit: u64,
@@ -40,6 +41,7 @@ impl Journal {
             file,
             entries: VecDeque::new(),
             pending: BTreeMap::new(),
+            settled: BTreeSet::new(),
             seq: 0,
             bytes: 0,
             limit,
@@ -228,6 +230,7 @@ impl Journal {
             if let Some(previous) = self.find_id(&message["id"]) {
                 self.settle(previous);
             }
+            self.settled.remove(&message["id"].to_string());
             self.pending.insert(
                 self.seq,
                 Ask {
@@ -256,14 +259,21 @@ impl Journal {
         }
     }
 
-    pub(crate) fn acknowledge_answer(&mut self, line: &str) {
+    /// A response to a known, already-settled request is a duplicate. A
+    /// request ID may be reused by the native process; note_ask reopens it.
+    pub(crate) fn acknowledge_answer(&mut self, line: &str) -> bool {
         if self.kind == HoldKind::JsonRpc
             && let Ok(message) = serde_json::from_str::<Value>(line)
             && message.get("method").is_none()
-            && let Some(seq) = self.find_id(&message["id"])
+            && !message["id"].is_null()
         {
-            self.settle(seq);
+            if let Some(seq) = self.find_id(&message["id"]) {
+                self.settle(seq);
+            } else if self.settled.contains(&message["id"].to_string()) {
+                return false;
+            }
         }
+        true
     }
 
     fn find_id(&self, id: &Value) -> Option<u64> {
@@ -273,7 +283,9 @@ impl Journal {
     }
 
     fn settle(&mut self, seq: u64) {
-        self.pending.remove(&seq);
+        if let Some(ask) = self.pending.remove(&seq) {
+            self.settled.insert(ask.id.to_string());
+        }
         if let Some(entry) = seq
             .checked_sub(self.first())
             .and_then(|index| self.entries.get_mut(index as usize))
