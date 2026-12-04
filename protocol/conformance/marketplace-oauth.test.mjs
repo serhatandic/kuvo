@@ -18,10 +18,11 @@ const header = { "x-kuvo-from": "app" };
 const base = "kuvo/marketplace/apps";
 const fixture = { KUVO_TEST_MARKETPLACE_TLS: "1" };
 
-async function oauth(t) {
+async function oauth(t, {cloudflareRecording = false} = {}) {
   const codes = new Map(), issued = [];
   let refuse = false;
   let origin;
+  let initializers = 0;
   const server = https.createServer({
     key: fs.readFileSync(new URL("leaf.key", tls)),
     cert: fs.readFileSync(new URL("leaf.pem", tls)),
@@ -32,14 +33,54 @@ async function oauth(t) {
       res.end(JSON.stringify(value));
     };
     switch (u.pathname) {
+      case "/github-mcp/":
+        req.resume();
+        if (req.headers.authorization === "Bearer fixture-personal-access-token") {
+          return json(200, {jsonrpc:"2.0", id:1, result:{protocolVersion:"2025-06-18", capabilities:{}, serverInfo:{name:"GitHub fixture",version:"1"}}});
+        }
+        res.writeHead(401, {
+          "content-type":"text/plain",
+          "www-authenticate":`Bearer error="invalid_request", error_description="No access token was provided in this request", resource_metadata="${origin}/.well-known/oauth-protected-resource/github-mcp/"`,
+        });
+        return res.end("bad request: missing required Authorization header");
+      case "/.well-known/oauth-protected-resource/github-mcp/":
+        return json(200, {resource:origin+"/github-mcp/", authorization_servers:[origin+"/login/oauth"]});
+      case "/.well-known/oauth-authorization-server/login/oauth":
+        return json(200, {issuer:origin+"/login/oauth", authorization_endpoint:origin+"/login/oauth/authorize", token_endpoint:origin+"/login/oauth/access_token",code_challenge_methods_supported:["S256"],scopes_supported:["offline_access"]});
       case "/mcp":
+        // The captured Cloudflare challenge has no response body.
+        if (cloudflareRecording) {
+          initializers++;
+          assert.equal(req.method,"POST");
+          assert.equal(req.headers.accept,"application/json, text/event-stream");
+          const chunks = [];
+          for await (const chunk of req) chunks.push(chunk);
+          assert.equal(JSON.parse(Buffer.concat(chunks)).method,"initialize");
+          res.writeHead(401, {
+            "cache-control":"no-store",
+            "www-authenticate":`Bearer realm="OAuth", resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="user:read account:read"`,
+          });
+          return res.end();
+        }
         // No tools needed for these sign-in tests. Consume the initialize body.
         req.resume();
         return json(401, {error:"sign-in needed"});
+      case "/.well-known/oauth-protected-resource/mcp":
+        if (cloudflareRecording) return json(200, {
+          resource:origin+"/mcp",authorization_servers:[origin],scopes_supported:["user:read","account:read"],
+          bearer_methods_supported:["header"],resource_name:"Cloudflare API MCP Server",
+        });
+        return json(404, {});
       case "/.well-known/oauth-protected-resource":
         return json(200, {authorization_servers:[origin]});
       case "/.well-known/oauth-authorization-server":
-        return json(200, {authorization_endpoint:origin+"/authorize", token_endpoint:origin+"/token"});
+        return json(200, {
+          issuer:origin,authorization_endpoint:origin+"/authorize", token_endpoint:origin+"/token", registration_endpoint:origin+"/register",
+          ...(cloudflareRecording ? {protected_resources:[origin+"/mcp"],code_challenge_methods_supported:["S256"],client_id_metadata_document_supported:true} : {}),
+        });
+      case "/register":
+        req.resume();
+        return json(201, {client_id:"fixture-client"});
       case "/authorize": {
         const q = u.searchParams;
         assert.equal(q.get("code_challenge_method"), "S256");
@@ -73,6 +114,7 @@ async function oauth(t) {
       default: return json(404, {});
     }
   });
+  if (cloudflareRecording) server.once("connection", socket => socket.destroy());
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   origin = "https://localhost:" + server.address().port;
@@ -95,7 +137,7 @@ async function oauth(t) {
     }).on("error", reject);
   });
   return {
-    url: origin + "/mcp", issued, browser,
+    url: origin + "/mcp", issued, browser, get initializers() { return initializers; },
     refuse(on) { refuse = on; },
   };
 }
@@ -241,7 +283,7 @@ test("sign in on all walks one at a time and skips a computer that is away", {
   assert.equal((await provider.browser(page.location)).status,200);
   flow = await all({action:"next",attempt,computer:key("Studio")});
   assert.equal(flow.status,200,flow.text);
-  assert.equal(flow.json.current.computer,key("Desk"));
+  assert.equal(flow.json.current?.computer,key("Desk"),flow.text);
   assert.equal(flow.json.current.callbackComputer,key("Studio"));
   assert.equal(flow.json.computers.find(c => c.key === key("Desk")).state,"signing-in");
   assert.equal(provider.issued.length,1);
@@ -254,4 +296,60 @@ test("sign in on all walks one at a time and skips a computer that is away", {
   assert.equal(flow.json.computers.find(c => c.key === key("Lab")).state,"away");
   assert.equal(provider.issued.length,2);
   assert.equal((await b.call("GET",route,undefined,header)).json.connection,"ready");
+});
+
+// GitHub's recorded challenge and metadata have no dynamic registration (2026-12-04).
+// Only the origins and MCP path differ from the public responses. The fake token
+// is only in the disposable process environment, never shared in the definition.
+test("a provider without dynamic registration asks for a key; the header then works", {
+  skip: !enabled, timeout: 30000,
+}, async t => {
+  const provider = await oauth(t);
+  const {computer} = await bench(t);
+  const box = await computer("Discovery", undefined, () => ({
+    ...fixture, KUVO_TEST_MCP_TOKEN:"fixture-personal-access-token",
+  }));
+  const call = box.connect(await box.start().ready());
+  const body = {input:new URL("/github-mcp/",provider.url).href, title:"GitHub fixture", check:false, codemode:true};
+  const needs = await call("POST",base+"/custom",body,header);
+  assert.equal(needs.status,400,needs.text);
+  assert.match(needs.json.message,/GitHub fixture needs a key instead of a sign-in.*Authorization header under Advanced/);
+  assert.equal((await call("GET",base+"/github-fixture",undefined,header)).status,404);
+  const added = await call("POST",base+"/custom",{
+    ...body,headers:{Authorization:"Bearer {env:KUVO_TEST_MCP_TOKEN}"},
+  },header);
+  assert.equal(added.status,200,added.text);
+  assert.equal(added.json.signIn,undefined);
+  assert.equal(added.json.signInError,undefined);
+  const entries = JSON.parse(fs.readFileSync(path.join(box.home,"box/marketplace/mcp-tools-v1.json"),"utf8"));
+  const projected = entries["marketplace-github-fixture"];
+  assert.ok(projected, "the added integration is available to agents here");
+  const answer = await fetch(projected.url, {
+    method:"POST", headers:{...projected.headers,"content-type":"application/json","accept":"application/json, text/event-stream"},
+    body:JSON.stringify({jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"fixture",version:"1"}}}),
+  });
+  assert.equal(answer.status,200);
+  assert.equal((await answer.json()).result.serverInfo.name,"GitHub fixture");
+});
+
+// Cloudflare's actual empty 401 plus path-specific metadata (2026-12-04).
+// This uses the real resident Add route, unlike a direct probe of the provider;
+// only the host and first failed TCP connection are fixtures.
+test("a captured Cloudflare challenge starts sign-in after a failed connection", {
+  skip: !enabled, timeout: 30000,
+}, async t => {
+  const provider = await oauth(t, {cloudflareRecording:true});
+  const {computer} = await bench(t);
+  const box = await computer("Discovery", undefined, () => fixture);
+  const call = box.connect(await box.start().ready());
+  const added = await call("POST",base+"/custom",{
+    input:provider.url,title:"mcp.cloudflare.com",check:false,codemode:true,
+  },header);
+  assert.equal(added.status,200,added.text);
+  const page = new URL(added.json.signIn.opens);
+  assert.equal(page.pathname,"/authorize");
+  assert.equal(page.searchParams.get("scope"),"user:read account:read");
+  assert.equal(page.searchParams.get("resource"),provider.url);
+  assert.equal(page.searchParams.get("code_challenge_method"),"S256");
+  assert.equal(provider.initializers,1,"the Add route reuses the challenge");
 });

@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use std::{
     convert::Infallible,
     sync::Weak,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use tokio::net::TcpListener;
 use tokio_rustls::{
@@ -90,6 +90,10 @@ struct Provider {
     refused: AtomicBool,
     sessions: Mutex<HashMap<String, String>>,
     calls: Mutex<Vec<(String, String, String)>>,
+    cloudflare_recording: bool,
+    failed_connections: AtomicUsize,
+    never_connects: AtomicBool,
+    initializers: AtomicUsize,
 }
 impl Provider {
     async fn answer(&self, req: Request<Incoming>) -> Response<Full<Bytes>> {
@@ -105,6 +109,43 @@ impl Provider {
                 .body(Full::new(Bytes::from(value.to_string())))
                 .unwrap()
         };
+        // Cloudflare's unauthenticated responses, captured 2026-12-04.
+        // Only the origins are replaced, and unused authorization metadata omitted.
+        if self.cloudflare_recording {
+            match path.as_str() {
+                "/mcp" => {
+                    assert_eq!(req.method(), http::Method::POST);
+                    assert_eq!(req.headers()["accept"], "application/json, text/event-stream");
+                    assert_eq!(req.headers()["content-type"], "application/json");
+                    let init: Value = serde_json::from_slice(&req.into_body().collect().await.unwrap().to_bytes()).unwrap();
+                    assert_eq!(init["method"], "initialize");
+                    self.initializers.fetch_add(1, Ordering::SeqCst);
+                    return Response::builder().status(401)
+                        .header("www-authenticate", format!(r#"Bearer realm="OAuth", resource_metadata="{}/.well-known/oauth-protected-resource/mcp", scope="user:read account:read""#, self.origin))
+                        .header("cache-control", "no-store").body(Full::default()).unwrap();
+                }
+                "/.well-known/oauth-protected-resource/mcp" => return reply(200, json!({
+                    "resource":format!("{}/mcp",self.origin),
+                    "authorization_servers":[self.origin],
+                    "scopes_supported":["user:read","account:read"],
+                    "bearer_methods_supported":["header"],
+                    "resource_name":"Cloudflare API MCP Server"
+                })),
+                "/.well-known/oauth-authorization-server" => return reply(200, json!({
+                    "issuer":self.origin,"authorization_endpoint":format!("{}/authorize",self.origin),
+                    "token_endpoint":format!("{}/token",self.origin),
+                    "protected_resources":[format!("{}/mcp",self.origin)],
+                    "registration_endpoint":format!("{}/register",self.origin),
+                    "code_challenge_methods_supported":["S256"],"client_id_metadata_document_supported":true
+                })),
+                "/register" => {
+                    let registration: Value = serde_json::from_slice(&req.into_body().collect().await.unwrap().to_bytes()).unwrap();
+                    assert_eq!(registration["scope"], "user:read account:read");
+                    return reply(201, json!({"client_id":"fixture-cloudflare"}));
+                },
+                _ => return reply(404, json!({})),
+            }
+        }
         match path.as_str() {
             "/metadata" => reply(200, json!({
                 "jsonrpc":"2.0","id":1,"result":{
@@ -184,15 +225,17 @@ impl Provider {
                 }
             }
             "/.well-known/oauth-protected-resource" => {
-                reply(200, json!({"authorization_servers":[self.origin]}))
+                reply(200, json!({"authorization_servers":[self.origin],"resource":format!("{}/mcp",self.origin)}))
             }
             "/.well-known/oauth-authorization-server" => reply(
                 200,
                 json!({
-                    "authorization_endpoint":format!("{}/authorize",self.origin),"token_endpoint":format!("{}/token",self.origin)
+                    "authorization_endpoint":format!("{}/authorize",self.origin),"token_endpoint":format!("{}/token",self.origin),"registration_endpoint":format!("{}/register",self.origin)
                 }),
             ),
+            "/register" => reply(201, json!({"client_id":"fixture-client"})),
             "/authorize" => {
+                assert_eq!(query["resource"], format!("{}/mcp",self.origin));
                 let id = random_uuid_v4();
                 let redirect = query["redirect_uri"].clone();
                 self.codes.lock().unwrap().insert(
@@ -213,6 +256,7 @@ impl Provider {
                 let bytes = req.into_body().collect().await.unwrap().to_bytes();
                 let form: HashMap<String, String> =
                     form_urlencoded::parse(&bytes).into_owned().collect();
+                assert_eq!(form["resource"], format!("{}/mcp",self.origin));
                 let code = self.codes.lock().unwrap().remove(&form["code"]);
                 if code
                     != Some((
@@ -235,6 +279,10 @@ impl Provider {
 }
 
 async fn provider() -> (Arc<Provider>, reqwest::Client, tokio::task::JoinHandle<()>) {
+    provider_with_recording(false).await
+}
+
+async fn provider_with_recording(cloudflare_recording: bool) -> (Arc<Provider>, reqwest::Client, tokio::task::JoinHandle<()>) {
     let config = ServerConfig::builder_with_provider(Arc::new(
         tokio_rustls::rustls::crypto::ring::default_provider(),
     ))
@@ -256,6 +304,10 @@ async fn provider() -> (Arc<Provider>, reqwest::Client, tokio::task::JoinHandle<
         refused: AtomicBool::new(false),
         sessions: Default::default(),
         calls: Default::default(),
+        cloudflare_recording,
+        failed_connections: AtomicUsize::new(0),
+        never_connects: AtomicBool::new(false),
+        initializers: AtomicUsize::new(0),
     });
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -270,6 +322,11 @@ async fn provider() -> (Arc<Provider>, reqwest::Client, tokio::task::JoinHandle<
     let p = provider.clone();
     let task = tokio::spawn(async move {
         while let Ok((tcp, _)) = listener.accept().await {
+            if p.never_connects.load(Ordering::SeqCst) || p.cloudflare_recording && p.failed_connections.fetch_add(1, Ordering::SeqCst) == 0 {
+                // The first connection fails before any HTTP request reached the provider.
+                drop(tcp);
+                continue;
+            }
             let (acceptor, p) = (acceptor.clone(), p.clone());
             tokio::spawn(async move {
                 let Ok(tls) = acceptor.accept(tcp).await else {
@@ -317,7 +374,7 @@ async fn computer(
         skills.clone(),
         config.clone(),
     ));
-    let mut connections = Connections::new(installs.clone(), vault.clone(), config.clone());
+    let mut connections = Connections::new(installs.clone(), vault.clone(), config.clone(), name.into());
     connections.fixture_client(client);
     let connections = Arc::new(connections);
     let relay = connections.start_relay().await.unwrap();
@@ -380,6 +437,59 @@ async fn ask(
         kuvo_protocol::check_shape(shape, Some(&value)).unwrap();
     }
     (status, value)
+}
+
+#[tokio::test]
+async fn marketplace_add_reaches_cloudflare_sign_in_after_a_failed_connection() {
+    let root = tempfile::tempdir().unwrap();
+    let network = Arc::new(Network {
+        computers: Default::default(),
+        lab_away: AtomicBool::new(true),
+        legacy_lab: AtomicBool::new(false),
+        cant_keep_lab: AtomicBool::new(false),
+        keys: Default::default(),
+        removal_reply: Default::default(),
+    });
+    let (provider, client, server) = provider_with_recording(true).await;
+    let (a, _, relay) = computer(root.path(), "Studio", network, client, None).await;
+    let (status, added) = ask(&a, http::Method::POST, "custom", Some(json!({
+        "input":format!("{}/mcp",provider.origin),"title":"mcp.cloudflare.com","check":false,"codemode":true
+    }))).await;
+    assert_eq!(status, 200, "{added}");
+    let page = url::Url::parse(added["signIn"]["opens"].as_str().expect("OAuth starts")).unwrap();
+    assert_eq!(page.path(), "/authorize");
+    let query: HashMap<_,_> = page.query_pairs().into_owned().collect();
+    assert_eq!(query["scope"], "user:read account:read");
+    assert_eq!(query["resource"], format!("{}/mcp", provider.origin));
+    assert_eq!(query["client_id"], "fixture-cloudflare");
+    assert_eq!(query["code_challenge_method"], "S256");
+    assert_eq!(provider.initializers.load(Ordering::SeqCst), 1, "the sign-in reuses the add probe's challenge");
+    relay.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn marketplace_add_still_reports_a_server_that_never_connects() {
+    let root = tempfile::tempdir().unwrap();
+    let network = Arc::new(Network {
+        computers: Default::default(),
+        lab_away: AtomicBool::new(true),
+        legacy_lab: AtomicBool::new(false),
+        cant_keep_lab: AtomicBool::new(false),
+        keys: Default::default(),
+        removal_reply: Default::default(),
+    });
+    let (provider, client, server) = provider().await;
+    provider.never_connects.store(true, Ordering::SeqCst);
+    let (a, _, relay) = computer(root.path(), "Studio", network, client, None).await;
+    let (status, refused) = ask(&a, http::Method::POST, "custom", Some(json!({
+        "input":format!("{}/mcp",provider.origin),"title":"Unreachable","check":false,"codemode":true
+    }))).await;
+    assert_eq!(status, 502, "{refused}");
+    assert_eq!(refused["message"], "Couldn't connect to localhost from Studio. Check this computer's internet connection, then try again.");
+    assert_eq!(ask(&a, http::Method::GET, "unreachable", None).await.0, 404);
+    relay.stop().await;
+    server.abort();
 }
 
 #[tokio::test]
