@@ -129,6 +129,7 @@ struct Restoring {
 struct BotChat {
     bot: String,
     session: String,
+    computer: Option<String>,
     view: Entity<ConversationView>,
 }
 
@@ -2322,11 +2323,15 @@ impl Workspace {
         }
         self.record(Nav::BotChat { bot: bot.to_owned() }, cx);
         self.in_bot_chat = true;
-        let client = self.bot_client(bot, session, cx);
-        let computer = self.elsewhere_bot(bot, cx).map(|there| there.computer_key);
-        let composer = self.composer_on(session, client, computer.clone(), window, cx);
-        if self.bot_chat.as_ref().is_none_or(|chat| chat.session != session) {
-            let (client, live) = (self.bot_client(bot, session, cx), self.live);
+        let (client, computer) = self.bot_client(bot, session, cx);
+        // Keep the owner's client for the lifetime of this chat: it resolves the current
+        // connection when the computer becomes reachable again, without rebuilding the view.
+        let client = self.bot_chat.as_ref()
+            .filter(|chat| chat.session == session && chat.computer == computer)
+            .map(|chat| chat.view.read(cx).client().clone()).unwrap_or(client);
+        let composer = self.composer_on(session, client.clone(), computer.clone(), window, cx);
+        if self.bot_chat.as_ref().is_none_or(|chat| chat.session != session || !chat.view.read(cx).client().same_connection(&client)) {
+            let live = self.live;
             let view = cx.new(|cx| ConversationView::new(client, &self.client, computer.as_deref(), session.to_owned(), composer.clone(), live, cx));
             self.wire_bars(&view, Some(bot.to_owned()), cx);
             self.wire_wakes(&view, session, cx);
@@ -2336,7 +2341,7 @@ impl Workspace {
             if !self.live {
                 self.read_conversation_at_once(&view, session, cx);
             }
-            self.bot_chat = Some(BotChat { bot: bot.to_owned(), session: session.to_owned(), view });
+            self.bot_chat = Some(BotChat { bot: bot.to_owned(), session: session.to_owned(), computer, view });
         }
         if let Some(draft) = draft
             && composer.read(cx).field().read(cx).text().is_empty()
@@ -2359,11 +2364,24 @@ impl Workspace {
     }
 
     /// The box a bot's conversation goes to: its computer's, for a bot on another of yours.
-    fn bot_client(&self, bot: &str, session: &str, cx: &App) -> BoxClient {
-        self.elsewhere_bot(bot, cx)
-            .and_then(|there| self.client.peer(&there.computer_key))
-            .or_else(|| self.client_for(session))
-            .unwrap_or_else(|| self.client.clone())
+    fn bot_client(&self, bot: &str, session: &str, cx: &App) -> (BoxClient, Option<String>) {
+        if let Some(there) = self.elsewhere_bot(bot, cx) {
+            return (self.client.peer_for_owner(&there.computer_key, &there.computer), Some(there.computer_key));
+        }
+        if matches!(self.area_view(Area::Bots).map(|view| view.read(cx).bots()), Some(Reading::Ready(bots)) if bots.bots.iter().any(|each| each.id == bot)) {
+            return (self.client.clone(), None);
+        }
+        if let Some(on) = self.listing.computer_of(session) {
+            return (self.client.peer_for_owner(&on.id, &on.name), Some(on.id.clone()));
+        }
+        if let Some(key) = self.started_on.get(session) {
+            let name = match &self.computers {
+                Reading::Ready(computers) => computers.iter().find(|computer| computer.key == *key).map(|computer| computer.name.as_str()),
+                _ => None,
+            };
+            return (self.client.peer_for_owner(key, name.unwrap_or("That computer")), Some(key.clone()));
+        }
+        (self.client.clone(), None)
     }
 
     /// Whether the box's list says `bot` is gone: not here, not on another of your computers, and
@@ -2388,15 +2406,16 @@ impl Workspace {
         }
     }
 
-    /// The box's bots were read again: a conversation shown for a bot whose conversation is
-    /// another session now (a coding agent's model carried it on) goes to that one.
+    /// The box's bots were read again: follow a bot's new session or newly reported owner.
     fn bots_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_conversation_wakes(cx);
         self.restore_bot(window, cx);
         let Some(chat) = &self.bot_chat else { return };
         let (bot, session) = (chat.bot.clone(), chat.session.clone());
+        let owner = self.elsewhere_bot(&bot, cx).map(|there| there.computer_key);
+        let owner_changed = chat.computer != owner;
         match self.bot_session(&bot, cx) {
-            Some(now) if now != session => {
+            Some(now) if now != session || owner_changed => {
                 if self.bot_chat().is_some() {
                     self.open_bot_chat(&bot, &now, None, window, cx);
                 } else {

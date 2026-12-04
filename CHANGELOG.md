@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A bot on another computer reads its model, files and Files tab from that computer, even when its connection arrives after the bot’s conversation opens or changes during an update.
+
 - Agents’ help follows the current Computers buttons for adding, handing over the main role and unlinking computers.
 
 - The new-session view no longer has a dotted background, so Settings › Appearance has no Dotted background switch either.

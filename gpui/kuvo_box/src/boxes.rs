@@ -283,6 +283,88 @@ impl Transport for Via {
     }
 }
 
+/// A known computer, by its key rather than a snapshot of its connection. The Bots list
+/// can arrive before the Computers list, and the connection can be replaced while a
+/// conversation is open. Neither changes which computer its requests belong on.
+pub(crate) struct OwnerPeer {
+    from: BoxClient,
+    key: String,
+    name: String,
+    // The transport and its server generation last observed, and our own generation.
+    seen: Mutex<(Option<Arc<dyn Transport>>, u64, u64)>,
+}
+
+impl OwnerPeer {
+    pub(crate) fn new(from: BoxClient, key: &str, name: &str) -> Self {
+        Self { from, key: key.into(), name: name.into(), seen: Mutex::new((None, 0, 0)) }
+    }
+
+    fn current(&self) -> Option<Arc<dyn Transport>> {
+        self.from.transport().peer(&self.key)
+    }
+
+    fn reached(&self) -> Result<Arc<dyn Transport>> {
+        self.current().ok_or_else(|| Error::Unreachable(format!("{} isn’t answering.", self.name)))
+    }
+}
+
+impl Transport for OwnerPeer {
+    fn send(&self, request: &Request) -> Result<Response> {
+        self.reached()?.send(request)
+    }
+
+    fn probe(&self, hold: &dyn Fn(Closer) -> bool) -> Result<()> {
+        self.reached()?.probe(hold)
+    }
+
+    fn open(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> Result<Stream> {
+        self.reached()?.open(request, hold)
+    }
+
+    fn socket(&self, request: &Request) -> Result<crate::transport::Socket> {
+        self.reached()?.socket(request)
+    }
+
+    fn refresh(&self) -> u64 {
+        let current = self.current();
+        let server = current.as_ref().map_or(0, |transport| transport.refresh());
+        let mut seen = self.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let same = match (&seen.0, &current) {
+            (Some(was), Some(now)) => Arc::ptr_eq(was, now),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same || seen.1 != server {
+            *seen = (current, server, seen.2.wrapping_add(1));
+        }
+        seen.2
+    }
+
+    fn streams(&self) -> bool {
+        self.current().is_some_and(|transport| transport.streams())
+    }
+
+    fn here(&self) -> bool {
+        self.current().is_some_and(|transport| transport.here())
+    }
+
+    fn setup_client(&self) -> Option<BoxClient> {
+        Some(self.from.setup_reader())
+    }
+
+    fn peer(&self, key: &str) -> Option<Arc<dyn Transport>> {
+        self.from.transport().peer(key)
+    }
+
+    fn describe(&self) -> String {
+        self.name.clone()
+    }
+
+    fn take_back(&self, keys: &[String]) {
+        if let Some(transport) = self.current() { transport.take_back(keys); }
+    }
+}
+
 /// How often the computers' lines are looked at for silence.
 const LINE_LOOK: Duration = Duration::from_secs(5);
 
