@@ -417,6 +417,8 @@ impl RenderOnce for DiffView {
                 Shown::Fold { start, count } => {
                     let pressed = c.pressed;
                     let fold_color = ensure_minimum_contrast(c.text_muted, base_bg.blend(c.hover), APCA_MUTED);
+                    // (One row in two parts, both opening it; its words' part lights under the
+                    // pointer, the gutter's stays as it is.)
                     let part = |which: &'static str| {
                         let expand = expand.clone();
                         div()
@@ -424,7 +426,7 @@ impl RenderOnce for DiffView {
                             .h(px(22.))
                             .bg(c.hover)
                             .cursor_pointer()
-                            .hover(move |s| s.bg(pressed))
+                            .when(which == "code", |d| d.hover(move |s| s.bg(pressed)))
                             .when_some(expand, |d, expand| d.on_click(move |_, window, cx| expand(start, window, cx)))
                     };
                     let selector = format!("{id}-unchanged-{start}");
