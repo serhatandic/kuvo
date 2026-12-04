@@ -21,6 +21,17 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Answers to an agent’s questions and approvals are kept before they are confirmed, so a restart or an update does not ask for the same answer again.
 
 - When a computer no longer has a sent draft’s receipt, the warning names that computer (“This Mac no longer has this draft’s receipt…”) instead of saying “the Box”.
+- The picture viewer drops its zoom buttons: pinch to zoom around the pointer, drag or swipe to move around a zoomed picture, and double-click (or ⌘0) to switch between Fit and 100%.
+- Settings › Storage gives each part of the bar its own colour, in every theme.
+- A Work Queue item's description opens at its start instead of scrolled to its end, and dragging a selection past the top or bottom of a text field scrolls it on.
+- "Move to…" says a reason that applies to every computer (such as a command still running) once at the top, instead of under each computer.
+- The Library's "Show in conversation" scrolls to the message the file came in, reading back through older messages when it's further up.
+- In the Bots sidebar a bot on another computer says what it's doing, as one here does ("1 at work · lab"), an idle bot says "Last active 3h ago", and while an agent works the message field says what Send does ("Sent to the agent at its next step…").
+- A computer's button that can't be used now always says why, in that computer's words, instead of "Not in this app yet".
+- Command output, diffs and pasted text in a conversation scroll sideways with a trackpad swipe or Shift and the wheel, so long lines can be read to their end; a diff's line numbers stay put.
+- Text in a file opened in the side panel (Markdown, code, tables, JSON) can be selected and copied as in a conversation: drag, double or triple click, ⌘A, ⌘C, or Copy and Select All from a right-click.
+- A Work Queue item named in a message that's too long for its line wraps as a box on each line it's on, instead of leaving its box behind on the first line.
+- A bot whose computer can't be reached keeps its face, quieter and with its eyes shut, instead of turning grey and vanishing into the background; its hollow mark beside it says it's away.
 - An integration’s sheet shows each computer and where its sign-in stands, with Sign In, Try Again and Sign Out on each row and Sign In on All going through your computers one after another, skipping any that are away or need an update. A computer that comes back asks to be signed in, with Later to leave it. A link of your own is named as the server names itself, shows its host and icon, can be renamed, and is removed from this computer only or from all.
 - Agents keep working even when a computer reconnects after a long stream of output: the saved replay buffer stays bounded, and a conversation shows a notice if some earlier output cannot be recovered. Older held agents are renewed when their work is done.
 

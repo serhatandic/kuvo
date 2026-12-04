@@ -315,6 +315,16 @@ impl MovesView {
                     items.push(MenuItem::Header("No other computers yet.".into()))
                 }
                 Ok(list) => {
+                    let why = |place: &Place| place.why.clone().unwrap_or_else(|| "Update Kuvo on this computer to move from the desktop app.".into());
+                    let can = |place: &Place| place.ok && place.confirm.is_some();
+                    // One reason for every computer (the thing moved is busy, say): said once, over
+                    // them, rather than under each.
+                    let shared = list.places.first().filter(|_| list.places.len() > 1 && list.places.iter().all(|place| !can(place)))
+                        .map(why)
+                        .filter(|first| list.places.iter().all(|place| why(place) == *first));
+                    if let Some(shared) = &shared {
+                        items.push(MenuItem::Header(shared.clone().into()));
+                    }
                     for place in list.places {
                         let mut entry = MenuEntry::new(place.name.clone()).icon(IconName::Computer);
                         if place.ok && place.confirm.is_some() {
@@ -332,11 +342,11 @@ impl MovesView {
                             });
                             items.push(MenuItem::Entry(entry));
                         } else {
-                            let why = place.why.unwrap_or_else(|| {
-                                "Update Kuvo on this computer to move from the desktop app.".into()
-                            });
+                            let why = why(&place);
                             items.push(MenuItem::Entry(entry.disabled(true)));
-                            items.push(MenuItem::Header(why.into()));
+                            if shared.is_none() {
+                                items.push(MenuItem::Header(why.into()));
+                            }
                         }
                     }
                 }

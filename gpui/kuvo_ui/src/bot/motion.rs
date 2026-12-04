@@ -672,10 +672,12 @@ impl Motion {
                 (color, alpha) = (1., 1.);
             }
             State::Offline => {
+                // Quieter, never gone: a faded tint of its colour, drawn whole (the theme's
+                // offline tone keeps it clear of what it sits on), its eyes shut.
                 (x, y, lean, sy) = (0., 0.04, 0., 0.98);
                 (open, squint, slant, curve, scale) = (0., 0., 0., 0., 1.0);
                 (gx, gy) = (0., 0.04);
-                (color, alpha) = (0., 0.6);
+                (color, alpha) = (0.3, 1.);
             }
             State::Asleep => {
                 (x, y, lean, sy) = (0., 0.05, -0.13, 0.965);
@@ -952,7 +954,7 @@ mod tests {
         assert_eq!((pose(State::Blocked).glyph, pose(State::Blocked).glyph_amt), (Glyph::Bar, 1.), "blocked: the bar");
         assert!(pose(State::NeedsYou).scale > 1.15, "needs you: eyes bigger, at you");
         assert!(pose(State::Done).squint > 0.5 && pose(State::Done).open[0] > 0.9, "done: smiling eyes, settled");
-        assert!(pose(State::Offline).color < 0.01 && pose(State::Offline).alpha < 0.7 && pose(State::Offline).open[0] < 0.01, "offline: grey, faded, eyes shut");
+        assert!(pose(State::Offline).color < 0.5 && pose(State::Offline).alpha == 1. && pose(State::Offline).open[0] < 0.01, "offline: a faded tint, drawn whole, eyes shut");
         assert!(pose(State::Asleep).open[0] < 0.01 && pose(State::Asleep).curve > 0.5, "asleep: eyes shut as ∪");
     }
 

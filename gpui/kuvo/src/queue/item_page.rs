@@ -262,7 +262,8 @@ impl QueueView {
                 });
             }
             if self.body.read(cx).text() != body {
-                self.body.update(cx, |field, cx| field.set_text(body, cx));
+                // (Opened to read, from its start: not scrolled to its end.)
+                self.body.update(cx, |field, cx| field.set_text_at_start(body, cx));
             }
         }
     }

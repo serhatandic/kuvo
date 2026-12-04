@@ -142,6 +142,8 @@ pub struct Library {
     pub older: bool,
     /// Those following it, by their query.
     pub followers: HashMap<u64, (String, Sender<String>)>,
+    /// Items said to be handed over in another conversation, at another message, by id.
+    pub handed_in: HashMap<String, (String, String)>,
 }
 
 fn kind_of(name: &str) -> &'static str {
@@ -175,6 +177,10 @@ fn item(row: &Row, now: f64, library: &Library) -> Value {
     });
     if let Some(bot) = bot {
         item["bot"] = json!(bot);
+    }
+    if let Some((session, message)) = library.handed_in.get(id) {
+        item["session"] = json!(session);
+        item["message"] = json!(message);
     }
     // (A newer box keeps its own copy of each picture, and says where it came from.)
     if !library.older {

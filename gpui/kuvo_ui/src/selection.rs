@@ -672,9 +672,23 @@ pub fn range_rects(layout: &TextLayout, range: Range<usize>, nub: bool) -> Vec<B
 type LinkClick = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 /// What's drawn under a stretch of text that names something (a Work Queue item, as a chip):
-/// given where the stretch was laid out (its first line, if it wraps), the element that sits under
-/// its glyphs there, taking the pointer (its hover card, its click).
-pub type ItemOverlay = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App) -> AnyElement>;
+/// given where a line's part of the stretch was laid out, and which part it is, the element that
+/// sits under its glyphs there, taking the pointer (its hover card, its click). A stretch that
+/// wraps is drawn as one element on each line it's on.
+pub type ItemOverlay = Rc<dyn Fn(Bounds<Pixels>, ItemPart, &mut Window, &mut App) -> AnyElement>;
+
+/// Which part of a stretch an [`ItemOverlay`] draws: its first line's (where the item's mark goes),
+/// and whether the stretch goes on to the next line, or came from the one before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemPart {
+    pub index: usize,
+    pub first: bool,
+    pub last: bool,
+}
+
+/// How far a part of a wrapped stretch reaches out past the glyphs at an edge where the line broke,
+/// so the text there doesn't touch its box.
+const ITEM_BREAK_PAD: Pixels = px(3.);
 
 /// Text that can be selected: a `StyledText` (with its links, if any, opening on a click), which
 /// reports where it was laid out to its transcript's [`SelectionState`] and paints its part of the
@@ -690,8 +704,9 @@ pub struct SelectableText {
     on_link: Option<LinkClick>,
     link_title: Option<Rc<dyn Fn(&str) -> String>>,
     items: Vec<(Range<usize>, ItemOverlay)>,
-    /// Each item's element, with where it is among them (its id under the text's, [`Self::item_ids`]).
-    overlays: Vec<(usize, AnyElement)>,
+    /// Each item's elements (one for each line it's on), with where it is among them and which
+    /// part each is (their ids under the text's, [`Self::item_ids`]).
+    overlays: Vec<(usize, usize, AnyElement)>,
     inner: Option<(AnyElement, TextLayout)>,
 }
 
@@ -773,11 +788,11 @@ impl SelectableText {
         self.inner.as_mut().expect("built")
     }
 
-    /// Runs `f` with item `ix`'s ids under this text's: an item named twice (in two replies, or
-    /// twice in one) is two elements, each with its own state (its hover, its card), never one
-    /// shared by every place it's named.
-    fn item_ids<R>(id: &ElementId, ix: usize, window: &mut Window, f: impl FnOnce(&mut Window) -> R) -> R {
-        window.with_id(id.clone(), |window| window.with_id(ix, f))
+    /// Runs `f` with item `ix`'s ids (its line `part`'s) under this text's: an item named twice (in
+    /// two replies, or twice in one) is two elements, each with its own state (its hover, its
+    /// card), never one shared by every place it's named.
+    fn item_ids<R>(id: &ElementId, ix: usize, part: usize, window: &mut Window, f: impl FnOnce(&mut Window) -> R) -> R {
+        window.with_id(id.clone(), |window| window.with_id(ix, |window| window.with_id(part, f)))
     }
 }
 
@@ -807,14 +822,20 @@ impl Element for SelectableText {
         // (After the text's hitboxes, so an item's own takes the pointer over it.)
         self.overlays.clear();
         for (ix, (range, build)) in self.items.iter().enumerate() {
-            if let Some(first) = range_rects(&layout, range.clone(), false).into_iter().next() {
-                let rect = Bounds::new(point(first.left(), first.top() + px(1.)), size(first.size.width, first.size.height - px(2.)));
-                let overlay = Self::item_ids(&self.id, ix, window, |window| {
-                    let mut overlay = build(rect, window, cx);
+            let rects = range_rects(&layout, range.clone(), false);
+            let count = rects.len();
+            for (index, line) in rects.into_iter().enumerate() {
+                let part = ItemPart { index, first: index == 0, last: index + 1 == count };
+                // (Where the line broke inside it, out a little past the glyphs.)
+                let left = if part.first { line.left() } else { line.left() - ITEM_BREAK_PAD };
+                let right = if part.last { line.right() } else { line.right() + ITEM_BREAK_PAD };
+                let rect = Bounds::new(point(left, line.top() + px(1.)), size(right - left, line.size.height - px(2.)));
+                let overlay = Self::item_ids(&self.id, ix, index, window, |window| {
+                    let mut overlay = build(rect, part, window, cx);
                     overlay.prepaint_as_root(rect.origin, rect.size.map(gpui::AvailableSpace::Definite), window, cx);
                     overlay
                 });
-                self.overlays.push((ix, overlay));
+                self.overlays.push((ix, index, overlay));
             }
         }
         if let Some((state, unit)) = &self.unit {
@@ -841,8 +862,8 @@ impl Element for SelectableText {
         if let (Some(_), Some(hitbox)) = (&self.unit, hitbox.as_ref()) {
             window.set_cursor_style(CursorStyle::IBeam, hitbox);
         }
-        for (ix, overlay) in &mut self.overlays {
-            Self::item_ids(&self.id, *ix, window, |window| overlay.paint(window, cx));
+        for (ix, index, overlay) in &mut self.overlays {
+            Self::item_ids(&self.id, *ix, *index, window, |window| overlay.paint(window, cx));
         }
         if let Some((state, unit)) = &self.unit {
             let (range, emphasized) = {

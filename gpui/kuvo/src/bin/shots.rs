@@ -518,6 +518,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "text-overflow", width: 1080., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(text_overflow_open) },
     Screen { slug: "work-item-hover", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "reply-items", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(hover_reply) },
+    // (#5528) A window so narrow an item's chip is wider than the line: a box on each line it's on.
+    Screen { slug: "reply-items-narrow", width: 400., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // The same, the pointer on the chip in its words: the item's hover card.
     Screen { slug: "reply-items-hover", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "agent-letters", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(agent_letters) },
@@ -574,6 +576,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "panel-terminal-refused", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_terminal) },
     Screen { slug: "panel-new-tab", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_new_tab) },
     Screen { slug: "panel-file-markdown", width: 1600., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file_markdown) },
+    Screen { slug: "panel-file-selected", width: 1600., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file_selected) },
+    Screen { slug: "panel-file-source-selected", width: 1600., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file_source_selected) },
     Screen { slug: "panel-file-source", width: 1600., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file_source) },
     Screen { slug: "panel-file-csv", width: 1600., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file_csv) },
     Screen { slug: "panel-file-picture", width: 1600., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file_picture) },
@@ -657,6 +661,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-page", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bot-move-row", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bot-move-menu", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_menu) },
+    // (#989) Mira busy: every computer's reason the same, said once over them.
+    Screen { slug: "bot-move-menu-busy", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_menu) },
     Screen { slug: "bot-move-confirm", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_confirm) },
     Screen { slug: "bot-move-moving", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bot-move-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_result) },
@@ -2615,6 +2621,19 @@ fn panel_file_markdown(workspace: &mut Workspace, window: &mut Window, cx: &mut 
 }
 fn panel_file_source(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     panel_preview(workspace, "guide.md", true, window, cx);
+}
+/// (#5302) Text selected in a file in the side panel, rendered and as its source.
+fn panel_file_selected(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    panel_preview(workspace, "guide.md", false, window, cx);
+    if let Some(file) = workspace.panel().read(cx).file() {
+        file.update(cx, |file, cx| file.select_text("The new form", "typed.", window, cx));
+    }
+}
+fn panel_file_source_selected(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    panel_preview(workspace, "guide.md", true, window, cx);
+    if let Some(file) = workspace.panel().read(cx).file() {
+        file.update(cx, |file, cx| file.select_text("fn valid", "contains('@')", window, cx));
+    }
 }
 fn panel_file_csv(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     panel_preview(workspace, "results.csv", false, window, cx);
@@ -4664,6 +4683,7 @@ fn main() -> anyhow::Result<()> {
             if screen.slug.starts_with("bot-move-") {
                 stand_in.set_move_scenario(match screen.slug {
                     "bot-move-moving" => MoveScenario::Copying,
+                    "bot-move-menu-busy" => MoveScenario::Busy,
                     "bot-move-failed" | "bot-move-failed-notifications" => MoveScenario::Failed,
                     _ => MoveScenario::Ready,
                 });
@@ -5263,7 +5283,7 @@ fn main() -> anyhow::Result<()> {
                 ] }));
                 stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "msg_q_end", "time": { "created": NOW - 44_000. }, "outcome": "succeeded" }));
             }
-            if screen.slug == "reply-items" || screen.slug == "reply-items-hover" {
+            if matches!(screen.slug, "reply-items" | "reply-items-hover" | "reply-items-narrow") {
                 stage_reply_items(&stand_in);
             }
             // A send the agent got wrong (refused, nothing sent), then its retry that went (#5050).

@@ -393,3 +393,60 @@ fn a_white_primary_darkens_under_the_pointer_and_more_pressed() {
     let c = Theme::named("high-contrast-dark", Appearance::Dark).colors;
     assert!(c.primary_hover.l < c.primary.l && c.primary_pressed.l < c.primary_hover.l, "{:?} {:?}", c.primary_hover, c.primary_pressed);
 }
+
+/// The user's (12-04): an unreachable bot's face was grey on grey and vanished. Offline, a face is
+/// quieter (a faded tint of its colour, its eyes shut) but still shows: every colour clears the
+/// mark floor on every surface a face sits on, in every theme.
+#[test]
+fn an_offline_bot_face_still_shows_on_every_surface() {
+    use crate::bot::look::{hue, paints};
+    let offline = crate::bot::Motion::settled_in(1, "calm", crate::bot::State::Offline).pose(28.);
+    let colours = ["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite"];
+    let mut faint = Vec::new();
+    for theme in themes() {
+        let c = &theme.colors;
+        for (surface, bg) in [("sidebar", c.sidebar), ("background", c.background), ("surface", c.surface), ("card", c.card)] {
+            for colour in colours {
+                let p = paints(colour, &c.art.bot, offline.color, offline.alpha);
+                for (part, paint) in [("top", p.body_top), ("bottom", p.body_bottom)] {
+                    let seen = apca(bg.blend(paint), bg);
+                    if seen < APCA_MARK {
+                        faint.push(format!("{}: {colour} {part} on {surface} {seen:.1}", theme.name));
+                    }
+                }
+                // Quieter than it is when reached: less of its colour.
+                let reached = paints(colour, &c.art.bot, 1., 1.);
+                if hue(colour).is_some() {
+                    assert!(p.body_top.s < reached.body_top.s, "{}: an offline {colour} face is as colourful as a reached one", theme.name);
+                }
+            }
+        }
+    }
+    assert!(faint.is_empty(), "offline faces under the mark floor ({APCA_MARK}):\n{}", faint.join("\n"));
+}
+
+/// Settings › Storage's bar (#5374): each part its own colour, every one showing as a mark on the
+/// surfaces the bar is drawn on, in every theme, and none mistaken for another (their hues apart).
+#[test]
+fn every_part_of_a_whole_has_its_own_colour_that_shows() {
+    let mut faint = Vec::new();
+    for theme in themes() {
+        let c = &theme.colors;
+        let parts = c.art.parts;
+        for (ix, part) in parts.iter().enumerate() {
+            for (surface, bg) in [("background", c.background), ("surface", c.surface), ("card", c.card)] {
+                let seen = apca(*part, bg);
+                if seen < APCA_MARK {
+                    faint.push(format!("{}: part {ix} on {surface} {seen:.1}", theme.name));
+                }
+            }
+            for (other_ix, other) in parts.iter().enumerate().skip(ix + 1) {
+                let apart = ((part.h - other.h).abs() * 360.).min(360. - (part.h - other.h).abs() * 360.);
+                if apart < 30. {
+                    faint.push(format!("{}: parts {ix} and {other_ix} only {apart:.0}° apart", theme.name));
+                }
+            }
+        }
+    }
+    assert!(faint.is_empty(), "parts under the mark floor ({APCA_MARK}) or too alike:\n{}", faint.join("\n"));
+}

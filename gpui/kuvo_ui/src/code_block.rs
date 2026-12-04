@@ -390,7 +390,7 @@ impl RenderOnce for CodeBlock {
                     .id(self.id.clone())
                     .flex()
                     .w_full()
-                    .when(!wrap, |d| d.overflow_x_scroll().whitespace_nowrap())
+                    .when(!wrap, |d| d.overflow_x_scroll().restrict_scroll_to_axis().whitespace_nowrap())
                     .text_mono(TypeSize::Body)
                     .child(
                         div()

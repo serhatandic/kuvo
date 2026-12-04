@@ -103,6 +103,9 @@ pub struct ConversationView {
     /// The message "Show in conversation" brings into view as soon as its row is here (the Library),
     /// or the row it was read up to as the window last closed, and how far down it the view starts.
     reveal: Option<(String, gpui::Pixels)>,
+    /// What's to be revealed is read back to through earlier pages (Show in conversation), not only
+    /// shown if it's there (a reading place kept from before).
+    reveal_reads_back: bool,
     chat_references: crate::queue::chat_references::ChatReferences,
     /// The row under the pointer: its reply shows its time, Copy and Quote at its end.
     hovered_row: Option<String>,
@@ -250,6 +253,7 @@ impl ConversationView {
             models_changed: Some(0),
             entries: Vec::new(),
             reveal: None,
+            reveal_reads_back: false,
             chat_references: Default::default(),
             hovered_row: None,
             revisions: Vec::new(),
@@ -1352,10 +1356,12 @@ impl ConversationView {
     }
 
     /// Message `message` brought into view: the row of yours, or of the agent's words or steps, it's
-    /// in; once it's loaded, if it isn't yet (a conversation still opening). One that never comes
-    /// (older than what's read) leaves the conversation where it opens.
+    /// in; once it's loaded, if it isn't yet (a conversation still opening), the pages before read
+    /// back to it where it's older than what opens. One that never comes leaves the conversation
+    /// where it opens.
     pub fn reveal_message(&mut self, message: &str, cx: &mut Context<Self>) {
         self.reveal = Some((message.to_owned(), px(0.)));
+        self.reveal_reads_back = true;
         self.reveal_now();
         cx.notify();
     }
@@ -1378,6 +1384,7 @@ impl ConversationView {
     /// never comes (older than what's read) leaves it at its latest.
     pub fn read_from(&mut self, at: &crate::yours::ReadAt, cx: &mut Context<Self>) {
         self.reveal = Some((at.row.clone(), px(at.offset.max(0.))));
+        self.reveal_reads_back = false;
         self.reveal_now();
         cx.notify();
     }
@@ -1389,7 +1396,19 @@ impl ConversationView {
             Entry::Words { step, .. } | Entry::Sent { step, .. } => step.id == message,
             Entry::Steps { items, .. } => items.iter().any(|(step, _)| step.id == message),
             _ => false,
-        }) else { return };
+        }) else {
+            // Not in what's read: older, so the page before is read (once for each way back), and
+            // it's looked for again as that comes. (Only for a message asked for: a reading place
+            // kept from before that's gone leaves the conversation at its latest.)
+            if let (true, Some(follow), Some(cursor)) = (self.reveal_reads_back, &self.follow, self.earlier.clone()) {
+                let mut asked = self.asked_earlier.borrow_mut();
+                if asked.as_deref() != Some(cursor.as_str()) {
+                    *asked = Some(cursor);
+                    follow.load_earlier();
+                }
+            }
+            return;
+        };
         self.reveal = None;
         let list = self.list.list_state();
         list.pause_following_tail();

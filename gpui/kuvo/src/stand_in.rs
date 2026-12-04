@@ -1232,6 +1232,14 @@ impl StandIn {
         state.library.tell(now);
     }
 
+    /// From now on the Library says item `id` was handed over in `session`, at `message`.
+    pub fn library_handed_in(&self, id: &str, session: &str, message: &str) {
+        let mut state = self.state();
+        state.library.handed_in.insert(id.to_owned(), (session.to_owned(), message.to_owned()));
+        let now = state.made.unwrap_or_else(now_ms);
+        state.library.tell(now);
+    }
+
     /// From now on the Library says `name`'s first copy is still arriving (or, with `None`, not).
     pub fn library_receiving(&self, name: Option<&str>) {
         let mut state = self.state();

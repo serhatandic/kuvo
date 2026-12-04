@@ -1100,8 +1100,10 @@ fn pasted_box(ix: usize, part: usize, text: String, lines: usize, whole: bool, u
                 .child(
                     div()
                         .id(("pasted-lines", ix * 1000 + part))
+                        .flex()
                         .w_full()
                         .overflow_x_scroll()
+                        .restrict_scroll_to_axis()
                         .text_mono(TypeSize::Small)
                         .whitespace_nowrap()
                         .text_color(c.text)
