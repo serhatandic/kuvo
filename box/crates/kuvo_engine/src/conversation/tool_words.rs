@@ -20,6 +20,7 @@ pub(crate) struct ToolWords {
     exit: Regex,
     notes: notes::Notes,
     old_start: Regex,
+    scheduled: Regex,
 }
 
 #[derive(Serialize)]
@@ -46,6 +47,8 @@ impl ToolWords {
             exit: Regex::new(r"^exit code ([0-9]+)")?,
             notes: notes::Notes::new()?,
             old_start: Regex::new(r#"^(?:\[On ([^\n]+)\] )?Started (?:"([^\n]*)"|a new session)(?: in [^\n]*?)? \(address (ses_[a-zA-Z0-9]{1,60})\)[.:]"#)?,
+            // (A wake-up's id starts with when it's due, in seconds: `kuvo-wake` and this box name it so.)
+            scheduled: Regex::new(r"^Scheduled ([0-9]{9,11})-[A-Za-z0-9]")?,
         })
     }
 
@@ -117,6 +120,7 @@ impl ToolWords {
                     &state["input"],
                     &state["metadata"],
                 );
+                let wake_at = self.wake_at(name, state);
                 let is_send = send_step(step);
                 let native_error = matches!(state["status"].as_str(), Some("error" | "failed"));
                 let send_result = is_send.then(|| {
@@ -125,6 +129,7 @@ impl ToolWords {
                         .or_else(|| self.late_send(state, kept.get("lateSends")))
                         .unwrap_or_else(|| legacy_send(state))
                 });
+                let reply = is_send.then(|| old_reply(state)).flatten();
                 let failure = if is_send { None } else {
                     self.failure(name, state, words.as_ref().map(|(said, _)| said.as_ref()))
                 };
@@ -137,6 +142,12 @@ impl ToolWords {
                 }
                 if let Some(answered) = answered {
                     step["answeredSession"] = answered;
+                }
+                if let Some(reply) = reply {
+                    step["sendReply"] = reply;
+                }
+                if let Some(at) = wake_at {
+                    step["wakeAt"] = Value::from(at);
                 }
                 if let Some(result) = send_result {
                     // The stored transcript and the agent's reply stay as they were.
@@ -195,6 +206,20 @@ impl ToolWords {
             },
         };
         serde_json::to_value(started).ok()
+    }
+
+    /// When a wake-up a step scheduled is due, in milliseconds since the epoch: from the wake-up's
+    /// id, which this box made (new steps and old ones alike).
+    fn wake_at(&self, name: &str, state: &Value) -> Option<i64> {
+        if !matches!(name, "kuvo-browser_schedule_wake_up" | "mcp__kuvo-browser__schedule_wake_up"
+            | "kuvo_browser_schedule_wake_up" | "mcp__kuvo_browser__schedule_wake_up")
+            || state["status"] != "completed"
+        {
+            return None;
+        }
+        let printed = printed(state);
+        let seconds: i64 = self.scheduled.captures(printed.trim_start())?.get(1)?.as_str().parse().ok()?;
+        seconds.checked_mul(1000)
     }
 
     fn late_send(&self, state: &Value, kept: Option<&Value>) -> Option<SendResult> {
@@ -293,7 +318,8 @@ fn send_step(step: &Value) -> bool {
 /// with valid arguments an unclassified error proves neither refusal nor delivery.
 fn legacy_send(state: &Value) -> SendResult {
     let input = &state["input"];
-    let target = input["to"].as_str().unwrap_or_default();
+    let named = old_target(state);
+    let target = named.as_deref().or(input["to"].as_str()).unwrap_or_default();
     let complete = state["status"] == "completed";
     let valid = ["to", "text"].into_iter().all(|field| {
         input[field].as_str().is_some_and(|text| !text.trim().is_empty())
@@ -305,6 +331,56 @@ fn legacy_send(state: &Value) -> SendResult {
     } else {
         SendResult::pending(target)
     }
+}
+
+/// Who an older step's message went to, as this box's reply then named them ("Sent to Mira.",
+/// "On its way to Mira on Studio.", "It didn't reach Mira."…): a call often named them only by
+/// their address. Never cut at a name's first dot ("Rust box 7.2c: updates").
+fn old_target(state: &Value) -> Option<String> {
+    let error = state["error"].as_str().or_else(|| state["error"]["message"].as_str()).map(str::to_owned);
+    [printed(state), error.unwrap_or_default()].iter().find_map(|said| said_target(said.lines().next().unwrap_or_default()))
+}
+
+fn said_target(line: &str) -> Option<String> {
+    let line = line.trim();
+    // (The sentence ends at ". " before the next one, or at its last ".".)
+    let head = |rest: &str| -> String {
+        let rest = rest.trim_end();
+        match rest.find(". ") {
+            Some(at) => rest[..at].to_owned(),
+            None => rest.strip_suffix('.').unwrap_or(rest).to_owned(),
+        }
+    };
+    let named = if let Some(rest) = line.strip_prefix("Delivered to ").or_else(|| line.strip_prefix("Sent to ")) {
+        head(rest)
+    } else if let Some(rest) = line.strip_prefix("On its way to ") {
+        let rest = head(rest);
+        rest.split(" on ").next().unwrap_or_default().to_owned()
+    } else if let Some(rest) = line.strip_prefix("It didn't reach ").or_else(|| line.strip_prefix("It didn\u{2019}t reach ")) {
+        // ("It didn't reach it: <why>" names no one.)
+        if rest.starts_with("it:") { return None; }
+        head(rest)
+    } else {
+        [" hasn't answered yet", " hasn\u{2019}t answered yet", " can't be reached now", " can\u{2019}t be reached now",
+            " is moving to another computer", " is stopped"]
+            .iter()
+            .find_map(|suffix| line.find(suffix).map(|at| line[..at].to_owned()))?
+    };
+    let named = named.trim();
+    (!named.is_empty() && !named.starts_with("ses_")).then(|| named.to_owned())
+}
+
+/// The answer a message waited for, from releases when `send_message` could wait: its reply was
+/// "<who> answered:", a blank line, and what they wrote.
+fn old_reply(state: &Value) -> Option<Value> {
+    if state["status"] != "completed" {
+        return None;
+    }
+    let printed = printed(state);
+    let (head, rest) = printed.trim().split_once('\n')?;
+    let from = head.trim_end().strip_suffix(" answered:")?.trim().trim_start_matches(['&', '@']).trim();
+    let text = rest.trim();
+    (!from.is_empty() && !text.is_empty()).then(|| serde_json::json!({ "from": from, "text": text }))
 }
 
 fn answer_step(step: &Value) -> bool {
@@ -635,5 +711,87 @@ mod send_result_tests {
         }));
         assert!(uncertain["failure"].is_null());
         assert!(!uncertain.to_string().contains("Schema:"));
+    }
+
+    // A message from a release when `send_message` could wait: its answer named on the step, so a
+    // client never reads it from the reply (#5196). One that only went names none.
+    #[tokio::test]
+    async fn an_old_waited_message_names_its_answer() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = crate::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        let send = |id: &str, said: &str| json!({
+            "type":"tool","id":id,"name":"kuvo-browser_send_message",
+            "state":{"status":"completed","input":{"to":"&Release helper (ses_rel)","wait":true,"text":"Green?"},
+                "content":[{"type":"text","text":said}]}
+        });
+        let rows = engine.shown_rows("ses_sender", vec![json!({
+            "type":"assistant","id":"msg_sender","content":[
+                send("call_1", "Release helper answered:\n\nGreen on macOS and Linux."),
+                send("call_2", "Sent to Release helper. Its answer, if it writes one, comes to you as a message."),
+            ]
+        })]).await;
+        assert_eq!(rows[0]["content"][0]["sendReply"], json!({"from":"Release helper","text":"Green on macOS and Linux."}));
+        assert!(rows[0]["content"][1].get("sendReply").is_none());
+    }
+
+    // A message from before this box kept how each went, sent to a session's address: named as
+    // this box's reply then named them, whole however many dots (#988), never as the address
+    // (#5196). One the reply doesn't name keeps the call's own words.
+    #[tokio::test]
+    async fn an_old_message_names_who_it_went_to() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = crate::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        let name = "Rust box 7.2c: updates, install, uninstall (Codex)";
+        let send = |id: &str, status: &str, said: &str, to: &str| {
+            let mut step = json!({
+                "type":"tool","id":id,"name":"kuvo-browser_send_message",
+                "state":{"status":status,"input":{"to":to,"text":"Ready?"},
+                    "content":[{"type":"text","text":said}]}
+            });
+            if status == "error" { step["state"]["error"] = json!(said); }
+            step
+        };
+        let rows = engine.shown_rows("ses_sender", vec![json!({
+            "type":"assistant","id":"msg_sender","content":[
+                send("call_1", "completed", &format!("Sent to {name}. Its answer, if it writes one, comes to you as a message."), "ses_rb72"),
+                send("call_2", "completed", &format!("On its way to {name} on Studio. Its answer, if it writes one, comes to you as a message."), "ses_rb72"),
+                send("call_3", "completed", &format!("Delivered to {name}."), "ses_rb72"),
+                send("call_4", "error", &format!("It didn't reach {name}."), "ses_rb72"),
+                send("call_5", "completed", "Done.", "&Mira"),
+            ]
+        })]).await;
+        let content = &rows[0]["content"];
+        for at in 0..4 {
+            assert_eq!(content[at]["sendResult"]["target"], name, "{at}: {}", content[at]["sendResult"]);
+        }
+        assert_eq!(content[4]["sendResult"]["target"], "&Mira");
+    }
+
+    // A wake-up's step says when it's due as a time, so a client never reads it from the reply
+    // (#5196): one scheduled now, one repeating, and one from `kuvo-wake` in a coding agent.
+    #[tokio::test]
+    async fn a_scheduled_wake_up_says_when_it_is_due() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = crate::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        let step = |id: &str, name: &str, status: &str, said: &str| json!({
+            "type":"tool","id":id,"name":name,
+            "state":{"status":status,"input":{"when":"+2h","note":"Check CI"},
+                "content":[{"type":"text","text":said}]}
+        });
+        let rows = engine.shown_rows("ses_waker", vec![json!({
+            "type":"assistant","id":"msg_waker","content":[
+                step("call_1", "kuvo-browser_schedule_wake_up", "completed", "Scheduled 1794657200-a3f9 for today at 19:30 (+03:00)."),
+                step("call_2", "kuvo-browser_schedule_wake_up", "completed", "Scheduled 1794657200-a3f9-1d for today at 19:30, then every 1d until canceled."),
+                step("call_3", "mcp__kuvo-browser__schedule_wake_up", "completed", "Scheduled 1794657200-k2 for today at 19:30."),
+                step("call_4", "kuvo-browser_schedule_wake_up", "error", "That's not in the future."),
+                step("call_5", "other_schedule_wake_up", "completed", "Scheduled 1794657200-a3f9 for today."),
+            ]
+        })]).await;
+        let content = &rows[0]["content"];
+        for at in 0..3 {
+            assert_eq!(content[at]["wakeAt"], json!(1_794_657_200_000_i64), "{at}");
+        }
+        assert!(content[3].get("wakeAt").is_none(), "none for one that failed");
+        assert!(content[4].get("wakeAt").is_none(), "only this box's own tool");
     }
 }

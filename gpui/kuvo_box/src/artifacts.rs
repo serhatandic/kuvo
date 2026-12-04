@@ -71,6 +71,10 @@ pub struct Artifact {
     pub path: String,
     pub name: String,
     pub kind: String,
+    /// The Outputs shelf its box files it on (`images`, `data`, `code`, `docs`); none from a box
+    /// before it did.
+    #[serde(default)]
+    pub shelf: Option<String>,
     #[serde(rename = "type")]
     pub media_type: String,
     pub gone: Option<f64>,

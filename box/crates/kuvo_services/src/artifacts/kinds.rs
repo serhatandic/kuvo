@@ -29,6 +29,26 @@ pub(crate) fn matches_output_kind(filter: Kind, kind: Kind, name: &str) -> bool 
         PICTURE_EXTENSIONS.contains(&name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str()))
 }
 
+/// Which of Outputs' shelves a file goes on (`images`, `data`, `code` or `docs`), by its kind and
+/// its name's extension, so a client files it as told and never by its name.
+pub(crate) fn shelf_of(kind: Kind, name: &str) -> &'static str {
+    if matches_output_kind(Kind::Image, kind, name) {
+        return "images";
+    }
+    match extension(name).as_str() {
+        "csv" | "tsv" | "xlsx" | "xls" | "parquet" | "sql" | "sqlite" | "db" | "ndjson" => "data",
+        "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "java" | "kt" | "swift" | "c" | "h"
+        | "cpp" | "hpp" | "cs" | "rb" | "php" | "sh" | "zsh" | "bash" | "json" | "toml" | "yaml" | "yml"
+        | "xml" | "css" | "scss" | "less" => "code",
+        "md" | "markdown" | "txt" | "pdf" | "doc" | "docx" | "rtf" | "html" | "htm" | "org" | "rst" => "docs",
+        _ => match kind {
+            Kind::Code => "code",
+            Kind::Download => "data",
+            _ => "docs",
+        },
+    }
+}
+
 pub(crate) fn extension(path: &str) -> String {
     let name = basename(path);
     match name.rfind('.') {
@@ -132,5 +152,33 @@ pub fn kind_of(path: &str, bots: Option<&Path>, download: bool) -> Kind {
             | "xlsx" | "xls" | "numbers" | "pptx" | "key" | "odt" | "ods" => Kind::Document,
         ext if is_binary_ext(ext) => Kind::File,
         _ => Kind::Code,
+    }
+}
+
+#[cfg(test)]
+mod shelf_tests {
+    use super::*;
+
+    /// Each output on the shelf Outputs files it under, as its box says (#5196): a picture by its
+    /// kind or its name, then by its extension, then by its kind.
+    #[test]
+    fn an_output_goes_on_its_shelf() {
+        for (kind, name, shelf) in [
+            (Kind::Image, "shot", "images"),
+            (Kind::Download, "photo.HEIC", "images"),
+            (Kind::File, "plot.svg", "images"),
+            (Kind::File, "sales.csv", "data"),
+            (Kind::Document, "rows.xlsx", "data"),
+            (Kind::File, "main.rs", "code"),
+            (Kind::Page, "settings.json", "code"),
+            (Kind::File, "notes.md", "docs"),
+            (Kind::Download, "report.pdf", "docs"),
+            (Kind::Code, "Makefile", "code"),
+            (Kind::Download, "bundle.zip", "data"),
+            (Kind::Page, "index", "docs"),
+            (Kind::File, ".csv", "docs"),
+        ] {
+            assert_eq!(shelf_of(kind, name), shelf, "{name}");
+        }
     }
 }
