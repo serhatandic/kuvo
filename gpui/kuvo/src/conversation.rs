@@ -1352,8 +1352,9 @@ impl ConversationView {
     }
 
     /// Message `message` brought into view: the row of yours, or of the agent's words or steps, it's
-    /// in; once it's loaded, if it isn't yet (a conversation still opening). One that never comes
-    /// (older than what's read) leaves the conversation where it opens.
+    /// in; once it's loaded, if it isn't yet (a conversation still opening), the pages before read
+    /// back to it where it's older than what opens. One that never comes leaves the conversation
+    /// where it opens.
     pub fn reveal_message(&mut self, message: &str, cx: &mut Context<Self>) {
         self.reveal = Some((message.to_owned(), px(0.)));
         self.reveal_now();
@@ -1389,7 +1390,18 @@ impl ConversationView {
             Entry::Words { step, .. } | Entry::Sent { step, .. } => step.id == message,
             Entry::Steps { items, .. } => items.iter().any(|(step, _)| step.id == message),
             _ => false,
-        }) else { return };
+        }) else {
+            // Not in what's read: older, so the page before is read (once for each way back), and
+            // it's looked for again as that comes.
+            if let (Some(follow), Some(cursor)) = (&self.follow, self.earlier.clone()) {
+                let mut asked = self.asked_earlier.borrow_mut();
+                if asked.as_deref() != Some(cursor.as_str()) {
+                    *asked = Some(cursor);
+                    follow.load_earlier();
+                }
+            }
+            return;
+        };
         self.reveal = None;
         let list = self.list.list_state();
         list.pause_following_tail();

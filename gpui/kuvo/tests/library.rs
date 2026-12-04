@@ -220,6 +220,72 @@ fn show_in_conversation_on_a_sessions_item_opens_it_in_sessions(cx: &mut TestApp
     assert_eq!(landed(&workspace, cx), (kuvo::area::Area::Sessions, None, Some("ses_yours".into())));
 }
 
+/// The user's (12-02): "Show in conversation" opened the conversation but not where the picture was.
+/// It's brought into view at the message it was handed over in, the pages before read back to it
+/// where it's older than what opens (here the conversation's very first message, two pages back).
+/// Followed live, as the app follows a conversation.
+#[gpui::test]
+fn show_in_conversation_brings_its_message_into_view_reading_back_to_it(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.library_sample(false);
+    stand_in.library_handed_in("lib_06", "ses_lighthouse", "msg_h000a");
+    let client = BoxClient::new(stand_in.clone());
+    let window = cx.add_window(move |window, cx| Workspace::new(client, true, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_resize(size(px(1240.), px(900.)));
+    cx.run_until_parked();
+    click(cx, "rail-library");
+    until(cx, &workspace, |cx| shown(cx, "library-item-lib_06"));
+    right_click(cx, "library-item-lib_06");
+    click(cx, "menu-item-Show in conversation");
+    until(cx, &workspace, |cx| workspace.read_with(cx, |workspace, _| workspace.conversation().is_some()));
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().cloned().expect("the conversation"));
+    // Its first message, laid out on screen: what was read back to, and scrolled to.
+    let on_screen = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let units = view.units();
+            units.iter().find(|(key, _)| key.as_ref() == "msg_h000a").and_then(|(key, units)| {
+                let unit = units.first()?;
+                view.selection().point_for(&kuvo_ui::selection::UnitId::new(key.clone(), unit.path.as_slice()), 0)
+            }).is_some()
+        })
+    };
+    until(cx, &view, on_screen);
+}
+
+/// Runs until `done`, waiting on `view`'s notifications in between (a live follow hands on from
+/// threads of its own).
+fn until<T: 'static>(cx: &mut VisualTestContext, view: &Entity<T>, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+    use futures::StreamExt as _;
+    let mut told = cx.notifications(view);
+    // A guard, not a clock the test leans on: a follow that never hands anything on would leave it
+    // waiting for good, so the run is ended, saying so, rather than hanging unseen.
+    let (finished, guard) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if guard.recv_timeout(std::time::Duration::from_secs(60)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("nothing came for a minute: the test stops here");
+            std::process::exit(101);
+        }
+    });
+    let _finished = finished;
+    loop {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        cx.foreground_executor().block_test(told.next());
+    }
+}
+
 /// The notes line's words under the tabs.
 fn note(cx: &mut VisualTestContext, words: &str) -> bool {
     shown(cx, &format!("library-note-{words}"))

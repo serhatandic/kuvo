@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The Library's "Show in conversation" scrolls to the message the file came in, reading back through older messages when it's further up.
+- In the Bots sidebar a bot on another computer says what it's doing, as one here does ("1 at work · lab"), an idle bot says "Last active 3h ago", and while an agent works the message field says what Send does ("Sent to the agent at its next step…").
 - A computer's button that can't be used now always says why, in that computer's words, instead of "Not in this app yet".
 - Command output, diffs and pasted text in a conversation scroll sideways with a trackpad swipe or Shift and the wheel, so long lines can be read to their end; a diff's line numbers stay put.
 - Text in a file opened in the side panel (Markdown, code, tables, JSON) can be selected and copied as in a conversation: drag, double or triple click, ⌘A, ⌘C, or Copy and Select All from a right-click.
