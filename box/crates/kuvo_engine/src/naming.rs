@@ -71,7 +71,7 @@ impl Naming {
             .any(|id| !self.agents.iter().any(|agent| agent.session == *id))
         {
             return Err(
-                "An agent you named with & isn't known to this computer yet. Try again in a moment.",
+                "An agent you named isn't known to this computer yet. Try again in a moment.",
             );
         }
         let mut candidates = BTreeMap::new();
@@ -132,7 +132,7 @@ impl Naming {
             current if current == self.here.as_deref() => "here".to_owned(),
             Some(machine) => format!("on {machine}"),
         };
-        let mut line = format!("- &{} ({}): {kind}, {location}", agent.name, agent.session);
+        let mut line = format!("- @{} ({}): {kind}, {location}", agent.name, agent.session);
         if let Some(project) = &agent.project {
             line.push_str(", in ");
             line.push_str(project);

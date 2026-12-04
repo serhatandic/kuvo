@@ -344,7 +344,7 @@ describe("a bot and the sessions it starts", { skip }, () => {
     await claude.idles(session, 1);
     // Told in its own instructions, as its agent is told Kuvo Code's.
     const agent = JSON.parse(fs.readFileSync(path.join(claude.home, "agents", "sessions", session, "agent.json"), "utf8"));
-    assert.match(agent.kuvoInstructions["kuvo.started"], /your last message reaches Foreman whole/);
+    assert.match(agent.kuvoInstructions["kuvo.started"], /Your last message reaches Foreman by itself, once for each of Foreman's requests/);
     assert.match(agent.kuvoInstructions["kuvo.started"], /use your question tool/);
     // list_agents marks the bot as the one that gets its turn's end.
     const agents = await tool("list_agents", {}, session);

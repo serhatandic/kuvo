@@ -289,12 +289,12 @@ pub fn keys_gone_note(folder: &Path, config: &ConfigPaths, here: &str) -> String
             ("aren't", "them", "one of them")
         };
         note.push_str(&format!(
-            "\n\nYou used to have a key of your own for {all}. Kuvo Code no longer keeps keys for single bots: that key was removed, and you now use the integrations connected on {here}, as every session there does. {all} {is} connected there, so you have no tools for {it} now. When your work needs {one_of}, don't look for another way around: say plainly that it isn't connected on {here}, and ask the user to connect it in Settings › Integrations."
+            "\n\nYour own key for {all} was removed: bots now use the integrations connected on {here}, as sessions do, and {all} {is} connected there, so you have no tools for {it}. When your work needs {one_of}, don't work around it: say so plainly and ask the user to connect it in Marketplace › Integrations."
         ));
     }
     if !upgrade::update_on_trial(&config.home) && still_names_own_key(folder) {
         note.push_str(&format!(
-            "\n\nYour folder's settings file ({}) names a key of your own for one of its servers. Kuvo Code no longer keeps keys for single bots, so that server and its key are to go, but Kuvo Code couldn't change the file: it can't be read as JSON, or can't be opened or written. Tell the user so plainly the next time you talk: once the file is put right, or that server is taken out of it, the key is removed the next time Kuvo Code starts on {here}, and you use the integrations connected there, as every session does.",
+            "\n\nYour folder's settings file ({}) still names a key of your own for a server, and Kuvo Code couldn't remove it (the file can't be read as JSON, opened or written). Tell the user next time you talk: once the file is put right or that server is taken out, the key goes the next time Kuvo Code starts on {here}.",
             settings_file_of(folder).display()
         ));
     }

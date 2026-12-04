@@ -181,7 +181,7 @@ impl Directory {
         if named.is_empty() {
             return None;
         }
-        let mut block = "<named-agents>\nAgents the user named with & in this message, by their address. Read one's conversation with read_conversation only when what the user asks needs what it knows or did, and write to it with send_message only to ask it something or hand it work; when the user only mentions one, do neither:".to_owned();
+        let mut block = "<named-agents>\nAgents the user named in this message, by their address. Read one's conversation (read_conversation) only when what the user asks needs what it knows or did, and write to it (send_message) only to ask it something or hand it work; when one is only mentioned, do neither:".to_owned();
         for agent in named {
             let kind = match agent.kind {
                 AgentKind::Bot => "bot",
@@ -192,7 +192,7 @@ impl Directory {
                 Some(machine) if Some(machine) == self.machine.as_deref() => "here".into(),
                 Some(machine) => format!("on {machine}"),
             };
-            block += &format!("\n- &{} ({}): {kind}, {place}", agent.name, agent.session);
+            block += &format!("\n- @{} ({}): {kind}, {place}", agent.name, agent.session);
             if let Some(project) = agent.project.as_deref().filter(|s| !s.is_empty()) {
                 block += &format!(", in {project}");
             }
@@ -352,7 +352,7 @@ mod tests {
                 &HashSet::from(["ses_mira"]),
             )
             .unwrap();
-        assert!(block.contains("- &Mapping work (ses_map): session, here, in app"));
+        assert!(block.contains("- @Mapping work (ses_map): session, here, in app"));
         assert!(!block.contains("ses_mira"));
         assert!(directory.block("x&Mapping work", &HashSet::new()).is_none());
     }
