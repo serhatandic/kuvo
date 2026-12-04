@@ -82,6 +82,7 @@ pub(super) struct Process {
     stopping: Arc<Plain<Stopping>>,
     /// Its holder's record of turns under way by ACP session, and of each session open in it.
     turns: Plain<Map<String, Value>>,
+    notes: Mutex<()>,
     sessions: Plain<Map<String, Value>>,
     /// Sessions being opened in it: updates for one not yet known wait for it.
     opening: Plain<Staging>,
@@ -139,6 +140,7 @@ impl Process {
 
     /// Keeps `session`'s turn (none: it ended) in its holder's record, for a resident taking it up.
     pub async fn note_turn(&self, session: &str, note: Option<Value>) {
+        let _notes = self.notes.lock().await;
         let turns = change(&self.turns, session, note);
         self.rpc
             .note(Metadata::from_iter([(
@@ -150,6 +152,7 @@ impl Process {
 
     /// Keeps what `session` is in it (its conversation, what it offered, what it has going).
     pub(crate) async fn note_session(&self, session: &str, note: Option<Value>) {
+        let _notes = self.notes.lock().await;
         if lock(&self.sessions).get(session) == note.as_ref() {
             return;
         }
@@ -181,9 +184,9 @@ impl Process {
     /// A turn taken up in it is ready for its lines (or let go): once all are, they come.
     pub fn ready(&self, session: &str) {
         let mut waiting = lock(&self.waiting);
-        waiting.remove(session);
-        if waiting.is_empty() {
+        if waiting.remove(session) && waiting.is_empty() {
             self.open_gate();
+            self.touch();
         }
     }
 
@@ -599,6 +602,7 @@ impl Shared {
         self: &Arc<Self>,
         controller: Controller,
         program_path: &std::path::Path,
+        legacy_holder: bool,
     ) -> io::Result<Arc<Process>> {
         let meta = controller.welcome.meta.clone();
         let first = controller
@@ -636,11 +640,13 @@ impl Shared {
             object("turns"),
             object("sessions"),
         );
-        if crate::program_updates::store::is_outdated_executable(
-            self.home.root(),
-            self.flavour.kind().name(),
-            program_path,
-        ) {
+        if legacy_holder
+            || crate::program_updates::store::is_outdated_executable(
+                self.home.root(),
+                self.flavour.kind().name(),
+                program_path,
+            )
+        {
             process.retire();
         }
         self.slots.lock().await.processes.push(process.clone());
@@ -723,6 +729,7 @@ impl Shared {
             outdated: AtomicBool::new(false),
             stopping,
             turns: Plain::new(turns),
+            notes: Mutex::new(()),
             sessions: Plain::new(sessions),
             opening: Plain::default(),
             children: Plain::default(),
@@ -965,7 +972,10 @@ impl Shared {
             let mut release = lock(&process.release_at);
             if process.outdated() {
                 *release = None;
-                if !self.busy(process.id) && !process.users.any() && *process.gate.borrow() {
+                if !self.busy(process.id)
+                    && !process.users.any()
+                    && lock(&process.waiting).is_empty()
+                {
                     stopping.push(process.clone());
                 }
             } else if self.used(process) {

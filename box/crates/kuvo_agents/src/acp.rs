@@ -327,7 +327,9 @@ impl Adoption for Acp {
                 self.shared.discard(controller).await;
                 return Ok(());
             }
-            self.shared.adopt(controller, &record.program).await?;
+            self.shared
+                .adopt(controller, &record.program, !record.bounded_journal())
+                .await?;
             Ok(())
         })
     }

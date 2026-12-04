@@ -660,12 +660,21 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Claud
           return ["The replacement resident never finished the held turn.", JSON.stringify(last?.slice(-3)),
             fs.existsSync(heard) ? fs.readFileSync(heard, "utf8").slice(-3000) : "", keeper.log().slice(-6000)].join("\n");
         }, 30000);
-        const after = heldClaude(home, session);
-        assert.ok(after);
-        assert.deepEqual([after.pid, after.child, after.generation], [initial.pid, initial.child, initial.generation + 1]);
+        if (initial.journalPolicy === 1) {
+          const after = heldClaude(home, session);
+          assert.ok(after);
+          assert.deepEqual([after.pid, after.child, after.generation], [initial.pid, initial.child, initial.generation + 1]);
+        } else {
+          // A predecessor that can stall on a full journal is not reused after its turn.
+          const lifecycle = path.join(home, "run", "agents", "hold", "lifecycle.log");
+          await until(() => fs.existsSync(lifecycle) && fs.readFileSync(lifecycle, "utf8").trim().split("\n").map(JSON.parse)
+            .some(row => row.event === "controller attached" && row.holder === initial.pid && row.child === initial.child && row.generation === initial.generation + 1),
+            "The same legacy holder must finish its turn.");
+          await until(() => heldClaude(home, session)?.pid !== initial.pid, "The legacy holder stayed after its turn.", 15000);
+        }
         assert.deepEqual(rows.filter(row => row.type === "assistant").flatMap(row => row.content.map(part => part.text)),
           ["Before the switch.", "After the switch."]);
-        kept = after.pid;
+        kept = initial.pid;
       } finally {
         await control(["off"]);
       }

@@ -174,10 +174,21 @@ impl Directory {
         )
         .await???;
 
-        connect(&self.folder, &id, &key, ready.pid, 1, None, false).await
+        connect(
+            &self.folder,
+            &id,
+            &key,
+            ready.pid,
+            1,
+            None,
+            false,
+            false,
+            false,
+        )
+        .await
     }
 
-    /// Use the next generation and demand complete replay for an active turn.
+    /// Use the next generation and the adapter’s requested replay policy.
     /// Adapter-specific compatibility is decided by the adapter before it claims the record.
     pub async fn adopt(&self, record: &Record, replay: Replay) -> io::Result<Controller> {
         if record.proto != PROTOCOL
@@ -188,16 +199,17 @@ impl Directory {
         {
             return Err(invalid("The recorded Rust holder is unavailable"));
         }
-        let (from, complete) = match replay {
-            Replay::Idle => (Some(SAFE_INTEGER as i64), false),
-            Replay::Acknowledged => (None, false),
-            Replay::Complete(from) => (Some(from.min(SAFE_INTEGER) as i64), true),
+        let (from, complete, recover) = match replay {
+            Replay::Idle => (Some(SAFE_INTEGER as i64), false, false),
+            Replay::Acknowledged => (None, false, true),
+            Replay::Complete(from) => (Some(from.min(SAFE_INTEGER) as i64), true, false),
+            Replay::Recover(from) => (Some(from.min(SAFE_INTEGER) as i64), false, true),
         };
         let generation = record
             .generation
             .checked_add(1)
             .ok_or_else(|| invalid("Invalid recorded holder generation"))?;
-        connect(
+        let mut controller = connect(
             &self.folder,
             &record.id,
             &record.key,
@@ -205,8 +217,38 @@ impl Directory {
             generation,
             from,
             complete,
+            recover,
+            !record.bounded_journal(),
         )
-        .await
+        .await?;
+
+        // Predecessors replay open asks only through the cursor explicitly
+        // requested by the resident, not the first available journal line.
+        // If a range is already missing, claim the surviving boundary once
+        // more so an evicted, unanswered request is not left waiting forever.
+        if recover
+            && controller.welcome.gap
+            && controller.welcome.resume_from.is_none()
+            && let Some(next) = generation
+                .checked_add(1)
+                .filter(|next| *next <= SAFE_INTEGER)
+            && let Ok(replacement) = connect(
+                &self.folder,
+                &record.id,
+                &record.key,
+                record.pid,
+                next,
+                Some(controller.cursor.min(SAFE_INTEGER) as i64),
+                false,
+                true,
+                true,
+            )
+            .await
+        {
+            controller = replacement;
+            controller.welcome.gap = true;
+        }
+        Ok(controller)
     }
 }
 
@@ -316,6 +358,9 @@ pub enum Replay {
     Idle,
     Acknowledged,
     Complete(u64),
+    /// Replay the active range, or the surviving suffix with a gap marker.
+    /// Even acknowledged retained lines can contain an unsaved turn completion.
+    Recover(u64),
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -323,6 +368,9 @@ pub enum Replay {
 pub struct TurnNote {
     pub session: String,
     pub from: u64,
+    /// An earlier replay range was evicted. Preserve saved rows before projecting a suffix.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replay_gap: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -341,6 +389,10 @@ pub enum RequestId {
 }
 
 impl Record {
+    pub fn bounded_journal(&self) -> bool {
+        self.journal_policy == super::BOUNDED_JOURNAL
+    }
+
     pub fn turns(&self) -> serde_json::Result<BTreeMap<String, TurnNote>> {
         self.meta
             .get("turns")
@@ -353,11 +405,16 @@ impl Record {
 pub struct Controller {
     pub holder_id: String,
     pub welcome: Welcome,
+    /// Position immediately before the first replayed line.
+    pub cursor: u64,
     pub input: ControllerInput,
     pub output: ControllerOutput,
 }
 
-pub struct ControllerInput(WriteHalf<LocalStream>);
+pub struct ControllerInput {
+    writer: WriteHalf<LocalStream>,
+    legacy_journal: bool,
+}
 pub struct ControllerOutput(BufReader<ReadHalf<LocalStream>>);
 
 impl ControllerInput {
@@ -392,7 +449,12 @@ impl ControllerInput {
             prepare: Some(from.min(SAFE_INTEGER) as i64),
             ..Input::default()
         })
-        .await
+        .await?;
+        if self.legacy_journal {
+            // A predecessor must not carry the unsafe pin across another update.
+            self.unpin().await?;
+        }
+        Ok(())
     }
 
     pub async fn unpin(&mut self) -> io::Result<()> {
@@ -428,7 +490,7 @@ impl ControllerInput {
     }
 
     async fn send(&mut self, input: Input) -> io::Result<()> {
-        protocol::write(&mut self.0, &input).await
+        protocol::write(&mut self.writer, &input).await
     }
 }
 
@@ -446,6 +508,8 @@ async fn connect(
     generation: u64,
     from: Option<i64>,
     complete: bool,
+    recover: bool,
+    legacy_journal: bool,
 ) -> io::Result<Controller> {
     timeout(HANDSHAKE, async {
         let stream = endpoint(folder, id)?.connect().await?;
@@ -459,6 +523,7 @@ async fn connect(
                 generation,
                 from,
                 complete,
+                recover,
             },
         )
         .await?;
@@ -477,14 +542,27 @@ async fn connect(
         if welcome.hello != PROTOCOL
             || welcome.pid != pid
             || welcome.generation != generation
+            || welcome.first == 0
+            || welcome.first > welcome.seq.saturating_add(1)
+            || welcome
+                .resume_from
+                .is_some_and(|cursor| cursor > welcome.seq || cursor < welcome.first - 1)
             || (complete && welcome.gap)
         {
             return Err(invalid("Unexpected holder response"));
         }
+        let cursor = welcome.resume_from.unwrap_or_else(|| {
+            from.map_or(0, |from| (from.max(0) as u64).min(welcome.seq))
+                .max(welcome.first - 1)
+        });
         Ok(Controller {
             holder_id: id.into(),
             welcome,
-            input: ControllerInput(writer),
+            cursor,
+            input: ControllerInput {
+                writer,
+                legacy_journal,
+            },
             output: ControllerOutput(reader),
         })
     })

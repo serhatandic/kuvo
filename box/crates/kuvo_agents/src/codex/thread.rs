@@ -1223,11 +1223,15 @@ impl Actor {
         start: TurnStart,
         sink: Arc<dyn TurnSink>,
     ) -> io::Result<()> {
-        let server = self.shared.current().await.ok_or_else(stopped)?;
         let native = self
             .native
             .clone()
             .ok_or_else(|| io::Error::other("This conversation has no Codex thread."))?;
+        let server = self
+            .shared
+            .for_turn(&native, &note.session)
+            .await
+            .ok_or_else(stopped)?;
         if self.server.as_ref().is_none_or(|old| old.id != server.id) {
             self.terminals.reset();
         }
@@ -1269,10 +1273,10 @@ impl Actor {
     }
 
     async fn let_go(&mut self, note: TurnNote) -> io::Result<()> {
-        let Some(server) = self.shared.current().await else {
+        let Some(native) = self.native.clone() else {
             return Ok(());
         };
-        let Some(native) = self.native.clone() else {
+        let Some(server) = self.shared.for_turn(&native, &note.session).await else {
             return Ok(());
         };
         server.note_turn(&native, None).await;
@@ -1315,7 +1319,7 @@ impl Actor {
 
     async fn event(&mut self, event: Event) -> io::Result<()> {
         match event {
-            Event::Stopped { server } => {
+            Event::Stopped { server, gap } => {
                 if self
                     .server
                     .as_ref()
@@ -1337,6 +1341,7 @@ impl Actor {
                     let why = active
                         .problem
                         .clone()
+                        .or(gap)
                         .unwrap_or_else(|| "Codex stopped.".into());
                     return self.finish(Outcome::AgentExited(Some(failure(why)))).await;
                 }
@@ -1970,9 +1975,22 @@ impl Actor {
             return Ok(false);
         };
         let _used = self.shared.using();
-        let server = match self.server.clone().filter(|server| !server.closed()) {
-            Some(server) => server,
-            None => self.shared.server().await?,
+        let retained = self.server.clone().filter(|server| !server.closed());
+        let busy =
+            self.active.is_some() || !self.children.is_empty() || self.terminals.keeps_working();
+        let current = self.shared.current().await;
+        let server = match retained {
+            Some(server)
+                if busy
+                    || current
+                        .as_ref()
+                        .is_some_and(|current| current.id == server.id) =>
+            {
+                server
+            }
+            // A quiet, retired server must not start another turn. A live
+            // child or parent can still use the server it belongs to.
+            _ => self.shared.server().await?,
         };
         self.server = Some(server.clone());
         self.route();
@@ -1991,68 +2009,75 @@ impl Actor {
         }
         let params = json!({"threadId":native,"input":items,"clientUserMessageId":prompt.id});
         let from = server.rpc.seen();
-        let turn = match server
-            .rpc
-            .request("turn/start", Some(params.clone()), Some(STEER))
-            .await
-        {
-            Ok(reply) => reply,
-            Err(Failure::Refused(_)) => {
-                if server
-                    .rpc
-                    .request(
-                        "thread/resume",
-                        Some(json!({"threadId":native,"excludeTurns":true})),
-                        Some(LOAD),
-                    )
-                    .await
-                    .is_err()
-                {
-                    return Ok(false);
+        server.note_pending_replay(native, Some(from)).await;
+        let result = async {
+            let turn = match server
+                .rpc
+                .request("turn/start", Some(params.clone()), Some(STEER))
+                .await
+            {
+                Ok(reply) => reply,
+                Err(Failure::Refused(_)) => {
+                    if server
+                        .rpc
+                        .request(
+                            "thread/resume",
+                            Some(json!({"threadId":native,"excludeTurns":true})),
+                            Some(LOAD),
+                        )
+                        .await
+                        .is_err()
+                    {
+                        return Ok(false);
+                    }
+                    match server
+                        .rpc
+                        .request("turn/start", Some(params), Some(STEER))
+                        .await
+                    {
+                        Ok(reply) => reply,
+                        Err(_) => return Ok(false),
+                    }
                 }
-                match server
-                    .rpc
-                    .request("turn/start", Some(params), Some(STEER))
-                    .await
-                {
-                    Ok(reply) => reply,
-                    Err(_) => return Ok(false),
-                }
+                Err(_) => return Ok(false),
+            };
+            if let Some(old) = self.children.remove(native) {
+                old.handle.finish(Outcome::Succeeded).await?;
             }
-            Err(_) => return Ok(false),
-        };
-        if let Some(old) = self.children.remove(native) {
-            old.handle.finish(Outcome::Succeeded).await?;
+            let handle = resume.start(prompt.id.clone()).await?;
+            let model = resume
+                .store
+                .read(handle.id())
+                .await?
+                .and_then(|header| {
+                    Value::Object(header.into_fields())["model"]["id"]
+                        .as_str()
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default();
+            let lane = Lane::new(handle.id(), &model, false);
+            self.children.insert(
+                native.into(),
+                ChildLane {
+                    from,
+                    call: known.call,
+                    parent_turn: self
+                        .active
+                        .as_ref()
+                        .map(|active| active.id.clone())
+                        .unwrap_or_default(),
+                    turn_id: turn["turn"]["id"].as_str().map(str::to_owned),
+                    handle,
+                    lane,
+                },
+            );
+            self.note_background().await;
+            self.set_busy();
+            Ok(true)
         }
-        let handle = resume.start(prompt.id.clone()).await?;
-        let model = resume
-            .store
-            .read(handle.id())
-            .await?
-            .and_then(|header| {
-                Value::Object(header.into_fields())["model"]["id"]
-                    .as_str()
-                    .map(str::to_owned)
-            })
-            .unwrap_or_default();
-        let lane = Lane::new(handle.id(), &model, false);
-        self.children.insert(
-            native.into(),
-            ChildLane {
-                from,
-                call: known.call,
-                parent_turn: self
-                    .active
-                    .as_ref()
-                    .map(|active| active.id.clone())
-                    .unwrap_or_default(),
-                turn_id: turn["turn"]["id"].as_str().map(str::to_owned),
-                handle,
-                lane,
-            },
-        );
-        self.set_busy();
-        Ok(true)
+        .await;
+        server.note_pending_replay(native, None).await;
+        result
     }
     async fn child_notification(
         &mut self,
@@ -2120,6 +2145,7 @@ impl Actor {
             if let Some(child) = self.children.remove(native) {
                 child.handle.finish(outcome).await?;
             }
+            self.note_background().await;
             self.set_busy();
         }
         Ok(())
@@ -2327,9 +2353,6 @@ impl Actor {
         };
         active.lane.close_plan();
         active.lane.end_step(None);
-        if let (Some(server), Some(native)) = (&self.server, &self.native) {
-            server.note_turn(native, None).await;
-        }
         let status = params["turn"]["status"].as_str().unwrap_or_default();
         let error = &params["turn"]["error"];
         // A limit only when the turn didn't go through: one it got past on a retry doesn't count.
@@ -2376,6 +2399,10 @@ impl Actor {
             active.turn = None;
             *lock(&self.current) = None;
             self.flush().await?;
+            self.note_background().await;
+            if let (Some(server), Some(native)) = (&self.server, &self.native) {
+                server.note_turn(native, None).await;
+            }
             return self.settle_between().await;
         }
         self.finish(outcome).await
@@ -2424,11 +2451,7 @@ impl Actor {
                 }
             }
         }
-        if let (Some(server), Some(native)) = (&self.server, &self.native)
-            && !server.closed()
-        {
-            server.note_turn(native, None).await;
-        }
+        self.note_background().await;
         // What it left running, said before its turn's end.
         if !self.closing {
             self.read_terminals(true).await?;
@@ -2449,6 +2472,11 @@ impl Actor {
         }));
         for event in events {
             active.sink.event(envelope(event)).await?;
+        }
+        if let (Some(server), Some(native)) = (&self.server, &self.native)
+            && !server.closed()
+        {
+            server.note_turn(native, None).await;
         }
         Ok(())
     }
@@ -2775,7 +2803,7 @@ impl Actor {
         owner: Arc<dyn Thread>,
         parent_active: bool,
     ) -> io::Result<()> {
-        let Some(server) = self.shared.current().await else {
+        let Some(server) = self.shared.for_background(&self.session).await else {
             return Ok(());
         };
         let Some(native) = self.native.clone() else {
@@ -2791,12 +2819,13 @@ impl Actor {
             if header.parent() != Some(&self.session) {
                 continue;
             }
-            let handle = crate::subagent::ResumeChild::start_for(
+            let handle = crate::subagent::ResumeChild::start_for_replay(
                 store.clone(),
                 feed.clone(),
                 &child.id,
                 child.turn,
                 true,
+                server.resume_from.is_some_and(|from| child.from < from),
             )
             .await?;
             handle.attach_resumed_asks(self.session.clone(), owner.clone());

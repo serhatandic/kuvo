@@ -1958,10 +1958,10 @@ function assertSameHolder(home, initial) {
 }
 
 async function assertHolderAfterTurn(home, initial) {
-  if (initial.meta.launchSettingsFingerprint) {
+  if (initial.journalPolicy === 1 && initial.meta.launchSettingsFingerprint) {
     assertSameHolder(home, initial);
   } else {
-    await until(() => heldCodex(home)?.child !== initial.child, "The old-settings server did not stop after finishing its turn.", 15000);
+    await until(() => heldCodex(home)?.child !== initial.child, "The outdated server did not stop after finishing its turn.", 15000);
   }
 }
 

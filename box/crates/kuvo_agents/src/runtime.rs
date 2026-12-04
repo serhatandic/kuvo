@@ -251,7 +251,7 @@ impl Runtime {
         account: &Account,
         mut record: Record,
     ) -> io::Result<BTreeMap<String, TurnNote>> {
-        let turns = record.turns()?;
+        let mut turns = record.turns()?;
         if !adapter.accepts(&record, &turns) {
             return Ok(BTreeMap::new());
         }
@@ -270,9 +270,21 @@ impl Runtime {
                         Replay::Idle
                     }
                 },
-                Replay::Complete,
+                Replay::Recover,
             );
-        let controller = self.holders.adopt(&record, replay).await?;
+        let mut controller = self.holders.adopt(&record, replay).await?;
+        if !record.bounded_journal() {
+            // The old process cannot learn the new journal policy. Release its
+            // existing reservation immediately; adapters retire it when quiet.
+            controller.input.unpin().await?;
+        }
+        if controller.welcome.gap {
+            for note in turns.values_mut() {
+                if note.from < controller.cursor {
+                    note.replay_gap = true;
+                }
+            }
+        }
         record.meta = controller.welcome.meta.clone();
         adapter
             .attach(account, record.clone(), turns.clone(), controller)

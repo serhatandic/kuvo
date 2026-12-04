@@ -70,6 +70,7 @@ impl Carried {
         let note = TurnNote {
             session: under.session.clone(),
             from: 0,
+            replay_gap: false,
             turn: Some(under.turn.clone()),
             request: None,
             sent_at: None,

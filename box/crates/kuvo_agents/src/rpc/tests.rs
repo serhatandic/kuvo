@@ -41,7 +41,7 @@ impl Agent {
 fn connect(options: Options) -> (Rpc, mpsc::Receiver<Incoming>, Agent) {
     let (frames, read) = mpsc::channel(16);
     let (writes, written) = mpsc::channel(16);
-    let (rpc, incoming) = Rpc::over_frames(read, writes, options, String::new());
+    let (rpc, incoming) = Rpc::over_frames(read, writes, options, String::new(), 0);
     (
         rpc,
         incoming,

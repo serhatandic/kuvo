@@ -243,6 +243,7 @@ pub(super) struct Recovery {
     instructions: Option<String>,
     tasks: Value,
     saved_children: Vec<ChildCheckpoint>,
+    resume_from: Option<u64>,
     children: HashMap<String, ChildLane>,
     child_tasks: HashMap<String, (String, bool)>,
 }
@@ -262,6 +263,7 @@ impl Recovery {
             .and_then(Value::as_str)
             .map(str::to_owned);
         let saved_children = child_checkpoints(&controller.welcome.meta);
+        let resume_from = controller.welcome.gap.then_some(controller.cursor);
         let mut pipe = Pipe::new(controller, note.is_some() || !saved_children.is_empty());
         pipe.needs_initialize = true;
         pipe.program = program;
@@ -271,6 +273,7 @@ impl Recovery {
             instructions,
             tasks,
             saved_children,
+            resume_from,
             children: HashMap::new(),
             child_tasks: HashMap::new(),
         }
@@ -289,12 +292,13 @@ impl Recovery {
             if header.parent() != Some(parent) {
                 continue;
             }
-            let handle = crate::subagent::ResumeChild::start_for(
+            let handle = crate::subagent::ResumeChild::start_for_replay(
                 store.clone(),
                 feed.clone(),
                 &saved.id,
                 saved.turn,
                 saved.background,
+                self.resume_from.is_some_and(|from| saved.from < from),
             )
             .await?;
             if let Some(task) = saved.task {
@@ -993,26 +997,7 @@ impl Actor {
                 for (id, request) in self.stop_own().await? {
                     self.answer_now(id, request).await?;
                 }
-                let children = self
-                    .children
-                    .iter()
-                    .filter_map(|(call, child)| {
-                        Some(ChildCheckpoint {
-                            from: child.from,
-                            call: call.clone(),
-                            id: child.handle.id().into(),
-                            turn: child.handle.running_turn()?.into(),
-                            parent_turn: child.parent_turn.clone(),
-                            model: child.model.clone(),
-                            background: child.background,
-                            task: self
-                                .child_tasks
-                                .iter()
-                                .find(|(_, (id, _))| id == call)
-                                .map(|(task, _)| task.clone()),
-                        })
-                    })
-                    .collect::<Vec<_>>();
+                let children = self.saved_children();
                 let from = self
                     .running
                     .as_ref()
@@ -1295,6 +1280,7 @@ impl Actor {
         let note = TurnNote {
             session: self.session.clone(),
             from: pipe.sequence,
+            replay_gap: false,
             turn: Some(id.clone()),
             request: None,
             sent_at: None,
@@ -1374,6 +1360,7 @@ impl Actor {
         let note = TurnNote {
             session: self.session.clone(),
             from: own.from,
+            replay_gap: false,
             turn: Some(input.id.clone()),
             request: None,
             sent_at: None,
@@ -1757,6 +1744,12 @@ impl Actor {
                 }
                 Ok(())
             }
+            Output::Refused { refused } => {
+                if let Some(pipe) = &mut self.pipe {
+                    pipe.said.add(&refused);
+                }
+                self.ended().await
+            }
             _ => self.ended().await,
         }
     }
@@ -1809,7 +1802,11 @@ impl Actor {
                         )]))
                         .await?;
                 }
+                let children = self.children.len();
                 self.message(sequence, replay, &message).await?;
+                if self.running.is_none() && self.children.len() != children {
+                    self.note_children().await?;
+                }
             }
             Err(_) => {}
         }
@@ -2093,6 +2090,42 @@ impl Actor {
             _ => {}
         }
         Ok(false)
+    }
+
+    /// Record background children before releasing the parent turn's replay range.
+    fn saved_children(&self) -> Vec<ChildCheckpoint> {
+        self.children
+            .iter()
+            .filter_map(|(call, child)| {
+                Some(ChildCheckpoint {
+                    from: child.from,
+                    call: call.clone(),
+                    id: child.handle.id().into(),
+                    turn: child.handle.running_turn()?.into(),
+                    parent_turn: child.parent_turn.clone(),
+                    model: child.model.clone(),
+                    background: child.background,
+                    task: self
+                        .child_tasks
+                        .iter()
+                        .find(|(_, (id, _))| id == call)
+                        .map(|(task, _)| task.clone()),
+                })
+            })
+            .collect()
+    }
+
+    async fn note_children(&mut self) -> io::Result<()> {
+        let children = self.saved_children();
+        if let Some(pipe) = &mut self.pipe {
+            pipe.input
+                .note(Metadata::from_iter([(
+                    "claudeChildren".into(),
+                    json!(children),
+                )]))
+                .await?;
+        }
+        Ok(())
     }
 
     fn keeps_working(&self) -> bool {
@@ -2549,6 +2582,7 @@ impl Actor {
                 }),
             ))
             .await?;
+        self.note_children().await?;
         if let Some(pipe) = &mut self.pipe {
             pipe.input.note(turn_note(None)?).await?;
         }
