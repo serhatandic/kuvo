@@ -32,6 +32,9 @@ use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledT
 
 use crate::areas::{Reachability, Reading};
 
+mod sign_ins;
+pub use sign_ins::{RowWords, SheetWords};
+
 /// The Marketplace's three areas, as its sidebar lists them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -111,6 +114,8 @@ struct AppSheet {
     callback: Entity<TextField>,
     /// The Add sheet it was opened from, to go back to once connected.
     then: Option<Box<Sheet>>,
+    /// Each computer's sign-in, where the box keeps them per computer (#5457).
+    checklist: sign_ins::Checklist,
 }
 
 struct AgentSheet {
@@ -647,9 +652,16 @@ impl MarketplaceView {
     }
 
     fn close_sheet(&mut self, cx: &mut Context<Self>) {
-        if let Some(Sheet::App(AppSheet { sign_in: Some(sign_in), id, .. })) = &self.sheet {
-            let (client, id, attempt) = (self.client.clone(), id.clone(), sign_in.attempt.clone());
-            cx.background_executor().spawn(async move { client.cancel_marketplace_sign_in(&id, &attempt) }).detach();
+        if let Some(Sheet::App(sheet)) = &self.sheet {
+            let (client, id) = (self.client.clone(), sheet.id.clone());
+            if let Some(run) = &sheet.checklist.all {
+                // (Going through the computers: stopped, with the page it was waiting on.)
+                let attempt = run.attempt.clone();
+                cx.background_executor().spawn(async move { client.sign_in_all(&id, kuvo_box::marketplace::SignInStep::Cancel { attempt: &attempt }) }).detach();
+            } else if let Some(sign_in) = &sheet.sign_in {
+                let attempt = sign_in.attempt.clone();
+                cx.background_executor().spawn(async move { client.cancel_marketplace_sign_in(&id, &attempt) }).detach();
+            }
         }
         self.sheet = None;
         self.sheet_problem = None;
@@ -790,6 +802,7 @@ impl MarketplaceView {
             headers: if kind == Some("web") { pairs() } else { Default::default() },
             environment: if kind == Some("local") { pairs() } else { Default::default() },
             codemode: sheet.codemode,
+            sign_in_all: self.client.advertises(kuvo_box::marketplace::SIGN_IN_ALL),
         })
     }
 
@@ -912,7 +925,14 @@ impl MarketplaceView {
                     if let Some(why) = &added.sign_in_error {
                         this.problem = Some(why.clone());
                     }
-                    if let (Some(id), Some(sign_in)) = (added.id.clone(), added.sign_in.clone()) {
+                    // (Where each computer signs in on its own: the sheet of its computers, to sign in on
+                    // all of them from; one that asks for nothing shows none.)
+                    if let (Some(id), true) = (added.id.clone().filter(|_| added.kind == "web"), this.client.advertises(kuvo_box::marketplace::SIGN_IN_ALL)) {
+                        this.open_app(&id, None, window, cx);
+                        if let Some(Sheet::App(sheet)) = &mut this.sheet {
+                            sheet.checklist.just_added = true;
+                        }
+                    } else if let (Some(id), Some(sign_in)) = (added.id.clone(), added.sign_in.clone()) {
                         this.open_app(&id, None, window, cx);
                         kuvo_ui::links::open(&sign_in.opens, kuvo_ui::links::Place::SignIn, cx);
                         this.follow_sign_in(sign_in, window, cx);
@@ -929,7 +949,7 @@ impl MarketplaceView {
 
     fn open_app(&mut self, id: &str, then: Option<Box<Sheet>>, window: &mut Window, cx: &mut Context<Self>) {
         let callback = cx.new(|cx| TextField::new(cx).bare().placeholder("http://localhost:…"));
-        self.sheet = Some(Sheet::App(AppSheet { id: id.to_owned(), details: Reading::NotYet, fields: Vec::new(), sign_in: None, callback, then }));
+        self.sheet = Some(Sheet::App(AppSheet { id: id.to_owned(), details: Reading::NotYet, fields: Vec::new(), sign_in: None, callback, then, checklist: sign_ins::Checklist::default() }));
         self.sheet_problem = None;
         let wanted = id.to_owned();
         self.run(
@@ -948,6 +968,7 @@ impl MarketplaceView {
                     sheet.fields = fields;
                 }
                 this.focus_sheet(first, window, cx);
+                this.details_read(window, cx);
             },
             window,
             cx,
@@ -1040,6 +1061,17 @@ impl MarketplaceView {
     fn connected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.following = None;
         self.read_now(cx);
+        // (Where the box keeps each computer's sign-in, the sheet stays: this computer's row says
+        // it's signed in, and the others are still to do.)
+        if self.keeps_sign_ins()
+            && let Some(Sheet::App(sheet)) = &mut self.sheet
+            && sheet.then.is_none()
+        {
+            sheet.sign_in = None;
+            sheet.checklist.signing_on = None;
+            self.reread_app(cx);
+            return;
+        }
         let then = match self.sheet.take() {
             Some(Sheet::App(sheet)) => sheet.then,
             _ => None,
@@ -1077,6 +1109,14 @@ impl MarketplaceView {
                         Ok(_) => false,
                         Err(error) => {
                             this.sheet_problem = Some(kuvo_box::accounts::said(&error));
+                            if this.keeps_sign_ins()
+                                && let Some(Sheet::App(sheet)) = &mut this.sheet
+                            {
+                                // (The service refused: the row says so, and can be tried again.)
+                                sheet.sign_in = None;
+                                sheet.checklist.signing_on = None;
+                                this.reread_app(cx);
+                            }
                             cx.notify();
                             true
                         }
@@ -1099,7 +1139,7 @@ impl MarketplaceView {
         self.run(
             move |client| client.finish_marketplace_sign_in(&id, &attempt, &address),
             |this, done, window, cx| match done {
-                Ok(_) => this.connected(window, cx),
+                Ok(_) => this.finished_here(window, cx),
                 Err(error) => this.sheet_problem = Some(kuvo_box::accounts::said(&error)),
             },
             window,
@@ -2049,6 +2089,26 @@ impl MarketplaceView {
     #[allow(clippy::too_many_arguments)]
     fn frame_with(&self, key: &'static str, width: f32, title: String, body: Vec<AnyElement>, left: Vec<AnyElement>, buttons: Vec<AnyElement>, note: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
+        let head = div()
+            .flex_none()
+            .px(space::S5)
+            .py(space::S4)
+            .border_b_1()
+            .border_color(c.border)
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
+            .child(Button::icon_only("market-sheet-close", IconName::Close, "Close").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.close_sheet(cx))))
+            .into_any_element();
+        self.frame_parts(key, width, head, body, left, buttons, note, cx)
+    }
+
+    /// A sheet's card under a head of its own (the sheet that is its subject says its name there,
+    /// once, in place of a title over a repeat of it).
+    #[allow(clippy::too_many_arguments)]
+    fn frame_parts(&self, key: &'static str, width: f32, head: AnyElement, body: Vec<AnyElement>, left: Vec<AnyElement>, buttons: Vec<AnyElement>, note: Option<String>, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
         let problem = self.sheet_problem.clone();
         div()
             .id(key)
@@ -2069,19 +2129,7 @@ impl MarketplaceView {
             .shadow(cx.theme().elevated_shadow())
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .flex_none()
-                    .px(space::S5)
-                    .py(space::S4)
-                    .border_b_1()
-                    .border_color(c.border)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
-                    .child(Button::icon_only("market-sheet-close", IconName::Close, "Close").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.close_sheet(cx)))),
-            )
+            .child(head)
             .child(div().id("market-sheet-body").flex_1().min_h_0().overflow_y_scroll().px(space::S5).py(space::S4).flex().flex_col().gap(space::S4).children(body))
             .child(
                 div()
@@ -2435,6 +2483,10 @@ impl MarketplaceView {
 
     fn app_sheet(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Some(Sheet::App(sheet)) = &self.sheet else { return None };
+        // (An integration the box keeps per computer: its computers are the sheet.)
+        if matches!(&sheet.details, Reading::Ready(details) if !details.item.sign_ins.is_empty()) {
+            return self.checklist_sheet(cx);
+        }
         let id = sheet.id.clone();
         let details = match &sheet.details {
             Reading::Ready(details) => Some(details.clone()),
@@ -2873,6 +2925,9 @@ impl MarketplaceView {
     }
 
     fn sheet_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(card) = self.remove_card(cx) {
+            return Some(card);
+        }
         if let Some(confirm) = self.confirming.as_ref().and_then(|action| action.confirm.clone()) {
             let card = crate::settings::page::confirm_card(
                 crate::settings::page::ConfirmIds { card: "market-confirm", cancel: "market-confirm-cancel", go: "market-confirm-go", calm: false },
@@ -2932,6 +2987,7 @@ impl MarketplaceView {
         self.visible = true;
         self.read_now(cx);
         match slug {
+            slug if slug.starts_with("market-fleet-") => self.sample_fleet(slug, window, cx),
             "market-connect" => self.open_app("github", None, window, cx),
             "market-connect-oauth" => self.open_app("linear", None, window, cx),
             "market-add-agent" => self.open_agent("bug-triager", window, cx),
@@ -3000,6 +3056,7 @@ impl Render for MarketplaceView {
         }
         let header = self.header(cx);
         let problem = self.problem.clone();
+        let reminders = self.reminders(cx);
         let catalog = self.catalog(cx);
         let sheet = self.sheet_view(cx);
         let width = self.width.clone();
@@ -3037,6 +3094,7 @@ impl Render for MarketplaceView {
                                         .child(Icon::new(IconName::Warning).size(IconSize::XSmall).color(c.text_muted))
                                         .child(problem)
                                 }))
+                                .children(reminders)
                                 .children(catalog)
                                 // The catalog's width: one column or two (drawn again when it changes).
                                 .child(

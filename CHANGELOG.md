@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- An integration’s sheet shows each computer and where its sign-in stands, with Sign In, Try Again and Sign Out on each row and Sign In on All going through your computers one after another, skipping any that are away or need an update. A computer that comes back asks to be signed in, with Later to leave it. A link of your own is named as the server names itself, shows its host and icon, can be renamed, and is removed from this computer only or from all.
 - Write and review skills in a full-page editor, with supporting files and a held draft. An agent can draft directly into it; only you save the skill. Names are checked on your computers, and earlier Kuvo-owned skills join the shared library when opened.
 
 - Agents no longer suggest in-chat widgets or Mermaid diagrams until the desktop app can display them.
