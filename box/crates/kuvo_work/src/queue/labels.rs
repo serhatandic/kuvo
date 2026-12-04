@@ -5,8 +5,7 @@ pub(super) use restore::{ROUTE as RESTORE_ROUTE, Restores};
 use super::{
     migration,
     store::{
-        self, COLORS, Error, LABELS, QUEUE, Store, array, label_id, limit, plain_name,
-        queue_files_checked,
+        self, COLORS, Error, LABELS, Store, array, label_id, limit, plain_name,
     },
 };
 use http::StatusCode;
@@ -334,7 +333,7 @@ type OwnerDocuments = Vec<(PathBuf, Fields)>;
 /// owner is not permission to unlabel the earlier owners or retire the shared label.
 fn owner_documents(store: &Store) -> Result<OwnerDocuments, Error> {
     let mut documents = Vec::new();
-    for file in queue_files_checked(&store.root.join("queues"))? {
+    for file in super::storage::owner_files(&store.root.join("queues"))? {
         let Some(owner) = file
             .file_stem()
             .and_then(|name| name.to_str())
@@ -360,16 +359,18 @@ async fn prepare_strip(store: Store) -> Result<(OwnedLock, OwnerDocuments), Refu
 }
 
 fn strip_locked(store: &Store, removed: &[String], actor: Option<&Value>) -> Result<(), Error> {
-    strip_documents(owner_documents(store)?, removed, actor)
+    strip_documents(store, owner_documents(store)?, removed, actor)
 }
 
 fn strip_documents(
+    store: &Store,
     documents: OwnerDocuments,
     removed: &[String],
     actor: Option<&Value>,
 ) -> Result<(), Error> {
     let now = jiff::Timestamp::now().as_millisecond();
     for (file, mut fields) in documents {
+        let before = array(fields.get("items")).to_vec();
         let mut changed = false;
         for item in fields
             .get_mut("items")
@@ -397,7 +398,12 @@ fn strip_documents(
             }
         }
         if changed {
-            store::write(&file, QUEUE, fields)?;
+            let owner = file.file_stem().unwrap().to_str().unwrap();
+            if migration::split(&store.root)? {
+                super::copies::files::save_local_owner(store, owner, &before, array(fields.get("items")))?;
+            } else {
+                super::storage::save_owner(&file, owner, fields, false)?;
+            }
         }
     }
     Ok(())
@@ -515,9 +521,10 @@ async fn managed_value(
     };
     if let Some((guard, documents)) = prepared {
         let gone = done.id.clone();
+        let store = store.clone();
         super::routes::blocking(move || {
             let _guard = guard;
-            strip_documents(documents, &[gone], None)
+            strip_documents(&store, documents, &[gone], None)
         })
         .await?;
     }
@@ -713,9 +720,10 @@ pub(super) async fn tool(
             .await?;
         if let Some((guard, documents)) = prepared {
             let removed = [changed.id.clone()];
+            let store = store.clone();
             super::routes::blocking(move || {
                 let _guard = guard;
-                strip_documents(documents, &removed, Some(&who))
+                strip_documents(&store, documents, &removed, Some(&who))
             })
             .await?;
         }

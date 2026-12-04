@@ -25,13 +25,13 @@ use super::{
     acts::{Acts, records::Act},
     labels,
     mentions::Index,
-    migration,
+    migration, storage,
     numbers::{Grant, Numbers},
     reads::Reads,
     refs::{Reference, References},
     routes::{blocking, internal, local_work_queue_app, storage_refusal, typed, work_queue_client},
     status::{self, PRIORITIES, STATUSES},
-    store::{self, Error, Item, QUEUE, Store, limit, owner_id, plain_name, queue_files_checked},
+    store::{self, Error, Item, Store, limit, owner_id, plain_name},
     told, view,
 };
 use fences::{Compaction, Fence};
@@ -1185,7 +1185,7 @@ impl Writer {
         let mut owners = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut repeated = std::collections::HashSet::new();
-        for file in queue_files_checked(&self.store.root.join("queues"))
+        for file in storage::owner_files(&self.store.root.join("queues"))
             .map_err(Error::from)
             .map_err(storage_refusal)?
         {
@@ -1231,8 +1231,7 @@ impl Writer {
                 });
                 if document.items.len() != before {
                     if document.items.is_empty() {
-                        files::remove_file_synced(&document.path)
-                            .map_err(Error::from)
+                        storage::remove_owner(&document.path, owner)
                             .map_err(storage_refusal)?;
                     } else {
                         document.save(&self.store).map_err(storage_refusal)?;
@@ -1255,14 +1254,14 @@ impl Writer {
         Ok(Document {
             owner: owner.into(),
             path,
+            before: items.clone(),
             items,
         })
     }
 
     fn receipt(&self, all: &[Item], id: &str) -> Result<Option<Value>, Refusal> {
         if let Some(item) = self.refs.find(all, &Reference::Id(id)) {
-            files::seal_file(&self.store.root.join("queues").join(format!("{}.json", item.owner)))
-                .map_err(Error::from).map_err(storage_refusal)?;
+            storage::seal_item(&self.store.root.join("queues"), &item.owner, &item.id).map_err(storage_refusal)?;
             return Ok(Some(
                 item.saved
                     .get("creationReceipt")
@@ -1367,24 +1366,28 @@ enum Prepared {
 struct Document {
     owner: String,
     path: PathBuf,
+    before: Vec<Value>,
     items: Vec<Value>,
 }
 
 impl Document {
     fn save(self, store: &Store) -> Result<(), Error> {
-        let items = self
-            .items
-            .iter()
-            .filter_map(|row| Item::read(&self.owner, row))
-            .map(Item::normalized)
-            .collect::<Vec<_>>();
-        let record = QUEUE.encode(Fields::from_iter([
-            ("owner".into(), self.owner.into()),
+        let old: std::collections::HashMap<_, _> = self.before
+            .iter().filter_map(|row| Some((row["id"].as_str()?, row))).collect();
+        let split = migration::split(&store.root)?;
+        let items = self.items.iter().filter_map(|row| {
+            if split && old.get(row["id"].as_str()?) == Some(&row) {
+                return Some(row.clone());
+            }
+            Item::read(&self.owner, row).map(Item::normalized)
+        }).collect::<Vec<_>>();
+        if split {
+            return super::copies::files::save_local_owner(store, &self.owner, &self.before, &items);
+        }
+        storage::save_owner(&self.path, &self.owner, Fields::from_iter([
+            ("owner".into(), self.owner.clone().into()),
             ("items".into(), items.into()),
-        ]));
-        let bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
-        let run = store.root.parent().expect("Work Queue under run");
-        files::write_atomic_through(&self.path, &bytes, run).map_err(Into::into)
+        ]), split)
     }
 }
 
@@ -1398,6 +1401,10 @@ fn lock_queue_wait(queue: &Store, wait: Duration) -> Result<OwnedLock, Error> {
     let lock = store::exclusive(&queue.root.join(".lock"), wait)
         .map_err(|error| if error.kind() == io::ErrorKind::WouldBlock { Error::Busy } else { error.into() })?;
     crate::queue::copies::files::recover_transition(queue)?;
+    migration::upgrade_storage_locked(&queue.root)?;
+    if let Err(error) = migration::clean_status_backup(&queue.root) {
+        eprintln!("Work Queue: could not retire its old status backup ({error}); will retry.");
+    }
     Ok(lock)
 }
 
@@ -1710,4 +1717,74 @@ fn assignee(body: &Value, assignees: &Assignees) -> Result<Option<Value>, Refusa
     Err(bad(format!(
         "There's no bot or coding agent {requested} here to assign it to. It can be: {names}."
     )))
+}
+
+#[cfg(test)]
+mod item_storage_scenarios {
+    use super::*;
+
+    #[test]
+    fn a_large_queue_migrates_after_the_keeper_trial_and_only_the_edited_item_is_written() {
+        let home = tempfile::tempdir().unwrap();
+        let queue = Store::new(home.path());
+        let folder = queue.root.join("queues");
+        let path = folder.join("usr_you.json");
+        let rows: Vec<_> = (0..1200).map(|i| json!({
+            "id":format!("wqi_{i:020}"), "number":i+1, "title":format!("Work {i}"),
+            "body":"A realistic description. ".repeat(100), "order":i,
+            "status":if i % 4 == 0 {"todo"} else if i % 2 == 0 {"canceled"} else {"done"},
+            "created":{"at":1,"by":{"user":true}}, "updated":{"at":1,"by":{"user":true}},
+            "notes":[{"id":"old-note","body":"History","at":2,"by":{"user":true}}],
+            "events":[{"kind":"edited","at":2,"by":{"user":true}}],
+            "extension":{"unknown":"preserved"}
+        })).collect();
+        let legacy = kuvo_store::format::ObjectFormat::additive("Work Queue owner file");
+        store::write(&path, legacy, Fields::from_iter([
+            ("owner".into(), "usr_you".into()), ("items".into(), rows.clone().into()),
+        ])).unwrap();
+        files::write_atomic(&queue.root.join("model.json"), br#"{"formatVersion":1,"model":2}"#).unwrap();
+        let backup = queue.root.join("before-statuses/queues/usr_you.json");
+        files::write_atomic(&backup, b"old status backup").unwrap();
+        let trial = home.path().join("run/previous");
+        files::write_atomic(&trial, b"keeper trial").unwrap();
+        {
+            let _lock = lock_queue(&queue).unwrap();
+            assert_eq!(legacy.read(&path).unwrap().unwrap().fields["items"], json!(rows));
+            assert!(backup.exists());
+            // A write made during the trial must still be readable by the predecessor.
+            let mut edited = rows.clone();
+            edited[0]["title"] = "During trial".into();
+            storage::save_owner(&path, "usr_you", Fields::from_iter([
+                ("owner".into(), "usr_you".into()), ("items".into(), edited.clone().into()),
+            ]), migration::split(&queue.root).unwrap()).unwrap();
+            assert_eq!(legacy.read(&path).unwrap().unwrap().fields["items"], json!(edited));
+        }
+        let old = legacy.read(&path).unwrap().unwrap().fields["items"].as_array().unwrap().clone();
+        files::remove_file_synced(&trial).unwrap();
+        let queue = Store::new(home.path());
+        let _lock = lock_queue(&queue).unwrap();
+        assert!(!queue.root.join("before-statuses").exists());
+        assert!(matches!(legacy.read(&path), Err(kuvo_store::format::Error::Unsupported { .. })));
+        let read = store::read_owner_fields(&path, "usr_you").unwrap().unwrap();
+        assert_eq!(read["items"], json!(old));
+        assert_eq!(queue.kept().unwrap().len(), 1200);
+        let stamps = || storage::owner_files(&folder).unwrap().into_iter()
+            .chain(store::queue_files_checked(&folder).unwrap().into_iter().filter(|file| file != &path))
+            .map(|file| (file.clone(), files::file_stamp(&file).unwrap().unwrap()))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let before = stamps();
+        assert_eq!(before.len(), 1201);
+        let mut items = old.clone();
+        items[0]["title"] = "After migration".into();
+        Document { owner: "usr_you".into(), path: path.clone(), before: old.clone(), items }.save(&queue).unwrap();
+        let after = stamps();
+        let written: Vec<_> = after.iter().filter(|(file, stamp)| before.get(*file) != Some(*stamp)).collect();
+        assert_eq!(written.len(), 1, "only the changed item reaches disk");
+        let bytes = fs::metadata(written[0].0).unwrap().len();
+        assert!(bytes < 5000, "one item's worth of storage, not the 3 MB queue: {bytes}");
+        let restarted = Store::new(home.path()).kept().unwrap();
+        assert_eq!(restarted.len(), 1200);
+        assert_eq!(restarted[0].title, "After migration");
+        assert_eq!(restarted[1199].saved, old[1199].as_object().unwrap().clone());
+    }
 }

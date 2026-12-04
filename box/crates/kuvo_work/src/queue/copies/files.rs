@@ -2,7 +2,7 @@
 //! copy of the main's items (`copy/queues/<owner>.json`, in the queue files' own format) and how
 //! far it goes (`copy/state.json`).
 
-use crate::queue::store::{self, Error, QUEUE, Store, queue_files_checked};
+use crate::queue::{store::{self, Error, Store}, storage::{self, OwnerPatch}, migration};
 use kuvo_store::{files as disk, format::{Fields, ObjectFormat}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -141,7 +141,7 @@ pub fn remove_main(store: &Store) -> Result<(), Error> {
 /// Every item in a folder of queue files, as saved.
 fn load(folder: &Path) -> Result<BTreeMap<String, Vec<Value>>, Error> {
     let mut queues = BTreeMap::new();
-    for file in queue_files_checked(folder)? {
+    for file in storage::owner_files(folder)? {
         let Some(owner) = file
             .file_stem()
             .and_then(|name| name.to_str())
@@ -167,20 +167,16 @@ fn save(
     fs::create_dir_all(folder)?;
     for owner in changed {
         let path = folder.join(format!("{owner}.json"));
-        match queues.get(owner).filter(|items| !items.is_empty()) {
-            Some(items) => store::write(
-                &path,
-                QUEUE,
-                Fields::from_iter([
-                    ("owner".into(), owner.clone().into()),
-                    ("items".into(), items.clone().into()),
-                ]),
-            )?,
-            None => {
-                disk::remove_file_synced(&path)?;
-                store::wrote();
-            }
-        }
+        let items = queues.get(owner).cloned().unwrap_or_default();
+        let root = if folder.parent().unwrap().file_name().is_some_and(|name| name == "copy") {
+            folder.parent().unwrap().parent().unwrap()
+        } else {
+            folder.parent().unwrap()
+        };
+        storage::save_owner(&path, owner, Fields::from_iter([
+            ("owner".into(), owner.clone().into()),
+            ("items".into(), items.into()),
+        ]), migration::split(root)?)?;
     }
     disk::sync_folder_through(folder, folder.parent().expect("queue folder parent"))?;
     Ok(())
@@ -221,6 +217,7 @@ pub fn copy_rows(store: &Store) -> Result<Vec<Row>, Error> {
 /// Puts `rows` into a folder's queues and takes `gone` out. With `newer`, a row replaces one
 /// already there only if it changed later (two computers' copies merged); otherwise the given row
 /// is the truth (the main's change).
+#[cfg(test)]
 fn put(folder: &Path, rows: Vec<Row>, gone: &[String], newer: bool) -> Result<(), Error> {
     let changes = put_plan(folder, rows, gone, newer)?;
     let changed = changes.keys().cloned().collect();
@@ -228,6 +225,33 @@ fn put(folder: &Path, rows: Vec<Row>, gone: &[String], newer: bool) -> Result<()
 }
 
 type Changes = BTreeMap<String, Vec<Value>>;
+type Patches = BTreeMap<String, OwnerPatch>;
+
+fn patches(folder: &Path, changes: Changes) -> Result<Patches, Error> {
+    let mut patches = BTreeMap::new();
+    for (owner, rows) in changes {
+        let before = store::read_owner_fields(&folder.join(format!("{owner}.json")), &owner)?.unwrap_or_default();
+        let patch = OwnerPatch::between(store::array(before.get("items")), &rows)?;
+        if !patch.empty() {
+            patches.insert(owner, patch);
+        }
+    }
+    Ok(patches)
+}
+
+fn save_patches(folder: &Path, patches: Patches) -> Result<(), Error> {
+    // Validate the complete journal before changing any row.
+    for (owner, patch) in &patches {
+        if !store::owner_id(owner) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid Work Queue owner").into());
+        }
+        patch.validate()?;
+    }
+    for (owner, patch) in &patches {
+        storage::apply_patch(folder, owner, patch)?;
+    }
+    Ok(())
+}
 
 fn put_plan(folder: &Path, rows: Vec<Row>, gone: &[String], newer: bool) -> Result<Changes, Error> {
     let mut queues = load(folder)?;
@@ -317,13 +341,21 @@ fn replace_plan(folder: &Path, rows: Vec<Row>) -> Result<Changes, Error> {
 pub fn apply_marked(store: &Store, mark: Mark, rows: Vec<Row>, gone: &[String]) -> Result<(), Error> {
     validate_rows(&rows)?;
     let changes = put_plan(&copy_queues(store), rows, gone, false)?;
-    begin_transition(store, &Transition::Copy { mark, changes, gone: gone.to_vec() })
+    commit_copy(store, mark, changes, gone.to_vec())
 }
 
 pub fn replace_marked(store: &Store, mark: Mark, rows: Vec<Row>) -> Result<(), Error> {
     validate_rows(&rows)?;
     let changes = replace_plan(&copy_queues(store), rows)?;
-    begin_transition(store, &Transition::Copy { mark, changes, gone: Vec::new() })
+    commit_copy(store, mark, changes, Vec::new())
+}
+
+fn commit_copy(store: &Store, mark: Mark, changes: Changes, gone: Vec<String>) -> Result<(), Error> {
+    if migration::split(&store.root)? {
+        begin_transition(store, &Transition::CopyItems { mark, patches: patches(&copy_queues(store), changes)?, gone })
+    } else {
+        begin_transition(store, &Transition::Copy { mark, changes, gone })
+    }
 }
 
 /// Authority changes are rare. Keep their exact final rows until both the
@@ -336,6 +368,8 @@ enum Transition {
     TakeOver { main: MainMark, rows: Vec<Row>, moved: bool, aside: Option<String> },
     Copy { mark: Mark, changes: Changes, #[serde(default)] gone: Vec<String> },
     OwnChanges { changes: Changes },
+    CopyItems { mark: Mark, patches: Patches, gone: Vec<String> },
+    OwnItems { patches: Patches },
 }
 
 fn transition_path(store: &Store) -> PathBuf {
@@ -374,7 +408,7 @@ fn begin_transition(store: &Store, transition: &Transition) -> Result<(), Error>
 }
 
 /// Called under the writer lock, before the caller reads or changes either
-/// authority. The old-format files remain the published representation.
+/// authority. Both legacy owner journals and per-item journals can be replayed.
 pub fn recover_transition(store: &Store) -> Result<(), Error> {
     let path = transition_path(store);
     let Some(bytes) = disk::read(&path)? else { return Ok(()) };
@@ -387,8 +421,9 @@ pub fn recover_transition(store: &Store) -> Result<(), Error> {
             validate_rows(&rows)?;
             replace_at(&copy_queues(store), rows)?;
             write_mark(store, &mark)?;
-            for file in queue_files_checked(&own_queues(store))? {
-                disk::remove_file_synced(&file)?;
+            for file in storage::owner_files(&own_queues(store))? {
+                let owner = file.file_stem().unwrap().to_str().unwrap();
+                storage::remove_owner(&file, owner)?;
             }
             remove_main(store)?;
         }
@@ -411,6 +446,12 @@ pub fn recover_transition(store: &Store) -> Result<(), Error> {
             settle_merges(store, &mark.setup, &gone)?;
         }
         Transition::OwnChanges { changes } => save_changes(&own_queues(store), changes)?,
+        Transition::CopyItems { mark, patches, gone } => {
+            save_patches(&copy_queues(store), patches)?;
+            write_mark(store, &mark)?;
+            settle_merges(store, &mark.setup, &gone)?;
+        }
+        Transition::OwnItems { patches } => save_patches(&own_queues(store), patches)?,
     }
     disk::remove_file_synced(&path)?;
     store::wrote();
@@ -593,10 +634,23 @@ pub fn newer_than(mine: Vec<Row>, theirs: &[Row]) -> Vec<Row> {
         .collect()
 }
 
+/// Local multi-item edits keep their atomic recovery fence, without journaling
+/// the other items in the owner's queue.
+pub(in crate::queue) fn save_local_owner(store: &Store, owner: &str, before: &[Value], after: &[Value]) -> Result<(), Error> {
+    let patch = OwnerPatch::between(before, after)?;
+    if patch.empty() { return Ok(()); }
+    begin_transition(store, &Transition::OwnItems { patches: BTreeMap::from([(owner.into(), patch)]) })
+}
+
 /// Rows put into this computer's own queue as given, in place of the same items (moved to the
 /// queue a row names, where that changed).
 pub fn replace_own(store: &Store, rows: Vec<Row>) -> Result<(), Error> {
-    put(&own_queues(store), rows, &[], false)
+    let changes = put_plan(&own_queues(store), rows, &[], false)?;
+    if migration::split(&store.root)? {
+        begin_transition(store, &Transition::OwnItems { patches: patches(&own_queues(store), changes)? })
+    } else {
+        save_changes(&own_queues(store), changes)
+    }
 }
 
 /// Rows put into this computer's own queue, each kept as it changed last.
@@ -614,7 +668,11 @@ pub fn merge_own(store: &Store, rows: Vec<Row>) -> Result<Vec<RetiredMerge>, Err
     }
     if !live.is_empty() {
         let changes = put_plan(&own_queues(store), live, &[], true)?;
-        begin_transition(store, &Transition::OwnChanges { changes })?;
+        if migration::split(&store.root)? {
+            begin_transition(store, &Transition::OwnItems { patches: patches(&own_queues(store), changes)? })?;
+        } else {
+            begin_transition(store, &Transition::OwnChanges { changes })?;
+        }
     }
     Ok(retired)
 }
@@ -680,6 +738,47 @@ mod tests {
             .collect();
         all.sort();
         all
+    }
+
+    #[test]
+    fn a_large_copy_delta_journals_and_writes_only_one_item_and_recovers() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let mark = Mark { setup: "lab".into(), main: "main".into(), term: 2, seq: 1 };
+        let rows: Vec<_> = (0..1200).map(|i| Row {
+            owner: "usr_you".into(),
+            item: json!({"id":format!("wqi_{i:020}"),"title":format!("Item {i}"),"body":"Work details. ".repeat(200),"updated":{"at":1}})
+        }).collect();
+        replace_marked(&store, mark.clone(), rows.clone()).unwrap();
+        migration::migrate(&store.root).unwrap();
+        let _lock = crate::queue::store::exclusive(&store.root.join(".lock"), std::time::Duration::from_secs(3)).unwrap();
+        assert!(migration::upgrade_storage_locked(&store.root).unwrap());
+        let folder = copy_queues(&store);
+        let stamps = || store::queue_files_checked(&folder).unwrap().into_iter()
+            .map(|file| (file.clone(), disk::file_stamp(&file).unwrap().unwrap())).collect::<BTreeMap<_, _>>();
+        let before = stamps();
+        let mut edited = rows[0].clone();
+        edited.item["title"] = "New title".into();
+        let next = Mark { seq: 2, ..mark };
+        let state = copy_folder(&store).join("state.json");
+        fs::remove_file(&state).unwrap();
+        fs::create_dir(&state).unwrap();
+        assert!(apply_marked(&store, next.clone(), vec![edited.clone()], &[]).is_err());
+        let journal = fs::metadata(transition_path(&store)).unwrap().len();
+        assert!(journal < 5000, "copy delta journal must contain only the changed item: {journal}");
+        let after = stamps();
+        let written: Vec<_> = after.iter().filter(|(file, stamp)| before.get(*file) != Some(*stamp)).collect();
+        assert_eq!(written.len(), 1);
+        assert!(fs::metadata(written[0].0).unwrap().len() < 5000);
+        assert!(store.copy_items().is_err());
+        fs::remove_dir(&state).unwrap();
+        let restarted = Store::new(home.path());
+        recover_transition(&restarted).unwrap();
+        let mut expected = rows;
+        expected[0] = edited;
+        assert_eq!(copy_rows(&restarted).unwrap(), expected);
+        assert_eq!(checked_mark(&restarted).unwrap(), Some(next));
+        assert!(!transition_pending(&restarted).unwrap());
     }
 
     #[test]
@@ -750,12 +849,17 @@ mod tests {
         replace_own(&store, vec![old.clone(), another.clone()]).unwrap();
         replace(&store, vec![new.clone()]).unwrap();
         write_mark(&store, &Mark { setup: "lab".into(), ..Default::default() }).unwrap();
+        migration::migrate(&store.root).unwrap();
+        let _lock = store::exclusive(&store.root.join(".lock"), std::time::Duration::from_secs(3)).unwrap();
+        migration::upgrade_storage_locked(&store.root).unwrap();
         disk::write_atomic(&transition_path(&store), &serde_json::to_vec(&Transition::TakeOver {
             main: MainMark { setup: "lab".into(), term: 2, ready: true, ..Default::default() },
             rows: vec![new.clone(), another.clone()], moved: false, aside: None,
         }).unwrap()).unwrap();
-        // The old owner was rewritten, but the new owner wasn't yet placed.
+        // The old owner was rewritten and the new header reached disk,
+        // but the new item hadn't. The transition must finish on replay.
         replace_at(&own_queues(&store), vec![another]).unwrap();
+        disk::write_atomic(&own_queues(&store).join("ses_other.json"), br#"{"formatVersion":2,"owner":"ses_other"}"#).unwrap();
         assert!(store.items().is_err());
         let store = Store::new(home.path());
         recover_transition(&store).unwrap();
@@ -792,6 +896,9 @@ mod tests {
         let old = row("usr_you", "a", 1, "Before");
         let moved = row("ses_other", "a", 2, "After");
         replace_marked(&store, mark.clone(), vec![old]).unwrap();
+        migration::migrate(&store.root).unwrap();
+        let _lock = store::exclusive(&store.root.join(".lock"), std::time::Duration::from_secs(3)).unwrap();
+        migration::upgrade_storage_locked(&store.root).unwrap();
         let blocked = copy_folder(&store).join("state.json");
         fs::remove_file(&blocked).unwrap();
         fs::create_dir(&blocked).unwrap();
@@ -801,9 +908,16 @@ mod tests {
         fs::remove_dir(&blocked).unwrap();
         let store = Store::new(home.path());
         recover_transition(&store).unwrap();
-        assert_eq!(copy_rows(&store).unwrap(), [moved]);
+        assert_eq!(copy_rows(&store).unwrap(), [moved.clone()]);
         assert_eq!(checked_mark(&store).unwrap(), Some(next));
         assert!(!transition_pending(&store).unwrap());
+
+        let extra = row("usr_you", "b", 3, "Second");
+        let next = Mark { setup: "lab".into(), main: "new".into(), term: 2, seq: 3 };
+        replace_marked(&store, next.clone(), vec![moved.clone(), extra.clone()]).unwrap();
+        apply_marked(&store, Mark { seq: 4, ..next }, vec![], &[extra.id().unwrap().into()]).unwrap();
+        assert_eq!(copy_rows(&store).unwrap(), [moved]);
+        assert_eq!(checked_mark(&store).unwrap().unwrap().seq, 4);
     }
 
     #[test]
