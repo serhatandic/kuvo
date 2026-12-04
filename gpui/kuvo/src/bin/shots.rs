@@ -835,6 +835,7 @@ const SCREENS: &[Screen] = &[
     // #5344: an agent's update waiting on devbox, named with its computer; Mark All as Read in the
     // Projects header's menu and Mark as Read in a project's; a refused send, folded and whole.
     Screen { slug: "bell5382-kept", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5382_kept) },
+    Screen { slug: "bell5534-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5534_states) },
     Screen { slug: "queue5261-note-hover", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item_activity) },
     Screen { slug: "queue5261-note-editing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue5261_note_editing) },
     Screen { slug: "queue5261-note-delete", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue5261_note_delete) },
@@ -2113,6 +2114,37 @@ fn bell5382_kept(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Works
     let told = serde_json::from_value::<kuvo_box::notices::SetupTold>(serde_json::json!({
         "origins": [{ "computer": { "id": "here", "name": "This Mac" }, "telling": true, "away": false }],
         "notices": bell5382_rows(),
+    })).expect("told");
+    notifier.update(cx, |notifier, cx| notifier.take_setup(told, Some(client), cx));
+    w.toggle_notifications(cx);
+}
+
+/// Agents' updates on three computers in each state their boxes say (#5534): one updated, one
+/// under way, one that couldn't, one out. None is ever without its state, each names its computer.
+fn bell5534_states(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    use kuvo::notifications::{Effects, Notifier, Shared};
+    let client = w.client().clone();
+    let notifier = cx.new(|cx| {
+        let mut notifier = Notifier::new(Effects::none(), cx);
+        let reach = client.clone();
+        notifier.reach_with(move |_| Some(reach.clone()));
+        notifier
+    });
+    cx.set_global(Shared(notifier.clone()));
+    let row = |id: &str, at: f64, title: &str, body: &str, (service, provider, version): (&str, &str, &str), (key, name): (&str, &str), state: serde_json::Value| {
+        let mut data = serde_json::json!({ "notice": id, "pending": "1", "service": service, "provider": provider, "version": version, "computerID": key, "computerName": name });
+        data.as_object_mut().unwrap().extend(state.as_object().unwrap().clone());
+        serde_json::json!({ "id": id, "at": at, "computer": { "id": key, "name": name }, "notice": { "title": title, "body": body, "subtitle": name, "category": "update", "thread": format!("update:{service}"), "data": data } })
+    };
+    let (hetzner, mini, here) = (("key_hetzner", "hetzner"), ("key_mini", "mini-local"), ("here", "This Mac"));
+    let told = serde_json::from_value::<kuvo_box::notices::SetupTold>(serde_json::json!({
+        "origins": [{ "computer": { "id": "here", "name": "This Mac" }, "telling": true, "away": false }],
+        "notices": [
+            row("ntc_1", 1.0, "Codex 0.174.0 is available", "You have 0.173.0.", ("codex", "codex-cli", "0.174.0"), here, serde_json::json!({ "update": "available", "action": "update", "updateState": "available", "updateLabel": "Update" })),
+            row("ntc_2", 2.0, "Claude Code 2.1.336 is available", "You have 2.1.335.", ("claude", "claude-code", "2.1.336"), mini, serde_json::json!({ "update": "available", "action": "update", "updateState": "failed", "updateError": "The update could not be installed. See Accounts for details.", "updateLabel": "Try Again" })),
+            row("ntc_3", 3.0, "Claude Code 2.1.336 is available", "You have 2.1.335.", ("claude", "claude-code", "2.1.336"), hetzner, serde_json::json!({ "update": "available", "updateState": "updating", "updateLabel": "Updating…" })),
+            row("ntc_4", 4.0, "Codex updated to 0.174.0", "", ("codex", "codex-cli", "0.174.0"), hetzner, serde_json::json!({ "update": "updated", "updateState": "updated", "updateLabel": "Updated", "system": "0" })),
+        ],
     })).expect("told");
     notifier.update(cx, |notifier, cx| notifier.take_setup(told, Some(client), cx));
     w.toggle_notifications(cx);

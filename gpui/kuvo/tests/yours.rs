@@ -1009,6 +1009,77 @@ fn opening_the_bell_keeps_its_notices_and_clear_all_takes_them_away(cx: &mut Tes
     assert!(!shown(cx, "notifications-clear-all") && !shown(cx, "notifications-dot"));
 }
 
+/// Claude Code's update on this computer, mini-local, as a box that keeps the bell lists it in `state`
+/// (#5534): its title and words as that box words them.
+fn update_row(state: &str, title: &str, body: &str) -> serde_json::Value {
+    let mut data = json!({ "notice": "ntc_claude", "pending": "1", "service": "claude", "provider": "claude-code", "version": "2.1.336", "update": "available", "updateState": state, "computerID": "here", "computerName": "mini-local" });
+    match state {
+        "available" => data["action"] = json!("update"),
+        "updated" => data["update"] = json!("updated"),
+        "failed" => {
+            data["action"] = json!("update");
+            data["updateError"] = json!("The update could not be installed. See Accounts for details.");
+        }
+        _ => {}
+    }
+    json!({ "id": "ntc_claude", "at": 1.0, "computer": { "id": "here", "name": "mini-local" }, "notice": { "title": title, "body": body, "subtitle": "mini-local", "category": "update", "thread": "update:claude", "data": data } })
+}
+
+/// An agent's update in the bell says where its computer has got to (#5534): "Updating…" from
+/// the moment Update is clicked, through the box's frames that still say it's out, until the box
+/// says it's updated; never a row with nothing on its right. It names its computer in every state,
+/// and the updated row doesn't say again the version its title says. One started from another
+/// app says "Updating…" here too, and one that couldn't says why, with Try Again.
+#[gpui::test]
+fn an_update_row_says_where_its_computer_has_got_to_and_is_never_blank(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.keep_bell(vec![update_row("available", "Claude Code 2.1.336 is available", "You have 2.1.335.")]);
+    let (notifier, cx) = home_over(cx, stand_in.clone());
+    cx.update(|window, _| window.activate_window());
+    let keeper = BoxClient::new(stand_in.clone());
+    // The box's bell is this row now, and its frame says so.
+    let take = |row: serde_json::Value, notifier: &Entity<Notifier>, cx: &mut VisualTestContext| {
+        stand_in.keep_bell(vec![row]);
+        let frame = serde_json::from_value::<kuvo_box::notices::SetupTold>(stand_in.bell_frame()).unwrap();
+        notifier.update(cx, |notifier, cx| notifier.take_setup(frame, Some(keeper.clone()), cx));
+        cx.run_until_parked();
+    };
+    let row = |notifier: &Entity<Notifier>, cx: &mut VisualTestContext| notifier.read_with(cx, |notifier, _| {
+        let each = notifier.in_kuvo().iter().find(|each| each.id == "ntc_claude").cloned().expect("the row");
+        (each.act.clone(), each.detail())
+    });
+    let available = || update_row("available", "Claude Code 2.1.336 is available", "You have 2.1.335.");
+    let updating = || update_row("updating", "Claude Code 2.1.336 is available", "You have 2.1.335.");
+    take(available(), &notifier, cx);
+    click(cx, "notifications");
+    assert_eq!(row(&notifier, cx), (Act::Update(Updating::Offered), "mini-local · You have 2.1.335.".to_owned()));
+    click(cx, "notice-update-ntc_claude");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/agents/api/kuvo/updates/claude-code").len(), 1);
+    assert!(shown(cx, "notice-updating-ntc_claude"));
+    // A frame from before the box started it still says it's out: the row still says Updating….
+    take(available(), &notifier, cx);
+    assert!(shown(cx, "notice-updating-ntc_claude"), "still Updating… while the box catches up");
+    take(updating(), &notifier, cx);
+    assert!(shown(cx, "notice-updating-ntc_claude"), "Updating… as the box says");
+    assert_eq!(row(&notifier, cx), (Act::Update(Updating::Started), "mini-local · You have 2.1.335.".to_owned()));
+    // Its box's word stands: nothing here asks after it, or changes it later.
+    cx.executor().advance_clock(std::time::Duration::from_secs(30));
+    cx.run_until_parked();
+    assert!(shown(cx, "notice-updating-ntc_claude"));
+    take(update_row("updated", "Claude Code updated to 2.1.336", ""), &notifier, cx);
+    assert!(shown(cx, "notice-updated-ntc_claude") && !shown(cx, "notice-updating-ntc_claude"));
+    assert_eq!(row(&notifier, cx), (Act::Update(Updating::Done("2.1.336".into())), "mini-local".to_owned()));
+    cx.executor().advance_clock(std::time::Duration::from_secs(30));
+    cx.run_until_parked();
+    assert!(shown(cx, "notice-updated-ntc_claude"), "still Updated");
+    // Started from another app: Updating… here too, then why it couldn't, with Try Again.
+    take(updating(), &notifier, cx);
+    assert!(shown(cx, "notice-updating-ntc_claude"));
+    take(update_row("failed", "Claude Code 2.1.336 is available", "You have 2.1.335."), &notifier, cx);
+    assert_eq!(row(&notifier, cx).1, "mini-local · The update could not be installed. See Accounts for details.");
+    assert!(shown(cx, "notice-update-ntc_claude"), "Try Again");
+}
+
 /// An older app's one switch, off, still means none of a session's news, for each kind not set
 /// since; set, a kind follows its own setting. An older app's "always" is notifications in front
 /// too.
