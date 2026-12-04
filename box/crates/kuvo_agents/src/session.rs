@@ -83,6 +83,17 @@ pub struct Prompt {
     pub text: String,
     pub files: Vec<PromptFile>,
     pub synthetic: bool,
+    /// An asynchronous card's answer uses the durable user-message line,
+    /// but keeps the adapter's dismissal semantics.
+    pub card_answer: Option<CardAnswer>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CardAnswer {
+    Submitted,
+    Dismissed,
+    DismissedWithoutReason,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -216,6 +227,8 @@ pub struct SteerReceipt {
     /// cannot prove refusal of the handoff to a named turn.
     pub turn: String,
     pub message: String,
+    /// The held process that can prove whether a card answer ever left.
+    pub holder: Option<String>,
 }
 
 /// What a native maker needs before the original user prompt. A maker that took the same
@@ -560,7 +573,8 @@ pub struct PermissionAsk {
     pub unclassified: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Decision {
     Once,
     Always,
@@ -617,10 +631,18 @@ pub struct QuestionAsk {
     pub metadata: Map<String, Value>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Answer {
     /// Field values submitted by the client.
     Submitted(Map<String, Value>),
+    /// An asynchronous question's answer is in the durable message line.
+    /// The adapter must not send it a second time from its card task.
+    Queued {
+        message: String,
+        #[serde(default)]
+        dismissed: bool,
+    },
     Dismissed {
         reason: Option<String>,
     },

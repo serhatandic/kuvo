@@ -1809,7 +1809,7 @@ fn legacy_page(
     Ok(page)
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.strip_prefix("ses_").is_some_and(|suffix| {
         !suffix.is_empty()
             && suffix

@@ -106,6 +106,26 @@ The picker still ships. Its approved removal depends on these changes:
   newest page through its own box, so it shows that last transcript with one quiet line instead
   of an empty page (`line.kept-conversation`, PROTOCOL.md).
 
+### Answers to agent requests
+
+The resident seals an explicit native permission or question reply in its
+conversation's `ask-replies/` folder before confirming it. The key includes the
+conversation, turn, native request and kind. A read does not consume the record:
+the held agent replays only requests it still needs answered. An unrecognised
+reply format is left in place and can't be overwritten by another answer.
+The keeper changes the executable, not these files.
+
+Codex's asynchronous cards instead submit a user message. The resident admits
+that message to the ordinary durable inbox using a stable ID derived from the card.
+The inbox and transcript remain readable by earlier residents. A recovered card
+checks the line and the native delivery receipt rather than submitting another
+message. On a supporting holder, the receipt also names the holder and controller
+generation. Native acceptance or refusal is recorded by the holder, which
+coalesces repeats of the same answer ID. Absence of a send is proof only after the
+old controller has been fenced by a later generation of that same holder.
+Earlier holders and residents do not have all these proofs: an uncertain answer
+remains saved, rather than being discarded or automatically sent twice.
+
 Still to build or verify end to end: the desktop's switch to merged topics, picker removal
 and Settings relocation, the rest of the off-loop work, and full tool-call
 delivery and restart coverage.

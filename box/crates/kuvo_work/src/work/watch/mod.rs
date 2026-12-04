@@ -54,6 +54,7 @@ pub(super) const EVENTS: &[&str] = &[
     "form.created",
     "permission.replied",
     "form.replied",
+    "form.cancelled",
 ];
 static ADDRESS: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"\(address (\S+?)\)").expect("a pattern"));
@@ -572,6 +573,15 @@ impl Watcher {
         let bot = works_for(&session).map(str::to_owned);
         if let Some(bot) = &bot {
             self.work().records.note_changed(bot);
+        }
+        if matches!(
+            kind,
+            "permission.replied" | "form.replied" | "form.cancelled"
+        ) {
+            if let Some(ask) = data["requestID"].as_str().or(data["id"].as_str()) {
+                self.kept().forget_ask(&session_id, ask);
+            }
+            return;
         }
         let ended = kind == "session.execution.succeeded" || kind == "session.execution.failed";
         // Only a summary it was asked for: not news, and not its work finishing. One that failed

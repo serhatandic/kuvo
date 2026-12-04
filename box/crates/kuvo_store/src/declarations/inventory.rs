@@ -276,6 +276,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
             Location::bytes("agents/sessions/*/session.json"),
             Location::bytes("agents/sessions/*/agent.json"),
             Location::bytes("agents/sessions/*/messages.json"),
+            Location::bytes("agents/sessions/*/ask-replies/*.json"),
             Location {
                 snapshot: Snapshot::AgentTranscript,
                 ..Location::bytes("agents/sessions/*/messages-v1.sqlite")

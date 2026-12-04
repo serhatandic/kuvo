@@ -385,6 +385,7 @@ async fn answer_question(
         })
         .await?;
     match answer {
+        Answer::Queued { .. } => Err(io::Error::other("Unexpected queued question answer.")),
         Answer::Dismissed { reason } => Ok(deny(
             reason
                 .as_deref()

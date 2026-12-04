@@ -359,6 +359,7 @@ impl ChildTurn {
                         text,
                         files: vec![],
                         synthetic: false,
+                        card_answer: None,
                     })],
                 )
                 .await?;
