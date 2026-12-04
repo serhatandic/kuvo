@@ -161,6 +161,7 @@ enum Doing {
     Starting {
         stop: tokio_util::sync::CancellationToken,
         id: String,
+        provider: String,
     },
     Running(Live),
     Stopping(Live),
@@ -205,6 +206,8 @@ struct Conversation {
     recovered: Option<AdoptedTurn>,
     /// A turn its agent began on its own, taken: it starts before what waits in line.
     own: Option<line::OwnStart>,
+    /// Explicit Stop also declines an agent's late autonomous continuation.
+    decline_own: bool,
 }
 
 /// How long a quiet conversation keeps its agent threads.
@@ -285,7 +288,7 @@ impl SessionRuns {
         let (commands, requests) = mpsc::channel(32);
         // Turns agents begin on their own come here, as line requests.
         let (offers, mut offered) = mpsc::unbounded_channel::<crate::session::OwnTurn>();
-        let store = store.with_own_turns(crate::session::OwnTurns::new(offers));
+        let store = store.with_own_turns(offers);
         let line = commands.downgrade();
         tokio::spawn(async move {
             while let Some(offer) = offered.recv().await {
@@ -370,6 +373,7 @@ impl SessionRuns {
     /// behind turns that won't go on, and say what goes on. `held`: the
     /// conversations whose turns go on in held agents.
     pub async fn hand_over(&self, mut held: BTreeSet<String>) -> io::Result<Handover> {
+        self.store.mark_own_handover();
         let roster = self.agents.roster();
         for entry in roster.all() {
             if let Ok(notes) = entry.agent.carried_turns().await {
@@ -1544,9 +1548,13 @@ impl Service {
         let conversation = state.conversation(&session);
         conversation.opencode |= Provider::of_model(&input.model.provider)
             .is_some_and(|provider| provider.kind == crate::accounts::AgentKind::OpenCode);
+        if !matches!(input.kind, TurnKind::AgentStarted) {
+            conversation.decline_own = false;
+        }
         conversation.doing = Doing::Starting {
             stop: input.start_cancel.clone(),
             id: input.id.clone(),
+            provider: input.model.provider.clone(),
         };
         let remembered = self.asks.remembered(&session);
         let service = self.clone();
@@ -1910,6 +1918,25 @@ impl Service {
         policy: Policy,
         remembered: watch::Sender<Vec<Allowance>>,
     ) -> io::Result<crate::turn_runtime::Attempt> {
+        // A held turn taken up by this resident has no Prompt in its input.
+        // If it loses its process too, reconstruct the original request and
+        // attachments for the native fallback that cannot resume that thread.
+        if let TurnKind::Prompt(prompt) = &mut input.kind
+            && prompt.id != input.id
+            && prompt.text == crate::session::PROCESS_CARRY_ON
+            && let Some(open) = self.store.open_turn_for(session, &input.id).await?
+        {
+            let files = open.start["files"].as_array().into_iter().flatten()
+                .filter_map(crate::session_store::sent_file).collect();
+            let original = Input::new(
+                input.id.clone(),
+                open.start["text"].as_str().unwrap_or_default().into(),
+                files,
+                Delivery::Steer,
+            ).prompt();
+            prompt.text = format!("{}\n\nOriginal message:\n{}", prompt.text, original.text);
+            prompt.files = original.files;
+        }
         let thread = self.thread(session, &input.model.provider).await?;
         let rules = Arc::new(TurnRules {
             settings: self.settings.clone(),
@@ -1927,7 +1954,7 @@ impl Service {
         };
         let asks = self.asks.for_turn(session.into(), input.id.clone());
         let provider = input.model.provider.clone();
-        let (sink, writes) = ResidentSink::channel(
+        let (mut sink, writes) = ResidentSink::channel(
             session.into(),
             provider,
             self.store.clone(),
@@ -1937,6 +1964,11 @@ impl Service {
             self.agents.subagents().cloned(),
             rules.clone(),
         );
+        if let TurnKind::Prompt(prompt) = &input.kind
+            && prompt.id != input.id
+        {
+            ResidentSink::anchor_recovery(&mut sink, &prompt.id, &input.id);
+        }
         Ok(crate::turn_runtime::Attempt {
             thread,
             input,
@@ -2084,6 +2116,19 @@ impl Service {
             }
             row
         });
+        let reopen: crate::turn_runtime::Reopen = {
+            let service = self.clone();
+            let session = session.to_owned();
+            let policy = policy.clone();
+            let remembered = remembered.clone();
+            Box::new(move |input| {
+                let (service, session, policy, remembered) =
+                    (service.clone(), session.clone(), policy.clone(), remembered.clone());
+                Box::pin(async move {
+                    service.make_attempt(&session, input, policy, remembered).await
+                })
+            })
+        };
         let attempt = match self
             .make_attempt(session, input.clone(), policy, remembered)
             .await
@@ -2211,7 +2256,7 @@ impl Service {
             foreground,
             crate::turn_runtime::Moments::new(session),
             boundary,
-            replay_from,
+            reopen,
         );
         Ok(Live {
             turn,

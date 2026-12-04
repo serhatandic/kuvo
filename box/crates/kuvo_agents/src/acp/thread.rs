@@ -1051,11 +1051,10 @@ impl Actor {
                 }
                 Ok(())
             }
-            // (Gone before it could be sent: its stop may have come already.)
-            Err(_) => {
-                let words = format!("{} stopped.", self.shared.name());
-                Box::pin(self.end(Outcome::Failed(failure(words)))).await
-            }
+            // Gone before it could be sent: the stop event also says why it ended. Let
+            // that event classify a process loss rather than treating it as a prompt failure.
+            Err(Failure::Closed(_)) => Ok(()),
+            Err(error) => Box::pin(self.end(Outcome::Failed(failure(error.to_string())))).await,
         }
     }
 
@@ -1998,7 +1997,7 @@ impl Actor {
         if active.process.id != process {
             return Ok(());
         }
-        if exit.asks_sign_in && !exit.young && !active.renewed {
+        if exit.asks_sign_in && !exit.connection_lost && !exit.young && !active.renewed {
             active.renewed = true;
             active.replaced = Some(process);
             return self.renew().await;
@@ -2011,7 +2010,11 @@ impl Actor {
         let outcome = if exit.by_itself {
             Outcome::AgentExited(Some(failure(said)))
         } else {
-            Outcome::Failed(failure(said))
+            let mut error = failure(said);
+            if exit.connection_lost {
+                error.kind = "agent-connection-lost".into();
+            }
+            Outcome::Failed(error)
         };
         self.end(outcome).await
     }

@@ -262,6 +262,7 @@ async fn an_exit_ends_open_requests_with_what_the_agent_last_said() {
     // Everything it read is acknowledged before it lets go.
     assert_eq!(agent.written().await, Write::Ack(1));
     assert_eq!(agent.written().await, Write::Bye);
+    assert!(rpc.confirmed_gone(), "an actual Exited frame proves death even without a saved PID");
     assert_eq!(rpc.stderr(), "one\ntwo\nthree\nfour\n");
     assert!(matches!(
         rpc.request("again", None, None).await,
@@ -287,7 +288,15 @@ async fn an_exit_ends_open_requests_with_what_the_agent_last_said() {
 
 #[tokio::test]
 async fn a_lost_holder_ends_the_agent_but_a_fenced_one_is_handed_over() {
-    let (rpc, mut incoming, agent) = connect(Options::default());
+    let (mut rpc, mut incoming, agent) = connect(Options::default());
+    // A live process can outlast its holder transport: it must not be duplicated.
+    let pid = std::process::id();
+    let welcome = crate::hold::Welcome {
+        hello: "hold/1".into(), pid, child: Some(pid), generation: 1,
+        seq: 0, first: 0, gap: false, resume_from: None, exited: None, stderr: String::new(),
+        meta: Default::default(),
+    };
+    rpc.agent = AgentProcess::capture(&welcome);
     let asking = tokio::spawn({
         let rpc = rpc.clone();
         async move { rpc.request("x", None, None).await }
@@ -305,6 +314,7 @@ async fn a_lost_holder_ends_the_agent_but_a_fenced_one_is_handed_over() {
             signal: Some("lost".into())
         }
     );
+    assert!(!rpc.confirmed_gone(), "a dropped holder transport without process evidence cannot authorize a restart");
 
     let (rpc, mut incoming, agent) = connect(Options::default());
     let Agent {

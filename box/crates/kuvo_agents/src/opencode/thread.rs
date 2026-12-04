@@ -282,6 +282,9 @@ impl Inner {
             .await;
         if let Err(error) = sent {
             self.carried.ended(&self.session);
+            if listener._used.process_gone().await {
+                return Err(crate::session::process_lost(error));
+            }
             return Err(error);
         }
         listener.first = first;
@@ -320,9 +323,15 @@ impl Inner {
                 let mut prompt = prompt.clone();
                 sink.handover(&prompt.id, fresh).await?.apply(&mut prompt);
                 // One native request ID, also the one saved for this attempt's replay.
-                if prompt.id != first {
+                if input.id != first {
                     let mut state = self.state.lock().await;
-                    rewind::remember_attempt(&mut state, &prompt.id, first);
+                    // The interrupted original may have been accepted even if the later
+                    // recovery starts with a fresh prompt ID. Keep the earliest native
+                    // candidate first so rewind removes all attempts of this logical turn.
+                    if prompt.id != input.id {
+                        rewind::remember_original(&mut state, &input.id);
+                    }
+                    rewind::remember_attempt(&mut state, &input.id, first);
                     sink.save_state(state.clone()).await?;
                 }
                 prompt.id = first.to_owned();
@@ -948,6 +957,7 @@ impl Listener {
     async fn on(&mut self, event: &Event) -> io::Result<Option<Outcome>> {
         let data = &event.data;
         match event.kind {
+            Kind::Exited if data["intentional"] == true => return Ok(Some(Outcome::Interrupted)),
             Kind::Exited => return Ok(Some(Outcome::AgentExited(None))),
             Kind::Reconnected => return Ok(self.settled().await),
             _ => {}

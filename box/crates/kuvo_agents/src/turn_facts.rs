@@ -160,6 +160,17 @@ impl TurnFacts {
         });
     }
 
+    /// A native process ended under the turn, which may still resume successfully.
+    pub(crate) fn process_exited(&self) {
+        let agent = who(&self.model).0;
+        kuvo_telemetry::record(AgentCrashed { agent });
+        if let Some(name) = agent.map(kuvo_telemetry::values::Word::text)
+            && let Ok(mut after) = AFTER.lock()
+        {
+            after.crashes.entry(name).or_insert_with(Instant::now);
+        }
+    }
+
     /// The turn is over: what it was, sent once, from this computer.
     pub(crate) fn finish(mut self, outcome: Option<&Outcome>, cancelled: bool) {
         if let Some(before) = self.compacted.take() {

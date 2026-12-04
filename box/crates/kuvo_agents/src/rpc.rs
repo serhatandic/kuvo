@@ -9,9 +9,9 @@
 //! single owner. Adapters hold cheap [`Rpc`] handles.
 
 use kuvo_os::timer_fires::{self, Timer};
-use crate::hold::{Controller, Metadata, Output};
+use crate::hold::{AgentProcess, Controller, Metadata, Output};
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, fmt, io, time::Duration};
+use std::{collections::HashMap, fmt, io, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Duration};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     time::Instant,
@@ -61,7 +61,7 @@ impl RpcError {
 /// Why a request has no result.
 #[derive(Debug)]
 pub enum Failure {
-    /// The agent isn't running (any more). Says what it last wrote to stderr.
+    /// Its connection ended. It might still be running; check the process before recovery.
     Closed(String),
     Refused(RpcError),
     TookTooLong(String),
@@ -82,7 +82,8 @@ impl std::error::Error for Failure {}
 impl From<Failure> for io::Error {
     fn from(failure: Failure) -> Self {
         let kind = match failure {
-            Failure::Closed(_) => io::ErrorKind::BrokenPipe,
+            // A closed RPC socket does not prove the old process is gone.
+            Failure::Closed(_) => io::ErrorKind::ConnectionAborted,
             Failure::Refused(_) => io::ErrorKind::Other,
             Failure::TookTooLong(_) => io::ErrorKind::TimedOut,
         };
@@ -117,7 +118,8 @@ pub enum Incoming {
         id: Value,
         answer: Result<Value, RpcError>,
     },
-    /// The agent ended. `code` is -1 when another resident took it over.
+    /// The agent ended. A lost holder has `code` -1 and `signal` "lost";
+    /// a fenced reader instead closes without an exit event.
     Exited { code: i32, signal: Option<String> },
 }
 
@@ -192,6 +194,8 @@ pub struct Rpc {
     stderr: watch::Receiver<String>,
     seen: watch::Receiver<u64>,
     gone: watch::Receiver<bool>,
+    agent: AgentProcess,
+    confirmed_exit: Arc<AtomicBool>,
 }
 
 /// How often taken-in lines are acknowledged, so the holder can prune them.
@@ -234,7 +238,10 @@ impl Rpc {
             }
         });
         let early = welcome.stderr.clone();
-        Self::over_frames(read, writes, options, early, cursor)
+        let agent = AgentProcess::capture(&welcome);
+        let (mut rpc, incoming) = Self::over_frames(read, writes, options, early, cursor);
+        rpc.agent = agent;
+        (rpc, incoming)
     }
 
     pub(crate) fn over_frames(
@@ -249,7 +256,9 @@ impl Rpc {
         let (stderr, tail) = watch::channel(String::new());
         let (seen, last) = watch::channel(cursor);
         let (ended, gone) = watch::channel(false);
+        let confirmed_exit = Arc::new(AtomicBool::new(false));
         let mut connection = Connection {
+            confirmed_exit: confirmed_exit.clone(),
             options,
             writes,
             incoming,
@@ -274,6 +283,8 @@ impl Rpc {
                 stderr: tail,
                 seen: last,
                 gone,
+                agent: AgentProcess::default(),
+                confirmed_exit,
             },
             received,
         )
@@ -389,6 +400,18 @@ impl Rpc {
         *self.gone.borrow()
     }
 
+    /// Whether the native process is confirmed gone. A lost socket can leave
+    /// a holder and its child going: never infer process death from it alone.
+    pub(crate) fn confirmed_gone(&self) -> bool {
+        self.confirmed_exit.load(Ordering::Acquire) || self.agent.gone()
+    }
+
+    pub(crate) async fn confirmed_gone_after_loss(&self) -> bool {
+        self.confirmed_gone()
+            || self.agent.gone_after_loss().await
+            || self.confirmed_gone()
+    }
+
     /// The last of what the agent wrote to stderr.
     pub fn stderr(&self) -> String {
         self.stderr.borrow().clone()
@@ -408,11 +431,12 @@ fn closing_words(stderr: &str, code: Option<i32>) -> String {
     }
     match code {
         Some(code) => format!("The agent stopped (exit code {code})."),
-        None => "The agent isn't running.".into(),
+        None => "The connection to the agent ended.".into(),
     }
 }
 
 struct Connection {
+    confirmed_exit: Arc<AtomicBool>,
     options: Options,
     writes: mpsc::Sender<Write>,
     incoming: mpsc::Sender<Incoming>,
@@ -501,6 +525,9 @@ impl Connection {
             Output::Exited { exit } => {
                 let lost = matches!(exit.signal.as_deref(), Some("fenced" | "lost" | "detached"));
                 let code = exit.code.unwrap_or(if lost { -1 } else { 1 });
+                if !lost {
+                    self.confirmed_exit.store(true, Ordering::Release);
+                }
                 self.close(Some(code));
                 self.acknowledge().await;
                 let _ = self.writes.send(Write::Bye).await;
@@ -708,7 +735,10 @@ impl Connection {
         };
         let line = Value::Object(message).to_string();
         if self.writes.send(Write::Line(line)).await.is_err() {
-            self.close(None);
+            self.close(Some(-1));
+            let _ = self.incoming.send(Incoming::Exited {
+                code: -1, signal: Some("lost".into()),
+            }).await;
         }
     }
 
