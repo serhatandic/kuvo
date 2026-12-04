@@ -54,6 +54,16 @@ export class SetupLeases {
   private readonly folder: string;
   private readonly now: () => number;
 
+  /** The persisted roster, even when its main/sleeping peer is not connected. */
+  signingKey(setup: string, computer: string): string | undefined {
+    if (!SETUP.test(setup) || !KEY.test(computer)) return undefined;
+    try {
+      const lease: Lease = JSON.parse(readFileSync(join(this.folder, setup + '.json'), 'utf8'));
+      const sign = lease.roster[computer];
+      return key(sign) ? sign : undefined;
+    } catch { return undefined; }
+  }
+
   // `mayStart`: whether the sender may start a new setup now (it's counted if so); asked only
   // for a valid first claim.
   async handle(request: IncomingMessage, response: ServerResponse, relayHost: boolean, mayStart: () => boolean = () => true) {

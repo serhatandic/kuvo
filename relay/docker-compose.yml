@@ -12,6 +12,8 @@ services:
       # Only the proxy on this host reaches the port, and it says who's connecting.
       TRUST_PROXY: "1"
       LEASE_RELAY_HOST_IPS: ${LEASE_RELAY_HOST_IPS:-}
+      CUSTODY_WAKE_URL: ${CUSTODY_WAKE_URL:-}
+      CUSTODY_WAKE_SECRET: ${CUSTODY_WAKE_SECRET:-}
     volumes:
       - data:/data
     cap_drop:

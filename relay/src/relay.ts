@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
+import type { Custody } from './custody.ts';
 import type { SetupLeases } from './leases.ts';
 import { addressGroup, PerHour } from './limits.ts';
 
@@ -32,6 +33,7 @@ export interface Refusals {
 
 export interface RelayOptions {
   leases?: SetupLeases;
+  custody?: Custody;
   leaseRelayHostIPs?: string[];
   // Messages a connection may send per second, on average; past that it's held back.
   messagesPerSecond?: number;
@@ -105,6 +107,13 @@ export function createRelay(options: RelayOptions): { server: Server; connection
   const dropBytes = options.dropBytes ?? 8 * 1024 * 1024;
   const waitingAtMost = options.waitingBytes ?? 96 * 1024 * 1024;
   const setupsFrom = new PerHour(options.setupsPerHour ?? 20);
+  const custodyFrom = new PerHour(3600);
+  let custodyRequests = 0;
+  const custodySweep = options.custody ? setInterval(() => {
+    try { options.custody!.expire(); } catch { log('Could not expire relay custody.'); }
+    void options.custody!.wakePending().catch(() => {});
+  }, 5_000) : undefined;
+  custodySweep?.unref();
   const noRefusals = (): Refusals => ({ connections: 0, setups: 0, slow: 0 });
   let refused = noRefusals();
   const devices = new Map<string, Device>();
@@ -145,6 +154,15 @@ export function createRelay(options: RelayOptions): { server: Server; connection
   }, (request, response) => {
     if (request.url === '/health') {
       response.writeHead(200, { 'content-type': 'text/plain' }).end('ok');
+    } else if (request.url === '/custody' && options.custody) {
+      // Bound unauthenticated bodies and signature work, before reading a byte of body.
+      const address = clientAddress(request, options.trustProxy === true);
+      if (custodyRequests >= 64 || !custodyFrom.take(address)) { response.writeHead(429).end(); return; }
+      custodyRequests++;
+      void options.custody.handle(request, response).catch(() => {
+        log('Could not read or save relay custody.');
+        if (!response.headersSent) response.writeHead(503).end();
+      }).finally(() => { custodyRequests--; });
     } else if (request.url === '/setup-lease' && options.leases) {
       const address = clientAddress(request, options.trustProxy === true).replace(/^::ffff:/, '');
       const relayHost = options.leaseRelayHostIPs?.includes(address) ?? false;
@@ -377,9 +395,11 @@ export function createRelay(options: RelayOptions): { server: Server; connection
     },
     close: async () => {
       clearInterval(pinger);
+      clearInterval(custodySweep);
       for (const socket of sockets.clients) socket.terminate();
       await new Promise<void>(resolve => sockets.close(() => resolve()));
       await new Promise<void>(resolve => server.close(() => resolve()));
+      await options.custody?.close();
     },
   };
 }

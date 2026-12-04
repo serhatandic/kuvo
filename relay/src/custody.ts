@@ -1,0 +1,179 @@
+// Short-lived durable custody of peer-encrypted sends. The relay has only the setup's public
+// signing roster, never the peer's encryption keys. A receipt confirms durable storage, not delivery.
+import { createPublicKey, verify } from 'node:crypto';
+import { chmodSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { SetupLeases } from './leases.ts';
+
+export type WakeRental = (setup: string, recipient: string) => Promise<boolean>;
+export function wakeClient(endpoint: URL, secret: string): WakeRental {
+  if (!(endpoint.protocol === 'https:' || (endpoint.protocol === 'http:' && ['127.0.0.1','localhost','kuvoaccount-custody'].includes(endpoint.hostname))) || endpoint.pathname !== "/v1/rentals/wake-from-relay" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash || secret.length < 32)
+    throw new Error('Invalid custody wake endpoint or secret');
+  return async (setupId, computerKey) => {
+    try {
+      const response = await fetch(endpoint, { method: 'POST', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+        redirect: 'error', signal: AbortSignal.timeout(5000), body: JSON.stringify({setupId, computerKey}) });
+      return response.status === 202;
+    } catch { return false; }
+  };
+}
+const DOMAIN = Buffer.from('kuvo-link custody v1\0');
+const ED_SPKI = Buffer.from('302a300506032b6570032100', 'hex');
+const ID = /^[A-Za-z0-9_-]{6,80}$/;
+const KEY = /^[A-Za-z0-9_-]{43}$/;
+const SETUP = /^set_[A-Za-z0-9_-]{22}$/;
+const MAX_REQUEST = 48 * 1024; // includes both base64url envelopes
+const DEFAULTS = { messageBytes: 24 * 1024, setupCount: 32, setupBytes: 256 * 1024,
+  totalCount: 4096, totalBytes: 16 * 1024 * 1024, ttlMs: 5 * 60_000 };
+export type CustodyLimits = Partial<typeof DEFAULTS>;
+interface Stored { sender: string; id: string; recipient: string; payload: Uint8Array | null; expires: number }
+const valid = (value: unknown, pattern: RegExp): value is string => typeof value === 'string' && pattern.test(value);
+const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+function decode(value: unknown, max: number): Buffer | undefined {
+  if (typeof value !== 'string' || value.length > Math.ceil(max * 4 / 3) || !/^[A-Za-z0-9_-]+$/.test(value)) return undefined;
+  const bytes = Buffer.from(value, 'base64url');
+  return bytes.length <= max && bytes.toString('base64url') === value ? bytes : undefined;
+}
+
+export class Custody {
+  private readonly db: DatabaseSync;
+  private readonly limits: typeof DEFAULTS;
+  private readonly leases: SetupLeases;
+  private readonly now: () => number;
+  private readonly wake?: WakeRental;
+  private waking: Promise<void> | null = null;
+  constructor(folder: string, leases: SetupLeases, now: () => number = Date.now, limits: CustodyLimits = {}, wake?: WakeRental) {
+    this.leases = leases;
+    this.now = now;
+    this.wake = wake;
+    this.limits = { ...DEFAULTS, ...limits };
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    const path = join(folder, 'custody.sqlite');
+    this.db = new DatabaseSync(path);
+    chmodSync(path, 0o600);
+    this.db.exec(`PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;
+      CREATE TABLE IF NOT EXISTS held (
+        sequence INTEGER PRIMARY KEY, setup TEXT NOT NULL, sender TEXT NOT NULL, recipient TEXT NOT NULL,
+        id TEXT NOT NULL, payload BLOB, expires INTEGER NOT NULL, woken INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(setup, sender, id)
+      );
+      CREATE INDEX IF NOT EXISTS held_expiry ON held(expires);
+      CREATE INDEX IF NOT EXISTS held_recipient ON held(setup, recipient, sequence);`);
+    this.expire();
+  }
+  expire() { this.db.prepare('DELETE FROM held WHERE expires<=?').run(this.now()); }
+  wakePending(): Promise<void> {
+    if (!this.wake) return Promise.resolve();
+    if (this.waking) return this.waking;
+    this.waking = this.wakeRound().finally(() => { this.waking = null; });
+    return this.waking;
+  }
+  private async wakeRound() {
+    const wake = this.wake!;
+    const rows = this.db.prepare('SELECT sequence,expires,setup,sender,recipient,id FROM held WHERE payload IS NOT NULL AND woken=0 AND expires>? ORDER BY attempts,sequence LIMIT 32').all(this.now());
+    const targets = new Map<string, {setup:string; recipient:string; rows:{sequence:number;expires:number}[]}>();
+    for (const row of rows) {
+      const setup = String(row.setup), recipient = String(row.recipient), sender = String(row.sender);
+      if (!this.leases.signingKey(setup, sender) || !this.leases.signingKey(setup, recipient)) {
+        this.db.prepare('DELETE FROM held WHERE setup=? AND sender=? AND id=?').run(setup, sender, row.id!);
+      } else {
+        this.db.prepare('UPDATE held SET attempts=attempts+1 WHERE sequence=?').run(row.sequence!);
+        const key = `${setup}:${recipient}`;
+        const target = targets.get(key) ?? {setup, recipient, rows: []};
+        target.rows.push({sequence:Number(row.sequence),expires:Number(row.expires)});
+        targets.set(key,target);
+      }
+    }
+    let next = 0;
+    const pending = [...targets.values()];
+    await Promise.all(Array.from({length:Math.min(8,pending.length)}, async () => {
+      while (next < pending.length) {
+        const {setup,recipient,rows} = pending[next++]!;
+        if (await wake(setup,recipient)) for (const row of rows) {
+          this.db.prepare('UPDATE held SET woken=1 WHERE sequence=? AND expires=?').run(row.sequence,row.expires);
+        }
+      }
+    }));
+  }
+  async close() { await this.waking?.catch(() => {}); this.db.close(); }
+
+  async handle(request: IncomingMessage, response: ServerResponse) {
+    const reply = (status: number, body: object = {}) => response.writeHead(status, {
+      'content-type': 'application/json', 'cache-control': 'no-store',
+    }).end(JSON.stringify(body));
+    if (request.method !== 'POST') return reply(405);
+    if (Number(request.headers['content-length'] ?? 0) > MAX_REQUEST) return reply(413);
+    let envelope: unknown;
+    try {
+      const chunks: Buffer[] = []; let length = 0;
+      for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+        length += chunk.length;
+        if (length > MAX_REQUEST) return reply(413);
+        chunks.push(chunk);
+      }
+      envelope = JSON.parse(Buffer.concat(chunks).toString());
+    } catch { return reply(400); }
+    if (!object(envelope)) return reply(400);
+    const data = decode(envelope.data, MAX_REQUEST * 3 / 4);
+    const signature = decode(envelope.signature, 64);
+    if (!data || !signature || signature.length !== 64) return reply(400);
+    let body: unknown;
+    try { body = JSON.parse(data.toString()); } catch { return reply(400); }
+    if (!object(body)) return reply(400);
+    const { action, setup, computer, at } = body;
+    if (!valid(setup, SETUP) || !valid(computer, KEY) || typeof at !== 'number' || !Number.isSafeInteger(at) ||
+        Math.abs(at - this.now()) > 30_000) return reply(400);
+    const sign = this.leases.signingKey(setup, computer);
+    if (!sign) return reply(403);
+    try {
+      const publicKey = createPublicKey({ key: Buffer.concat([ED_SPKI, Buffer.from(sign, 'base64url')]), format: 'der', type: 'spki' });
+      if (!verify(null, Buffer.concat([DOMAIN, data]), publicKey, signature)) return reply(403);
+    } catch { return reply(403); }
+    this.expire();
+    if (action === 'hold') {
+      const { id, recipient } = body;
+      if (!valid(id, ID) || !valid(recipient, KEY) || recipient === computer) return reply(400);
+      if (!this.leases.signingKey(setup, recipient)) return reply(403);
+      const bytes = decode(body.payload, this.limits.messageBytes);
+      if (!bytes) return reply(413);
+      // Require enough bytes for a peer-encrypted Noise envelope and reject an empty buffer.
+      // The authenticated sender is responsible for sealing it; the relay cannot decrypt it.
+      if (bytes.length < 53 || bytes[0] !== 5 || bytes.readUInt32BE(1) !== 0) return reply(400);
+      const prior = this.db.prepare('SELECT recipient,expires FROM held WHERE setup=? AND sender=? AND id=?').get(setup, computer, id);
+      // Each authenticated sender has its own stable operation IDs. First ciphertext wins;
+      // re-encryption on retry must not replace it or extend the TTL.
+      if (prior) return prior.recipient === recipient ? reply(200, { held: true, expires: prior.expires }) : reply(409);
+      const setupUse = this.db.prepare('SELECT count(*) AS count,coalesce(sum(length(payload)),0) AS bytes FROM held WHERE setup=?').get(setup)!;
+      const total = this.db.prepare('SELECT count(*) AS count,coalesce(sum(length(payload)),0) AS bytes FROM held').get()!;
+      if (Number(setupUse.count) >= this.limits.setupCount || Number(setupUse.bytes) + bytes.length > this.limits.setupBytes ||
+          Number(total.count) >= this.limits.totalCount || Number(total.bytes) + bytes.length > this.limits.totalBytes) return reply(429);
+      // A batch from the same sender to a waking peer shares the first pending cutoff. If
+      // the wake fails, a later send cannot survive the earlier one merely by a few seconds.
+      const older = this.db.prepare('SELECT min(expires) AS expires FROM held WHERE setup=? AND sender=? AND recipient=? AND payload IS NOT NULL').get(setup,computer,recipient);
+      const expires = Math.min(this.now() + this.limits.ttlMs, Number(older?.expires ?? Infinity));
+      this.db.prepare('INSERT INTO held(setup,sender,recipient,id,payload,expires) VALUES(?,?,?,?,?,?)').run(setup, computer, recipient, id, bytes, expires);
+      void this.wakePending().catch(() => {});
+      return reply(201, { held: true, expires });
+    }
+    if (action === 'take') {
+      const rows = this.db.prepare('SELECT sender,id,payload,expires FROM held WHERE setup=? AND recipient=? AND payload IS NOT NULL ORDER BY sequence').all(setup, computer) as unknown as Stored[];
+      const messages = [];
+      for (const row of rows) {
+        if (!this.leases.signingKey(setup, row.sender)) {
+          this.db.prepare('DELETE FROM held WHERE setup=? AND sender=? AND id=?').run(setup, row.sender, row.id);
+        } else messages.push({ sender: row.sender, id: row.id, expires: row.expires, payload: Buffer.from(row.payload!).toString('base64url') });
+      }
+      return reply(200, { messages });
+    }
+    if (action === 'ack') {
+      const { sender, id } = body;
+      if (!valid(sender, KEY) || !valid(id, ID)) return reply(400);
+      // Leave only a short-lived receipt so a retry of the same hold cannot restore ciphertext.
+      this.db.prepare('UPDATE held SET payload=NULL WHERE setup=? AND recipient=? AND sender=? AND id=?').run(setup, computer, sender, id);
+      return reply(200, { acknowledged: true });
+    }
+    return reply(400);
+  }
+}
