@@ -185,7 +185,8 @@ pub fn hue(name: &str) -> Option<f32> {
     })
 }
 
-/// What a bot is painted with, for a colour and the appearance. `colored` 0 greys it (offline);
+/// What a bot is painted with, for a colour and the appearance. `colored` below 1 fades it towards
+/// the theme's offline tone (offline);
 /// `alpha` fades it.
 #[derive(Clone, Copy, Debug)]
 pub struct Paints {
@@ -200,7 +201,7 @@ pub fn paints(color: &str, tone: &BotTone, colored: f32, alpha: f32) -> Paints {
         None => (255., 0.12, true),
     };
     let k = colored.clamp(0., 1.);
-    // Offline greys towards a neutral mid tone.
+    // Offline fades towards the theme's offline tone.
     let mix = |l: f32, c: f32, off_l: f32| (l * k + off_l * (1. - k), c * chroma_scale * k);
     // At the theme's lightness and chroma (muted, all at one lightness); the eyes a soft deep
     // shade of the bot's own colour, not black.

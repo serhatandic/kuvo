@@ -21,9 +21,12 @@ use gpui::{
     AnyElement, App, Bounds, ClipboardEntry, ClipboardItem, Context, Image, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement, Pixels, Point, Render, ScrollEvent, SharedString, Styled, UTF16Selection,
-    Window, actions, div, px,
+    Window, actions, div, point, px,
 };
 use unicode_segmentation::UnicodeSegmentation;
+
+/// How often a drag held past a field's edge scrolls it on: a frame at 60 a second.
+const EDGE_TICK: Duration = Duration::from_millis(16);
 
 use crate::theme::{ActiveTheme, StyledType, radius, space};
 use layout::{FieldType, Layout, TextElement};
@@ -306,6 +309,12 @@ pub struct TextField {
     scroll: Pixels,
     reveal_caret: bool,
     selecting: bool,
+    /// Where its text was last laid out, in the window.
+    bounds: Option<Bounds<Pixels>>,
+    /// Where a held drag's pointer is, and the scrolling that goes on while it's past the top or
+    /// bottom of many lines.
+    drag_at: Option<Point<Pixels>>,
+    edge_scroll: Option<gpui::Task<()>>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     last_edit: EditKind,
@@ -354,6 +363,9 @@ impl TextField {
             scroll: px(0.),
             reveal_caret: false,
             selecting: false,
+            bounds: None,
+            drag_at: None,
+            edge_scroll: None,
             undo: Vec::new(),
             redo: Vec::new(),
             last_edit: EditKind::Other,
@@ -588,6 +600,15 @@ impl TextField {
         self.reveal_caret = true;
         cx.emit(TextFieldEvent::Changed);
         cx.notify();
+    }
+
+    /// Replaces the text and puts the caret at its start, scrolled to its top: what's opened to be
+    /// read from the start (an item's description), not added to.
+    pub fn set_text_at_start(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.set_text(text, cx);
+        self.selection = 0..0;
+        self.reversed = false;
+        self.scroll = px(0.);
     }
 
     /// Replaces the text by its owner's hand (pictures' names renumbered as one goes), the caret
@@ -1150,6 +1171,8 @@ impl TextField {
         window.focus(&self.focus, cx);
         let offset = self.offset_at(event.position);
         self.goal_x = None;
+        self.drag_at = None;
+        self.edge_scroll = None;
         self.last_edit = EditKind::Other;
         match event.click_count {
             2 => {
@@ -1176,11 +1199,77 @@ impl TextField {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selecting {
-            self.refresh_layout(window);
-            let offset = self.offset_at(event.position);
-            self.select_to(offset, cx);
+        self.drag_to(event.position, window, cx);
+    }
+
+    /// A held drag's pointer at `position`, anywhere in the window: the selection goes to it; past
+    /// the top or bottom of many lines, the field scrolls on while it's held there, faster the
+    /// further past (as a Mac's text fields do).
+    pub(crate) fn drag_to(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.selecting {
+            return;
         }
+        self.refresh_layout(window);
+        self.drag_at = Some(position);
+        let offset = self.offset_at(self.aim(position));
+        self.select_to(offset, cx);
+        if self.lines.is_some() && self.past_edge(position).is_some() && self.edge_scroll.is_none() {
+            self.edge_scroll = Some(cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(EDGE_TICK).await;
+                    let going = this.update_in(cx, |field, window, cx| field.edge_tick(window, cx)).unwrap_or(false);
+                    if !going {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
+    /// How far a point is past the top (negative) or bottom of the text, if it is.
+    fn past_edge(&self, position: Point<Pixels>) -> Option<Pixels> {
+        let bounds = self.bounds?;
+        if position.y < bounds.top() {
+            Some(position.y - bounds.top())
+        } else if position.y > bounds.bottom() {
+            Some(position.y - bounds.bottom())
+        } else {
+            None
+        }
+    }
+
+    /// Where a drag at `position` selects to: there, or, past the top or bottom, a step past that
+    /// edge (longer the further the pointer is), which the caret's reveal scrolls into view.
+    fn aim(&self, position: Point<Pixels>) -> Point<Pixels> {
+        match (self.bounds, self.past_edge(position)) {
+            (Some(bounds), Some(past)) => {
+                let step = (past.abs() / 4.).clamp(px(1.), self.kind.size.line_height() * 2.);
+                point(position.x, if past < px(0.) { bounds.top() - step } else { bounds.bottom() + step })
+            }
+            _ => position,
+        }
+    }
+
+    /// One step of scrolling while a drag is held past an edge: false once it isn't.
+    fn edge_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.drag_at.filter(|at| self.selecting && self.past_edge(*at).is_some()) {
+            Some(at) => {
+                self.refresh_layout(window);
+                let offset = self.offset_at(self.aim(at));
+                self.select_to(offset, cx);
+                true
+            }
+            None => {
+                self.edge_scroll = None;
+                false
+            }
+        }
+    }
+
+    fn end_drag(&mut self) {
+        self.selecting = false;
+        self.drag_at = None;
+        self.edge_scroll = None;
     }
 
     fn scroll_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1382,8 +1471,8 @@ impl Render for TextField {
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::show_character_palette))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = false))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = false))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.end_drag()))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.end_drag()))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::scroll_wheel))
             .w_full()
@@ -1547,5 +1636,51 @@ mod pasted_tests {
             field.set_pasted([4..5]);
             assert!(field.pasted().is_empty(), "inside é");
         });
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::*;
+    use gpui::{Modifiers, TestAppContext};
+
+    /// The user's (11-17): a long description opened scrolled to its end, and a selection dragged
+    /// past its bottom didn't scroll it. Opened to be read, it's at its top, the caret there; a drag
+    /// held past its bottom scrolls on, the selection going with it, until it's let go.
+    #[gpui::test]
+    fn a_long_text_opens_at_its_top_and_a_drag_held_past_its_bottom_scrolls_it(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::Theme::init(crate::Appearance::Light, cx));
+        let (field, cx) = cx.add_window_view(|_, cx| TextField::new(cx).multi_line(2, 4));
+        let text: String = (1..=30).map(|n| format!("Line {n}")).collect::<Vec<_>>().join("\n");
+        field.update(cx, |field, cx| field.set_text_at_start(text.clone(), cx));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        };
+        draw(cx);
+        assert_eq!(field.read_with(cx, |field, _| (field.scroll, field.selection.clone())), (px(0.), 0..0), "at its top, the caret there");
+
+        let bounds = field.read_with(cx, |field, _| field.bounds.expect("laid out"));
+        let start = point(bounds.left() + px(1.), bounds.top() + px(4.));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        draw(cx);
+        let below = point(bounds.left() + px(20.), bounds.bottom() + px(60.));
+        cx.simulate_mouse_move(below, Some(MouseButton::Left), Modifiers::default());
+        for _ in 0..30 {
+            cx.executor().advance_clock(EDGE_TICK);
+            draw(cx);
+        }
+        let (scroll, selection) = field.read_with(cx, |field, _| (field.scroll, field.selection.clone()));
+        assert!(scroll > px(0.), "it scrolled on while the drag was held below it");
+        assert_eq!(selection.start, 0, "from where the drag began");
+        assert!(selection.end > text.find("Line 8").unwrap(), "past the lines it showed at first: {selection:?}");
+
+        // Let go: it stops.
+        cx.simulate_mouse_up(below, MouseButton::Left, Modifiers::default());
+        draw(cx);
+        let held = field.read_with(cx, |field, _| (field.scroll, field.selection.clone()));
+        cx.executor().advance_clock(EDGE_TICK * 10);
+        draw(cx);
+        assert_eq!(field.read_with(cx, |field, _| (field.scroll, field.selection.clone())), held);
     }
 }
