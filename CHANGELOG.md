@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A computer's button that can't be used now always says why, in that computer's words, instead of "Not in this app yet".
 - Command output, diffs and pasted text in a conversation scroll sideways with a trackpad swipe or Shift and the wheel, so long lines can be read to their end; a diff's line numbers stay put.
 - Text in a file opened in the side panel (Markdown, code, tables, JSON) can be selected and copied as in a conversation: drag, double or triple click, ⌘A, ⌘C, or Copy and Select All from a right-click.
 - A Work Queue item named in a message that's too long for its line wraps as a box on each line it's on, instead of leaving its box behind on the first line.
