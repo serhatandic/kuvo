@@ -125,6 +125,10 @@ struct Kept {
     // The actual setting (not this cache) decides visibility at startup.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     automatic: bool,
+    /// Whether OpenCode's notices have switched from the private distribution
+    /// to the computer's PATH installation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    computer_opencode: bool,
 }
 
 impl Kept {
@@ -211,6 +215,32 @@ impl UpdateNotices {
 
     fn write(&self, kept: &Kept) -> std::io::Result<()> {
         files::write_secret(&self.file, &serde_json::to_vec(kept)?)
+    }
+
+    /// An old private-version notice must never update the computer's other
+    /// installation. Start its observations from the new source once.
+    pub(crate) fn computer_opencode(&self) -> bool {
+        let _change = lock(&self.change);
+        let Ok(mut kept) = self.read() else { return false; };
+        if kept.computer_opencode { return false; }
+        kept.computer_opencode = true;
+        kept.versions.remove("opencode");
+        let before = kept.notices.len();
+        kept.notices.retain(|notice| notice.program != "opencode");
+        self.write(&kept).is_ok() && before != kept.notices.len()
+    }
+
+    /// A program removed from PATH cannot have an active update offer.
+    pub(crate) fn absent(&self, program: &str) -> bool {
+        let _change = lock(&self.change);
+        let Ok(mut kept) = self.read() else { return false; };
+        let observed = kept.versions.remove(program).is_some();
+        let before = kept.notices.len();
+        kept.notices.retain(|notice| notice.program != program);
+        let removed = before != kept.notices.len();
+        if observed || removed {
+            self.write(&kept).is_ok() && removed
+        } else { false }
     }
 
     /// `now` as just read, with the agents updating themselves (`automatic`) or not.
@@ -521,6 +551,37 @@ mod tests {
             maintenance: Maintenance { installed: Some(installed.into()), latest: Some(latest.into()), ..Maintenance::default() },
             updates: true,
         }
+    }
+
+    #[test]
+    fn the_terminal_install_does_not_inherit_private_version_notices() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("agents");
+        let notices = UpdateNotices::new(&folder);
+        let mut old = ProgramNow {
+            program: "opencode".into(),
+            name: "OpenCode".into(),
+            provider: "opencode-agent".into(),
+            maintenance: Maintenance {
+                installed: Some("2.2.6".into()),
+                latest: Some("2.4.4".into()),
+                shown: Some("Update OpenCode".into()),
+                ..Maintenance::default()
+            },
+            updates: true,
+        };
+        notices.note(old.clone(), false);
+        notices.note(codex("1.0.0", "2.0.0"), false);
+        assert_eq!(notices.bell_list().len(), 2);
+        assert!(notices.computer_opencode());
+        assert_eq!(notices.bell_list().iter().map(|notice| notice.program.as_str()).collect::<Vec<_>>(), ["codex"]);
+        old.maintenance.shown = Some("opencode upgrade".into());
+        notices.note(old, false);
+        let reopened = UpdateNotices::new(&folder);
+        assert!(!reopened.computer_opencode(), "The transition occurs once, not on every restart.");
+        assert_eq!(reopened.bell_list().len(), 2);
+        assert!(reopened.absent("opencode"));
+        assert_eq!(reopened.bell_list().iter().map(|notice| notice.program.as_str()).collect::<Vec<_>>(), ["codex"]);
     }
 
     /// An update run from Kuvo keeps one row (#5534): available, updating, then "Codex updated to

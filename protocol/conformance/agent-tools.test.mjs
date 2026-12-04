@@ -431,8 +431,8 @@ echo "$@" >> '${mark}'
   await until(async () => {
     const accounts = await ask("GET", "kuvo/agents/api/integration?fresh=1");
     assert.equal(accounts.status, 200, accounts.text);
-    return accounts.json.data.find(account => account.id === "opencode-agent")?.metadata?.version === "2.2.6";
-  }, "OpenCode's installed version was never reported.");
+    return accounts.json.data.find(account => account.id === "opencode-agent")?.metadata?.installed === false;
+  }, "A private engine was mistaken for a terminal OpenCode installation.");
   const agents = await ask("GET", "kuvo/accounts/catalog?agents=1");
   assert.equal(agents.status, 200, agents.text);
   assert.deepEqual(agents.json.engine, []);

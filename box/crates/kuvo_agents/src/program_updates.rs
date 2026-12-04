@@ -14,6 +14,8 @@ pub mod notices;
 pub mod store;
 mod versions;
 mod releases;
+mod opencode;
+pub use opencode::{COMPUTER_OPENCODE_MAINTENANCE, OPENCODE_INSTALL, install_computer_opencode};
 
 use std::{
     collections::HashMap,
@@ -82,10 +84,17 @@ pub struct Maintenance {
     /// That command as you'd type it.
     pub shown: Option<String>,
     pub env: Vec<(String, String)>,
+    /// A program was found, but cannot provide the required capabilities.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compatibility: Option<String>,
 }
 
 impl Maintenance {
     /// A newer version than yours.
+    pub fn needs_update(&self) -> bool {
+        self.is_outdated() || self.compatibility.is_some()
+    }
+
     pub fn is_outdated(&self) -> bool {
         matches!((&self.installed, &self.latest), (Some(installed), Some(latest))
             if compare_versions(installed, latest).is_lt())
@@ -138,15 +147,19 @@ pub(crate) struct FileStamp {
     path: PathBuf,
     changed: SystemTime,
     size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    companion: Option<Box<FileStamp>>,
 }
 
 pub(crate) fn file_stamp(path: &Path) -> Option<FileStamp> {
     let path = std::fs::canonicalize(path).ok()?;
     let metadata = std::fs::metadata(&path).ok()?;
+    let companion = opencode::windows_shim_target(&path).and_then(|target| file_stamp(&target)).map(Box::new);
     Some(FileStamp {
         path,
         changed: metadata.modified().ok()?,
         size: metadata.len(),
+        companion,
     })
 }
 
@@ -155,6 +168,8 @@ struct Checked {
     file: FileStamp,
     at: u64,
     value: Maintenance,
+    #[serde(default)]
+    retry_probe: bool,
 }
 
 /// One file per executable, kept across resident restarts. A path is local to this computer.
@@ -194,8 +209,9 @@ pub async fn maintenance(definition: &Definition, fresh: bool, folder: &Path) ->
     {
         return before.value.clone();
     }
+    let computer_opencode = opencode::is_computer(definition);
     let installed = async {
-        if let Some(before) = same {
+        if let Some(before) = same.filter(|before| !computer_opencode || before.value.installed.is_some()) {
             return before.value.installed.clone();
         }
         if definition.release_root.is_some() {
@@ -216,12 +232,28 @@ pub async fn maintenance(definition: &Definition, fresh: bool, folder: &Path) ->
         }
         _ => None,
     };
+    let (compatibility, retry_probe) = if computer_opencode {
+        if let Some(before) = same.filter(|before| !before.retry_probe) {
+            (before.value.compatibility.clone(), false)
+        } else {
+            opencode::compatibility(&definition.executable, installed.as_deref(), folder).await
+        }
+    } else {
+        (None, false)
+    };
+    // OpenCode's v1 updater does not cross the major version without explicit consent.
+    let updater = if computer_opencode {
+        opencode::upgrade_from_v1(definition, installed.as_deref(), updater)
+    } else {
+        updater
+    };
     let value = Maintenance {
         installed,
         latest,
         command: updater.command,
         shown: updater.shown,
         env: updater.env,
+        compatibility,
     };
     // If an installer raced this check, a later request must read the new executable.
     if file_stamp(&definition.executable).as_ref() == Some(&stamp) {
@@ -229,6 +261,7 @@ pub async fn maintenance(definition: &Definition, fresh: bool, folder: &Path) ->
             file: stamp,
             at: now_ms(),
             value: value.clone(),
+            retry_probe,
         }) {
             let _ = tokio::task::spawn_blocking(move || files::write_atomic(&file, &bytes)).await;
         }
@@ -246,7 +279,7 @@ pub async fn installed_version(executable: &Path) -> Option<String> {
         Duration::from_secs(15),
     )
     .await?;
-    version_in(&format!("{} {}", ran.stdout, ran.stderr))
+    ran.success.then(|| version_in(&format!("{} {}", ran.stdout, ran.stderr))).flatten()
 }
 
 /// The newest release on npm (on a dist-tag: a channel).
@@ -333,16 +366,17 @@ async fn resolve_updater(definition: &Definition) -> Updater {
         ..Updater::default()
     });
     if let Some(found) = &definition.native
-        && (found.is_native(&real) || found.is_native(executable))
+        && (found.is_native(&real) || (!opencode::is_computer(definition) && found.is_native(executable)))
     {
         return native.unwrap_or_default();
     }
     // npm names the package, so it outranks a Homebrew keg the path passes through.
     if let Some(package) = &definition.npm_package
         && let Some(prefix) = npm_global_prefix(&real.to_string_lossy(), package)
+            .or_else(|| opencode::windows_npm_prefix(definition, package))
     {
         let prefix = PathBuf::from(prefix);
-        let own = prefix.join("bin").join("npm");
+        let own = if cfg!(windows) { prefix.join("npm.cmd") } else { prefix.join("bin").join("npm") };
         let npm = if own.exists() {
             own.to_string_lossy().into_owned()
         } else {
@@ -366,19 +400,31 @@ async fn resolve_updater(definition: &Definition) -> Updater {
             // That npm's own Node first.
             env: vec![(
                 "PATH".into(),
-                format!("{}:{path}", prefix.join("bin").display()),
+                if cfg!(windows) {
+                    format!("{};{path}", prefix.display())
+                } else {
+                    format!("{}:{path}", prefix.join("bin").display())
+                },
             )],
             ..Updater::default()
         };
     }
     if let Some(keg) = homebrew_keg(&real.to_string_lossy())
         && !keg.name.eq_ignore_ascii_case("mise")
-        && let Some(updater) = homebrew(&keg).await
     {
-        return updater;
+        if let Some(updater) = homebrew(&keg).await { return updater; }
+        if opencode::is_computer(definition) { return Updater::default(); }
+    }
+    // A global v1 npm install has an explicit major-upgrade command. It knows
+    // how to transition its old package to the new one without two competing shims.
+    if opencode::is_computer(definition)
+        && (npm_global_prefix(&real.to_string_lossy(), "opencode-ai").is_some()
+            || opencode::windows_npm_prefix(definition, "opencode-ai").is_some())
+    {
+        return native.unwrap_or_default();
     }
     // Under someone else's node_modules (a project's, a version manager's): yours to update.
-    let shown = real.to_string_lossy();
+    let shown = real.to_string_lossy().replace('\\', "/");
     if shown.contains("/node_modules/") || shown.contains("/mise/") {
         return Updater::default();
     }
@@ -451,6 +497,8 @@ fn which(name: &str) -> Option<PathBuf> {
 
 /// What a program printed.
 struct Ran {
+    success: bool,
+    timed_out: bool,
     stdout: String,
     stderr: String,
 }
@@ -466,8 +514,21 @@ async fn run(
 ) -> Option<Ran> {
     let mut environment: kuvo_os::platform::Environment = crate::login_path::environment();
     for (name, value) in env {
+        if cfg!(windows) {
+            environment.retain(|key, _| !key.eq_ignore_ascii_case(std::ffi::OsStr::new(name)));
+        }
         environment.insert(name.into(), value.into());
     }
+    run_in(program, args, environment, cwd, timeout).await
+}
+
+async fn run_in(
+    program: &Path,
+    args: &[OsString],
+    environment: kuvo_os::platform::Environment,
+    cwd: Option<&Path>,
+    timeout: Duration,
+) -> Option<Ran> {
     // (A bare name, `npm`, as your PATH finds it.)
     let executable = kuvo_os::platform::which(program.as_os_str(), &environment, &[])?;
     let mut spawn = Spawn::new(program, environment);
@@ -484,8 +545,17 @@ async fn run(
             std::thread::spawn(move || {
                 let mut text = String::new();
                 if let Some(mut pipe) = pipe {
+                    // Keep the installer's last lines, and drain the rest without
+                    // allowing an unfamiliar executable to allocate unbounded output.
+                    const LIMIT: usize = 256 * 1024;
                     let mut bytes = Vec::new();
-                    let _ = pipe.read_to_end(&mut bytes);
+                    let mut chunk = [0u8; 8192];
+                    while let Ok(read) = pipe.read(&mut chunk) {
+                        if read == 0 { break; }
+                        let excess = (bytes.len() + read).saturating_sub(LIMIT);
+                        if excess > 0 { bytes.drain(..excess); }
+                        bytes.extend_from_slice(&chunk[..read]);
+                    }
                     text = String::from_utf8_lossy(&bytes).into_owned();
                 }
                 text
@@ -496,8 +566,11 @@ async fn run(
         while !child.has_exited().unwrap_or(true) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
         }
-        let _ = child.stop(Duration::from_secs(3), |_| {});
+        let timed_out = !child.has_exited().unwrap_or(false);
+        let success = child.stop(Duration::from_secs(3), |_| {}).is_ok_and(|status| status.success()) && !timed_out;
         Some(Ran {
+            success,
+            timed_out,
             stdout: stdout.join().unwrap_or_default(),
             stderr: stderr.join().unwrap_or_default(),
         })
@@ -573,9 +646,33 @@ pub async fn update(
         INSTALL_TIMEOUT,
     )
     .await;
+    // The owning installer can replace the PATH entry, rather than just its target.
+    let refreshed;
+    let definition = if opencode::is_computer(definition) {
+        crate::login_path::refresh(home_root).await;
+        refreshed = opencode::definition();
+        let Some(found) = refreshed.as_ref() else {
+            return UpdateResult::failed("OpenCode isn't on PATH after the update.");
+        };
+        found
+    } else {
+        definition
+    };
+    let stamp = file_stamp(&definition.executable);
     let after = maintenance(definition, true, &folder).await;
+    if let Some(message) = after.compatibility {
+        return UpdateResult { updated: false, version: after.installed, target: before.latest, message: Some(message) };
+    }
     let changed = after.installed.is_some() && after.installed != before.installed;
-    if changed {
+    if opencode::is_computer(definition) {
+        let Some(stamp) = stamp else { return UpdateResult::failed("OpenCode disappeared during the update."); };
+        let root = home_root.to_owned();
+        let found = definition.clone();
+        let staged = tokio::task::spawn_blocking(move || store::stage_checked(&root, "opencode", &found.executable, found.npm_package.as_deref(), &stamp)).await;
+        if !matches!(staged, Ok(Ok(_))) {
+            return UpdateResult { updated: false, version: after.installed, target: before.latest, message: Some("OpenCode changed during the check or couldn't be prepared. Try again.".into()) };
+        }
+    } else if changed {
         let root = home_root.to_owned();
         let name = program.to_owned();
         let executable = definition.executable.clone();
@@ -627,10 +724,12 @@ pub async fn install(
     name: &str,
     command: &str,
     temporary: &Path,
+    home: &Path,
     found: impl Fn() -> Option<PathBuf>,
 ) -> InstallResult {
     let one = one_at_a_time(name);
     let _one = one.lock().await;
+    crate::login_path::refresh(home).await;
     if let Some(there) = found() {
         return InstallResult {
             installed: true,
@@ -639,14 +738,22 @@ pub async fn install(
         };
     }
     let _ = files::private_folder(temporary);
-    let ran = run(
+    let mut environment = crate::login_path::environment();
+    if cfg!(unix) && !environment.contains_key(std::ffi::OsStr::new("SHELL"))
+        && let Ok(account) = kuvo_os::platform::Account::current()
+        && let Some(shell) = account.login_shell(kuvo_os::platform::Platform::current(), &environment)
+    {
+        environment.insert("SHELL".into(), shell.into_os_string());
+    }
+    let ran = run_in(
         Path::new("/bin/sh"),
         &["-c".into(), command.into()],
-        &[],
+        environment,
         Some(temporary),
         INSTALL_TIMEOUT,
     )
     .await;
+    crate::login_path::refresh(home).await;
     if let Some(executable) = found() {
         return InstallResult {
             installed: true,
@@ -923,7 +1030,7 @@ impl ProgramUpdates {
                     continue;
                 };
                 let found = self.maintenance(&definition, false).await;
-                if found.command.is_some() && found.is_outdated() && !self.is_updating(&program) {
+                if found.command.is_some() && found.needs_update() && !self.is_updating(&program) {
                     drop(self.update(agent));
                     started.push(program.clone());
                     break;
@@ -990,6 +1097,9 @@ pub async fn install_opencode(home: &Path) -> InstallResult {
 }
 
 pub fn opencode_definition(home: &Path) -> Option<Definition> {
+    if COMPUTER_OPENCODE_MAINTENANCE {
+        return opencode::definition();
+    }
     Some(Definition {
         name: "OpenCode".into(),
         executable: kuvo_store::home::opencode_executable(home)?,
