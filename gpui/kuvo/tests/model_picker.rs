@@ -729,3 +729,54 @@ fn a_session_opened_while_its_computer_is_away_still_has_its_model_control(cx: &
     assert!(shown(cx, "model-chip") && shown(cx, "model-chip-name-Model") && shown(cx, "attach"));
     assert!(!shown(cx, "composer-status"), "no context reading has ever been received");
 }
+
+/// A bot's model on a computer where its agent isn't signed in (#5533): the chip names it and says
+/// so where its effort was, never as if it runs; the picker says why over the models that do run,
+/// with Sign In, which opens that computer's accounts; and a message on it stays, saying why,
+/// never sent nor put on another model.
+#[gpui::test]
+fn a_model_that_cant_run_here_says_so_on_its_chip_and_in_the_picker(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let refusal = "opus needs a sign-in to Claude Code: sign in, or choose another model.";
+    stand_in.set_model_state("ses_mira", json!({
+        "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": "signIn",
+        "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": refusal,
+        "action": { "do": "signIn", "label": "Sign In", "help": "Sign in to Claude Code" },
+    }));
+    let (workspace, cx) = conversation(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx));
+    cx.run_until_parked();
+    let composer = workspace.read_with(cx, |workspace, cx| workspace.bot_chat().unwrap().1.read(cx).composer().clone());
+    composer.update(cx, |composer, cx| composer.read_at_once(cx));
+    cx.run_until_parked();
+    let words = composer.read_with(cx, |composer, _| composer.chip_words(composer.chip_label().unwrap()));
+    assert_eq!(words.unavailable, Some(("not signed in here".to_owned(), refusal.into())));
+    assert!(shown(cx, "model-chip-effort-not signed in here"), "said where its effort was");
+    assert!(!shown(cx, "model-chip-effort-High"));
+    click(cx, "model-chip");
+    assert!(shown(cx, "model-picker"));
+    assert_eq!(composer.read_with(cx, |composer, cx| composer.open_picker_unavailable(cx)).as_deref(), Some(refusal));
+    assert!(shown(cx, "model-unavailable") && shown(cx, "model-unavailable-action"), "why, with Sign In");
+    click(cx, "model-unavailable-action");
+    assert!(!shown(cx, "model-picker"), "Sign In closes it");
+    let place = workspace.read_with(cx, |workspace, cx| {
+        let area = if workspace.area() == kuvo::area::Area::Computers { kuvo::area::Area::Computers } else { kuvo::area::Area::Settings };
+        workspace.area_view(area).and_then(|view| view.read(cx).settings().map(|settings| settings.read(cx).place()))
+    });
+    assert!(place.as_deref().is_some_and(|place| place.starts_with("box/") && place.ends_with("/accounts")), "its computer's accounts: {place:?}");
+    // Sent on it: kept, saying why; nothing sent, no other model put on it.
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx));
+    cx.run_until_parked();
+    let field = composer.read_with(cx, |composer, _| composer.field().clone());
+    cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+    cx.simulate_input("Check the build");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_mira/send").is_empty());
+    assert!(stand_in.seen_at("POST", "api/session/ses_mira/model").is_empty());
+    let (text, error) = composer.read_with(cx, |composer, cx| {
+        let field = composer.field().read(cx);
+        (field.text().to_owned(), field.error().map(|error| error.to_string()))
+    });
+    assert_eq!((text.as_str(), error.as_deref()), ("Check the build", Some(refusal)));
+}

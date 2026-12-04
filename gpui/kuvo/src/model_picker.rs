@@ -381,6 +381,8 @@ fn in_order(text: &str, word: &str) -> Option<i64> {
 /// What's picked: a model, or the choice ahead of them.
 pub type OnEffort = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
 pub type OnPick = Rc<dyn Fn(Option<ModelRef>, &mut Window, &mut App)>;
+/// An action a notice in the picker offers (Sign In).
+pub type OnAction = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Your starred models, as they are now.
 pub type OnStarred = Rc<dyn Fn(Vec<Starred>, &mut App)>;
 /// A mode picked in the permissions.
@@ -451,6 +453,9 @@ pub struct ModelPicker {
     catalog_note: Option<SharedString>,
     /// A star or a speed the box couldn't keep, and why.
     problem: Option<SharedString>,
+    /// The conversation's model where it can't run here, over the list: why, in its box's words,
+    /// and what it offers doing about it ("Sign In").
+    unavailable: Option<(SharedString, Option<(SharedString, OnAction)>)>,
     height: f32,
     /// The account each rail with an account switch shows, by rail id (none chosen: the current
     /// model's, else the first).
@@ -545,6 +550,7 @@ impl ModelPicker {
             note: None,
             catalog_note: None,
             problem: None,
+            unavailable: None,
             on_pick,
             reasoning: None,
             on_starred: None,
@@ -720,6 +726,19 @@ impl ModelPicker {
     pub fn on_starred(mut self, on_starred: OnStarred) -> Self {
         self.on_starred = Some(on_starred);
         self
+    }
+
+    /// Over the list: the conversation's model can't run here, why (its box's words), and what's
+    /// offered doing about it.
+    pub fn unavailable(mut self, unavailable: Option<(SharedString, Option<(SharedString, OnAction)>)>) -> Self {
+        self.unavailable = unavailable;
+        self
+    }
+
+    /// Why the conversation's model can't run here, as the open picker says it over its list
+    /// (tests).
+    pub fn unavailable_shown(&self) -> Option<&SharedString> {
+        self.unavailable.as_ref().map(|(why, _)| why)
     }
 
     /// Said instead of the list: why nothing can be picked now.
@@ -1874,6 +1893,14 @@ impl Render for ModelPicker {
             .w(px(MIDDLE))
             .min_w_0()
             .child(search)
+            .children(self.unavailable.clone().map(|(why, action)| {
+                let notice = kuvo_ui::Notice::said("model-unavailable", kuvo_ui::Tone::Warning, why);
+                let notice = match action {
+                    Some((label, on_action)) => notice.action(label, move |_, window, cx| on_action(window, cx)),
+                    None => notice,
+                };
+                div().px(space::S3).pt(space::S2).child(notice)
+            }))
             .children(self.account_switch(cx))
             .child(div().relative().child(list).children(self.account_list(cx)))
             .children(self.problem.clone().map(|problem| div().px(space::S3).pb(space::S1).child(kuvo_ui::Notice::said("model-picker-problem", kuvo_ui::Tone::Warning, problem))))
@@ -1940,6 +1967,9 @@ pub struct ChipWords {
     pub name: String,
     pub effort: Option<String>,
     pub holding: Option<SharedString>,
+    /// Why the model can't run where the conversation is ("not signed in here"), said in the
+    /// effort's place, and its box's whole words for the tooltip.
+    pub unavailable: Option<(String, SharedString)>,
 }
 
 /// The model chip, opening `picker` (`ModelPicker`) above it: the composer's and a side chat's.
@@ -1976,11 +2006,14 @@ fn chip_trigger(words: &ChipWords, mode: ChipMode, c: &kuvo_ui::theme::Colors, _
         let (_, path) = kuvo_ui::icon::provider_mark(provider)?;
         Some(kuvo_ui::icon::Mark::new(path).icon_size(IconSize::Nav).color(kuvo_ui::icon::provider_mark_color(provider).unwrap_or(c.icon)).into_any_element())
     });
-    let tip: SharedString = match (&words.effort, &words.holding) {
-        (_, Some(why)) => format!("{}. {why}", words.name).into(),
-        (Some(effort), None) => format!("{} · {effort}", words.name).into(),
-        (None, None) => words.name.clone().into(),
+    let tip: SharedString = match (&words.effort, &words.holding, &words.unavailable) {
+        (_, _, Some((_, why))) => why.clone(),
+        (_, Some(why), None) => format!("{}. {why}", words.name).into(),
+        (Some(effort), None, None) => format!("{} · {effort}", words.name).into(),
+        (None, None, None) => words.name.clone().into(),
     };
+    // (A model that can't run here says why where its effort was: the effort's no matter then.)
+    let effort = words.unavailable.as_ref().map(|(said, _)| said.clone()).or_else(|| words.effort.clone());
     div()
         .id("model-chip")
         .debug_selector(|| "model-chip".into())
@@ -2005,7 +2038,7 @@ fn chip_trigger(words: &ChipWords, mode: ChipMode, c: &kuvo_ui::theme::Colors, _
             let name = format!("model-chip-name-{}", words.name);
             move || name
         }).min_w_0().max_w(px(220.)).flex_shrink_1().truncate().text_color(c.text).child(words.name.clone()))
-        .children(words.effort.clone().map(|effort| div().debug_selector({
+        .children(effort.map(|effort| div().debug_selector({
             let selector = format!("model-chip-effort-{effort}");
             move || selector
         }).min_w_0().flex_shrink(0.001).truncate().text_color(c.text_muted).child(effort)))
