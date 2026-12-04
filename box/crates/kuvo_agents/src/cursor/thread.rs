@@ -482,6 +482,13 @@ impl Actor {
         if !agents.is_empty() {
             tools_hash = hex::encode(Sha256::digest(serde_json::to_vec(&(&tools_hash, &agents))?));
         }
+        let skills = crate::skills::for_turn(&self.shared.home, &self.directory, sink.as_ref())
+            .await?
+            .plugin(&self.shared.home)
+            .await?;
+        if let Some(skills) = &skills {
+            tools_hash = hex::encode(Sha256::digest(serde_json::to_vec(&(&tools_hash, &skills))?));
+        }
         let restart = self.worker.as_ref().is_none_or(|w| {
             w.rpc.is_closed()
                 || w.outdated
@@ -498,6 +505,7 @@ impl Actor {
                     approving,
                     tools_hash.clone(),
                     credential.clone(),
+                    skills.clone(),
                     &cancel,
                 )
                 .await?,
@@ -522,6 +530,7 @@ impl Actor {
             self.shared.validated_selection(&cat, &model)?
         };
         let mut options = self.agent_options(&api_key, &selection, approving, &mcp);
+        if let Some(skills) = &skills { options["local"]["dirs"] = json!([skills]); }
         if !agents.is_empty() {
             options["agents"] = Value::Object(agents);
         }
@@ -609,6 +618,7 @@ impl Actor {
         approving: bool,
         tools_hash: String,
         credential: String,
+        skills: Option<PathBuf>,
         cancel: &CancellationToken,
     ) -> io::Result<Worker> {
         let (script, config) = worker::ensure_script(runtime_dir)?;
@@ -620,9 +630,12 @@ impl Actor {
                 .into_iter()
                 .map(PathBuf::from),
         );
-        let meta: Metadata = serde_json::from_value(json!({
+        let mut meta: Metadata = serde_json::from_value(json!({
             "provider": self.shared.provider, "kind": "cursor", "session": self.session_id, "sdk": CURSOR_SDK, "cursorAdapter": super::CURSOR_ADAPTER, "turns": {}
         })).unwrap_or_default();
+        if let Some(skills) = skills {
+            meta.insert("kuvoSkillSets".into(), json!([skills]));
+        }
         let start = Start {
             command,
             cwd: Some(self.directory.clone()),

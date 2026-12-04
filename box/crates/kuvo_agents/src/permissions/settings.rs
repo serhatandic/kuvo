@@ -75,14 +75,12 @@ fn append_rules(info: &Value, rules: &mut Vec<Rule>, kind: &str) {
             .into_iter()
             .flatten()
             .filter_map(|policy| {
-                if policy["action"] != kind {
-                    return None;
-                }
                 let value = policy["resource"].as_str()?;
-                let (action, resource) = if kind == "tool.use" {
-                    value.split_once(':').unwrap_or((value, "*"))
-                } else {
-                    (kind, value)
+                let (action, resource) = match (kind, policy["action"].as_str()?) {
+                    ("tool.use", "tool.use") => value.split_once(':').unwrap_or((value, "*")),
+                    ("tool.use", "skill.use") => ("skill", value),
+                    (kind, action) if kind == action => (kind, value),
+                    _ => return None,
                 };
                 let resource = if resource.is_empty() { "*" } else { resource };
                 let effect = match policy["effect"].as_str()? {

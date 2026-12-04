@@ -80,7 +80,7 @@ impl Session {
             "It’s a subagent’s, part of the conversation that started it: it goes with that one."
         } else if marked("seat") {
             "It’s a bot’s seat in a group chat: change the group chat instead."
-        } else if marked("engineFor") || marked("reviewPart") {
+        } else if marked("engineFor") || marked("reviewPart") || marked("skillDraft") {
             "It’s part of another conversation’s work: it goes with that one."
         } else {
             return Ok(());

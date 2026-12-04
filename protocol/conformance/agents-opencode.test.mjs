@@ -187,6 +187,44 @@ describe("OpenCode conversations", { skip }, () => {
 
   });
 
+  test("OpenCode sees enabled Kuvo skills and not switched-off skills", {
+    timeout: 90000, skip: binary.typescript && "The Rust box refreshes its native server.",
+  }, async () => {
+    const skills = path.join(home, "config/opencode/skills");
+    const enabled = "kuvo-visible-fixture", disabled = "kuvo-hidden-fixture";
+    const switchSkill = async (name, on) => {
+      const answer = await call("POST", `kuvo/marketplace/skills/${name}/enabled`, {on});
+      assert.equal(answer.status, 200, answer.text);
+    };
+    for (const name of [enabled, disabled])
+      write(path.join(skills, name, "SKILL.md"), `---\nname: ${name}\ndescription: Description of ${name}.\n---\nSkill instructions.\n`);
+    const turn = async (words, reply) => {
+      const before = model.requests.length;
+      script.push({text:reply});
+      const id = await begin();
+      await send(id, words);
+      await answered(id, reply);
+      await until(async () => (await messages(id)).some(row => row.type === "idle"), "OpenCode's turn didn't end.");
+      return JSON.stringify(model.requests.slice(before).find(request => request.tools?.length));
+    };
+    try {
+      await switchSkill(disabled, false);
+      const first = await turn("First skill catalog.", "First catalog received.");
+      assert.ok(first.includes(enabled), "Enabled skill did not reach OpenCode.");
+      assert.ok(!first.includes(disabled), "Disabled skill reached OpenCode.");
+      await switchSkill(enabled, false);
+      await switchSkill(disabled, true);
+      const second = await turn("Second skill catalog.", "Second catalog received.");
+      assert.ok(!second.includes(enabled), "Newly disabled skill reached OpenCode.");
+      assert.ok(second.includes(disabled), "Newly enabled skill did not reach OpenCode.");
+    } finally {
+      for (const name of [enabled, disabled]) {
+        await switchSkill(name, true);
+        fs.rmSync(path.join(skills, name), {recursive:true, force:true});
+      }
+    }
+  });
+
   test("OpenCode receives Kuvo's subagents and a deleted one no longer appears", {
     timeout: 90000, skip: binary.typescript && "The Rust box owns subagents."
   }, async () => {

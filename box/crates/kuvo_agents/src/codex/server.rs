@@ -6,6 +6,7 @@ use kuvo_os::timer_fires::{self, Timer};
 use std::{
     collections::{BTreeSet, HashMap},
     io,
+    path::PathBuf,
     sync::{
         Arc, Mutex as Plain,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -35,6 +36,13 @@ const INITIALIZE: Duration = Duration::from_secs(30);
 /// How long a stopped app-server, or a start under way, is waited for to end.
 const ENDS: Duration = Duration::from_secs(10);
 
+#[derive(Default)]
+struct SkillRoots {
+    current: Option<Vec<PathBuf>>,
+    // A thread may still reference an earlier projection. Keep it until this server ends.
+    kept: BTreeSet<PathBuf>,
+}
+
 /// An app-server, as it runs now.
 pub(super) struct Server {
     pub id: u64,
@@ -43,6 +51,7 @@ pub(super) struct Server {
     #[cfg(unix)]
     pub holder_process: Option<kuvo_os::process::ProcessIdentity>,
     pub rpc: Rpc,
+    skill_roots: Mutex<SkillRoots>,
     // Set before releasing the slot so a pending user cannot take up this server again.
     stopping: AtomicBool,
     /// Who it's signed in as: it reads its sign-in as it starts, and keeps it.
@@ -61,6 +70,33 @@ pub(super) struct Server {
 }
 
 impl Server {
+    /// Extra roots belong to the app-server, not the launching CLI or its settings.
+    /// Serialize changes from its conversations, and tell adopted servers again.
+    pub(super) async fn use_skills(&self, root: Option<PathBuf>) -> io::Result<()> {
+        let roots: Vec<_> = root.into_iter().collect();
+        let mut previous = self.skill_roots.lock().await;
+        if previous.current.as_ref() == Some(&roots) {
+            return Ok(());
+        }
+        if let Some(folder) = roots.first().and_then(|root| root.parent()) {
+            if previous.kept.insert(folder.to_owned()) {
+                self.rpc.note(Metadata::from_iter([("codexSkills".into(), json!(previous.kept))])).await;
+            }
+        }
+        match self.rpc
+            .request(
+                "skills/extraRoots/set",
+                Some(json!({"extraRoots": roots})),
+                Some(INITIALIZE),
+            )
+            .await
+        {
+            Ok(_) => previous.current = Some(roots),
+            Err(error) => return Err(error.into()),
+        }
+        Ok(())
+    }
+
     pub(super) fn child_of(&self, child: &str, parent: &str) {
         lock(&self.children).insert(child.into(), parent.into());
     }
@@ -533,6 +569,11 @@ impl Shared {
         let holder_id = controller.holder_id.clone();
         #[cfg(unix)]
         let holder_process = kuvo_os::process::ProcessIdentity::read(controller.welcome.pid).ok().flatten();
+        let kept_skills: BTreeSet<PathBuf> = controller.welcome.meta.get("codexSkills").cloned()
+            .and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default();
+        // A fresh (or pre-delivery) Rust holder has no extra roots. Otherwise
+        // tell the adopted server again, including clearing its old roots.
+        let current_roots = kept_skills.is_empty().then(Vec::new);
         let (rpc, mut incoming) = Rpc::over(
             controller,
             Options {
@@ -553,6 +594,7 @@ impl Shared {
             #[cfg(unix)]
             holder_process,
             rpc,
+            skill_roots: Mutex::new(SkillRoots { current: current_roots, kept: kept_skills }),
             stopping: AtomicBool::new(false),
             signed_in_as: Plain::new(identity),
             compaction,

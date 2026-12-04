@@ -27,7 +27,7 @@ use serde_json::{Map, Value, json};
 
 async fn dispatch_json(disp: &Dispatcher, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
     let bytes = body.map(|v| Bytes::from(serde_json::to_vec(&v).unwrap())).unwrap_or_default();
-    let check_shape = matches!(path.split('?').next(), Some("kuvo/marketplace" | "kuvo/marketplace/apps/custom")) || path.ends_with("/connections") || path.ends_with("/sign-in-all") || path.ends_with("/duplicates");
+    let check_shape = matches!(path.split('?').next(), Some("kuvo/marketplace" | "kuvo/marketplace/apps/custom")) || path.starts_with("kuvo/marketplace/skill-editor") || path.starts_with("kuvo/marketplace/skill-name") || path.ends_with("/connections") || path.ends_with("/sign-in-all") || path.ends_with("/duplicates");
     let route_method = method.clone();
     let req = DispatchRequest {
         method,
@@ -247,49 +247,46 @@ async fn marketplace_app_token_vault_projection_and_removal_clean_credentials() 
 }
 
 #[tokio::test]
-async fn skill_removal_archives_and_restores_across_all_agent_roots_created_and_folder_skills() {
+async fn skill_removal_only_archives_and_restores_kuvo_created_and_folder_skills() {
     let tmp = tempfile::tempdir().unwrap();
     let (disp, mp, skills, _vault) = make_marketplace_box(tmp.path()).await;
     let home = tmp.path().join("home");
     let box_home = tmp.path().join("box");
 
-    // Test all 7 agent roots + engine skills folder
+    // Agent skills are not listed, nor can a delete route or a saved removal
+    // move them. The same name inside Kuvo's store can be removed normally.
     let roots = [
-        home.join(".claude/skills"),
+        home.join(".claude/skills/synced"),
         home.join(".codex/skills"),
         home.join(".agents/skills"),
         box_home.join("agents/antigravity/profile/antigravity-cli/skills"),
         home.join(".grok/skills"),
         home.join(".cursor/skills"),
-        box_home.join("config/opencode/skills"),
+        home.join(".gemini/skills"),
     ];
-    for (idx, root) in roots.iter().enumerate() {
-        let name = format!("agent-skill-{idx}");
-        let folder = root.join(&name);
-        put_skill(&folder, &name);
-
-        let (d_st, detail) = dispatch_json(&disp, Method::GET, &format!("kuvo/marketplace/skills/{name}"), None).await;
-        assert_eq!(d_st, 200, "missing skill in {}", root.display());
-        assert_eq!(detail["installed"], true);
-        let rev = detail["revision"].as_str().unwrap().to_owned();
-
-        assert_eq!(dispatch_json(&disp, Method::DELETE, &format!("kuvo/marketplace/skills/{name}"), Some(json!({ "was": rev }))).await.0, 200);
-        assert!(!folder.exists(), "folder should be archived from {}", root.display());
-
-        // Resynced copy stays removed on reconcile
-        if idx == 0 {
-            put_skill(&folder, &name);
-            mp.service.reconcile(None, &[]);
-            assert!(!folder.exists());
-        }
-
-        let (_, listed) = dispatch_json(&disp, Method::GET, "kuvo/marketplace", None).await;
-        let deleted = listed["areas"][2]["here"]["deleted"]["items"].as_array().unwrap();
-        let entry = deleted.iter().find(|i| i["title"] == name).expect("in Recently Deleted");
-        assert_eq!(dispatch_json(&disp, Method::POST, "kuvo/marketplace/skills/restore", Some(json!({ "id": entry["id"] }))).await.0, 200);
-        assert_eq!(fs::read_to_string(folder.join("example.txt")).unwrap(), "Keep this file.");
-        fs::remove_dir_all(&folder).unwrap();
-    }
+    let name = "external-tool-skill";
+    for root in &roots { put_skill(&root.join(name), name); }
+    let (_, listed) = dispatch_json(&disp, Method::GET, "kuvo/marketplace", None).await;
+    assert!(!listed["areas"][2]["items"].as_array().unwrap().iter().any(|s| s["id"] == name));
+    let route = format!("kuvo/marketplace/skills/{name}");
+    assert_eq!(dispatch_json(&disp, Method::GET, &route, None).await.0, 404);
+    assert_eq!(dispatch_json(&disp, Method::DELETE, &route, None).await.0, 404);
+    let input = roots[0].join(name);
+    let import = json!({"folder": input});
+    let add_route = "kuvo/marketplace/skills/add-to-kuvo";
+    let (status, added) = dispatch_json(&disp, Method::POST, add_route, Some(import.clone())).await;
+    assert_eq!(status, 200, "{added}");
+    assert_eq!(added["id"], name);
+    assert_eq!(added["problems"], json!([]));
+    assert_eq!(dispatch_json(&disp, Method::POST, add_route, Some(import)).await.0, 409);
+    let own = box_home.join("config/opencode/skills").join(name);
+    assert_eq!(fs::read(own.join("SKILL.md")).unwrap(), fs::read(input.join("SKILL.md")).unwrap());
+    let (status, detail) = dispatch_json(&disp, Method::GET, &route, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(dispatch_json(&disp, Method::DELETE, &route, Some(json!({"was":detail["revision"]}))).await.0, 200);
+    assert!(!own.exists());
+    mp.service.reconcile(None, &[]);
+    for root in roots { assert_eq!(fs::read_to_string(root.join(name).join("example.txt")).unwrap(), "Keep this file."); }
 
     // Created skill create -> edit -> delete -> restore
     assert_eq!(dispatch_json(&disp, Method::POST, "kuvo/marketplace/skills/create", Some(json!({
@@ -731,7 +728,7 @@ async fn interrupted_managed_skill_swap_keeps_the_previous_package_until_project
 async fn interrupted_archive_copy_retires_the_source_once_and_recovery_keeps_the_restore_record() {
     let tmp = tempfile::tempdir().unwrap();
     let (disp, mp, skills, _vault) = make_marketplace_box(tmp.path()).await;
-    let folder = tmp.path().join("home/.claude/skills/durable-archive");
+    let folder = skills.store.skills_dir.join("durable-archive");
     put_skill(&folder, "durable-archive");
     let (_, detail) = dispatch_json(&disp, Method::GET, "kuvo/marketplace/skills/durable-archive", None).await;
     assert_eq!(dispatch_json(&disp, Method::DELETE, "kuvo/marketplace/skills/durable-archive", Some(json!({"was": detail["revision"]}))).await.0, 200);
@@ -834,7 +831,7 @@ async fn an_unowned_archive_stage_is_not_deleted_or_used() {
     let tmp = tempfile::tempdir().unwrap();
     let (disp, mp, skills, _vault) = make_marketplace_box(tmp.path()).await;
     let name = "stage-collision";
-    let source = tmp.path().join("home/.claude/skills").join(name);
+    let source = skills.store.skills_dir.join(name);
     put_skill(&source, name);
     let (_, detail) = dispatch_json(&disp, Method::GET, &format!("kuvo/marketplace/skills/{name}"), None).await;
     assert_eq!(dispatch_json(&disp, Method::DELETE, &format!("kuvo/marketplace/skills/{name}"), Some(json!({"was":detail["revision"]}))).await.0, 200);
@@ -859,6 +856,33 @@ async fn an_unowned_archive_stage_is_not_deleted_or_used() {
     assert_eq!(fs::read_to_string(archive.join("example.txt")).unwrap(), "Keep this file.");
     assert!(!source.exists());
     assert!(journal.exists());
+    skills.stop();
+    mp.stop().await;
+}
+
+
+// The generated route shapes are the client's contract, including omitted
+// unknown fields. Everything goes through the resident Marketplace dispatcher.
+#[tokio::test]
+async fn skill_editor_contract_keeps_a_new_draft_and_reads_the_saved_package() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (disp,mp,skills,_vault) = make_marketplace_box(tmp.path()).await;
+    let route = "kuvo/marketplace/skill-editor";
+    let (status, empty) = dispatch_json(&disp,Method::GET,route,None).await;
+    assert_eq!(status,200);
+    assert!(empty.get("revision").is_none() && empty.get("draftAgent").is_none());
+    let (_, check) = dispatch_json(&disp,Method::GET,"kuvo/marketplace/skill-name?name=contract-skill",None).await;
+    assert_eq!(check["available"],true);
+    let (status, draft) = dispatch_json(&disp,Method::POST,route,Some(json!({"action":"update","version":empty["version"],"name":"contract-skill","description":"Contract","instructions":"Instructions."}))).await;
+    assert_eq!(status,200);
+    assert_eq!(draft["held"],true);
+    let (status,saved) = dispatch_json(&disp,Method::POST,route,Some(json!({"action":"save","version":draft["version"]}))).await;
+    assert_eq!(status,200);
+    assert_eq!(saved["held"],false);
+    let (status,read) = dispatch_json(&disp,Method::GET,"kuvo/marketplace/skill-editor?skill=contract-skill",None).await;
+    assert_eq!(status,200);
+    assert_eq!(read["revision"],saved["revision"]);
+    assert_eq!(read["instructions"],"Instructions.\n");
     skills.stop();
     mp.stop().await;
 }

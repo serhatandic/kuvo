@@ -33,6 +33,12 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             .routes
             .push(serde_json::from_value::<Route>(contract)?);
     }
+    answers.routes.push(serde_json::from_value::<Route>(json!({
+        "route":"POST kuvo/marketplace/skills/add-to-kuvo",
+        "feature":"marketplace.skills.add-to-kuvo",
+        "body":{"object":{"folder":"string"}},
+        "answers":{"200":{"map":"any"}}
+    }))?);
     // Additive checklist fields to the existing map-valued cards. Browse has
     // a closed object shape, so its notices need an explicit optional field.
     let reminder = json!({"object":{"computer":"string","name":"string","words":"string",

@@ -1295,6 +1295,7 @@ impl Listener {
         let _ = self.sink.cancel_asks().await;
         let took_prompt = self.delivered.contains(&self.first);
         let ran = matches!(outcome, Outcome::Succeeded);
+        self._used.release().await;
         let _ = self
             .sink
             .event(envelope(TurnEvent::Finished(TurnResult {

@@ -75,6 +75,7 @@ struct Pipe {
     /// The update of Claude Code it started after (one taken up: none known).
     program: Option<u64>,
     subagents: crate::custom_subagents::ClaudeSettings,
+    skills: Option<PathBuf>,
     /// The tools this Claude Code was told, as the relay tells them apart: none yet.
     tools: Option<String>,
     /// What it asked while the box waited on a control call of its own, for the turn after it.
@@ -140,6 +141,12 @@ impl Pipe {
                     .unwrap_or_default();
                 settings
             },
+            skills: controller
+                .welcome
+                .meta
+                .get("claudeSkills")
+                .and_then(Value::as_str)
+                .map(PathBuf::from),
             tools: None,
             deferred: Vec::new(),
         }
@@ -1193,10 +1200,15 @@ impl Actor {
         // again, going on with its conversation.
         let sign_in = self.program.sign_in_mark().await;
         let subagents = sink.custom_subagents().await?.claude();
+        let skills = crate::skills::for_turn(&self.program.home, &self.directory, sink.as_ref())
+            .await?
+            .plugin(&self.program.home)
+            .await?;
         if self.pipe.as_ref().is_some_and(|pipe| {
             pipe.compact_at != compact_at
                 || instructions_changed
                 || pipe.subagents != subagents
+                || pipe.skills != skills
                 || pipe.sign_in != sign_in
                 || pipe.program != Some(self.program.updates())
         }) && !self.keeps_working()
@@ -1214,6 +1226,7 @@ impl Actor {
                     compact_at,
                     plan,
                     subagents,
+                    skills,
                     &input.start_cancel,
                     &mut stop,
                 )
@@ -1517,6 +1530,7 @@ impl Actor {
         compact_at: Option<u64>,
         plan: bool,
         subagents: crate::custom_subagents::ClaudeSettings,
+        skills: Option<PathBuf>,
         cancel: &CancellationToken,
         stop: &mut watch::Receiver<()>,
     ) -> io::Result<Pipe> {
@@ -1554,7 +1568,7 @@ impl Actor {
         let (start, _staged) = tokio::task::spawn_blocking(move || {
             turn_launch(
                 program, session, directory, provider, native, resume, resume_at, compact_at, plan,
-                subagents,
+                subagents, skills,
             )
         })
         .await??;
@@ -2721,6 +2735,7 @@ fn turn_launch(
     compact_at: Option<u64>,
     plan: bool,
     subagents: crate::custom_subagents::ClaudeSettings,
+    skills: Option<PathBuf>,
 ) -> io::Result<(Start, crate::program_updates::store::Staged)> {
     let mut env = program.environment(true);
     // (No sandbox to wait for: it comes after 0.8. What's in `run/fence` is the TypeScript
@@ -2757,6 +2772,9 @@ fn turn_launch(
         .into_iter()
         .map(PathBuf::from),
     );
+    if let Some(plugin) = &skills {
+        command.extend(["--plugin-dir".into(), plugin.clone()]);
+    }
     // Claude Agent SDK's resume_session_at / fork_session options use these CLI flags.
     // Fork, so repeating an interrupted startup never mutates the original history.
     if resume && let Some(at) = resume_at {
@@ -2790,6 +2808,10 @@ fn turn_launch(
         if compact.is_some() { "0" } else { "1" }.into(),
     );
     let mut meta = json!({ "provider": provider, "session": session, "claudeAdapter":1, "claudeCompactAt":compact_at });
+    if let Some(skills) = skills {
+        meta["claudeSkills"] = json!(skills);
+        meta["kuvoSkillSets"] = json!([skills]);
+    }
     if subagents != Default::default() {
         meta["claudeSubagents"] = serde_json::to_value(&subagents)?;
         if !subagents.rules.is_empty() {

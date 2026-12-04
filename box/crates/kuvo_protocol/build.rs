@@ -19,6 +19,7 @@ mod marketplace_fleet;
 mod vault_ssh;
 mod vault_display;
 mod setup_update;
+mod skill_editor;
 #[allow(dead_code)] // The generated table uses the borrowed forms in the library.
 #[path = "src/shape.rs"]
 mod shape;
@@ -275,6 +276,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     vault_ssh::extend(&mut answers)?;
     vault_display::extend(&mut answers)?;
     setup_update::extend(&mut answers)?;
+    skill_editor::extend(&mut answers)?;
     features.extend(native);
     features.sort();
 

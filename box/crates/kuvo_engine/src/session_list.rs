@@ -2207,7 +2207,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
         Kind::Subagent
     } else if !note("seat").is_null() {
         Kind::Seat
-    } else if !note("engineFor").is_null() || !note("reviewPart").is_null() {
+    } else if !note("engineFor").is_null() || !note("reviewPart").is_null() || !note("skillDraft").is_null() {
         Kind::Hidden
     } else if Path::new(directory).starts_with(home.join("bots")) {
         Kind::Bot

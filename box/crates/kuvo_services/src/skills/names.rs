@@ -1,15 +1,8 @@
 //! Skill name normalization, path/ID validation, YAML frontmatter parsing, and trash IDs.
 
-use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SkillAbout {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-}
+pub use kuvo_store::skills::{SkillAbout, skill_about};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillTrashEntry {
@@ -60,38 +53,6 @@ pub fn skill_trash_entry(entry: &str) -> Option<SkillTrashEntry> {
         return None;
     }
     Some(SkillTrashEntry { folder: folder.into(), deleted: secs.parse().ok()? })
-}
-
-pub fn skill_about(markdown: &str) -> SkillAbout {
-    let normalized = markdown.replace("\r\n", "\n").replace('\r', "\n");
-    let lines: Vec<&str> = normalized.split('\n').collect();
-    let mut about = SkillAbout::default();
-    if lines.first().map(|l| l.trim()) != Some("---") { return about; }
-    let mut i = 1;
-    while i < lines.len() && lines[i].trim() != "---" {
-        let line = lines[i];
-        if !line.starts_with(' ') && let Some((k, v)) = line.split_once(':') {
-            let key = k.trim();
-            let mut val = v.trim().to_owned();
-            if matches!(val.as_str(), ">" | "|" | ">-" | "|-") {
-                let mut parts = Vec::new();
-                while i + 1 < lines.len() && lines[i + 1].starts_with(' ') {
-                    i += 1;
-                    parts.push(lines[i].trim());
-                }
-                val = parts.join(" ");
-            }
-            if val.starts_with('"') && val.ends_with('"') && val.len() >= 2 {
-                val = serde_json::from_str::<String>(&val).unwrap_or_else(|_| val[1..val.len() - 1].into());
-            } else if val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2 {
-                val = val[1..val.len() - 1].replace("''", "'");
-            }
-            if key == "name" { about.name = Some(val); }
-            else if key == "description" { about.description = Some(val); }
-        }
-        i += 1;
-    }
-    about
 }
 
 #[cfg(test)]

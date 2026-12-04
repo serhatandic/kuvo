@@ -10,6 +10,8 @@ marketplace.app-snapshot
 marketplace.integrations
 marketplace.remote-sign-in
 marketplace.sign-in-all
+marketplace.skills.add-to-kuvo
+marketplace.skills.editor
 notices.retained
 outputs.kind
 outputs.pages

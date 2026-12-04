@@ -2652,3 +2652,52 @@ for (const [mode, action] of [["paginated", "edit"], ["legacy", "undo"], ["unsup
     } finally { await codex.close(); }
   });
 }
+
+// The scripted app-server sees only Kuvo's enabled skills; the account's own
+// configuration is retained, and a switch takes effect on the next turn.
+test("Codex receives Kuvo skills, with a switch taking effect without a new app-server", {timeout:60000, skip:boxBinary().typescript}, async () => {
+  const id = "ses_codex_skills";
+  await withCodex({}, async codex => {
+    const turn = async (words, count) => {
+      await codex.prompt(id, words);
+      await codex.idles(id, count);
+    };
+    const roots = () => codex.sent("skills/extraRoots/set").at(-1)?.params.extraRoots;
+    const enable = async (name, on) => {
+      const result = await request(codex.listener, "POST", `kuvo/marketplace/skills/${name}/enabled`, {on}, headers);
+      assert.equal(result.status, 200, result.text);
+    };
+    await turn("First skill turn.", 1);
+    assert.equal(roots()?.length, 1, "No Kuvo extra root");
+    assert.deepEqual(fs.readdirSync(roots()[0]).sort(), ["enabled-fixture"]);
+    const first = codex.sent("thread/start").at(-1);
+    assert.ok(first.params.config["skills.config"].some(rule => rule.path.endsWith(path.join("disabled-fixture", "SKILL.md")) && rule.enabled === false));
+    assert.ok(first.params.config["skills.config"].some(rule => rule.path === "own-skill" && rule.enabled === true));
+    const sharedRoot = roots()[0];
+    const other = "ses_codex_skill_denied";
+    await codex.prompt(other, "A scoped skill turn.");
+    await codex.idles(other);
+    assert.deepEqual(roots(), [sharedRoot], "A second conversation replaced the account's global skill root");
+    const scoped = codex.sent("thread/start").at(-1).params.config["skills.config"];
+    assert.ok(scoped.some(rule => rule.path === path.join(sharedRoot, "enabled-fixture", "SKILL.md") && !rule.enabled));
+    await enable("enabled-fixture", false);
+    await enable("disabled-fixture", true);
+    await turn("Second skill turn.", 2);
+    assert.deepEqual(fs.readdirSync(roots()[0]).sort(), ["disabled-fixture"]);
+    assert.equal(codex.heard().filter(line => line.argv).length, 1);
+    const resumed = codex.sent("thread/resume").at(-1);
+    assert.ok(resumed.params.config["skills.config"].some(rule => rule.path.endsWith(path.join("enabled-fixture", "SKILL.md")) && rule.enabled === false));
+    await enable("disabled-fixture", false);
+    await turn("Third skill turn.", 3);
+    assert.deepEqual(roots(), []);
+  }, codex => {
+    for (const name of ["enabled-fixture", "disabled-fixture"])
+      write(path.join(codex.home, "config/opencode/skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: A test skill.\n---\nSkill instructions.\n`);
+    write(path.join(codex.home, "box/opencode.json"), JSON.stringify({permissions:[{action:"skill", resource:"disabled-fixture", effect:"deny"}]}));
+    write(path.join(codex.root, "codex-skill-settings.json"), JSON.stringify([{path:"own-skill", enabled:true}]));
+    codex.seed(id, {directory:codex.root});
+    codex.seed("ses_codex_skill_denied", {directory:codex.root, permissions:[{action:"skill", resource:"enabled-fixture", effect:"deny"}]});
+    for (const words of ["First skill turn.", "Second skill turn.", "Third skill turn.", "A scoped skill turn."])
+      codex.script(words, [["item/completed", {item:{type:"agentMessage", id:words, text:"Done."}}]]);
+  });
+});

@@ -47,6 +47,9 @@ pub struct Record {
     agents: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_registration: Option<String>,
+    /// The global Kuvo skills and their saved switches at launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    skills: Option<String>,
 }
 
 impl Record {
@@ -344,6 +347,15 @@ impl Caller {
 }
 
 impl Use {
+    /// Retire an ended turn before announcing idle, so a queued turn can
+    /// refresh settings without racing the asynchronous Drop bookkeeping.
+    pub(super) async fn release(mut self) {
+        if self.held {
+            self.held = false;
+            self.server.0.clone().let_go(UserKind::Operation).await;
+        }
+    }
+
     /// The HTTP boundary of a stand-in OpenCode server, with no child process.
     #[cfg(test)]
     pub(super) fn test_http(server: Server, port: u16) -> Self {
@@ -358,6 +370,7 @@ impl Use {
                 start_identity: String::new(),
                 agents: None,
                 ssh_registration: None,
+                skills: None,
             },
         }
     }
@@ -506,10 +519,16 @@ impl Server {
     }
 
     async fn use_for(&self, wanted: Option<Option<Value>>) -> io::Result<Use> {
+        let skills = if wanted.is_some() {
+            crate::skills::native_fingerprint(&kuvo_store::home::Home::new(self.0.root.clone())?).await?
+        } else {
+            None
+        };
         let mut state = self.0.state.lock().await;
         self.0.adopt(&mut state).await;
         if let (Some(agents), Some(running)) = (&wanted, &state.running)
-            && starts_again(&running.record.agents, agents, state.users)
+            && (starts_again(&running.record.agents, agents, state.users)
+                || (running.record.skills != skills && state.users == 0))
             && self.0.native_busy(running).await == Some(false)
         {
             state.epoch += 1;
@@ -527,7 +546,7 @@ impl Server {
             self.0.stop_running(&mut state).await;
         }
         if state.running.is_none() {
-            let running = self.0.start(wanted.flatten()).await?;
+            let running = self.0.start(wanted.flatten(), skills).await?;
             state.running = Some(running);
         }
         let record = state
@@ -701,7 +720,7 @@ impl Inner {
         }
     }
 
-    async fn start(self: &Arc<Self>, agents: Option<Value>) -> io::Result<Running> {
+    async fn start(self: &Arc<Self>, agents: Option<Value>, skills: Option<String>) -> io::Result<Running> {
         let executable = self.executable();
         if !executable.is_file() {
             return Err(io::Error::new(
@@ -794,6 +813,7 @@ impl Inner {
             ssh_registration: ssh.as_ref().map(|ssh| ssh.id.clone()),
             #[cfg(not(unix))]
             ssh_registration: None,
+            skills,
         };
         // (Kept at once: a box replaced while it starts takes it up.)
         kuvo_store::files::write_atomic(&self.record_file(), &serde_json::to_vec(&record)?)?;
@@ -837,6 +857,23 @@ impl Inner {
     /// box answers by the conversation's rules), and Kuvo's tools are one of its MCP servers.
     async fn config(&self, agents: Option<&Value>) -> Value {
         let mut config = serde_json::json!({"permission": super::asks()});
+        // Older installations may keep Kuvo's skill store beside the current
+        // home. OpenCode's XDG_CONFIG_HOME is contained in this home, so name
+        // that configured store as an additional native location.
+        let skills = kuvo_store::skills::store(&self.root);
+        if skills != self.root.join("config/opencode/skills")
+            && kuvo_store::skills::plain_store_root(&self.root, &skills)
+            && let Ok(settings) = kuvo_store::settings::value_async(
+                &self.root, kuvo_store::settings::is_mac(&self.root)
+            ).await
+        {
+            let mut places = settings["skills"].as_array().cloned().unwrap_or_default();
+            let skill_location = serde_json::json!(skills);
+            if !places.contains(&skill_location) {
+                places.push(skill_location);
+            }
+            config["skills"] = serde_json::json!(places);
+        }
         if let Some(agents) = agents {
             config["agents"] = agents.clone();
         }

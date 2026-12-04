@@ -289,6 +289,8 @@ process.stdin.on("data", (chunk) => {
       const page = Number(params.cursor ?? 0);
       const data = pages[page].filter((model) => params.includeHidden || !model.hidden);
       answer({ data, nextCursor: page + 1 < pages.length ? String(page + 1) : null });
+    } else if (method === "config/read") {
+      answer({config:{skills:{config:read("codex-skill-settings.json", [])}}});
     } else if (method === "thread/start") {
       const thread = "0199a000-0000-7000-8000-" + String(process.pid % 100000).padStart(6, "0") + String(++made).padStart(6, "0");
       threads.set(thread, []);
