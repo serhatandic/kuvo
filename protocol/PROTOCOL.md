@@ -2,8 +2,8 @@
 
 How boxes and clients talk. Every computer runs a box (`box/src`). Kuvo Code's desktop app
 (`gpui/kuvo_box`) reaches its own computer's box over loopback HTTP, and your other computers' boxes
-through the relay or SSH. Boxes talk to each other as peers, by end-to-end encrypted mail through
-the relay. Read [How Kuvo works](../docs/architecture/how-kuvo-works.md) first.
+through the paired relay. SSH is used for setup and recovery, not app requests. Boxes talk to each
+other as peers, by end-to-end encrypted mail through the relay. Read [How Kuvo works](../docs/architecture/how-kuvo-works.md) first.
 
 **What's where.** Every route is documented in its definition in `box/src/shared/routes`: its
 feature, what it takes and answers, and a comment saying what it's for. `scripts/build-built.sh`
@@ -363,9 +363,9 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   target. When the target comes back, it checks the main's signed instruction before it acts. It
   acknowledges only once its engine, its agents' sign-ins and its integration keys are cleared. A
   wipe runs and checks any configured backup first.
-- **Reaching a computer.** A client keeps Auto, SSH or Relay for each computer; Auto tries SSH,
-  then the relay. Over SSH, `kuvo-start route-to` runs Noise IK (prologue `kuvo-ssh v1`), and the
-  device must be paired there. Everything else means the same over SSH and the relay.
+- **Reaching a computer.** The app uses the local connection on its own computer and the paired
+  relay for every other computer. SSH is for setup and recovery of computers, not app requests.
+  Older clients' `route-to` remains compatible: Noise IK (prologue `kuvo-ssh v1`), paired devices only.
 - An older authority model (standby, ranks) is still read (`setup/takeover.ts`) until a setup
   converts.
 

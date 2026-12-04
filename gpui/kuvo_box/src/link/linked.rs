@@ -122,7 +122,10 @@ impl Transport for LinkBox {
         if let Some((_, key)) = request.headers.iter().find(|(name, value)| name.eq_ignore_ascii_case("idempotency-key") && !value.is_empty()) {
             return self.repeated(request, key);
         }
-        match self.whole(request, false) {
+        // User actions may be tried again immediately after a relay outage, even during the
+        // background connection backoff. This only dials before dispatch; it never repeats a write.
+        let eager = !matches!(request.method.to_ascii_uppercase().as_str(), "GET" | "HEAD");
+        match self.whole(request, eager) {
             // A read whose session went under it (the box started again, the relay connection
             // dropped) is read again, once, not shown as a failure (PROTOCOL.md, "When a client
             // says a computer isn't connected"). Anything else that changes something isn't sent

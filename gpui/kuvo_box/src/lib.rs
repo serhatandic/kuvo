@@ -22,7 +22,6 @@ pub mod bots;
 pub mod browser_view;
 pub mod boxes;
 pub mod client;
-pub mod connections;
 pub mod error;
 pub mod find;
 pub mod folders;
@@ -68,6 +67,7 @@ pub mod setup;
 pub mod shown_files;
 pub mod side_chats;
 mod socket;
+#[cfg(feature = "stand-in")]
 pub mod ssh;
 pub mod transport;
 pub mod typed;
@@ -82,6 +82,7 @@ pub use gate::Gate;
 pub use info::BoxInfo;
 pub use messages::{Conversation, Message, Where};
 pub use sessions::{Listing, Sidebar};
+#[cfg(feature = "stand-in")]
 pub use ssh::SshBox;
 
 pub mod wakes;

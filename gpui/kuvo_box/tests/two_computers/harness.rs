@@ -18,11 +18,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use kuvo_box::BoxClient;
 use kuvo_box::boxes::{Boxes, Options, Reach};
 use kuvo_box::link::{MemoryKeeper, WebSocketDial};
+use kuvo_box::link::relay::{Dial, Halves};
 use kuvo_box::local::{LocalServer, Speaker};
 use serde_json::{Value, json};
 
@@ -83,12 +85,26 @@ impl Drop for Fixture {
     }
 }
 
+/// The app's network to the real local test relay, interrupted without stopping either resident.
+#[derive(Default)]
+struct FixtureDial(AtomicBool);
+
+impl Dial for FixtureDial {
+    fn dial(&self, url: &str) -> std::io::Result<Halves> {
+        if self.0.load(Ordering::Acquire) {
+            return Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "fixture relay unavailable"));
+        }
+        WebSocketDial.dial(url)
+    }
+}
+
 pub struct TwoComputers {
     pub a: Side,
     pub b: Side,
     pub relay: String,
     /// The app's computers, as the app on A keeps them.
     pub boxes: Boxes,
+    dial: Arc<FixtureDial>,
     fixture: Mutex<(Fixture, u64)>,
     _one: MutexGuard<'static, ()>,
 }
@@ -153,17 +169,18 @@ impl TwoComputers {
         let (a, b) = (side("A"), side("B"));
         // The app on A: A's box on its own server, the others over the relay, its key kept in memory.
         let nearest = LocalServer::recorded(a.home.clone(), Speaker::App, "A");
+        let dial = Arc::new(FixtureDial::default());
         let boxes = Boxes::new(Options {
             nearest: Some(Arc::new(nearest)),
             keeper: Arc::new(MemoryKeeper::default()),
-            dial: Arc::new(WebSocketDial),
+            dial: dial.clone(),
             name: "Kuvo test on A".into(),
             app: env!("CARGO_PKG_VERSION").into(),
             kept: None,
             timing: Default::default(),
         });
         boxes.start();
-        let two = TwoComputers { a, b, relay: ready["relay"].as_str().unwrap_or_default().to_owned(), boxes, fixture: Mutex::new((fixture, 0)), _one: one };
+        let two = TwoComputers { a, b, relay: ready["relay"].as_str().unwrap_or_default().to_owned(), boxes, dial, fixture: Mutex::new((fixture, 0)), _one: one };
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let row = two.boxes.rows().into_iter().find(|row| row.key() == two.b.key);
@@ -185,6 +202,17 @@ impl TwoComputers {
     /// uses.
     pub fn b_from_a(&self) -> BoxClient {
         self.app().peer(&self.b.key).expect("B, among your computers")
+    }
+
+    /// Simulate the app's link dropping. Restoring the network does not reset its backoff:
+    /// the next user action has to reconnect itself.
+    pub fn relay_down(&self) {
+        self.dial.0.store(true, Ordering::Release);
+        self.boxes.wake();
+    }
+
+    pub fn relay_up(&self) {
+        self.dial.0.store(false, Ordering::Release);
     }
 
     /// B's box as an app on B itself has it: to see what reached B.
