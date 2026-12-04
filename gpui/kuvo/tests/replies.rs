@@ -289,7 +289,7 @@ fn chip_row_says(cx: &mut TestAppContext, step: serde_json::Value, said_after: b
 
 #[gpui::test]
 fn an_added_items_chip_is_its_title_said_once(cx: &mut TestAppContext) {
-    let step = json!({ "type": "tool", "id": "call_q1", "name": "kuvo-browser_queue_add", "state": { "status": "completed", "input": { "title": LONG }, "metadata": { "number": 234 } } });
+    let step = json!({ "type": "tool", "id": "call_q1", "name": "kuvo-browser_queue_add", "queueNumber": 234, "state": { "status": "completed", "input": { "title": LONG }, "metadata": { "number": 234 } } });
     chip_row_says(cx, step, false);
 }
 

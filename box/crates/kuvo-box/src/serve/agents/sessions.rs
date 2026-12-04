@@ -320,13 +320,33 @@ impl AgentSessionSource for Inventory {
         Box::pin(async move {
             let active = self.running.as_ref().map(SessionRuns::running);
             let saved = self.store.listing().await?;
-            let mut rows: Vec<_> = saved
-                .iter()
-                .map(|saved| AgentListedRow {
-                    header: Arc::clone(saved.shared_fields()),
+            let mut rows = Vec::with_capacity(saved.len());
+            let mut account_names = None;
+            for saved in saved.iter() {
+                let mut header = Arc::clone(saved.shared_fields());
+                if header.get("model").is_some_and(|model| model["providerID"] == "auto") {
+                    if let Some(model) = saved.listed_model() {
+                        if let Some(provider) = kuvo_engine::session_provider::model_provider(model) {
+                            // A private list input, not a changed model selection.
+                            Arc::make_mut(&mut header).insert("activityProvider".into(), serde_json::json!(provider));
+                        }
+                    }
+                }
+                if let Some(model) = header.get("model").filter(|model| model["providerID"] != "auto") {
+                    if kuvo_engine::session_provider::model_provider(model).is_none() {
+                        let names = account_names.get_or_insert_with(|| kuvo_engine::session_provider::kept_account_names(&self.home));
+                        if let Some(provider) = kuvo_engine::session_provider::resolve_session_provider(
+                            None, None, model["providerID"].as_str().and_then(|id| names.get(id)).map(String::as_str),
+                        ) {
+                            Arc::make_mut(&mut header).insert("activityProvider".into(), Value::String(provider));
+                        }
+                    }
+                }
+                rows.push(AgentListedRow {
+                    header,
                     running: active.as_ref().is_some_and(|active| active.contains(saved.id())),
-                })
-                .collect();
+                });
+            }
             // (And OpenCode's older ones the store doesn't have, read again only once its
             // database is written: none of them runs.)
             if let Some(history) = &self.opencode {

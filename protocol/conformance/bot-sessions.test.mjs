@@ -507,6 +507,7 @@ test("waiting question news and answered session steps are exact on both compute
     for (const stream of streams) stream.close();
     for (const row of [before, remoteBefore]) {
       assert.match(row.asking?.messageID ?? "", /^msg_/, "The first asking row must name its news message");
+      assert.equal(row.provider, "grok", "The owning computer supplies the resolved provider on both streams");
       if(prior) assert.notEqual(row.asking.messageID,prior,"the old question must not reopen");
     }
     const message=await until(()=>news(question),"The question's news never reached the lead.",30000);

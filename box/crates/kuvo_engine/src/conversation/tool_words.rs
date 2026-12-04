@@ -121,6 +121,7 @@ impl ToolWords {
                     &state["metadata"],
                 );
                 let wake_at = self.wake_at(name, state);
+                let (cancel_summary, queue_number) = tool_reply_fields(name, state);
                 let is_send = send_step(step);
                 let native_error = matches!(state["status"].as_str(), Some("error" | "failed"));
                 let send_result = is_send.then(|| {
@@ -145,6 +146,12 @@ impl ToolWords {
                 }
                 if let Some(reply) = reply {
                     step["sendReply"] = reply;
+                }
+                if let Some(summary) = cancel_summary {
+                    step["cancelSummary"] = Value::String(summary);
+                }
+                if let Some(number) = queue_number {
+                    step["queueNumber"] = Value::from(number);
                 }
                 if let Some(at) = wake_at {
                     step["wakeAt"] = Value::from(at);
@@ -386,6 +393,39 @@ fn old_reply(state: &Value) -> Option<Value> {
 fn answer_step(step: &Value) -> bool {
     matches!(step["name"].as_str(), Some("kuvo-browser_answer_ask" | "mcp__kuvo-browser__answer_ask"))
         && step["state"]["status"] == "completed"
+}
+
+/// Old transcripts and the coding agents' text-only tool adapters carry these facts in the
+/// reply. Recognize only our completed tools and our confirmation format, once, on the box.
+fn tool_reply_fields(name: &str, state: &Value) -> (Option<String>, Option<u64>) {
+    let tool = ["kuvo-browser_", "mcp__kuvo-browser__", "kuvo_browser_", "mcp__kuvo_browser__"]
+        .iter().find_map(|prefix| name.strip_prefix(prefix));
+    if state["status"] != "completed" { return (None, None); }
+    match tool {
+        Some("queue_add") => {
+            let text = printed(state);
+            let number = state["metadata"]["number"].as_u64().or_else(|| {
+                let rest = text.trim_start().strip_prefix("Added #")?;
+                let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+                digits.parse().ok()
+            }).filter(|n| *n > 0);
+            (None, number)
+        }
+        Some("cancel_wake_up") => {
+            let text = printed(state);
+            let summary = ["summary", "title", "note"].iter()
+                .find_map(|field| state["metadata"][field].as_str().filter(|s| !s.trim().is_empty()))
+                .or_else(|| {
+                    let line = text.lines().next()?.trim().strip_prefix("Canceled")?;
+                    if let Some(summary) = line.strip_prefix(": ") { return Some(summary); }
+                    let (_, summary) = line.split_once(" (")?;
+                    summary.trim_end_matches('.').strip_suffix(')')
+                })
+                .map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+            (summary, None)
+        }
+        _ => (None, None),
+    }
 }
 
 fn printed(state: &Value) -> String {
@@ -794,4 +834,31 @@ mod send_result_tests {
         assert!(content[3].get("wakeAt").is_none(), "none for one that failed");
         assert!(content[4].get("wakeAt").is_none(), "only this box's own tool");
     }
+    #[tokio::test]
+    async fn completed_queue_add_and_cancel_wake_up_steps_tell_their_result() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = crate::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        let step = |id: &str, name: &str, status: &str, said: &str| json!({
+            "type":"tool","id":id,"name":name,
+            "state":{"status":status,"content":[{"type":"text","text":said}]}
+        });
+        let rows = engine.shown_rows("ses_waker", vec![json!({
+            "type":"assistant","id":"msg_waker","content":[
+                step("call_1", "kuvo-browser_queue_add", "completed", "Added #92 \"Check #77\" as Todo. Refer to it as #92."),
+                step("call_2", "mcp__kuvo-browser__cancel_wake_up", "completed", "Canceled 1234567890-AbCd12 (Check CI (release))."),
+                step("call_3", "kuvo-browser_queue_add", "completed", "Added \"Check #77\" as Todo. It has no number yet."),
+                step("call_4", "kuvo-browser_queue_add", "error", "Added #92"),
+                step("call_5", "other_queue_add", "completed", "Added #92"),
+                step("call_6", "kuvo-browser_cancel_wake_up", "completed", "Canceled 1234567890-AbCd12."),
+            ]
+        })]).await;
+        let content = &rows[0]["content"];
+        assert_eq!(content[0]["queueNumber"], json!(92));
+        assert_eq!(content[1]["cancelSummary"], json!("Check CI (release)"));
+        for at in 2..5 {
+            assert!(content[at].get("queueNumber").is_none(), "{at}");
+        }
+        assert!(content[5].get("cancelSummary").is_none());
+    }
+
 }

@@ -1040,3 +1040,28 @@ async fn the_lists_listing_follows_the_folder_without_reading_it_again() {
     }
     assert_eq!(listed, ["ses_1", "ses_2", "ses_3", "ses_4"]);
 }
+
+/// An old Auto choice carried a list name, not the provider that actually answered.
+#[tokio::test]
+async fn an_old_auto_conversation_lists_its_last_real_model_without_changing_its_choice() {
+    use kuvo_agents::session_store::SessionStore;
+    use serde_json::json;
+
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("ses_auto");
+    std::fs::create_dir(&folder).unwrap();
+    let selected = json!({"providerID":"auto","id":"retired-list"});
+    let actual = json!({"providerID":"codex-cli","id":"gpt-test"});
+    let header = json!({"id":"ses_auto","model":selected,"time":{"created":1,"activity":2}});
+    std::fs::write(folder.join("session.json"), header.to_string()).unwrap();
+    std::fs::write(folder.join("messages.json"), json!([
+        {"id":"msg_1","type":"assistant","model":actual,"time":{"created":2}}
+    ]).to_string()).unwrap();
+
+    let store = SessionStore::new(temp.path().to_owned());
+    let listed = store.listing().await.unwrap();
+    assert_eq!(listed[0].listed_model(), Some(&actual));
+    assert_eq!(listed[0].shared_fields()["model"], selected);
+    assert!(std::sync::Arc::ptr_eq(&listed, &store.listing().await.unwrap()));
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(folder.join("session.json")).unwrap()).unwrap(), header);
+}

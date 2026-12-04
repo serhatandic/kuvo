@@ -107,11 +107,29 @@ impl super::Work {
         } else {
             HashMap::new()
         };
+        let mut marks = HashMap::new();
         for row in rows {
             if let Some(id) = provider(row) {
                 let account = agents.get(id).or_else(|| opencode.get(id));
                 if let Some(account) = account {
+                    if row["provider"].is_null() {
+                        if let Some(provider) = kuvo_engine::session_provider::resolve_session_provider(None, None, Some(&account.title)) {
+                            if let Some(session) = row["session"].as_str() {
+                                marks.insert(session.to_owned(), provider.clone());
+                            }
+                            row["provider"] = Value::String(provider);
+                        }
+                    }
                     row["account"] = serde_json::to_value(account).expect("account words");
+                }
+            }
+        }
+        if let Some(activity) = answer["activity"]["sessions"].as_array_mut() {
+            for row in activity {
+                if row["computer"].is_null() && row["provider"].is_null() {
+                    if let Some(provider) = row["session"].as_str().and_then(|id| marks.get(id)) {
+                        row["provider"] = Value::String(provider.clone());
+                    }
                 }
             }
         }

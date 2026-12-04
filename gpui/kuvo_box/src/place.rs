@@ -79,22 +79,26 @@ impl std::fmt::Debug for ServeRecord {
     }
 }
 
-/// What "isn't running" says, for this Mac.
-const NOT_RUNNING: &str = "Kuvo on this Mac isn't running.";
+/// The local platform, even when Kuvo isn't answering to supply its name.
+pub const LOCAL_LABEL: &str = if cfg!(target_os = "macos") { "this Mac" } else if cfg!(windows) { "this Windows computer" } else { "this Linux computer" };
+
+fn not_running() -> Error {
+    Error::NotRunning(format!("Kuvo on {LOCAL_LABEL} isn't running."))
+}
 
 /// The record in `folder`, checked: a whole one, naming a process that runs as the box's server.
 pub fn serve_record(folder: &Path, runs_serve: impl Fn(i64) -> bool) -> Result<ServeRecord> {
-    let text = fs::read(folder.join("run/serve.json")).map_err(|_| Error::NotRunning(NOT_RUNNING.into()))?;
-    let value: serde_json::Value = serde_json::from_slice(&text).map_err(|_| Error::NotRunning(NOT_RUNNING.into()))?;
+    let text = fs::read(folder.join("run/serve.json")).map_err(|_| not_running())?;
+    let value: serde_json::Value = serde_json::from_slice(&text).map_err(|_| not_running())?;
     if value.get("formatVersion").is_some_and(|version| !matches!(version.as_u64(), Some(0 | 1))) {
         return Err(Error::BadAnswer("The box server's rendezvous format version is unsupported (this client reads version 1).".into()));
     }
-    let record: ServeRecord = serde_json::from_value(value).map_err(|_| Error::NotRunning(NOT_RUNNING.into()))?;
+    let record: ServeRecord = serde_json::from_value(value).map_err(|_| not_running())?;
     if record.pid <= 1 || !(1..=65535).contains(&record.port) || record.password.is_empty() {
-        return Err(Error::NotRunning(NOT_RUNNING.into()));
+        return Err(not_running());
     }
     if !runs_serve(record.pid) {
-        return Err(Error::NotRunning(NOT_RUNNING.into()));
+        return Err(not_running());
     }
     Ok(record)
 }

@@ -107,13 +107,14 @@ test("a wake cancelled by the conversation's tool stays cancelled when its stage
   const due = Math.floor(Date.now() / 1000) + 3600;
   const name = due + "-Cancel3";
   write(path.join(folder, "wakes", name), "Do not wake me");
+  write(path.join(folder, "summaries", "Cancel3"), "Check the build");
   const child = here.start();
   const record = await child.ready();
   const cancelled = await request(record, "POST", "kuvo/agent-tools",
     {name: "cancel_wake_up", arguments: {id: name}, session, operation: "cancel-tool-cut"}, headers);
   assert.equal(cancelled.status, 200, cancelled.text);
   assert.equal(cancelled.json.isError, false, cancelled.text);
-  assert.equal(cancelled.json.text, "Canceled " + name + ".");
+  assert.equal(cancelled.json.text, "Canceled " + name + " (Check the build).");
   await child.stop();
   // The cancellation was confirmed, but power loss restored an older inbox stage.
   const stale = Math.floor(Date.now() / 1000) - 5;

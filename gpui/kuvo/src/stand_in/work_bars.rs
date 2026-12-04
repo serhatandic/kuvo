@@ -94,10 +94,14 @@ impl WorkBars {
         if let Some(rows) = work["subagents"].as_array().filter(|rows| !rows.is_empty()) {
             // (Its subagents after the sessions it was given, as a box lists them together.)
             let mut sessions = work["activity"]["sessions"].as_array().cloned().unwrap_or_default();
-            sessions.extend(rows.iter().map(|row| json!({
-                "session": row["session"], "title": row["title"].as_str().unwrap_or("Subagent"),
-                "state": if row["asking"] == true { "asking" } else { "working" }, "subagent": true,
-            })));
+            sessions.extend(rows.iter().map(|row| {
+                let mut activity = json!({
+                    "session": row["session"], "title": row["title"].as_str().unwrap_or("Subagent"),
+                    "state": if row["asking"] == true { "asking" } else { "working" }, "subagent": true,
+                });
+                if let Some(provider) = row["provider"].as_str() { activity["provider"] = json!(provider); }
+                activity
+            }));
             let asking = sessions.iter().filter(|row| row["state"] == "asking").count();
             work["activity"] = json!({ "working": sessions.len() - asking, "asking": asking, "sessions": sessions });
         }

@@ -95,10 +95,10 @@ test("a conversation on its agent's own model: the box says its model, name and 
       const state = answer.json.sessions.ses_own;
       return state?.model?.variant === wanted && state;
     }, () => `Its model was never said (wanted level ${wanted}).`, 20000, 200);
-    assert.deepEqual(await said(undefined), { model: { providerID: provider, id: "gpt-test" }, name: "GPT Test", runs: true, ...(!boxBinary().typescript && { effectiveEffort: "default" }) });
+    assert.deepEqual(await said(undefined), { model: { providerID: provider, id: "gpt-test" }, name: "GPT Test", runs: true, ...(!boxBinary().typescript && { effectiveEffort: "default", provider: "codex" }) });
     const picked = { providerID: provider, id: "gpt-test", variant: "high" };
     assert.equal((await ask("POST", "kuvo/agents/api/session/ses_own/model", { model: picked })).status, 200);
-    assert.deepEqual(await said("high"), { model: picked, name: "GPT Test", runs: true });
+    assert.deepEqual(await said("high"), { model: picked, name: "GPT Test", runs: true, ...(!boxBinary().typescript && { provider: "codex" }) });
   }));
 
 test("a saved retired model choice opens on an ordinary model and can send again", { skip: boxBinary().typescript, timeout: 60000 }, () =>
@@ -141,9 +141,9 @@ test("a coding agent's subagent runs on what its agent gives it: the model it ra
       return answer.json.sessions.ses_plain && answer.json.sessions;
     }, "The subagents' models were never said.", 20000, 200);
     assert.deepEqual(answer, {
-      ses_ran: { model: { providerID: provider, id: "claude-haiku-5-5" }, name: "Haiku 5.5", runs: true, fixed: true },
-      ses_asked: { model: { providerID: provider, id: "claude-sonnet-5-5" }, name: "Sonnet 5.5 (requested)", runs: true, fixed: true },
-      ses_plain: { model: { providerID: provider, id: "gpt-test" }, name: "GPT Test", runs: true, fixed: true },
+      ses_ran: { model: { providerID: provider, id: "claude-haiku-5-5" }, name: "Haiku 5.5", runs: true, fixed: true, ...(!boxBinary().typescript && { provider: "claude" }) },
+      ses_asked: { model: { providerID: provider, id: "claude-sonnet-5-5" }, name: "Sonnet 5.5 (requested)", runs: true, fixed: true, ...(!boxBinary().typescript && { provider: "claude" }) },
+      ses_plain: { model: { providerID: provider, id: "gpt-test" }, name: "GPT Test", runs: true, fixed: true, ...(!boxBinary().typescript && { provider: "codex" }) },
     });
   }));
 

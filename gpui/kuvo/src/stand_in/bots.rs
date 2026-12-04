@@ -586,7 +586,7 @@ fn instructions(id: &str) -> &'static str {
 /// A bot's sessions, the latest first: the stand-in's own project sessions, working for it.
 fn work(bot: &str, now: f64) -> Vec<Value> {
     let session = |id: &str, title: &str, project: &str, state: &str, ago: f64| {
-        let mut session = json!({ "session": id, "title": title, "folder": format!("{HOME}/Projects/{project}"), "project": format!("{HOME}/Projects/{project}"), "startedBy": bot, "depth": 1, "state": state, "started": now - ago, "tokens": 48_210, "model": { "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" }, "account": { "name": "Claude Code", "title": "Claude" } });
+        let mut session = json!({ "session": id, "title": title, "folder": format!("{HOME}/Projects/{project}"), "project": format!("{HOME}/Projects/{project}"), "startedBy": bot, "depth": 1, "state": state, "started": now - ago, "tokens": 48_210, "provider": "claude", "model": { "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" }, "account": { "name": "Claude Code", "title": "Claude" } });
         if state == "asking" {
             session["asks"] = json!("Wants to run a command: npm run migrate");
         }

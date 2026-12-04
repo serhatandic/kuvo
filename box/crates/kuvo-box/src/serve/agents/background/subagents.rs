@@ -22,6 +22,8 @@ struct Row {
     facts: Facts,
     #[serde(default)]
     work: Option<Work>,
+    #[serde(default)]
+    provider: Option<String>,
 }
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -127,6 +129,16 @@ impl Facts {
     }
 }
 impl Row {
+    fn provider(&self) -> Option<String> {
+        let work = self.work.as_ref();
+        let model = work.and_then(|w| w.model.as_ref());
+        let provider = kuvo_engine::session_provider::resolve_session_provider(self.provider.as_deref(), None, None);
+        provider.or_else(|| kuvo_engine::session_provider::work_provider(&serde_json::json!({
+            "ranOn": work.and_then(|w| w.ran_on.as_deref()),
+            "requestedModel": work.and_then(|w| w.requested_model.as_deref()),
+            "model": model.map(|m| serde_json::json!({"providerID": m.provider, "id": m.id})),
+        })))
+    }
     fn idle(&self) -> Option<u64> {
         self.work
             .as_ref()
@@ -165,6 +177,7 @@ impl Listed {
                     since: helper.since.into(),
                     asking: row.is_some_and(|row| row.facts.asked.is_some()),
                     model: models.shown(row.and_then(|row| row.work.as_ref())),
+                    provider: row.and_then(Row::provider),
                 }
             })
             .collect();
@@ -218,6 +231,7 @@ impl Listed {
                     ended: row.idle().unwrap_or(facts.updated).into(),
                     state,
                     model: models.shown(row.work.as_ref()),
+                    provider: row.provider(),
                 });
             }
         }

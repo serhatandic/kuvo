@@ -232,6 +232,13 @@ impl Listed {
                 if let Some(title) = listed.and_then(|listed| listed.title()) {
                     row["title"] = json!(title);
                 }
+                if let Some(listed) = listed {
+                    let record = listed.record();
+                    if let Some(provider) = kuvo_engine::session_provider::resolve_session_provider(record["provider"].as_str(), None, None)
+                        .or_else(|| kuvo_engine::session_provider::work_provider(&record["work"])) {
+                        row["provider"] = json!(provider);
+                    }
+                }
                 if listed.is_some_and(|listed| listed.fact("asked").is_some()) {
                     row["asking"] = json!(true);
                 }

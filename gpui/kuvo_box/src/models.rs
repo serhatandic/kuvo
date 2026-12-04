@@ -53,6 +53,8 @@ pub struct Action {
 /// by the box (`models.readiness`): a client draws `refusal`, `choose` and `action` as they are.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ModelState {
+    #[serde(default)]
+    pub provider: Option<String>,
     /// The model it runs on (its own, else the engine's default); none when there's none to run on.
     pub model: Option<ModelRef>,
     /// The agent's effective thinking level when the selection is implicit.

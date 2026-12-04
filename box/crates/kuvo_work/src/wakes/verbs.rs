@@ -215,8 +215,19 @@ async fn canceled(folder: &Path, id: &str) -> Result<String, String> {
     let Some(key) = key else {
         return Err(format!("No wake-up \"{id}\". See list_wake_ups."));
     };
+    let summary = super::inbox::cancel_summary(folder, &key).or_else(|| {
+        // A new command may still be in the sandbox's writable inbox. Take it by the usual
+        // promotion path (we hold both resident locks), never read its files directly.
+        if super::inbox::pending(folder) {
+            let _ = super::inbox::take(folder, now() as u64);
+        }
+        super::inbox::cancel_summary(folder, &key)
+    });
     super::inbox::cancel(folder, &key).map_err(|error| format!("Couldn't cancel {id}: {error}"))?;
-    Ok(format!("Canceled {id}."))
+    Ok(match summary {
+        Some(summary) => format!("Canceled {id} ({summary})."),
+        None => format!("Canceled {id}."),
+    })
 }
 
 impl Wakes {
@@ -352,6 +363,24 @@ mod tests {
         );
         assert_eq!(seconds("yesterday-ish", &zone, now), None);
         assert_eq!(readable(&zone, 1_792_130_400), "Fri Oct 16, 09:00");
+    }
+
+    #[tokio::test]
+    async fn cancellation_names_the_summary_the_user_would_see() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path();
+        std::fs::create_dir_all(folder.join("wakes")).unwrap();
+        std::fs::write(folder.join("wakes/1894000000-Cancel"), "Check the build. Then report.").unwrap();
+        let said = canceled(folder, "Cancel").await.unwrap();
+        assert_eq!(said, "Canceled Cancel (Check the build.).");
+        assert!(!folder.join("wakes/1894000000-Cancel").exists());
+
+        std::fs::create_dir_all(folder.join("inbox/wakes")).unwrap();
+        std::fs::create_dir_all(folder.join("inbox/summaries")).unwrap();
+        std::fs::write(folder.join("inbox/wakes/1894000000-Stage1"), "More detail").unwrap();
+        std::fs::write(folder.join("inbox/summaries/Stage1"), "Check staged work").unwrap();
+        assert_eq!(canceled(folder, "Stage1").await.unwrap(), "Canceled Stage1 (Check staged work).");
+        assert!(!folder.join("wakes/1894000000-Stage1").exists());
     }
 
     /// The same asks of a bot's folder, done here and by the script: the same words (ids aside).
@@ -517,7 +546,7 @@ mod tests {
                 .await;
                 (said.is_ok(), said.unwrap_or_else(|why| why))
             };
-            assert_eq!(said, (true, format!("Canceled {letters}.")));
+            assert_eq!(said, (true, if theirs { format!("Canceled {letters}.") } else { format!("Canceled {letters} (CI).") }));
         }
         let listed_here = verb_in(here.clone(), false, Verb::List, || async { None })
             .await

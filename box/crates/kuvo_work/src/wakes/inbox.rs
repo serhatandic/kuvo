@@ -9,7 +9,7 @@ use std::{
 };
 
 use kuvo_store::files;
-use super::folder::{WakeName, letters, names_checked};
+use super::folder::{WakeName, letters, names_checked, wake_summary};
 
 const LARGEST: u64 = 65_536;
 const SUMMARY: u64 = 300;
@@ -126,6 +126,52 @@ pub(super) fn pending(folder: &Path) -> bool {
             Err(error) => error.kind() != io::ErrorKind::NotFound,
         }
     })
+}
+
+/// The note and summary of a pending cancellation, under the same file limits as inbox
+/// promotion. Don't let malformed files prevent the cancellation itself. Read the live
+/// published copy first, then the immutable stages. A still-writable inbox is not a safe
+/// source for display text.
+pub(super) fn cancel_summary(folder: &Path, key: &str) -> Option<String> {
+    if !letters(key) { return None; }
+    let read = |path: &Path, limit: u64| -> Option<String> {
+        if !plain(path).ok()? { return None; }
+        let file = kuvo_os::files::open_plain(path).ok()?;
+        let metadata = file.metadata().ok()?;
+        if !metadata.is_file() || metadata.len() > limit { return None; }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.nlink() != 1 { return None; }
+        }
+        let mut bytes = Vec::new();
+        file.take(limit + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 <= limit).then(|| String::from_utf8_lossy(&bytes).into_owned())
+    };
+    for root in [folder.to_owned(), folder.join(".took"), folder.join(".taking")] {
+        if !real_dir(&root).unwrap_or(false) { continue; }
+        let wakes = root.join("wakes");
+        if real_dir(&wakes).unwrap_or(false) {
+            for name in names_checked(&wakes).unwrap_or_default() {
+                if !WakeName::parse(&name).is_some_and(|wake| wake.letters == key) { continue; }
+                if let Some(note) = read(&wakes.join(name), LARGEST) {
+                    let summaries = root.join("summaries");
+                    let summary = real_dir(&summaries).unwrap_or(false)
+                        .then(|| read(&summaries.join(key), SUMMARY)).flatten();
+                    return Some(wake_summary(&note, summary.as_deref()));
+                }
+            }
+        }
+        let watches = root.join("watches");
+        let watch = watches.join(key);
+        if real_dir(&watches).unwrap_or(false) && real_dir(&watch).unwrap_or(false) {
+            if let Some(note) = read(&watch.join("note"), LARGEST) {
+                let summary = read(&watch.join("summary"), SUMMARY);
+                return Some(wake_summary(&note, summary.as_deref()));
+            }
+        }
+    }
+    None
 }
 
 fn promote(folder: &Path, stage: &Path, now: u64) -> io::Result<()> {
