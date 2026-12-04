@@ -806,16 +806,21 @@ impl Adoption for Claude {
                     "This conversation already has a Claude Code holder.",
                 ));
             }
-            let outdated = crate::program_updates::store::is_outdated_executable(
-                self.program.home.root(),
-                "claude",
-                &record.program,
-            );
+            let legacy_holder = !record.bounded_journal();
+            let outdated = legacy_holder
+                || crate::program_updates::store::is_outdated_executable(
+                    self.program.home.root(),
+                    "claude",
+                    &record.program,
+                );
             let program = (!outdated).then_some(self.program.updates());
-            threads.held.insert(
-                session.into(),
-                thread::Recovery::new(controller, note, program),
-            );
+            let recovery = thread::Recovery::new(controller, note, program);
+            if legacy_holder && recovery.is_idle() {
+                drop(threads);
+                recovery.stop().await?;
+            } else {
+                threads.held.insert(session.into(), recovery);
+            }
             Ok(())
         })
     }

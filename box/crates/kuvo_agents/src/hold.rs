@@ -21,6 +21,7 @@ use std::{
 };
 
 const PROTOCOL: &str = "hold/1";
+const BOUNDED_JOURNAL: u32 = 1;
 const RUST_HOLDER: &str = "kuvo-box/1";
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const SAFE_INTEGER: u64 = (1 << 53) - 1;
