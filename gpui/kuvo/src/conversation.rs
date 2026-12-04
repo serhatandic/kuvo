@@ -504,6 +504,8 @@ impl ConversationView {
     /// A subagent that takes no messages (its box's `messages`): its note in the composer's place,
     /// with the way to the conversation that started it; none for any other.
     pub fn set_refuses(&mut self, refuses: Option<Refuses>, cx: &mut Context<Self>) {
+        let read_only = refuses.is_some();
+        self.composer.update(cx, |composer, cx| composer.set_read_only(read_only, cx));
         if self.refuses != refuses {
             self.refuses = refuses;
             cx.notify();

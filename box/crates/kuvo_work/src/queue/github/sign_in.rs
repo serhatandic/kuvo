@@ -411,7 +411,28 @@ impl SignIn {
     /// for Work Queue) and the coding agents'. A side that can't be read is left out, saying why.
     async fn catalog(&self, asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_server::Dispatcher) -> Value {
         let agents_only = query(&asked.path, "agents").as_deref() == Some("1");
-        let (mut engine, agents, computer) = self.sides(asked, dispatcher, agents_only).await;
+        // Help must not wake OpenCode just to answer a question about the app.
+        let passive = query(&asked.path, "passive").as_deref() == Some("1");
+        let (mut engine, agents, computer) = if passive {
+            let (engine, agents) = tokio::join!(
+                async {
+                    if agents_only {
+                        return Ok(Vec::new());
+                    }
+                    match &self.engine {
+                        Some(engine) => engine.live_opencode_accounts().await.ok_or_else(|| json!({
+                            "message": "OpenCode's sign-ins aren't currently known.",
+                            "reason": "notRunning",
+                        })),
+                        None => Ok(Vec::new()),
+                    }
+                },
+                agents_accounts(asked, dispatcher),
+            );
+            (engine, agents, self.computer(&asked.caller))
+        } else {
+            self.sides(asked, dispatcher, agents_only).await
+        };
         let ended = if agents_only { Default::default() } else {
             match self.ended_sign_ins().await {
                 Ok(ended) => ended,
@@ -421,7 +442,7 @@ impl SignIn {
                 }
             }
         };
-        let ended_subscriptions = if agents_only { Default::default() } else { self.ended_subscriptions().await };
+        let ended_subscriptions = if agents_only || passive { Default::default() } else { self.ended_subscriptions().await };
         let rows = |side: &Result<Vec<Value>, Value>, agents: bool| -> Vec<Value> {
             let listed = side.as_ref().map(Vec::as_slice).unwrap_or_default();
             super::account_facts::describe(listed, agents, &ended, &computer, &ended_subscriptions)
@@ -904,7 +925,11 @@ async fn said(reply: kuvo_server::Reply) -> (StatusCode, Value) {
 async fn agents_accounts(asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_server::Dispatcher) -> Result<Vec<Value>, Value> {
     let request = kuvo_server::DispatchRequest {
         method: http::Method::GET,
-        path: "kuvo/agents/api/integration".into(),
+        path: if query(&asked.path, "passive").as_deref() == Some("1") {
+            "kuvo/agents/api/integration?passive=1".into()
+        } else {
+            "kuvo/agents/api/integration".into()
+        },
         headers: asked.headers.clone(),
         body: Default::default(),
         caller: asked.caller.clone(),

@@ -1,0 +1,34 @@
+---
+title: Privacy
+description: What Kuvo keeps, where it keeps it, and what leaves your computers.
+updated: 2026-11-27
+---
+
+Kuvo has no account of its own and no servers that keep your work.
+
+## What Kuvo keeps, and where
+
+Each computer keeps its own work, in the `.kuvo-code` folder in your home folder: its sessions, bots and their memory, group chats, projects, Work Queue items, settings and logs. A session or a bot lives on the computer it runs on, and is kept only there unless you move it.
+
+The app keeps its own settings on this Mac, in `~/.kuvo-code/desktop`.
+
+Sign-ins and keys you save in the **Vault** are kept in the Keychain on a Mac, and in encrypted files on other computers. Coding agents keep their own sign-ins where they always do.
+
+Logs stay on the computer that wrote them. Kuvo doesn't send them anywhere.
+
+## Between your computers
+
+Your computers reach each other through Kuvo's relay. What they send is end-to-end encrypted, so the relay passes it on without being able to read it. The relay also keeps which of your computers is the main one, and the highest Work Queue number given out, so two computers never use the same one.
+
+When you add a computer over SSH, Kuvo installs itself through your SSH connection.
+
+## What leaves your computers
+
+- **To the coding agents' makers and model providers**: what you send an agent, and what it needs to answer, like the files it reads and what its commands print. This goes where the agent you picked sends it.
+- **Plan usage**: to show your usage circles, Kuvo asks each agent's maker how much of your plan is used, with your own sign-in.
+- **Downloads**: Kuvo's updates from its releases on GitHub; the browser (Chrome for Testing) from Google's storage, and on Linux the libraries it needs from Rocky Linux; coding agents from their makers' installers; the Marketplace's list from GitHub; and public lists of model prices, for Insights.
+- **Apps and MCP servers you connect** get what your agents send them.
+
+## Anonymous usage
+
+Kuvo sends no usage data and no crash reports. **Settings › Privacy** has a **Share anonymous usage** switch for when Kuvo adds it. Nothing is sent yet.

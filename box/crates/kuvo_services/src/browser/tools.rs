@@ -28,6 +28,7 @@ pub struct ToolServer {
     dispatcher: OnceLock<WeakDispatcher>,
     browser: OnceLock<super::manager::Browser>,
     skill_editor: OnceLock<Arc<crate::marketplace::routes::skill_editor::Editor>>,
+    marketplace: OnceLock<std::sync::Weak<crate::marketplace::routes::MarketplaceService>>,
     home: PathBuf,
     mac: bool,
     version: String,
@@ -64,6 +65,17 @@ impl Definitions {
                 "description": "True to withdraw this conversation's pending reset ask for the account without spending a reset."
             });
         }
+        // The frozen TypeScript server keeps its web guide. The native server
+        // advertises and answers offline help for all its agent adapters.
+        let start = definitions.instructions.find("When the user asks how to do something in Kuvo Code itself")
+            .ok_or_else(|| io::Error::other("missing old help instruction"))?;
+        let end = definitions.instructions[start..].find(" A service the user connected")
+            .ok_or_else(|| io::Error::other("missing end of old help instruction"))? + start;
+        definitions.instructions.replace_range(start..end, super::help::INSTRUCTION);
+        definitions.instructions = definitions.instructions
+            .replace("the Mac app the user talks to you in", "the desktop app the user talks to you in")
+            .replace("Marketplace › Apps", "Marketplace › Integrations");
+        definitions.tools.push(super::help::definition());
         Ok(definitions)
     }
 }
@@ -85,6 +97,7 @@ impl ToolServer {
             dispatcher: OnceLock::new(),
             browser: OnceLock::new(),
             skill_editor: OnceLock::new(),
+            marketplace: OnceLock::new(),
             home,
             mac,
             version,
@@ -96,6 +109,15 @@ impl ToolServer {
     }
     pub fn set_browser(&self, browser: super::manager::Browser) {
         let _ = self.browser.set(browser);
+    }
+    pub fn set_marketplace(&self, marketplace: &std::sync::Arc<crate::marketplace::routes::MarketplaceService>) {
+        let _ = self.marketplace.set(std::sync::Arc::downgrade(marketplace));
+    }
+    pub(super) fn help_desktop_version(&self) -> Option<String> {
+        crate::mac_app::read(&self.home.join("run"))?.desktop_version
+    }
+    pub(super) fn help_apps(&self) -> Option<Vec<Value>> {
+        self.marketplace.get()?.upgrade()?.help_apps()
     }
     pub fn attach(&self, dispatcher: &Dispatcher) {
         let _ = self.dispatcher.set(dispatcher.downgrade());
@@ -312,6 +334,9 @@ Use vault_items to see your website sign-ins and SSH keys. Use browser_sign_in w
         progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
     ) -> Value {
         let name = params["name"].as_str().unwrap_or_default();
+        if name == "kuvo_help" {
+            return super::help::answer(self, &params["arguments"], cancel).await;
+        }
         let (route, fallback) = if name.starts_with("vault_") {
             (
                 "kuvo/vault/tools",

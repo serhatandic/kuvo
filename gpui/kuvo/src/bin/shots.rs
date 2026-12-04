@@ -509,10 +509,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "runs-on", width: 1280., height: 820., session: None, typed: Some("Look at the deploy logs"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "runs-on-open", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(runs_on_open) },
     Screen { slug: "computer-settings", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_settings) },
-    Screen { slug: "landing-sky-dawn", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sky_dawn) },
-    Screen { slug: "landing-sky-day", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sky_day) },
-    Screen { slug: "landing-sky-dusk", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sky_dusk) },
-    Screen { slug: "landing-sky-night", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sky_night) },
     Screen { slug: "asking", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // What the box asks itself: an item from the vault.
     Screen { slug: "asking-vault", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -536,6 +532,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "panel-narrow", width: 860., height: 760., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(changes) },
     // The side panel (#796), each tab as it shows, as draft 1 drew them.
     Screen { slug: "panel-browser", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
+    // Your own password prompts, under the address bar (#966).
+    Screen { slug: "panel-browser-save-password", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
+    Screen { slug: "panel-browser-use-password", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
     Screen { slug: "panel-terminal", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_terminal) },
     Screen { slug: "panel-terminal-refused", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_terminal) },
     Screen { slug: "panel-new-tab", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_new_tab) },
@@ -591,6 +590,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "tooltip-bot-mark", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "tooltip-computer-dot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "queue-sub-items-nested", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_all) },
+    // #5493: the pill row, narrow, with the last status chosen from elsewhere: its pill scrolls into view.
+    Screen { slug: "queue-active-pill", width: 640., height: 700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_all) },
     Screen { slug: "queue-sub-items-folded", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_sub_items_folded) },
     Screen { slug: "queue-item-related", width: 1000., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item_related) },
     Screen { slug: "remove-project-confirm", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_confirm) },
@@ -863,6 +864,17 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-vault-who", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_who) },
     Screen { slug: "settings-vault-add", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_add) },
     Screen { slug: "settings-vault-locked", width: 1280., height: 800., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-search", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_search) },
+    Screen { slug: "settings-vault-empty", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-public-key", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_public_key) },
+    Screen { slug: "settings-vault-ssh-refused", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_ssh_refused) },
+    Screen { slug: "settings-vault-ssh-ok", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_ssh_ok) },
+    Screen { slug: "settings-vault-ssh-make", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_ssh_make) },
+    Screen { slug: "settings-vault-import-explain", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_import_explain) },
+    Screen { slug: "settings-vault-import-asking", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-import-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-import-why", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_import_why) },
+    Screen { slug: "settings-vault-import-denied", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault-narrow", width: 760., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "market-servers-narrow", width: 760., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_list) },
     // Settings › Agents (`kuvo/settings/agents`), as the real box answered it: the built-in agents
@@ -872,6 +884,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-agents-new", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(agents_new) },
     Screen { slug: "settings-agents-narrow", width: 760., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(agents_list) },
     Screen { slug: "settings-a-yours", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours) },
+    // #5509: where the auto-archive rows are: Usage before, the Agents topic after.
+    Screen { slug: "settings-usage-archive", width: 1280., height: 2300., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage_page) },
+    Screen { slug: "settings-yours-agents", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_agents) },
     Screen { slug: "settings-yours-privacy", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_privacy) },
     Screen { slug: "settings-yours-voice", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_voice) },
     Screen { slug: "settings-yours-panel", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_panel) },
@@ -1037,6 +1052,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "activity1127-all", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "activity1127-few", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "activity1127-customize", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_customizing) },
+    // #5505: Outputs says how many there are in all (not the page's 200), and its last picture how many more.
+    Screen { slug: "outputs5505-totals", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "activity1127-folded", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity_folded) },
     // Activity as its own column right of the chat (#5120, D1's quiet list): a busy conversation
     // and a quiet one, with the side panel closed and then open beside it.
@@ -1369,23 +1386,6 @@ fn full_access_question(workspace: &mut Workspace, _window: &mut Window, cx: &mu
     }
 }
 /// A new session in the website project, set to start in a worktree of its own.
-/// The landing's sky at a fixed hour, so each time of day can be seen (every other screen shows noon).
-fn sky_dawn(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.set_sky_hour(6.5, cx);
-}
-
-fn sky_day(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.set_sky_hour(12., cx);
-}
-
-fn sky_dusk(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.set_sky_hour(19., cx);
-}
-
-fn sky_night(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.set_sky_hour(23., cx);
-}
-
 fn landing_worktree(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.new_session(None, window, cx);
     workspace.pick_place(kuvo_box::models::StartIn::Project("/Users/sam/Projects/website".into()), cx);
@@ -2127,7 +2127,7 @@ fn flow_add(w: &mut Workspace, section: &str, window: &mut Window, cx: &mut Cont
     let Some(page) = w.client().settings_page(section).ok() else { return };
     let Some(row) = page.groups.iter().flat_map(|group| &group.rows).find(|row| row.add.as_ref().is_some_and(|add| add.form.is_some())).cloned() else { return };
     let add = row.add.clone().expect("Add");
-    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of(section, &row), action: add.id, form: Box::new(add.form.expect("form")) }, cx));
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of(section, &row), action: add.id, form: add.form.expect("form").into() }, cx));
 }
 fn skills_list(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "skills", window, cx); }
 fn skills_add(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { flow_add(w, "skills", window, cx); }
@@ -2146,7 +2146,7 @@ fn mcp_form(w: &mut Workspace, name: &str, command: &str, window: &mut Window, c
     let Some(row) = w.client().settings_page("mcp").ok().and_then(|page| page.row("servers").cloned()) else { return };
     let Some(add) = row.add.clone() else { return };
     let form = add.form.clone().expect("a form");
-    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("mcp", &row), action: add.id.clone(), form: Box::new(form) }, cx));
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("mcp", &row), action: add.id.clone(), form: form.into() }, cx));
     if let Some(sheet) = view.read(cx).form().cloned() {
         sheet.update(cx, |sheet, cx| {
             sheet.set_text("name", name, cx);
@@ -2162,7 +2162,7 @@ fn agents_form(w: &mut Workspace, row: &str, action: &str, name: Option<&str>, w
     let view = settings(w, "agents", window, cx);
     let Some(at) = w.client().settings_page("agents").ok().and_then(|page| page.row(row).cloned()) else { return };
     let Some(form) = at.actions.iter().chain(at.add.iter()).find(|each| each.id == action).and_then(|each| each.form.clone()) else { return };
-    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("agents", &at), action: action.into(), form: Box::new(form) }, cx));
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("agents", &at), action: action.into(), form: form.into() }, cx));
     if let (Some(name), Some(sheet)) = (name, view.read(cx).form().cloned()) {
         sheet.update(cx, |sheet, cx| sheet.set_text("name", name, cx));
     }
@@ -2174,12 +2174,50 @@ fn vault_list(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace
 fn vault_sheet(w: &mut Workspace, title: &str, action: &str, window: &mut Window, cx: &mut Context<Workspace>) -> Option<gpui::Entity<kuvo::settings::form::FormSheet>> {
     let view = settings(w, "vault", window, cx);
     let page = w.client().settings_page("vault").ok()?;
-    let row = page.row("items")?.items.iter().find(|item| item.title == title)?.clone();
+    let row = ["items", "ssh-keys"].iter().filter_map(|list| page.row(list)).flat_map(|list| list.items.iter()).find(|item| item.title == title)?.clone();
     let form = row.actions.iter().find(|each| each.id == action)?.form.clone()?;
-    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("vault", &row), action: action.into(), form: Box::new(form) }, cx));
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("vault", &row), action: action.into(), form: form.into() }, cx));
     view.read(cx).form().cloned()
 }
 fn vault_item(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_sheet(w, "GitHub", "edit", window, cx); }
+/// An SSH key's sheet: its public key in type, with Copy.
+fn vault_public_key(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_sheet(w, "GitHub Deploy Key", "edit", window, cx); }
+/// A thousand sign-ins, searched by a username.
+fn vault_search(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "vault", window, cx);
+    view.update(cx, |view, cx| view.filter_list("row-items", "user12", cx));
+}
+/// Add SSH Key: a key pasted (`key`: with a passphrase, or one that's fine), or one to be made.
+fn vault_ssh(w: &mut Workspace, key: Option<&str>, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "vault", window, cx);
+    let Some(row) = w.client().settings_page("vault").ok().and_then(|page| page.row("ssh-keys").cloned()) else { return };
+    let Some(add) = row.add.clone() else { return };
+    let form = add.form.clone().expect("a form");
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("vault", &row), action: add.id.clone(), form: form.into() }, cx));
+    if let Some(sheet) = view.read(cx).form().cloned() {
+        sheet.update(cx, |sheet, cx| {
+            sheet.set_text("name", "GitHub Deploy Key", cx);
+            match key {
+                Some(key) => sheet.set_text("private_key", key, cx),
+                None => sheet.pick("keySource", serde_json::json!("generate"), cx),
+            }
+        });
+    }
+}
+const SHOT_KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\nQyNTUxOQAAACB6t053RmG/JtZCdqelnGa+0MuzhHQvX1GtDb+S5tAAAAJhR5mVmUeZl\nZgAAAAtzc2gtZWQyNTUxOQAAACB6t053RmG/JtZCdqelnGa+0MuzhHQvX1GtDb+S5t\n-----END OPENSSH PRIVATE KEY-----";
+fn vault_ssh_refused(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_ssh(w, Some(&SHOT_KEY.replace("AAAABG5vbmUAAAAEbm9uZQ", "AAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0aes256-ctr")), window, cx); }
+fn vault_ssh_ok(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_ssh(w, Some(SHOT_KEY), window, cx); }
+fn vault_ssh_make(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_ssh(w, None, window, cx); }
+/// Bring Over…: the Keychain explained before anything starts.
+fn vault_import_explain(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "vault", window, cx);
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::OldSignIns(kuvo::settings::OldSignIns::Start { asked: false }), cx));
+}
+/// Why some of them stayed in the Keychain.
+fn vault_import_why(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "vault", window, cx);
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::OldSignIns(kuvo::settings::OldSignIns::Why), cx));
+}
 fn vault_who(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_sheet(w, "GitHub", "who", window, cx); }
 /// Add Item, a sign-in typed into, its password too short so far.
 fn vault_add(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -2187,7 +2225,7 @@ fn vault_add(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
     let Some(row) = w.client().settings_page("vault").ok().and_then(|page| page.row("items").cloned()) else { return };
     let Some(add) = row.add.clone() else { return };
     let form = add.form.clone().expect("a form");
-    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("vault", &row), action: add.id.clone(), form: Box::new(form) }, cx));
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("vault", &row), action: add.id.clone(), form: form.into() }, cx));
     if let Some(sheet) = view.read(cx).form().cloned() {
         sheet.update(cx, |sheet, cx| {
             sheet.set_text("name", "Linear", cx);
@@ -3746,7 +3784,6 @@ fn first_run_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path
                 let workspace = root.downcast::<Workspace>().expect("the workspace");
                 workspace.update(cx, |workspace, cx| {
                     workspace.set_now(NOW, cx);
-                    workspace.set_sky_hour(12., cx);
                     if matches!(screen.slug, "first-run-starting" | "first-run-unreachable") {
                         workspace.await_box(cx);
                         if screen.slug == "first-run-unreachable" {
@@ -4179,10 +4216,40 @@ fn main() -> anyhow::Result<()> {
                 stand_in.show_agents();
             }
             if screen.slug.starts_with("settings-vault") {
+                use serde_json::json;
                 stand_in.show_vault();
                 if screen.slug == "settings-vault-locked" {
                     stand_in.with_vault(|vault| vault.locked = true);
                 }
+                // The Mac that has Kuvo 0.7's passwords, and where bringing them over stands.
+                let moved = |more: serde_json::Value| {
+                    let mut rehome = json!({ "state": "done", "way": "move", "owed": ["passwords"], "signInsWaiting": 42 });
+                    for (key, value) in more.as_object().into_iter().flatten() {
+                        rehome[key] = value.clone();
+                    }
+                    rehome
+                };
+                let skipped = json!([
+                    { "site": "github.com", "username": "octo-old@example.com", "why": "Already in the vault as “GitHub”: the one there was kept." },
+                    { "site": "192.168.1.20:8080", "why": "No website address." },
+                    { "site": "intranet.acme.dev", "username": "sam", "why": "The password could not be read exactly." }
+                ]);
+                let rehome = match screen.slug {
+                    "settings-vault" | "settings-vault-narrow" | "settings-vault-empty" | "settings-vault-import-explain" => Some(moved(json!({}))),
+                    "settings-vault-import-asking" => Some(moved(json!({ "signIns": { "state": "asking", "total": 45, "processed": 12 } }))),
+                    "settings-vault-import-done" | "settings-vault-import-why" => Some(moved(json!({ "owed": [], "signIns": { "state": "done", "added": 42, "kept": 0, "skipped": skipped } }))),
+                    "settings-vault-import-denied" => Some(moved(json!({ "signIns": { "state": "failed", "message": "Keychain access was denied.", "failure": "denied" } }))),
+                    _ => None,
+                };
+                stand_in.with_vault(|vault| {
+                    vault.rehome = rehome;
+                    if screen.slug == "settings-vault-empty" {
+                        vault.empty();
+                    }
+                    if screen.slug == "settings-vault-search" {
+                        vault.with_sign_ins(1000);
+                    }
+                });
             }
             if screen.slug == "compaction-running" { stand_in.running_compaction(); }
             if screen.slug == "activity-foreground-command" {
@@ -4357,7 +4424,7 @@ fn main() -> anyhow::Result<()> {
             if screen.slug.starts_with("c2a-") || screen.slug.starts_with("p1") {
                 use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
                 let three = || vec![
-                    Sandbox::new("ci-runner", "pro", "yearly", "ready", "2026-12-28T00:00:00.000Z"),
+                    Sandbox::new("ci-runner", "pro", "yearly", "ready", "2026-12-28T00:00:00.000Z").changing(Some("max"), Some("monthly")),
                     Sandbox::new("big-builds", "max", "monthly", "ready", "2027-01-14T00:00:00.000Z"),
                     Sandbox::new("scratch", "starter", "monthly", "starting", "2027-01-03T00:00:00.000Z"),
                 ];
@@ -4373,7 +4440,8 @@ fn main() -> anyhow::Result<()> {
                 stand_in.cloud(cloud);
                 if screen.slug.starts_with("c2a-behind") {
                     stand_in.fleet_phase(0);
-                    stand_in.setup_update(serde_json::json!({ "state": "updating", "version": "0.8.0-beta.44", "away": [{ "key": "key_studio", "name": "studio-mini" }], "behind": [{ "key": "key_devbox", "name": "devbox" }] }));
+                    stand_in.setup_update(serde_json::json!({ "state": "updating", "version": "0.8.0-beta.44", "away": [{ "key": "key_studio", "name": "studio-mini" }], "behind": [{ "key": "key_devbox", "name": "devbox" }],
+                        "reason": "devbox is getting 0.8.0-beta.44 now; studio-mini updates when it’s back.", "behindReasons": { "key_devbox": "It’s getting 0.8.0-beta.44 now, and switches with your other computers." } }));
                 } else {
                     stand_in.setup_update(serde_json::json!({ "state": "ready", "version": "0.8.1", "away": [{ "key": "key_studio", "name": "studio-mini" }], "behind": [] }));
                 }
@@ -4455,7 +4523,7 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "bot-waiting" {
                 stand_in.refuse_bot_edit("bot_scout", "studio-mini", "studio-mini has no personality “Ship’s Cook”.");
             }
-            if screen.slug == "panel-browser" {
+            if screen.slug.starts_with("panel-browser") {
                 stand_in.set_elsewhere(true);
                 stand_in.browser_pages(serde_json::json!({ "active": "P", "pages": [{ "targetId": "P", "url": "http://localhost:3000/signup", "title": "", "loading": false, "canGoBack": true, "canGoForward": false, "working": false }] }));
             }
@@ -4563,6 +4631,27 @@ fn main() -> anyhow::Result<()> {
                             "kind": "document", "type": "text/plain", "latest": { "n": 1 }
                         }), b"notes");
                     }
+                }
+            }
+            if screen.slug == "outputs5505-totals" {
+                use serde_json::json;
+                stand_in.enable_output_kind_filter();
+                let png = |r: u8, g: u8, b: u8| {
+                    let mut out = std::io::Cursor::new(Vec::new());
+                    image::RgbaImage::from_pixel(160, 100, image::Rgba([r, g, b, 255])).write_to(&mut out, image::ImageFormat::Png).expect("a picture");
+                    out.into_inner()
+                };
+                for ix in 0..260 {
+                    stand_in.add_output("ses_signup", json!({
+                        "id": format!("art_doc_{ix:020}"), "path": format!("/Users/sam/Projects/website/notes/note-{ix}.md"), "name": format!("note-{ix}.md"),
+                        "kind": "document", "type": "text/markdown", "latest": { "n": 1 }
+                    }), b"notes");
+                }
+                for ix in 0..40u8 {
+                    stand_in.add_output("ses_signup", json!({
+                        "id": format!("art_img_{ix:020}"), "path": format!("/Users/sam/Projects/website/shots/pic-{ix}.png"), "name": format!("pic-{ix}.png"),
+                        "kind": "image", "type": "image/png", "latest": { "n": 1 }
+                    }), &png(60 + ix * 4, 120, 220 - ix * 3));
                 }
             }
             if screen.slug == "conversation-activity-pictures" {
@@ -5043,7 +5132,6 @@ fn main() -> anyhow::Result<()> {
                 let workspace = root.downcast::<Workspace>().expect("the workspace");
                 workspace.update(cx, |workspace, cx| {
                     workspace.set_now(NOW, cx);
-                    workspace.set_sky_hour(12., cx);
                     workspace.read_at_once(cx);
                     if let Some(session) = screen.session {
                         workspace.open_read_at_once(session, window, cx);
@@ -5083,12 +5171,29 @@ fn main() -> anyhow::Result<()> {
                 });
             })?;
             cx.run_until_parked();
-            if screen.slug == "panel-browser" {
+            if screen.slug == "queue-active-pill" {
+                // The last status chosen once the row is drawn, as a link from elsewhere would (not by clicking its pill).
+                cx.update_window(any, |root, _, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    queue_page(workspace.read(cx), cx).update(cx, |page, cx| page.act(QueueAct::PickStatus("canceled".into()), cx));
+                })?;
+                cx.run_until_parked();
+            }
+            if screen.slug.starts_with("panel-browser") {
                 // A page's picture: a plain page, as wide as the panel shows it.
                 let picture = image::RgbImage::from_pixel(960, 1200, image::Rgb([250, 250, 250]));
                 let mut jpeg = Vec::new();
                 image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80).encode_image(&picture).expect("a picture");
                 shell.browser_frame(serde_json::json!({ "targetId": "P", "frameId": 1, "width": 480, "height": 600, "scrollX": 0, "scrollY": 0 }), &jpeg);
+                if screen.slug == "panel-browser-save-password" {
+                    shell.browser_says("Kuvo.passwordSaveOffer", serde_json::json!({ "targetId": "P", "id": "s1", "site": "localhost:3000", "username": "sam@example.com", "computer": "devbox" }));
+                }
+                if screen.slug == "panel-browser-use-password" {
+                    shell.browser_says("Kuvo.passwordOffer", serde_json::json!({ "targetId": "P", "id": "o1", "site": "localhost:3000", "items": [
+                        { "id": "v_1", "name": "Website (test account)", "username": "sam@example.com", "changed": 1 },
+                        { "id": "v_2", "name": "Website (admin)", "username": "admin@example.com", "changed": 1 }
+                    ] }));
+                }
                 cx.run_until_parked();
             }
             if screen.slug == "panel-terminal" {
@@ -5582,7 +5687,6 @@ fn group_faces_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::pa
             let workspace = root.downcast::<Workspace>().expect("the workspace");
             workspace.update(cx, |workspace, cx| {
                 workspace.set_now(NOW, cx);
-                workspace.set_sky_hour(12., cx);
                 workspace.read_at_once(cx);
                 pick(workspace, Area::Bots, "bot:bot_mira", window, cx);
             });
@@ -5660,7 +5764,6 @@ fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 let workspace = root.downcast::<Workspace>().expect("the workspace");
                 workspace.update(cx, |workspace, cx| {
                     workspace.set_now(NOW, cx);
-                    workspace.set_sky_hour(12., cx);
                     workspace.read_at_once(cx);
                     // The queue seen, so its icon shows only what these shots mark.
                     kuvo::yours::change(kuvo::yours::Change::QueueOpened("here".into(), NOW, 99), cx);
@@ -6033,6 +6136,8 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
     Ok(())
 }
 
+fn usage_page(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "Usage", window, cx); }
+fn yours_agents(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "yours/agents", window, cx); }
 fn yours_privacy(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "yours/privacy", window, cx); }
 fn yours_voice(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "yours/voice", window, cx); }
 

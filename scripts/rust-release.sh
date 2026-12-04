@@ -227,11 +227,12 @@ release() {
     [ -z "$(git status --porcelain --untracked-files=no)" ] || die "building the generated files changed the checkout: commit them first."
 
     # One build, every target, in the box's lane; the commit compiled in as the release
-    # pipeline's (build.rs reads GITHUB_SHA). No incremental caches for a release.
+    # pipeline's (build.rs reads GITHUB_SHA), and help for this exact release.
+    # No incremental caches for a release.
     set --
     for target in $TARGETS; do set -- "$@" --target "$target"; done
     target_dir=$(cd box && cargo metadata --format-version 1 --no-deps --locked | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
-    GITHUB_SHA="$commit" CARGO_INCREMENTAL=0 ./scripts/cargo-box.sh build --locked --release -p kuvo-box --bin kuvo-box --bin kuvo-starter "$@"
+    GITHUB_SHA="$commit" KUVO_APP_VERSION="$version" CARGO_INCREMENTAL=0 ./scripts/cargo-box.sh build --locked --release -p kuvo-box --bin kuvo-box --bin kuvo-starter "$@"
     [ "$(git rev-parse HEAD)" = "$commit" ] && [ -z "$(git status --porcelain --untracked-files=no)" ] ||
         die "the checkout changed while it built: nothing staged."
 

@@ -331,7 +331,7 @@ impl Workspace {
         let message = Self::render_remove_message(&removing, cx);
         let choice = Self::render_delete_folder(&removing, cx);
         let card = crate::settings::page::confirm_card_parts(
-            crate::settings::page::ConfirmIds { card: "remove-project-confirm", cancel: "remove-project-cancel", go: "remove-project-go" },
+            crate::settings::page::ConfirmIds { card: "remove-project-confirm", cancel: "remove-project-cancel", go: "remove-project-go", calm: false },
             &removing.focus,
             (title, message, label),
             choice,
@@ -344,7 +344,8 @@ impl Workspace {
             cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.remove_project(cx)),
             cx,
         );
-        Some(crate::overlay::sheet("remove-project-sheet", card, cx))
+        // (Its card takes its own presses, so only the dimming around it dismisses: #5475.)
+        Some(crate::overlay::sheet("remove-project-sheet", gpui::div().id("remove-project-card").occlude().child(card), crate::overlay::closing(cx, |this: &mut Self, _, cx| this.close_remove_project(cx)), cx))
     }
 }
 

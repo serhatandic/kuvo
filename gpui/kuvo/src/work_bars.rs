@@ -1161,6 +1161,9 @@ pub struct ActivityCard {
     outputs_failed: bool,
     thumbnails: HashMap<String, (Version, Option<std::sync::Arc<gpui::Image>>)>,
     thumb_requests: Vec<(String, Version)>,
+    /// How wide the Outputs row of pictures was drawn, as many tiles as it holds say how many more
+    /// there are (drawn again once it's measured).
+    strip_width: std::rc::Rc<std::cell::Cell<Pixels>>,
     reading_thumbs: Vec<Task<()>>,
     preview: Option<(String, Preview)>,
     reading: Option<Task<()>>,
@@ -1350,6 +1353,7 @@ impl ActivityCard {
             outputs_failed: false,
             thumbnails: HashMap::new(),
             thumb_requests: Vec::new(),
+            strip_width: Default::default(),
             reading_thumbs: Vec::new(),
             preview: None,
             reading: None,
@@ -1965,30 +1969,79 @@ impl ActivityCard {
         // narrowest card's row holds, more files, or another page.)
         let can_see_all = images.len() > STRIP_FITS_NARROWEST || has_hidden_files || has_next;
 
-        let count = div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(artifacts.len().to_string()).into_any_element();
+        // (How many there are in all, as the box counts them: never the page read, which stops at a
+        // page's size; none where the box doesn't say.)
+        let count = self.outputs.as_ref().and_then(|page| page.total).map(|total| div().debug_selector(move || format!("activity-outputs-count-{total}")).text_ui(TypeSize::Caption).text_color(c.text_faint).child(total.to_string()).into_any_element());
 
         // Its latest pictures in one row, as many as the card's width holds: those past the row's
         // end wrap onto a second row that's never shown.
-        let visible_images: Vec<&Artifact> = images.iter().take(STRIP_IMAGES).copied().collect();
+        // (As many as the row held when it was last drawn: 3 until it's measured.)
+        let width = self.strip_width.get();
+        let gap = space::S1_5;
+        let fits = if width > px(0.) { (((width + gap) / (px(TILE.0) + gap)).floor() as usize).clamp(1, STRIP_IMAGES) } else { STRIP_FITS_NARROWEST };
+        let visible_images: Vec<&Artifact> = images.iter().take(fits).copied().collect();
+        // How many pictures there are past the row's: the box's count of all of them less those shown,
+        // said on the last; no number where the box doesn't count them.
+        let picture_total = self.output_pictures.as_ref().and_then(|page| page.image_total.or(page.total)).or_else(|| self.outputs.as_ref().and_then(|page| page.image_total));
+        let more_images = picture_total.map(|total| total.saturating_sub(visible_images.len())).filter(|more| *more > 0);
+        let last = visible_images.len().saturating_sub(1);
+        let measured = self.strip_width.clone();
         let media_strip = (!visible_images.is_empty()).then(|| {
             div()
                 .debug_selector(|| "activity-media-strip".into())
+                .relative()
                 .mx(space::S2)
                 .mt(space::S1)
                 .mb(space::S1_5)
                 .h(px(TILE.1))
                 .overflow_hidden()
                 .flex()
-                .flex_wrap()
-                .gap(space::S1_5)
-                .children(visible_images.into_iter().map(|artifact| {
+                .flex_nowrap()
+                .gap(gap)
+                .child(gpui::canvas(
+                    {
+                        let measured = measured.clone();
+                        move |bounds, window, _| {
+                            if measured.replace(bounds.size.width) != bounds.size.width {
+                                window.refresh();
+                            }
+                        }
+                    },
+                    |_, _, _, _| {},
+                ).absolute().size_full())
+                .children(visible_images.into_iter().enumerate().map(|(at, artifact)| {
                     let selector = format!("activity-output-{}", artifact.id);
                     let full_name = artifact.name.clone();
                     let thumb = self.thumbnails.get(&artifact.id).and_then(|(_, img)| img.clone());
                     let clicked = artifact.clone();
-                    tile(selector, thumb, cx)
+                    let says_more = more_images.filter(|_| at == last);
+                    let tile = tile(selector, thumb, cx)
+                        .relative()
                         .tooltip(move |_, cx| Tooltip::new(full_name.clone()).build(cx))
-                        .on_click(cx.listener(move |this, _, window, cx| this.open_output(&clicked, window, cx)))
+                        .children(says_more.map(|more| {
+                            let selector = format!("activity-pictures-more-{more}");
+                            div()
+                                .debug_selector(move || selector)
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .bg(c.element_raised.opacity(0.86))
+                                .text_ui(TypeSize::Caption)
+                                .text_color(c.text)
+                                .child(div().medium().child(format!("+{more}")))
+                                .child(div().text_color(c.text_muted).child("more"))
+                        }));
+                    // (The last, saying more: it opens all of them.)
+                    if says_more.is_some() {
+                        tile.on_click(cx.listener(|this, _, window, cx| this.show_outputs_kind(OutputKind::Images, window, cx)))
+                    } else {
+                        tile.on_click(cx.listener(move |this, _, window, cx| this.open_output(&clicked, window, cx)))
+                    }
                 }))
         });
 
@@ -2019,7 +2072,7 @@ impl ActivityCard {
             .chain(files.iter().take(RECENT_FILES).map(|artifact| self.file_row(artifact, &folders, cx).into_any_element()))
             .chain(view_all)
             .collect();
-        Some(self.section(bars, Section::Outputs, Some(count), None, body, cx))
+        Some(self.section(bars, Section::Outputs, count, None, body, cx))
     }
 
     /// One of the card's sections: a quiet title with what's in it said once beside it (`meta`,
@@ -2122,13 +2175,25 @@ impl ActivityCard {
         } else {
             self.outputs.as_ref().is_some_and(|page| page.next.is_some())
         };
-        let count_of = |k: OutputKind| -> usize {
-            match k {
-                OutputKind::All => artifacts.len(),
-                OutputKind::Images => picture_artifacts.iter().filter(|a| output_kind(a) == k).count(),
-                other => artifacts.iter().filter(|a| output_kind(a) == other).count(),
-            }
+        // (How many of a kind there are: the box's count of all of them where it gives one; the
+        // pages read where they are all there is; else none, never a page's length as the count.)
+        let (outputs_page, pictures_page) = (self.outputs.as_ref(), self.picture_page());
+        let count_of = |k: OutputKind| -> Option<usize> {
+            let (loaded, said, counted, more) = match k {
+                OutputKind::All => (artifacts.len(), outputs_page.and_then(|page| page.total), outputs_page.is_some_and(|page| page.total.is_some()), outputs_page.is_some_and(|page| page.next.is_some())),
+                OutputKind::Images => (
+                    picture_artifacts.iter().filter(|a| output_kind(a) == k).count(),
+                    pictures_page.and_then(|page| if self.output_pictures.is_some() { page.image_total.or(page.total) } else { page.image_total }),
+                    pictures_page.is_some_and(|page| page.total.is_some()),
+                    pictures_page.is_some_and(|page| page.next.is_some()),
+                ),
+                other => (artifacts.iter().filter(|a| output_kind(a) == other).count(), None, outputs_page.is_some_and(|page| page.total.is_some()), outputs_page.is_some_and(|page| page.next.is_some())),
+            };
+            // (Only where the box counted: a kind it doesn't count is the pages read, once they're all
+            // there is; an older box that doesn't count says no number.)
+            said.or((counted && !more).then_some(loaded))
         };
+
         let filtered: Vec<&Artifact> = match active_kind {
             OutputKind::All => artifacts.iter().collect(),
             OutputKind::Images => picture_artifacts.iter().filter(|a| output_kind(a) == active_kind).collect(),
@@ -2138,7 +2203,7 @@ impl ActivityCard {
         let tabs = segmented(
             [OutputKind::All, OutputKind::Images, OutputKind::Docs, OutputKind::Data, OutputKind::Code]
                 .into_iter()
-                .filter(|&k| k == OutputKind::All || k == active_kind || count_of(k) > 0)
+                .filter(|&k| k == OutputKind::All || k == active_kind || count_of(k).is_none_or(|n| n > 0))
                 .map(|kind| (format!("activity-outputs-tab-{}", kind.slug()), kind.label(), count_of(kind), kind))
                 .collect(),
             active_kind,
@@ -2307,12 +2372,9 @@ impl ActivityCard {
                             })),
                     )
                     .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child("Outputs"))
-                    .child(
-                        div()
-                            .text_ui(TypeSize::Caption)
-                            .text_color(c.text_faint)
-                            .child(active_kind.count_label(count_of(active_kind))),
-                    ),
+                    .children(count_of(active_kind).map(|n| {
+                        div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(active_kind.count_label(n))
+                    })),
             )
             .child(div().px(space::S1).child(tabs))
             .child(body)
@@ -2340,9 +2402,9 @@ impl ActivityCard {
 
         let filter = segmented(
             vec![
-                ("activity-finished-filter-all".into(), "All", all_recent.len(), FinishedFilter::All),
-                ("activity-finished-filter-failed".into(), "Failed", failed_count, FinishedFilter::Failed),
-                ("activity-finished-filter-stopped".into(), "Stopped", stopped_count, FinishedFilter::Stopped),
+                ("activity-finished-filter-all".into(), "All", Some(all_recent.len()), FinishedFilter::All),
+                ("activity-finished-filter-failed".into(), "Failed", Some(failed_count), FinishedFilter::Failed),
+                ("activity-finished-filter-stopped".into(), "Stopped", Some(stopped_count), FinishedFilter::Stopped),
             ],
             self.finished_filter,
             |this, filter, _, cx| {
@@ -2796,11 +2858,6 @@ impl ActivityCard {
             });
 
             let mut list = div().flex().flex_col()
-                .children(((!bars.background_fresh && (!bars.background.commands.is_empty() || !bars.background.subagents.is_empty()))
-                    || (!bars.work_fresh && bars.work.is_some())).then(|| {
-                    div().debug_selector(|| "activity-last-known".into()).px(space::S2).pb(space::S1_5)
-                        .text_ui(TypeSize::Caption).text_color(c.text_muted).child("Last known activity")
-                }))
                 .children(empty_note);
 
             // (Hairlines between sections, in the stronger border: the plain one doesn't show on
@@ -3095,7 +3152,7 @@ fn more_tile(selector: impl Into<String>, words: String, cx: &App) -> gpui::Stat
 /// A one-size segmented control: every choice as wide and as tall as the others, picked or not
 /// (the picked one lifted on the track); each `(selector, label, count, value)`.
 fn segmented<T: Copy + PartialEq + 'static>(
-    choices: Vec<(String, &'static str, usize, T)>,
+    choices: Vec<(String, &'static str, Option<usize>, T)>,
     picked: T,
     pick: impl Fn(&mut ActivityCard, T, &mut Window, &mut Context<ActivityCard>) + Clone + 'static,
     cx: &Context<ActivityCard>,
@@ -3133,7 +3190,7 @@ fn segmented<T: Copy + PartialEq + 'static>(
                 .text_ui(TypeSize::Caption)
                 .text_color(if on { c.text } else { c.text_muted })
                 .child(div().truncate().child(label))
-                .child(div().text_color(c.text_faint).child(count.to_string()))
+                .children(count.map(|count| div().text_color(c.text_faint).child(count.to_string())))
                 .on_click(cx.listener(move |this, _, window, cx| pick(this, value, window, cx)))
         }))
         .into_any_element()

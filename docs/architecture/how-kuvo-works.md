@@ -51,6 +51,10 @@ not as the authority for the library.
 - **Insights:** each box keeps a SQLite index and swaps pages of usage metadata with its peers (`box/src/usage/insights*.ts`).
 - **Library:** each box keeps what was handed to you there and mails the metadata to its peers. The nearest box filters and combines its kept copies (`library/`, `peers/lists.ts`).
 - **Delivery:** the desktop shows sends immediately and retries the same ID. The box settles interrupted sends and the agents bridge keeps queued messages across restarts. The shared event line carries merged session, waiting and queue lists for clients that subscribe to them. See [Message delivery](message-delivery.md).
+- **Help for agents:** the Rust box embeds the release's app-label map generated from desktop
+  and box drawing declarations, and the pinned website guide. Every native Kuvo MCP server
+  offers `kuvo_help`; it searches these offline and returns allowlisted local setup facts.
+  It doesn't open a view or make changes. See [the help corpus](../../box/help/README.md).
 - **Side panel:** files, terminals, Changes and the browser. Each is a box route that the app draws (`files.ts`, `git.ts`, `areas/*`; `gpui/kuvo`).
 
 ## Where new code goes

@@ -29,6 +29,8 @@ const ROW: f32 = 40.;
 /// The gap above each band and each row: a row's highlight sits inset by it, as far from the band
 /// or row above as from the one below.
 const GAP: gpui::Pixels = space::S1;
+/// The gap between the status pills, whatever is between them.
+const GAP_PILLS: gpui::Pixels = space::S2;
 
 /// A priority mark's place: the first column; what it draws (dashes or bars) is 12 wide, inset 2.
 const MARK: f32 = 16.;
@@ -632,21 +634,43 @@ impl QueueView {
                 .on_click(cx.listener(move |this, _, _, cx| this.act(Act::PickStatus(id.clone()), cx)))
                 .into_any_element()
         };
-        let divider = || div().flex_none().w(px(1.)).h(px(16.)).mx(space::S1).bg(c.border).into_any_element();
+        // (The same gap between every pill, the line centred in its one: it takes none of its
+        // own, its margins giving back the two gaps either side of it.)
+        let divider = |ix: usize| {
+            let selector = format!("queue-chips-divider-{ix}");
+            div().debug_selector(move || selector).flex_none().w(px(1.)).h(px(16.)).mx(-(GAP_PILLS + px(1.)) / 2.).bg(c.border).into_any_element()
+        };
+        // The pill that's on, brought into view when the pills on change (a pick from elsewhere
+        // too, not only a click on one that's showing): its place among the row's children.
+        // (With several on, the one just added; else the first on, or Open when none are.)
+        let previous = self.chips_scrolled_for.borrow().clone();
+        let added = self.statuses.iter().find(|id| !previous.contains(id)).or(self.statuses.first()).cloned();
+        let mut on_at = 0;
         let mut chips = vec![
             FilterChip::new("queue-chip-open", "Open").count(open).on(self.statuses.is_empty()).on_click(cx.listener(|this, _, _, cx| this.act(Act::OpenOnly, cx))).into_any_element(),
-            divider(),
+            divider(0),
         ];
         for status in statuses.iter().filter(|status| !status.closed) {
+            if added.as_deref() == Some(status.id.as_str()) {
+                on_at = chips.len();
+            }
             chips.push(chip(status, cx));
         }
         if statuses.iter().any(|status| status.closed) {
-            chips.push(divider());
+            chips.push(divider(1));
         }
         for status in statuses.iter().filter(|status| status.closed) {
+            if added.as_deref() == Some(status.id.as_str()) {
+                on_at = chips.len();
+            }
             chips.push(chip(status, cx));
         }
-        div().debug_selector(|| "queue-chips".into()).flex().flex_wrap().items_center().gap(space::S1_5).children(chips).into_any_element()
+        if *self.chips_scrolled_for.borrow() != self.statuses {
+            self.chips_scrolled_for.replace(self.statuses.clone());
+            self.chips_scroll.scroll_to_item(on_at);
+        }
+        // One row, never wrapped: sideways, with the wheel or the trackpad, when it's wider than the list.
+        div().id("queue-chips").debug_selector(|| "queue-chips".into()).w_full().min_w_0().flex().flex_nowrap().items_center().gap(GAP_PILLS).overflow_x_scroll().track_scroll(&self.chips_scroll).children(chips).into_any_element()
     }
 
     /// The line over the list, only while something narrows it: how many it lists, as the box
@@ -779,7 +803,8 @@ impl QueueView {
             .debug_selector(|| "queue-head".into())
             .px(space::S6)
             .pt(space::S5)
-            .pb(space::S1)
+            // (As far under the chips as the gap over them, to the list's first band.)
+            .pb(space::S3)
             .flex()
             .flex_col()
             .gap(space::S3)
@@ -1112,7 +1137,7 @@ impl Render for QueueView {
         let sheet = self.sheet.clone().filter(|_| self.return_to_draft.is_none()).map(|sheet| {
             let item = sheet == Sheet::New;
             let content = self.sheet_content(sheet, window, cx);
-            let layer = crate::overlay::backdrop("queue-sheet-layer", cx).flex().justify_center()
+            let layer = crate::overlay::backdrop("queue-sheet-layer", crate::overlay::closing(cx, |this: &mut Self, _, cx| this.close_sheet(cx)), cx).flex().justify_center()
                 .when(item, |d| d.items_start()).when(!item, |d| d.items_center())
                 .child(content);
             // (Not enlarged, a new item's sheet stands where it stood on the page, under the title
