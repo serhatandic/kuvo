@@ -90,6 +90,8 @@ fn says(cx: &mut HeadlessAppContext, any: AnyWindowHandle, stand_in: &StandIn, b
 }
 
 fn main() -> anyhow::Result<()> {
+    // (A screen set up as no test does may meet drift from the box: said, not stopped on.)
+    StandIn::drift_said_only();
     let frames = std::env::args().nth(1).map(PathBuf::from);
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../shots");
     let text_system = gpui_platform::current_platform(true).text_system();

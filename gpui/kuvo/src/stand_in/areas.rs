@@ -675,6 +675,9 @@ fn said_more(mut computers: Vec<Value>, areas: &Areas, now: f64) -> Vec<Value> {
     for computer in &mut computers {
         let system = computer["system"].as_str().unwrap_or_default();
         computer["systemType"] = json!(if computer["kind"] == json!("mac") || system.starts_with("macOS") { "mac" } else if system.starts_with("Windows") { "windows" } else if system.is_empty() { "unknown" } else { "linux" });
+        if computer.get("limitServices").is_none() {
+            computer["limitServices"] = json!([]);
+        }
         let away = computer["reach"] == json!("away");
         if away {
             computer["lastSeen"] = json!(now - 180. * minute);
@@ -703,7 +706,7 @@ fn said_more(mut computers: Vec<Value>, areas: &Areas, now: f64) -> Vec<Value> {
                 let name = rental["name"].as_str().unwrap_or("Sandbox").to_owned();
                 let joined = key.is_some();
                 let mut row = json!({ "key": key.unwrap_or_else(|| format!("sandbox:{}", rental["id"].as_str().unwrap_or_default())), "name": name, "kind": "machine", "systemType": "linux",
-                    "reach": if joined { "connected" } else { "connecting" }, "title": if joined { "Connected" } else { "Connecting" }, "via": "relay", "working": if joined { 2 } else { 0 }, "limits": [], "actions": [],
+                    "reach": if joined { "connected" } else { "connecting" }, "title": if joined { "Connected" } else { "Connecting" }, "via": "relay", "working": if joined { 2 } else { 0 }, "limits": [], "limitServices": [], "actions": [],
                     "system": "Ubuntu 24.04.1 LTS", "features": kuvo_box::gate::REQUIRED, "reachTitles": reach_titles() });
                 if joined {
                     row["atWork"] = json!([{ "id": "ses_sb_1", "title": "Nightly dependency updates", "agent": "Claude Code", "since": now - 35. * minute }, { "id": "ses_sb_2", "title": "Check the API against the new schema", "agent": "Codex", "since": now - 60. * minute }]);
