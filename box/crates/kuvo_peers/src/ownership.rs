@@ -90,6 +90,20 @@ pub struct Handle {
     relay: Option<RelayHandle>,
     accepted: Arc<dyn Fn() -> SetupState + Send + Sync>,
     setup_changes: Option<Arc<dyn Fn() -> SetupChanges + Send + Sync>>,
+    custody: Option<Arc<dyn Custody>>,
+    rental_peer: Option<Arc<dyn Fn(&str, &ComputerKey) -> bool + Send + Sync>>,
+    receive_custody: bool,
+}
+
+/// The setup's signing identity is kept by kuvo_setup. This port carries only the already
+/// durable owner request; the relay's custody receipt is not an owner delivery receipt.
+pub type CustodyFuture<'a, T> = Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CustodyStatus { Held, Refused, Unknown }
+pub trait Custody: Send + Sync {
+    fn hold<'a>(&'a self, peer: ComputerKey, request: &'a Request) -> CustodyFuture<'a, CustodyStatus>;
+    fn take(&self) -> CustodyFuture<'_, Option<(ComputerKey, Request)>>;
+    fn ack<'a>(&'a self, peer: ComputerKey, operation: &'a str) -> CustodyFuture<'a, ()>;
 }
 
 type SetupChanges = Pin<Box<dyn Stream<Item = ()> + Send>>;
@@ -163,6 +177,7 @@ enum From {
     Request {
         nonce: String,
     },
+    Custody,
     /// `replay_only`: sent only to settle it, its submitter's access taken back there.
     Earlier {
         kind: earlier::Kind,
@@ -178,6 +193,7 @@ impl Incoming {
         &self.request
     }
     /// Whether its answer names the scoped submission's digest (the earlier Kuvo's receipt does).
+    pub fn is_custody(&self) -> bool { matches!(self.from, From::Custody) }
     pub fn wants_digest(&self) -> bool {
         matches!(
             self.from,
@@ -192,6 +208,7 @@ impl Incoming {
 pub struct IncomingRequests {
     handle: Handle,
     events: broadcast::Receiver<Arc<RelayEvent>>,
+    custody_poll: tokio::time::Interval,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -230,6 +247,8 @@ pub enum Failed {
     /// before one did): it may have arrived, and only that computer can say.
     #[error(transparent)]
     Unanswered(Error),
+    #[error("The relay holds this operation while the computer wakes.")]
+    Custody,
 }
 
 /// The answer a request sent waits for.
@@ -322,6 +341,30 @@ impl Handle {
             devices,
             accepted: Arc::new(accepted),
             setup_changes: None,
+            custody: None,
+            rental_peer: None,
+            receive_custody: false,
+        }
+    }
+
+    pub fn with_custody(mut self, custody: Option<Arc<dyn Custody>>, receive: bool,
+        rented: impl Fn(&str, &ComputerKey) -> bool + Send + Sync + 'static) -> Self {
+        self.custody = custody;
+        self.receive_custody = receive;
+        self.rental_peer = Some(Arc::new(rented));
+        self
+    }
+
+    pub async fn hold_if_rental(&self, peer: ComputerKey, request: &Request) -> CustodyStatus {
+        if !matches!(&request.action, Action::Deliver { .. } | Action::Submit { .. }) || request.validate().is_err()
+            || (self.accepted)().id.as_deref() != Some(&request.setup)
+            || self.reader.view().roster.member(&peer).is_none() ||
+            !self.rental_peer.as_ref().is_some_and(|rented| rented(&request.setup, &peer)) {
+            return CustodyStatus::Refused;
+        }
+        match self.custody.as_ref() {
+            Some(custody) => custody.hold(peer, request).await,
+            None => CustodyStatus::Refused,
         }
     }
 
@@ -530,8 +573,32 @@ impl Handle {
         request: Request,
         wait: Duration,
     ) -> Result<Reply, Failed> {
-        let (relay, mut events, host, mails, awaited) =
-            self.outgoing(peer, request).map_err(Failed::Unsent)?;
+        // If a rental is asleep, hand off the already-durable operation before waiting on
+        // a websocket. Even after custody, keep the local operation as tried until owner ack.
+        let rental = self.custody.is_some() && matches!(&request.action, Action::Deliver { .. } | Action::Submit { .. })
+            && self.rental_peer.as_ref().is_some_and(|rented| rented(&request.setup, &peer));
+        let away = rental && self.members().iter().any(|member| member.key == Some(peer) && !member.reachable);
+        if away {
+            match self.hold_if_rental(peer, &request).await {
+                CustodyStatus::Held => return Err(Failed::Custody),
+                CustodyStatus::Unknown => return Err(Failed::Unanswered(Error::Unreachable)),
+                CustodyStatus::Refused => {},
+            }
+        }
+        let held_request = rental.then(|| request.clone());
+        let (relay, mut events, host, mails, awaited) = match self.outgoing(peer, request) {
+            Ok(outgoing) => outgoing,
+            Err(error) => {
+                if !away && let Some(request) = &held_request {
+                    match self.hold_if_rental(peer, request).await {
+                        CustodyStatus::Held => return Err(Failed::Custody),
+                        CustodyStatus::Unknown => return Err(Failed::Unanswered(error)),
+                        CustodyStatus::Refused => {},
+                    }
+                }
+                return Err(Failed::Unsent(error));
+            }
+        };
         let to = host.address;
         // An earlier box assembles multipart requests by stable payload ID,
         // so parts accepted on two tries could form one complete request.
@@ -576,9 +643,15 @@ impl Handle {
                 }
             }
         };
-        tokio::time::timeout(wait, answered)
-            .await
-            .map_err(|_| Failed::Unanswered(Error::Timeout))?
+        let result = tokio::time::timeout(wait, answered).await.unwrap_or(Err(Failed::Unanswered(Error::Timeout)));
+        if result.is_err() && !away && let Some(request) = &held_request {
+            match self.hold_if_rental(peer, request).await {
+                CustodyStatus::Held => return Err(Failed::Custody),
+                CustodyStatus::Unknown => return Err(Failed::Unanswered(Error::Unreachable)),
+                CustodyStatus::Refused => {},
+            }
+        }
+        result
     }
 
     /// What goes to `peer` for `request`, and the answer it waits for: anything that stops it
@@ -674,19 +747,28 @@ impl Handle {
             .as_ref()
             .and_then(RelayHandle::subscribe)
             .ok_or(Error::Offline)?;
-        Ok(IncomingRequests {
-            handle: self.clone(),
-            events,
-        })
+        let mut custody_poll = tokio::time::interval(Duration::from_secs(5));
+        custody_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        Ok(IncomingRequests { handle: self.clone(), events, custody_poll })
     }
 
     pub async fn reply(&self, incoming: &Incoming, reply: Reply) -> Result<(), Error> {
         if !status(reply.status) {
             return Err(Error::Invalid);
         }
+        if incoming.is_custody() {
+            // Only durable owner acceptance releases custody; transient refusals are retried.
+            let settled = (200..300).contains(&reply.status) ||
+                ((400..500).contains(&reply.status) && !matches!(reply.status, 408 | 429));
+            if settled && let Some(custody) = &self.custody {
+                custody.ack(incoming.peer, &incoming.request.operation).await;
+            }
+            return Ok(());
+        }
         let relay = self.relay.as_ref().ok_or(Error::Offline)?;
         let (here, host) = self.address(incoming.peer, &incoming.request.setup)?;
         let nonce = match &incoming.from {
+            From::Custody => unreachable!("handled above"),
             From::Request { nonce } => nonce.clone(),
             From::Earlier { kind, .. } => {
                 // (None while this computer can't say: the earlier Kuvo sends it again.)
@@ -760,7 +842,18 @@ impl Handle {
 impl IncomingRequests {
     pub async fn recv(&mut self) -> Result<Incoming, Error> {
         loop {
-            let event = next(&mut self.events).await?;
+            let event = tokio::select! {
+                event = next(&mut self.events) => event?,
+                _ = self.custody_poll.tick(), if self.handle.receive_custody && self.handle.custody.is_some() => {
+                    if let Some((peer, request)) = self.handle.custody.as_ref().expect("checked").take().await
+                        && request.validate().is_ok() && matches!(&request.action, Action::Deliver { .. } | Action::Submit { .. })
+                        && (self.handle.accepted)().id.as_deref() == Some(&request.setup)
+                        && self.handle.reader.view().roster.member(&peer).is_some() {
+                        return Ok(Incoming { peer, request, from: From::Custody });
+                    }
+                    continue;
+                }
+            };
             let RelayEvent::Mail { key, envelope, .. } = event.as_ref() else {
                 continue;
             };
@@ -825,7 +918,7 @@ fn resolved_replacements(view: &View, setup: &SetupState) -> BTreeMap<ComputerKe
 }
 
 impl Request {
-    fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), Error> {
         let valid = self
             .setup
             .strip_prefix("set_")

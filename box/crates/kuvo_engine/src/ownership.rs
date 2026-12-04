@@ -17,6 +17,8 @@ pub enum Unanswered {
     Refused(Refusal),
     /// It went, and no answer came back: it may be there.
     Lost(Refusal),
+    /// The relay durably accepted the operation, not the owner.
+    Custody,
 }
 
 impl From<Refusal> for Unanswered {
@@ -212,6 +214,10 @@ pub trait SessionOwnership: Send + Sync {
     }
     fn current_pairing(&self, key: &ComputerKey, pairing: &str) -> DeviceAccess;
     fn request(&self, target: ComputerKey, request: OwnedRequest, wait: Duration) -> PeerReply<'_>;
+    /// Only hand off to the relay, never bypass an earlier held operation by sending direct.
+    fn hold(&self, _target: ComputerKey, _request: OwnedRequest) -> PeerReply<'_> {
+        Box::pin(async { Err(Unanswered::Refused(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "Custody unavailable."))) })
+    }
 }
 
 impl crate::Engine {
