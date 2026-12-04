@@ -193,7 +193,7 @@ impl LiveTurn {
                     .into(),
                 prompt: args["prompt"].as_str().map(str::to_owned),
                 agent: args["subagentType"]["kind"].as_str().map(str::to_owned),
-                messages: crate::subagent::Messages::unavailable(&model.provider),
+                messages: crate::subagent::Messages::unavailable(),
                 model,
                 background: false,
             })

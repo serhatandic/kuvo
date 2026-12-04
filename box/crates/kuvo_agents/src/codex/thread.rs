@@ -389,20 +389,12 @@ pub(super) fn child_checkpoints(snapshot: &Value) -> Vec<ChildCheckpoint> {
         .unwrap_or_default()
 }
 
-fn child_messages(direct: Option<bool>, heard: bool) -> crate::subagent::Messages {
+fn child_messages(direct: Option<bool>) -> crate::subagent::Messages {
     if direct == Some(true) {
-        return crate::subagent::Messages::Direct;
+        crate::subagent::Messages::Direct
+    } else {
+        crate::subagent::Messages::unavailable()
     }
-    let note = match (direct, heard) {
-        (Some(false), _) => {
-            "Codex agents of this kind take messages only from the agent that started them."
-        }
-        (_, false) => "Codex hasn't said yet whether this agent takes messages.",
-        _ => {
-            "This Codex doesn't say whether its agents take messages: write to the conversation that started it."
-        }
-    };
-    crate::subagent::Messages::None { note: note.into() }
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct KnownSpawn {
@@ -1909,7 +1901,7 @@ impl Actor {
                 agent: None,
                 model,
                 background: true,
-                messages: child_messages(None, false),
+                messages: child_messages(None),
             })
             .await?;
         active.spawning.retain(|waiting| waiting != &call);
@@ -2124,7 +2116,7 @@ impl Actor {
                 self.link_spawned(native, None, sequence).await?;
                 if let Some(child) = self.children.get(native) {
                     let direct = params["thread"]["canAcceptDirectInput"].as_bool();
-                    child.handle.messages(child_messages(direct, true)).await?;
+                    child.handle.messages(child_messages(direct)).await?;
                     if let Some(mut known) = known_spawn(&self.state, native) {
                         known.direct = direct;
                         if remember_spawn(&mut self.state, native, known)? {

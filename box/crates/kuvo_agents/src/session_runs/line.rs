@@ -605,10 +605,16 @@ impl Service {
             return Err(refused("An edit is already under way."));
         }
         if let Some(header) = self.store.read(session).await? {
-            if let Some(parent) = header.parent().map(str::to_owned) {
+            if let Some(parent) = header.parent().filter(|id| !id.is_empty()).map(str::to_owned) {
                 return self
                     .enqueue_child(state, session, &parent, header.into_fields(), input)
                     .await;
+            }
+            if header.shared_fields().get("metadata")
+                .and_then(|metadata| metadata.pointer("/kuvo/messages/via"))
+                .and_then(Value::as_str) == Some("none")
+            {
+                return Err(refused(&kuvo_store::helper_message_note(None)));
             }
         }
         let id = input.id.clone();
@@ -749,10 +755,14 @@ impl Service {
         let route =
             serde_json::from_value::<Messages>(fields["metadata"]["kuvo"]["messages"].clone())
                 .unwrap_or_else(|_| Messages::None {
-                    note: "This agent can't take messages for its subagents.".into(),
+                    note: kuvo_store::helper_message_note(None),
                 });
         match route {
-            Messages::None { note } => return Err(refused(&note)),
+            Messages::None { .. } => {
+                let parent = self.store.read(parent).await?;
+                let title = parent.as_ref().and_then(|header| header.shared_fields().get("title")).and_then(Value::as_str);
+                return Err(refused(&kuvo_store::helper_message_note(title)));
+            }
             Messages::Direct | Messages::Parent => {}
         }
         if self.store.has_message(session, &input.id).await? {
