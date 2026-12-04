@@ -45,7 +45,10 @@ fn stage() -> StandIn {
         "metadata": { "kuvo": { "parts": { "words": "The profile form has the same bug.\n\nI left it alone.", "mail": { "name": "Check the other forms", "session": "ses_sub" } } } } }));
     // Its message to a session, waiting for the answer; a session it started with a task; its reply.
     add(json!({ "type": "assistant", "id": "a_out", "time": { "created": t(23.5), "completed": t(22.0) }, "agent": "build", "finish": "stop", "content": [
-        { "type": "tool", "id": "c_send", "name": "kuvo-browser_send_message", "title": "Sent a message", "state": { "status": "completed",
+        { "type": "tool", "id": "c_send", "name": "kuvo-browser_send_message", "title": "Sent a message",
+            "sendResult": { "outcome": "sent", "target": "Release helper", "words": "Sent." },
+            "sendReply": { "from": "Release helper", "text": "Both builds are green." },
+            "state": { "status": "completed",
             "input": { "to": "&Release helper (ses_rel)", "wait": true, "text": "Is beta.55 green?" },
             "content": [{ "type": "text", "text": "Release helper answered:\n\nBoth builds are green." }] } },
         { "type": "tool", "id": "c_start", "name": "kuvo-browser_start_session", "title": "Started a session",

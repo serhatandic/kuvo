@@ -3027,6 +3027,8 @@ fn stage_tool_details(stand_in: &StandIn) {
             {
                 "type": "tool", "id": "prt_td_4", "name": "kuvo-browser_schedule_wake_up",
                 "title": "Scheduled a wake-up", "doing": "Scheduling a wake-up",
+                // (When it's due, as its box says it: 19:30 that day, here.)
+                "wakeAt": local_time_today(19, 30),
                 "state": {
                     "status": "completed",
                     "input": {
@@ -3137,6 +3139,7 @@ fn stage_agent_messages(stand_in: &StandIn) {
                 "name": "kuvo-browser_send_message",
                 "title": "Sent a message",
                 "doing": "Sending a message",
+                "sendResult": { "outcome": "sent", "target": "Mira", "words": "Sent." },
                 "state": {
                     "status": "completed",
                     "input": {
@@ -3160,6 +3163,8 @@ fn stage_agent_messages(stand_in: &StandIn) {
                 "name": "kuvo-browser_send_message",
                 "title": "Sent a message",
                 "doing": "Sending a message",
+                "sendResult": { "outcome": "sent", "target": "&Release helper (ses_rel)", "words": "Sent." },
+                "sendReply": { "from": "Release helper", "text": "Both builds are green and notarized. Good to tag when ready." },
                 "state": {
                     "status": "completed",
                     "input": {
@@ -3179,6 +3184,7 @@ fn stage_agent_messages(stand_in: &StandIn) {
                 "name": "kuvo-browser_send_message",
                 "title": "Sent a message",
                 "doing": "Sending a message",
+                "sendResult": { "outcome": "failed", "target": "Build runner", "words": "It wasn't delivered." },
                 "state": {
                     "status": "failed",
                     "input": {
@@ -3195,6 +3201,14 @@ fn stage_agent_messages(stand_in: &StandIn) {
             }
         ]
     }));
+}
+
+/// `hour:minute` on `NOW`'s day where the shots are taken, in milliseconds since the epoch.
+fn local_time_today(hour: i64, minute: i64) -> i64 {
+    let now = (NOW / 1000.0) as i64;
+    let offset = kuvo::pasted::utc_offset(now);
+    let day = (now + offset).div_euclid(86_400) * 86_400;
+    (day + hour * 3600 + minute * 60 - offset) * 1000
 }
 
 fn encode_png(img: image::RgbImage) -> Vec<u8> {
@@ -3579,7 +3593,8 @@ fn stage_old_cards(stand_in: &StandIn) {
         "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "“Rust box 7.1: updates, install” asks something" },
             "news": [{ "session": "ses_limits", "title": "Rust box 7.1: updates, install", "status": "asks", "said": "Run the migration on staging now?\n- Now\n- Wait for the user" }] } } }));
     add(json!({ "type": "assistant", "id": "oc_out", "time": { "created": t(20.0), "completed": t(19.0) }, "agent": "build", "finish": "stop", "content": [
-        { "type": "tool", "id": "oc_sent", "name": "kuvo-browser_send_message", "title": "Sent a message", "doing": "Sending a message", "state": { "status": "completed",
+        { "type": "tool", "id": "oc_sent", "name": "kuvo-browser_send_message", "title": "Sent a message", "doing": "Sending a message",
+            "sendResult": { "outcome": "sent", "target": "Rust box 7.1: updates, install", "words": "Sent." }, "state": { "status": "completed",
             "input": { "to": "ses_limits", "text": "Wait for the user: they run migrations themselves." },
             "content": [{ "type": "text", "text": "Sent to Rust box 7.1: updates, install. Its answer, if it writes one, comes to you as a message." }] } },
         { "type": "tool", "id": "oc_refused", "name": "kuvo-browser_send_message", "title": "Sent a message", "doing": "Sending a message", "state": { "status": "error",
@@ -3618,7 +3633,9 @@ fn stage_message_lines(stand_in: &StandIn) {
         "metadata": { "kuvo": { "parts": { "words": "The profile form has the same bug: `Profile.tsx` calls `reset(profile)` on any error, so a taken username clears it too.\n\nI left it alone; it's yours if you want it in the same fix.", "mail": { "name": "Check the other forms", "session": "ses_sub" } } } } }));
     // Its message to a session, which waited for the answer; and a session it started with a task.
     add(json!({ "type": "assistant", "id": "ml_out", "time": { "created": t(23.5), "completed": t(22.0) }, "agent": "build", "finish": "stop", "content": [
-        { "type": "tool", "id": "ml_send", "name": "kuvo-browser_send_message", "title": "Sent a message", "doing": "Sending a message", "state": { "status": "completed",
+        { "type": "tool", "id": "ml_send", "name": "kuvo-browser_send_message", "title": "Sent a message", "doing": "Sending a message",
+            "sendResult": { "outcome": "sent", "target": "&Release helper (ses_rel)", "words": "Sent." },
+            "sendReply": { "from": "Release helper", "text": "Both builds are green and notarized. Good to tag when ready." }, "state": { "status": "completed",
             "input": { "to": "&Release helper (ses_rel)", "wait": true, "text": "Is beta.55 green on macOS and Linux?" },
             "content": [{ "type": "text", "text": "Release helper answered:\n\nBoth builds are green and notarized. Good to tag when ready." }] } },
         { "type": "tool", "id": "ml_start", "name": "kuvo-browser_start_session", "title": "Started a session", "doing": "Starting a session",

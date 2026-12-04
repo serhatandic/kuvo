@@ -1293,7 +1293,7 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             // (A message refused before anything was sent is no failure: one quiet line, who it
             // was for and the box's words, and nothing to open, never the tool's own reply.)
             let failed = failed && step_failed(&step.content[n]);
-            let mut pres = call_presentation(name, title.as_deref(), doing.as_deref(), state, busy, step.time.created, now);
+            let mut pres = call_presentation(name, title.as_deref(), doing.as_deref(), state, busy, crate::tool_step::Told::of(&step.content[n]), now);
             if let Some(refused) = refused {
                 pres.label = format!("To {} · {}", refused.target, refused.words).into();
                 pres.target = None;
@@ -1509,9 +1509,9 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
     }
     let fold = Fold::Group(key.to_owned());
     let opened = open.contains(&fold);
-    fn call(content: &Content, created: f64) -> Option<Call<'_>> {
+    fn call(content: &Content) -> Option<Call<'_>> {
         match content {
-            Content::Tool { name, state, title, doing, .. } => Some(Call { name, title: title.as_deref(), doing: doing.as_deref(), state, created }),
+            Content::Tool { name, state, title, doing, .. } => Some(Call { name, title: title.as_deref(), doing: doing.as_deref(), state, told: crate::tool_step::Told::of(content) }),
             _ => None,
         }
     }
@@ -1520,7 +1520,7 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
         .iter()
         .enumerate()
         .filter(|(at, (step, n))| rendered_files[*at].is_none() && refused(&step.content[*n]).is_none())
-        .filter_map(|(_, (step, n))| call(&step.content[*n], step.time.created))
+        .filter_map(|(_, (step, n))| call(&step.content[*n]))
         .collect();
     // (While it waits on you, that step shows under the line, and the line sums up the rest.)
     let under_way = calls.iter().rev().find(|call| call_status(call.state).0).filter(|_| waits_at.is_none());
@@ -1534,7 +1534,7 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
     // Under way: what it's doing now, then what it did before it.
     let (label, target, target_mono, rest) = match under_way {
         Some(call) => {
-            let pres = call_presentation(call.name, call.title, call.doing, call.state, true, call.created, now);
+            let pres = call_presentation(call.name, call.title, call.doing, call.state, true, call.told, now);
             let done: Vec<Call> = calls.iter().filter(|each| !call_status(each.state).0).cloned().collect();
             (pres.label, pres.target, pres.target_mono, (!done.is_empty()).then(|| summary(&done)))
         }
@@ -1597,7 +1597,7 @@ struct Call<'a> {
     title: Option<&'a str>,
     doing: Option<&'a str>,
     state: &'a Value,
-    created: f64,
+    told: crate::tool_step::Told<'a>,
 }
 
 /// What a group of tool steps did, in a line: each kind once, in the order it first came, counted
@@ -1805,13 +1805,13 @@ pub fn letters(user: &kuvo_box::messages::UserMessage) -> Vec<Letter> {
 /// session it started, "To <its title>" with its task; or a session whose question it answered,
 /// "To <its title>" with its answer.
 pub fn sent_letters(step: &Step, part: usize) -> Vec<Letter> {
-    let Some(Content::Tool { state, title, started, answered, sent, .. }) = step.content.get(part) else {
+    let Some(content @ Content::Tool { state, started, answered, .. }) = step.content.get(part) else {
         return Vec::new();
     };
     let sent = match (started, answered) {
         (Some(started), _) => crate::tool_step::started_session(started, state),
         (None, Some(answered)) => crate::tool_step::answered_session(answered, state),
-        (None, None) => crate::tool_step::sent_message(title.as_deref(), state, sent.as_ref()),
+        (None, None) => crate::tool_step::sent_message(state, crate::tool_step::Told::of(content)),
     };
     let mut cards = vec![Letter {
         kind: Kind::Sent,
@@ -2221,8 +2221,9 @@ pub fn tool_label(name: &str, state: &Value, busy: bool) -> (IconName, SharedStr
     (icon, if busy { doing } else { done }.into(), target.map(SharedString::from))
 }
 
-/// Full closed-row presentation for any tool step, formatting wake-up times against `created_ms`/`now_ms`.
-fn call_presentation(name: &str, title: Option<&str>, doing: Option<&str>, state: &Value, busy: bool, created_ms: f64, now_ms: f64) -> crate::tool_step::Presentation {
+/// Full closed-row presentation for any tool step, with what its box says of it (`told`), and
+/// wake-up times as they read at `now_ms`.
+fn call_presentation(name: &str, title: Option<&str>, doing: Option<&str>, state: &Value, busy: bool, told: crate::tool_step::Told, now_ms: f64) -> crate::tool_step::Presentation {
     if name == "kuvo-browser_show_file" {
         let path = state.pointer("/input/path").and_then(Value::as_str);
         let icon = match path.map(kuvo_box::shown_files::guess_type) {
@@ -2248,7 +2249,7 @@ fn call_presentation(name: &str, title: Option<&str>, doing: Option<&str>, state
             target_mono: true,
         };
     }
-    if let Some(pres) = crate::tool_step::present(name, title, doing, state, busy, created_ms, now_ms) {
+    if let Some(pres) = crate::tool_step::present(name, title, doing, state, busy, told, now_ms) {
         return pres;
     }
     let (icon, label, target) = tool_label(name, state, busy);
@@ -2259,7 +2260,7 @@ fn call_presentation(name: &str, title: Option<&str>, doing: Option<&str>, state
 /// they did and to what ([`tool_label`]); Kuvo tools and MCP servers in plain human words
 /// ([`crate::tool_step::present`]).
 pub fn call_label(name: &str, title: Option<&str>, doing: Option<&str>, state: &Value, busy: bool) -> (IconName, SharedString, Option<SharedString>) {
-    let pres = call_presentation(name, title, doing, state, busy, 0.0, time::now_ms());
+    let pres = call_presentation(name, title, doing, state, busy, crate::tool_step::Told::default(), time::now_ms());
     (pres.icon, pres.label, pres.target)
 }
 
@@ -2530,7 +2531,7 @@ mod tests {
     }
 
     fn calls(calls: &[(&str, Option<&str>, Value)]) -> String {
-        let calls: Vec<Call> = calls.iter().map(|(name, title, state)| Call { name, title: *title, doing: None, state, created: 0.0 }).collect();
+        let calls: Vec<Call> = calls.iter().map(|(name, title, state)| Call { name, title: *title, doing: None, state, told: crate::tool_step::Told::default() }).collect();
         summary(&calls)
     }
 
@@ -2669,18 +2670,22 @@ mod tests {
                 { "type": "user", "id": "u_in", "time": { "created": 1 }, "text": "[From &Check the other forms] Same bug here.", "metadata": { "kuvo": { "parts": { "words": "Same bug here.", "mail": { "name": "&Check the other forms", "session": "ses_sub" } } } } },
                 step("a1", 2.0, json!([
                     tool_part("t0", "read", "completed", json!({ "filePath": "/p/a.ts" })),
-                    { "type": "tool", "id": "t1", "name": "kuvo-browser_send_message", "title": "Sent a message", "state": {
+                    { "type": "tool", "id": "t1", "name": "kuvo-browser_send_message", "title": "Sent a message",
+                      "sendResult": { "outcome": "sent", "target": "Mira", "words": "Sent." }, "state": {
                         "status": "completed",
                         "input": { "to": "ses_mira", "wait": false, "text": "Taking a look now." },
                         "content": [{ "type": "text", "text": "Sent to Mira. Its answer, if it writes one, comes to you as a message." }]
                     }},
                     tool_part("t2", "shell", "completed", json!({ "command": "cargo test" })),
-                    { "type": "tool", "id": "t3", "name": "kuvo-browser_send_message", "title": "Sent a message", "state": {
+                    { "type": "tool", "id": "t3", "name": "kuvo-browser_send_message", "title": "Sent a message",
+                      "sendResult": { "outcome": "sent", "target": "&Release helper (ses_rel)", "words": "Sent." },
+                      "sendReply": { "from": "Release helper", "text": "Green on macOS and Linux." }, "state": {
                         "status": "completed",
                         "input": { "to": "&Release helper (ses_rel)", "wait": true, "text": "Is beta.35 green?" },
                         "content": [{ "type": "text", "text": "Release helper answered:\n\nGreen on macOS and Linux." }]
                     }},
-                    { "type": "tool", "id": "t4", "name": "kuvo-browser_send_message", "title": "Sent a message", "state": {
+                    { "type": "tool", "id": "t4", "name": "kuvo-browser_send_message", "title": "Sent a message",
+                      "sendResult": { "outcome": "failed", "target": "Build runner", "words": "It wasn't delivered." }, "state": {
                         "status": "failed",
                         "input": { "to": "ses_build", "wait": false, "text": "Run notarized build." },
                         "error": "Error: Build runner can't be reached now. Try again later."
@@ -2725,7 +2730,7 @@ mod tests {
         let cards3 = sent_letters(step, *part);
         assert_eq!(cards3.len(), 1);
         assert_eq!(cards3[0].from, "Build runner");
-        assert_eq!(cards3[0].error.as_deref(), Some("Build runner can't be reached now. Try again later."));
+        assert_eq!(cards3[0].error.as_deref(), Some("It wasn't delivered."));
 
         assert!(matches!(&rows[6], Entry::Words { .. }));
     }

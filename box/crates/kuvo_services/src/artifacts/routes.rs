@@ -35,7 +35,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     changes::changes,
-    kinds::{Kind, is_prose, is_text, matches_output_kind},
+    kinds::{Kind, is_prose, is_text, matches_output_kind, shelf_of},
     policy::NoCopy,
     store::{
         Artifact, ArtifactHeader, ArtifactStore, PinBy, Scope, StoreError, Summary, Version,
@@ -788,8 +788,8 @@ async fn build_setup_outputs(handle: &ArtifactHandle, peers: Option<&dyn Outputs
             let ord = order_of(row, id, shown.kind);
             rows.push((ord.clone(), json!({
                 "id": ord.2, "artifactId": row.id, "path": row.path, "name": row.name,
-                "kind": row.kind, "type": row.mime, "gone": row.gone, "updated": row.updated,
-                "pinned": row.pinned, "latest": row.latest, "computer": computer, "away": false,
+                "kind": row.kind, "shelf": shelf_of(row.kind, &row.name), "type": row.mime, "gone": row.gone,
+                "updated": row.updated, "pinned": row.pinned, "latest": row.latest, "computer": computer, "away": false,
             })));
         }
     };

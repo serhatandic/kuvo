@@ -18,6 +18,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Large Work Queues no longer rewrite the whole item file to save or copy one change. Existing queues upgrade automatically after the release is confirmed.
 - Custom Auto model lists are gone. Conversations that used one now use the coding agent’s default model.
 
+- When a computer no longer has a sent draft’s receipt, the warning names that computer (“This Mac no longer has this draft’s receipt…”) instead of saying “the Box”.
 - An integration’s sheet shows each computer and where its sign-in stands, with Sign In, Try Again and Sign Out on each row and Sign In on All going through your computers one after another, skipping any that are away or need an update. A computer that comes back asks to be signed in, with Later to leave it. A link of your own is named as the server names itself, shows its host and icon, can be renamed, and is removed from this computer only or from all.
 - Agents keep working even when a computer reconnects after a long stream of output: the saved replay buffer stays bounded, and a conversation shows a notice if some earlier output cannot be recovered. Older held agents are renewed when their work is done.
 

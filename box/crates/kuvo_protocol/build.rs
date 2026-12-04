@@ -143,6 +143,18 @@ fn extend_outputs(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 name: name.into(), optional: true, shape: serde_json::from_str(r#""number""#)?,
             });
         }
+        // Each output's shelf (`images`, `data`, `code`, `docs`): the Rust box files it.
+        let field = fields.0.to_mut().iter_mut().find(|field| field.name == "artifacts")
+            .ok_or("The exported Outputs shape has changed")?;
+        let Child::Owned(list) = &mut field.shape else { return Err("The exported Outputs shape has changed".into()) };
+        let Shape::Compound(Compound::List(Child::Owned(item))) = list.as_mut()
+            else { return Err("The exported Outputs shape has changed".into()) };
+        let Shape::Compound(Compound::Object(row)) = item.as_mut()
+            else { return Err("The exported Outputs shape has changed".into()) };
+        row.0.to_mut().push(shape::Field {
+            name: "shelf".into(), optional: true,
+            shape: serde_json::from_str(r#"{"oneOf":[{"literal":"images"},{"literal":"data"},{"literal":"code"},{"literal":"docs"}]}"#)?,
+        });
     }
     Ok(())
 }
