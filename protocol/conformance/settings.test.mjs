@@ -204,7 +204,8 @@ test("Add a Provider lists the same providers on two computers with different ke
   const pin = JSON.parse(readFileSync(new URL("../../box/src/shared/engine-pin.json", import.meta.url), "utf8"));
   const openai = { id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] };
   const opencode = { id: "opencode", name: "OpenCode Zen", methods: [{ type: "key" }], connections: [] };
-  const live = [openai, opencode];
+  const go = { id: "opencode-go", name: "OpenCode Go", methods: [{ type: "key" }], connections: [] };
+  const live = [openai, opencode, go];
   const boxes = [await computer("Studio"), await computer("Lab")];
   for (const [i, box] of boxes.entries()) {
     // Forward OpenCode's launched server to this computer's HTTP stand-in.
@@ -267,10 +268,52 @@ http.createServer((req, res) => {
     }));
     assert.deepEqual(rows[0], rows[1], "Both computers offer the same provider rows");
     assert.deepEqual(rows[0].map(row => [row.id, row.actions.map(action => action.id)]),
-      [["openai", ["signIn"]], ["opencode", ["signIn"]]]);
+      [["openai", ["signIn"]], ["opencode", ["signIn"]], ["opencode-go", ["signIn"]]]);
     for (const box of boxes) {
       assert.ok(box.engine.asked.some(request => request.path === "/api/integration"), "Accounts reads the live integration list");
     }
+
+    // OpenCode 2.4 can answer its health probe before loading integrations.
+    // The selected provider can temporarily disappear across a server restart.
+    const retryBox = boxes[1];
+    retryBox.engine.integrations = [];
+    let firstLookup, load;
+    const lookup = new Promise(resolve => { firstLookup = resolve; });
+    const loaded = new Promise(resolve => { load = resolve; });
+    retryBox.engine.holdIntegrationRead = { entered: firstLookup, finish: loaded };
+    const ways = retryBox.ask("GET", "kuvo/sign-in/methods?integration=opencode-go");
+    await lookup;
+    load();
+    // The stand-in captured the old list before the gate; the next read will see this one.
+    retryBox.engine.integrations = live;
+    const methods = await ways;
+    assert.equal(methods.status, 200, methods.text);
+    assert.ok(methods.json.methods.some(method => method.type === "key"));
+    retryBox.engine.integrations = { invalid: true };
+    const failedWays = await retryBox.ask("GET", "kuvo/sign-in/methods?integration=opencode-go");
+    assert.equal(failedWays.status, 502, failedWays.text);
+    assert.equal(failedWays.json.message, "The accounts couldn’t be read. Try again.");
+    retryBox.engine.integrations = live;
+    const retriedWays = await retryBox.ask("GET", "kuvo/sign-in/methods?integration=opencode-go");
+    assert.equal(retriedWays.status, 200, retriedWays.text);
+    assert.ok(retriedWays.json.methods.some(method => method.type === "key"));
+    const stalled = new Promise(resolve => { firstLookup = resolve; });
+    const releaseStalled = new Promise(resolve => { load = resolve; });
+    retryBox.engine.holdIntegrationRead = { entered: firstLookup, finish: releaseStalled };
+    const refusedLookup = retryBox.ask("GET", "kuvo/sign-in/methods?integration=opencode-go", undefined, {}, 30000);
+    try {
+      await stalled;
+      const late = await refusedLookup;
+      // The transport can give up before the enclosing route deadline. In either
+      // case the sheet must receive a server failure, not wait for its reply forever.
+      assert.ok(late.status >= 500 && late.status < 600, late.text);
+      assert.match(late.json.message, /Try again/);
+    } finally {
+      load();
+    }
+    const afterTimeout = await retryBox.ask("GET", "kuvo/sign-in/methods?integration=opencode-go");
+    assert.equal(afterTimeout.status, 200, afterTimeout.text);
+
 
     // Hold the next discovery. The response must say it's reading, never invent rows from
     // the model cache. Once released, a failed answer must also leave the list out.
@@ -311,9 +354,10 @@ http.createServer((req, res) => {
       box.engine.integrationAction = (route, body) => {
         assert.equal(route, "/api/integration/openai/connect/key");
         assert.equal(body.key, "fixture-key");
-        box.engine.integrations = [{ ...openai, connections: [{ type: "credential", id: "fixture", method: "key" }] }, opencode];
+        box.engine.integrations = [{ ...openai, connections: [{ type: "credential", id: "fixture", method: "key" }] }, opencode, go];
         return { data: {} };
       };
+      box.engine.integrationActionNotReady = true;
       const added = await box.ask("POST", "kuvo/sign-in/action?integration=openai", { action: "addKey", key: "fixture-key" });
       assert.equal(added.status, 200, added.text);
     } finally {

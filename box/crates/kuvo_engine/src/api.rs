@@ -175,7 +175,17 @@ impl Engine {
         if !self.opencode_installed() {
             return Ok(Vec::new());
         }
+        self.discover_own_provider_keys(false).await;
         let mut answer = self.call_started(Method::GET, "api/integration", None, WAIT).await?;
+        // In newer OpenCode the listener can be ready before its provider plugins.
+        // An empty integration list isn't a useful answer from an installed engine.
+        if answer["data"].as_array().is_some_and(Vec::is_empty) {
+            let until = tokio::time::Instant::now() + Duration::from_secs(3);
+            while answer["data"].as_array().is_some_and(Vec::is_empty) && tokio::time::Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                answer = self.call_started(Method::GET, "api/integration", None, WAIT).await?;
+            }
+        }
         match answer["data"].take() {
             Value::Array(accounts) => Ok(accounts),
             _ => Err(Refusal::new(StatusCode::BAD_GATEWAY, "The accounts couldn’t be read. Try again.")),
@@ -191,15 +201,38 @@ impl Engine {
         body: Option<&Value>,
         wait: Duration,
     ) -> Result<Value, Refusal> {
-        let lease = self.opencode(Demand::Start).await.ok_or_else(|| {
-            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode didn't start: try again.")
-        })?;
-        self.call_raw(&lease, method, path, body, wait)
-            .await
-            .map_err(|error| match error {
-                Error::Status(status, message) => Refusal::new(status, message),
-                other => Refusal::new(StatusCode::BAD_GATEWAY, other.to_string()),
-            })
+        tokio::time::timeout(wait, async {
+            let _mutation = if method != Method::GET && path.starts_with("api/integration/") {
+                Some(self.turn("provider-credentials").await)
+            } else {
+                None
+            };
+            // Let a slow startup finish even if this request reaches its deadline.
+            // Retrying can then use the same server instead of cancelling each cold start.
+            let engine = self.clone();
+            let start = tokio::spawn(async move { engine.opencode(Demand::Start).await });
+            let lease = start.await.ok().flatten().ok_or_else(|| {
+                Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode didn't start: try again.")
+            })?;
+            let key = method == Method::POST && path.starts_with("api/integration/") && path.ends_with("/connect/key");
+            let mut until = None;
+            loop {
+                let answer = self.call_raw(&lease, method.clone(), path, body, wait).await;
+                // The sign-in sheet may have been open long enough for OpenCode to stop.
+                // Retry only a definite not-found, never an ambiguous credential write.
+                if key && matches!(&answer, Err(error) if error.missing()) {
+                    let until = *until.get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_secs(3));
+                    if tokio::time::Instant::now() < until {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        continue;
+                    }
+                }
+                return answer.map_err(|error| match error {
+                    Error::Status(status, message) => Refusal::new(status, message),
+                    other => Refusal::new(StatusCode::BAD_GATEWAY, other.to_string()),
+                });
+            }
+        }).await.map_err(|_| Refusal::new(StatusCode::GATEWAY_TIMEOUT, "OpenCode didn't answer in time. Try again."))?
     }
 
     /// A page may observe an engine without starting it or renewing its idle lifetime.

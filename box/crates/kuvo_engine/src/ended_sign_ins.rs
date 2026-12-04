@@ -141,6 +141,7 @@ impl Engine {
     /// Disconnect a provider: remove only the credentials for that plan. A change you asked for,
     /// so OpenCode starts for it where it has stopped since its plans were read.
     pub async fn forget_plan(&self, provider: &str) -> Result<(), Refusal> {
+        let _turn = self.turn("provider-credentials").await;
         let lease = self
             .opencode(Demand::Start)
             .await
@@ -155,6 +156,7 @@ impl Engine {
         {
             return Err(Refusal::json(StatusCode::NOT_FOUND, json!({})));
         }
+        self.suppress_own_provider_key(provider).await?;
         self.ended_sign_ins().await?;
         let mut refused = 0;
         for credential in credentials
