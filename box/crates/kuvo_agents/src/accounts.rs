@@ -98,7 +98,8 @@ impl Provider {
     /// The agent a model's provider runs on: a coding agent's own, else OpenCode's (its providers
     /// are OpenCode's own, `opencode-go`, `anthropic`…: it has one account).
     pub fn of_model(provider: &str) -> Option<Self> {
-        if provider == crate::custom_auto::PROVIDER {
+        // Never interpret a removed automatic selection as an OpenCode provider.
+        if provider == "auto" {
             return None;
         }
         Self::parse(provider)
@@ -115,13 +116,9 @@ impl Provider {
             })
     }
 
-    /// The model selection's stored conversation kind, including Custom Auto.
+    /// The model selection's stored conversation kind.
     pub fn model_kind(provider: &str) -> Option<&'static str> {
-        if provider == crate::custom_auto::PROVIDER {
-            Some(crate::custom_auto::PROVIDER)
-        } else {
-            Self::of_model(provider).map(|provider| provider.kind.name())
-        }
+        Self::of_model(provider).map(|provider| provider.kind.name())
     }
 
     /// Older records' names for the coding agents' providers (before `claude-code`, `codex-cli`

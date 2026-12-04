@@ -523,7 +523,7 @@ pub struct Conversation {
     pub away: Option<Away>,
     /// Whether an earlier page has been read (the way back is then its own, not the newest's).
     paged: bool,
-    /// How many times the box's accounts, models, settings or Custom Auto's lists (or this
+    /// How many times the box's accounts, models, or settings (or this
     /// conversation's model) were heard to change: a client reads the conversation's model again
     /// as it goes up (PROTOCOL.md, "A session's model").
     pub models_changed: u64,
@@ -578,9 +578,9 @@ impl ReadParts {
     }
 }
 
-/// The events that say the box's accounts, models, settings or Custom Auto's lists changed
+/// The events that say the box's accounts, models, or settings changed
 /// (PROTOCOL.md, "A session's model").
-pub const MODELS_CHANGED: &[&str] = &["server.connected", "credential.updated", "credential.switched", "integration.updated", "model.updated", "provider.updated", "config.updated", "kuvo.auto.updated"];
+pub const MODELS_CHANGED: &[&str] = &["server.connected", "credential.updated", "credential.switched", "integration.updated", "model.updated", "provider.updated", "config.updated"];
 
 /// What an event asks of what's shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -659,7 +659,7 @@ impl Conversation {
     /// come; anything else this conversation's is left to a read.
     pub fn apply(&mut self, event: &Value) -> Applied {
         let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
-        // The box's accounts, models, settings or Custom Auto's lists changed: the conversation's
+        // The box's accounts, models, or settings changed: the conversation's
         // model is to be read again.
         if MODELS_CHANGED.contains(&kind) {
             self.models_changed += 1;

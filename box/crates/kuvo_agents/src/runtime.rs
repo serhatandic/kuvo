@@ -67,7 +67,6 @@ pub struct Runtime {
     accounts: Accounts,
     holders: Directory,
     sessions: SessionStore,
-    auto: crate::custom_auto::Store,
 }
 
 #[derive(Debug)]
@@ -88,12 +87,7 @@ impl Runtime {
             accounts: Accounts::for_home(home),
             holders: Directory::for_home(home),
             sessions: SessionStore::new(home.root().join("agents/sessions")),
-            auto: crate::custom_auto::Store::new(home.root()),
         }
-    }
-
-    pub(crate) fn auto(&self) -> &crate::custom_auto::Store {
-        &self.auto
     }
 
     pub fn accounts(&self) -> &Accounts {

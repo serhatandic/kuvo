@@ -561,7 +561,6 @@ fn input(id: &str, kind: TurnKind) -> TurnInput {
         instructions: "Fixture instructions".into(),
         permissions: PermissionMode::AskFirst,
         plan: false,
-        auto: false,
         start_cancel: Default::default(),
     }
 }

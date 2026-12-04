@@ -44,6 +44,8 @@ pub(crate) struct Projection {
     /// A recovered turn's rows as an earlier resident wrote them. Its
     /// replay writes them again, by the same IDs.
     prior: BTreeMap<String, Value>,
+    /// Earlier native attempts in an old recovered turn are not replayed.
+    replay_from: u64,
     /// What this turn used and cost, added to the session's as it ends.
     spent: Usage,
     /// A summary you asked for: its row (the turn's own ID) says how it went,
@@ -52,8 +54,6 @@ pub(crate) struct Projection {
     own: bool,
     summary_started: Option<u64>,
     snapshots: Option<crate::session_store::TurnSnapshots>,
-    /// The first saved step of this actual model's Auto attempt.
-    attempt_from: Option<usize>,
     limits: Arc<dyn PlanLimits>,
     /// Where what's written is told, and what waits for its write to be told.
     tell: Option<Tell>,
@@ -115,12 +115,27 @@ impl Projection {
         shown: Option<&Prompt>,
         note: Option<crate::inbox::RowDetails>,
     ) -> io::Result<Self> {
+        Self::start_at(store, session, agent, input, shown, note, 0).await
+    }
+
+    pub(crate) async fn start_at(
+        store: SessionStore,
+        session: String,
+        agent: String,
+        input: &TurnInput,
+        shown: Option<&Prompt>,
+        note: Option<crate::inbox::RowDetails>,
+        replay_from: u64,
+    ) -> io::Result<Self> {
         let prior = if matches!(input.kind, TurnKind::Recover { .. }) {
-            store
-                .turn_messages(&session, row_prefix(&input.id))
-                .await?
+            let prefix = row_prefix(&input.id);
+            store.turn_messages(&session, prefix.clone()).await?
                 .into_iter()
-                .filter_map(|row| Some((row["id"].as_str()?.to_owned(), row)))
+                .filter_map(|row| {
+                    let id = row["id"].as_str()?.to_owned();
+                    let before = id.strip_prefix(&prefix)?.parse::<u64>().ok().is_some_and(|index| index <= replay_from);
+                    (!before || replay_from == 0).then(|| (id, row))
+                })
                 .collect()
         } else {
             BTreeMap::new()
@@ -131,7 +146,7 @@ impl Projection {
             turn: input.id.clone(),
             agent,
             model: input.model.clone(),
-            next: 0,
+            next: replay_from,
             current: None,
             steps: Vec::new(),
             calls: BTreeMap::new(),
@@ -139,12 +154,12 @@ impl Projection {
             just_compacted: false,
             last_notice: None,
             prior,
+            replay_from,
             spent: Usage::default(),
             summary: false,
             own: matches!(input.kind, TurnKind::AgentStarted),
             summary_started: None,
             snapshots: None,
-            attempt_from: None,
             limits: Arc::new(Unheard),
             tell: None,
             told: Vec::new(),
@@ -201,90 +216,6 @@ impl Projection {
             projection.write(vec![row]).await?;
         }
         Ok(projection)
-    }
-
-    pub(crate) fn auto(&mut self) {
-        self.attempt_from = Some(self.steps.len());
-    }
-    pub(crate) fn auto_recovered(&mut self) {
-        self.attempt_from = Some(
-            self.steps
-                .iter()
-                .rposition(|step| {
-                    step.model.provider != self.model.provider || step.model.id != self.model.id
-                })
-                .map_or(0, |at| at + 1),
-        );
-    }
-    pub(crate) fn next_model(&mut self, model: ModelRef) {
-        self.model = model;
-        self.calls.clear();
-        self.attempt_from = Some(self.steps.len());
-    }
-    fn worked(&self) -> Option<bool> {
-        self.attempt_from.map(|from| {
-            self.steps[from..].iter().any(|step| {
-                step.parts.iter().any(|part| match part {
-                    Part::Text {
-                        kind: TextKind::Text,
-                        text,
-                        ..
-                    } => !text.trim().is_empty(),
-                    Part::Tool { .. } => true,
-                    _ => false,
-                })
-            })
-        })
-    }
-    pub(crate) async fn notice(&mut self, text: String) -> io::Result<()> {
-        self.apply(&EventEnvelope {
-            position: None,
-            delivery: crate::session::Delivery::Live,
-            event: TurnEvent::Notice(text),
-        })
-        .await
-    }
-    pub(crate) async fn finish(&mut self, result: TurnResult) -> io::Result<()> {
-        self.apply(&EventEnvelope {
-            position: None,
-            delivery: crate::session::Delivery::Live,
-            event: TurnEvent::Finished(result),
-        })
-        .await
-    }
-    /// A maker stopped during Auto. Keep its partial steps and what it saw, but not an idle row,
-    /// a second user row, or a second repository snapshot. The next maker continues this writer.
-    pub(crate) async fn finish_attempt(&mut self, result: &TurnResult) -> io::Result<()> {
-        let error = match &result.outcome {
-            Outcome::Failed(error) => Some(error.clone()),
-            _ => None,
-        };
-        let mut rows = self
-            .finish_compaction(false)
-            .into_iter()
-            .collect::<Vec<_>>();
-        rows.extend(self.finish_step(None, None, error));
-        rows.extend(self.stop_tools_as("aborted", "Stopped: going on with another model."));
-        let last = if self.next == 0 {
-            self.turn.clone()
-        } else {
-            format!("{}{}", row_prefix(&self.turn), self.next)
-        };
-        self.store
-            .note_seen(
-                &self.session,
-                &self.model.provider,
-                &self.turn,
-                &last,
-                result,
-                self.worked(),
-            )
-            .await?;
-        self.write(rows).await?;
-        if result.took_prompt {
-            self.settle_start().await;
-        }
-        Ok(())
     }
 
     /// When what streamed since the last save is due to be saved, if anything waits.
@@ -797,8 +728,9 @@ pub(crate) async fn record_failed_start(
     shown: Option<&Prompt>,
     note: Option<crate::inbox::RowDetails>,
     error: &io::Error,
+    replay_from: u64,
 ) -> io::Result<()> {
-    let mut projection = Projection::start(store, session, agent, input, shown, note).await?;
+    let mut projection = Projection::start_at(store, session, agent, input, shown, note, replay_from).await?;
     projection.abandon(error).await
 }
 
@@ -919,7 +851,9 @@ impl TurnWriter for Projection {
                         &self.turn,
                         last,
                         result,
-                        self.worked(),
+                        (self.replay_from > 0)
+                            .then(|| format!("{}{}", row_prefix(&self.turn), self.replay_from))
+                            .as_deref(),
                     )
                     .await?;
             }
@@ -968,7 +902,7 @@ impl Projection {
     /// A recovered turn never taken up: what was shown of it stays, closed as
     /// a crash leaves it, and its end follows.
     async fn close_prior(&mut self) -> io::Result<()> {
-        if self.next == 0 && !self.prior.is_empty() {
+        if self.next == self.replay_from && !self.prior.is_empty() {
             let mut rows = self.prior.values().cloned().collect::<Vec<_>>();
             let closed = close_rows(&mut rows);
             self.write(closed).await?;
@@ -1405,7 +1339,6 @@ mod tests {
             instructions: String::new(),
             permissions: PermissionMode::AskFirst,
             plan: false,
-            auto: false,
             start_cancel: Default::default(),
         };
         let told = Arc::new(Mutex::new(Vec::new()));
@@ -1467,7 +1400,6 @@ mod tests {
             instructions: String::new(),
             permissions: PermissionMode::AskFirst,
             plan: false,
-            auto: false,
             start_cancel: Default::default(),
         };
         let deltas = Arc::new(Mutex::new(0usize));
@@ -1514,7 +1446,6 @@ mod tests {
             instructions: String::new(),
             permissions: PermissionMode::AskFirst,
             plan: false,
-            auto: false,
             start_cancel: Default::default(),
         }
     }

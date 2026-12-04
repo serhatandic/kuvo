@@ -57,7 +57,7 @@ impl SessionStore {
             )?;
             let agent = read_agent(folder)?;
             let mut kept = Map::new();
-            for key in ["kuvoInstructions", "autoHeld"] {
+            for key in ["kuvoInstructions"] {
                 if let Some(value) = agent.get(key) { kept.insert(key.into(), value.clone()); }
             }
             if !kept.is_empty() {

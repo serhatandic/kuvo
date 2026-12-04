@@ -19,14 +19,13 @@ const SETTLE: Duration = Duration::from_millis(300);
 pub(crate) async fn follow(
     mut roster: watch::Receiver<Arc<Roster>>,
     feed: Feed,
-    auto: crate::custom_auto::Store,
 ) {
     loop {
         let mut accounts = JoinSet::new();
         for entry in roster.borrow_and_update().all() {
             let files = entry.agent.sign_in_files();
             if !files.is_empty() {
-                accounts.spawn(account(entry.clone(), files, feed.clone(), auto.clone()));
+                accounts.spawn(account(entry.clone(), files, feed.clone()));
             }
         }
         if roster.changed().await.is_err() {
@@ -61,14 +60,11 @@ async fn account(
     entry: Entry,
     files: Vec<std::path::PathBuf>,
     feed: Feed,
-    auto: crate::custom_auto::Store,
 ) {
     let mut watched = FileSet::new(WatchHub::default());
     watched.set_files(files);
     let provider = entry.account.provider();
     let initial = entry.status(false).await.ok();
-    auto.observe_sign_in(&provider, initial.clone(), false, &feed)
-        .await;
     let mut seen = initial.and_then(Seen::of);
     loop {
         watched.changed().await;
@@ -88,7 +84,6 @@ async fn account(
                 entry.account.provider()
             );
         }
-        auto.observe_sign_in(&provider, status, false, &feed).await;
         feed.account_changed(&provider);
     }
 }

@@ -349,52 +349,6 @@ fn saw_prompt(folder: &Path, seen: &str, prompt: &str) -> io::Result<bool> {
 }
 
 impl SessionStore {
-    pub(crate) async fn auto_held(&self, id: &str) -> io::Result<Vec<String>> {
-        Ok(self
-            .mutate_existing_with(id, |folder| {
-                let agent = read_agent(folder)?;
-                Ok(agent
-                    .get("autoHeld")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect())
-            })
-            .await?
-            .unwrap_or_default())
-    }
-    /// A different explicit model clears the previous Auto reset notice. No write when unchanged.
-    pub(crate) async fn keep_auto_held(
-        &self,
-        id: &str,
-        held: Option<Vec<String>>,
-    ) -> io::Result<()> {
-        self.mutate_existing_with(id, move |folder| {
-            let mut agent = read_agent(folder)?;
-            let changed = if let Some(held) = held {
-                let held = json!(held);
-                if agent.get("autoHeld") == Some(&held) {
-                    false
-                } else {
-                    agent.insert("autoHeld".into(), held);
-                    true
-                }
-            } else {
-                agent.remove("autoHeld").is_some()
-            };
-            if changed {
-                files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
-            }
-            Ok(())
-        })
-        .await?;
-        Ok(())
-    }
-}
-
-impl SessionStore {
     pub(crate) async fn handover(
         &self,
         id: &str,
@@ -511,13 +465,14 @@ impl SessionStore {
         turn: &str,
         final_row: &str,
         result: &TurnResult,
-        worked_in_attempt: Option<bool>,
+        replay_from: Option<&str>,
     ) -> io::Result<()> {
         let provider = Provider::slot(provider);
         let session = id.to_owned();
         let turn = turn.to_owned();
         let final_row = final_row.to_owned();
         let result = result.clone();
+        let replay_from = replay_from.map(str::to_owned);
         self.mutate_existing_with(id, move |folder| {
             let header = read_header(folder, &session)?.ok_or(io::ErrorKind::NotFound)?;
             let mut agent = read_agent(folder)?;
@@ -535,15 +490,20 @@ impl SessionStore {
                 Some(final_row.clone())
             } else {
                 let rows = after(folder, Some(&turn))?;
-                let worked = worked_in_attempt.unwrap_or_else(|| {
-                    rows.iter().any(|row| {
-                        row["type"] == "assistant"
-                            && list(&row["content"]).any(|part| {
-                                part["type"] == "tool"
-                                    || (part["type"] == "text"
-                                        && !text(&part["text"]).trim().is_empty())
-                            })
+                let start = replay_from
+                    .as_ref()
+                    .and_then(|id| {
+                        rows.iter()
+                            .position(|row| row["id"].as_str() == Some(id.as_str()))
                     })
+                    .map_or(0, |at| at + 1);
+                let worked = rows[start..].iter().any(|row| {
+                    row["type"] == "assistant"
+                        && list(&row["content"]).any(|part| {
+                            part["type"] == "tool"
+                                || (part["type"] == "text"
+                                    && !text(&part["text"]).trim().is_empty())
+                        })
                 });
                 if failed && !result.took_prompt && !worked {
                     return Ok(());

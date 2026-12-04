@@ -12,6 +12,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Open conversations and their side panels keep their connection to the right computer when its connection changes, without needing to open the conversation again.
 - Large Work Queues no longer rewrite the whole item file to save or copy one change. Existing queues upgrade automatically after the release is confirmed.
+- Custom Auto model lists are gone. Conversations that used one now use the coding agent’s default model.
 
 - An integration’s sheet shows each computer and where its sign-in stands, with Sign In, Try Again and Sign Out on each row and Sign In on All going through your computers one after another, skipping any that are away or need an update. A computer that comes back asks to be signed in, with Later to leave it. A link of your own is named as the server names itself, shows its host and icon, can be renamed, and is removed from this computer only or from all.
 - Agents keep working even when a computer reconnects after a long stream of output: the saved replay buffer stays bounded, and a conversation shows a notice if some earlier output cannot be recovered. Older held agents are renewed when their work is done.
@@ -192,11 +193,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Marketplace checks a command even when its suggested name is taken, supplies the filtered counts and Add Integration action, and shows only the safe web address of custom links.
 - Add Integration shows where a command runs even when its name is taken, and says so under the name; your own links show their web address in the list.
 
-- After you sign an agent account in again, Custom Auto tries it again at once instead of waiting for the held reset time.
 - Changing the main computer distinguishes a slow reply from this computer being disconnected. Unreadable legacy settings files give plain words instead of raw errors.
 
 - Refreshing coding-agent accounts and restarting Kuvo finds coding agents you added to your login shell’s PATH.
-- After you sign an agent account in again, Custom Auto tries it again at once instead of waiting for the held reset time, even if you did not have Settings open. Its page refreshes when those holds clear.
 - Cancelling a sign-in also stops it if the account was removed in the meantime.
 - A coding agent's model that's no longer offered is named by its name, not its id, in the composer and on the model button.
 - Use a Reset says to try again later while the maker is turning requests away, instead of offering a reset that might not go through; Always Allow shows as the computer with the account's sign-in has it.
@@ -208,7 +207,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - The Move menu greys out every computer with the reason when a group chat can't be read, instead of failing; a move asked while this computer is offline says to try again once it's back online.
 - A failed or waiting attempt to add a computer over SSH can be stopped or answered even when this computer can't add another.
 - Settings › Storage has Show in Finder for Kuvo's folder and for worktrees kept outside it, on the Mac you're using.
-- The model choices in Settings › Agents and Custom Auto list models that came since they were last read.
+- The model choices in Settings › Agents list models that came since they were last read.
 - Bots are told again when a personality they have changes.
 - Marketplace never restores a skill under a name another tool's skill already has, and never edits a skill that came from GitHub.
 - The built-in browser checks for Chrome Stable updates automatically and switches between browsing tasks.
@@ -366,7 +365,6 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Settings › Updates shows one version.
 - Settings › Accounts no longer has Open Insights, nor a note about Devin.
 - Settings › Permissions picks the mode new sessions start in on its first row; Full Access is offered there once you've confirmed it in a conversation.
-- Custom Auto in Settings is one card: each list with its models in order, then New List.
 - Settings › Agents lists only the Claude Code agents not imported yet.
 - Settings › Advanced no longer lists the engine's opencode.json as your settings file.
 - Settings › Accounts lists a coding agent's second account right under its first, instead of at the end.
@@ -573,7 +571,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Rust computers show Archived Sessions from other computers with the owner’s confirmation and follow their changes. Opening Settings does not start OpenCode.
 
-- Rust computers keep Agents, Vault and Custom Auto list settings, and carry older Git preferences into their own settings.
+- Rust computers keep Agents and Vault settings, and carry older Git preferences into their own settings.
 
 - Rust computers serve Settings pages and keep individual changes with their own revisions. New conversations start in Ask First when no supported mode has been chosen.
 - Rust computers keep usage notice settings and use accepted Claude Code and Codex turn readings for the menu rings and in-app usage warnings.
@@ -1012,7 +1010,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When the engine on your Mac keeps stopping, Kuvo Code says when it will try again, rather than that it's starting.
 - The desktop app's composer has the mode menu (**Ask First**, **Accept Edits**, **Auto**, **Full Access**; Full Access asks once on each computer the first time you pick it) and, for a new session in a project, **Local** or **Worktree**. Over the composer, bars list what runs that the conversation doesn't show as it happens: a bot's sessions at work (with how many asks it answered and the tokens used today, and **All**), the subagents at work and the commands left running in the background, each with **Open** or **Output** and **Stop**. They go once nothing runs.
 - The desktop app has a full menu bar, as Kuvo Code 0.7 had: Kuvo (About, Settings…, Accounts…, Services, Hide, Quit), File, Edit (Undo, Redo, Cut, Copy, Paste and Select All, in text fields and a conversation's text), View (the sidebar, the panel, Changes, Files, the areas, Back and Forward, light and dark), Window and Help. With the Window menu, macOS's own window tiling now works: **Window › Move & Resize**, and fn-⌃ with the arrow keys. New keys: ⌘B (with ⌘0 as an alias) shows or hides the sidebar, ⌘, opens Settings, ⇧⌘K Accounts, ⌥⌘U the Work Queue, ⌘M minimizes and ⌘H hides Kuvo.
-- Settings › **Skills**, **Commands** and **Custom Auto** are in the desktop app for each of your computers. Create and edit skills and commands, install a skill from a GitHub repository and folder, restore deleted skills, and arrange Custom Auto’s model fallback lists with an effort for each model.
+- Settings › **Skills** and **Commands** are in the desktop app for each of your computers. Create and edit skills and commands, install a skill from a GitHub repository and folder. Restore deleted skills.
 - The desktop app uses Sparkle for its own updates. **Kuvo › Check for Updates…** checks now. Settings › Updates has the app version, automatic update preferences, beta opt-in and a separate **Check for Updates** for your computers.
 - Your settings in the desktop app now has **General** and **Notifications**. General's **Open code and text in** picks the editor a file opens in, and a file shown in Files on this Mac has **Open in** (your editor) at its top. Notifications shows a notification when a session on any of your computers finishes or asks you something while Kuvo isn't in front (clicking one opens that session), with a sound, a count of what waits for you on the Dock icon, and a button to macOS's notification settings; each can be turned off. Your theme is now kept across restarts too.
 - Your settings › **Appearance** in the desktop app has **System** beside Light and Dark, following your Mac's light or dark as it changes (new installs start in it), and **Text size**: Small, Default, Large or Larger, for conversations, the sidebar and the rest of the app, changed at once.
@@ -1040,7 +1038,6 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Settings asks before reducing storage enough to remove older copies, and shows storage units, folder choices, Git instructions and archived-session search correctly.
 - Antigravity plan limits name the Gemini, Claude and GPT, and Gemini 4 Argon pools separately, with their own available 5-hour and weekly windows.
 - Settings separates **Your settings** on this device from the available settings on each reachable computer. The Settings picker changes whose settings you see without switching the workspace.
-- Custom Auto saves one list at a time, so changes from two clients keep each other’s lists. A stale edit to the same list asks you to try again.
 - Bots no longer have keys of their own: Edit Bot's Keys section is gone, and a bot uses the integrations of the computer it lives on, like any session. If a bot had its own key, its computer removes that key when it updates (from your Keychain on a Mac, from Kuvo Code's folder on a machine) and the bot carries on with the integration you connected there. If you haven't connected that integration on that computer, the bot tells you so when its work needs it: connect it in Settings › Integrations.
 - A Work Queue item opens from any of your computers, whichever keeps it: one a computer no longer lists (an old Done one, a deleted one) is found on the computer that has it rather than reading as not found, and while a computer that may keep it is off or asleep, Kuvo says which one.
 - Bots' wake-ups keep the times they had through this update: a machine keeps the time zone your Mac last gave it, and each computer otherwise goes by its own clock, as before. A time zone you pick for your computers goes to all of them, a machine you add later too (picking it in the apps comes with their new Settings). Your Mac's clock moving when you travel doesn't change your other computers. Each computer makes bots from what it keeps itself (its projects, your personalities), and a new bot starts on the model a new conversation there would.
@@ -1124,15 +1121,14 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - The tab bar is off when you start: the window's cards reach the top, and you switch sessions in the sidebar or with ⌘K. Turn it on in View › Show Tab Bar or Settings › General. Without it, Settings shows one page at a time.
 - Settings has a cleaner look: a wider column, even spacing between sections, quieter groups with separators, text fields you can see, and shorter descriptions (the details are in tooltips). Its sidebar is grouped as Application, Models & Providers, Agents & Tools, Projects, Side Panel, and Privacy & Data.
 - Settings › Storage counts the coding agents Kuvo Code installed, under a kind of their own, and your bots' and chats' folders: its total left them out, often the biggest part.
-- A session on a machine keeps its Claude Code, Codex or Custom Auto model while the machine's coding agents start, after it connects or reconnects, rather than a new one starting on another model or an open one saying to choose one. Settings › Custom Auto no longer says an agent's models aren't signed in while the agents start.
-- Set Up Custom Auto in a machine's session opens that machine's lists, not this Mac's.
+- A session on a machine keeps its Claude Code or Codex model while the machine's coding agents start, after it connects or reconnects, rather than a new one starting on another model or an open one saying to choose one.
 - A bot whose memory writes its job in the heading ("## Job: Keeps CI green") shows that job under its name and knows it; with nothing written under such a heading, it asked you for its job again.
 - A group chat open in the window while you're in another app no longer marks itself read, which took away the notifications of what was said; it waits for you, as a session does.
 - A session you switch to a coding agent's model keeps its side panel: its pages, terminals and files go with it to the new session, and its agent goes on in the page it was using, rather than staying behind the archived one.
 - With two sessions side by side, Add to Message and Add Screenshot to Message from the panel go to the session you're working in, the one beside once you've clicked into it, rather than the other; the panel stays that session's.
 - A group chat's panel browser doesn't offer Add Screenshot to Message, which did nothing there: a group chat's messages are words only.
 - The number on the Dock counts a session once while its subagents ask you something, rather than once for each subagent.
-- While the coding agents start, the composer's chip shows the session's Claude Code, Codex or Custom Auto model as it is, rather than the engine's default as if that were the one in use.
+- While the coding agents start, the composer's chip shows the session's Claude Code or Codex model as it is, rather than the engine's default as if that were the one in use.
 - A file's path typed in the panel browser's address field ("/Users/you/site/index.html", "~/report.html") opens the file; it went to a web address made of the path.
 - Setting up the coding agents no longer leaves a few hundred megabytes of downloads behind on your Mac (on first launch, a build of Claude's that isn't used); what an earlier version kept goes the next time Kuvo Code starts.
 - Settings › Commands lists Claude Code's commands kept in folders of ~/.claude/commands too (/frontend:component there comes over as frontend-component); only those at its top showed.
@@ -1150,7 +1146,6 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A machine you reach at two addresses, like its name on your local network and over Tailscale, is one machine. Adding it again at its other address, or having added both before, makes the second one of the first's addresses, rather than a second machine that set everything up again, listed every session twice, and on removal would have signed out and stopped what the first still used. Kuvo Code uses whichever address answers. Right-click it in Settings › Machines to stop using an address, or, when one of the two can't be reached to tell, to say they're the same computer.
 - Signing in on a machine's browser (to connect an integration, or when an agent asks) no longer freezes when a site asks for a passkey: the site, or a frame of another site in its page like a sign-in button, hears there's none here and offers its other ways, such as "Try another way". Chrome's passkey prompt, which the live view couldn't show, held the page still. The panel's browser on your Mac refuses passkeys the same way, however a site asks.
 - Modes, permission rules and other settings you change reach your connected machines too, not only the next time they connect: a machine's engine starts over with them once nothing is running there. A mode you added showed up only on this Mac.
-- Custom Auto's lists are each place's own: this Mac and each machine have their own, made from the models each has, picked at the top of Settings › Custom Auto. A machine's lists were a copy of this Mac's, with models it might not have, and changing them there changed this Mac's.
 - Undoing a message that waited in the queue, then sending, keeps the agent's reply from before it for good; in 0.6.3 it still went a moment later, as the engine confirmed the undo.
 - Searching the sidebar for words like "read" or "asked" no longer lists nearly every session: Kuvo Code's own wording for the agent's steps ("Read …", "Asked you a question") isn't searched, only what a step worked on, like its file or command.
 - Removing a machine closes the tabs of its bots, which stayed open waiting for it.
@@ -1191,7 +1186,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Wake-ups you paused stay paused when you archive the session and bring it back; bringing it back resumed them.
 - A bot imported from a .kuvobot file says its job once in its first message; the job's line was there twice.
 - A session whose subagent was still working when Kuvo Code opened (or a machine reconnected), one sent off in the background, shows as working in the sidebar, its tab and its bot; it showed as done.
-- A bot on a machine that runs with a coding agent (or Custom Auto) gets its wake-ups and watches while your Mac is off; they were sent to the engine, which doesn't have its conversation, and never arrived.
+- A bot on a machine that runs with a coding agent gets its wake-ups and watches while your Mac is off; they were sent to the engine, which doesn't have its conversation, and never arrived.
 ## 0.6.2
 
 - A worktree's branch named after a title in another language keeps its letters ("Giriş düzeltmesi" is giris-duzeltmesi, not giri-dzeltmesi).
@@ -1230,9 +1225,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Settings › Accounts splits Coding Agents from Plans. A menu next to Coding Agents picks This Mac or one of your machines, to see that machine's agents and sign in to each there (each machine signs in on its own); plans and API keys stay as they are, since your machines get them too. A conversation on a machine that needs a sign-in says which machine, with Sign In on it. Signing in on a machine says it's installing the agent there first.
 - With Ask First, Grok and Antigravity ask before using Kuvo Code's tools that should ask, and before anything else they ask about that Kuvo Code can't tell the kind of.
 - In Ask First, an agent's watch asks you first with its check written out, also in older sessions and with the coding agents; a wake-up a coding agent's session set on a machine is no longer lost.
-- When no model in a Custom Auto list can run, the conversation says why: which agents aren't signed in (on your Mac or on the machine), with a button to sign in, or which limits hold and when each resets, in your time zone.
-- The coding agents work on your machines too: Claude Code, Codex, Cursor, Grok, Antigravity and Custom Auto can run sessions, chats, bots and group chat seats in a machine's projects. Sign in to each on the machine in Settings › Accounts, with the machine picked next to Coding Agents; the sign-in finishes in your Mac's browser, and your Custom Auto lists come along.
-- Custom Auto goes on with the next model when one stops with an error, not only at a usage limit, and skips an account whose sign-in ended until you sign in again. Antigravity's "usage limit reached" answer counts as its limit, with the reset time it gives.
+- The coding agents work on your machines too: Claude Code, Codex, Cursor, Grok and Antigravity can run sessions, chats, bots and group chat seats in a machine's projects. Sign in to each on the machine in Settings › Accounts, with the machine picked next to Coding Agents; the sign-in finishes in your Mac's browser.
+- Antigravity's "usage limit reached" answer counts as its limit, with the reset time it gives.
 - An account at its usage limit or whose sign-in ended is marked in Settings › Accounts and on the accounts row at the bottom of the sidebar.
 - Antigravity renews its own sign-in when its access runs out partway through a task and carries on, instead of asking you to sign in again.
 - Wake-ups are set with Kuvo Code's own tools now, for sessions and bots alike: in Ask First, a command that only looked like a wake-up can no longer write a file without asking; a subagent's wake-up wakes the conversation that started it; one for a conversation that's gone is put away rather than tried for ever; and an agent's tab stays while its conversation works or waits for you.
@@ -1262,11 +1256,11 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A bot's conversation found by searching has the bot's menu, so it can't be deleted or archived away from its bot by mistake.
 - Notifications hide a hex key after any key's name again (except a cache key's), and show flags like --password-stdin or --secret-id with their buttons.
 - The bar of background commands shows the latest of a progress line that redraws itself, instead of "Nothing printed yet."
-- Auto is now **Custom Auto**, with as many lists of models as you like (one for bugfixes, one for features), each picked by name in the model picker, which shows a list's models in full and lets you edit the one under the pointer. A session on it shows which model is at work, and the context gauge shows that model's window. A reply you stopped has Copy and Reply under it too.
+- A reply you stopped has Copy and Reply under it too.
 - When this Mac's engine stops for good, its sessions' pending questions and background commands go too; messages agents send at once count toward their limit together.
 - Notifications hide keys given with flags like --private-key or --client-secret, and Authorization: Token token="…".
 - Moving Kuvo Code to Applications keeps the copy there until the new one is in place, and Settings' preview tab stays the same tab after a relaunch.
-- Bots on this Mac can use any model, the coding agents' and Auto included; picking one for an existing bot carries its conversation over, as for a session. Blocks catch more commands hidden in a command line, and ask about a line they can't read through. Undo puts back a file the agent moved or copied, and keeps files your ignore rules left out.
+- Bots on this Mac can use any model, the coding agents' included; picking one for an existing bot carries its conversation over, as for a session. Blocks catch more commands hidden in a command line, and ask about a line they can't read through. Undo puts back a file the agent moved or copied, and keeps files your ignore rules left out.
 - Notifications hide a hex key after a key's or secret's name however it's written (quoted, in YAML or JSON), and show checksums and cache keys.
 - When this Mac's engine stops for good, its sessions no longer show as working or keep the Mac awake.
 - Cursor sessions work when they don't approve everything, instead of failing with "sandboxing is not supported in this environment". You can pick thinking effort for every Cursor and Grok model that has it. When your settings (a mode, the session's agent, Permissions) don't allow a tool, Grok and Antigravity carry on without it instead of stopping the turn.
@@ -1342,7 +1336,6 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Picking another model while the agent has just asked you something no longer stops it and loses the question.
 - While the agent thinks or writes at length, the line under the conversation keeps saying it's working, rather than "Waiting for the model to answer" after 20 seconds; and on a machine whose clock differs from your Mac's, its times are right.
 - The coding agents you use in Kuvo Code, and the commands they run, no longer see the password of Kuvo Code's agents bridge in their environment, where a command that printed it showed it to the model.
-- If saving your Auto list fails, Settings › Auto shows the list Auto still uses, rather than the one that didn't save.
 - On a machine whose clock is behind your Mac's, a reply being written no longer says "Waiting for the model to answer" the whole time it streams in.
 - Picking another model just as the agent finishes no longer starts it working again on a task that was done: the run is handed to the new model only if it was still going.
 - A conversation no longer opens with "Something went wrong: cancelled" over the composer: when Kuvo Code started its engine over while reading a conversation (or a request was called off for another reason), that showed as an error.
@@ -1354,8 +1347,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Buttons and other controls no longer show the text pointer, in the conversation, the side panel or Settings: conversations kept out of sight still set it over what you pointed at. Controls without a border show the pointing hand.
 - More than one account with a coding agent (work and personal, say): **Add Account** under it in Accounts. Each signs in on its own and shows in the model picker as its own.
 - **Subscriptions** in Accounts has the coding agents and the plans you sign in to (GitHub Copilot, GitLab Duo, Poe, OpenCode) together: what you're signed in to with your accounts side by side, the rest as tiles to click.
-- The model picker goes by provider: a rail down its side with your starred models, Auto, each coding agent account and each provider, a search across all of them, ⌘1–⌘9 for the rows in view, and older models folded under the newest of each kind. Star a model to keep it at the top.
-- **Auto**: your own order of models, from any agent or provider, each with its effort, in Settings › Auto. A session on Auto works on the first one in your list; when one reaches its usage limit partway, the next goes on with what was done. A limit on a whole account skips all of its models, a limit on one model only that model, until it resets; then Auto goes back to it, and the session says so.
+- The model picker goes by provider: a rail down its side with your starred models, each coding agent account and each provider, a search across all of them, ⌘1–⌘9 for the rows in view, and older models folded under the newest of each kind. Star a model to keep it at the top.
 - Your commands from Settings › Commands, and those written as files in a project's `.opencode/command` folder, work in sessions with a coding agent, with `$ARGUMENTS`, `$1`, `$2`… filled in as on the engine.
 - Claude Code and Codex take a message you send while they work at their next step, and a text file you attach for a coding agent goes in the message, as with the engine's models.
 - A subagent's permission card or question no longer disappears from its conversation when the conversation is read again, or when the subagent was already at work as Kuvo Code started.
@@ -1370,7 +1362,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - An agent of yours from Settings › Agents works in sessions with a coding agent too, and Codex's to-do list and This Session's changes show there as in any session.
 - In sessions with a coding agent, Settings › Permissions' Blocks hold as they do on the engine, and reading a .env file asks first.
 - Subagents of Claude Code, Codex and Antigravity show in the bar over the composer, and **Open** shows what each does in the side panel, as the engine's do; you steer or stop them in the conversation that started them. Codex's and Antigravity's keep going after the agent's turn when it doesn't wait for them.
-- A session on an engine model can move to a coding agent or Auto: pick one of their models, and the conversation carries on in a session of theirs, in the same tab and with the messages you'd queued, and the old one is archived.
+- A session on an engine model can move to a coding agent: pick one of their models, and the conversation carries on in a session of theirs, in the same tab and with the messages you'd queued, and the old one is archived.
 - A session with a coding agent can move to another model, another agent's or a provider's: the new one gets the conversation so far and carries on.
 - The refresh button in Accounts checks your coding agents again, and so does coming back to the app: one you installed or signed in to in Terminal shows without restarting.
 - An agent whose own program is out of date (an old Claude Code lists old Claude models) says so in Accounts, with an **Update** button that updates it the way you installed it: Homebrew, npm or the agent's own updater. Its new models show once it's done, without restarting, and sessions use the new version from their next message. The model picker points there too.

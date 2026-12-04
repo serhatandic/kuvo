@@ -498,26 +498,6 @@ exec "$KUVO_TEST_GIT_REAL" "$@"
   }finally{if(fs.existsSync(gate))fs.writeFileSync(marker("release"),"");await acp.close();}
 });
 
-test("Undo and Redo restore one Custom Auto turn across two native makers as a single repository change",{skip,timeout:120000},async()=>{
- const {scriptedCodex,provider}=await import("./codex.mjs");const {agentsOn}=await import("./acp.mjs");const codex=await scriptedCodex();const grok=agentsOn(codex.home,codex.env);Object.assign(codex.env,grok.env);gitOnFixture(codex);
- const id="ses_autoUndo",folder=path.join(codex.home,"auto-project"),a=path.join(folder,"a.txt"),b=path.join(folder,"b.txt");
- try{
-  fs.mkdirSync(folder,{recursive:true});execFileSync("git",["-C",folder,"init","-q"],{env:codex.env});fs.writeFileSync(a,"first before\n");fs.writeFileSync(b,"second before\n");codex.seed(id,{directory:folder});
-  const header=path.join(codex.home,"agents/sessions",id,"session.json"),saved=JSON.parse(fs.readFileSync(header,"utf8"));fs.writeFileSync(header,JSON.stringify({...saved,model:{providerID:"auto",id:"work"}}));
-  fs.writeFileSync(path.join(codex.home,"agents/auto.json"),JSON.stringify({lists:[{id:"work",name:"Work",entries:[{providerID:provider,modelID:"gpt-test"},{providerID:providers.grok,modelID:"acp-test"}]}],limits:[]}));
-  const limited={message:"You've hit your usage limit.",codexErrorInfo:"usageLimitExceeded"};codex.script("Edit two files",[["item/completed",{item:{type:"agentMessage",id:"first-change",text:"First change."}}],{until:"first-change-made"},["error",{error:limited,willRetry:false}],{end:{status:"failed",error:limited}}]);
-  const words=text=>({update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}});grok.script("Edit two files",[words("Second change."),{until:"second-change-made"},words("Both finished.")]);
-  await codex.start();await codex.prompt(id,"Edit two files");await until(async()=>texts(await codex.rows(id)).join("").includes("First change."),()=>codex.log());fs.writeFileSync(a,"first after\n");codex.go("first-change-made");
-  await until(async()=>texts(await codex.rows(id)).join("").includes("Second change."),()=>codex.log());fs.writeFileSync(b,"second after\n");grok.go("second-change-made");
-  const rows=await codex.idles(id);assert.equal(rows.at(-1).outcome,"succeeded");const user=rows.filter(row=>row.type==="user");assert.equal(user.length,1);
-  await until(()=>{try{return Array.isArray(JSON.parse(fs.readFileSync(path.join(codex.home,"agents/sessions",id,"agent.json"),"utf8")).snapshots?.[user[0].id]?.files)}catch{return false}},"The one repository mark was not finalized.");
-  const undo=await request(codex.listener,"POST",codex.route(id)+"/revert/stage",{messageID:user[0].id},headers,45000);assert.equal(undo.status,200,undo.text);
-  assert.equal(fs.readFileSync(a,"utf8"),"first before\n");assert.equal(fs.readFileSync(b,"utf8"),"second before\n");
-  const redo=await request(codex.listener,"DELETE",codex.route(id)+"/revert",undefined,headers,45000);assert.equal(redo.status,200,redo.text);
-  assert.equal(fs.readFileSync(a,"utf8"),"first after\n");assert.equal(fs.readFileSync(b,"utf8"),"second after\n");
- }finally{await codex.close();}
-});
-
 for (const scenario of ["expired", "missing", "redo"]) {
   const missing = scenario !== "expired";
   test(scenario === "redo" ? "Redo refuses to claim files were restored when its store has gone" :

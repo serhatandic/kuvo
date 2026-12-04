@@ -53,7 +53,7 @@ fn agents_offered(offered: &Value) -> Vec<(String, String)> {
         agents.push((OPENCODE.to_owned(), "OpenCode".to_owned()));
     }
     for model in models.iter().filter(|model| model["side"] == "agents") {
-        let Some(provider) = model["providerID"].as_str().filter(|provider| *provider != "auto") else {
+        let Some(provider) = model["providerID"].as_str() else {
             continue;
         };
         if !agents.iter().any(|(id, _)| id == provider) {
@@ -126,7 +126,6 @@ mod tests {
                 {"providerID": "anthropic", "id": "a", "side": "engine"},
                 {"providerID": "claude-code", "id": "sonnet", "side": "agents"},
                 {"providerID": "claude-code", "id": "opus", "side": "agents"},
-                {"providerID": "auto", "id": "list", "side": "agents"},
                 {"providerID": "codex-cli", "id": "gpt", "side": "agents"},
             ],
             "providers": [{"id": "claude-code", "name": "Claude Code"}, {"id": "codex-cli", "name": "Codex"}],

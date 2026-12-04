@@ -112,8 +112,6 @@ pub struct TurnInput {
     pub instructions: String,
     pub permissions: PermissionMode,
     pub plan: bool,
-    /// On Auto, surface a usage limit promptly so the resident can switch.
-    pub auto: bool,
     /// Withdraw a new process start that's waiting for memory before this turn.
     pub start_cancel: tokio_util::sync::CancellationToken,
 }
@@ -221,7 +219,7 @@ pub struct SteerReceipt {
 }
 
 /// What a native maker needs before the original user prompt. A maker that took the same
-/// message on an earlier Auto attempt is asked to carry on, not to run it twice.
+/// message in an earlier attempt is asked to carry on, not to run it twice.
 #[derive(Default)]
 pub struct Handover {
     pub history: Option<String>,

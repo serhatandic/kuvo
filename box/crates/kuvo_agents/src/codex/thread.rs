@@ -343,7 +343,6 @@ struct Active {
     between: bool,
     stopping: bool,
     stopped_asking: bool,
-    stopped_for_limit: bool,
     problem: Option<String>,
     limit: Option<Limit>,
     took_prompt: bool,
@@ -358,7 +357,6 @@ struct TurnStart {
     model: String,
     effort: Option<String>,
     plan: bool,
-    auto: bool,
     approve_all: bool,
     compact: bool,
 }
@@ -1007,7 +1005,6 @@ impl Actor {
             model: input.model.id.clone(),
             effort: input.model.variant.clone(),
             plan: input.plan,
-            auto: input.auto,
             approve_all: input.permissions == PermissionMode::ApproveAll,
             compact: matches!(input.kind, TurnKind::Compact),
         };
@@ -1072,7 +1069,6 @@ impl Actor {
             between: false,
             stopping: false,
             stopped_asking: false,
-            stopped_for_limit: false,
             problem: None,
             limit: None,
             took_prompt: false,
@@ -1261,7 +1257,6 @@ impl Actor {
             between: false,
             stopping: false,
             stopped_asking: false,
-            stopped_for_limit: false,
             problem: None,
             limit: None,
             took_prompt: true,
@@ -2294,14 +2289,6 @@ impl Actor {
                 let message = error["message"].as_str().filter(|text| !text.is_empty());
                 if let Some(limit) = limit {
                     if retrying {
-                        // On Auto, the next model goes on rather than waiting for Codex to try again.
-                        if active.input.auto {
-                            active.limit = Some(limit);
-                            active.problem =
-                                Some(message.unwrap_or("Codex is rate limited for now.").into());
-                            active.stopped_for_limit = true;
-                            return self.stop_native().await;
-                        }
                         return Ok(());
                     }
                     active.limit = Some(limit);
@@ -2361,7 +2348,6 @@ impl Actor {
                 .limit
                 .clone()
                 .or_else(|| self.shared.account.limit_of(error, &active.input.model)),
-            "interrupted" if active.stopped_for_limit => active.limit.clone(),
             _ => None,
         };
         let message = error["message"].as_str().map(str::to_owned);

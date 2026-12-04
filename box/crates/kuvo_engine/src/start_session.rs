@@ -448,8 +448,8 @@ async fn create_as(
     };
     // (None named: the one this computer starts on, as its picker shows it.)
     let model = match model {
-        Some(model) => Some(model),
-        None => starting_model(engine).await,
+        Some(model) if model["providerID"] != "auto" => Some(model),
+        _ => starting_model(engine).await,
     };
     if let Some(model) = &model {
         let model: ModelRef = serde_json::from_value(model.clone())
@@ -463,7 +463,7 @@ async fn create_as(
         .and_then(|model| model["providerID"].as_str())
         .and_then(|provider| provider.split('@').next())
     {
-        Some("auto" | "claude-code" | "codex-cli" | "cursor" | "grok-cli" | "antigravity") => {
+        Some("claude-code" | "codex-cli" | "cursor" | "grok-cli" | "antigravity") => {
             Some(engine.agent_sessions.get().cloned().ok_or_else(|| {
                 Refusal::new(
                     StatusCode::SERVICE_UNAVAILABLE,

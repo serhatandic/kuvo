@@ -252,9 +252,6 @@ impl Carrying {
     }
 
     pub async fn destination_account(&self, provider: &str) -> DestinationAccount {
-        if provider == "auto" {
-            return DestinationAccount::Ready;
-        }
         let Some(provider) = Provider::of_model(provider) else {
             return DestinationAccount::NeedsModelSignIn;
         };
@@ -355,6 +352,9 @@ impl Carrying {
     ) -> io::Result<Packed> {
         let family = self.family(root).await?;
         self.settle(&family).await?;
+        for id in &family {
+            self.runs.resolve_legacy_model(id).await?;
+        }
         if let Some(origin) = origin {
             self.stamp_origin(&family, origin).await?;
         }
