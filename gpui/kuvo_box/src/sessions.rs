@@ -104,9 +104,95 @@ pub struct Facts {
     pub retrying: Option<bool>,
     /// It ended a turn you haven't read: when (ms, its `time.idle`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unread: Option<f64>,    /// Another of your computers' session, as the setup's list says (none: this computer's own).
+    pub unread: Option<f64>,
+    /// The branch its folder has checked out, where its computer says (`sessions.pull`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Its pull request on GitHub, as its computer read it (`sessions.pull`); none where it has
+    /// none, or its computer doesn't say.
+    #[serde(default, deserialize_with = "readable_pull", skip_serializing_if = "Option::is_none")]
+    pub pull: Option<Pull>,
+    /// Another of your computers' session, as the setup's list says (none: this computer's own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<OnComputer>,
+}
+
+/// A session's pull request, as its computer reads it (`docs/architecture/session-prs.md`). The
+/// computer picks the one state and its words (`display`); a client draws them and works out
+/// nothing of its own.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Pull {
+    pub number: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// GitHub's head branch (it can differ from the local one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, rename = "baseBranch", skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub additions: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletions: Option<u64>,
+    /// Its one state and words; none from a computer before it said them (nothing is drawn then).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<Display>,
+}
+
+/// A pull request this can't read is none, never the whole list lost over one decoration.
+fn readable_pull<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Pull>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
+/// The one state of a pull request to draw, in the words to draw beside it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Display {
+    pub state: PullState,
+    /// What the state says (`2 of 7 checks failing`, `Ready to merge`).
+    pub words: String,
+    /// Other problems under it, in the computer's order (`Changes requested by dana`).
+    #[serde(default)]
+    pub also: Vec<String>,
+}
+
+/// Where a pull request stands, by the computer's precedence: merged or closed, draft, conflicts,
+/// failing, changes requested, running, approved, waiting for review. One a newer computer names
+/// that this doesn't know draws nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PullState {
+    Draft,
+    Running,
+    WaitingReview,
+    ChangesRequested,
+    Approved,
+    Failing,
+    Conflicts,
+    Merged,
+    Closed,
+    #[serde(other)]
+    Unknown,
+}
+
+impl PullState {
+    /// The word the computer says it by (and tests name it by).
+    pub fn wire(self) -> &'static str {
+        match self {
+            PullState::Draft => "draft",
+            PullState::Running => "running",
+            PullState::WaitingReview => "waiting-review",
+            PullState::ChangesRequested => "changes-requested",
+            PullState::Approved => "approved",
+            PullState::Failing => "failing",
+            PullState::Conflicts => "conflicts",
+            PullState::Merged => "merged",
+            PullState::Closed => "closed",
+            PullState::Unknown => "unknown",
+        }
+    }
 }
 
 /// Where a session or project from the setup's list runs, when it isn't this computer, and how
@@ -653,5 +739,34 @@ pub(crate) fn finder_order(a: &str, b: &str) -> Ordering {
                 right.next();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod pull_tests {
+    use super::*;
+
+    fn facts(pull: serde_json::Value) -> Facts {
+        serde_json::from_value(serde_json::json!({ "kind": "project", "directory": "/work/api", "updated": 1.0, "pull": pull })).expect("the row reads")
+    }
+
+    #[test]
+    fn a_pull_request_reads_with_the_computers_state_and_words() {
+        let pull = facts(serde_json::json!({ "number": 318, "display": { "state": "changes-requested", "words": "Changes requested by dana", "also": ["2 of 7 checks failing"] } })).pull.expect("a pull request");
+        let display = pull.display.expect("its display");
+        assert_eq!((display.state, display.words.as_str(), display.also.len()), (PullState::ChangesRequested, "Changes requested by dana", 1));
+    }
+
+    #[test]
+    fn a_state_a_newer_computer_names_reads_as_unknown_and_an_older_one_sends_none() {
+        let newer = facts(serde_json::json!({ "number": 1, "display": { "state": "parked", "words": "Parked" } })).pull.and_then(|pull| pull.display);
+        assert_eq!(newer.map(|display| display.state), Some(PullState::Unknown));
+        assert_eq!(facts(serde_json::json!({ "number": 1 })).pull.and_then(|pull| pull.display), None);
+    }
+
+    #[test]
+    fn a_pull_request_that_cant_be_read_is_left_out_and_the_row_stays() {
+        assert_eq!(facts(serde_json::json!({ "title": "no number" })).pull, None);
+        assert_eq!(facts(serde_json::json!({ "number": 4, "display": { "state": "draft" } })).pull.and_then(|pull| pull.display), None);
     }
 }

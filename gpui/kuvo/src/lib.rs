@@ -52,6 +52,7 @@ pub mod reduce_motion;
 pub mod read_all;
 pub mod remove_project;
 pub mod rail;
+pub mod session_card;
 pub mod session_menu;
 pub mod settings;
 pub mod shot_points;

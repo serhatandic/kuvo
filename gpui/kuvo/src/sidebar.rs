@@ -971,23 +971,43 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
     let opens = on.as_ref().is_none_or(|on| on.opens());
     let target = kuvo_box::moves::Target::new(kuvo_box::moves::Kind::Chat, id);
     let move_status = workspace.moves().read(cx).row_status(&target, cx);
+    // Its pull request's one mark, in a column before the time: every row keeps the slot, so the
+    // marks line up whatever the title or the time say. Under the pointer, the row's buttons take
+    // the time's place and the mark stays beside them.
+    let pull = facts.as_ref().and_then(|facts| facts.pull.as_ref());
+    let slot = crate::session_card::slot(id, pull, row_bg, cx);
     let end: AnyElement = if let Some(status) = move_status {
         div().max_w(px(120.)).child(status).into_any_element()
     } else if show_actions {
-        row_hover_actions(id, &row_key, &hover_buttons, cx)
+        div().flex().flex_none().items_center().child(slot).child(row_hover_actions(id, &row_key, &hover_buttons, cx)).into_any_element()
     } else {
         let when_selector = format!("session-when-{section}-{id}");
         // (What it says, for tests: "Updating…", "seen 2h".)
         let said_selector = format!("session-said-{id}-{when}");
-        div()
+        let time = div()
             .debug_selector(move || when_selector)
             .child(div().debug_selector(move || said_selector))
+            .flex()
             .flex_none()
+            .justify_end()
+            .min_w(px(crate::session_card::TIME_WIDTH))
             .text_role(TextRole::Meta)
             .text_color(on_row(c.text_faint, APCA_FAINT))
-            .child(when)
-            .into_any_element()
+            .child(when);
+        div().flex().flex_none().items_center().gap(space::S2).child(slot).child(time).into_any_element()
     };
+    // The card the row shows once the pointer rests on it, beside the sidebar.
+    let card = (on.is_none() && is_hovered && !menu_open && popover.is_none() && workspace.card().shows(&row_key)).then(|| {
+        let still = facts.as_ref().and_then(Facts::still_since).map(|since| time::ago(since, workspace.now()));
+        let folder = facts.as_ref().filter(|facts| !facts.kind.is_chat()).map(|facts| workspace.card().folder(&facts.directory));
+        let branch = facts.as_ref().and_then(|facts| facts.branch.clone().or_else(|| facts.pull.as_ref().and_then(|pull| pull.branch.clone())));
+        let model = workspace.card().model(id).cloned();
+        let card = crate::session_card::card(
+            crate::session_card::Seen { session: id, running, asked, since: still, folder: folder.as_deref(), branch: branch.as_deref(), pull, model: model.as_ref() },
+            cx,
+        );
+        crate::session_card::beside(id, card)
+    });
 
     let (hover, pressed, selected_bg, accent) = (c.hover, c.pressed, c.selected, c.accent);
     let text_color = if selected || !archived {
@@ -1046,6 +1066,7 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         .debug_selector(move || row_key_id)
         .child(with_menu)
         .children(popover)
+        .children(card)
         .into_any_element()
 }
 
