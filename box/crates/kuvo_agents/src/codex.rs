@@ -239,6 +239,20 @@ impl Agent for Codex {
         Box::pin(generate::answer(self.shared.clone(), prompt, model))
     }
 
+    fn account_identity(&self) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async {
+            self.shared.program.identity().await.filter(|identity| {
+                !identity.starts_with("chatgpt:") || identity.contains('/')
+            })
+        })
+    }
+
+    fn key_identity<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            (!key.trim().is_empty()).then(|| format!("api-key:{}", program::fingerprint(key.trim())))
+        })
+    }
+
     fn plan_sign_in(&self) -> BoxFuture<'_, Option<crate::roster::PlanSignIn>> {
         Box::pin(self.shared.program.plan_sign_in())
     }

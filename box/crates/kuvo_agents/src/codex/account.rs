@@ -786,6 +786,24 @@ impl Attempt for Login {
         })
     }
 
+    fn cancel_and_wait(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async {
+            let used = self.account.upgrade().map(|shared| {
+                let used = shared.using();
+                shared.note_activity();
+                used
+            });
+            let _used = used;
+            let result = self.server.rpc.request(
+                "account/login/cancel", Some(json!({"loginId":self.id})), Some(ASK),
+            ).await;
+            if let Some(shared) = self.account.upgrade() {
+                lock(&shared.account.logins).remove(&self.id);
+            }
+            result.map(|_| ()).map_err(io::Error::from)
+        })
+    }
+
     fn cancel(&self) {
         let used = self.account.upgrade().map(|shared| {
             let used = shared.using();

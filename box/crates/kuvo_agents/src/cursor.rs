@@ -400,6 +400,29 @@ impl Cursor {
 }
 
 impl Agent for Cursor {
+    fn account_identity(&self) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async {
+            let (key, credential) = self.shared.api_key()?;
+            let identity = self.key_identity(&key).await?;
+            // Reject stale evidence if the local credential changed during the read.
+            (self.shared.api_key()?.1 == credential).then_some(identity)
+        })
+    }
+
+    fn key_identity<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            if key.trim().is_empty() { return None; }
+            let (bun, dir) = self.shared.ensure_runtime().await.ok()?;
+            let result = worker::call_oneshot(
+                bun.executable().to_owned(), dir, self.shared.environment(),
+                "identity", json!({"apiKey":key}), Duration::from_secs(10),
+            ).await.ok()?.ok()?;
+            Some(result["userId"].as_u64().map_or_else(
+                || format!("key:{}", fingerprint(key)), |id| format!("cursor:{id}")
+            ))
+        })
+    }
+
     fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
         Box::pin(async move {
             let from_env = self.shared.env_api_key().is_some();

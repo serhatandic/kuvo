@@ -287,6 +287,10 @@ impl Agent for Claude {
         ))
     }
 
+    fn account_identity(&self) -> BoxFuture<'_, Option<String>> {
+        Box::pin(self.program.account_identity())
+    }
+
     fn plan_sign_in(&self) -> BoxFuture<'_, Option<crate::roster::PlanSignIn>> {
         Box::pin(self.program.plan_sign_in())
     }

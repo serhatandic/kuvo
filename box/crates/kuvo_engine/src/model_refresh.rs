@@ -320,7 +320,7 @@ async fn refresh(engine: &Engine, provider: &str) -> Result<Vec<String>, Refusal
         ));
     }
     let lease = engine.opencode(Demand::Existing).await.ok_or_else(|| {
-        Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running.")
+        Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode isn't running.")
     })?;
     let _turn = engine.turn("model-refresh").await;
     engine

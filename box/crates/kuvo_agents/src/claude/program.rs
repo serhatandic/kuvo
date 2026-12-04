@@ -65,6 +65,8 @@ struct Status {
     email: Option<String>,
     api_provider: Option<String>,
     subscription_type: Option<String>,
+    #[serde(skip)]
+    local_oauth: bool,
 }
 
 #[derive(Deserialize)]
@@ -249,6 +251,14 @@ impl Program {
     }
 
     pub async fn plan_sign_in(&self) -> Option<crate::roster::PlanSignIn> {
+        self.oauth_sign_in(true).await
+    }
+
+    pub async fn account_identity(&self) -> Option<String> {
+        self.oauth_sign_in(false).await.map(|sign_in| sign_in.identity)
+    }
+
+    async fn oauth_sign_in(&self, plan_only: bool) -> Option<crate::roster::PlanSignIn> {
         let path = self.record_home()?.join(".claude.json");
         let stamp = tokio::fs::metadata(&path).await.ok()?;
         let stamp = (stamp.len(), stamp.modified().ok());
@@ -295,7 +305,7 @@ impl Program {
         let program = self.clone();
         tokio::task::spawn_blocking(move || {
             let status = program.local_status(&program.environment(false));
-            if !status.logged_in || status.auth_method != "claude.ai" {
+            if !status.local_oauth || (plan_only && status.auth_method != "claude.ai") {
                 return None;
             }
             let turned_away = *program
@@ -418,6 +428,7 @@ impl Program {
         let oauth = account.is_object() && self.credentials_written() != SystemTime::UNIX_EPOCH;
         Status {
             logged_in: key || cloud.is_some() || oauth,
+            local_oauth: oauth && !key && cloud.is_none(),
             auth_method: if key || cloud.is_some() || account["organizationType"] == "api" {
                 "console_api_key".into()
             } else if oauth {

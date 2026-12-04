@@ -2590,3 +2590,70 @@ async fn switch_retry_survives_wall_clock_changes() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn polling_marketplace_connections_does_not_exhaust_the_sign_in_lane() {
+    use kuvo_peers::{
+        directory::{Member, Roster},
+        memory_read::{Answer, Handle},
+        setup_lists::ResidentPeers,
+    };
+    use std::sync::Arc;
+    let home = tempfile::tempdir().unwrap();
+    let here = public(RUST_KEY);
+    let peer = public(PEER_KEY);
+    let (relay, mut wire, _) = TestRelay::welcome(|_| {}).await;
+    let resident = ResidentPeers::start(home.path(), Roster {
+        here: Some(here), main: Some(here), name: "Desk".into(),
+        members: vec![Member { id: None, key: peer, address: Some(PEER_ADDRESS), name: "Studio".into(), kind: ComputerKind::Machine }],
+    }, Some(relay), None, false, Arc::new(|| 12)).await.unwrap();
+    let handle = Handle::new(resident.reader(), resident.relay_handle(), || Some("fixture-setup".into()));
+    let task = handle.serve(|_, read| async move {
+        Answer { status: 200, value: json!({"item":read.item}) }
+    }).unwrap();
+    // A computer polls during the away grace of another computer. At least
+    // two thousand distinct reads must not displace the subsequent sign-in.
+    // Move the clock between batches rather than waiting a real minute.
+    async fn acted(wire: &mut TestRelay) -> serde_json::Value {
+        loop {
+            let frame = wire.binary().await;
+            if frame.get(1..17) == Some(keys::address_of(&RUST_SECRET).as_slice()) {
+                // The real relay echoes the enclosing delivery fences.
+                if frame[17..].starts_with(b"kuvo-fence:") {
+                    wire.send(frame).await;
+                }
+                continue;
+            }
+            if frame.get(1..17) != Some(PEER_ADDRESS.as_slice()) { continue; }
+            if let Some((Kind::Mail, _, sealed)) = frames::read_frame(&frame[17..]) {
+                let mail = Envelope::open(sealed, &PEER_KEY, &public(RUST_KEY)).unwrap();
+                if let Some(reply) = mail.0.get("workQueue").and_then(|queue| queue.get("acted")) {
+                    return reply.clone();
+                }
+            }
+        }
+    }
+    for batch in 0..5 {
+        for i in 0..400 {
+            let id = format!("wqa_{:016x}", batch * 400 + i);
+            let item = "app-connection/remote-connection/example";
+            let packet = json!({"workQueue":{"memory":true,"act":{"id":id,"at":12,"method":"POST","area":"marketplace","item":item}},"at":12});
+            let mail = Envelope(packet.as_object().unwrap().clone()).seal(&PEER_KEY, &here).unwrap();
+            wire.send(frames::relay_send(&PEER_ADDRESS, &mail)).await;
+            let reply = tokio::time::timeout(Duration::from_secs(5), acted(&mut wire)).await.unwrap();
+            assert_eq!(reply, json!({"id":id,"status":200,"value":{"item":item}}));
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(5)).await;
+        tokio::time::resume();
+    }
+    let id = "wqa_ffffffffffffffff";
+    let item = "app-connection/remote-start/example";
+    let packet = json!({"workQueue":{"memory":true,"act":{"id":id,"at":12,"method":"POST","area":"marketplace","item":item}},"at":12});
+    let mail = Envelope(packet.as_object().unwrap().clone()).seal(&PEER_KEY, &here).unwrap();
+    wire.send(frames::relay_send(&PEER_ADDRESS, &mail)).await;
+    let reply = tokio::time::timeout(Duration::from_secs(5), acted(&mut wire)).await.expect("Desk must still answer the sign-in");
+    assert_eq!(reply, json!({"id":id,"status":200,"value":{"item":item}}));
+    task.abort();
+    let _ = task.await;
+}

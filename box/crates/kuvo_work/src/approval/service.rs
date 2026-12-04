@@ -255,7 +255,7 @@ impl ApprovalService {
     /// Sets a conversation's approval: its answer, or a status and why not.
     async fn set(&self, id: &str, wanted: Approval) -> Result<Value, Refusal> {
         let engine = self.engine.bot_engine().ok_or_else(|| {
-            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running.")
+            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The coding agents on this computer aren't ready yet.")
         })?;
         let Some(at) = self.session(&engine, id).await else {
             return Err(Refusal::new(
@@ -483,7 +483,7 @@ impl ApprovalService {
             async move {
                 let id = id_from(call.param("id"))?;
                 let engine = service.engine.bot_engine().ok_or_else(|| {
-                    Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running.")
+                    Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The coding agents on this computer aren't ready yet.")
                 })?;
                 let at = service.session(&engine, &id).await.ok_or_else(|| {
                     Refusal::new(StatusCode::NOT_FOUND, "That conversation isn't here.")

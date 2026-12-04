@@ -169,6 +169,9 @@ pub struct Account {
     pub label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     folder: Option<String>,
+    /// An uncommitted sign-in slot exists only in the resident's roster.
+    #[serde(skip)]
+    pub(crate) pending_sign_in: bool,
     #[serde(flatten)]
     other: Map<String, Value>,
 }
@@ -187,6 +190,7 @@ impl Account {
             id: "default".into(),
             label: None,
             folder: None,
+            pending_sign_in: false,
             other: Map::new(),
         }
     }
@@ -271,6 +275,7 @@ impl Accounts {
                 id,
                 label: clean_label(label),
                 folder: None,
+                pending_sign_in: false,
                 other: Map::new(),
             };
             let home = accounts.home(&account).expect("generated account ID");
@@ -343,6 +348,7 @@ impl Accounts {
                 id,
                 label: clean_label(label),
                 folder: Some(folder),
+                pending_sign_in: false,
                 other: Map::new(),
             };
             records.push(account.clone());
@@ -350,6 +356,82 @@ impl Accounts {
             Ok(account)
         })
         .await?
+    }
+
+    /// Give a native sign-in its own folder without adding an account to the
+    /// authoritative index. The path stays the same if the sign-in is accepted.
+    pub(crate) async fn stage(&self, kind: AgentKind, label: Option<String>) -> io::Result<Account> {
+        let accounts = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _lock = accounts.lock()?;
+            let records = accounts.read()?;
+            let account = loop {
+                let mut bytes = [0; 4];
+                getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+                let account = Account {
+                    kind, id: hex::encode(bytes), label: clean_label(label.clone()), folder: None,
+                    pending_sign_in: true, other: Map::new(),
+                };
+                let folder = accounts.home(&account).expect("generated account ID");
+                if !records.iter().any(|row| row.provider() == account.provider() || accounts.home(row).as_ref() == Some(&folder))
+                    && !folder.try_exists()?
+                {
+                    break account;
+                }
+            };
+            let folder = accounts.home(&account).expect("generated account ID");
+            let parent = folder.parent().expect("account parent");
+            accounts.check_containment(parent)?;
+            files::create_private_dirs(parent)?;
+            fs::create_dir(&folder)?;
+            if let Err(error) = files::private_folder(&folder)
+                .and_then(|()| files::write_atomic(&folder.join(".pending-sign-in"), account.provider().to_string().as_bytes()))
+            {
+                let _ = fs::remove_dir_all(&folder);
+                return Err(error);
+            }
+            Ok(account)
+        }).await?
+    }
+
+    /// Only a distinct (or unidentifiable) sign-in becomes a persisted account.
+    pub(crate) async fn commit_staged(&self, mut account: Account) -> io::Result<()> {
+        let accounts = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _lock = accounts.lock()?;
+            let mut records = accounts.read()?;
+            let folder = accounts.home(&account).expect("generated account ID");
+            accounts.check_containment(&folder)?;
+            if !account.pending_sign_in || !stage_marker_matches(&folder, &account.provider())
+                || records.iter().any(|row| row.provider() == account.provider())
+            {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "That account is no longer being added."));
+            }
+            account.pending_sign_in = false;
+            records.push(account);
+            accounts.save(&records)?;
+            let _ = fs::remove_file(folder.join(".pending-sign-in"));
+            Ok(())
+        }).await?
+    }
+
+    /// Dispose of a stage, never an account from the index. No native logout
+    /// is called: it might revoke a grant that an existing account uses.
+    pub(crate) async fn discard_staged(&self, account: Account) -> io::Result<()> {
+        let accounts = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _lock = accounts.lock()?;
+            let records = accounts.read()?;
+            let folder = accounts.home(&account).expect("generated account ID");
+            accounts.check_containment(&folder)?;
+            if !account.pending_sign_in || records.iter().any(|row| accounts.home(row).as_ref() == Some(&folder)) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "That account is already saved."));
+            }
+            if stage_marker_matches(&folder, &account.provider()) {
+                fs::remove_dir_all(folder)?;
+            }
+            Ok(())
+        }).await?
     }
 
     pub async fn rename(&self, provider: Provider, label: Option<String>) -> io::Result<()> {
@@ -455,6 +537,10 @@ impl Accounts {
             &serde_json::to_vec_pretty(&value)?,
         )
     }
+}
+
+fn stage_marker_matches(folder: &Path, provider: &Provider) -> bool {
+    fs::read(folder.join(".pending-sign-in")).is_ok_and(|marker| marker == provider.to_string().as_bytes())
 }
 
 fn valid_id(id: &str) -> bool {

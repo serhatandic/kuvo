@@ -39,12 +39,12 @@ fn read(path: &Path) -> Result<Map<String, Value>, kuvo_store::format::Error> {
 fn unavailable() -> Refusal {
     Refusal::new(
         StatusCode::SERVICE_UNAVAILABLE,
-        "The engine isn't answering. Try again in a moment.",
+        "OpenCode isn't answering. Try again in a moment.",
     )
 }
 
 fn not_running() -> Refusal {
-    Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running.")
+    Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode isn't running.")
 }
 
 fn active<'a>(integrations: &'a [Value], provider: &str) -> Option<(Option<&'a str>, &'a str)> {
@@ -117,23 +117,34 @@ impl Engine {
     }
 
     async fn ended_providers(&self) -> Result<Vec<String>, Refusal> {
-        let lease = self
-            .opencode(Demand::Passive)
-            .await
-            .ok_or_else(not_running)?;
         let ended = self.ended_sign_ins().await?;
         if ended.is_empty() {
             return Ok(Vec::new());
         }
-        let integrations = list(self, &lease, "api/integration").await?;
-        let mut providers = ended
-            .into_iter()
-            .filter_map(|(provider, credential)| {
-                active(&integrations, &provider)
-                    .is_some_and(|(_, id)| credential == id)
-                    .then_some(provider)
-            })
-            .collect::<Vec<_>>();
+        // A passive account read must not start OpenCode. While it runs, use
+        // the live credential list; otherwise use its local active credential
+        // records. Never attribute a refusal to an unverified replacement credential.
+        let integrations = match self.opencode(Demand::Passive).await {
+            Some(lease) => list(self, &lease, "api/integration").await.ok(),
+            None => None,
+        };
+        let active_on_disk = if integrations.is_none() {
+            let home = self.home.clone();
+            tokio::task::spawn_blocking(move || crate::models::kept::active_credential_ids(&home))
+                .await.ok().flatten()
+        } else {
+            None
+        };
+        let mut providers = ended.into_iter().filter_map(|(provider, credential)| {
+            let matches = if let Some(integrations) = &integrations {
+                active(integrations, &provider).is_some_and(|(_, id)| credential == id)
+            } else if let Some(ids) = &active_on_disk {
+                credential.as_str().is_some_and(|id| ids.contains(&(provider.clone(), id.to_owned())))
+            } else {
+                false
+            };
+            matches.then_some(provider)
+        }).collect::<Vec<_>>();
         providers.sort();
         Ok(providers)
     }
@@ -185,9 +196,9 @@ impl Engine {
             return Err(Refusal::new(
                 StatusCode::BAD_GATEWAY,
                 if refused == 1 {
-                    "The engine didn't remove a sign-in. Try again.".into()
+                    "OpenCode didn't remove a sign-in. Try again.".into()
                 } else {
-                    format!("The engine didn't remove {refused} sign-ins. Try again.")
+                    format!("OpenCode didn't remove {refused} sign-ins. Try again.")
                 },
             ));
         }
@@ -358,6 +369,81 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn ended_accounts_are_listed_with_opencode_stopped() {
+        use http_body_util::BodyExt;
+        use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Transport};
+        let home = tempfile::tempdir().unwrap();
+        let env = [("HOME".into(), home.path().as_os_str().to_owned()),
+            ("USERPROFILE".into(), home.path().as_os_str().to_owned())].into_iter().collect();
+        let engine = Engine::new(home.path().to_owned(), env).unwrap();
+        let path = home.path().join(RECORD);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut routes = Registry::new();
+        engine.register(&mut routes);
+        let dispatcher = routes.build(LineTiming::default());
+        for (record, providers) in [
+            (json!({}), json!([])),
+            (json!({"/formatVersion":1,"openai":"credential-one","anthropic":"credential-two"}), json!([])),
+        ] {
+            std::fs::write(&path, record.to_string()).unwrap();
+            let answer = dispatcher.dispatch(DispatchRequest {
+                method: Method::GET,
+                path: "kuvo/accounts/ended".into(),
+                headers: Default::default(),
+                body: Default::default(),
+                caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+            }, tokio_util::sync::CancellationToken::new()).await;
+            assert_eq!(answer.status, StatusCode::OK);
+            let bytes = answer.body.collect().await.unwrap().to_bytes();
+            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"providers":providers}));
+        }
+        // A provider that signed in again with a different credential must not
+        // inherit the previous credential's refusal even with OpenCode stopped.
+        let db = home.path().join("data/opencode/opencode.db");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let database = rusqlite::Connection::open(db).unwrap();
+        database.execute_batch(
+            "CREATE TABLE credential (id TEXT, integration_id TEXT, active INTEGER);
+            INSERT INTO credential VALUES ('credential-one', 'openai', 1);
+            INSERT INTO credential VALUES ('credential-two', 'anthropic', 0);
+            INSERT INTO credential VALUES ('replacement', 'anthropic', 1);"
+        ).unwrap();
+        let answer = dispatcher.dispatch(DispatchRequest {
+            method: Method::GET,
+            path: "kuvo/accounts/ended".into(),
+            headers: Default::default(),
+            body: Default::default(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        }, tokio_util::sync::CancellationToken::new()).await;
+        assert_eq!(answer.status, StatusCode::OK);
+        let bytes = answer.body.collect().await.unwrap().to_bytes();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"providers":["openai"]}));
+    }
+
+    #[tokio::test]
+    async fn ended_accounts_are_listed_with_opencode_stopped_and_the_model_picker_names_opencode() {
+        use http_body_util::BodyExt;
+        use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Transport};
+        let home = tempfile::tempdir().unwrap();
+        let env = [("HOME".into(), home.path().as_os_str().to_owned()),
+            ("USERPROFILE".into(), home.path().as_os_str().to_owned())].into_iter().collect();
+        let engine = Engine::new(home.path().to_owned(), env).unwrap();
+        let mut routes = Registry::new();
+        engine.register(&mut routes);
+        let dispatcher = routes.build(LineTiming::default());
+        let refused = dispatcher.dispatch(DispatchRequest {
+            method: Method::GET,
+            path: "kuvo/models/offered".into(),
+            headers: Default::default(),
+            body: Default::default(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        }, tokio_util::sync::CancellationToken::new()).await;
+        assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = refused.body.collect().await.unwrap().to_bytes();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["message"], "OpenCode isn't running.");
+    }
 
     #[test]
     fn repeated_steps_share_a_lookup_but_auth_failures_stay_between_them() {

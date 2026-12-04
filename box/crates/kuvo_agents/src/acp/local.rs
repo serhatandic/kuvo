@@ -179,3 +179,13 @@ pub(crate) fn provisional(name: &str) -> Models {
 
 /// The model the agent picks itself: none is chosen for it.
 pub(crate) const DEFAULT_MODEL: &str = "default";
+
+
+// A maker's subject from its saved JWT, for comparing its own logins locally.
+// Never use a display name or email in its place.
+pub(crate) fn jwt_subject(token: &str) -> Option<String> {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    let payload = URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?.trim_end_matches('=')).ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&payload).ok()?;
+    claims["sub"].as_str().filter(|sub| !sub.is_empty()).map(str::to_owned)
+}

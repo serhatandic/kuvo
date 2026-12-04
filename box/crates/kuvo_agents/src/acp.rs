@@ -158,6 +158,14 @@ impl Acp {
 }
 
 impl Agent for Acp {
+    fn account_identity(&self) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async { self.flavour().account_identity() })
+    }
+
+    fn inherited_identity(&self) -> Option<String> {
+        self.flavour().inherited_identity()
+    }
+
     fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
         self.flavour().probe()
     }

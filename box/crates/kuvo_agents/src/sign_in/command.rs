@@ -104,6 +104,13 @@ impl Attempt for Command {
         })
     }
 
+    fn cancel_and_wait(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async {
+            self.cancel();
+            self.terminal().await.map(|_| ())
+        })
+    }
+
     fn cancel(&self) {
         self.cancel.send_replace(true);
     }

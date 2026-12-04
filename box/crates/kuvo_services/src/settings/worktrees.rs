@@ -117,7 +117,7 @@ async fn read_inner(ctx: &Context) -> Result<Value, Refusal> {
     if n == 0 {
         unused_row["actions"][0]["can"] = json!({"why":"None now."});
     } else if !inventory_known {
-        unused_row["actions"][0]["can"] = json!({"why":"The engine isn't running, so worktrees stay. Try again once it's started."});
+        unused_row["actions"][0]["can"] = json!({"why":"The coding agents aren't ready, so worktrees stay. Try again once they're ready."});
     }
     let items=trees.into_iter().map(|tree|{
         let branch=tree["branch"].as_str().unwrap_or_default();
@@ -128,7 +128,7 @@ async fn read_inner(ctx: &Context) -> Result<Value, Refusal> {
         if let Some(record)=records["worktrees"].as_array().into_iter().flatten().find(|r|r["root"]==path){value["record"]=record.clone();}
         for key in ["uncommitted","ahead"]{if let Some(v)=tree.get(key){value[key]=v.clone();}}
         let can=if tree["working"]==true{json!({"why":format!("An agent is still working in the worktree of {branch}, so it stays. Stop it first, then remove the worktree.")})}
-        else if inventory_known{json!(true)}else{json!({"why":format!("The engine isn't running, so the worktree of {branch} stays. Try again once it's started.")})};
+        else if inventory_known{json!(true)}else{json!({"why":format!("The coding agents aren't ready, so the worktree of {branch} stays. Try again once they're ready.")})};
         let mut words=match tree["uncommitted"].as_bool(){Some(true)=>"Its folder is deleted, with changes in it that aren’t committed.",Some(false)=>"Its folder is deleted. Git sees nothing in it that isn’t committed.",None=>"Its folder and anything in it that isn’t committed are deleted."}.to_owned();
         if let Some(ahead)=tree["ahead"].as_u64().filter(|n|*n>0){words.push_str(&format!(" {branch} keeps its {ahead} {} not merged yet.",if ahead==1{"commit"}else{"commits"}));}
         words.push_str(" Its sessions stay, without a folder to run in.");

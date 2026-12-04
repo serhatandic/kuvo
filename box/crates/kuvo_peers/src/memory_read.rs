@@ -340,6 +340,10 @@ impl Handle {
             let read = act.into_read();
             let signing = read.kind == Kind::MarketplaceSignIn;
             let removing = matches!(read.kind, Kind::ProjectRemoval | Kind::MarketplaceSignIn);
+            // Status and connection polls only observe the attempt or local grant.
+            // They must not consume the two-minute mutation replay ledger: the
+            // client can poll them while another computer is going away.
+            let mutating = removing && !read.is_marketplace_poll();
             let age = at.saturating_sub(sent).max(0) as u64;
             // A late mutation must not start a fresh timeout after its sender has
             // already stopped waiting. Read operations keep their historic window.
@@ -348,7 +352,7 @@ impl Handle {
             } else {
                 read.wait()
             };
-            let remember = if removing {
+            let remember = if mutating {
                 Duration::from_secs(120)
             } else {
                 wait + Duration::from_secs(4)
@@ -363,7 +367,7 @@ impl Handle {
                 let answer = match future {
                     Some(read) => match tokio::time::timeout(wait, read).await {
                         Ok(answer) => answer,
-                        Err(_) => return (key, removing),
+                        Err(_) => return (key, mutating),
                     },
                     None if expired => Answer {
                         status: 503,
@@ -378,7 +382,7 @@ impl Handle {
                     },
                 };
                 let _ = handle.send_reply(key.0, &setup, &key.1, answer).await;
-                (key, removing)
+                (key, mutating)
             });
         }
     }
@@ -401,6 +405,12 @@ impl Handle {
 }
 
 impl Read {
+    fn is_marketplace_poll(&self) -> bool {
+        self.kind == Kind::MarketplaceSignIn
+            && (self.item.starts_with("app-connection/remote-status/")
+                || self.item.starts_with("app-connection/remote-connection/"))
+    }
+
     fn wait(&self) -> Duration {
         if self.kind == Kind::MarketplaceSignIn {
             return Duration::from_secs(if self.item.starts_with("app-connection/remote-start/") { 60 }

@@ -52,7 +52,7 @@ pub const FEATURES: &[&str] = &[
 ];
 
 const NOT_READY: &str = "The session list isn’t ready.";
-const ENGINE_NOT_READY: &str = "The engine isn’t running.";
+const ENGINE_NOT_READY: &str = "The coding agents on this computer aren’t ready yet.";
 const CONVERSATION_NOT_READY: &str = "The conversation’s engine isn’t answering.";
 const CONVERSATION_GONE: &str = "That conversation isn’t there any more.";
 
