@@ -125,6 +125,36 @@ fn an_item_named_in_a_reply_is_a_chip_where_its_written_and_opens_the_item(cx: &
     shows_item_234(&workspace, cx);
 }
 
+/// The user's (12-04): a chip whose label is wider than the line ran onto the next line with its box
+/// left behind on the first, the words after it running into it. It's a box on each line it's on,
+/// each round its own part of the label, and the words after it stay outside.
+#[gpui::test]
+fn an_items_chip_that_wraps_is_a_box_on_each_line(cx: &mut TestAppContext) {
+    let stand_in = with_turn(json!([text(NAMED)]));
+    stand_in.work_item_fixture("wqi_234", json!({ "owner": SESSION, "title": "Adding a computer that has its own Kuvo work and settings", "status": "todo" }), None);
+    let (_, view, cx) = open(cx, stand_in);
+    cx.simulate_resize(size(px(330.), px(1400.)));
+    cx.run_until_parked();
+    let first = bounds(cx, "item-chip-234").expect("the chip's first line");
+    let second = bounds(cx, "item-chip-234-line-1").expect("the chip goes on, a box on its next line");
+    assert!(second.top() >= first.bottom(), "one box under the other: {first:?} / {second:?}");
+    let row = "msg_turn";
+    let (number_at, end_at, rest_at) = view.read_with(cx, |view, _| {
+        let units = view.units();
+        let (_, units) = units.iter().find(|(key, _)| key.as_ref() == row).expect("the reply's row");
+        let unit = units.iter().find(|unit| unit.text.contains("#234")).unwrap_or_else(|| panic!("#234 isn't in {units:?}"));
+        let id = UnitId::new(row.to_owned(), unit.path.as_slice());
+        let point = |at: usize| view.selection().point_for(&id, at).expect("drawn");
+        let end = unit.text.find('…').expect("its title cut short");
+        (point(unit.text.find("#234").unwrap() + 1), point(end), point(unit.text.find("then the rest").unwrap() + 1))
+    });
+    let inside = |bounds: Bounds<Pixels>, at: gpui::Point<Pixels>| bounds.contains(&at);
+    assert!(inside(first, number_at), "its number is in the first box: {first:?} / {number_at:?}");
+    let last = (1..).map_while(|line| bounds(cx, &format!("item-chip-234-line-{line}"))).last().expect("a box past the first");
+    assert!(inside(last, end_at), "the end of its title is in the last box: {last:?} / {end_at:?}");
+    assert!(!inside(last, rest_at) && !inside(first, rest_at), "the words after it are outside its boxes: {rest_at:?}");
+}
+
 /// The user's (11-23, beta.46): "(#975)" in a reply drew its chip between the parentheses. The chip
 /// takes their place; words round it keep theirs.
 #[gpui::test]

@@ -6,7 +6,7 @@ use std::{borrow::Cow, cell::RefCell, collections::{HashMap, HashSet}, rc::Rc, t
 
 use gpui::{AnyElement, App, Context, Entity, Task, Window};
 use kuvo_box::{BoxClient, messages::{Content, Message}, work_queue::{Item, Mention, QueueSaid}};
-use kuvo_ui::{chat_list::ChatListState, markdown::{self, InlineItems}, selection::ItemOverlay};
+use kuvo_ui::{chat_list::ChatListState, markdown::{self, InlineItems}, selection::{ItemOverlay, ItemPart}};
 
 use super::preview::Reference;
 
@@ -144,7 +144,7 @@ impl Items {
         Rc::new(move |number: u64, _: &App| {
             let reference = items.reference(number)?;
             let open = open_item(reference.item.id.clone());
-            let overlay: ItemOverlay = Rc::new(move |bounds: gpui::Bounds<gpui::Pixels>, _: &mut Window, cx: &mut App| reference.inline_chip(bounds.size, open.clone(), cx));
+            let overlay: ItemOverlay = Rc::new(move |bounds: gpui::Bounds<gpui::Pixels>, part: ItemPart, _: &mut Window, cx: &mut App| reference.inline_chip(bounds.size, part, open.clone(), cx));
             Some(overlay)
         })
     }
