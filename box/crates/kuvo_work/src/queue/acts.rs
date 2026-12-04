@@ -245,7 +245,14 @@ impl Acts {
             Some(area) if area == super::items::MAIN_AREA => super::copies::FEATURE,
             _ => "work-queue.forward",
         };
-        if !view.advertises(&peer, feature) {
+        // A member's durable copy proves that this same setup's main kept
+        // the queue before restarting. Don't reject a write just because
+        // its feature announcement has not arrived yet.
+        let known_main = feature == super::copies::FEATURE && !view.lacks(&peer, feature)
+            && super::copies::files::read_mark(&self.store).is_some_and(|mark|
+                setup.as_deref() == Some(mark.setup.as_str())
+                    && mark.main == kuvo_wire::keys::encode(&peer));
+        if !view.advertises(&peer, feature) && !known_main {
             return Err(failed(
                 StatusCode::CONFLICT,
                 format!("{named} is on {display}: change it there."),
@@ -265,10 +272,15 @@ impl Acts {
                 ),
             )
         };
-        if view
-            .standing(peer, jiff::Timestamp::now().as_millisecond())
-            .away()
-        {
+        // The conversation-list copy can be quiet during startup even when
+        // the main is taking queue mail. Route queue writes by actual relay
+        // reach, as copy replication and the waiting writer do.
+        let known_away = if feature == super::copies::FEATURE {
+            view.away(&peer)
+        } else {
+            view.standing(peer, jiff::Timestamp::now().as_millisecond()).away()
+        };
+        if known_away {
             return Err(away());
         }
         let relay = self.relay.as_ref().ok_or_else(away)?;

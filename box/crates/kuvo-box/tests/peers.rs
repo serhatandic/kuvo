@@ -4677,6 +4677,150 @@ async fn linked_work_on_a_member_changes_the_main_queue() {
     }).await.expect("linked work on a member reached its main computer");
 }
 
+// A real main and member, with a loopback relay. Hold the queue writer lock
+// across a restart to model a durable copy commit whose recovery is still busy.
+#[tokio::test]
+async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart() {
+    time::timeout(Duration::from_secs(90), async {
+        let scratch = tempfile::tempdir().unwrap();
+        let main = scratch.path().join("main");
+        let member = scratch.path().join("member");
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        let _relay = run_leased(listener, Destinations::default());
+        fixture(&main, &url, 1, Some(2));
+        fixture(&member, &url, 2, Some(1));
+        let id = "wqi_00000000000000000001";
+        let stamp = json!({"at":1,"by":{"user":true}});
+        let row = json!({"id":id,"title":"Before restart","number":1,"status":"todo",
+            "order":0,"created":stamp,"updated":stamp,"events":[],"notes":[]});
+        write(&main, "run/work-queue/model.json", json!({"model":2,"at":1}));
+        write(&main, "run/work-queue/queues/usr_you.json", json!({"owner":"usr_you","formatVersion":1,"items":[row]}));
+        let other_id = "wqi_00000000000000000002";
+        write(&main, "run/work-queue/queues/ses_other.json", json!({"owner":"ses_other","formatVersion":1,"items":[{
+            "id":other_id,"title":"Unchanged other queue","number":2,"status":"todo",
+            "order":0,"created":stamp,"updated":stamp,"events":[],"notes":[]
+        }]}));
+        let (mut a_process, a) = start(&main).await;
+        let (mut b_process, b) = start(&member).await;
+        let item = format!("kuvo/work-queue/items/{id}");
+        let other_item = format!("kuvo/work-queue/items/{other_id}");
+        loop {
+            let (code, shown) = request(&b, "GET", &item, None, true).await;
+            if code == 200 && shown["item"]["title"] == "Before restart"
+                && member.join("run/work-queue/copy/state.json").is_file() { break; }
+            tokio::task::yield_now().await;
+        }
+        // The first real edit builds mention indexes and normalizes old fixture rows.
+        // Capture the baseline only after that edit was counted and copied, so the
+        // unrelated-file assertion measures retransmission, not an actual index change.
+        let (code, edited) = request(&a, "PATCH", &other_item,
+            Some(json!({"title":"Settled other queue"})), true).await;
+        assert_eq!(code, 200, "{edited}");
+        loop {
+            let (code, shown) = request(&b, "GET", &other_item, None, true).await;
+            if code == 200 && shown["item"]["title"] == "Settled other queue" { break; }
+            tokio::task::yield_now().await;
+        }
+        let before = read(&member, "run/work-queue/copy/state.json")["seq"].as_u64().unwrap();
+        let row = read(&main, "run/work-queue/queues/usr_you.json")["items"][0].clone();
+        let other_copy = member.join("run/work-queue/copy/queues/ses_other.json");
+        let unchanged = kuvo_store::files::file_stamp(&other_copy).unwrap().expect("another owner's copy");
+        a_process.kill().await.unwrap();
+        let lock = kuvo_store::locks::OwnedLock::acquire(
+            &main.join("run/work-queue/.lock"), Duration::from_secs(3)).unwrap();
+        write(&main, "run/work-queue/copy-transition.json",
+            json!({"kind":"OwnChanges","changes":{"usr_you":[row]}}));
+        let restarted_at = system_clock();
+        let (mut a_process, a) = start(&main).await;
+        let main_key = encode(&public(1));
+        loop {
+            let (_, state) = request(&b, "GET", "kuvo/computers", None, true).await;
+            let heard = read(&member, "run/peer-agents.json")[&main_key]["heard"].as_i64().unwrap_or_default();
+            if heard >= restarted_at && state["computers"].as_array().is_some_and(|rows|
+                rows.iter().any(|row| row["key"] == main_key && row["reach"] == "connected")) { break; }
+            tokio::task::yield_now().await;
+        }
+        // While recovery cannot commit, don't publish a partial queue or say
+        // that the request itself is invalid.
+        let (code, refused) = request(&a, "GET", &item, None, true).await;
+        assert_eq!(code, 503, "{refused}");
+        // The main answers a request it cannot yet take, not an away computer.
+        // A relation edit cannot be staged as an offline draft.
+        let (code, refused) = request(&b, "PATCH", &item,
+            Some(json!({"itemRelation":{"item":other_id,"kind":"blocks"}})), true).await;
+        assert_eq!(code, 503, "{refused}");
+        assert_eq!(refused["message"], "Computer 1 isn't ready to take Work Queue writes yet. Try again in a moment.");
+        // A write on the member can wait on its existing read copy.
+        let (code, waiting) = request(&b, "PATCH", &item,
+            Some(json!({"status":"in-progress"})), true).await;
+        assert_eq!(code, 200, "{waiting}");
+        assert_eq!(waiting["item"]["waitingFor"], "Computer 1");
+        drop(lock);
+        loop {
+            let (code, shown) = request(&a, "GET", &item, None, true).await;
+            if code == 200 && shown["item"]["status"] == "in-progress" { break; }
+            tokio::task::yield_now().await;
+        }
+        loop {
+            let (code, shown) = request(&b, "GET", &item, None, true).await;
+            if code == 200 && shown["item"]["status"] == "in-progress"
+                && shown["item"]["waitingFor"].is_null() { break; }
+            tokio::task::yield_now().await;
+        }
+        assert!(!main.join("run/work-queue/copy-transition.json").exists());
+        assert_eq!(read(&main, "run/work-queue/main.json")["seq"], before + 1,
+            "a restart does not count an unchanged whole queue as another change");
+        assert!(fs::read_dir(member.join("run/work-queue/to-main")).unwrap().next().is_none());
+        assert_eq!(kuvo_store::files::file_stamp(&other_copy).unwrap(), Some(unchanged.clone()),
+            "the unrelated queue file was not copied again");
+        let (_, completed) = request(&a, "GET", &item, None, true).await;
+        assert_eq!(completed["item"]["events"].as_array().unwrap().iter()
+            .filter(|event| event["kind"] == "moved" && event["to"] == "in-progress").count(), 1);
+
+        // An owner write may have reached disk without its next sequence
+        // having been counted. Restart publishes that change, not a new
+        // whole snapshot with a guessed position.
+        a_process.kill().await.unwrap();
+        let owner_file = "run/work-queue/queues/usr_you.json";
+        let mut owner = read(&main, owner_file);
+        owner["items"][0]["title"] = "Uncounted write".into();
+        owner["items"][0]["updated"]["at"] = system_clock().into();
+        write(&main, owner_file, owner);
+        let (_a_process, a) = start(&main).await;
+        loop {
+            let (code, shown) = request(&b, "GET", &item, None, true).await;
+            if code == 200 && shown["item"]["title"] == "Uncounted write" { break; }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(read(&main, "run/work-queue/main.json")["seq"], before + 2);
+        assert_eq!(kuvo_store::files::file_stamp(&other_copy).unwrap(), Some(unchanged));
+
+        // An interrupted copy on the member is replayed on startup before
+        // its next write uses the copy. It must not remain behind a fence.
+        b_process.kill().await.unwrap();
+        let mark = read(&member, "run/work-queue/copy/state.json");
+        let copied = read(&member, "run/work-queue/copy/queues/usr_you.json")["items"].clone();
+        write(&member, "run/work-queue/copy-transition.json",
+            json!({"kind":"Copy","mark":mark,"changes":{"usr_you":copied},"gone":[]}));
+        let (_b_process, b) = start(&member).await;
+        loop {
+            let (code, shown) = request(&b, "GET", &item, None, true).await;
+            if code == 200 && shown["item"]["status"] == "in-progress" { break; }
+            tokio::task::yield_now().await;
+        }
+        assert!(!member.join("run/work-queue/copy-transition.json").exists());
+        let (code, shown) = request(&b, "PATCH", &item,
+            Some(json!({"status":"in-review"})), true).await;
+        assert_eq!(code, 200, "{shown}");
+        loop {
+            let (code, shown) = request(&a, "GET", &item, None, true).await;
+            if code == 200 && shown["item"]["status"] == "in-review" { break; }
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("the held write reached the restarted main and its member");
+}
+
 // A's routes must act on B's own projects, not on matching paths in A's list.
 // The relay is a loopback stand-in; both residents are real.
 #[tokio::test]

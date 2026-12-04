@@ -517,6 +517,15 @@ pub(super) fn storage_refusal(error: Error) -> Refusal {
             }),
         ),
         Error::Migration(message) => Refusal::new(StatusCode::BAD_REQUEST, message),
+        Error::Transition => Refusal::json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"message":error.to_string(),"retryToolCall":true}),
+        ),
+        // A multi-step tool may have saved its first mutation and its
+        // receipt before taking another lock. Do not replay the whole native
+        // tool automatically on a later lock failure. Forwarded writes have
+        // their own operation receipt and retry path.
+        Error::Busy => Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string()),
         _ => internal(error),
     }
 }
