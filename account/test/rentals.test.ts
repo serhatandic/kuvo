@@ -204,3 +204,34 @@ it("a purchase belongs to the setup that took the hold, not the first setup to p
   assert.equal((await call("GET",path,{token})).json.setupId,setupId);
   assert.equal((await call("POST",`${path}/bind`,{token,body:{setupId:"another-setup"}})).status,400);
 });
+
+it("a refund during an uncertain create keeps looking for and erases the late-visible machine", async () => {
+  await setCapacity(2);
+  const token=await signIn("uncertain@example.com");
+  const {sandboxId,subscriptionId}=await buy(token,"starter");
+  const path=`/v1/rentals/${sandboxId}`;
+  await call("POST",`${path}/bind`,{token,body:{setupId:"setup-uncertain"}});
+  boat().loseCreate=true;boat().hideMachines=true;
+  await minuteJob();assert.equal(boat().machines.size,1);
+  await deliver(creem().refund(subscriptionId));await minuteJob();
+  assert.equal((await call("GET",path,{token})).json.phase,"deleting");
+  boat().hideMachines=false;await minuteJob();
+  assert.equal(boat().machines.size,0);
+  assert.equal((await call("GET",path,{token})).json.phase,"deleted");
+});
+
+it("demand arriving during a retention refresh prevents a second stop",async()=>{
+  await setCapacity(2);
+  const token=await signIn("refresh-race@example.com");
+  const {sandboxId}=await buy(token,"starter");
+  const path=`/v1/rentals/${sandboxId}`;
+  await call("POST",`${path}/bind`,{token,body:{setupId:"setup-refresh"}});
+  await minuteJob();const machine=[...boat().machines.values()][0];
+  machine.state="archived";await minuteJob();clock.advance(7*DAY);
+  const gate=boat().pauseNextResume();const refresh=minuteJob();
+  await gate.received;
+  try{assert.equal((await call("POST",`${path}/wake`,{token})).status,202);}finally{gate.release();}
+  await refresh;await minuteJob();
+  assert.equal(machine.state,"ready");
+  assert.equal(boat().calls.filter(c=>c.path.endsWith("/stop")).length,0);
+});
