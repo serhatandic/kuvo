@@ -7,7 +7,7 @@
 //! them; clients draw them.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Mutex as Plain,
 };
@@ -366,21 +366,6 @@ impl UpdateNotices {
             .parent()
             .and_then(Path::parent)
             .is_some_and(agents_update_themselves)
-    }
-
-    /// A recorded update predating the installer metadata needs one read on startup.
-    /// Ordinary installations with no such notice keep their lazy version checks.
-    pub(crate) fn needs_metadata(&self) -> BTreeSet<String> {
-        if self.automatic() {
-            return BTreeSet::new();
-        }
-        self.read()
-            .unwrap_or_default()
-            .active(false)
-            .into_iter()
-            .filter(|notice| notice.kind == Kind::Available && (notice.updates.is_none() || matches!(notice.progress, Some(Progress::Interrupted))))
-            .map(|notice| notice.program.clone())
-            .collect()
     }
 
     /// The updater's start/finish callback. The row retains its ID and seen/dismissal
