@@ -3155,6 +3155,7 @@ dependencies = [
  "image",
  "kuvo",
  "kuvo_box",
+ "kuvo_protocol",
  "kuvo_ui",
  "libc",
  "objc2 0.6.5",

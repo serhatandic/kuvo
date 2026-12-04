@@ -34,6 +34,10 @@ impl Panel {
             if !threads.contains_key(&thread) {
                 order.push(thread.clone());
             }
+            let mut question = question;
+            if question.get("session").is_none() {
+                question["session"] = json!(session);
+            }
             threads.entry(thread).or_default().push(question);
         }
         let mut listed: Vec<Value> = order
@@ -71,7 +75,15 @@ impl Panel {
                 }
             }
             ("GET", ["kuvo", "work", "subagents", session]) => {
-                let active: Vec<Value> = work.background.get(*session).and_then(|work| work["subagents"].as_array().cloned()).unwrap_or_default();
+                let active: Vec<Value> = work.background.get(*session).and_then(|work| work["subagents"].as_array().cloned()).unwrap_or_default().into_iter().map(|mut row| {
+                    if !row["asking"].is_boolean() {
+                        row["asking"] = json!(false);
+                    }
+                    if !row["title"].is_string() {
+                        row["title"] = json!("Subagent");
+                    }
+                    row
+                }).collect();
                 (200, json!({ "active": active, "done": self.done.get(*session).cloned().unwrap_or_default() }))
             }
             ("GET", ["kuvo", "agents", "api", "kuvo", "btw", session, "threads"]) => (200, self.threads(session)),

@@ -12,6 +12,8 @@ gpui.workspace = true
 gpui_platform.workspace = true
 kuvo_ui.workspace = true
 kuvo_box = { path = "../kuvo_box" }
+# The box's route contract, that the stand-in is held to (`stand_in::contract`).
+kuvo_protocol = { path = "../../box/crates/kuvo_protocol", optional = true }
 anyhow = "1"
 # The installer's steps, handed from the thread that runs it to the window.
 async-channel = "2.5"
@@ -74,7 +76,7 @@ base64 = "0.22"
 
 [features]
 # The made-up box (`--stand-in`), and reading it at once for shots and tests; not in the app shipped.
-stand-in = ["kuvo_box/stand-in", "dep:base64"]
+stand-in = ["kuvo_box/stand-in", "dep:base64", "dep:kuvo_protocol"]
 # Offscreen rendering for the shots binary; pulls in GPUI's test support.
 shots = ["stand-in", "gpui/test-support", "gpui_platform/test-support"]
 

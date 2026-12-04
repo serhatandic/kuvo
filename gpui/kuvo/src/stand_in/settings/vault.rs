@@ -152,7 +152,12 @@ impl Settings {
                     rehome["signInsDismissed"] = json!(dismissed);
                 }
             }
-            return Some((200, rehome.clone()));
+            // What a test leaves out, as a box says it of a move that's done.
+            let mut said = json!({ "state": null, "way": null, "step": null, "tries": 0, "nextTry": null, "waitingSince": null, "overdue": false, "failed": null, "movedAt": null, "keptUntil": null, "owed": [], "asked": null, "from": null, "to": null });
+            if let (Some(said), Some(set)) = (said.as_object_mut(), rehome.as_object()) {
+                said.extend(set.iter().map(|(name, value)| (name.clone(), value.clone())));
+            }
+            return Some((200, said));
         }
         if !self.vault.on {
             return None;

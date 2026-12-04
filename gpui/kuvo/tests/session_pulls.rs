@@ -105,6 +105,7 @@ fn a_pull_request_without_the_computers_state_draws_no_mark(cx: &mut TestAppCont
     stand_in.set_facts("ses_cors", |facts| {
         facts["pull"]["display"] = json!({ "state": "something-newer", "words": "Parked", "also": [] });
     });
+    stand_in.newer_than_today();
     let (_workspace, cx) = open(cx, stand_in);
     for state in ["failing", "conflicts", "changes-requested", "unknown"] {
         assert!(bounds(cx, &format!("pull-mark-ses_limits-{state}")).is_none());

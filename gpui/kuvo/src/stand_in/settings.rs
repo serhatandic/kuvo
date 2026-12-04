@@ -562,7 +562,18 @@ impl Settings {
                         let account = raw.iter().find(|each| each["id"] == row["id"])?;
                         let mut row = row.clone();
                         row["name"] = account["name"].clone();
-                        row["metadata"] = account["metadata"].clone();
+                        // Only what the catalog says of an account: its label, version and update.
+                        let said = &account["metadata"];
+                        let mut metadata = json!({});
+                        for name in ["accountLabel", "version"] {
+                            if said[name].is_string() {
+                                metadata[name] = said[name].clone();
+                            }
+                        }
+                        if let Some(update) = said["programUpdate"].as_object() {
+                            metadata["programUpdate"] = update.iter().filter(|(name, _)| matches!(name.as_str(), "state" | "version" | "message")).map(|(name, value)| (name.clone(), value.clone())).collect::<Map<_, _>>().into();
+                        }
+                        row["metadata"] = metadata;
                         row["section"] = json!(if agents { "codingAgents" } else if row["state"] == "signedOut" { "addProvider" } else { "providers" });
                         Some(row)
                     }).collect();
@@ -640,7 +651,8 @@ impl Settings {
                 match (named, body["url"].as_str()) {
                     (Some((to, state)), Some(url)) if !self.refuse_returns && url.starts_with(&to) && url.contains(&state) && url.contains("code=") => {
                         self.end(&attempt, Ending::Complete, None);
-                        (200, json!({ "status": "complete" }))
+                        // (The status the return page answered the box with.)
+                        (200, json!({ "status": 200 }))
                     }
                     _ => (400, json!({ "message": "Paste the address from this sign-in, or start again." })),
                 }
@@ -839,8 +851,11 @@ impl Settings {
     fn integration_answer(&mut self, method: &str, agents: bool, api: &[&str], body: &Value) -> Option<(u16, Value)> {
         let account = api.get(1).map(|part| path_part(part)).unwrap_or_default();
         let known = |this: &Self| (if agents { &this.agents } else { &this.engine }).iter().any(|each| each["id"] == account.as_str());
+        // The coding agents' bridge says where it runs, and answers a step done with nothing more.
+        let done = || if agents { json!({}) } else { json!({ "data": true }) };
         let answer = match (method, api) {
-            ("GET", ["integration"]) => (200, json!({ "data": if agents { &self.agents } else { &self.engine } })),
+            ("GET", ["integration"]) if agents => (200, json!({ "data": &self.agents, "location": { "directory": super::HOME } })),
+            ("GET", ["integration"]) => (200, json!({ "data": &self.engine })),
             ("POST", ["integration", _, "connect", "oauth", attempt, "complete"]) => {
                 let attempt = path_part(attempt);
                 if !self.attempts.contains_key(&attempt) {
@@ -852,11 +867,11 @@ impl Settings {
                 if !self.defer_pasted_codes {
                     self.end(&attempt, Ending::Complete, None);
                 }
-                (200, json!({ "data": true }))
+                (200, done())
             }
             ("DELETE", ["integration", _, "connect", "oauth", attempt]) => {
                 self.attempts.remove(&path_part(attempt));
-                (200, json!({ "data": true }))
+                (200, done())
             }
             ("POST", ["integration", _, "connect", "key"]) if known(self) => {
                 let key = body["key"].as_str().unwrap_or_default();
@@ -864,11 +879,11 @@ impl Settings {
                     return Some((400, json!({ "message": "That key wasn’t accepted (401 Unauthorized)." })));
                 }
                 self.connect(agents, &account, "key", "API key");
-                (200, json!({ "data": true }))
+                (200, done())
             }
             ("POST", ["integration", _, "connect", "external"]) if known(self) => {
                 self.connect(agents, &account, "external", "AWS credentials");
-                (200, json!({ "data": true }))
+                (200, done())
             }
             ("POST", ["integration", _, "install"]) if agents && known(self) => {
                 if let Some(found) = self.agents.iter_mut().find(|each| each["id"] == account.as_str()) {
@@ -881,7 +896,7 @@ impl Settings {
                 if let Some(found) = self.agents.iter_mut().find(|each| each["id"] == account.as_str()) {
                     found["connections"] = json!([]);
                 }
-                (200, json!({ "data": true }))
+                (200, done())
             }
             ("GET" | "POST" | "DELETE", ["integration", ..]) => (404, json!({ "message": "There’s no such account here." })),
             _ => return None,
