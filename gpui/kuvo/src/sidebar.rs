@@ -997,9 +997,9 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         div().flex().flex_none().items_center().gap(space::S2).child(slot).child(time).into_any_element()
     };
     // The card the row shows once the pointer rests on it, beside the sidebar.
-    let card = (on.is_none() && !menu_open && popover.is_none() && workspace.card().shows(&row_key)).then(|| {
+    let card = (on.is_none() && is_hovered && !menu_open && popover.is_none() && workspace.card().shows(&row_key)).then(|| {
         let still = facts.as_ref().and_then(Facts::still_since).map(|since| time::ago(since, workspace.now()));
-        let folder = facts.as_ref().filter(|facts| !facts.kind.is_chat()).map(|facts| facts.directory.clone());
+        let folder = facts.as_ref().filter(|facts| !facts.kind.is_chat()).map(|facts| workspace.card().folder(&facts.directory));
         let branch = facts.as_ref().and_then(|facts| facts.branch.clone().or_else(|| facts.pull.as_ref().and_then(|pull| pull.branch.clone())));
         let model = workspace.card().model(id).cloned();
         let card = crate::session_card::card(

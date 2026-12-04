@@ -151,7 +151,7 @@ fn key_of(entry: &AccountEntry) -> String {
 }
 
 /// A path as it reads from the computer's home folder (`~/Projects/api`), where it's in it.
-fn from_home(path: &str, home: &str) -> String {
+pub(crate) fn from_home(path: &str, home: &str) -> String {
     let home = home.trim_end_matches('/');
     match path.strip_prefix(home) {
         Some("") if !home.is_empty() => "~".into(),

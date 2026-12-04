@@ -1538,7 +1538,6 @@ fn bot_elsewhere_delete(workspace: &mut Workspace, window: &mut Window, cx: &mut
     bot_elsewhere(workspace, window, cx);
     bots_page(workspace, cx).update(cx, |page, cx| page.act(BotAct::Delete, cx));
 }
-/// Nothing picked.
 /// The pointer rests on a session's row, so its card shows.
 fn rest_on(workspace: &mut Workspace, session: &str, cx: &mut Context<Workspace>) {
     workspace.set_hovered_row(Some(format!("session-project:{session}")), cx);
@@ -1548,6 +1547,7 @@ fn pull_card_failing(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspa
 fn pull_card_conflicts(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { rest_on(w, "ses_deeplinks", cx) }
 fn pull_card_approved(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { rest_on(w, "ses_webhook", cx) }
 fn pull_card_merged(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { rest_on(w, "ses_lighthouse", cx) }
+/// Nothing picked.
 fn bot_none(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_area(Area::Bots, window, cx);
 }
