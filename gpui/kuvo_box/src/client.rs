@@ -279,6 +279,12 @@ impl BoxClient {
         Some(BoxClient { transport, gate: Arc::default(), shown: Arc::default(), sign_in_returns: Arc::default() })
     }
 
+    /// A client bound to a named computer, not to its current connection. A long-lived
+    /// conversation uses the latest connection as it arrives or is replaced.
+    pub fn peer_for_owner(&self, key: &str, name: &str) -> Self {
+        Self::new(crate::boxes::OwnerPeer::new(self.clone(), key, name))
+    }
+
     /// The setup's sessions, read once (a stand-in's: its events route answers its state and ends).
     #[cfg(feature = "stand-in")]
     pub fn merged_sessions_at_once(&self) -> Result<Line> {
