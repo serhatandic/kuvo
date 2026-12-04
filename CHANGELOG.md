@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Each computer checks for coding-agent updates in the background and shows available versions in Notifications without opening Accounts.
+
 - Open conversations and their side panels keep their connection to the right computer when its connection changes, without needing to open the conversation again.
 - Large Work Queues no longer rewrite the whole item file to save or copy one change. Existing queues upgrade automatically after the release is confirmed.
 

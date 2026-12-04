@@ -19,7 +19,7 @@ use crate::{
     accounts::{AgentKind, Provider},
     feed::Feed,
     program_updates::{
-        Accounts, Changed, Definition, FileStamp, InstallResult, Maintenance, Program, ProgramUpdates, UpdateResult,
+        Accounts, CHECKED_FOR, Changed, Definition, FileStamp, InstallResult, Maintenance, Program, ProgramUpdates, UpdateResult,
         file_stamp,
         install,
         notices::{ProgramNow, Served, UpdateNotices, agents_update_themselves},
@@ -292,28 +292,22 @@ impl AccountRows {
         self.0.agents.feed()
     }
 
-    /// Each program’s newest looked up daily, or when the agents settings are opened.
-    /// At startup, only repair notices written before their installer metadata was kept.
+    /// Check all installed programs at startup and every four hours, without a client.
+    /// The shared maintenance cache limits ordinary remote checks to the same interval;
+    /// locally replaced executables invalidate cached readings and retire their notices.
     fn check_programs(&self) {
         let rows = Arc::downgrade(&self.0);
         tokio::spawn(async move {
             let mut first = true;
             loop {
                 if !first {
-                    timer_fires::sleep(Timer::AgentProgramCheck, Duration::from_secs(24 * 60 * 60)).await;
+                    timer_fires::sleep(Timer::AgentProgramCheck, CHECKED_FOR).await;
                 }
                 let Some(inner) = rows.upgrade() else { return };
                 let rows = AccountRows(inner);
-                let missing = first.then(|| rows.0.notices.needs_metadata());
                 first = false;
-                if missing.as_ref().is_some_and(|programs| programs.is_empty()) {
-                    continue;
-                }
                 let mut programs: Vec<Entry> = Vec::new();
                 for entry in rows.0.agents.roster().all() {
-                    if missing.as_ref().is_some_and(|programs| !programs.contains(entry.account.kind.name())) {
-                        continue;
-                    }
                     if !programs
                         .iter()
                         .any(|each| each.account.kind == entry.account.kind)
@@ -322,7 +316,7 @@ impl AccountRows {
                     }
                 }
                 for entry in programs {
-                    if rows.read_program(&entry, false).await.is_some_and(|(_, changed)| changed) {
+                    if rows.read_program(&entry, false, false).await.is_some_and(|(_, changed)| changed) {
                         for each in rows.0.agents.roster().all() {
                             if each.account.kind == entry.account.kind {
                                 rows.feed().emit(
@@ -340,7 +334,7 @@ impl AccountRows {
 
     /// What `entry`'s program is now, as just read: its notices decided, and whether that's
     /// news. A version that moved on (updated in Terminal) runs anew in each account with it.
-    fn noted(&self, entry: &Entry, definition: &Definition, stamp: Option<FileStamp>, value: Maintenance) -> Option<bool> {
+    fn noted(&self, entry: &Entry, definition: &Definition, stamp: Option<FileStamp>, value: Maintenance, allow_automatic_update: bool) -> Option<bool> {
         let current = || entry.agent.program().is_some_and(|now| {
             now.executable == definition.executable && file_stamp(&now.executable) == stamp
         });
@@ -355,7 +349,7 @@ impl AccountRows {
             .unwrap_or(entry);
         // Native releases managed here follow the same setting; their updater is the box's.
         let automatic = agents_update_themselves(&self.0.home);
-        if automatic && value.is_outdated() && own.agent.program().is_some_and(|definition| definition.release_root.is_some())
+        if allow_automatic_update && automatic && value.is_outdated() && own.agent.program().is_some_and(|definition| definition.release_root.is_some())
             && let Some(latest) = &value.latest
         {
             let mut attempts = lock(&self.0.automatic_attempts);
@@ -426,11 +420,11 @@ impl AccountRows {
         Some(before.as_ref() != Some(&value))
     }
 
-    async fn read_program(&self, entry: &Entry, fresh: bool) -> Option<(Maintenance, bool)> {
+    async fn read_program(&self, entry: &Entry, fresh: bool, allow_automatic_update: bool) -> Option<(Maintenance, bool)> {
         let definition = entry.agent.program()?;
         let stamp = file_stamp(&definition.executable);
         let value = self.0.updates.maintenance(&definition, fresh).await;
-        let changed = self.noted(entry, &definition, stamp, value.clone())?;
+        let changed = self.noted(entry, &definition, stamp, value.clone(), allow_automatic_update)?;
         Some((value, changed))
     }
 
@@ -449,7 +443,7 @@ impl AccountRows {
         let (rows, program) = (self.clone(), program.to_owned());
         tokio::spawn(async move {
             // (Read afresh by the update: what its accounts list from here.)
-            rows.read_program(&entry, false).await;
+            rows.read_program(&entry, false, true).await;
             if updated {
                 rows.feed()
                     .emit("model.updated", json!({ "program": program }));
@@ -465,7 +459,7 @@ impl AccountRows {
         let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let late = answered.clone();
         let asked = tokio::spawn(async move {
-            let (value, changed) = rows.read_program(&account, fresh).await?;
+            let (value, changed) = rows.read_program(&account, fresh, true).await?;
             if changed && late.load(std::sync::atomic::Ordering::SeqCst) {
                 rows.feed().emit(
                     "integration.updated",
