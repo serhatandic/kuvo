@@ -190,11 +190,9 @@ See [the testing guide](../docs/testing.md).
 ## Talking to a box
 
 `kuvo_box` discovers the local resident through `run/serve.json`. Remote
-computers can use paired Noise over the relay or addressed SSH, with the
-keeper launching `route-to`. Auto can choose between those transports.
-Addressed SSH streams supported responses. Legacy `route` can poll and carries
-OS-account authority. Browser and terminal sockets use local HTTP or paired
-relay where supported. See [the protocol](../protocol/PROTOCOL.md) and
+computers use paired Noise over the relay. SSH is for setup and recovery;
+the legacy SSH route remains available to earlier clients. Browser and terminal
+sockets use local HTTP or paired relay. See [the protocol](../protocol/PROTOCOL.md) and
 [resident launch and rollback](../docs/architecture/one-client-process.md).
 
 The client draws the box's compatibility status from `kuvo/info`. A box

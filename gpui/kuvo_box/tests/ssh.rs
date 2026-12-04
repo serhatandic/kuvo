@@ -173,6 +173,118 @@ fn a_machine_with_the_keepers_route_runs_on_the_engine_the_keeper_picks() {
     assert_eq!(machine.read("ran").trim(), format!("1.9.0 --config=/dev/null --no-env-file {}/home/.kuvo-code/bin/kuvo-link.js box route", machine.path().display()));
 }
 
+/// Run the other end of the paired exchange in a child of this test binary. Its test harness
+/// writes to /dev/null; FD 3 carries only the SSH protocol. All identities are synthetic.
+#[test]
+fn paired_ssh_responder() {
+    use kuvo_box::link::{Identity, keys};
+    use std::io::{BufRead, Write};
+    let Some(folder) = std::env::var_os("SSH_FIXTURE") else { return };
+    let folder = PathBuf::from(folder);
+    let mut input = std::io::stdin().lock();
+    let mut line = String::new();
+    input.read_line(&mut line).unwrap();
+    let opening: Value = serde_json::from_str(&line).unwrap();
+    let identity = Identity::from_bytes([1; 32], [2; 32]);
+    let mut noise = identity.respond(b"kuvo-ssh v1");
+    noise.read_message_1(&keys::decode(opening["hello"].as_str().unwrap()).unwrap()).unwrap();
+    let (hello, mut secure) = noise.write_message_2(br#"{"allowed":true}"#).unwrap();
+    let mut out = std::fs::OpenOptions::new().write(true).open("/dev/fd/3").unwrap();
+    writeln!(out, "{}", json!({"hello":keys::encode(&hello)})).unwrap();
+    line.clear();
+    input.read_line(&mut line).unwrap();
+    let sealed: Value = serde_json::from_str(&line).unwrap();
+    let request = secure.open(&keys::decode(sealed["request"].as_str().unwrap()).unwrap()).unwrap();
+    std::fs::write(folder.join("paired-request"), &request).unwrap();
+    if folder.join("lose-answer").exists() { return; }
+    writeln!(out, "{}", json!({"status":200,"computer":opening["computer"],"body":"{}"})).unwrap();
+}
+
+#[test]
+fn a_failed_paired_hello_retries_on_a_fresh_connection_before_sending_the_update() {
+    use kuvo_box::{link::{Identity, keys}, transport::{Request, Transport}};
+    let machine = Machine::new();
+    let folder = machine.path();
+    // Keep the socket directory short enough for OpenSSH, irrespective of TMPDIR.
+    let sharing = tempfile::Builder::new().prefix("kuvo-ssh-").tempdir_in("/tmp").unwrap();
+    std::fs::set_permissions(sharing.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    executable(&folder.join("ssh"), &format!(
+        "#!/bin/sh\nif [ ! -f '{dir}/first' ]; then\n  printf '%s\\n' \"$@\" > '{dir}/first-arguments'\n  read hello; printf '%s\\n' \"$hello\" > '{dir}/first'; exit 1\nfi\nprintf '%s\\n' \"$@\" > '{dir}/retry-arguments'\nSSH_FIXTURE='{dir}' exec '{binary}' --exact paired_ssh_responder --nocapture 3>&1 >/dev/null\n",
+        dir = folder.display(), binary = std::env::current_exe().unwrap().display()
+    ));
+    let identity = Identity::from_bytes([1; 32], [2; 32]);
+    let ssh = SshBox::new("mini").program(folder.join("ssh"))
+        .sharing_connections_in(Some(sharing.path().to_owned()))
+        .for_computer(keys::encode(&identity.public()), Identity::from_bytes([3; 32], [4; 32]));
+    let request = Request::post("kuvo/agents/api/kuvo/updates/codex-cli", json!({}));
+    assert_eq!(ssh.send(&request).unwrap().status, 200);
+    let first: Value = serde_json::from_str(&machine.read("first")).unwrap();
+    assert!(first["request"].is_null());
+    let delivered: Value = serde_json::from_str(&machine.read("paired-request")).unwrap();
+    assert_eq!(delivered["method"], "POST");
+    assert_eq!(delivered["path"], request.path);
+    assert!(machine.read("first-arguments").contains("ControlMaster=auto"));
+    assert!(machine.read("retry-arguments").contains("ControlPath=none"));
+}
+
+#[test]
+fn losing_an_update_answer_after_the_paired_request_does_not_repeat_it() {
+    use kuvo_box::{link::{Identity, keys}, transport::{Request, Transport}};
+    let machine = Machine::new();
+    let folder = machine.path();
+    std::fs::write(folder.join("lose-answer"), "").unwrap();
+    executable(&folder.join("ssh"), &format!(
+        "#!/bin/sh\necho started >> '{dir}/attempts'\nSSH_FIXTURE='{dir}' exec '{binary}' --exact paired_ssh_responder --nocapture 3>&1 >/dev/null\n",
+        dir = folder.display(), binary = std::env::current_exe().unwrap().display()
+    ));
+    let identity = Identity::from_bytes([1; 32], [2; 32]);
+    let ssh = SshBox::new("mini").program(folder.join("ssh")).sharing_connections_in(None)
+        .for_computer(keys::encode(&identity.public()), Identity::from_bytes([3; 32], [4; 32]));
+    let request = Request::post("kuvo/agents/api/kuvo/updates/codex-cli", json!({}));
+    assert!(ssh.send(&request).is_err());
+    let delivered: Value = serde_json::from_str(&machine.read("paired-request")).unwrap();
+    assert_eq!(delivered["path"], request.path);
+    assert_eq!(machine.read("attempts").lines().count(), 1);
+}
+
+/// A Rust-only installation uses its keeper even without the old JavaScript bridge.
+#[test]
+fn rust_only_machine_routes_through_its_keeper() {
+    let machine = Machine::new();
+    machine.answer("info", 200, &machine_info(support::current_features()));
+    let root = machine.path().join("home/.kuvo-code");
+    std::fs::remove_file(root.join("bin/kuvo-link.js")).unwrap();
+    executable(&root.join("bin/kuvo-start"), &format!(
+        "#!/bin/sh\ncase \"$1\" in\nroute|route-to) cat > /dev/null; cat '{}/answers/info';;\nesac\n",
+        machine.path().display()
+    ));
+    machine.client().connect().expect("Rust-only keeper answers");
+}
+
+/// An older Mac app can overwrite the ordinary launcher while the Rust resident is healthy.
+#[test]
+fn rust_machine_routes_through_the_saved_keeper_if_the_launcher_was_overwritten() {
+    use kuvo_box::{link::{Identity, keys}, transport::{Request, Transport}};
+    let machine = Machine::new();
+    let root = machine.path().join("home/.kuvo-code");
+    executable(&root.join("bin/kuvo-start"), "#!/bin/sh\nexit 3\n");
+    executable(&root.join("bin/kuvo-box"), "#!/bin/sh\nexit 3\n");
+    // The compatibility shim does not accept route-to.
+    executable(&root.join("engine/1.10.2/opencode"), "#!/bin/sh\nexit 2\n");
+    executable(&root.join("bin/.kuvo-start-keeper"), &format!(
+        "#!/bin/sh\ncase \"$1\" in\nroute|route-to) echo saved > '{dir}/used'; SSH_FIXTURE='{dir}' exec '{binary}' --exact paired_ssh_responder --nocapture 3>&1 >/dev/null;;\nesac\n",
+        dir = machine.path().display(), binary = std::env::current_exe().unwrap().display()
+    ));
+    let identity = Identity::from_bytes([1; 32], [2; 32]);
+    let ssh = SshBox::new("mini").program(machine.path().join("ssh")).sharing_connections_in(None)
+        .for_computer(keys::encode(&identity.public()), Identity::from_bytes([3; 32], [4; 32]));
+    let request = Request::post("kuvo/agents/api/kuvo/updates/claude-code", json!({}));
+    assert_eq!(ssh.send(&request).unwrap().status, 200);
+    assert_eq!(machine.read("used").trim(), "saved");
+    let delivered: Value = serde_json::from_str(&machine.read("paired-request")).unwrap();
+    assert_eq!(delivered["path"], request.path);
+}
+
 #[test]
 fn what_a_machine_says_wrong_is_said_plainly() {
     let machine = Machine::new();

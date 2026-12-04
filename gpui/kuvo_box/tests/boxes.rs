@@ -8,8 +8,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kuvo_box::boxes::{Boxes, Options, Pairing, Reach, Timing};
-use kuvo_box::connections::{ConnectionMethod, ConnectionPreference};
-use kuvo_box::link::client::words;
 use kuvo_box::link::stand_in::{Host, RELAY_URL, Relay};
 use kuvo_box::link::{Keeper, Kept, MemoryKeeper, keys};
 use kuvo_box::transport::{Closer, Request, Response, Stream, Transport};
@@ -351,9 +349,9 @@ fn a_computer_thats_off_is_away_and_back_once_it_answers_again() {
     boxes.read_list().unwrap();
     boxes.settle();
     setup.devbox.1.stop();
-    assert_eq!(whoami(&boxes, "devbox"), Err(Error::Unreachable(words::OFFLINE.into())));
+    assert_eq!(whoami(&boxes, "devbox"), Err(Error::Unreachable("Couldn't reach devbox.".into())));
     boxes.settle();
-    assert_eq!(reach(&boxes)[2], ("devbox".to_owned(), Reach::Away(words::OFFLINE.into())));
+    assert_eq!(reach(&boxes)[2], ("devbox".to_owned(), Reach::Away("Couldn't reach devbox.".into())));
     // The others are as they were.
     assert_eq!(reach(&boxes)[1], ("Mac mini".to_owned(), Reach::Connected));
     setup.devbox.1.connect();
@@ -571,27 +569,30 @@ fn the_kept_list_opens_the_app_with_your_computers_and_holds_nothing_secret() {
 }
 
 #[test]
-fn the_transport_choice_is_kept_per_client_and_per_computer() {
+fn old_ssh_preferences_are_ignored_when_restoring_the_computers() {
     let setup = Setup::new();
     let boxes = setup.boxes();
     boxes.read_list().unwrap();
+    boxes.settle();
     let devbox = named(&boxes, "devbox");
-    let mini = named(&boxes, "Mac mini");
-    let choice = ConnectionPreference { method: ConnectionMethod::Relay, destination: Some("  my-ssh-alias  ".into()) };
-    boxes.set_connection_preference(&devbox, choice).unwrap();
-    let explicit = ConnectionPreference { method: ConnectionMethod::Relay, destination: Some("my-ssh-alias".into()) };
-    assert_eq!(boxes.connection_preference(&devbox), explicit);
-    assert_eq!(boxes.connection_preference(&mini), ConnectionPreference::default());
+    let path = setup.kept.path().join("desktop/boxes.json");
+    let mut old: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    old["connections"] = json!({(devbox.clone()): {"method":"ssh","destination":"unused.invalid"}});
+    // An old saved SSH destination must not become a connection candidate.
+    for computer in old["computers"].as_array_mut().unwrap() {
+        if computer["key"] == devbox {
+            computer["ssh"] = json!(["unused.invalid"]);
+        }
+    }
+    std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+    *setup.mini.0.computers.lock().unwrap() = setup.list();
     let restored = setup.boxes_with(false, Setup::timing());
-    assert_eq!(restored.connection_preference(&devbox), explicit);
-    let another = Boxes::new(Options {
-        nearest: None, keeper: Arc::new(MemoryKeeper::default()), dial: setup.relay.dial(),
-        name: "Another device".into(), app: "0.8.0".into(), kept: None, timing: Setup::timing(),
-    });
-    assert_eq!(another.connection_preference(&devbox), ConnectionPreference::default());
-    assert!(boxes.set_connection_preference(MACBOOK_KEY, explicit).is_err());
-    boxes.set_connection_preference(&devbox, ConnectionPreference::default()).unwrap();
-    assert_eq!(setup.boxes_with(false, Setup::timing()).connection_preference(&devbox), ConnectionPreference::default());
+    assert!(restored.rows().iter().any(|row| row.key() == devbox));
+    restored.settle();
+    assert_eq!(whoami(&restored, "devbox").unwrap()["name"], "devbox");
+    let migrated: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(migrated.get("connections").is_none());
+    assert!(migrated["computers"].as_array().unwrap().iter().all(|row| row.get("ssh").is_none()));
 }
 
 #[test]

@@ -1020,8 +1020,25 @@ fn an_agent_update_on_b_reaches_the_app_on_a_and_updates_only_b() {
         }
         None
     });
-    // Update still works from the bell after the notice is acknowledged.
-    owner.update_agent(provider).expect("Update through A");
+    // A normal remote read uses B's paired link. With the app's network to the relay cut,
+    // neither reads nor updates can go to B, even though B's resident is still running.
+    assert!(!owner.transport().here());
+    assert_eq!(owner.connect().unwrap().name, "B");
+    two.relay_down();
+    let unreachable = kuvo_box::Error::Unreachable("Couldn't reach B.".into());
+    assert_eq!(owner.connect().unwrap_err(), unreachable);
+    assert_eq!(owner.update_agent(provider).unwrap_err(), unreachable);
+    // The local app's request and B's own local server still work while the app's relay is down.
+    assert!(app.transport().here());
+    assert_eq!(app.connect().unwrap().name, "A");
+    assert_eq!(two.on_b().connect().unwrap().name, "B");
+    let row = two.on_b().sign_in_accounts().unwrap().agents.into_iter()
+        .find(|row| row.integration.id == provider).unwrap();
+    assert_eq!(row.program_version(), Some("1.0.0"));
+    // Try Again uses the restored relay, even if the background connection is still backing off.
+    two.relay_up();
+    owner.update_agent(provider).expect("Try Again through the recovered relay");
+    assert_eq!(owner.connect().unwrap().name, "B");
     until("B updated to 2.0.0", Duration::from_secs(60), || {
         let accounts = owner.sign_in_accounts().expect("B's Accounts through A");
         let row = accounts.agents.iter().find(|row| row.integration.id == provider)?;

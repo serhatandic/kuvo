@@ -3,7 +3,6 @@
 //! ```sh
 //! cargo run -p kuvo_box --example list_sessions -- --stand-in      # a made-up box, nothing real touched
 //! cargo run -p kuvo_box --example list_sessions                    # this Mac's own box
-//! cargo run -p kuvo_box --example list_sessions -- --ssh me@devbox # a machine's, over SSH
 //! cargo run -p kuvo_box --example list_sessions -- --follow        # and again as it changes
 //! ```
 
@@ -13,7 +12,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use kuvo_box::follow::{ListUpdate, Timing};
-use kuvo_box::{BoxClient, Listing, SshBox};
+use kuvo_box::{BoxClient, Listing};
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -27,12 +26,13 @@ fn main() {
 }
 
 fn run(arguments: &[String], stand_in: Option<&StandIn>) -> Result<(), kuvo_box::Error> {
+    if arguments.iter().any(|argument| argument == "--ssh") {
+        return Err(kuvo_box::Error::BadAnswer("Remote computers are reached through the paired relay, not SSH.".into()));
+    }
     let follow = arguments.iter().any(|argument| argument == "--follow");
     let value = |name: &str| arguments.iter().position(|argument| argument == name).and_then(|at| arguments.get(at + 1)).cloned();
     let client = if let Some(stand_in) = stand_in {
         BoxClient::this_mac(stand_in.home.path())?
-    } else if let Some(destination) = value("--ssh") {
-        BoxClient::machine(SshBox::new(destination))
     } else {
         let home = value("--home").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(PathBuf::from)).unwrap_or_default();
         BoxClient::this_mac(&home)?

@@ -24,12 +24,10 @@ use serde_json::json;
 
 use crate::areas::{Computer, Computers, FleetUpdateSummary};
 use crate::client::BoxClient;
-use crate::connections::{ComputerTransport, ConnectionMethod, ConnectionPreference, destinations, valid_destination};
 use crate::error::{Error, Result};
 use crate::follow::{Follow, Followed, Timing as FollowTiming};
 use crate::gate::Gate;
 use crate::link::{self, Dial, Host, Identity, Keeper, LinkBox, LinkClient};
-use crate::ssh::SshBox;
 use crate::transport::{Closer, Request, Response, Stream, Transport, WeakCloser};
 
 /// How one of your computers stands with this client.
@@ -137,8 +135,6 @@ struct Kept {
     paired: Option<String>,
     #[serde(default)]
     computers: Vec<KeptComputer>,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    connections: HashMap<String, ConnectionPreference>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -148,19 +144,12 @@ struct KeptComputer {
     kind: String,
     address: Option<String>,
     relay: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    ssh: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ssh_distro: Option<String>,
 }
 
 #[derive(PartialEq, Eq)]
 struct ConnectionFacts {
     address: Option<String>,
     relay: Option<String>,
-    method: ConnectionMethod,
-    ssh: Vec<String>,
-    ssh_distro: Option<String>,
 }
 
 /// How one computer is reached: over the link (its relay connection and where it is there), or as
@@ -170,7 +159,6 @@ struct Linked {
     link: Option<Arc<LinkBox>>,
     /// The address and relay it was made for: made anew when the list says another.
     at: ConnectionFacts,
-    selected: Option<Arc<ComputerTransport>>,
     /// Which client this is, counted: what holds an older one sees it's been replaced.
     made: u64,
 }
@@ -178,9 +166,6 @@ struct Linked {
 impl Linked {
     /// This client no longer talks to that box: its session ends, told.
     fn close(&self) {
-        if let Some(selected) = &self.selected {
-            selected.retire();
-        }
         if let Some(link) = &self.link {
             link.retire();
         }
@@ -218,6 +203,7 @@ struct State {
 }
 
 struct Inner {
+    #[cfg(feature = "stand-in")]
     raw: Option<Arc<dyn Transport>>,
     nearest: Option<BoxClient>,
     keeper: Arc<dyn Keeper>,
@@ -272,7 +258,15 @@ impl Via {
     }
 
     fn unavailable(&self) -> Error {
-        Error::Unreachable(format!("{} isn’t answering.", self.name))
+        Error::Unreachable(format!("Couldn't reach {}.", self.name))
+    }
+
+    fn reach_error(&self, route: &dyn Transport, error: Error) -> Error {
+        use crate::link::client::words;
+        match &error {
+            Error::Unreachable(why) if !route.here() && matches!(why.as_str(), words::CLOSED | words::RELAY | words::OFFLINE | words::TIMED_OUT) => self.unavailable(),
+            _ => error,
+        }
     }
 
     fn current(&self) -> Result<(Arc<dyn Transport>, u64)> {
@@ -314,17 +308,18 @@ impl Via {
 
 impl Transport for Via {
     fn send(&self, request: &Request) -> Result<Response> {
-        self.current()?.0.send(request)
+        let (route, _) = self.current()?;
+        route.send(request).map_err(|error| self.reach_error(route.as_ref(), error))
     }
 
     fn probe(&self, hold: &dyn Fn(Closer) -> bool) -> Result<()> {
         let (route, revision) = self.current()?;
-        route.probe(&|closer| self.hold(revision, closer, hold))
+        route.probe(&|closer| self.hold(revision, closer, hold)).map_err(|error| self.reach_error(route.as_ref(), error))
     }
 
     fn open(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> Result<Stream> {
         let (route, revision) = self.current()?;
-        let stream = route.open(request, &|closer| self.hold(revision, closer, hold))?;
+        let stream = route.open(request, &|closer| self.hold(revision, closer, hold)).map_err(|error| self.reach_error(route.as_ref(), error))?;
         // A one-shot transport may not have supplied a closer through hold.
         let mut binding = self.binding();
         if binding.revision != revision {
@@ -342,7 +337,7 @@ impl Transport for Via {
 
     fn socket(&self, request: &Request) -> Result<crate::transport::Socket> {
         let (route, revision) = self.current()?;
-        let socket = route.socket(request)?;
+        let socket = route.socket(request).map_err(|error| self.reach_error(route.as_ref(), error))?;
         let mut binding = self.binding();
         if binding.revision != revision {
             drop(binding);
@@ -491,6 +486,7 @@ impl Boxes {
         let Options { nearest, keeper, dial, name, app, kept, timing } = options;
         let inner = Arc::new_cyclic(|weak: &Weak<Inner>| Inner {
             nearest: nearest.clone().map(|transport| BoxClient::new(Via::new(transport.describe(), Some(transport), weak.clone()))),
+            #[cfg(feature = "stand-in")]
             raw: nearest,
             keeper,
             dial,
@@ -535,40 +531,6 @@ impl Boxes {
     /// Your computers, in the order the box lists them, each with how this client stands with it.
     pub fn rows(&self) -> Vec<Row> {
         self.state().rows.clone()
-    }
-
-    /// The choice saved on this device for that computer.
-    pub fn connection_preference(&self, key: &str) -> ConnectionPreference {
-        self.state().kept.connections.get(key).cloned().unwrap_or_default()
-    }
-
-    /// Changes only this client's route to one of its computers.
-    pub fn set_connection_preference(&self, key: &str, mut preference: ConnectionPreference) -> Result<()> {
-        preference.destination = preference.destination.take().map(|address| address.trim().to_owned()).filter(|address| !address.is_empty());
-        if preference.destination.as_deref().is_some_and(|address| !valid_destination(address)) {
-            return Err(Error::BadAnswer("Give an SSH host name, or user@host.".into()));
-        }
-        let mut state = self.state();
-        let computer = state.list.iter().find(|computer| !key.is_empty() && computer.key == key)
-            .filter(|_| state.nearest_key.as_deref() != Some(key))
-            .ok_or_else(|| Error::BadAnswer("Choose another computer in your setup.".into()))?;
-        if preference.method == ConnectionMethod::Ssh && destinations(&preference, &computer.ssh).is_empty() {
-            return Err(Error::BadAnswer("Give an SSH host for this computer first.".into()));
-        }
-        let mut kept = state.kept.clone();
-        if preference == ConnectionPreference::default() {
-            kept.connections.remove(key);
-        } else {
-            kept.connections.insert(key.to_owned(), preference);
-        }
-        self.write_kept(&kept).map_err(|error| Error::BadAnswer(format!("Couldn't save this computer's connection choice ({error}).")))?;
-        state.kept = kept;
-        let list = state.list.clone();
-        self.update_clients(&mut state, &list);
-        Self::rebuild(&mut state);
-        drop(state);
-        self.notify();
-        Ok(())
     }
 
     /// The setup-wide update facts from the same live snapshot as the computers.
@@ -655,8 +617,15 @@ impl Boxes {
     /// The kept list, as the app opens: your computers before any box has answered.
     fn restore(&self) {
         let Some(path) = &self.inner.kept else { return };
-        let Some(kept) = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Kept>(&bytes).ok()) else { return };
-        let computers: Vec<Computer> = kept.computers.iter().map(|kept| Computer { key: kept.key.clone(), name: kept.name.clone(), kind: kept.kind.clone(), address: kept.address.clone(), relay: kept.relay.clone(), ssh: kept.ssh.clone(), ssh_distro: kept.ssh_distro.clone(), ..Computer::default() }).collect();
+        let Some(value) = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()) else { return };
+        let remove_ssh = value.get("connections").is_some() || value["computers"].as_array().is_some_and(|computers| computers.iter().any(|row| row.get("ssh").is_some() || row.get("ssh_distro").is_some()));
+        let Ok(kept) = serde_json::from_value::<Kept>(value) else { return };
+        // Only public connection facts are kept; retire the old preference even if the list
+        // hasn't changed since the previous run. A failed write must not prevent opening it.
+        if remove_ssh {
+            let _ = self.write_kept(&kept);
+        }
+        let computers: Vec<Computer> = kept.computers.iter().map(|kept| Computer { key: kept.key.clone(), name: kept.name.clone(), kind: kept.kind.clone(), address: kept.address.clone(), relay: kept.relay.clone(), ..Computer::default() }).collect();
         self.state().kept = kept;
         // (With a box here, its key isn't known until it lists itself: nothing's linked before.)
         if self.inner.nearest.is_none() {
@@ -667,11 +636,10 @@ impl Boxes {
     fn save(&self, state: &mut State) {
         let computers = state.list.iter().filter(|computer| !computer.key.is_empty()).map(|computer| KeptComputer {
             key: computer.key.clone(), name: computer.name.clone(), kind: computer.kind.clone(),
-            address: computer.address.clone(), relay: computer.relay.clone(), ssh: computer.ssh.clone(), ssh_distro: computer.ssh_distro.clone(),
+            address: computer.address.clone(), relay: computer.relay.clone(),
         }).collect();
         let kept = Kept {
             paired: state.kept.paired.clone(),
-            connections: state.kept.connections.clone(),
             computers,
         };
         if kept == state.kept {
@@ -716,13 +684,12 @@ impl Boxes {
             if key.is_empty() || state.nearest_key.as_deref() == Some(&key) || !listed.insert(key.clone()) {
                 continue;
             }
-            let preference = state.kept.connections.get(&key).cloned().unwrap_or_default();
-            let at = ConnectionFacts { address: computer.address.clone(), relay: computer.relay.clone(), method: preference.method, ssh: destinations(&preference, &computer.ssh), ssh_distro: computer.ssh_distro.clone() };
+            let at = ConnectionFacts { address: computer.address.clone(), relay: computer.relay.clone() };
             if state.linked.get(&key).is_some_and(|linked| linked.at == at) {
                 continue;
             }
             let host = match (&at.address, &at.relay) {
-                (Some(address), Some(_)) if at.method != ConnectionMethod::Ssh => Host::from_text(&key, address),
+                (Some(address), Some(_)) => Host::from_text(&key, address),
                 _ => None,
             };
             let relay = match (host, &at.relay) {
@@ -740,26 +707,13 @@ impl Boxes {
                     let route = Arc::new(LinkBox::new(link, host, computer.name.clone()));
                     (route.clone() as Arc<dyn Transport>, Some(route))
                 }),
-                // Where the list doesn't say, as the nearest box's own transport reaches it, if it does.
-                _ if at.method == ConnectionMethod::Automatic => self.inner.raw.as_ref().and_then(|raw| raw.peer(&key)).map(|transport| (transport, None)),
+                // Only the app's test stand-in supplies its peers directly.
+                #[cfg(feature = "stand-in")]
+                _ => self.inner.raw.as_ref().and_then(|raw| raw.peer(&key)).map(|transport| (transport, None)),
+                #[cfg(not(feature = "stand-in"))]
                 _ => None,
             };
-            let selected = (!at.ssh.is_empty() || at.method != ConnectionMethod::Automatic).then(|| {
-                let identity = if at.ssh.is_empty() { None } else { self.identity(state) };
-                let known = self.inner.kept.as_ref().and_then(|file| file.parent()?.parent()).map(|box_home| box_home.join("ssh/known_hosts"));
-                let ssh = at.ssh.iter().filter_map(|address| identity.clone().map(|identity| {
-                    let transport: Arc<dyn Transport> = Arc::new(SshBox::new(address).for_computer(&key, identity).known_hosts(known.clone()).app_version(&self.inner.app).wsl_distro(at.ssh_distro.clone()));
-                    transport
-                })).collect();
-                Arc::new(ComputerTransport::new(computer.name.clone(), at.method, ssh, relay.as_ref().map(|(transport, _)| transport.clone())))
-            });
-            let made = if let Some(selected) = &selected {
-                let transport: Arc<dyn Transport> = selected.clone();
-                Some((transport, relay.and_then(|(_, link)| link)))
-            } else {
-                relay
-            };
-            match made {
+            match relay {
                 Some((transport, link)) => {
                     let old = state.linked.remove(&key);
                     state.made += 1;
@@ -772,7 +726,7 @@ impl Boxes {
                     stable.transport.replace(Some(transport));
                     stable.made.get_or_insert(made);
                     let client = stable.client.clone();
-                    state.linked.insert(key.clone(), Linked { client, link, at, selected, made });
+                    state.linked.insert(key.clone(), Linked { client, link, at, made });
                     state.reach.insert(key.clone(), Reach::Connecting);
                     state.failing.remove(&key);
                     state.checked.remove(&key);
@@ -867,7 +821,7 @@ impl Boxes {
 
     /// Whether there's anything to pair for: one of your own computers reached over the link.
     fn wants_pairing(state: &State) -> bool {
-        state.linked.values().any(|linked| linked.link.is_some() || !linked.at.ssh.is_empty())
+        state.linked.values().any(|linked| linked.link.is_some())
     }
 
     /// Asks the nearest box to pair this device with your setup (`POST kuvo/devices/pair`): it
@@ -1044,7 +998,7 @@ impl Boxes {
                 .iter()
                 .filter(|(key, linked)| {
                     // Nothing's asked over the link before this device is paired.
-                    if linked.link.is_some() && linked.at.ssh.is_empty() && !paired {
+                    if linked.link.is_some() && !paired {
                         return false;
                     }
                     let since = state.checked.get(*key).map(Instant::elapsed);
@@ -1052,12 +1006,9 @@ impl Boxes {
                         None | Some(Reach::Connecting) => since.is_none_or(|since| since >= timing.away_after.min(Duration::from_secs(2))) || !state.failing.contains_key(*key),
                         Some(Reach::Connected | Reach::Held { .. }) => {
                             // (Its line gone quiet: asked, to say it's away once it's been so a while.)
-                            linked.client.line().silent_for(timing.follow.silent_after) || {
-                            let ssh_active = linked.selected.as_ref().and_then(|selected| selected.active()) == Some(ConnectionMethod::Ssh);
-                            !ssh_active && linked.link.as_ref().is_some_and(|link| !link.is_open())
-                                || !linked.at.ssh.is_empty() && since.is_none_or(|since| since >= timing.look_again)
+                            linked.client.line().silent_for(timing.follow.silent_after)
+                                || linked.link.as_ref().is_some_and(|link| !link.is_open())
                                 || matches!(state.reach.get(*key), Some(Reach::Held { .. })) && since.is_none_or(|since| since >= timing.follow.held_again)
-                            }
                         }
                         Some(Reach::NotPaired | Reach::Waiting(_) | Reach::Readd(_)) => since.is_none_or(|since| since >= timing.away_after),
                         Some(Reach::Away(_)) => {
