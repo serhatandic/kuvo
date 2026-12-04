@@ -1,11 +1,9 @@
 // Cards through the resident's real limits route, with synthetic retained readings.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { rmSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { boxBinary, isolatedEnv, launch, openLine, releasedStart, request, scratch, typescriptRuntime, until, write } from './adapter.mjs';
+import { boxBinary, isolatedEnv, openLine, releasedStart, request, until, write } from './adapter.mjs';
 import { bench } from './bench.mjs';
 import { scriptedCodex, standInCodex } from './codex.mjs';
 
@@ -37,26 +35,12 @@ async function read(call) {
   assert.equal(result.status,200,result.text);
   return result.json.data;
 }
-async function reference(t, specs) {
-  const root = scratch();
-  t.after(() => rmSync(root,{recursive:true,force:true}));
-  const env = isolatedEnv(root);
-  const file = seed(root,env.HOME,specs);
-  const runner = fileURLToPath(new URL('./usage-cards-reference.mjs',import.meta.url));
-  const process = launch(typescriptRuntime(),['--config=/dev/null','--no-env-file',runner,file,String(specs.length)],{...env,BUN_BE_BUN:'1'},root,'pipe');
-  t.after(() => process.stop());
-  let output = '';
-  process.child.stdout.on('data',chunk => output += chunk);
-  assert.equal((await process.exited).code,0,process.log());
-  return JSON.parse(output);
-}
 // The Rust box puts an agent's accounts on one ring from two; the frozen reference, from three.
 for (const count of [1,2,3]) test(`usage cards: ${count} account${count === 1 ? '' : 's'}, one ring each or one shared`, async t => {
   const specs = [{id:'default',used:.6},{id:'a1',label:'Work',used:.8},{id:'a2',label:'Home',used:.3}].slice(0,count);
-  const groupFrom = boxBinary().typescript ? 3 : 2;
+  const groupFrom = 2;
   let data;
-  if (boxBinary().typescript) data = await reference(t,specs);
-  else {
+  {
     const codex = await scriptedCodex({released:true}); t.after(() => codex.close());
     seed(codex.home,codex.root,specs);
     const listener = await codex.start();

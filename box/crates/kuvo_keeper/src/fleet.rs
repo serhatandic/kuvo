@@ -31,7 +31,7 @@ struct Timing {
 }
 
 static TIMING: LazyLock<Timing> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../src/shared/fleet-timing.json"))
+    serde_json::from_str(include_str!("../../../resources/shared/fleet-timing.json"))
         .expect("valid fleet timing")
 });
 
@@ -354,7 +354,7 @@ impl Candidate {
                 ("boxes.json", envelope.as_bytes()),
                 (
                     "kuvo-install",
-                    include_bytes!("../../../src/install/kuvo-install").as_slice(),
+                    include_bytes!("../../../resources/install/kuvo-install").as_slice(),
                 ),
                 (name.as_str(), bytes.as_slice()),
             ] {

@@ -175,7 +175,7 @@ Once:
 
 ```sh
 cd /root/projects/kuvo-link            # the relay's sparse checkout
-git sparse-checkout add account docs box/src/usage/pricing
+git sparse-checkout add account docs box/resources/usage/pricing
 cd account
 cp .env.example .env                   # fill in; add COMPOSE_FILE=docker-compose.yml:docker-compose.vps.yml
 chmod 600 .env
@@ -195,7 +195,7 @@ To start or update:
 
 ```sh
 cd /root/projects/kuvo-link && git pull --ff-only
-git sparse-checkout add docs box/src/usage/pricing  # also for existing installs
+git sparse-checkout add docs box/resources/usage/pricing  # also for existing installs
 cd account
 docker compose build account && docker compose up -d --no-deps --force-recreate --wait account
 ```

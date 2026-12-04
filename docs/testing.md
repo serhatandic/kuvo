@@ -7,10 +7,8 @@ for a user.
 Where tests live:
 
 - **Box** (Rust): process-level tests in `box/crates/<crate>/tests/`, using a scratch home.
-- **Box** (Bun, TypeScript): `box/test/*.test.ts`. The first import is `./safety`.
-- **Bridge and route scenarios** (Node's runner, the built bridge and link): `box/bridge-tests/*.test.js`,
-  first import `./test-safety.js`; route scenarios in `box/test/fixtures/routes/*.json` (CONTRIBUTING.md,
-  "Route scenarios").
+- **Conformance** (Node, native box): `protocol/conformance/*.test.mjs` and shared route
+  scenarios in `box/test/fixtures/routes/`. Stand-ins live in `protocol/conformance/stand-ins/`.
 - **Desktop** (Rust): `gpui/kuvo/tests/*.rs` (views, against the stand-in box `kuvo::stand_in`),
   `gpui/kuvo_box/tests/*.rs` (the client of a box). The stand-in is held to the box's route contract
   (`kuvo_protocol`, the shapes the real box is built from): every request the app sends it and every
@@ -27,14 +25,6 @@ Assert what the app shows, keeps, sends or does: a route's answer, the message d
 on disk, the text in the view. Not which function was called or what a private field holds.
 
 For every test ask: **would this fail if the feature broke for a user?** If not, delete it.
-
-Good (`box/test/conversation.test.ts`): what `read_conversation` gives of a long conversation, by
-its text:
-
-```ts
-expect(read).toContain("[… the middle is left out; read it with query, to find a part …]")
-expect(read).toContain("Paragraph 200 ")
-```
 
 Good (`gpui/kuvo/tests/send_while_working.rs`): keys and clicks go through the window, and the test
 checks the queue the box keeps, so every client would show the same.
@@ -57,7 +47,7 @@ it as merged and not yet seen, not as fixed.
 
 Stub only what's outside or unpredictable: the network, the engine's HTTP API, SSH, a coding
 agent's CLI, the clock. Everything of ours runs for real. The repo already has stand-ins for those:
-`codex-stand-in.js` and the stand-in engine in `box/bridge-tests`, `kuvo::stand_in::StandIn` in Rust.
+the scripted agent and stand-in engine in `protocol/conformance`, `kuvo::stand_in::StandIn` in Rust.
 
 - No mocks of our own modules.
 - Never assert that a stub returned what it was given. Assert what our code did with it.
@@ -77,7 +67,7 @@ Name it in plain words, as the user would describe it:
 - not "test_queue_2" or "handles restart correctly"
 
 A file opens with a short comment saying what it covers and what's real and what's a stand-in
-(see the top of `box/bridge-tests/agents-renewal.test.js`).
+(see the top of a conformance scenario).
 
 ## 6. Exact, meaningful assertions
 
@@ -90,7 +80,7 @@ A file opens with a short comment saying what it covers and what's real and what
 ## 7. The failures users actually hit
 
 Cover the paths people meet: a restart mid-action, a computer offline, a slow box, an expired
-sign-in, a retry, a duplicate delivery, a full disk (`box/test/disk-fault.ts`). Skip exotic edge
+sign-in, a retry, a duplicate delivery, a full disk . Skip exotic edge
 cases that need several coincidences.
 
 ## 8. Deterministic
@@ -99,11 +89,9 @@ cases that need several coincidences.
   `now` into the box function) and wait on events or a condition (`cx.run_until_parked()`; a bounded
   `until(condition, "what")` helper that fails with a message).
 - Each test runs alone, in its own temp home, with every `KUVO_*` it doesn't set unset. Never the
-  real `~/.kuvo-code`: `box/test/safety.ts` and `bridge-tests/test-safety.js` refuse it and refuse your
-  real coding agents.
-- Stop every process you start, by its PID; remove your folders (`removeAtEnd` in the bridge tests).
-  Test boxes die with their run (`box/test/preload.ts`), and so does whatever a conformance case or a
-  script starts through `protocol/conformance/adapter.mjs` (`launch`, `isolatedEnv`, `scratch`), even
+  real `~/.kuvo-code`: the native conformance adapter uses a private user home.
+- Stop every process you start, by its PID; remove your folders.
+  Test boxes die with their run, and so does whatever a conformance case or a script starts through `protocol/conformance/adapter.mjs` (`launch`, `isolatedEnv`, `scratch`), even
   when it's killed with -9: start yours through those helpers, or with `tied(env)`.
 - A flaky test is a bug: fix the cause, never retry it.
 
@@ -121,32 +109,24 @@ nitpicks: shots cover looks, and a visual fix gets a look before and after.
 ## 11. Running
 
 Only what you changed and what uses it, never the full suite unless asked. Run them locally
-through `scripts/heavy.sh` (the scripts below take its slots). Linux checks run on lokum (`scripts/lokum-box-check.sh`,
-`scripts/lokum-bridge-check.sh`), never hetzner; Windows checks with `scripts/windows-box-check.sh`
-and `scripts/windows-bridge-check.sh`.
-
-Windows PC and WSL runs go through `scripts/heavy.sh pc …`; lokum runs through `scripts/heavy.sh lokum …` (one container, `--cpus=1 --memory=1g --rm`).
+through `scripts/heavy.sh` (the scripts below take its slots). Linux checks run on lokum,
+never hetzner; Windows checks use `scripts/windows-box-check.sh --conformance`.
 
 ```sh
-scripts/cargo-box.sh test -p kuvo-box --test info      # Rust box
-scripts/test-box.sh box test/conversation.test.ts      # box
-scripts/test-box.sh bridge agents-renewal.test.js      # bridge
-cd gpui && ../scripts/cargo-locked.sh test -p kuvo --test send_while_working   # Rust
+scripts/cargo-box.sh test -p kuvo-box --test info
+scripts/test-box.sh -p kuvo_store --test golden
+cd gpui && ../scripts/cargo-locked.sh test -p kuvo --test send_while_working
 ```
 
-The box and remote test scripts build their inputs with the Bun version in `box/.bun-version`.
-For the Rust vectors test, run `scripts/route-shapes.sh` first. For a test that needs an
-older bundle, set `BUILT_AT_CACHE` to the test's scratch folder and run
-`scripts/built-at.sh <rev>`. It prints the bundle directory.
+Run `scripts/route-shapes.sh` for the external protocol route table. Older releases are
+stored artifacts, never rebuilt from source. Use the stored bridge folder for the
+conformance cases that require its wire codec or process.
 
 For changes to the build-lane helper, `python3 scripts/test_heavy.py` exercises its
-queue and lock behaviour using scratch locks. For the private feed's pruning,
-`python3 scripts/test_private_feed.py` (it needs Node on the PATH, or NODE). The legacy combined recovery scenarios
-are selected by `scripts/failure-bench.sh` (see [disposable evidence](architecture/receipt-ownership-and-versions.md#disposable-evidence)).
-Run that bench only when checking the historical mixed-release recovery path, since it
-needs the pinned historical builds as well as the current ones.
+queue and lock behaviour using scratch locks. For private feed pruning,
+`python3 scripts/test_private_feed.py` needs Node.
 
-Run compile checks for what you touched (`cargo-locked.sh check` or `bun run check` in `box/`).
+Run compile checks for what you touched (`cargo-locked.sh check` or `cargo-box.sh check`).
 Never drive the Mac app's window from a test.
 
 ### Two computers
@@ -175,16 +155,16 @@ cd gpui && ../scripts/cargo-locked.sh test -p kuvo_box --test two_computers
 
 ### Box conformance
 
-Build the TypeScript inputs with `scripts/build-built.sh` and the Rust binary with
-`scripts/cargo-box.sh build -p kuvo-box`. Use Node 24. For a TypeScript bundle the adapter runs
-Bun. Set `KUVO_CONFORMANCE_BUN` to the engine or Bun executable if needed.
-The TypeScript Claude stand-in also needs the locked test dependencies (`bun install --frozen-lockfile`
-in `box/` with the pinned Bun); `build-built.sh` alone installs only production dependencies.
+Generate the route table with `scripts/route-shapes.sh` and build the native program
+with `scripts/cargo-box.sh build -p kuvo-box`. Use Node 24. Scenarios involving a
+released TypeScript program use the signed artifact and its runtime:
+`KUVO_CONFORMANCE_BRIDGE` names the stored release directory and
+`KUVO_CONFORMANCE_BUN` names Bun. The released Claude bridge fixture optionally
+needs its separately installed SDK (`KUVO_CONFORMANCE_CLAUDE_MODULES`).
 
 ```sh
-KUVO_BOX_BIN=box/dist/kuvo-link.js node --test protocol/conformance
-for bin in box/dist/kuvo-link.js box/target/debug/kuvo-box; do KUVO_BOX_BIN="$bin" KUVO_CONFORMANCE_AREA=bots node --test protocol/conformance; done
-KUVO_BOX_BIN_A=box/dist/kuvo-link.js KUVO_BOX_BIN_B=box/target/debug/kuvo-box node protocol/conformance/differential seed-home requests.json
+KUVO_BOX_BIN=box/target/debug/kuvo-box KUVO_CONFORMANCE_BRIDGE=/path/to/stored/bridge \
+  node --test protocol/conformance/two-boxes.test.mjs
 ```
 
 Run the tagged-home and holder cases with `KUVO_CONFORMANCE_AREA=compat` and `KUVO_CONFORMANCE_AREA=holder`; see [fixture generation and reproduction](../protocol/conformance/compat/README.md).

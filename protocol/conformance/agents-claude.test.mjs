@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { seedClaudeAuth } from "../../box/bridge-tests/claude-stand-in.js";
+import { seedClaudeAuth } from "./stand-ins/claude-stand-in.mjs";
 import {
   claudeEnvironment, headers, heldClaude, keptListener, provider, result, seedSession, startClaudeBridge,
   stopFixtureHolders, stopPids, streams, texts, toolCalls, toolResult, transcript, twoReleases,

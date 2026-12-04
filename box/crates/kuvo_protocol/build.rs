@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 mod bell_notices;
 mod bot_import;
@@ -27,7 +27,7 @@ mod shape;
 
 use shape::{Child, Compound, Literal, Shape};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Answers {
     error: Shape,
@@ -35,42 +35,13 @@ struct Answers {
     routes: Vec<Route>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Route {
     route: String,
     feature: String,
     answers: std::collections::BTreeMap<u16, Shape>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     body: Option<Shape>,
-}
-
-#[derive(Deserialize)]
-struct FeatureVector {
-    scenarios: [FeatureScenario; 1],
-}
-
-#[derive(Deserialize)]
-struct FeatureScenario {
-    steps: [FeatureStep; 1],
-}
-
-#[derive(Deserialize)]
-struct FeatureStep {
-    expect: FeatureExpect,
-}
-
-#[derive(Deserialize)]
-struct FeatureExpect {
-    machine: FeatureAnswer,
-}
-
-#[derive(Deserialize)]
-struct FeatureAnswer {
-    json: FeatureNames,
-}
-
-#[derive(Deserialize)]
-struct FeatureNames {
-    features: Vec<String>,
 }
 
 fn read(path: &Path, export: bool) -> io::Result<String> {
@@ -101,8 +72,8 @@ fn extend_info(answers: &mut Answers, features: &[String]) -> Result<(), Box<dyn
         return Err(mismatch().into());
     };
     for variant in variants.to_mut() {
-        let Child::Owned(variant) = variant else { return Err(mismatch().into()) };
-        let Shape::Compound(Compound::Object(fields)) = variant.as_mut() else { return Err(mismatch().into()) };
+        let Some(variant) = variant.owned_mut() else { return Err(mismatch().into()) };
+        let Shape::Compound(Compound::Object(fields)) = variant else { return Err(mismatch().into()) };
         let field = fields.0.to_mut().iter_mut().find(|field| field.name == "features").ok_or_else(mismatch)?;
         let Child::Owned(list) = &mut field.shape else { return Err(mismatch().into()) };
         let Shape::Compound(Compound::List(Child::Owned(items))) = list.as_mut() else { return Err(mismatch().into()) };
@@ -274,20 +245,26 @@ fn extend_session_unread(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
 fn build() -> Result<(), Box<dyn Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let protocol = root.join("protocol");
-    let mut answers: Answers = json(&protocol.join("vectors/routes/shapes/answers.json"))?;
-    let features: FeatureVector = json(&protocol.join("vectors/routes/features.json"))?;
-    let [scenario] = features.scenarios;
-    let [step] = scenario.steps;
-    let mut features = step.expect.machine.json.features;
+    let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut answers: Answers = json(&crate_root.join("schema/routes.json"))?;
+    let feature_source = read(&crate_root.join("FEATURES"), false)?;
+    let features: Vec<String> = feature_source.lines().filter(|name| !name.is_empty()).map(str::to_owned).collect();
     if features.is_empty() || features.windows(2).any(|pair| pair[0] >= pair[1]) {
-        return Err("features.json must name every feature once, in order".into());
+        return Err("FEATURES must name every feature once, in order".into());
     }
-
-    let native = read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("FEATURES"), false)?;
-    let native: Vec<String> = native.lines().filter(|name| !name.is_empty()).map(str::to_owned).collect();
-    if native.windows(2).any(|pair| pair[0] >= pair[1]) || native.iter().any(|name| features.contains(name)) {
-        return Err("Rust FEATURES must name new features once, in order".into());
+    // The baseline info includes its historical platform variants. Extend each
+    // with the native capabilities not named by the original machine shape.
+    let baseline: serde_json::Value = serde_json::to_value(&answers)?;
+    let machine = baseline["routes"].as_array().and_then(|routes| routes.iter().find(|r| r["route"] == "GET kuvo/info"))
+        .and_then(|r| r["answers"]["200"]["oneOf"].as_array())
+        .and_then(|variants| variants.iter().find(|v| v["object"]["kind"]["literal"] == "machine"))
+        .and_then(|v| v["object"]["features"]["list"]["oneOf"].as_array())
+        .ok_or("Missing machine feature shape")?;
+    let baseline: std::collections::BTreeSet<&str> = machine.iter().filter_map(|v| v["literal"].as_str()).collect();
+    if baseline.iter().any(|name| !features.iter().any(|feature| feature == name)) {
+        return Err("FEATURES is missing a baseline feature".into());
     }
+    let native: Vec<String> = features.iter().filter(|name| !baseline.contains(name.as_str())).cloned().collect();
     extend_info(&mut answers, &native)?;
     extend_activity(&mut answers)?;
     extend_outputs(&mut answers)?;
@@ -309,8 +286,6 @@ fn build() -> Result<(), Box<dyn Error>> {
     vault_display::extend(&mut answers)?;
     setup_update::extend(&mut answers)?;
     skill_editor::extend(&mut answers)?;
-    features.extend(native);
-    features.sort();
 
     let required = read(&protocol.join("gate-required.txt"), false)?;
     let baseline: Vec<_> = required
@@ -335,6 +310,17 @@ fn build() -> Result<(), Box<dyn Error>> {
     }
 
     let output = PathBuf::from(env::var_os("OUT_DIR").ok_or("Cargo did not set OUT_DIR")?);
+    // The generator and the external route table see the very same effective schema.
+    let mut exported = serde_json::to_value(&answers)?;
+    exported["about"] = serde_json::json!("Route shapes of the Rust box; generated by scripts/route-shapes.sh.");
+    fs::write(output.join("answers.json"), serde_json::to_string_pretty(&exported)? + "\n")?;
+    let feature_vector = serde_json::json!({
+        "about": "Advertised features of the Rust box; generated by scripts/route-shapes.sh.",
+        "scenarios": [{"name": "kuvo/info: advertised features", "steps": [{
+            "send": "GET kuvo/info", "expect": {"machine": {"status": 200, "json": {"features": features}}}
+        }]}]
+    });
+    fs::write(output.join("feature-vector.json"), serde_json::to_string_pretty(&feature_vector)? + "\n")?;
     fs::write(output.join("routes.rs"), generate::routes(answers)?)?;
     fs::write(
         output.join("features.rs"),

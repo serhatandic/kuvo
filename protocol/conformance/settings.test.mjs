@@ -62,7 +62,7 @@ test("corrupt legacy computer settings are refused until repaired", {skip: !rust
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 function installOpenCode(home) {
   if (!rust || !pinned) return;
-  const pin = JSON.parse(readFileSync(new URL("../../box/src/shared/engine-pin.json", import.meta.url), "utf8"));
+  const pin = JSON.parse(readFileSync(new URL("../../box/resources/shared/engine-pin.json", import.meta.url), "utf8"));
   const program = path.join(home, "engine", pin.version, process.platform === "win32" ? "opencode.exe" : "opencode");
   mkdirSync(path.dirname(program), { recursive: true });
   if (process.platform === "win32") copyFileSync(realpathSync(pinned), program);
@@ -201,7 +201,7 @@ test("Add a Provider lists the same providers on two computers with different ke
   timeout: 120000, skip: !rust && "The Rust box's kept lists."
 }, async t => {
   const { computer } = await bench(t);
-  const pin = JSON.parse(readFileSync(new URL("../../box/src/shared/engine-pin.json", import.meta.url), "utf8"));
+  const pin = JSON.parse(readFileSync(new URL("../../box/resources/shared/engine-pin.json", import.meta.url), "utf8"));
   const openai = { id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] };
   const opencode = { id: "opencode", name: "OpenCode Zen", methods: [{ type: "key" }], connections: [] };
   const go = { id: "opencode-go", name: "OpenCode Go", methods: [{ type: "key" }], connections: [] };
@@ -1126,7 +1126,7 @@ test("Archived Sessions publishes owner menus and checks a remote change again o
 });
 
 test("a paired device's change to an archived conversation on another computer is decided there once", {
-  timeout:120000, skip:!hasWire()&&"Build the reference Noise fixture",
+  timeout:120000, skip:!hasWire()&&"Provide the stored release Noise fixture",
 }, async t => {
   const {computer,leases,relay}=await bench(t,{agents:true});
   const main=await computer("Studio");
@@ -1200,7 +1200,7 @@ test("MCP shows how a server is doing while OpenCode runs, and no status otherwi
 // program that only leaves a mark if anything starts it, which nothing may.
 const signInSkip = !rust && "The Rust box's page; the reference's sign-in is its stand-in engine's.";
 function markingOpenCode(home) {
-  const pin = JSON.parse(readFileSync(new URL("../../box/src/shared/engine-pin.json", import.meta.url), "utf8"));
+  const pin = JSON.parse(readFileSync(new URL("../../box/resources/shared/engine-pin.json", import.meta.url), "utf8"));
   const program = path.join(home, "engine", pin.version, "opencode");
   const mark = path.join(home, "opencode-started");
   // (Asked only its version, it answers; anything else is a start.)
@@ -1670,29 +1670,6 @@ test("MCP Edit keeps what its form doesn't show and goes stale, Remove keeps the
     do { next=await frames.next(); assert.equal(next.done,false); } while(!item(next.value,"server-other"));
     assert.equal(item(next.value,"server-tracker"),undefined);
   } finally { lines.close(); }
-});
-
-test("MCP adds a popular server from its row, and keeps a timeout as a number unless set by hand otherwise", {skip:rust&&"Rust: Marketplace has the catalog, and the engine's own timeouts stand."}, async t => {
-  const {box,page,config,change,submit}=await mcpBox(t,"MCP Popular");
-  write(path.join(box.home,"bin/mcp-catalog.json"),JSON.stringify({servers:[{id:"context7",title:"Context7",summary:"Docs for libraries.",access:"open",settings:{type:"remote",url:"https://mcp.context7.com/mcp"}}]}));
-  const shown=await page();
-  const open=shown.groups.find(g=>g.id==="popular-open");
-  assert.equal(open.title,"No Account Needed");
-  assert.match(open.note,/official MCP Registry/);
-  const added=await submit(item(shown,"popular-context7"),"add");
-  assert.equal(added.status,200,added.text);
-  assert.deepEqual(config().mcp.servers.context7,{codemode:false,type:"remote",url:"https://mcp.context7.com/mcp"});
-  assert.deepEqual([item(added.json,"popular-context7").kind,item(added.json,"popular-context7").value],["status","Added"]);
-  assert.ok(item(added.json,"server-context7"));
-  const startup=row(await page(),"timeout-startup");
-  assert.equal((await change(startup,45000)).status,200);
-  assert.equal(config().mcp.timeout.startup,45000);
-  write(path.join(box.home,settingsFile),JSON.stringify({mcp:{timeout:{startup:"slow"}}}));
-  const handwritten=row(await page(),"timeout-startup");
-  assert.deepEqual(handwritten.can,{why:"This is set in the settings file as something other than a number. Change it there."});
-  const refused=await change(handwritten,1000);
-  assert.equal(refused.status,403,refused.text);
-  assert.equal(config().mcp.timeout.startup,"slow");
 });
 
 // Settings › Agents, with the engine's built-in agents and one of yours.
@@ -2856,7 +2833,7 @@ test("an unreadable approval file refuses a change without replacing it", { skip
 test("a provider's missing sign-in page is refused without losing the box", { skip: !rust || process.platform === "win32" }, async t => {
   const { computer } = await bench(t);
   const box = await computer("MissingSignInPage");
-  const pin = JSON.parse(readFileSync(new URL("../../box/src/shared/engine-pin.json", import.meta.url), "utf8"));
+  const pin = JSON.parse(readFileSync(new URL("../../box/resources/shared/engine-pin.json", import.meta.url), "utf8"));
   const program = path.join(box.home, "engine", pin.version, "opencode");
   write(program, `#!${process.execPath}
 const http = require("node:http");

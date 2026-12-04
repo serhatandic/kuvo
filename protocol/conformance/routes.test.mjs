@@ -9,7 +9,7 @@ import { agentsOn } from "./acp.mjs";
 import { stopFixtureHolders } from "./claude.mjs";
 import { allowFixtureGit, standInEngine } from "./engine.mjs";
 import { routeFixtures, seed } from "./fixtures.mjs";
-import { filled, mismatch, offShape, pathIn, rustOnlyFeatures, unnamed } from "./match.mjs";
+import { filled, mismatch, offShape, pathIn, unnamed } from "./match.mjs";
 import { referenceGaps } from "./reference-gaps.mjs";
 
 const vectors = new URL("../../box/test/fixtures/routes/", import.meta.url);
@@ -112,16 +112,14 @@ async function run(t, scenario, kind, features, worktrees) {
       const [method, rawRoute] = step.send.split(" ");
       const route = filled(rawRoute, vars);
       // (`rust`: what the Rust box answers instead, where its run differs by design, as said.)
-      const expectation = (!binary.typescript && step.expect.rust) || (step.expect[kind] ?? step.expect);
+      const expectation = features && !binary.typescript ? step.expect.machine : ((!binary.typescript && step.expect.rust) || (step.expect[kind] ?? step.expect));
       const expect = filled(expectation, vars);
       if (features && !binary.typescript) {
         const { cut, pending, conditional } = rustExceptions;
         const omitted = new Set([...Object.keys(cut), ...Object.keys(pending), ...Object.entries(conditional)
           .filter(([, entry]) => entry.kinds.includes(kind)).map(([name]) => name)]);
         const reference = expect.json.features;
-        const names = [...(Array.isArray(reference) ? reference : reference["<includes>"]), ...rustOnlyFeatures];
-        // The Rust resident runs its browser on a Mac too; the reference's Mac app did that.
-        if (mac) names.push("browser", "browser.view");
+        const names = [...(Array.isArray(reference) ? reference : reference["<includes>"])];
         expect.json.features = names.filter(name => !omitted.has(name)).sort();
       }
       // The fixture spells the subfolder with a slash; the worktree folder

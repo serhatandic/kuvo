@@ -29,7 +29,7 @@ if [ "$1" = --inside ]; then
         BUN_INSTALL_CACHE_DIR="$test_home/cache/bun" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
         npm_config_cache="$test_home/cache/npm" UV_CACHE_DIR="$test_home/cache/uv" \
         GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-        /usr/bin/time -f 'Peak RSS (largest process): %M KiB' "$bun" /tmp/repo/.windows-checks/run.mjs /tmp/repo/.windows-checks/selection.json
+        /usr/bin/time -f 'Peak RSS (largest process): %M KiB' "$node" /tmp/repo/.windows-checks/run.mjs /tmp/repo/.windows-checks/selection.json
 fi
 
 run=$1 tools=$2

@@ -44,11 +44,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             let fields = variants
                 .to_mut()
                 .iter_mut()
-                .find_map(|variant| match variant {
-                    Child::Owned(shape) => match shape.as_mut() {
-                        Shape::Compound(Compound::Object(fields)) => Some(fields),
-                        _ => None,
-                    },
+                .find_map(|variant| match variant.owned_mut()? {
+                    Shape::Compound(Compound::Object(fields)) => Some(fields),
                     _ => None,
                 })
                 .ok_or("Expected a signIns receipt object")?;
@@ -70,8 +67,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         }
         if route.route.starts_with("POST") {
             route.body = Some(serde_json::from_value(serde_json::json!({"oneOf":[
-                {"object":{"signIns":{"literal":true}}},
-                {"object":{"signInsDismissed":"bool"}}
+                {"label":"Object","shape":{"object":{"signIns":{"literal":true}}}},
+                {"label":"Object2","shape":{"object":{"signInsDismissed":"bool"}}}
             ]}))?);
         }
     }

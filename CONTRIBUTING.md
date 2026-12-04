@@ -20,26 +20,20 @@ macOS in `mac/helper/`.
 ## Maintainer development setup
 
 Desktop development needs an Apple silicon Mac with macOS 26 or later, Xcode
-27 or later, Rust, and the Bun version in `box/.bun-version`. From `gpui/`, build with
+27 or later, Rust, and Node for conformance. From `gpui/`, build with
 `../scripts/cargo-locked.sh build -p kuvo`.
 
 From the repository root, `scripts/build-desktop-app.sh` packages the desktop app
 and `scripts/build-dmg.sh` makes the disk image. See [GPUI local runs](gpui/README.md)
 and [releases](docs/releases.md).
 
-A release carries what every box runs, for boxes to update themselves with, signed with the
-`KUVO_BOX_SIGNING_KEY` (an Ed25519 key read locally from the login Keychain; see [releases](docs/releases.md)). The box builds it itself, from
-its own sources, with no app built or run: `scripts/box-release.sh` writes the files
-(`box/src/release/files.ts`: the keeper's from `box/src/keeper`, the engine's plugin from
-`box/src/plugins`, the catalogs from the table in `box/src/shared/integrations`, the bots' words,
-the link, the agents' bridge and the browser as built, and `box.json` with the engine pinned in
-`box/src/shared/engine-pin.json`), packs them with each Mac bundle it's given (Kuvo Helper, from
-`scripts/build-helper.sh`), and `scripts/sign-box.mjs` signs `boxes.json`, which names the pack.
-`scripts/box-release.sh --files <version> <folder>` writes only the files, with no key, to look
-at them. An app that carries the two files (`Contents/Resources/box-release`) offers them to the
-box on its computer (`kuvo/box/update`). Boxes take only what a key
-pinned in the box's link (`UPDATE_KEYS`, in `box/src`) signed; see `protocol/PROTOCOL.md`,
-"Updates".
+A release carries the five built native programs and resources in `box/resources`.
+`scripts/rust-release.sh <version> <bridge-folder>` stages them and the unchanged
+signed transition artifact. `scripts/box-release.sh --rust-pack` packs each target
+with the keeper, catalogs, and Kuvo Helper on Macs. `scripts/private-feed.sh build`
+is the single release path; it signs the manifest with the locally provisioned box
+key, whose public pins live in `box/crates/kuvo_keeper/src/manifest.rs`.
+See [releases](docs/releases.md).
 
 The desktop app as a Mac bundle, for trying it on a Mac: `scripts/build-desktop-app.sh` builds
 `build/Kuvo.app` (the app, `kuvo-keys`, the icon, and the box's release with Kuvo Helper in its
@@ -48,11 +42,8 @@ of a copy with another bundle ID, in a home of its own). With Kuvo Code's own bu
 default) it installs into the real `~/.kuvo-code` when opened, so open it only on a Mac or in an
 account kept for that. See [release verification](docs/releases.md) for signing and publication status.
 
-The keeper's files are plain files: edit them in `box/src/keeper`, where the bridge's tests run
-`kuvo-wake` from. Where one names the engine's version it says `@ENGINE@`, which the release
-writes the pinned version over. `kuvo-start`, `kuvo-launch` and `kuvo-setsid` end without a last
-newline, as every release has had them; a newline added there is a change to the file like any
-other (a box takes it as a new keeper). The release builds its bundles before packing them.
+The keeper's plain files are in `box/resources/keeper`. Keep the compatibility
+engine marker `@ENGINE@` where the packager expects it.
 
 ### Tests
 
@@ -64,11 +55,9 @@ Read [the testing guide](docs/testing.md) and run focused checks for the area yo
   inside that slot too, to share compilation work without sharing runnable binaries.
 - Rust box: `scripts/cargo-box.sh` runs Cargo in `box/` with its pinned toolchain and its own
   build slot. Use `scripts/cargo-box.sh build --release --locked` for a release build.
-- Box and bridge: `scripts/test-box.sh [box|bridge|all] [filter]`. Use
-  `scripts/heavy.sh box scripts/test-linux.sh <ssh-host> <test file>` for a Linux
-  bridge check. The scripts keep test data in scratch directories.
+- Native conformance: generate the route table and use Node with the built box, as in the testing guide.
 - Kuvo Helper: `scripts/heavy.sh mac-build swift test --package-path mac/helper`.
-- Generate the bundles and route vectors with `scripts/build-built.sh`.
+- Generate the route vectors with `scripts/build-built.sh`.
 
 On macOS the two Cargo wrappers share Cargo's intermediate build directory for ordinary
 `build`, `check`, `test` and `run` under
@@ -93,49 +82,20 @@ process priority; `KUVO_HEAVY_LOW=1` requests lower process priority.
 
 #### Route scenarios
 
-The bridge runs `box/test/fixtures/routes/*.json` (and `protocol/vectors/routes/features.json`) against the machine handler
-(`contract.test.js`) and the Mac box handler (`contract-mac.test.js`). The
-Mac scenarios use a captured 0.7 bot kit. The engine is a stand-in in both
-runners. To add a scenario:
-
-- Add it to the area's file: a `name` and `steps`. A step is `{"given": {<fixture>: {…}}}` (one
-  each: `session`, `bot`, `wake`, `watch`, `pause`, `skill`, `trashedSkill`, `settings`, `key`, `credential`,
-  `file`, `repository`, `write`, `ask`, `agentsBridge`, `peers`; bots before anything else), a request
-  `{"send": "PATCH kuvo/bots/bot_ada", "body": {…}, "expect": {"status", "json"?, "type"?,
-  "text"?}, "save": {"name": "bot.id"}}`, or `{"engineGot": {"method", "path", "json"}}`.
-  `{"agentsBridge": {"groups": true}}` runs the coding agents' bridge the app ships for real on
-  the machine's side (with Bun: `KUVO_TEST_BUN`, or `bun` on your PATH), for its group chats;
-  `{"peers": {"boxes", "bots"}}` then tells it who your other computers and their bots are, as the
-  box's link does.
-- `json` names only what matters. `"<string>"`, `"<number>"`, `"<bool>"`, `"<object>"`,
-  `"<array>"`, `"<any>"`, `"<absent>"` stand for volatile values; lists match in order, or with
-  `{"<includes>": […]}`, `{"<excludes>": […]}`, `{"<length>": n}`; `{"<contains>": "…"}` in a
-  string. `"whole": true` beside `json` names the answer whole: a field it doesn't name fails it,
-  so both boxes are held to the very same answer (`alike.json`). `null` matches null or left out.
-  `{{name}}` fills in what was saved, the box's places
-  (`chats`, `skills`, `work`, `keys`) and `{{now+3600}}`. Both runners match by
-  `routes/match/cases.json`, and the bridge's checks each scenario's shape.
-- Where the boxes differ on purpose, say so: `"only": "mac"` (or `"machine"`) on a scenario or a
-  step, or `"expect": {"mac": {…}, "machine": {…}}`, each with a `"why"`.
-- Every answer, whole, is also held to its route's shape: `box/src/shared/routes`, one
-  file an area, with each field an answer can have (one ending in `?` may be left out) and its
-  type, which the box's code takes its types from too. A new route, or a new field in an answer,
-  goes there first, with a one-line comment above the route saying what it's for where its path
-  doesn't: routes are documented in their definition, and `scripts/build-built.sh` writes
-  `protocol/ROUTES.md` for a readable list (not kept in git). Add to `protocol/PROTOCOL.md` only a
-  rule a client must know that the route can't say, in a few lines. `./scripts/route-shapes.sh`
-  writes `routes/shapes/answers.json` for both runners, and `routes/features.json` from the box's
-  advertised capabilities.
-  The runners check answers against `routes/shapes/cases.json`. A field that can be null is sent as `null`, with the field present, and a refusal
-  is JSON, `{}` at least.
-- Run the runners. `./scripts/route-vectors.sh` refreshes the integration and
-  MCP catalogs in `routes/box` from `box/src/shared/integrations`.
+The native conformance runner reads `box/test/fixtures/routes/*.json` and the
+Rust-generated route table (`protocol/vectors/routes`). Add a scenario with
+`name` and `steps`, setting up fixture inputs, sending a real route request and
+asserting its response. Each reply is held to the schema in
+`box/crates/kuvo_protocol`. Routes and their advertised features are declared
+there; `scripts/route-shapes.sh` writes the table and `protocol/ROUTES.md`.
+`scripts/route-vectors.sh` refreshes integration and MCP catalog fixtures.
+The protocol document contains only rules that a route cannot express.
 
 ### Project layout
 
 | Path | What's there |
 | --- | --- |
-| `box/` | The box (TypeScript): its link, built to `dist/kuvo-link.js`, and the agents bridge (Claude Code, Codex, Cursor, Grok and Antigravity in the engine's API) and the browser's keeper and tools, built to `dist/kuvo-agents.js` and `dist/kuvo-browser.js` (its `README.md`); the keeper's shell files (`src/keeper`), the engine's plugin (`src/plugins`) and what writes its release's files (`src/release`); its tests in `test/`, and the bridge's, on Node, in `bridge-tests/` |
+| `box/` | Native Rust box, its crates, tests, and shared release resources. The frozen predecessor is not built. |
 | `mac/helper/` | Kuvo Helper (Swift, macOS only): the signed program this Mac's box runs under, and `kuvo-keys`, the one-time hand-over of 0.7's Keychain items to it. Built on its own by `scripts/build-helper.sh`; its tests are `swift test` there |
 | `protocol/` | How boxes and clients talk (`PROTOCOL.md`: only what a route can't say), and the vectors every side is held to (`vectors/`) |
 | `gpui/` | The GPUI app, in Rust (its `README.md`) |
@@ -144,66 +104,21 @@ runners. To add a scenario:
 
 ### The box browser
 
-Each box's browser is Chrome for Testing, the full browser run in Chrome's own headless mode
-(the separate headless shell is one sites take for a bot), with its libraries and fonts, in
-`~/.kuvo-code/browser` there. The box sets it up on macOS and Linux, with or without a client
-(`box/src/link/browser`, PROTOCOL.md's "The browser"): the build pinned in
-`linux.json` and `mac.json` there (`scripts/browser-runtime.py` writes them; on a Mac machine,
-Chrome for Testing as it comes, with a `chrome` launcher, as it won't run through a link),
-downloaded only from Google's Chrome for Testing and Rocky Linux over HTTPS, each file checked
-against its size and SHA-256 before it's unpacked (by the box itself: no `unzip`, `xz` or `rpm`
-on the machine). The Mac only shows how it goes (`kuvo/browser`). Its tests serve stand-ins
-(`box/bridge-tests/browser-source-stand-in.js`): never the real sources, never a real `~/.kuvo-code`.
-One script,
-`box/dist/kuvo-browser.js`, built from `box/src/browser`, runs with the
-engine's own runtime in three ways:
-
-- **host**, the keeper: it starts Chromium, holds it over a pipe, and serves the DevTools
-  protocol to everyone else on a Unix socket in `~/.kuvo-code/run`, to each connection that
-  first gives the box's socket key (`run/socket.key`, which an agent's command in the sandbox
-  can't read; one that doesn't is told to update Kuvo Code and closed), with a few messages of its own (`Kuvo.*`): the page in use, who's browsing where, what agents ask you for, and which
-  page each conversation works in. Only one runs at a time. When an update puts a newer build
-  in `current`, it stops once nothing uses the browser, keeping the open pages, so the next
-  start runs the new one.
-- **mcp**, the agent's browser tools for the machine's engine, talking to the keeper.
-- **connect**, the retained direct connector to the keeper. Current desktops use the box browser-view route where the transport supports it.
-
-New clients can open `kuvo/browser/view` through serve (its Basic password) or a paired relay
-session. The box translates the keeper's newline stream to JSON facts and binary JPEG frames.
-The keeper owns page sizes, captures once per size/quality class and allows two unacknowledged
-pictures per viewer. Raw CDP metrics and screencast calls obey the same rule: viewers cannot
-resize an agent's working page. The wire format and message budget are in PROTOCOL.md,
-“The browser”. Test with `browser-live-view.test.js` and
-`browser-view-socket.test.js`: Chrome is stood in at the pipe; no real profile is used.
-
-The first two, finding no browser, have the box set it up and wait for it (`kuvo-link.js browser
-install`); a browser that doesn't start because its build isn't whole is set up again once.
-
-The box reads browser asks from `run/browser-asks.json` and handles answers through
-`box/src/link/areas/asks.ts`. It can send `Kuvo.answer` to the keeper with the desktop closed.
-
-On a Mac, Chrome's editing keys come from its window's key bindings, which a key sent over DevTools
-never reaches: the keeper names what each does (`keyForHere`), so clients send the same keys to
-every machine.
-
-Its source is `box/src/browser/kuvo-browser.js`; the scripts it runs in pages
-(`page.ts`, with `page/` and browser-use's `buildDomTree.js`), the agents' tools (`tools.ts`) and
-what they're told (`instructions.ts`) are filled in by `scripts/build-built.sh`. It also writes
-`KEEPER`, a hash of the source, so a copy built from changed sources replaces the keeper
-that's running. To update the historical browser tools fixture, see
-`box/bridge-tests/browser-tools-built.test.js`.
+Each box sets up Chrome for Testing and serves the browser panel and agent tools.
+The native implementation is in `box/crates/kuvo_services/src/browser`; the
+runtime pins and browser tool configuration are in `box/resources/browser`.
+Browser tests use the local conformance stand-ins, never a real profile.
 
 ### Compatibility with released Macs
 
 Code that's there only for released Macs (PROTOCOL.md's "For released Macs": Kuvo Code 0.5 to
 0.7.2, and 0.8.0-beta.1) carries a marker where it is, on every side, `COMPAT(<version> <item>):
 what it does. Goes …` (`#` in a shell script), whose item that section names. `scripts/compat.sh
-[0.7 | beta.1]` lists them, so a version's paths go together, and `box/bridge-tests/compat.test.js`
-fails on an item without a marker or a marker without an item. Mark what you add for them the same
-way. 1.0 keeps two kinds (that section, "What 1.0 keeps of this"): what keeps a box right
+[0.7 | beta.1]` lists them, so a version's paths go together. Mark what you add for them the same
+way. `node --test scripts/test_compat_markers.mjs` checks native markers and documented kinds.
+1.0 keeps two kinds (that section, "What 1.0 keeps of this"): what keeps a box right
 while an older Mac still connects, and what an earlier version left, taken in once; three more
-wait for #717's next part. `protocol/compat-kinds.txt` names each item's kind, which the test holds
-its markers' last sentence to (except in files shipped byte for byte in the box release).
+wait for #717's next part. `protocol/compat-kinds.txt` names each item's kind; follow it in the marker's last sentence (except in files shipped byte for byte in the box release).
 
 ### The icon
 
@@ -215,8 +130,7 @@ uses numpy, OpenCV and Xcode.
 
 Claude Code, Codex, Cursor, Grok and Antigravity run beside the engine, the way
 [T3 Code](https://github.com/pingdotgg/t3code) runs them: each as its maker built it, signed in
-as you. `box/src/agents` builds the agents bridge. The keeper runs it with the engine's
-Bun, separately from both the engine and the resident link. The bridge serves
+as you. The Rust box owns the agents bridge in its agent crates. It serves
 the engine-shaped session, message, event, permission, question, model and
 sign-in API. The box routes sessions by their agent metadata (`kuvoAgent`) and
 retains `kuvo/agents/api/…` for compatible readers.
@@ -228,7 +142,7 @@ retains `kuvo/agents/api/…` for compatible readers.
   downloaded from Google, checked against its pinned SHA-256, into `agents/antigravity`.
 
 The SDKs are installed from npm the first time each is needed (`runtime/<agent>`), at the
-versions in the agents' files. The release carries the generated bundle `box/dist/kuvo-agents.js`.
+versions in the agents' files. The release ships the native program; upgrades from the previous implementation use a stored signed bridge pack.
 
 ### Dependencies
 
@@ -255,36 +169,11 @@ or assets and commit its updated notices.
 Many branches change the box at once, so what each would bump or count is worked out instead,
 and the lists they add to merge line by line:
 
-- **The bridge's version** (`BRIDGE_VERSION`, `box/src/link/version.ts`): never bump
-  it. `scripts/build-box.sh` writes in a hash of the link as built, so it changes with every
-  change (a machine's `setup` replaces a running bridge whose version isn't its own), and nothing
-  compares it: clients check `features`. A note of when something came in names its feature, not
-  a bridge version.
-- **What a box answers** (`FEATURES` in `box/src/shared/features.ts`; `MAC_FEATURES`
-  and `MACHINE_FEATURES` in `shared/routes/mac.ts`): add a name on a line of its own, in order
-  (`LC_ALL=C sort`). Names two branches add in different places merge cleanly; git merges
-  `features.ts` by union (`.gitattributes`), so two names added side by side both stay too,
-  though maybe out of order: the box's tests (`test/features.test.ts`) and `route-shapes.sh`
-  refuse a list out of order or a name twice, so put them in order. Change nothing else in
-  `features.ts` in a branch that adds a name, and don't remove a name next to one another branch
-  adds (union keeps it; the bridge's tests check every name has its route). A name for what only
-  a machine answers goes in `MACHINE_FEATURES` too, and one only a Mac answers in `MAC_FEATURES`
-  instead: this Mac's box claims every other name (`macFeatures`).
-- **Other lists a feature adds to** are one entry a line, in order, so they merge the same way
-  (without union): the bridge's test of each name's route (`routes` in
-  `box/bridge-tests/bridge.test.js`, whose order it checks), `MAC_FEATURES` and `MACHINE_FEATURES`.
-- **Compatibility requirements** live in `protocol/gate-required.txt`. Keep entries sorted and
-  check removals after a merge. The TypeScript box reads this list and `kuvo_protocol` generates
-  the Rust constant from it. The box decides whether to refuse a request.
-- **A branch from before these were one a line** (#396) merges main into itself first, where the
-  old lines conflict as they always did, and puts its names back one a line, in order. Merged the
-  other way, into main, `features.ts`'s union takes its old line whole beside the new ones: it
-  still builds, with names twice, and only the tests and `route-shapes.sh` catch it.
-- **Generated files**: `scripts/build-built.sh` builds the three bundles in `box/dist/`,
-  writes the route vectors and `protocol/ROUTES.md`, and checks the committed catalog snapshot
-  (`catalog/index.json`). Keep the generated bundles and route files out of commits. The build
-  stamps `BRIDGE_VERSION` and `KEEPER` from their contents. After a merge, the build and test
-  entry points regenerate their inputs before use.
+- **Features:** `box/crates/kuvo_protocol/FEATURES` contains one name per line, sorted.
+- **Compatibility requirements:** `protocol/gate-required.txt`, sorted.
+- **Generated files:** `scripts/build-built.sh` exports the route vectors and
+  reference from Rust. Keep the exports out of Git; edit declarations in the Rust
+  protocol crate instead.
 - **`CHANGELOG.md`**: add lines; it's merged by union too.
 
 ## License

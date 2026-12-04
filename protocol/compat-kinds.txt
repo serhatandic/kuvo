@@ -1,6 +1,5 @@
 # What each item of PROTOCOL.md's "For released Macs" is kept for at 1.0 ("What 1.0 keeps of this"),
-# one a line: `<version> <item> <kind>`. scripts/compat.sh says it beside each item, and
-# box/bridge-tests/compat.test.js holds every marker's last sentence to it.
+# one a line: `<version> <item> <kind>`. scripts/compat.sh says it beside each item.
 #   stays  keeps a box right while a Mac from before 1.0 still connects; goes on the user's word
 #   next   no released client needs it, but the box's own tests still lean on it, or it isn't
 #          studied yet; decided in #717's next part

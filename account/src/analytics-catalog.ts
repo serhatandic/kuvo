@@ -8,7 +8,7 @@ type Spec = { surface: string; fields: Fields };
 
 const root = new URL("../../", import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, root), "utf8");
-const pricing = (file: string) => JSON.parse(read("box/src/usage/pricing/" + file));
+const pricing = (file: string) => JSON.parse(read("box/resources/usage/pricing/" + file));
 const models = new Set([
   "other",
   ...Object.keys(pricing("pricing_litellm_snapshot.json").models),

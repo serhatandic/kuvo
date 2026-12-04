@@ -2,7 +2,7 @@
 // that lives on a computer that's away is changed or deleted on another, which holds the edit (202),
 // lists it (`held`, the bot `waiting` with the name you gave it), and hands it on once that computer
 // is back; what that computer refuses is let go and said (`refused`). The box under test
-// (KUVO_BOX_BIN) is Lab; Studio runs KUVO_LEAD_BIN, the TypeScript box by default: each holds for
+// (KUVO_BOX_BIN) is Lab; Studio runs KUVO_LEAD_BIN, the current box by default: each holds for
 // the other, and each keeps what the other held.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -12,10 +12,10 @@ import { boxBinary, readJSON, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
 
-const otherFile = process.env.KUVO_LEAD_BIN || new URL("../../box/dist/kuvo-link.js", import.meta.url).pathname;
+const otherFile = process.env.KUVO_LEAD_BIN || process.env.KUVO_BOX_BIN;
 const other = fs.existsSync(otherFile) ? boxBinary(otherFile) : null;
 const skip = !other ? "no other box (KUVO_LEAD_BIN)" : other.typescript && process.platform === "win32" ? "the TypeScript box doesn't run on native Windows" : false;
-const words = new URL("../../box/src/shared/bot-words.json", import.meta.url);
+const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
 
 const session = (id) => `ses_${id.replace(/_/g, "")}`;
 

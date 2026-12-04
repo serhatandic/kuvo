@@ -51,11 +51,10 @@ The following phase rows own the family-specific version refusals and transition
 ## Golden and binary checks
 
 Run the binary gate with `KUVO_CONFORMANCE_AREA=stored-formats` and each selected binary.
-Generate a scratch current-beta oracle with
-`node protocol/conformance/compat/storage-golden.mjs`. Pass the printed path as
-`STORE_GOLDEN` to `scripts/cargo-box.sh test -p kuvo_store --test golden -- --ignored`.
-The test covers 55 families and 61 representative files, compares 38 JSON envelopes against
-the TypeScript primitives, and reads the two SQLite samples. The signed documents remain
+The fixed layout-23 home and oracle in `protocol/conformance/compat/fixtures`
+are unpacked into scratch space by `scripts/cargo-box.sh test -p kuvo_store --test golden`.
+The test covers 56 families and representative files, compares the JSON envelopes against
+the captured TypeScript primitive answers, and reads the two SQLite samples. The signed documents remain
 encoded on disk. The storage test compares the inner stamp and decoded fields and checks the
 outer bytes separately.
 

@@ -35,8 +35,8 @@ pub(super) const BROWSER_NAMES: [&str; 2] = if kuvo_os::platform::ON_WINDOWS {
     ["chrome", "chrome-headless-shell"]
 };
 
-const MAC_PIN: &str = include_str!("../../../../src/link/browser/mac.json");
-const LINUX_PIN: &str = include_str!("../../../../src/link/browser/linux.json");
+const MAC_PIN: &str = include_str!("../../../../resources/browser/mac.json");
+const LINUX_PIN: &str = include_str!("../../../../resources/browser/linux.json");
 const MAC_LAUNCHER: &str = "#!/bin/sh\nexec \"$(dirname \"$0\")/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing\" \"$@\"\n";
 
 #[derive(Clone, Deserialize)]

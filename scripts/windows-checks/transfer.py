@@ -18,53 +18,6 @@ def git(root, *args):
     return subprocess.check_output(["git", "--no-optional-locks", "-C", root, *args])
 
 
-def settings(root, kind, args):
-    pattern = None
-    if kind == "bridge" and args and args[0].startswith("--test-name-pattern="):
-        pattern = args.pop(0)
-    folder, extension = ("test", "ts") if kind == "box" else ("bridge-tests", "js")
-    files = []
-    for given in args:
-        file = given.removeprefix("box/").removeprefix(folder + "/")
-        if "/" not in file and kind == "box" and not (root / "box" / folder / file).is_file():
-            file = "agents/" + file
-        if not re.fullmatch(r"(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*/)*[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.test\." + extension, file):
-            raise ValueError(f"Invalid test file: {given}")
-        if not (root / "box" / folder / file).is_file():
-            raise ValueError(f"No {kind} test: {given}")
-        files.append(f"{folder}/{file}")
-    return {"kind": kind, "files": list(dict.fromkeys(files)), "pattern": pattern}
-
-
-def history(root, selected, cache):
-    """Give tests the same pinned builds lokum stages for a checkout without .git."""
-    link = "kuvo-link.js"
-    bridge = root / "box/bridge-tests"
-    fixtures = [
-        ("devices-two-boxes failure-bench-legacy", "failure-bench-legacy-ref.txt", "failure-bench-legacy.mjs", link),
-        ("folder-version updates", "4330569c2f1c39eef166f65d2abb1b7256ef7dcb", "layout-4.mjs", link),
-        ("update-real-keeper", "11323b39316e0ec1f9b6281ab9bba9153db8e822", "layout-0.mjs", link),
-        ("setup-handover", "recovery-neighbor-ref.txt", "recovery-neighbor.mjs", link),
-        ("setup-handover", "fccda2de1", "beta35-owner.mjs", link),
-        ("setup-handover resident-update-pilot", "split-launch-ref.txt", "split-launch.mjs", link),
-        ("setup-handover resident-update-pilot", "split-launch-ref.txt", "split-keeper.sh", "box/src/keeper/kuvo-start"),
-    ]
-    for tests, ref, name, source in fixtures:
-        if selected and not any(f"bridge-tests/{test}.test.js" in selected for test in tests.split()):
-            continue
-        if ref.endswith(".txt"):
-            ref = (bridge / ref).read_text().strip()
-        if not re.fullmatch(r"[a-f0-9]{8,40}", ref):
-            raise ValueError(f"Invalid revision for {name}")
-        if source == link:
-            dist = subprocess.check_output(["sh", "scripts/built-at.sh", ref], cwd=root, text=True,
-                                           env={**os.environ, "BUILT_AT_CACHE": str(cache)}).strip()
-            data = (Path(dist) / source).read_bytes()
-        else:
-            data = git(root, "show", f"{ref}:{source}")
-        yield f"box/bridge-tests/.{name}", data
-
-
 def snapshot(output, root, runner, config, wsl, binary=None):
     # Match the Linux runners' test inputs, including sibling sources and built resources.
     scopes = ("box", "catalog", "protocol", "scripts", "mac/helper/Sources", "docs/architecture/stored-formats.md")
@@ -72,7 +25,7 @@ def snapshot(output, root, runner, config, wsl, binary=None):
     with tarfile.open(fileobj=output, mode="w|gz", format=tarfile.PAX_FORMAT, dereference=not wsl) as tar:
         for name in sorted(tracked):
             file = root / name
-            if set(name.parts) & {".git", "node_modules"}:
+            if set(name.parts) & {".git", "node_modules", "bridge-tests"} or name.parts[:2] == ("box", "src"):
                 continue
             if not (file.is_file() or file.is_symlink()):
                 continue
@@ -82,9 +35,8 @@ def snapshot(output, root, runner, config, wsl, binary=None):
             if file.parent.resolve() != file.parent:
                 raise ValueError(f"Refusing linked parent of {name}")
             tar.add(file, arcname=name.as_posix(), recursive=False)
-        generated = ("box/dist/.built", "box/dist/kuvo-link.js", "box/dist/kuvo-agents.js",
-                     "box/dist/kuvo-browser.js", "protocol/vectors/routes/features.json",
-                     "protocol/vectors/routes/shapes/answers.json", "protocol/vectors/wire.json", "protocol/ROUTES.md")
+        generated = ("protocol/vectors/routes/features.json",
+                     "protocol/vectors/routes/shapes/answers.json", "protocol/ROUTES.md")
         for name in generated:
             tar.add(root / name, arcname=name, recursive=False)
         platform_scripts = ("wsl.sh",) if wsl else ("native.ps1", "job.ps1")
@@ -94,12 +46,6 @@ def snapshot(output, root, runner, config, wsl, binary=None):
         selection = tarfile.TarInfo(".windows-checks/selection.json")
         selection.size = len(data)
         tar.addfile(selection, io.BytesIO(data))
-        if config["kind"] == "bridge":
-            with tempfile.TemporaryDirectory(prefix="kuvo-built-at-") as cache:
-                for name, data in history(root, config["files"], cache):
-                    entry = tarfile.TarInfo(name)
-                    entry.size = len(data)
-                    tar.addfile(entry, io.BytesIO(data))
         if config["kind"] == "conformance":
             # The compatibility scenarios read these released sources. The
             # remote snapshot has no Git history or worktree metadata.
@@ -118,6 +64,15 @@ def snapshot(output, root, runner, config, wsl, binary=None):
                     entry = tarfile.TarInfo(f".windows-checks/tagged/{tag}/{file}")
                     entry.size = len(contents)
                     tar.addfile(entry, io.BytesIO(contents))
+        bridge = os.environ.get("KUVO_CONFORMANCE_BRIDGE")
+        if bridge:
+            folder = Path(bridge)
+            manifest = json.loads(base64.b64decode(json.loads((folder / "boxes.json").read_text())["manifest"]))
+            version = manifest["version"]
+            if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?", version):
+                raise ValueError("Invalid stored bridge version")
+            for name in ("boxes.json", f"box-{version}.tar.gz"):
+                tar.add(folder / name, arcname=f".windows-checks/bridge/{name}", recursive=False)
         if binary is not None:
             name = "kuvo-box" if wsl else "kuvo-box.exe"
             tar.add(binary, arcname=f".windows-checks/{name}", recursive=False)
@@ -199,7 +154,8 @@ def main(kind, worktree, item, *args):
     wsl = bool(args and args[0] == "--wsl")
     root = Path(worktree).resolve(strict=True)
     args = list(args[1:] if wsl else args)
-    binary = None
+    if kind != "conformance":
+        raise ValueError("Only native conformance checks are supported")
     if kind == "conformance":
         if not args:
             raise ValueError("Supply the unsigned platform binary")
@@ -214,8 +170,6 @@ def main(kind, worktree, item, *args):
                   "CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols "
                   "CARGO_PROFILE_DEV_OPT_LEVEL=1 for its conformance cases.", file=sys.stderr)
         config = {"kind": kind, "files": args, "pattern": pattern}
-    else:
-        config = settings(root, kind, args)
     subprocess.run(["sh", "scripts/build-built.sh"], cwd=root, check=True)
     runner = Path(__file__).resolve().parent
     host = os.environ.get("KUVO_WIN_HOST") or "100.101.128.69"

@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome, readJSON, relayAddress, request, scratch, startBox, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { recordRelayLease } from "../../box/bridge-tests/relay-lease-stand-in.js";
+import { recordRelayLease } from "./stand-ins/relay-lease-stand-in.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";

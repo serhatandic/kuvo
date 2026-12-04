@@ -26,7 +26,7 @@ HEADER
         "Provider icons in gpui/assets/marks, unchanged; provider usage mapping and refresh logic adapted in box/crates/kuvo_services/src/usage and Codex window selection in box/crates/kuvo_agents/src/codex.rs." \
         Licenses/openusage.txt
     section browser-use 0.4.2 https://github.com/browser-use/browser-use \
-        "box/src/browser/buildDomTree.js, unchanged." \
+        "box/resources/browser/buildDomTree.js, unchanged." \
         Licenses/browser-use.txt
     section "Work Queue Markdown parser" 2.0.3 https://github.com/syntax-tree/mdast-util-from-markdown \
         "Bundled in kuvo-link.js. Includes micromark and the runtime dependencies listed below." \

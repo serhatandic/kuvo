@@ -300,9 +300,8 @@ process.stdout.write(version);
             die "$prepared has only one of programs/ and bridge/: a Rust release takes both. Nothing was built."
         fi
     fi
-    rest=${VERSION#*.}
-    if [ -z "${RUST_PROGRAMS:-}" ] && { [ "${VERSION%%.*}" -gt 0 ] || [ "${rest%%.*}" -ge 8 ]; }; then
-        die "$VERSION carries no Rust release: every computer taking it would go back to the TypeScript box. Put its programs in $RUST_RELEASES/$VERSION/programs (rust-program-<target>/…) and the TypeScript bridge in $RUST_RELEASES/$VERSION/bridge, or give RUST_PROGRAMS and TYPESCRIPT_BRIDGE. Nothing was built."
+    if [ -z "${RUST_PROGRAMS:-}" ] || [ -z "${TYPESCRIPT_BRIDGE:-}" ]; then
+        die "$VERSION needs staged Rust programs and a stored signed bridge. Put both in $RUST_RELEASES/$VERSION/{programs,bridge} or give RUST_PROGRAMS and TYPESCRIPT_BRIDGE. Nothing was built."
     fi
 
     # The box sends the crash event, not the desktop. Check the stamps of the prebuilt boxes
@@ -467,9 +466,20 @@ dry_run() {
     printf 'static volatile char stamp[] = "%s"; int main(void) { return stamp[0] == 0; }\n' "$stamp" >"$test_dir/stand-in/main.c"
     cc -arch arm64 -o "$test_dir/stand-in/kuvo-box" "$test_dir/stand-in/main.c"
     BRIDGE=9.0.0-beta.0
-    ./scripts/build-built.sh >/dev/null
-    KUVO_BOX_SIGNING_KEY="$(KEYCHAIN="$test_dir/test.keychain-db" box_key)" KUVO_BOX_SPREADS=1 NODE="$NODE" \
-        ./scripts/box-release.sh "$BRIDGE" "http://127.0.0.1:$PORT/box-$BRIDGE.tar.gz" "$test_dir/stand-in/bridge" >/dev/null
+    # This test does not execute a legacy program. Make a signed stand-in
+    # bridge manifest and archive using only the test signing key.
+    mkdir "$test_dir/stand-in/bridge"
+    printf 'test bridge' >"$test_dir/stand-in/bridge/box-$BRIDGE.tar.gz"
+    "$NODE" --input-type=module - "$BRIDGE" "$PORT" "$test_dir/stand-in/bridge" box/resources/shared/engine-pin.json <<'EOF'
+import fs from "node:fs";
+import path from "node:path";
+const [version, port, folder, pinFile] = process.argv.slice(2);
+const pin = JSON.parse(fs.readFileSync(pinFile));
+fs.writeFileSync(path.join(folder, "box.json"), JSON.stringify({ version, engine: pin.version, linux: pin.linux, darwin: pin.darwin }));
+EOF
+    KUVO_BOX_SIGNING_KEY="$(KEYCHAIN="$test_dir/test.keychain-db" box_key)" KUVO_BOX_SPREADS=1 "$NODE" scripts/sign-box.mjs \
+        "$BRIDGE" "$test_dir/stand-in/bridge/box-$BRIDGE.tar.gz" "http://127.0.0.1:$PORT/box-$BRIDGE.tar.gz" \
+        "$test_dir/stand-in/bridge/box.json" >"$test_dir/stand-in/bridge/boxes.json"
     for version in "$OLD" "$NEW"; do
         prepared="$test_dir/rust-release/$version"
         for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm; do

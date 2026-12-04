@@ -358,7 +358,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn the_verbs_say_what_kuvo_wake_says() {
-        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/keeper/kuvo-wake");
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../resources/keeper/kuvo-wake");
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()

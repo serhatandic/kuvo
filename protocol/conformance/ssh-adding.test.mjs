@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { addSshStandIn } from "../../box/bridge-tests/add-ssh-stand-in.js";
+import { addSshStandIn } from "./stand-ins/add-ssh-stand-in.mjs";
 import { boxBinary, boxCommand, holdWindowsFile, isolatedEnv, launch, privateHome, readJSON, relayAddress, request, scratch, typescriptRuntime, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
@@ -417,7 +417,7 @@ function addRelease(installed, implementation) {
 }
 
 function stageEngine(t, home, { holdReady = false, holdImport = false, verifiedProcess = false, legacyDatabase = false } = {}) {
-  const version = readJSON(new URL("../../box/src/shared/engine-pin.json", import.meta.url)).version;
+  const version = readJSON(new URL("../../box/resources/shared/engine-pin.json", import.meta.url)).version;
   const folder = fs.realpathSync(scratch());
   const fixture = path.join(folder, "ssh-engine.mjs");
   const started = path.join(folder, "ssh-engine-pids");
@@ -1739,7 +1739,7 @@ test("SSH Add installs a Linux computer from the signed release, with the keeper
   // The pinned engine, a stand-in, as the release's engine download brings it.
   const standIn = path.join(root, "stand-in");
   stageEngine(t, standIn);
-  const pin = readJSON(new URL("../../box/src/shared/engine-pin.json", import.meta.url)).version;
+  const pin = readJSON(new URL("../../box/resources/shared/engine-pin.json", import.meta.url)).version;
   const engine = fs.readFileSync(path.join(standIn, "engine", pin, "opencode"), "utf8");
   const { media, tree, version, pack, bytes, feed } = await linuxInstallMedia(t, implementation, root, signer,
     `export KUVO_TEST_RELAY=${relay.url}\n`, engine);

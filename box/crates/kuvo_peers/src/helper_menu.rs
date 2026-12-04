@@ -3,10 +3,10 @@
 use std::path::Path;
 
 use kuvo_protocol::routes::types::{
-    GetKuvoBotsStatus200ElsewhereItemKind3 as Kind,
+    GetKuvoBotsStatus200ElsewhereItemKind as Kind,
     GetKuvoBoxAtWorkStatus200ComputersItem as Computer,
     GetKuvoComputersStatus200ComputersItemAtWorkItem as Session,
-    GetKuvoComputersStatus200ComputersItemReach4 as Standing,
+    GetKuvoComputersStatus200ComputersItemReach as Standing,
 };
 use kuvo_wire::keys::encode;
 use serde_json::Value;

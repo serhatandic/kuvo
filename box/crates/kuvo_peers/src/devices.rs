@@ -438,9 +438,9 @@ impl Devices {
                 pairing: device.pairing.clone(),
                 you: asking.as_ref() == Some(&device.key),
                 kind: if device.kind == Some(DeviceKind::Desktop) {
-                    GetKuvoPhonesStatus200PhonesItemKind3::Desktop
+                    GetKuvoPhonesStatus200PhonesItemKind::Desktop
                 } else {
-                    GetKuvoPhonesStatus200PhonesItemKind3::Phone
+                    GetKuvoPhonesStatus200PhonesItemKind::Phone
                 },
             })
             .collect();

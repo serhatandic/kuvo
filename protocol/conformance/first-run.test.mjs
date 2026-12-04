@@ -9,7 +9,7 @@ import { boxBinary, readJSON, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
-const pin = readJSON(new URL("../../box/src/shared/engine-pin.json", import.meta.url));
+const pin = readJSON(new URL("../../box/resources/shared/engine-pin.json", import.meta.url));
 const skip = (boxBinary().typescript && "The reference runs its engine for the first run.")
   || (!pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode.");
 

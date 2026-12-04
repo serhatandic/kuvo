@@ -492,6 +492,7 @@ fn sqlite_adopts_its_schema_once_in_wal_and_leaves_a_future_database_untouched()
 /// Kinds declared here alone, as `protocol/conformance/reference-gaps.mjs` names the routes:
 /// what came after the TypeScript box was frozen.
 const RUST_ONLY_KINDS: &[(&str, &str)] = &[
+    ("primaryBotReceipt", "the native fresh-setup primary bot receipt is local link state"),
     ("setupSubagents", "the shared subagent library came after the TypeScript box was frozen"),
     ("setupQueueUse", "the setup-wide default for Work Queue use came after the TypeScript box was frozen"),
     (
@@ -506,16 +507,7 @@ const RUST_ONLY_KINDS: &[(&str, &str)] = &[
 
 #[test]
 fn declarations_cover_each_required_kind_and_family_with_queue_specific_authority() {
-    let required: BTreeSet<_> = include_str!("../../../test/data-declarations.test.ts")
-        .split("const REQUIRED_KINDS = [")
-        .nth(1)
-        .unwrap()
-        .split("];")
-        .next()
-        .unwrap()
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
-        .collect();
+    let required: BTreeSet<_> = include_str!("legacy-required-kinds.txt").lines().collect();
     // Kinds the Rust box keeps that the frozen TypeScript box never will, each with why.
     let rust_only: BTreeSet<_> = RUST_ONLY_KINDS.iter().map(|(kind, why)| {
         assert!(!why.is_empty(), "{kind} needs its reason");

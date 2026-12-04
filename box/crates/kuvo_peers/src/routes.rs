@@ -526,8 +526,8 @@ fn peer_reach(
     view: &View,
     key: &crate::directory::ComputerKey,
     now: Millis,
-) -> (GetKuvoComputersStatus200ComputersItemReach4, bool) {
-    use GetKuvoComputersStatus200ComputersItemReach4 as Reach;
+) -> (GetKuvoComputersStatus200ComputersItemReach, bool) {
+    use GetKuvoComputersStatus200ComputersItemReach as Reach;
     let id = encode(key);
     let heard = view.announced.get(&id).and_then(|said| said.heard);
     let trying = view
@@ -554,7 +554,7 @@ async fn connect(
     key: &str,
     reach_again: &crate::setup_lists::ReachAgain,
 ) -> Result<RouteReply<post_kuvo_computers_key_connect::Spec>, Refusal> {
-    use GetKuvoComputersStatus200ComputersItemReach4 as Reach;
+    use GetKuvoComputersStatus200ComputersItemReach as Reach;
     let here = &view.roster.name;
     let conflict = |message: String| Refusal::new(StatusCode::CONFLICT, message);
     let unavailable = |message: String| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, message);
@@ -598,8 +598,8 @@ fn computers(
         ssh_connections,
         joining,
     } = listing;
-    use GetKuvoComputersStatus200ComputersItemReach4 as Reach;
-    use GetKuvoComputersStatus200ComputersItemVia3 as Via;
+    use GetKuvoComputersStatus200ComputersItemReach as Reach;
+    use GetKuvoComputersStatus200ComputersItemVia as Via;
     let here = view.roster.local();
     let mut local = computer_row(
         here.id,
@@ -614,11 +614,11 @@ fn computers(
         local.relay = Some(endpoint.url.clone());
         local.engine = endpoint.hello.engine.clone();
         if endpoint.hello.kind == crate::session::ComputerKind::Mac {
-            local.kind = GetKuvoBotsStatus200ElsewhereItemKind3::Mac;
+            local.kind = GetKuvoBotsStatus200ElsewhereItemKind::Mac;
         }
     }
     if view.versions.is_mac {
-        local.kind = GetKuvoBotsStatus200ElsewhereItemKind3::Mac;
+        local.kind = GetKuvoBotsStatus200ElsewhereItemKind::Mac;
     }
     local.version.clone_from(&view.versions.version);
     local.kuvo = view.local_running_version().map(str::to_owned);
@@ -656,7 +656,7 @@ fn computers(
         row.address = peer.address.as_ref().map(|address| encode(address));
         row.relay = view.endpoint.as_ref().map(|endpoint| endpoint.url.clone());
         if peer.kind == crate::session::ComputerKind::Mac {
-            row.kind = GetKuvoBotsStatus200ElsewhereItemKind3::Mac;
+            row.kind = GetKuvoBotsStatus200ElsewhereItemKind::Mac;
         }
         if reach == Reach::Away && view.legacy_macs.contains(&peer.key) {
             released.insert(row.key.clone());
@@ -719,7 +719,7 @@ fn computers(
         row.wsl = wsl.and_then(|wsl| serde_json::from_value(json!(wsl)).ok());
         if row.system_type.is_none() {
             let system = row.system.as_deref().unwrap_or_default();
-            row.system_type = system_type(if row.kind == GetKuvoBotsStatus200ElsewhereItemKind3::Mac || system.starts_with("macOS") {
+            row.system_type = system_type(if row.kind == GetKuvoBotsStatus200ElsewhereItemKind::Mac || system.starts_with("macOS") {
                 "mac"
             } else if system.starts_with("Windows") { "windows" }
             else if !system.is_empty() { "linux" } else { "unknown" });
@@ -737,7 +737,7 @@ fn computers(
             &crate::manage::Row {
                 key: &row.key,
                 name: &row.name,
-                mac: row.kind == GetKuvoBotsStatus200ElsewhereItemKind3::Mac,
+                mac: row.kind == GetKuvoBotsStatus200ElsewhereItemKind::Mac,
                 here: row.here.is_some(),
                 relay: row.via == Via::Relay,
                 away: row.reach == Reach::Away,
@@ -757,7 +757,7 @@ fn computers(
             state.state = said.state;
             let mut row = computer_row(String::new(), id.clone(), Reach::Connecting, Via::Relay, false, &here.name);
             row.id = Some(id);
-            row.kind = GetKuvoBotsStatus200ElsewhereItemKind3::Machine;
+            row.kind = GetKuvoBotsStatus200ElsewhereItemKind::Machine;
             row.title = said.title.into();
             row.detail = Some(said.detail);
             row.notice = None;
@@ -769,10 +769,10 @@ fn computers(
         .collect();
     // The update is about enrolled computers, not a paid sandbox that has yet to join.
     use GetKuvoComputersStatus200FleetUpdatePhase as Phase;
-    use GetKuvoComputersStatus200FleetUpdateStage2 as Stage;
-    use GetKuvoComputersStatus200SetupUpdateState2 as Update;
-    use GetKuvoComputersStatus200ComputersItemSandboxState4 as RentalState;
-    use GetKuvoComputersStatus200ComputersItemActionsItemId5 as Action;
+    use GetKuvoComputersStatus200FleetUpdateStage as Stage;
+    use GetKuvoComputersStatus200SetupUpdateState as Update;
+    use GetKuvoComputersStatus200ComputersItemSandboxState as RentalState;
+    use GetKuvoComputersStatus200ComputersItemActionsItemId as Action;
     use PostKuvoUpdateRetryStatus202 as Progress;
     let summary = view.fleet_summary();
     let state = summary.map_or(Update::Unknown, |summary| {
@@ -870,8 +870,8 @@ fn computers(
     }
 }
 
-fn system_type(value: &str) -> Option<GetKuvoComputersStatus200ComputersItemSystemType3> {
-    use GetKuvoComputersStatus200ComputersItemSystemType3 as System;
+fn system_type(value: &str) -> Option<GetKuvoComputersStatus200ComputersItemSystemType> {
+    use GetKuvoComputersStatus200ComputersItemSystemType as System;
     Some(match value {
         "mac" => System::Mac, "linux" => System::Linux, "windows" => System::Windows, "unknown" => System::Unknown,
         _ => return None,
@@ -882,7 +882,7 @@ fn computer_compatibility(
     features: &[&str],
 ) -> Option<GetKuvoComputersStatus200ComputersItemCompatibility> {
     use GetKuvoComputersStatus200ComputersItemCompatibility as Answer;
-    use GetKuvoComputersStatus200ComputersItemCompatibilityObjectState2 as State;
+    use GetKuvoComputersStatus200ComputersItemCompatibilityObjectState as State;
     let (state, missing) = match gate::compatibility(features) {
         Compatibility::Open => {
             return Some(Answer::Open(
@@ -921,12 +921,12 @@ fn legacy_removal(name: &str) -> GetKuvoComputersStatus200ComputersItemActionsIt
 fn computer_row(
     key: String,
     name: String,
-    reach: GetKuvoComputersStatus200ComputersItemReach4,
-    via: GetKuvoComputersStatus200ComputersItemVia3,
+    reach: GetKuvoComputersStatus200ComputersItemReach,
+    via: GetKuvoComputersStatus200ComputersItemVia,
     here: bool,
     local_name: &str,
 ) -> GetKuvoComputersStatus200ComputersItem {
-    use GetKuvoComputersStatus200ComputersItemReach4 as Reach;
+    use GetKuvoComputersStatus200ComputersItemReach as Reach;
     let (title, notice, settings_notice) = match reach {
         Reach::Connected => ("Connected", None, None),
         Reach::Connecting => (
@@ -964,7 +964,7 @@ fn computer_row(
         via,
         title: title.into(),
         here: here.then_some(BoolLiteral),
-        kind: GetKuvoBotsStatus200ElsewhereItemKind3::Machine,
+        kind: GetKuvoBotsStatus200ElsewhereItemKind::Machine,
         actions: vec![],
         limit_services: vec![],
         limits: vec![],
@@ -1058,7 +1058,7 @@ fn register_devices(registry: &mut Registry, devices: Devices) {
                 }
                 Err(error) => {
                     let reason = matches!(error, devices::Error::Removed)
-                        .then_some(PostKuvoDevicesPairStatus409Reason2::Removed);
+                        .then_some(PostKuvoDevicesPairStatus409Reason::Removed);
                     RouteReply::json::<409>(post_kuvo_devices_pair::Status409 {
                         message: error.to_string(),
                         reason,

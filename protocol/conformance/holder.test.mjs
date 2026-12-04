@@ -1,13 +1,13 @@
 // A bridge hands an in-flight request to its successor over the real holder socket.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash, createHmac } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
-import { boxBinary, isolatedEnv, launch, readJSON, scratch, typescriptRuntime, until, write } from "./adapter.mjs";
+import { boxBinary, isolatedEnv, launch, readJSON, scratch, until, write } from "./adapter.mjs";
 
 const id = "0123456789ab";
 const key = "fixture-only-key";
@@ -47,10 +47,7 @@ async function read(frames) {
 
 async function withHolder(t, settings, scenario) {
   const binary = boxBinary();
-  if (windows && binary.typescript) {
-    t.skip("The TypeScript holder uses Unix sockets.");
-    return;
-  }
+  assert.ok(!binary.typescript, "Use the native box holder.");
   const root = scratch();
   const folder = path.join(root, "run", "agents", "hold");
   const sockets = [];
@@ -65,23 +62,12 @@ async function withHolder(t, settings, scenario) {
     }
     const worker = path.join(root, "agent.mjs");
     write(worker, settings.agent ?? agent);
-    let command = binary.file;
-    let args = ["hold", folder, id, settings.kind ?? "jsonrpc"];
-    let build;
-    if (binary.typescript) {
-      // The bridge concatenates these two sources into its standalone holder.
-      const source = readFileSync(new URL("../../box/src/shared/local-ipc.js", import.meta.url), "utf8") + "\n" +
-        readFileSync(new URL("../../box/src/agents/hold/program.js", import.meta.url), "utf8");
-      build = createHash("sha256").update(source).digest("hex").slice(0, 16);
-      const program = path.join(folder, `kuvo-hold-${build}.js`);
-      write(program, source, { mode: 0o600 });
-      command = typescriptRuntime();
-      args = ["--no-env-file", program, ...args.slice(1)];
-    }
+    const command = binary.file;
+    const args = ["hold", folder, id, settings.kind ?? "jsonrpc"];
     holder = launch(command, args, { ...env, KUVO_HOME: root, BUN_BE_BUN: "1" }, root, "pipe");
     const readyFrames = frames(holder.child.stdout);
     holder.child.stdin.end(JSON.stringify({
-      key, spec: { command: [process.execPath, worker], cwd: root, bridge: process.pid, holder: build, meta,
+      key, spec: { command: [process.execPath, worker], cwd: root, bridge: process.pid, meta,
         orphan: 8000, linger: 3000, ...settings.spec },
     }));
     const ready = await read(readyFrames);

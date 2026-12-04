@@ -15,7 +15,7 @@ const rust = !boxBinary().typescript;
 function installModelServer(here) {
   // Earlier residents found OpenCode at a version-specific location. The fake
   // program works with that lookup or the current installed-version lookup.
-  const pin = new URL("../../box/src/shared/engine-pin.json", import.meta.url);
+  const pin = new URL("../../box/resources/shared/engine-pin.json", import.meta.url);
   const version = fs.existsSync(pin) ? readJSON(pin).version : "1.0.0";
   const script = path.join(here.home, "workspace", "serve");
   const proxy = `const http = require("node:http");

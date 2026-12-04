@@ -102,7 +102,7 @@ test("a wake cancelled by the conversation's tool stays cancelled when its stage
   const {here, session, folder, heard} = await home(t, "wake-tool-cancel");
   fs.mkdirSync(path.join(here.home, "bin"), {recursive: true});
   const script = path.join(here.home, "bin", "kuvo-wake");
-  fs.copyFileSync(new URL("../../box/src/keeper/kuvo-wake", import.meta.url), script);
+  fs.copyFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url), script);
   fs.chmodSync(script, 0o755);
   const due = Math.floor(Date.now() / 1000) + 3600;
   const name = due + "-Cancel3";

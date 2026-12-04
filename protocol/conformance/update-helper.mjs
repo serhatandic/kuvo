@@ -30,7 +30,7 @@ function fixture(t, binary, mode) {
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "box.json"), '{"version":"0.8.0","launch":"rust"}\n');
   write(path.join(home, "bin/kuvo-box"), fs.readFileSync(binary.file), { mode: 0o700 });
-  const starter = fs.readFileSync(pathOf("../../box/src/keeper/kuvo-start"), "utf8")
+  const starter = fs.readFileSync(pathOf("../../box/resources/keeper/kuvo-start"), "utf8")
     .replaceAll("@ENGINE@", "2.2.6");
   const keeper = path.join(home, "bin/kuvo-start");
   write(keeper, starter, { mode: 0o700 });
@@ -456,9 +456,9 @@ test("a real disposable Swift Helper renews its own signed bundle", { timeout: 6
   write(path.join(run, "mac-link.json"), '{"phones":false,"relay":"ws://127.0.0.1:9"}\n');
   write(path.join(run, "helper-fixture.env"), "KUVO_TEST_RELAY=ws://127.0.0.1:9\nKUVO_TEST_NO_PEERS=1\nKUVO_SANDBOX=off\n");
   write(path.join(home, "bin/kuvo-box"), fs.readFileSync(binary.file), { mode: 0o700 });
-  write(path.join(home, "bin/kuvo-start"), helperFixtureKeeper(fs.readFileSync(pathOf("../../box/src/keeper/kuvo-start"), "utf8")
+  write(path.join(home, "bin/kuvo-start"), helperFixtureKeeper(fs.readFileSync(pathOf("../../box/resources/keeper/kuvo-start"), "utf8")
     .replaceAll("@ENGINE@", "2.2.6")), { mode: 0o700 });
-  write(path.join(home, "bin/kuvo-setsid"), fs.readFileSync(pathOf("../../box/src/keeper/kuvo-setsid")), { mode: 0o700 });
+  write(path.join(home, "bin/kuvo-setsid"), fs.readFileSync(pathOf("../../box/resources/keeper/kuvo-setsid")), { mode: 0o700 });
 
   const bundle = path.join(home, "bin/Kuvo Helper.app");
   const executable = "Contents/MacOS/Kuvo Helper";

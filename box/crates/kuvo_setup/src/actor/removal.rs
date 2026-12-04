@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use kuvo_protocol::routes::types::{
     GetKuvoComputersStatus200WipePendingItem as PendingWipe,
-    GetKuvoComputersStatus200WipePendingItemNextAction4 as NextWipeAction,
+    GetKuvoComputersStatus200WipePendingItemNextAction as NextWipeAction,
 };
 use kuvo_wire::{
     documents::{self, Kind},

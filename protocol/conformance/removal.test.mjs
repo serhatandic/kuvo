@@ -1069,7 +1069,7 @@ test("unlinking the main of two computers hands its role to the other, which unl
 });
 
 test("a paired device unlinks a computer through a member, decided once on the main", {
-  timeout: 150000, skip: !hasWire() && "Build the reference Noise fixture",
+  timeout: 150000, skip: !hasWire() && "Provide the stored release Noise fixture",
 }, async t => {
   const { computer, leases, relay } = await bench(t);
   const main = await computer("Studio");

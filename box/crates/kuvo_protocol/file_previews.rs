@@ -25,14 +25,14 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             .map(|name| serde_json::json!({"literal": name})).collect::<Vec<_>>()})
     };
     let today: Shape = serde_json::from_value(serde_json::json!({"oneOf": [
-        {"object": {
+        {"label":"Object", "shape":{"object": {
             "exists": {"literal": true}, "name": "string", "size": "number",
             "kind": kinds(&["picture", "pdf", "text", "other"]), "mime": "string"
-        }},
-        missing
+        }}},
+        {"label":"Object2","shape":missing}
     ]}))?;
     let widened: Shape = serde_json::from_value(serde_json::json!({"oneOf": [
-        {"object": {
+        {"label":"Object", "shape":{"object": {
             "exists": {"literal": true}, "name": "string", "size": "number",
             "kind": kinds(&["picture", "pdf", "text", "code", "markdown", "sheet", "archive", "other"]),
             "mime": "string",
@@ -45,8 +45,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 "cells?": {"list": {"list": "string"}}
             }},
             "reference?": "string"
-        }},
-        missing
+        }}},
+        {"label":"Object2","shape":missing}
     ]}))?;
     let info = answers
         .routes

@@ -17,7 +17,7 @@ const SIGNED_OUT = /^Ada couldn’t answer: Grok isn.t signed in .+\.$/;
 test("group chats are made, discussed by their bots, retracted and deleted", { timeout: 120000, skip }, async () => {
   const harness = await scriptedClaude({});
   try {
-    write(path.join(harness.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/src/shared/bot-words.json",import.meta.url)));
+    write(path.join(harness.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
     const bots=["bot_ada","bot_ben"];
     const model={providerID:provider,id:"opus"};
     for (const [i,id] of bots.entries()) {
@@ -123,7 +123,7 @@ test("a group takes its remote bot's seat on that bot's own computer", {timeout:
     const folder=path.join(here.home,"bots",id),dir=path.join(folder,"workspace"),session="ses_"+id.slice(4);
     fs.mkdirSync(dir,{recursive:true});
     here.agents.seed(session,{directory:dir,title:name});
-    write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/src/shared/bot-words.json",import.meta.url)));
+    write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
     write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name,model:{providerID:providers.grok,id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
     for(const [file,text] of [["session",session],["via","bridge"],["directory",dir],["MEMORY.md",""]])write(path.join(folder,file),text);
     here.agents.script("Everything said in",[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"PASS"}}}]);
@@ -180,7 +180,7 @@ test("a seat can add to its group's Work Queue but cannot mark its work started"
     write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name,model:{providerID:providers.grok,id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
     for(const [file,text] of [["session",session],["via","bridge"],["directory",dir],["MEMORY.md",""]])write(path.join(folder,file),text);
   }
-  write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/src/shared/bot-words.json",import.meta.url)));
+  write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
   here.agents.script("Everything said in",[
     {update:{sessionUpdate:"tool_call",toolCallId:"queue-call",kind:"other",title:"mcp__kuvo-browser__queue_add",status:"in_progress",rawInput:arguments_}},
     {until:"queue-done"},
@@ -284,7 +284,7 @@ test("agreed work goes to a remote bot's own conversation and its report returns
     fs.mkdirSync(dir,{recursive:true});here.agents.seed(session,{directory:dir,title:name});
     write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name,model:{providerID:providers.grok,id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
     for(const [file,text] of [["session",session],["via","bridge"],["directory",dir],["MEMORY.md",""]])write(path.join(folder,file),text);
-    write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/src/shared/bot-words.json",import.meta.url)));
+    write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
   }
   const said=text=>[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}}];
   bot(host,"bot_ada","Ada");
@@ -330,7 +330,7 @@ test("a peer report survives refusal of the host transcript and is replayed with
     fs.mkdirSync(dir,{recursive:true});here.agents.seed(session,{directory:dir,title:name});
     write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name,model:{providerID:providers.grok,id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
     for(const [file,text] of [["session",session],["via","bridge"],["directory",dir],["MEMORY.md",""]])write(path.join(folder,file),text);
-    write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/src/shared/bot-words.json",import.meta.url)));
+    write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
   }
   const said=text=>[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}}];
   bot(host,"bot_ada","Ada");
@@ -405,7 +405,7 @@ test("a group moves between computers with its Work Queue still listed, while th
     write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name,model:{providerID:providers.grok,id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
     for(const [file,content] of [["session",session],["via","bridge"],["directory",dir],["MEMORY.md",""]])write(path.join(folder,file),content);
   }
-  write(path.join(target.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/src/shared/bot-words.json",import.meta.url)));
+  write(path.join(target.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
   target.agents.script("Everything said in",[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"PASS"}}}]);
   const destProcess=target.start(),dest=await destProcess.ready();
   const targetKey=(await ask(dest,"GET","kuvo/setup")).json.you.key;
@@ -513,7 +513,7 @@ test("a group says why a bot whose coding agent is signed out can't answer",{tim
     write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name,model:{providerID:providers.grok,id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
     for(const [file,content] of [["session",session],["via","bridge"],["directory",dir],["MEMORY.md",""]])write(path.join(folder,file),content);
   }
-  write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/src/shared/bot-words.json",import.meta.url)));
+  write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
   fs.unlinkSync(path.join(here.agents.root,".grok/auth.json"));
   const resident=here.start(),record=await resident.ready();
   const ask=(method,route,body)=>request(record,method,route,body,headers,30000);
@@ -554,7 +554,7 @@ test("a peer finishes already accepted group work after restart without waiting 
   ]});
   write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id:bot,name:"Ben",model:{providerID:providers.grok,id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
   for(const [file,content] of [["session",session],["via","bridge"],["directory",dir],["MEMORY.md",""]])write(path.join(folder,file),content);
-  write(path.join(target.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/src/shared/bot-words.json",import.meta.url)));
+  write(path.join(target.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
   const journal=path.join(target.home,"groups/peer-work.json"),unreached="gt_worknotgiven";
   const given={host:setup.json.you.key,chat:"grp_recoveryfixture",wrapUp:"gm_wrapfixture",bot,started:new Date().toISOString()};
   write(journal,JSON.stringify({[task]:{...given,prompt,sent:true},[unreached]:{...given,sent:false}}));
@@ -589,7 +589,7 @@ test("a group names a bot sitting out while its computer needs an update",{timeo
   fs.mkdirSync(dir,{recursive:true});here.agents.seed(session,{directory:dir,title:"Ada"});
   write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id:bot,name:"Ada",model:{providerID:providers.grok,id:"acp-test"},created:at}));
   for(const [file,content] of [["session",session],[ "via","bridge"],["directory",dir],["MEMORY.md",""]])write(path.join(folder,file),content);
-  write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/src/shared/bot-words.json",import.meta.url)));
+  write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
   const chat={id:group,name:"Team",members:["bot_ben",bot],seats:{},heard:{},created:at};
   write(path.join(here.home,"groups",group,"group.json"),JSON.stringify({kuvo:1,status:"active",group:chat}));
   write(path.join(here.home,"groups",group,"messages.json"),"[]");
@@ -636,7 +636,7 @@ async function seedBot(here,id,name,{model,messages,thread}={}){
   const folder=path.join(here.home,"bots",id),dir=path.join(folder,"workspace"),session="ses_"+id.slice(4);
   fs.mkdirSync(dir,{recursive:true});
   here.agents.seed(session,{directory:dir,title:name,messages,state:thread&&{acpSession:thread}});
-  write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/src/shared/bot-words.json",import.meta.url)));
+  write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
   write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name,model:model??{providerID:providers.grok,id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
   for(const [file,text] of [["session",session],["via","bridge"],["directory",dir],["MEMORY.md",""]])write(path.join(folder,file),text);
 }

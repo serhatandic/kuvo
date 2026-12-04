@@ -185,7 +185,7 @@ test("a wake-up's command runs once for its operation: sent again it says the sa
   fs.mkdirSync(path.join(lab.home, "run", "tool-commands"), { recursive: true });
   fs.writeFileSync(path.join(lab.home, "run", "tool-commands", `${operationKey("wake-cut-1")}.json`), JSON.stringify({ pid: 999999 }));
   fs.mkdirSync(path.join(lab.home, "bin"), { recursive: true });
-  fs.copyFileSync(new URL("../../box/src/keeper/kuvo-wake", import.meta.url), path.join(lab.home, "bin", "kuvo-wake"));
+  fs.copyFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url), path.join(lab.home, "bin", "kuvo-wake"));
   fs.chmodSync(path.join(lab.home, "bin", "kuvo-wake"), 0o755);
   const ask = lab.connect(await lab.start().ready());
   const tool = (name, args, operation) => ask("POST", "kuvo/agent-tools", { name, arguments: args, session: "ses_lead", ...(operation ? { operation } : {}) });

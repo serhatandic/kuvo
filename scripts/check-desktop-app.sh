@@ -104,13 +104,11 @@ work=$(mktemp -d "${temporary%/}/kuvo-check-app.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/pack"
 tar -xzf "$RELEASE/box-$VERSION.tar.gz" -C "$work/pack" || fail "its release's pack doesn't unpack."
-PINNED=$(sed -n 's/^export const UPDATE_KEYS = \(.*\);$/\1/p' box/src/link/updates/update.ts)
-[ -n "$PINNED" ] || fail "the keys boxes trust (UPDATE_KEYS, box/src/link/updates/update.ts) couldn't be read."
 cat >"$work/release.mjs" <<'EOF'
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-const [release, pack, version, pinned, rustManifest] = process.argv.slice(2);
+const [release, pack, version, rustManifest] = process.argv.slice(2);
 const fail = words => { console.error(`check-desktop-app: ${words}`); process.exit(1); };
 const sha256 = file => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 // boxes.json, as a box reads it (PROTOCOL.md, "Updates"): the manifest, signed by the key it names.
@@ -134,7 +132,7 @@ for (const [bundle, files] of Object.entries(box.bundles ?? {})) {
     if (sha256(path.join(pack, bundle, name)) !== sum) fail(`its release's ${bundle}/${name} isn't what box.json says.`);
   }
 }
-for (const name of ["bin/kuvo-link.js", "bin/kuvo-start", "bin/box-version"]) if (!Object.hasOwn(box.files, name)) fail(`its release's box.json names no ${name}.`);
+for (const name of ["bin/kuvo-box", "bin/kuvo-start", "bin/box-version"]) if (!Object.hasOwn(box.files, name)) fail(`its release's box.json names no ${name}.`);
 if (!box.bundles?.["bin/Kuvo Helper.app"]) fail("its release's box.json names no Kuvo Helper.");
 // A Rust release: every target's pack beside boxes.json, by the name its address ends in, as a box
 // given the app's folder looks for it (and the TypeScript bridge's pack, which betas take first).
@@ -144,14 +142,19 @@ const beside = (what, packRef) => {
   if (!fs.existsSync(file)) fail(`its release names ${what} (${name}) but doesn't carry it.`);
   if (packRef.sha256 !== sha256(file) || (packRef.size !== undefined && packRef.size !== fs.statSync(file).size)) fail(`its release's ${name} isn't the one boxes.json names for ${what}.`);
 };
+const required = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl", "x86_64-pc-windows-gnullvm"];
+for (const target of required) if (!manifest.packs?.[target]) fail(`its release has no ${target} pack.`);
+if (manifest.pack.sha256 !== manifest.packs["aarch64-apple-darwin"].sha256) fail("its primary pack isn't the Apple silicon target pack.");
+if (manifest.spreads && !manifest.bridge) fail("a shareable release has no signed bridge.");
 for (const [target, packRef] of Object.entries(manifest.packs ?? {})) beside(`the ${target} pack`, packRef);
 if (manifest.bridge) beside("the TypeScript bridge's pack", JSON.parse(Buffer.from(JSON.parse(manifest.bridge).manifest, "base64")).pack);
 // And the program kuvo-install hands a Mac's making and moving to (it stages the Mac's pack as an
 // update does): without it, kuvo-install refuses.
 if (manifest.launch === "rust" && !fs.lstatSync(path.join(release, "kuvo-install-bin"), { throwIfNoEntry: false })?.isFile()) fail("its release starts Rust, and has no kuvo-install-bin, which installs it on a Mac.");
 if (!manifest.darwin?.aarch64?.url) fail("its release names no engine for a Mac.");
-let pins = JSON.parse(pinned);
-if (manifest.launch === "rust") {
+if (manifest.launch !== "rust" || box.launch !== "rust") fail("its release is not native.");
+let pins;
+{
   // A Rust release's pins live in the Rust keeper, not in the frozen compatibility link.
   const source = fs.readFileSync(rustManifest, "utf8");
   const list = source.match(/pub const UPDATE_KEYS: &\[&str\] = &\[([^\]]*)\];/s);
@@ -166,7 +169,7 @@ if (manifest.launch === "rust") {
 const trusted = pins.some(each => Buffer.from(each, "base64").equals(Buffer.from(boxes.key, "base64url")));
 console.log(trusted ? "the box releases' key" : "a key no box trusts for an update");
 EOF
-KEY_SAYS=$("$NODE" "$work/release.mjs" "$RELEASE" "$work/pack" "$VERSION" "$PINNED" box/crates/kuvo_keeper/src/manifest.rs) || exit 1
+KEY_SAYS=$("$NODE" "$work/release.mjs" "$RELEASE" "$work/pack" "$VERSION" box/crates/kuvo_keeper/src/manifest.rs) || exit 1
 HELPER="$work/pack/bin/Kuvo Helper.app"
 test -d "$HELPER" || fail "its release's pack has no Kuvo Helper (bin/Kuvo Helper.app)."
 codesign --verify --deep --strict "$HELPER" || fail "Kuvo Helper, as packed, isn't signed as it was."

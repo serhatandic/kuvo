@@ -7,9 +7,8 @@
 #                               beta.30 (a box from before beta.31), or layout.4 setups
 # A marker is a comment beside the code, `COMPAT(<version> <item>): what it does. Goes …`, whose
 # item PROTOCOL.md names in that section (`<!-- compat: <version> <item> -->`). Code needed by both
-# versions is marked for 0.7, which goes last. box/bridge-tests/compat.test.js holds
-# the markers and the list to each other, and each marker to its item's kind
-# (protocol/compat-kinds.txt), which is shown beside each item here.
+# versions is marked for 0.7, which goes last. The item's kind
+# (protocol/compat-kinds.txt) is shown beside each item here.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -21,8 +20,8 @@ esac
 
 # The same files the test reads: the code as written (a bundle leaves comments out), new files too.
 git --no-optional-locks grep --untracked -n -I -E 'COMPAT\((0\.7|beta\.1|beta\.30|layout\.4) [a-z0-9-]+\)' -- \
-  'box/src' 'mac/helper/Sources' 'scripts' ':(exclude)scripts/compat.sh' |
-  grep -E '^([^:]+\.(swift|ts|js|mjs|sh|py)|box/src/keeper/[^/.:]+):' |
+  'box/crates' 'box/resources' 'mac/helper/Sources' 'scripts' ':(exclude)scripts/compat.sh' |
+  grep -E '^([^:]+\.(swift|rs|js|mjs|sh|py)|box/resources/keeper/[^/.:]+):' |
   awk -v want="$want" '
     {
       split($0, at, ":"); where = at[1] ":" at[2]

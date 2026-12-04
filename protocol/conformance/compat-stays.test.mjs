@@ -14,7 +14,7 @@ import { opencodePid } from "./opencode-model.mjs";
 const rust = !boxBinary().typescript;
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 function installOpenCode(home) {
-  const pin = readJSON(new URL("../../box/src/shared/engine-pin.json", import.meta.url));
+  const pin = readJSON(new URL("../../box/resources/shared/engine-pin.json", import.meta.url));
   const program = path.join(home, "engine", pin.version, process.platform === "win32" ? "opencode.exe" : "opencode");
   fs.mkdirSync(path.dirname(program), { recursive: true });
   if (process.platform === "win32") fs.copyFileSync(fs.realpathSync(pinned), program);
@@ -103,7 +103,7 @@ test("an engine a 0.7 Mac's Stop left down is said to be stopped until Start", {
   write(path.join(run, "stopped"), "");
   write(path.join(run, "launch.env"), "PATH=/usr/bin:/bin\n");
   // Something to start: the launcher a Mac's start put there, and the installed engine.
-  const pin = JSON.parse(fs.readFileSync(new URL("../../box/src/shared/engine-pin.json", import.meta.url), "utf8")).version;
+  const pin = JSON.parse(fs.readFileSync(new URL("../../box/resources/shared/engine-pin.json", import.meta.url), "utf8")).version;
   write(path.join(here.home, "engine", pin, "opencode"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
   write(path.join(here.home, "bin/kuvo-launch"), "#!/bin/sh\n", { mode: 0o700 });
   write(path.join(here.home, "bin/kuvo-start"), `#!/bin/sh\necho "\${1:-box}" >>"${said}"\n[ "$1" = start ] && rm -f "${path.join(run, "stopped")}"\nexit 0\n`, { mode: 0o700 });

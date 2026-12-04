@@ -1,7 +1,6 @@
 #!/bin/bash
 # Usage: scripts/windows-box-check.sh <worktree> <item> --conformance <native-bin> <wsl-bin> [areas…]
 # Build the unsigned binaries with --features agent-runtime-fixture to run every stand-in case.
-# Legacy TypeScript checks: <worktree> <item> [--wsl] [test files…]
 set -eu
 here=$(cd "$(dirname "$0")" && pwd -P)
 if [[ "${3:-}" == --conformance ]]; then
@@ -15,5 +14,6 @@ if [[ "${3:-}" == --conformance ]]; then
     printf 'Suite exit status: native Windows %s; WSL %s\n' "$win" "$wsl"
     ((win == 0 && wsl == 0))
 else
-    exec "$here/windows-checks/check.sh" box "$@"
+    echo "Use --conformance with the native and WSL binaries." >&2
+    exit 64
 fi
