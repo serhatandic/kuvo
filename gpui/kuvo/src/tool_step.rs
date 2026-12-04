@@ -94,6 +94,26 @@ pub struct SentMessage {
     pub reply: Option<(String, String)>,
 }
 
+/// What a step's box says of it besides its words: how a message it sent went (`sendResult`), the
+/// answer an old message waited for (`sendReply`), and when a wake-up it scheduled is due
+/// (`wakeAt`). Each is none from a box before it said it: the step then reads plainly, from its
+/// call, never from the box's words.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Told<'a> {
+    pub sent: Option<&'a kuvo_box::messages::SendResult>,
+    pub reply: Option<&'a kuvo_box::messages::SendReply>,
+    pub wake_at: Option<i64>,
+}
+
+impl<'a> Told<'a> {
+    pub fn of(content: &'a kuvo_box::messages::Content) -> Self {
+        match content {
+            kuvo_box::messages::Content::Tool { sent, reply, wake_at, .. } => Self { sent: sent.as_ref(), reply: reply.as_ref(), wake_at: *wake_at },
+            _ => Self::default(),
+        }
+    }
+}
+
 /// Joins text blocks from `state.content`.
 pub fn printed(state: &Value) -> String {
     let blocks = state
@@ -162,7 +182,7 @@ pub fn present(
     doing: Option<&str>,
     state: &Value,
     busy: bool,
-    created_ms: f64,
+    told: Told,
     now_ms: f64,
 ) -> Option<Presentation> {
     if is_engine_tool(name) || name == "kuvo-browser_show_file" {
@@ -170,14 +190,14 @@ pub fn present(
     }
     let input = state.get("input").unwrap_or(&Value::Null);
     match kuvo_tool_name(name) {
-        "send_message" => Some(present_send_message(title, state, input, busy)),
+        "send_message" => Some(present_send_message(told, input, busy)),
         "queue_update" => Some(present_queue_update(input, busy)),
         "queue_add" => Some(present_queue_add(state, input, busy)),
         "queue_hand" => Some(present_queue_hand(input, busy)),
         "queue_remove" => Some(present_queue_remove(input, busy)),
         "queue_show" => Some(present_queue_show(input, busy)),
         "queue_list" => Some(present_queue_list(input, busy)),
-        "schedule_wake_up" => Some(present_schedule_wake_up(state, input, busy, created_ms, now_ms)),
+        "schedule_wake_up" => Some(present_schedule_wake_up(input, busy, told, now_ms)),
         "cancel_wake_up" => Some(present_cancel_wake_up(state, input, busy)),
         "watch_for_change" => Some(present_watch(input, busy)),
         "notify_user" => Some(present_notify_user(input, busy)),
@@ -209,7 +229,7 @@ pub fn note(name: &str, state: &Value) -> Option<Note> {
     }
     let input = state.get("input").unwrap_or(&Value::Null);
     match kuvo_tool_name(name) {
-        "send_message" => note_send_message(state, input),
+        "send_message" => note_from_fields(input, &["text", "message", "body", "content"]),
         "queue_update" => note_from_fields(input, &["note", "progress_note", "progressNote", "body", "comment", "description"]),
         "queue_add" => note_from_fields(input, &["body", "description", "note"]),
         "queue_hand" => note_from_fields(input, &["note", "message", "reason"]),
@@ -245,11 +265,11 @@ pub fn answered_session(answered: &kuvo_box::messages::StartedSession, state: &V
     SentMessage { to: answered.title.clone(), session: Some(answered.session.clone()), text, busy: false, error: None, reply: None }
 }
 
-/// Extracts a standalone `send_message` card (and optional waited reply) from a tool step. `sent`:
-/// how it went, as its box says it (`sendResult`): then it failed only where the box says it
-/// wasn't delivered, in the box's words, never the tool's own reply (a box before it said so: as
-/// the step's status and its error).
-pub fn sent_message(title: Option<&str>, state: &Value, sent: Option<&kuvo_box::messages::SendResult>) -> SentMessage {
+/// Extracts a standalone `send_message` card (and an old one's waited reply) from a tool step.
+/// `told.sent`: how it went, as its box says it (`sendResult`): then it failed only where the box
+/// says it wasn't delivered, in the box's words, never the tool's own reply (a box before it said
+/// so: as the step's status and its error, as it is).
+pub fn sent_message(state: &Value, told: Told) -> SentMessage {
     use kuvo_box::messages::SendOutcome;
     let input = state.get("input").unwrap_or(&Value::Null);
     let status = state.get("status").and_then(Value::as_str).unwrap_or("");
@@ -257,29 +277,23 @@ pub fn sent_message(title: Option<&str>, state: &Value, sent: Option<&kuvo_box::
     // (Heard failing, before it's read again with what its box says of it: nothing said yet,
     // never the tool's own reply.)
     let awaits = state.get(kuvo_box::messages::AWAITS_RESULT) == Some(&Value::Bool(true));
-    let failed = match sent {
+    let failed = match told.sent {
         Some(sent) => sent.outcome != SendOutcome::Sent,
         None => (status == "failed" || status == "error") && !awaits,
     };
-    let to = sent.map(|sent| sent.target.clone()).filter(|target| !target.trim().is_empty())
-        .or_else(|| resolve_recipient(title, state, input)).unwrap_or_else(|| "an agent".to_owned());
-    let session = resolve_recipient_session(state, input);
+    let to = recipient(told, input).unwrap_or_else(|| "an agent".to_owned());
+    let session = recipient_session(input);
     let text = first_text_field(input, &["text", "message", "body", "content"]).unwrap_or_default();
-    let error = match sent {
+    let error = match told.sent {
         Some(sent) => failed.then(|| sent.words.clone()),
         None => failed.then(|| tool_error(state)).flatten(),
     };
-    let reply = if busy || failed || awaits {
-        None
-    } else {
-        extract_waited_reply(state, input, &to)
-    };
+    let reply = told.reply.filter(|_| !busy && !failed && !awaits).map(|reply| (reply.from.clone(), reply.text.clone()));
     SentMessage { to, session, text, busy, error, reply }
 }
 
-fn present_send_message(title: Option<&str>, state: &Value, input: &Value, busy: bool) -> Presentation {
-    let recipient = resolve_recipient(title, state, input);
-    let label = match (busy, recipient) {
+fn present_send_message(told: Told, input: &Value, busy: bool) -> Presentation {
+    let label = match (busy, recipient(told, input)) {
         (true, Some(name)) => format!("Messaging {name}"),
         (false, Some(name)) => format!("Messaged {name}"),
         (true, None) => "Messaging an agent".to_owned(),
@@ -293,73 +307,13 @@ fn present_send_message(title: Option<&str>, state: &Value, input: &Value, busy:
     }
 }
 
-fn note_send_message(state: &Value, input: &Value) -> Option<Note> {
-    let primary = first_text_field(input, &["text", "message", "body", "content"])?;
-    let reply = extract_waited_reply(state, input, "an agent").map(|(_, body)| body);
-    Some(Note { primary, secondary: reply })
-}
-
-fn extract_waited_reply(state: &Value, input: &Value, fallback_name: &str) -> Option<(String, String)> {
-    let status = state.get("status").and_then(Value::as_str).unwrap_or("");
-    if matches!(status, "running" | "streaming" | "pending" | "failed" | "error") {
-        return None;
+/// The session a message was sent to, where the call named it by its address.
+fn recipient_session(input: &Value) -> Option<String> {
+    let raw = input.get("to").and_then(Value::as_str)?.trim();
+    if is_session_address(raw) {
+        return Some(raw.to_owned());
     }
-    let raw = printed(state);
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || is_confirmation(trimmed) || is_send_status_note(trimmed) {
-        return None;
-    }
-    // `send_message(wait: true)` prints "<Name> answered:\n\n<reply>".
-    if let Some((head, rest)) = trimmed.split_once('\n') {
-        if let Some(who) = head.trim_end().strip_suffix(" answered:") {
-            let reply = rest.trim();
-            if !reply.is_empty() && !is_confirmation(reply) {
-                let sender = clean_person(who).unwrap_or_else(|| fallback_name.to_owned());
-                return Some((sender, reply.to_owned()));
-            }
-            return None;
-        }
-    }
-    // Only treat bare output text as a reply when the call explicitly waited for one.
-    let waited = input.get("wait").and_then(Value::as_bool) == Some(true);
-    if waited && !contains_internal_id(trimmed) {
-        return Some((fallback_name.to_owned(), trimmed.to_owned()));
-    }
-    None
-}
-
-/// Non-reply delivery/status lines returned by Kuvo's `send_message` tool.
-fn is_send_status_note(text: &str) -> bool {
-    let lower = text.trim().to_ascii_lowercase();
-    lower.starts_with("sent to ")
-        || lower.starts_with("on its way to ")
-        || lower.starts_with("delivered to ")
-        || lower.starts_with("your other computers can't be reached")
-        || lower.starts_with("your other computers can\u{2019}t be reached")
-        || lower.contains("hasn't answered yet")
-        || lower.contains("hasn\u{2019}t answered yet")
-        || (lower.contains("is stopped") && lower.contains("waits"))
-}
-
-fn resolve_recipient_session(state: &Value, input: &Value) -> Option<String> {
-    for field in ["session", "toSession", "to_session"] {
-        if let Some(raw) = state.pointer(&format!("/metadata/{field}")).and_then(Value::as_str) {
-            let s = raw.trim();
-            if is_session_address(s) {
-                return Some(s.to_owned());
-            }
-        }
-    }
-    if let Some(raw) = input.get("to").and_then(Value::as_str) {
-        let s = raw.trim();
-        if is_session_address(s) {
-            return Some(s.to_owned());
-        }
-        if let Some(found) = extract_session_in_parens(s) {
-            return Some(found);
-        }
-    }
-    None
+    extract_session_in_parens(raw)
 }
 
 fn is_session_address(s: &str) -> bool {
@@ -380,97 +334,13 @@ fn extract_session_in_parens(text: &str) -> Option<String> {
     None
 }
 
-fn resolve_recipient(title: Option<&str>, state: &Value, input: &Value) -> Option<String> {
-    for field in ["to", "recipient", "agent", "bot", "name"] {
-        if let Some(raw) = input.get(field).and_then(Value::as_str) {
-            if let Some(name) = clean_person(raw) {
-                return Some(name);
-            }
-        }
-    }
-    for field in ["toName", "to_name", "recipient", "name"] {
-        if let Some(raw) = state.pointer(&format!("/metadata/{field}")).and_then(Value::as_str) {
-            if let Some(name) = clean_person(raw) {
-                return Some(name);
-            }
-        }
-    }
-    if let Some(title) = title {
-        for prefix in ["Sent a message to ", "Sending a message to ", "Messaged ", "Messaging "] {
-            if let Some(rest) = title.strip_prefix(prefix) {
-                if let Some(name) = clean_person(rest) {
-                    return Some(name);
-                }
-            }
-        }
-    }
-    let out = printed(state);
-    if let Some(name) = recipient_from_status_line(out.lines().next().unwrap_or("")) {
-        return Some(name);
-    }
-    if let Some(err) = tool_error(state) {
-        if let Some(name) = recipient_from_status_line(err.lines().next().unwrap_or("")) {
-            return Some(name);
-        }
-    }
-    None
-}
-
-/// The name a status line's sentence ends on, `rest` being what follows "Sent to ": up to where
-/// the sentence ends (". " before the next one, or its last "."), never at its first dot, as a
-/// name can have dots ("Rust box 7.2c: updates").
-fn sentence_head(rest: &str) -> &str {
-    let rest = rest.trim_end();
-    match rest.find(". ") {
-        Some(at) => &rest[..at],
-        None => rest.strip_suffix('.').unwrap_or(rest),
-    }
-}
-
-fn recipient_from_status_line(line: &str) -> Option<String> {
-    let first = line.trim();
-    if let Some(rest) = first.strip_prefix("Delivered to ") {
-        let head = sentence_head(rest);
-        if let Some(name) = clean_person(head) {
-            return Some(name);
-        }
-    }
-    if let Some(rest) = first.strip_prefix("Sent to ") {
-        let head = sentence_head(rest);
-        if let Some(name) = clean_person(head) {
-            return Some(name);
-        }
-    }
-    if let Some(rest) = first.strip_prefix("On its way to ") {
-        let head = sentence_head(rest);
-        let head = head.split(" on ").next().unwrap_or(head);
-        if let Some(name) = clean_person(head) {
-            return Some(name);
-        }
-    }
-    if let Some(rest) = first.strip_prefix("It didn't reach ").or_else(|| first.strip_prefix("It didn\u{2019}t reach ")) {
-        // ("It didn't reach it: <why>" names no one.)
-        let head = if rest.starts_with("it:") { "" } else { sentence_head(rest) };
-        if let Some(name) = clean_person(head) {
-            return Some(name);
-        }
-    }
-    for suffix in [
-        " answered:",
-        " hasn't answered yet",
-        " hasn\u{2019}t answered yet",
-        " can't be reached now",
-        " can\u{2019}t be reached now",
-        " is moving to another computer",
-        " is stopped",
-    ] {
-        if let Some(idx) = first.find(suffix) {
-            if let Some(name) = clean_person(&first[..idx]) {
-                return Some(name);
-            }
-        }
-    }
-    None
+/// Who a message is for: as its box names them (`sendResult.target`), else as the call did.
+fn recipient(told: Told, input: &Value) -> Option<String> {
+    told.sent.and_then(|sent| clean_person(&sent.target)).or_else(|| {
+        ["to", "recipient", "agent", "bot", "name"]
+            .iter()
+            .find_map(|field| input.get(*field).and_then(Value::as_str).and_then(clean_person))
+    })
 }
 
 fn present_queue_update(input: &Value, busy: bool) -> Presentation {
@@ -588,14 +458,9 @@ fn present_queue_list(input: &Value, busy: bool) -> Presentation {
     }
 }
 
-fn present_schedule_wake_up(
-    state: &Value,
-    input: &Value,
-    busy: bool,
-    created_ms: f64,
-    now_ms: f64,
-) -> Presentation {
-    let when = resolve_wake_when(state, input, created_ms, now_ms);
+fn present_schedule_wake_up(input: &Value, busy: bool, told: Told, now_ms: f64) -> Presentation {
+    // (When it's due, as its box says it; a box before it did says nothing of when.)
+    let when = told.wake_at.map(|at| format_local_ms(at as f64, now_ms));
     let summary = wake_summary(input);
     let label = match (busy, when) {
         (_, Some(when)) => format!("Wake-up {when}"),
@@ -919,201 +784,6 @@ fn clean_long_value(raw: &str) -> Option<String> {
 
 // MARK: Human time formatting for wake-ups
 
-fn resolve_wake_when(state: &Value, input: &Value, created_ms: f64, now_ms: f64) -> Option<String> {
-    let anchor = if created_ms > 0.0 { created_ms } else { now_ms };
-    if let Some(raw) = input.get("when").and_then(Value::as_str) {
-        if let Some(when) = human_when(raw, anchor, now_ms) {
-            return Some(when);
-        }
-    }
-    if let Some(due) = state.pointer("/metadata/due").and_then(Value::as_f64) {
-        let due_ms = if due < 100_000_000_000.0 { due * 1000.0 } else { due };
-        return Some(format_local_ms(due_ms, now_ms));
-    }
-    // `kuvo-wake` prints "Scheduled <epoch>-<rand> for ..."
-    let out = printed(state);
-    if let Some(epoch_ms) = extract_scheduled_epoch_ms(&out) {
-        return Some(format_local_ms(epoch_ms, now_ms));
-    }
-    if let Some(every) = input.get("every").and_then(Value::as_str) {
-        if let Some(phrase) = human_every(every) {
-            return Some(phrase);
-        }
-    }
-    None
-}
-
-/// Formats a wake-up time expression in plain local form (`"today 19:30"`, `"tomorrow 09:00"`,
-/// `"Nov 24 09:00"`), never relative deltas (`"+2h"`) and never timezone offsets (`"(+03:00)"`).
-pub fn human_when(raw: &str, anchor_ms: f64, now_ms: f64) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    // 1. Relative delta: "+2h", "2h", "+30m", "+1h30m", "+1d", "in 2h", "in 30 min".
-    if let Some(delta_secs) = parse_relative_seconds(trimmed) {
-        return Some(format_local_ms(anchor_ms + delta_secs as f64 * 1000.0, now_ms));
-    }
-    // 2. ISO-8601 date + time: "2026-11-19T19:30", "2026-11-19T16:30:00Z", "2026-11-19T19:30:00+03:00".
-    if let Some(formatted) = parse_iso_datetime(trimmed, now_ms) {
-        return Some(formatted);
-    }
-    // 3. Explicit day word + clock, or bare clock: "today 19:30", "today at 19:30", "tomorrow 09:00", "19:30".
-    if let Some(formatted) = parse_day_clock(trimmed, anchor_ms, now_ms) {
-        return Some(formatted);
-    }
-    None
-}
-
-fn parse_relative_seconds(raw: &str) -> Option<i64> {
-    let s = raw
-        .trim()
-        .strip_prefix("in ")
-        .or_else(|| raw.trim().strip_prefix("In "))
-        .unwrap_or(raw.trim());
-    let s = s.strip_prefix('+').unwrap_or(s).trim();
-    if s.is_empty() || !s.as_bytes()[0].is_ascii_digit() {
-        return None;
-    }
-    // Reject bare HH:MM or YYYY-MM-DD.
-    if s.contains(':') || s.contains('-') {
-        return None;
-    }
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    let mut total: i64 = 0;
-    let mut parsed_any = false;
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let num_start = i;
-        while i < bytes.len() && bytes[i].is_ascii_digit() {
-            i += 1;
-        }
-        if i == num_start {
-            return None;
-        }
-        let amount: i64 = s[num_start..i].parse().ok()?;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let unit_start = i;
-        while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
-            i += 1;
-        }
-        let unit = s[unit_start..i].to_ascii_lowercase();
-        let mult = match unit.as_str() {
-            "s" | "sec" | "secs" | "second" | "seconds" => 1,
-            "m" | "min" | "mins" | "minute" | "minutes" => 60,
-            "h" | "hr" | "hrs" | "hour" | "hours" => 3600,
-            "d" | "day" | "days" => 86_400,
-            "w" | "wk" | "wks" | "week" | "weeks" => 7 * 86_400,
-            _ => return None,
-        };
-        total = total.checked_add(amount.checked_mul(mult)?)?;
-        parsed_any = true;
-    }
-    (parsed_any && total > 0).then_some(total)
-}
-
-fn parse_day_clock(raw: &str, anchor_ms: f64, now_ms: f64) -> Option<String> {
-    let lower = raw.trim().to_ascii_lowercase();
-    let (day_hint, clock_part) = if let Some(rest) = lower.strip_prefix("today") {
-        (Some(0i64), rest.trim().strip_prefix("at ").unwrap_or(rest.trim()))
-    } else if let Some(rest) = lower.strip_prefix("tomorrow") {
-        (Some(1i64), rest.trim().strip_prefix("at ").unwrap_or(rest.trim()))
-    } else if let Some(rest) = lower.strip_prefix("yesterday") {
-        (Some(-1i64), rest.trim().strip_prefix("at ").unwrap_or(rest.trim()))
-    } else {
-        (None, lower.as_str())
-    };
-    let (hh, mm) = parse_hh_mm(clock_part)?;
-    let anchor_sec = (anchor_ms / 1000.0).floor() as i64;
-    let anchor_local = anchor_sec + crate::pasted::utc_offset(anchor_sec);
-    let anchor_day = anchor_local.div_euclid(86_400);
-    let anchor_min = (anchor_local.rem_euclid(86_400)) / 60;
-
-    let target_day = match day_hint {
-        Some(delta) => anchor_day + delta,
-        None => {
-            if hh * 60 + mm > anchor_min {
-                anchor_day
-            } else {
-                anchor_day + 1
-            }
-        }
-    };
-    let now_day = local_day(now_ms);
-    Some(format_local_day_time(target_day, hh, mm, now_day))
-}
-
-fn parse_iso_datetime(raw: &str, now_ms: f64) -> Option<String> {
-    let (date_part, rest) = raw.split_once('T').or_else(|| raw.split_once(' '))?;
-    let day = time::parse_day(date_part)?;
-    // Strip optional trailing timezone ("Z", "+03:00", "-0500") or fractional seconds.
-    let rest = rest.trim();
-    let (time_core, tz_offset) = split_iso_tz(rest)?;
-    let mut parts = time_core.split(':');
-    let hh: i64 = parts.next()?.parse().ok()?;
-    let mm: i64 = parts.next()?.parse().ok()?;
-    let ss: i64 = match parts.next() {
-        Some(s) => s.split('.').next().unwrap_or(s).parse().ok()?,
-        None => 0,
-    };
-    if !(0..=23).contains(&hh) || !(0..=59).contains(&mm) || !(0..=59).contains(&ss) {
-        return None;
-    }
-    if let Some(offset_secs) = tz_offset {
-        let utc_secs = day * 86_400 + hh * 3600 + mm * 60 + ss - offset_secs;
-        Some(format_local_ms(utc_secs as f64 * 1000.0, now_ms))
-    } else {
-        Some(format_local_day_time(day, hh, mm, local_day(now_ms)))
-    }
-}
-
-fn split_iso_tz(s: &str) -> Option<(&str, Option<i64>)> {
-    if let Some(core) = s.strip_suffix('Z').or_else(|| s.strip_suffix('z')) {
-        return Some((core, Some(0)));
-    }
-    // Look for +HH:MM / -HH:MM / +HHMM / -HHMM after the leading HH:MM.
-    if s.len() >= 5 {
-        if let Some(pos) = s[5..].rfind(['+', '-']).map(|i| i + 5) {
-            let core = &s[..pos];
-            let tz = &s[pos..];
-            let sign = if tz.starts_with('-') { -1 } else { 1 };
-            let digits = &tz[1..];
-            let (h, m) = if let Some((h, m)) = digits.split_once(':') {
-                (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?)
-            } else if digits.len() == 4 {
-                (digits[..2].parse::<i64>().ok()?, digits[2..].parse::<i64>().ok()?)
-            } else {
-                return None;
-            };
-            if (0..=23).contains(&h) && (0..=59).contains(&m) {
-                return Some((core, Some(sign * (h * 3600 + m * 60))));
-            }
-            return None;
-        }
-    }
-    Some((s, None))
-}
-
-fn parse_hh_mm(s: &str) -> Option<(i64, i64)> {
-    // Strip any trailing timezone or parenthetical like "(+03:00)".
-    let core = s.split_whitespace().next().unwrap_or("");
-    let (h, m) = core.split_once(':')?;
-    if !(1..=2).contains(&h.len()) || m.len() != 2 {
-        return None;
-    }
-    let hh: i64 = h.parse().ok()?;
-    let mm: i64 = m.parse().ok()?;
-    ((0..=23).contains(&hh) && (0..=59).contains(&mm)).then_some((hh, mm))
-}
-
 fn local_day(ms: f64) -> i64 {
     let sec = (ms / 1000.0).floor() as i64;
     (sec + crate::pasted::utc_offset(sec)).div_euclid(86_400)
@@ -1145,34 +815,6 @@ fn format_local_day_time(day: i64, hh: i64, mm: i64, now_day: i64) -> String {
             }
         }
     }
-}
-
-fn extract_scheduled_epoch_ms(out: &str) -> Option<f64> {
-    let rest = out.trim().strip_prefix("Scheduled ")?;
-    let token = rest.split_whitespace().next()?;
-    let epoch_str = token.split('-').next()?;
-    if epoch_str.len() == 10 && epoch_str.chars().all(|c| c.is_ascii_digit()) {
-        let secs: f64 = epoch_str.parse().ok()?;
-        return Some(secs * 1000.0);
-    }
-    None
-}
-
-fn human_every(raw: &str) -> Option<String> {
-    let secs = parse_relative_seconds(raw)?;
-    if secs % 86_400 == 0 {
-        let d = secs / 86_400;
-        return Some(if d == 1 { "every day".into() } else { format!("every {d} days") });
-    }
-    if secs % 3600 == 0 {
-        let h = secs / 3600;
-        return Some(if h == 1 { "every hour".into() } else { format!("every {h} hours") });
-    }
-    if secs % 60 == 0 {
-        let m = secs / 60;
-        return Some(if m == 1 { "every minute".into() } else { format!("every {m} min") });
-    }
-    None
 }
 
 // MARK: Cleaning & ID/boilerplate filtering helpers
@@ -1487,7 +1129,7 @@ mod tests {
             },
             "content": [{ "type": "text", "text": "Delivered to &Mira (ses_1ac77df1a001YU3j)." }]
         });
-        let p = present("kuvo-browser_send_message", Some("Sent a message"), Some("Sending a message"), &state, false, NOW, NOW).unwrap();
+        let p = present("kuvo-browser_send_message", Some("Sent a message"), Some("Sending a message"), &state, false, Told::default(), NOW).unwrap();
         assert_eq!(p.icon, IconName::Send);
         assert_eq!(p.label.as_ref(), "Messaged Mira");
         assert_eq!(p.target, None);
@@ -1496,15 +1138,22 @@ mod tests {
         assert_eq!(n.primary, "Groundwork is merged and Flow is wired in.");
         assert_eq!(n.secondary, None, "Delivered confirmation is never shown");
 
-        // When `to` is only an internal id, falls back to box title / never shows ses_…
+        // When `to` is only an internal id: named as its box names them, never ses_…, and never
+        // read from the box's words (#5196).
         let only_id = json!({
             "status": "completed",
             "input": { "to": "ses_1ac77df1a001YU3j", "text": "Ready for review." },
-            "content": [{ "type": "text", "text": "Delivered." }]
+            "content": [{ "type": "text", "text": "Delivered to Mira." }]
         });
-        let p2 = present("kuvo-browser_send_message", Some("Sent a message to Mira"), None, &only_id, false, NOW, NOW).unwrap();
+        let sent = sent_to("Mira");
+        let p2 = present("kuvo-browser_send_message", Some("Sent a message"), None, &only_id, false, Told { sent: Some(&sent), ..Told::default() }, NOW).unwrap();
         assert_eq!(p2.label.as_ref(), "Messaged Mira");
-        assert!(!p2.label.contains("ses_"));
+        let old = present("kuvo-browser_send_message", Some("Sent a message to Mira"), None, &only_id, false, Told::default(), NOW).unwrap();
+        assert_eq!(old.label.as_ref(), "Messaged an agent", "a box before it named them");
+    }
+
+    fn sent_to(target: &str) -> kuvo_box::messages::SendResult {
+        kuvo_box::messages::SendResult { outcome: kuvo_box::messages::SendOutcome::Sent, target: target.into(), words: "Sent.".into() }
     }
 
     #[test]
@@ -1518,7 +1167,7 @@ mod tests {
             },
             "content": [{ "type": "text", "text": "Updated #231 — status set to In review." }]
         });
-        let p = present("kuvo-browser_queue_update", Some("Updated a Work Queue item"), None, &state, false, NOW, NOW).unwrap();
+        let p = present("kuvo-browser_queue_update", Some("Updated a Work Queue item"), None, &state, false, Told::default(), NOW).unwrap();
         assert_eq!(p.icon, IconName::Queue);
         assert_eq!(p.label.as_ref(), "#231 → In review");
         assert_eq!(p.target, None);
@@ -1537,37 +1186,24 @@ mod tests {
                 "summary": "Check whether the release build passed",
                 "note": "Check CI for kuvo/900-batch-c-drafts and report any failing checks."
             },
-            "content": [{ "type": "text", "text": "Scheduled wake_8f2a for today at 19:30 (+03:00)." }]
+            "content": [{ "type": "text", "text": "Scheduled 1794657200-a3f9 for today at 19:30 (+03:00)." }]
         });
-        let p = present("kuvo-browser_schedule_wake_up", Some("Scheduled a wake-up"), None, &state, false, NOW, NOW).unwrap();
+        // When it's due, as its box says it (`wakeAt`): two hours from now.
+        let at = NOW as i64 + 2 * 3_600_000;
+        let p = present("kuvo-browser_schedule_wake_up", Some("Scheduled a wake-up"), None, &state, false, Told { wake_at: Some(at), ..Told::default() }, NOW).unwrap();
         assert_eq!(p.icon, IconName::Alarm);
-        assert_eq!(p.label.as_ref(), "Wake-up today 19:30");
+        assert_eq!(p.label.as_ref(), format!("Wake-up {}", format_local_ms(at as f64, NOW)));
+        assert!(p.label.starts_with("Wake-up today ") || p.label.starts_with("Wake-up tomorrow "), "{}", p.label);
         assert_eq!(p.target.as_deref(), Some("· Check whether the release build passed"));
+        // A box before it said when: the row says no time, never one read from its words or the
+        // call's (#5196).
+        let old = present("kuvo-browser_schedule_wake_up", Some("Scheduled a wake-up"), None, &state, false, Told::default(), NOW).unwrap();
+        assert_eq!(old.label.as_ref(), "Wake-up");
+        assert_eq!(old.target, p.target);
 
         let n = note("kuvo-browser_schedule_wake_up", &state).unwrap();
         assert_eq!(n.primary, "Check CI for kuvo/900-batch-c-drafts and report any failing checks.");
         assert_eq!(n.secondary, None);
-    }
-
-    #[test]
-    fn human_when_never_emits_relative_deltas_or_offsets() {
-        let rel = human_when("+2h", NOW, NOW).unwrap();
-        assert!(rel.starts_with("today ") || rel.starts_with("tomorrow "), "got {rel}");
-        assert!(!rel.contains('+'));
-        assert!(!rel.contains("03:00"));
-
-        let tomorrow = human_when("tomorrow 09:00", NOW, NOW).unwrap();
-        assert_eq!(tomorrow, "tomorrow 09:00");
-
-        let plus_day = human_when("+1d", NOW, NOW).unwrap();
-        assert!(plus_day.starts_with("tomorrow "), "got {plus_day}");
-
-        let future = human_when("2026-11-24T09:00", NOW, NOW).unwrap();
-        assert_eq!(future, "Nov 24 09:00");
-
-        let iso_offset = human_when("2026-11-24T09:00:00+03:00", NOW, NOW).unwrap();
-        assert!(!iso_offset.contains('+'));
-        assert!(!iso_offset.contains("(+"));
     }
 
     #[test]
@@ -1577,7 +1213,7 @@ mod tests {
             "input": { "id": "wake_4b19" },
             "content": [{ "type": "text", "text": "Canceled wake_4b19 (Check groundwork branch)." }]
         });
-        let p = present("kuvo-browser_cancel_wake_up", Some("Canceled a wake-up"), None, &state, false, NOW, NOW).unwrap();
+        let p = present("kuvo-browser_cancel_wake_up", Some("Canceled a wake-up"), None, &state, false, Told::default(), NOW).unwrap();
         assert_eq!(p.icon, IconName::Alarm);
         assert_eq!(p.label.as_ref(), "Canceled the wake-up");
         assert_eq!(p.target.as_deref(), Some("· Check groundwork branch"));
@@ -1604,7 +1240,7 @@ mod tests {
             },
             "content": [{ "type": "text", "text": "Created KUV-412 in Design Backlog." }]
         });
-        let p = present("linear_create_issue", Some("Linear · Create issue"), Some("Linear · Creating issue"), &state, false, NOW, NOW).unwrap();
+        let p = present("linear_create_issue", Some("Linear · Create issue"), Some("Linear · Creating issue"), &state, false, Told::default(), NOW).unwrap();
         assert_eq!(p.icon, IconName::Sliders);
         assert_eq!(p.label.as_ref(), "Linear · Create issue");
         assert_eq!(p.target.as_deref(), Some("Tighten dark mode borders"));
@@ -1621,7 +1257,7 @@ mod tests {
             "input": { "session": "ses_1", "wait": true },
             "content": [{ "type": "text", "text": "{\"id\":\"req_82ab12cd\",\"ok\":true}" }]
         });
-        let p = present("kuvo-browser_start_session", Some("Started a session"), Some("Starting a session"), &state, true, NOW, NOW).unwrap();
+        let p = present("kuvo-browser_start_session", Some("Started a session"), Some("Starting a session"), &state, true, Told::default(), NOW).unwrap();
         assert_eq!(p.label.as_ref(), "Starting a session");
         assert_eq!(p.target, None);
         assert_eq!(note("kuvo-browser_start_session", &state), None);
@@ -1641,75 +1277,72 @@ mod tests {
     }
 
     /// A session's name with dots in it is named whole on its card, never cut at its first dot
-    /// ("To Rust box 7", #988), whichever way the box says it went.
+    /// ("To Rust box 7", #988): as its box names it.
     #[test]
     fn a_dotted_session_name_is_named_whole() {
         let name = "Rust box 7.2c: updates, install, uninstall (Codex)";
-        for said in [
-            format!("Sent to {name}. Its answer, if it writes one, comes to you as a message."),
-            format!("On its way to {name} on devbox. Its answer, if it writes one, comes to you as a message."),
-            format!("Delivered to {name}."),
-        ] {
-            let state = json!({ "status": "completed", "input": { "to": "ses_rb72", "text": "Ready?" }, "content": [{ "type": "text", "text": said }] });
-            assert_eq!(sent_message(Some("Sent a message"), &state, None).to, name, "{said}");
-        }
-        let failed = json!({ "status": "error", "input": { "to": "ses_rb72", "text": "Ready?" }, "error": format!("It didn't reach {name}.") });
-        assert_eq!(sent_message(Some("Sent a message"), &failed, None).to, name);
+        let state = json!({ "status": "completed", "input": { "to": "ses_rb72", "text": "Ready?" }, "content": [{ "type": "text", "text": format!("Sent to {name}.") }] });
+        let sent = sent_to(name);
+        assert_eq!(sent_message(&state, Told { sent: Some(&sent), ..Told::default() }).to, name);
     }
 
     #[test]
-    fn sent_message_handles_plain_waited_reply_and_failed_sends() {
-        // Plain send: resolves display name from box confirmation, keeps session for Open, no fake reply.
+    fn sent_message_reads_what_its_box_says_and_never_its_words() {
+        use kuvo_box::messages::{SendOutcome, SendReply, SendResult};
+        // Plain send: named as its box names them, keeps the session for Open, no reply.
         let plain = json!({
             "status": "completed",
             "input": { "to": "ses_mira", "wait": false, "text": "Flow view is wired and all tests pass." },
             "content": [{ "type": "text", "text": "Sent to Mira. Its answer, if it writes one, comes to you as a message." }]
         });
-        let msg = sent_message(Some("Sent a message"), &plain, None);
+        let sent = sent_to("Mira");
+        let msg = sent_message(&plain, Told { sent: Some(&sent), ..Told::default() });
         assert_eq!(msg.to, "Mira");
         assert_eq!(msg.session.as_deref(), Some("ses_mira"));
         assert_eq!(msg.text, "Flow view is wired and all tests pass.");
         assert!(!msg.busy);
         assert_eq!(msg.error, None);
         assert_eq!(msg.reply, None);
+        // A box before it said who: named by the call where it names them, else "an agent"; never
+        // read from the box's words (#5196).
+        assert_eq!(sent_message(&plain, Told::default()).to, "an agent");
 
-        // Waited send with reply: surfaces both sent text and "From <name>" reply, stripping leading &.
+        // An old waited send: the answer as its box names it (`sendReply`), never read from the
+        // reply's words; the name stripped of its & and address.
         let waited = json!({
             "status": "completed",
             "input": { "to": "&Release helper (ses_rel)", "wait": true, "text": "Is beta.35 green on CI?" },
             "content": [{ "type": "text", "text": "Release helper answered:\n\nGreen on macOS and Linux. Ready to tag." }]
         });
-        let msg = sent_message(Some("Sent a message"), &waited, None);
+        let msg = sent_message(&waited, Told::default());
         assert_eq!(msg.to, "Release helper");
         assert_eq!(msg.session.as_deref(), Some("ses_rel"));
+        assert_eq!(msg.reply, None, "none the box didn't name");
+        let reply = SendReply { from: "Release helper".into(), text: "Green on macOS and Linux. Ready to tag.".into() };
+        let msg = sent_message(&waited, Told { reply: Some(&reply), ..Told::default() });
         assert_eq!(msg.reply, Some(("Release helper".into(), "Green on macOS and Linux. Ready to tag.".into())));
 
-        // Waited send that timed out: does not fabricate a reply card.
-        let timed_out = json!({
-            "status": "completed",
-            "input": { "to": "ses_rel", "wait": true, "text": "Still waiting?" },
-            "content": [{ "type": "text", "text": "Release helper hasn't answered yet. It may still write back with send_message." }]
-        });
-        let msg = sent_message(Some("Sent a message"), &timed_out, None);
-        assert_eq!(msg.to, "Release helper");
-        assert_eq!(msg.reply, None);
-
-        // Failed send: resolves name from error, cleans Error: prefix, no reply.
+        // Failed send: in its box's words, no reply.
         let failed = json!({
             "status": "failed",
             "input": { "to": "ses_build", "wait": false, "text": "Kick off the notarized build." },
             "error": "Error: Build runner can't be reached now. Try again later."
         });
-        let msg = sent_message(Some("Sent a message"), &failed, None);
+        let result = SendResult { outcome: SendOutcome::Failed, target: "Build runner".into(), words: "It wasn't delivered.".into() };
+        let msg = sent_message(&failed, Told { sent: Some(&result), reply: Some(&reply), ..Told::default() });
         assert_eq!(msg.to, "Build runner");
         assert_eq!(msg.session.as_deref(), Some("ses_build"));
-        assert_eq!(msg.error.as_deref(), Some("Build runner can't be reached now. Try again later."));
+        assert_eq!(msg.error.as_deref(), Some("It wasn't delivered."));
         assert_eq!(msg.reply, None);
+        // A box before it said how: its error as it is, its "Error:" prefix aside.
+        let msg = sent_message(&failed, Told::default());
+        assert_eq!(msg.to, "an agent");
+        assert_eq!(msg.error.as_deref(), Some("Build runner can't be reached now. Try again later."));
         // Heard failing live, before it's read again with its box's result: nothing said of it,
         // never the tool's raw reply (#5050).
         let mut heard = failed.clone();
         heard[kuvo_box::messages::AWAITS_RESULT] = json!(true);
         heard["error"] = json!("Say what to write (text).\n\nInput schema: {\"type\":\"object\"}");
-        assert_eq!(sent_message(Some("Sent a message"), &heard, None).error, None);
+        assert_eq!(sent_message(&heard, Told::default()).error, None);
     }
 }

@@ -612,6 +612,10 @@ The tool response's `text` and `isError` remain for the agent, not the card. The
 the same `sendResult` in `metadata.kuvo` of a later outbox-failure note to the sending
 conversation. Clients show delivery failure only for `failed`, never for `refused`, and never
 read raw tool output or schema to interpret either result. Older boxes may omit the field.
+A completed `send_message` step from a release when it could wait for an answer carries
+`sendReply: {from, text}`, who answered and what they wrote. A completed `schedule_wake_up` step
+carries `wakeAt`, when the wake-up is due in milliseconds since the epoch. Clients never read
+either from the step's text; from older boxes they show no answer and no time.
 
 ### Session lists
 
