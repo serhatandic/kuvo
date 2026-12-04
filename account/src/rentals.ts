@@ -1,0 +1,348 @@
+// The lifecycle broker owns provider state, never conversation contents or account credentials on guests.
+import { createPrivateKey, createPublicKey, diffieHellman } from "node:crypto";
+import { BoatClient, BoatError } from "./boat.ts";
+import { DAY, HOUR, MINUTE } from "./clock.ts";
+import { hmacHex, secretsEqual, sha256Hex } from "./crypto.ts";
+import type { Deps } from "./deps.ts";
+import { planEndedMail, rentalExportReminderMail } from "./mail.ts";
+import { ApiError } from "./errors.ts";
+import { PLANS, type PlanId, type BoatSize } from "./plans.ts";
+import type { Signedin } from "./sessions.ts";
+
+const RUNNING = new Set(["ready", "idle", "running"]);
+const STOPPED = new Set(["archived", "stopped"]);
+const CLAIM_LIFE = 30 * MINUTE;
+const LEASE = 2 * HOUR;
+const REFRESH = 7 * DAY;
+const EXPORT = 14 * DAY;
+const X25519_PRIVATE = Buffer.from("302e020100300506032b656e04220420", "hex");
+const X25519_PUBLIC = Buffer.from("302a300506032b656e032100", "hex");
+
+type Row = {
+  id: string; account_id: string; plan: PlanId; state: string; ended_reason: string | null;
+  billing_end: number | null; period_end: number | null;
+  machine_id: string | null; create_body: string | null; create_started: number; claim_hash: string | null; claim_until: number | null;
+  guest_key: string | null; guest_nonce: number; joined_at: number | null; setup_id: string | null; invitation: string | null; invitation_until: number | null;
+  phase: string; stopped_at: number | null; demand: number; demand_revision: number; ready_to_stop: number; heart_at: number | null;
+  deadline: number | null; deadline_revision: number; refreshed: number; retry_at: number;
+  ended_at: number | null; reminder_day: number; erase_requested: number; deleted_at: number | null;
+};
+type Body = Record<string, unknown>;
+const SELECT = `SELECT s.id, s.account_id, s.plan, s.state, s.ended_reason, s.ended_at AS billing_end,
+  sub.period_end, r.* FROM rentals r JOIN sandboxes s ON s.id=r.sandbox_id
+  LEFT JOIN subscriptions sub ON sub.id=s.subscription_id`;
+
+function integer(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw new ApiError("invalid_request");
+  return value;
+}
+function string(value: unknown, max: number): string {
+  if (typeof value !== "string" || !value || value.length > max) throw new ApiError("invalid_request");
+  return value;
+}
+function publicKey(value: unknown): string {
+  const key = string(value, 43);
+  if (!/^[A-Za-z0-9_-]{43}$/.test(key) || Buffer.from(key, "base64url").toString("base64url") !== key) throw new ApiError("invalid_request");
+  return key;
+}
+
+export class Rentals {
+  private readonly privateKey;
+  readonly brokerKey: string;
+  private readonly inFlight = new Map<string, Promise<void>>();
+  private readonly deps: Deps;
+  private readonly boat: BoatClient;
+  constructor(deps: Deps, boat: BoatClient) {
+    this.deps = deps; this.boat = boat;
+    this.privateKey = createPrivateKey({ key: Buffer.concat([X25519_PRIVATE,
+      Buffer.from(hmacHex(deps.config.boat!.brokerSecret, "rental-broker-v1"), "hex")]), format: "der", type: "pkcs8" });
+    this.brokerKey = createPublicKey(this.privateKey).export({ format: "der", type: "spki" }).subarray(-32).toString("base64url");
+  }
+  private row(id: string): Row {
+    const row = this.deps.db.get<Row>(`${SELECT} WHERE s.id=?`, id);
+    if (!row) throw new ApiError("not_found");
+    return row;
+  }
+  private own(who: Signedin, id: string): Row {
+    const row = this.row(id);
+    if (row.account_id !== who.accountId) throw new ApiError("not_found");
+    return row;
+  }
+  private paid(row: Row, now = this.deps.clock.now()): boolean {
+    return row.state === "live" && row.period_end !== null && row.period_end > now && row.erase_requested === 0 && row.deleted_at === null && (row.ended_at === null || now < row.ended_at + EXPORT);
+  }
+  private ttl(row: Row): number {
+    return Math.max(1, Math.floor(Math.min(LEASE, (row.period_end ?? 0) - this.deps.clock.now()) / 1000));
+  }
+  private update(id: string, sql: string, ...args: (string | number | null)[]) {
+    this.deps.db.run(`UPDATE rentals SET ${sql} WHERE sandbox_id=?`, ...args, id);
+  }
+  private claim(row: Row): string {
+    return hmacHex(this.deps.config.boat!.brokerSecret, `rental-claim-v1:${row.id}:${row.claim_until}`);
+  }
+  private syncRows() {
+    this.deps.db.run(`INSERT OR IGNORE INTO rentals(sandbox_id,setup_id) SELECT s.id,h.rental_setup
+      FROM sandboxes s JOIN holds h ON h.id=s.hold_id WHERE s.subscription_id IS NOT NULL`);
+  }
+  view(who: Signedin, id: string) {
+    this.syncRows();
+    const row = this.own(who, id);
+    return { phase: row.phase, computerKey: row.guest_key, setupId: row.setup_id, brokerKey: this.brokerKey,
+      invitationUntil: row.invitation_until, joined: row.joined_at !== null,
+      exportUntil: row.ended_at === null ? null : row.ended_at + EXPORT };
+  }
+  bind(who: Signedin, id: string, body: Body) {
+    this.syncRows();
+    const row = this.own(who, id);
+    if (!this.paid(row)) throw new ApiError("subscription_ended");
+    const setup = string(body.setupId, 128);
+    if (row.setup_id !== null && row.setup_id !== setup) throw new ApiError("invalid_request");
+    if (body.invitation !== undefined) {
+      if (row.joined_at !== null || !row.guest_key || body.computerKey !== row.guest_key) throw new ApiError("invalid_request");
+      const invitation = string(body.invitation, 64_000);
+      const until = body.invitationUntil === undefined ? this.deps.clock.now() + 10 * MINUTE : integer(body.invitationUntil);
+      if (until <= this.deps.clock.now() || until > this.deps.clock.now() + 30 * MINUTE) throw new ApiError("invalid_request");
+      this.update(id, "setup_id=?, invitation=?, invitation_until=?", setup, invitation, until);
+    } else this.update(id, "setup_id=?", setup);
+    return this.view(who, id);
+  }
+  register(id: string, body: Body) {
+    const row = this.row(id);
+    const now = this.deps.clock.now();
+    const key = publicKey(body.computerKey);
+    if (!row.setup_id || !this.paid(row) || row.claim_until === null || row.claim_until <= now || !row.claim_hash ||
+        !secretsEqual(sha256Hex(string(body.claim, 128)), row.claim_hash)) throw new ApiError("signed_out");
+    // Check the public key is usable before consuming the single-use claim.
+    this.shared(key);
+    if (row.guest_key !== null && row.guest_key !== key) throw new ApiError("signed_out");
+    // A lost reply may be retried by the same key; it cannot bind a second identity.
+    if (row.guest_key === null) {
+      if (this.deps.db.get("SELECT 1 FROM rentals WHERE guest_key=?", key)) throw new ApiError("signed_out");
+      this.update(id, "guest_key=?", key);
+    }
+    return { brokerKey: this.brokerKey };
+  }
+  // A main that has observed this key in the accepted roster confirms membership.
+  // The guest's own heartbeat cannot claim to be a member on its own.
+  confirm(who: Signedin, id: string, body: Body) {
+    const row = this.own(who, id);
+    if (!this.paid(row) || !row.setup_id || !row.guest_key ||
+        body.setupId !== row.setup_id || body.computerKey !== row.guest_key) throw new ApiError("invalid_request");
+    if (row.joined_at !== null) return this.view(who, id);
+    if (!row.invitation) throw new ApiError("invalid_request");
+    this.update(id, "joined_at=?, invitation=NULL, invitation_until=NULL, phase='ready'", this.deps.clock.now());
+    return this.view(who, id);
+  }
+  private shared(key: string): string {
+    try {
+      const publicKey = createPublicKey({ key: Buffer.concat([X25519_PUBLIC, Buffer.from(key, "base64url")]), format: "der", type: "spki" });
+      return diffieHellman({ privateKey: this.privateKey, publicKey }).toString("hex");
+    } catch { throw new ApiError("invalid_request"); }
+  }
+  // The guest proves possession of its existing computer identity, not a persistent service token.
+  // One monotonically increasing nonce per identity, persisted before accepting an operation.
+  heartbeat(id: string, body: Body) {
+    const row = this.row(id);
+    if (!row.guest_key || row.deleted_at !== null) throw new ApiError("signed_out");
+    const nonce = integer(body.nonce);
+    const revision = integer(body.revision);
+    const deadline = body.deadline === null ? null : integer(body.deadline);
+    if (typeof body.drained !== "boolean" || typeof body.joined !== "boolean") throw new ApiError("invalid_request");
+    const at = integer(body.at);
+    const demandRevision = integer(body.demandRevision);
+    const payload = JSON.stringify(["rental-heartbeat-v1", id, nonce, at, revision, deadline, body.drained, body.joined, demandRevision]);
+    if (nonce <= row.guest_nonce || !secretsEqual(hmacHex(this.shared(row.guest_key), payload), string(body.proof, 128))) throw new ApiError("signed_out");
+    const now = this.deps.clock.now();
+    const paid = this.paid(row, now);
+    // Older deadline revisions cannot undo a cancellation or reintroduce stale work.
+    if (revision === row.deadline_revision && deadline !== row.deadline) throw new ApiError("invalid_request");
+    const current = revision >= row.deadline_revision;
+    const due = current ? deadline : row.deadline;
+    const joined = body.joined && row.joined_at !== null && paid && !["sleeping", "stopping"].includes(row.phase);
+    const ackDemand = demandRevision === row.demand_revision && joined && !body.drained;
+    const drained = joined && body.drained && !row.demand && demandRevision === row.demand_revision && current && Math.abs(now - at) <= 30_000 && (due === null || due > now + 2 * MINUTE);
+    this.update(id, `guest_nonce=?, heart_at=?, ready_to_stop=?, deadline=?, deadline_revision=?,
+      demand=CASE WHEN ? THEN 0 ELSE demand END, refreshed=CASE WHEN ? THEN 0 ELSE refreshed END,
+      phase=CASE WHEN ? THEN 'ready' ELSE phase END`,
+    nonce, now, Number(drained), due, Math.max(revision, row.deadline_revision), Number(ackDemand), Number(ackDemand), Number(joined));
+    return { paid, demandRevision: row.demand_revision, revision: Math.max(revision, row.deadline_revision), invitation: paid && row.setup_id && (row.invitation_until ?? 0) > now ? row.invitation : null, setupId: row.setup_id };
+  }
+  async exportManifest(who: Signedin, id: string) {
+    const eligible = (row: Row) => !this.paid(row) && row.ended_at !== null &&
+      this.deps.clock.now() < row.ended_at + EXPORT && row.ended_reason !== "chargeback" && !row.erase_requested && row.deleted_at === null;
+    const row = this.own(who, id);
+    if (!eligible(row) || row.machine_id === null) throw new ApiError("subscription_ended");
+    if (!STOPPED.has((await this.boat.get(row.machine_id)).state)) throw new ApiError("rental_not_stopped");
+    const manifest = await this.boat.exportManifest(row.machine_id);
+    if (!eligible(this.own(who, id))) throw new ApiError("subscription_ended");
+    return manifest;
+  }
+  async wake(who: Signedin, id: string) {
+    const row = this.own(who, id);
+    if (!this.paid(row)) throw new ApiError("subscription_ended");
+    return this.requestWake(id);
+  }
+  wakeFromRelay(authorization: string | null, body: Body) {
+    const key = authorization?.match(/^Bearer (\S+)$/)?.[1];
+    if (!key || !secretsEqual(key, this.deps.config.boat!.relayWakeSecret)) throw new ApiError("signed_out");
+    const setup = string(body.setupId, 128);
+    const computer = publicKey(body.computerKey);
+    const row = this.deps.db.get<Row>(`${SELECT} WHERE r.setup_id=? AND r.guest_key=? AND r.joined_at IS NOT NULL`, setup, computer);
+    if (!row) throw new ApiError("not_found");
+    if (!this.paid(row)) throw new ApiError("subscription_ended");
+    return this.requestWake(row.id);
+  }
+  private requestWake(id: string) {
+    this.update(id, "demand=1, demand_revision=demand_revision+CASE WHEN demand=0 THEN 1 ELSE 0 END, ready_to_stop=0, refreshed=0");
+    // Do not wait for the provider or a machine to come online before acknowledging demand.
+    const previous = this.inFlight.get(id);
+    if (previous) void previous.then(() => this.reconcile(id));
+    else void this.reconcile(id);
+    return { accepted: true };
+  }
+  async tick() {
+    this.syncRows();
+    const rows = this.deps.db.all<{ sandbox_id: string }>("SELECT sandbox_id FROM rentals WHERE deleted_at IS NULL ORDER BY heart_at DESC");
+    // Bound parallel provider work; independent rentals must not hold one another's locks.
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(8, rows.length) }, async () => {
+      while (next < rows.length) await this.reconcile(rows[next++]!.sandbox_id);
+    }));
+  }
+  async tickDemand() {
+    const due = this.deps.db.all<{ sandbox_id: string }>(`SELECT sandbox_id FROM rentals
+      WHERE deleted_at IS NULL AND demand=1 AND retry_at<=? ORDER BY last_wake_poll, sandbox_id LIMIT 32`, this.deps.clock.now());
+    for (const row of due) this.update(row.sandbox_id,"last_wake_poll=?",this.deps.clock.now());
+    await Promise.all(due.map(row => this.reconcile(row.sandbox_id)));
+  }
+  private reconcile(id: string): Promise<void> {
+    const existing = this.inFlight.get(id);
+    if (existing) return existing;
+    const job = this.step(id).catch(error => {
+      const retry = error instanceof BoatError ? error.retrySeconds : 30;
+      this.update(id, "retry_at=?", this.deps.clock.now() + Math.min(600, Math.max(5, retry)) * 1000);
+      // Never log provider response bodies, which may contain credentials or bootstrap material.
+      console.error(`Rental ${id} lifecycle reconciliation failed (${error instanceof BoatError ? error.status : "transport or state"})`);
+    }).finally(() => this.inFlight.delete(id));
+    this.inFlight.set(id, job);
+    return job;
+  }
+  private async step(id: string) {
+    let row = this.row(id);
+    const now = this.deps.clock.now();
+    const paid = this.paid(row, now);
+    if (row.deleted_at !== null || (row.retry_at > now && paid)) return;
+    if (paid && row.ended_at !== null) {
+      this.update(id, "ended_at=NULL, reminder_day=-1, phase='sleeping'");
+      row = this.row(id);
+    }
+    if (!paid) {
+      // The window begins at expiry, not the last stop. Never resurrect deleted disk under the old key.
+      const ended = row.ended_at ?? Math.min(row.billing_end ?? now, row.period_end ?? now, now);
+      this.update(id, "ended_at=?", ended);
+      const erase = row.ended_reason === "chargeback" || row.erase_requested === 1 || now >= ended + EXPORT;
+      const day = now >= ended + 13 * DAY ? 13 : now >= ended + 7 * DAY ? 7 : 0;
+      if (!erase && day > row.reminder_day) {
+        const account = this.deps.db.get<{email:string}>("SELECT email FROM accounts WHERE id=?", row.account_id);
+        if (account) try {
+          await this.deps.mailer.send(day === 0 ? planEndedMail(account.email,row.plan) : rentalExportReminderMail(account.email, row.plan, 14 - day));
+          this.update(id,"reminder_day=?",day);
+        } catch { console.error("Rental export reminder could not be sent"); }
+        row = this.row(id);
+        if (this.paid(row)) return;
+      }
+      // A create request can have committed remotely even if its response was lost.
+      if (!row.machine_id && row.create_body) {
+        const machine = await this.boat.find(id);
+        if (machine) this.update(id, "machine_id=?", machine.id);
+        row = this.row(id);
+        if (!machine && row.create_started) {
+          // The provider may still be finishing the create whose reply was lost. Keep this
+          // tombstone reconciling; absence from one list is not proof of no remote machine.
+          this.update(id, "phase='deleting'");
+          return;
+        }
+      }
+      if (erase) {
+        row = this.row(id);
+        if (this.paid(row)) return;
+        this.update(id, "erase_requested=1");
+        if (row.machine_id) await this.boat.delete(row.machine_id);
+        this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", now);
+      } else if (row.machine_id) {
+        const info = await this.boat.get(row.machine_id);
+        if (RUNNING.has(info.state)) {
+          await this.boat.stop(row.machine_id);
+          this.update(id, "stopped_at=NULL, refreshed=0");
+        } else if (STOPPED.has(info.state)) {
+          if (row.stopped_at === null) this.update(id, "stopped_at=?, refreshed=0", now);
+          // Refresh stopped disk mid-export window too, so a full window is actually retained.
+          else if (now - row.stopped_at >= REFRESH) {
+            await this.boat.resume(row.machine_id, PLANS[row.plan].boatSize, 60);
+            this.update(id, "stopped_at=NULL, refreshed=1");
+          }
+        }
+        this.update(id, "phase='export'");
+      } else this.update(id, "phase='export'");
+      return;
+    }
+    if (!row.machine_id) {
+      if (!row.setup_id) return;
+      if (!row.create_body) {
+        const until = now + CLAIM_LIFE;
+        const hash = sha256Hex(this.claim({ ...row, claim_until: until }));
+        this.update(id, "claim_until=?, create_body=?, claim_hash=?", until,
+          JSON.stringify({ size: PLANS[row.plan].boatSize, ttl: this.ttl(row) }), hash);
+        row = this.row(id);
+      }
+      const body = JSON.parse(row.create_body!) as { size: BoatSize; ttl: number };
+      let machine = await this.boat.find(id);
+      row = this.row(id);
+      if (!machine) {
+        if (!this.paid(row)) return;
+        if (row.claim_until! <= now || this.ttl(row) < body.ttl) {
+          // Do not replay a stale create with changed parameters or an expired claim.
+          // The label lookup above recovers any earlier committed create.
+          throw new Error("Create claim or entitlement expired before provider confirmation");
+        }
+        this.update(id, "create_started=1");
+        machine = await this.boat.create(id, body.size, body.ttl, this.claim(row), this.deps.config.boat!.brokerUrl.toString());
+      }
+      this.update(id, "machine_id=?, phase='getting_ready'", machine.id);
+      return;
+    }
+    const info = await this.boat.get(row.machine_id);
+    row = this.row(id); // demand and payment may have changed while polling the provider
+    if (!this.paid(row)) return;
+    const deadlineDue = row.deadline !== null && row.deadline <= now + 2 * MINUTE;
+    if (STOPPED.has(info.state)) {
+      if (row.stopped_at === null) {
+        this.update(id, "stopped_at=?, refreshed=0", now);
+        row = this.row(id);
+      }
+      if (row.demand || deadlineDue) {
+        this.update(id, "phase='starting', ready_to_stop=0, heart_at=NULL, refreshed=0");
+        await this.boat.resume(row.machine_id!, PLANS[row.plan].boatSize, this.ttl(row));
+        this.update(id, "stopped_at=NULL");
+      } else if (now - row.stopped_at! >= REFRESH) {
+        await this.boat.resume(row.machine_id!, PLANS[row.plan].boatSize, Math.min(60, this.ttl(row)));
+        this.update(id, "refreshed=CASE WHEN demand_revision=? AND demand=0 THEN 1 ELSE 0 END, stopped_at=NULL, ready_to_stop=0, heart_at=NULL", row.demand_revision);
+      } else this.update(id, "phase='sleeping'");
+    } else if (RUNNING.has(info.state)) {
+      const freshHeart = row.heart_at !== null && now - row.heart_at <= 2 * MINUTE;
+      if (row.refreshed && freshHeart && !row.ready_to_stop) {
+        this.update(id, "refreshed=0");
+        await this.boat.lease(row.machine_id!, this.ttl(row));
+        return;
+      }
+      if ((!row.demand && !deadlineDue && row.refreshed) ||
+          (!row.demand && !deadlineDue && row.ready_to_stop && row.heart_at !== null && now - row.heart_at <= 2 * MINUTE)) {
+        this.update(id, "phase='stopping'");
+        await this.boat.stop(row.machine_id!);
+        this.update(id, "ready_to_stop=0, stopped_at=NULL, refreshed=0");
+      } else if (row.heart_at !== null && now - row.heart_at <= 2 * MINUTE) {
+        await this.boat.lease(row.machine_id!, this.ttl(row));
+      }
+    }
+  }
+}

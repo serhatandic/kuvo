@@ -1,5 +1,6 @@
 //! Setup authority, signed checkpoints and the shared values accepted by the main computer.
 
+mod custody;
 pub mod activity_card;
 pub mod auto_archive;
 mod actor;

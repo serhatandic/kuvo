@@ -132,3 +132,37 @@ impl Default for Identity {
         Identity::new()
     }
 }
+
+/// The lifecycle broker authenticates a heartbeat with the computer's existing X25519 identity.
+/// The proof is scoped to a rental and a nonce, never a bearer for the account or provider API.
+/// The caller must durably reserve the nonce before sending this payload.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RentalHeartbeat {
+    pub nonce: u64,
+    pub at: u64,
+    pub revision: u64,
+    pub deadline: Option<u64>,
+    pub drained: bool,
+    pub joined: bool,
+    pub demand_revision: u64,
+}
+
+impl RentalHeartbeat {
+    pub fn proof(&self, rental: &str, key: [u8; 32], broker: [u8; 32]) -> Option<String> {
+        let secret = StaticSecret::from(key).diffie_hellman(&PublicKey::from(broker));
+        if !secret.was_contributory() {
+            return None;
+        }
+        // The account broker's wire representation is hex of the shared key, followed by
+        // ordinary compact JSON of these ordered fields. No secret is included in the body.
+        let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let mut hmac = Hmac::<Sha256>::new_from_slice(hex(secret.as_bytes()).as_bytes()).ok()?;
+        let message = serde_json::to_vec(&serde_json::json!([
+            "rental-heartbeat-v1", rental, self.nonce, self.at, self.revision,
+            self.deadline, self.drained, self.joined, self.demand_revision,
+        ])).ok()?;
+        hmac.update(&message);
+        Some(hex(&hmac.finalize().into_bytes()))
+    }
+}

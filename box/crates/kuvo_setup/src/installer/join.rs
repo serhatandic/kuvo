@@ -202,11 +202,19 @@ struct CredentialCopy {
 }
 
 pub async fn join(home: &Home, name: String, input: &str) -> Result<Joined, Error> {
-    join_and_reinstall(home, name, input, false).await
+    join_and_reinstall(home, name, input, false, None).await
 }
 
 pub async fn join_ssh(home: &Home, name: String, input: &str) -> Result<Joined, Error> {
-    join_and_reinstall(home, name, input, true).await
+    join_and_reinstall(home, name, input, true, None).await
+}
+
+/// Join a fresh rental using the computer key that was bound to its broker claim.
+/// This is only the identity of the computer, not an account/provider bearer.
+pub async fn join_rental(home: &Home, name: String, input: &str, expected_setup: &str, key: [u8; 32]) -> Result<Joined, Error> {
+    let (code, _) = read_join_code(input)?;
+    if code.setup != expected_setup { return Err(Error::Invalid("rental setup")); }
+    join_and_reinstall(home, name, input, false, Some(key)).await
 }
 
 async fn join_and_reinstall(
@@ -214,8 +222,9 @@ async fn join_and_reinstall(
     name: String,
     input: &str,
     staged: bool,
+    rental_key: Option<[u8; 32]>,
 ) -> Result<Joined, Error> {
-    let (joined, prior) = join_at(home, name, input, staged).await?;
+    let (joined, prior) = join_at(home, name, input, staged, rental_key).await?;
     if let Some(receipt) = prior.receipt()
         && let Err(error) = wipe::finish_reinstall(home.root(), receipt)
     {
@@ -258,6 +267,7 @@ async fn join_at(
     name: String,
     input: &str,
     staged: bool,
+    rental_key: Option<[u8; 32]>,
 ) -> Result<(Joined, wipe::InstallerWipe), Error> {
     let (code, primary) = read_join_code(input)?;
     let prior = wipe::installer_wipe(home.root(), true).map_err(|source| Error::File {
@@ -305,6 +315,10 @@ async fn join_at(
         .transpose()
         .map_err(|_| Error::Invalid("installer link"))?
         .unwrap_or_default();
+    if let Some(key) = rental_key
+        && link.key.as_deref().is_some_and(|stored| kuvo_wire::keys::decode_exact::<32>(stored) != Some(key)) {
+        return Err(Error::Invalid("rental already has another computer identity"));
+    }
     let id = hash(&code.token);
     let mut claim = local_claim(&link)?;
     let already_joined = link.setup.as_ref().is_some_and(|setup| {
@@ -379,7 +393,7 @@ async fn join_at(
             } else {
                 let previous_shared = link.shared.clone();
                 let standalone = link.setup.take();
-                link.key = Some(encode(&random::<32>()?));
+                link.key = Some(encode(&match rental_key { Some(key) => key, None => random::<32>()? }));
                 link.sign = Some(encode(&random::<32>()?));
                 link.secret = Some(encode(&random::<32>()?));
                 // The old bootstrap certificate belongs to the old signer.

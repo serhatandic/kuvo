@@ -2,7 +2,7 @@
 // database, serves HTTP and runs the minute job.
 
 import { createService } from "./app.ts";
-import { noBoatWatch } from "./boat.ts";
+import { BoatClient, noBoatWatch } from "./boat.ts";
 import { MINUTE, systemClock } from "./clock.ts";
 import { ConfigError, parseConfig } from "./config.ts";
 import { CREEM_BASE_URLS, CreemClient } from "./creem.ts";
@@ -29,7 +29,8 @@ const deps: Deps = {
   mailer: mailerFor(config),
   config,
   hasher: new Hasher(config.signinSecret),
-  boat: noBoatWatch,
+  boat: config.boat ? new BoatClient(config.boat, () => 7 * 24 * 0.018 *
+    (db.get<{ units: number }>("SELECT COALESCE(SUM(units),0) AS units FROM sandboxes WHERE state='live'")?.units ?? 0)) : noBoatWatch,
   creem: new CreemClient(CREEM_BASE_URLS[config.creem.mode], config.creem.apiKey),
   humanCheck: config.turnstileSecret ? new Turnstile(config.turnstileSecret) : noHumanCheck,
 };
@@ -53,9 +54,19 @@ const minute = setInterval(async () => {
   }
 }, MINUTE);
 
+let waking = false;
+const wakePoll = setInterval(async () => {
+  if (waking) return;
+  waking = true;
+  try { await service.pendingRentalWakes(); }
+  catch { console.error("pending rental wake check failed"); }
+  finally { waking = false; }
+}, 5_000);
+
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.on(signal, () => {
     clearInterval(minute);
+    clearInterval(wakePoll);
     server.close(() => {
       db.close();
       process.exit(0);

@@ -22,6 +22,62 @@ mod support;
 use support::*;
 
 #[tokio::test]
+async fn held_send_survives_temporary_ownership_conflict() {
+    use kuvo_peers::{
+        devices::Devices,
+        directory::{ComputerKey, Member, Roster},
+        ownership::{Action, Custody, CustodyFuture, CustodyStatus, Handle, Reply, Request, SetupState, Submitter},
+        setup_lists::ResidentPeers,
+    };
+    use kuvo_wire::keys::encode;
+    use std::sync::{Arc, Mutex};
+
+    struct Held(Mutex<Option<(ComputerKey, Request)>>);
+    impl Custody for Held {
+        fn hold<'a>(&'a self, _: ComputerKey, _: &'a Request) -> CustodyFuture<'a, CustodyStatus> {
+            Box::pin(async { CustodyStatus::Refused })
+        }
+        fn take(&self) -> CustodyFuture<'_, Option<(ComputerKey, Request)>> {
+            Box::pin(async { self.0.lock().unwrap().clone() })
+        }
+        fn ack<'a>(&'a self, peer: ComputerKey, operation: &'a str) -> CustodyFuture<'a, ()> {
+            Box::pin(async move {
+                let mut held = self.0.lock().unwrap();
+                if held.as_ref().is_some_and(|(key, request)| *key == peer && request.operation == operation) {
+                    *held = None;
+                }
+            })
+        }
+    }
+    let home = tempfile::tempdir().unwrap();
+    let here = public(RUST_KEY);
+    let peer = public(PEER_KEY);
+    let (relay, _test) = TestRelay::connect().await;
+    let resident = ResidentPeers::start(home.path(), Roster {
+        here: Some(here), main: Some(here), name: "Owner".into(),
+        members: vec![Member { id: None, key: peer, address: Some(PEER_ADDRESS), name: "Peer".into(), kind: ComputerKind::Machine }],
+    }, Some(relay), None, false, Arc::new(|| 12)).await.unwrap();
+    let devices = Devices::load(home.path(), "Owner".into(), ComputerKind::Machine).await.unwrap().devices;
+    let setup = format!("set_{}", encode(&[1; 16]));
+    let request = Request { setup: setup.clone(), session: "ses_rented".into(),
+        operation: encode(&[2; 32]), submitter: Submitter::Computer,
+        action: Action::Submit { draft: json!({"id":"msg_held"}) } };
+    let custody = Arc::new(Held(Mutex::new(Some((peer, request.clone())))));
+    let handle = Handle::new(resident.reader(), resident.relay_handle(), devices, move || SetupState {
+        id: Some(setup.clone()), replacements: Default::default(), grants_current: true, grants_disabled: false,
+    }).with_custody(Some(custody.clone()), true, |_, _| true);
+    let mut incoming = handle.incoming().unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(8), incoming.recv()).await.unwrap().unwrap();
+    assert_eq!(first.request(), &request);
+    handle.reply(&first, Reply { status: 409, body: json!({}) }).await.unwrap();
+    assert!(custody.0.lock().unwrap().is_some());
+    let again = tokio::time::timeout(Duration::from_secs(8), incoming.recv()).await.unwrap().unwrap();
+    assert_eq!(again.request(), &request);
+    handle.reply(&again, Reply { status: 200, body: json!({}) }).await.unwrap();
+    assert!(custody.0.lock().unwrap().is_none());
+}
+
+#[tokio::test]
 async fn only_paired_keys_open_and_the_first_transport_message_confirms_the_device() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let (mut relay, mut test) = TestRelay::connect().await;

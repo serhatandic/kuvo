@@ -333,6 +333,7 @@ fn at_home(command: AtHome<'_>) -> Outcome {
             }
             Ok(())
         }),
+        AtHome::RentalJoin => block_on(serve::rental::bootstrap(&home)),
         AtHome::Join => block_on(async {
             let name = hostname::get()?.to_string_lossy().into_owned();
             let joined = kuvo_setup::installer::join(&home, name, &code).await?;

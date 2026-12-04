@@ -12,11 +12,15 @@ services:
     networks:
       default:
         gw_priority: 100
+      kuvo-custody: {}
       edge-kuvolink:
         aliases:
           - kuvolink-http
 
 networks:
+  kuvo-custody:
+    external: true
+    name: kuvo-custody
   edge-kuvolink:
     external: true
     name: edge-kuvolink

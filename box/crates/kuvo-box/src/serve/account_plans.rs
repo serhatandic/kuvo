@@ -26,6 +26,9 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 pub const FEATURE: &str = "account.plans";
+pub(super) fn is_rental(home: &Path) -> bool {
+    std::env::var_os("KUVO_RENTAL_ID").is_some() || home.join("run/rental-broker.json").is_file()
+}
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -117,6 +120,14 @@ pub struct Account {
     changed: tokio::sync::watch::Sender<u64>,
 }
 
+pub(super) fn known_rental(home: &Path, scope: &str, peer: &ComputerKey) -> bool {
+    use sha2::{Digest, Sha256};
+    let path = home.join("run/account").join(format!("{}.rentals.json", encode(&Sha256::digest(scope.as_bytes()))));
+    let Some(known) = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<KnownAccount>(&bytes).ok()) else { return false };
+    let key = encode(peer);
+    known.rows.into_iter().flatten().any(|rental| matches!(rental.computer_key, Some(kuvo_protocol::json::Nullable::Value(found)) if found == key))
+}
+
 fn random_id() -> Option<String> {
     let mut bytes = [0; 24];
     getrandom::fill(&mut bytes).ok()?;
@@ -180,7 +191,25 @@ impl Account {
         let view = self.peers.view();
         let roster = &view.roster;
         let main = roster.main.or(roster.here)?;
-        if Some(main) == roster.here || !view.lacks(&main, FEATURE) {
+        // Never move the account bearer onto a rented guest. The persisted
+        // account snapshot is used here because owner() is also called with
+        // the in-memory cache locked. The guest refuses ownership itself.
+        let scope = (self.setup)();
+        let known: KnownAccount = if self.rental_enrollment_enabled() {
+            std::fs::read(self.cache_path(&scope)).ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+        } else { KnownAccount::default() };
+        let rented: BTreeSet<_> = known.rows.into_iter().flatten().filter_map(|rental| {
+            match rental.computer_key {
+                Some(kuvo_protocol::json::Nullable::Value(key)) => Some(key),
+                _ => None,
+            }
+        }).collect();
+        let eligible = |key: &ComputerKey| {
+            !(Some(*key) == roster.here && is_rental(&self.home))
+                && !rented.contains(&encode(key))
+        };
+        if eligible(&main) && (Some(main) == roster.here || !view.lacks(&main, FEATURE)) {
             return Some(main);
         }
         roster
@@ -189,6 +218,7 @@ impl Account {
             .filter(|m| view.advertises(&m.key, FEATURE))
             .map(|m| m.key)
             .chain(roster.here)
+            .filter(eligible)
             .min()
     }
 
@@ -696,7 +726,7 @@ impl Account {
 
     async fn local(&self, call: Call, scope: Option<String>) -> Answer {
         let _lock = self.gate.lock().await;
-        if self.owner() != self.peers.view().roster.here || (self.setup)() != scope {
+        if is_rental(&self.home) || self.owner() != self.peers.view().roster.here || (self.setup)() != scope {
             return Answer::unavailable();
         }
         let file = self.session_path(&scope);
@@ -765,6 +795,9 @@ impl Account {
                     return Answer::unavailable();
                 };
                 request = request.header("idempotency-key", id);
+            }
+            if path == "holds" && call.method == "POST" && self.rental_enrollment_enabled() && let Some(scope) = scope.as_deref() {
+                body["setupId"] = json!(scope);
             }
             if path == "signin/verify" {
                 body["label"] = json!(self.peers.view().roster.name);
@@ -882,6 +915,60 @@ impl Account {
             self.remember_plan_change(&mut cache, &value);
         }
         Answer { status, value }
+    }
+
+    async fn rental_call(&self, scope: &str, id: &str, tail: &str, body: Option<Value>) -> Option<Value> {
+        if !id.starts_with("sbx_") || id.len() > 80 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') { return None; }
+        let _lock = self.gate.lock().await;
+        let scope = Some(scope.to_owned());
+        if is_rental(&self.home) || self.owner() != self.peers.view().roster.here || (self.setup)() != scope { return None; }
+        let session: Session = serde_json::from_slice(&std::fs::read(self.session_path(&scope)).ok()?).ok()?;
+        let url = self.endpoint.as_ref()?.join(&format!("/v1/rentals/{id}{tail}")).ok()?;
+        let request = match body { Some(body) => self.http.as_ref()?.post(url).json(&body), None => self.http.as_ref()?.get(url) };
+        let mut response = request.bearer_auth(&session.token).send().await.ok()?.error_for_status().ok()?;
+        if (self.setup)() != scope || self.owner() != self.peers.view().roster.here { return None; }
+        let mut bytes = Vec::new();
+        while let Some(part) = response.chunk().await.ok()? {
+            if bytes.len() + part.len() > 64 * 1024 { return None; }
+            bytes.extend(part);
+        }
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    fn rental_enrollment_enabled(&self) -> bool {
+        self.enabled() && cfg!(debug_assertions) && std::env::var_os("KUVO_TEST_RENTAL_BROKER").is_some()
+    }
+
+    /// The main's existing installer flow is the authority for enrollment. The account service
+    /// stores only an opaque, guest-key-encrypted offer and the matching membership confirmation.
+    pub(super) fn follow_rental_enrollment(&self, setup: kuvo_setup::SetupHandle) {
+        // Deliberately opt-in for scratch account scenarios until provider acceptance is complete.
+        if !self.rental_enrollment_enabled() { return; }
+        let account = self.clone();
+        tokio::spawn(async move {
+            let mut timer = tokio::time::interval(Duration::from_secs(5));
+            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                timer.tick().await;
+                let Some(scope) = (account.setup)() else { continue };
+                if account.owner() != account.peers.view().roster.here || !account.session_path(&Some(scope.clone())).is_file() { continue; }
+                let Some(rows) = account.rentals() else { continue };
+                for rental in rows {
+                    let id = rental.id;
+                    let Some(view) = account.rental_call(&scope, &id, "", None).await else { continue };
+                    // The hold recorded which setup actually bought it. Another setup signed into
+                    // the same account is not allowed to enroll the rental merely by polling first.
+                    if view["setupId"] != scope || view["joined"] == true { continue; }
+                    let Some(key) = view["computerKey"].as_str().and_then(kuvo_wire::keys::decode_exact::<32>) else { continue };
+                    if account.peers.view().roster.member(&key).is_some() {
+                        let _ = account.rental_call(&scope, &id, "/joined", Some(json!({"setupId":scope,"computerKey":encode(&key)}))).await;
+                    } else if view["invitationUntil"].as_i64().is_none_or(|until| until <= kuvo_peers::setup_lists::system_clock())
+                        && let Ok((invitation, expiry)) = setup.rental_offer(key, &scope).await {
+                        let _ = account.rental_call(&scope, &id, "/bind", Some(json!({"setupId":scope,"computerKey":encode(&key),"invitation":invitation,"invitationUntil":expiry}))).await;
+                    }
+                }
+            }
+        });
     }
 
     pub fn enabled(&self) -> bool {

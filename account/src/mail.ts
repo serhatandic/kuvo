@@ -129,7 +129,7 @@ export function paymentFailedMail(to: string, plan: PlanId | null, portalLink: s
   return {
     to,
     subject: `Payment failed for your ${name}`,
-    text: `The last payment for your ${name} didn't go through. It keeps working while the payment is retried.\n\n${where}\n`,
+    text: `The last payment for your ${name} didn't go through. ${plan ? "It keeps working through the time already paid for; renew to keep it running." : "It keeps working while the payment is retried."}\n\n${where}\n`,
   };
 }
 
@@ -137,6 +137,12 @@ export function planEndedMail(to: string, plan: PlanId | null): Mail {
   const name = subscriptionName(plan);
   const data = plan ? "\n\nThe sandbox is stopped. Its files are kept for 14 days: renew in that time and it comes back as it was.\n" : "\n";
   return { to, subject: `Your ${name} has ended`, text: `Your ${name} has ended.${data}` };
+}
+
+export function rentalExportReminderMail(to: string, plan: PlanId, remaining: number): Mail {
+  const name = subscriptionName(plan);
+  return { to, subject: `${remaining} day${remaining === 1 ? "" : "s"} left to export your ${name}`,
+    text: `Your ${name} is stopped. Its data window ends in ${remaining} day${remaining === 1 ? "" : "s"}. Renew or export your files before it ends.\n` };
 }
 
 export function adminAlertMail(to: string, subject: string, text: string): Mail {

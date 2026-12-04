@@ -17,8 +17,7 @@ VPS beside the relay. It does:
 - **anonymous analytics ingest**: a catalog-checked, rate-limited route to our self-hosted OpenPanel;
 - **an admin API**: capacity, pauses, flags, alerts and the numbers.
 
-The machines themselves (boat) come in slice 4: a sandbox's `state` in the database (`live` may
-run, `ended` is stopped) is what that slice will enforce.
+The rental development broker is described below; production machines are not enabled yet.
 
 ## Run it locally
 
@@ -292,3 +291,65 @@ plan and sandbox states; HMACs of IPs (rate limits for 15 minutes, checkouts for
 rule, flags for a day); waitlist emails until they buy or leave; release list emails until they
 unsubscribe or 12 months after launch (that clean-up is not built yet: it's done by hand). No card
 data (Creem holds it), no conversations or files.
+
+## Boat rentals (development broker)
+
+The account service has an opt-in lifecycle broker. It reconciles paid subscription rows to
+provider machines and stores the provider ID, bootstrap claim, guest key, deadline revision,
+wake demand and stopped-disk dates in SQLite. It uses only lifecycle calls. The existing
+account bearer is not a guest credential. With no Boat settings, billing works as before.
+
+**Do not enable sales yet.** The provider base is intentionally restricted to loopback in this build, so a configuration mistake cannot turn this development broker into live provisioning. The local HTTP scenario exercises the broker with a simulated
+guest; fresh guest enrollment uses the existing Rust installer path in the opt-in scratch scenario. Actual guest drain/fence, entitlement enforcement, export download/reconstruction and production enrollment activation remain unfinished. A local two-Rust-computer scenario proves encrypted relay custody, the relay-to-broker wake and ordered agent acceptance after the sender leaves, then sender receipt recovery without duplicate prompts. It simulates provider stop, not real guest drain. Provider acceptance
+is also outstanding. The broker is not yet a complete rented-computer product.
+
+Setup for the eventual provider acceptance test:
+
+- `BOAT_API_BASE`: explicit REST base URL; currently only loopback is accepted. After the remaining
+  safety gates land, use the documented `https://boat.dev/api/v1`.
+- `BOAT_API_KEY`: create a scoped, expiring key in Boat, with only sandbox list/read/create,
+  update, resume, stop and delete, network policy configuration, limits read and snapshot
+  manifest read for export. No commands, agents or live file access. Keep it only in the account service. Rotate through the service environment.
+- `BOAT_BROKER_URL`: a distinct HTTPS broker endpoint, proxying only the claim and heartbeat
+  paths for guest networks; do not expose the rest of the account API there.
+- `BOAT_BROKER_SECRET`: at least 32 random characters, stable across restarts; separate from
+  the sign-in HMAC secret. Rotation requires a coordinated guest-key migration.
+- `BOAT_RELAY_WAKE_SECRET`: at least 32 random characters; share only with the relay as
+  `CUSTODY_WAKE_SECRET`. Restrict `/v1/rentals/wake-from-relay` to the private relay network.
+- `BOAT_TEMPLATE`: name of a saved Ubuntu template containing the signed Rust box and keeper,
+  enabled to start through systemd. Supply the create-time `KUVO_RENTAL_ID`, `KUVO_RENTAL_CLAIM` and `KUVO_RENTAL_BROKER` to the template service, run `kuvo-box install --rental-join` as its pre-start command before starting the keeper; **no** account sign-ins, provider keys, user data or identities in the template.
+- `BOAT_NETWORK_ALLOW`: comma-separated host-enforced outbound allowlist for the broker,
+  relay, signed update feed, and permitted Internet services. Create uses `noEnv`, private
+  visibility, allowlist outbound and Boat-only inbound. Confirm the actual policy excludes other
+  tenants, the broader account/control APIs and port 25 even for guest root. A distinct broker
+  origin/path restriction at the host/reverse proxy is still required; an allowlist alone does not
+  separate account routes on the same origin.
+- In Boat's dashboard: confirm EU location, reseller permission, plan sizes (small/default/large),
+  stopped snapshot refresh and retention and start quotas/overages. Enable wallet top-up and
+  keep sales paused until isolation and the cold wake timing have been verified. Confirm Creem's
+  written compute approval and the paid products and webhooks listed above.
+
+`GET /v1/rentals/:id`, `POST .../bind`, `POST .../joined`, `POST .../wake` and
+`GET .../export` require the owning account session. The main binds a paid rental to its
+setup before provisioning, then confirms membership after enrollment. `POST .../claim` binds a short-lived rental claim to one computer's X25519 key;
+`POST .../heartbeat` authenticates a monotonic nonce and deadline revision using the shared
+secret with that key. The Rust main obtains its normal installer code, seals it to the claimed guest key and passes only an opaque encrypted invitation through `bind`. It confirms the key after observing it in the accepted roster. The export endpoint returns short-lived provider chunk
+URLs to the owner only during the data window; the service does not download or store the files.
+A configured, already-enrolled Rust resident can renew its lease and mirror wake/check deadlines using its existing computer key. The `kuvo-box install --rental-join` bootstrap obtains the invitation before the keeper starts, using the existing enrollment path and retaining the claimed computer key on disk. The main enrollment driver is enabled only on a scratch box with `KUVO_TEST_RENTAL_BROKER=1` and `KUVO_TEST_ACCOUNT_URL`. The real guest never reports drain-ready until real activity fences and entitlement enforcement are implemented. If provisioning cannot
+be confirmed before the bootstrap claim expires, the broker stops retrying new creates rather
+than risk duplicate machines; recovering such an unjoined claim still needs implementation. No recovery backups
+are added by this broker.
+
+Local scenario (no provider account needed):
+
+```sh
+node --disable-warning=ExperimentalWarning --test test/rentals.test.ts
+```
+
+Cross-service custody scenarios (from repository root, after locked dependencies in `relay/` and `account/` are installed):
+
+```sh
+node --disable-warning=ExperimentalWarning --test relay/test/custody.test.ts relay/test/rental-wake.test.ts
+# With a debug Rust box built with feature agent-runtime-fixture:
+KUVO_BOX_BIN=box/target/debug/kuvo-box node --disable-warning=ExperimentalWarning --test relay/test/rust-rental.test.mjs
+```

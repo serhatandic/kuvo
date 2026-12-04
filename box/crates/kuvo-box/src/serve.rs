@@ -1,6 +1,7 @@
 pub(crate) mod agents;
 mod analytics;
 mod account_plans;
+pub(crate) mod rental;
 mod found;
 mod features;
 mod session_prs;
@@ -92,10 +93,14 @@ pub async fn run(
     let accepted_roster = prepared.peer_roster();
     let managed = accepted_roster.is_some() || prepared.is_set_aside();
     let roster = accepted_roster.unwrap_or(bootstrap.roster);
-    let relay = prepared
-        .relay_config()?
-        .or(bootstrap.relay)
-        .map(Relay::start);
+    let custody = prepared.custody();
+    let relay_config = prepared.relay_config()?;
+    // An unjoined standalone identity must not consume the rental's one-time claim.
+    // A previously registered guest may later become main without changing identity.
+    let rental_identity = relay_config.as_ref().filter(|_| {
+        (roster.main.is_some() && roster.main != roster.here) || home.join("run/rental-broker.json").is_file()
+    }).map(|config| config.key);
+    let relay = relay_config.or(bootstrap.relay).map(Relay::start);
     prepared.record_build(VERSION)?;
     let (tools, browser_tools, tool_engine) =
         agents::tools::relay(home, engine.clone(), kind == ComputerKind::Mac).await?;
@@ -169,6 +174,7 @@ pub async fn run(
         kind == ComputerKind::Mac,
         devices.permits_local_pairing(),
         resident_agents.is_some(),
+        account_plans::is_rental(home),
     );
     let info = info(home, &roster.name, kind, &served, generation.to_string())?;
     let vault_machine = (kind != ComputerKind::Mac).then(|| roster.name.clone());
@@ -201,6 +207,10 @@ pub async fn run(
         devices.clone(),
         move || authority.ownership_state(),
     )
+    .with_custody(custody, account_plans::is_rental(home), {
+        let home = home.to_owned();
+        move |scope, peer| account_plans::known_rental(&home, scope, peer)
+    })
     .with_setup_changes(move || {
         let mut setup = ownership_events.clone();
         Box::pin(async_stream::stream! {
@@ -721,6 +731,9 @@ pub async fn run(
     }
     let wakes = kuvo_work::wakes::Wakes::new(home, engine.clone());
     wakes.register(&mut routes);
+    // A configured guest that has already adopted its setup can identify to the broker.
+    // Enrollment and drain fencing are separate from this lease/deadline path.
+    let rental_lease = rental_identity.and_then(|key| rental::start(home, key, wakes.clone(), setup.handle()));
     // (A machine names itself on its asks; a Mac's own aren't named.)
     let asks_machine = (kind != ComputerKind::Mac).then(|| bot_name.clone());
     kuvo_work::asks::Asks::new(home, asks_machine, engine.clone())
@@ -1100,6 +1113,7 @@ pub async fn run(
         move || setup.queue_setup().map(|scope| scope.epoch)
     })?;
     account_plans::register(&mut routes, &account_plans);
+    account_plans.follow_rental_enrollment(setup.handle());
     let rental_read: Option<kuvo_peers::routes::RentalRead> = if account_plans.enabled() {
         let mut changes = account_plans.subscribe();
         tokio::spawn(async move {
@@ -1325,6 +1339,7 @@ pub async fn run(
             Err(_) => eprintln!("Kuvo timed out checkpointing the coding agents."),
         }
     }
+    if let Some(task) = rental_lease { task.abort(); }
     firing.stop().await;
     bots_settled.abort();
     primary_checklist.abort();

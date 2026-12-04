@@ -4,11 +4,11 @@ pub(super) fn advertised(
     is_mac: bool,
     permits_pairing: bool,
     agent_accounts: bool,
+    rental: bool,
 ) -> Vec<&'static str> {
     // Advertise only the capabilities actually implemented.
     let mut features = vec![
         "info",
-        super::account_plans::FEATURE,
         "line",
         "engine.restart",
         "box.backups.status",
@@ -23,6 +23,11 @@ pub(super) fn advertised(
         kuvo_setup::WHATS_NEW_FEATURE,
         super::found::FEATURE,
     ];
+    // A rented guest may use account routes on another computer, but must not
+    // advertise itself as a candidate to hold the account bearer.
+    if !rental {
+        features.push(super::account_plans::FEATURE);
+    }
     features.push("browser");
     features.push("browser.view");
     features.push("browser.panel-tabs");

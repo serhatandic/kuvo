@@ -60,7 +60,7 @@ export function createHttpServer(service: Service, options: HttpOptions): Server
       const request = new Request(new URL(req.url ?? "/", "http://account.local"), {
         method,
         headers,
-        body: body && body.length > 0 ? body : null,
+        body: body && body.length > 0 ? new Uint8Array(body) : null,
       });
       await send(res, await service.handle(request, clientIp(req, options)));
     } catch (error) {

@@ -6,7 +6,7 @@
 // applied (applySubscription). The minute job reads back any subscription whose period ended
 // without word, so a lost webhook only delays things.
 
-import { HOUR } from "./clock.ts";
+import { DAY, HOUR } from "./clock.ts";
 import { productFor, productId } from "./config.ts";
 import { signatureValid, type CreemStatus, type CreemSubscription } from "./creem.ts";
 import { randomId } from "./crypto.ts";
@@ -60,9 +60,9 @@ export interface SandboxCheckout extends HoldView {
 }
 
 /** Holds the plan's units and opens a Creem checkout for them, the hold's id as its request_id. */
-export async function startSandboxCheckout(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ip: string): Promise<SandboxCheckout> {
+export async function startSandboxCheckout(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ip: string, rentalSetup: string | null = null): Promise<SandboxCheckout> {
   const ipHash = ipHashOf(deps, ip);
-  const hold = createHold(deps, who, plan, billing, ipHash);
+  const hold = createHold(deps, who, plan, billing, ipHash, rentalSetup);
   let checkout: { id: string; url: string };
   try {
     checkout = await deps.creem.createCheckout({
@@ -228,12 +228,20 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
 
       if (sandbox.ended_reason === "chargeback") {
         // Stays stopped whatever Creem says next.
+      } else if (isRunning && deps.db.get("SELECT 1 FROM rentals WHERE sandbox_id=? AND (erase_requested=1 OR deleted_at IS NOT NULL OR ended_at<=?)", sandbox.id, now - 14 * DAY)) {
+        // A payment after irreversible disk expiry cannot revive the old computer. Leave it ended
+        // for support to resolve the billing; never present a blank replacement as the old disk.
+        endSandbox(deps, sandbox.id, "plan_ended");
       } else if (isRunning && sandbox.state === "ended") {
         // Renewed within the window: it comes back with its data, outside the capacity check.
         deps.db.run("UPDATE sandboxes SET state = 'live', ended_at = NULL, ended_reason = NULL WHERE id = ?1", sandbox.id);
       } else if (!isRunning && sandbox.state === "live") {
         endSandbox(deps, sandbox.id, "plan_ended");
         effects.push({ kind: "room_freed" }, { kind: "plan_ended", accountId: checkout.account_id, plan });
+      }
+      if (isRunning && sub.periodEnd !== null && sub.periodEnd > now) {
+        deps.db.run("UPDATE rentals SET ended_at=NULL, reminder_day=-1 WHERE sandbox_id=? AND erase_requested=0 AND deleted_at IS NULL AND ended_at>?",
+          sandbox.id, now - 14 * DAY);
       }
     } else if (wasRunning && !isRunning) {
       effects.push({ kind: "plan_ended", accountId: checkout.account_id, plan: null });
@@ -294,7 +302,9 @@ async function runEffects(deps: Deps, effects: Effect[]): Promise<void> {
           break;
         }
         case "plan_ended":
-          await deps.mailer.send(planEndedMail(accountRow(deps, effect.accountId).email, effect.plan));
+          // With a lifecycle broker, its expiry clock owns the rental's export notices (including
+          // a missed Creem event). The licence and the non-rental development service are unchanged.
+          if (!deps.config.boat || effect.plan === null) await deps.mailer.send(planEndedMail(accountRow(deps, effect.accountId).email, effect.plan));
           break;
         case "dispute":
           // Stop the billing too: a blocked account isn't charged again.
@@ -412,6 +422,15 @@ export async function handleCreemWebhook(deps: Deps, rawBody: string, signature:
       if (!record()) return null;
       const applied = applySubscription(deps, sub, requestId);
       if (eventType === "dispute.created" && disputeId) applied.push(...applyDispute(deps, disputeId, sub.id));
+      const refund = object as Json;
+      const transaction = refund.transaction as Json | undefined;
+      if (eventType === "refund.created" && sub.status === "canceled" && refund.status === "succeeded" &&
+          transaction?.subscription === sub.id && transaction.status === "refunded" &&
+          typeof transaction.amount_paid === "number" && transaction.amount_paid > 0 &&
+          typeof transaction.refunded_amount === "number" && transaction.refunded_amount >= transaction.amount_paid) {
+        deps.db.run(`INSERT OR IGNORE INTO rentals(sandbox_id) SELECT id FROM sandboxes WHERE subscription_id=?`, sub.id);
+        deps.db.run(`UPDATE rentals SET erase_requested=1 WHERE sandbox_id IN (SELECT id FROM sandboxes WHERE subscription_id=?)`, sub.id);
+      }
       return applied;
     });
   });
@@ -464,7 +483,8 @@ export interface SubscriptionView {
     id: string;
     plan: PlanId;
     billing: Billing;
-    state: "live" | "ended";
+    state: "live" | "ended" | "starting" | "ready";
+    computerKey?: string | null;
     pendingPlan: PlanId | null;
     pendingBilling: Billing | null;
     overCapacity: boolean;
@@ -482,6 +502,8 @@ function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
     pending_billing: Billing | null;
     over_capacity: number;
   }>("SELECT id, plan, billing, state, pending_plan, pending_billing, over_capacity FROM sandboxes WHERE subscription_id = ?1", row.id);
+  const rental = deps.config.boat && sandbox ? deps.db.get<{ phase: string; guest_key: string | null; joined_at: number | null; erase_requested: number; deleted_at: number | null }>(
+    "SELECT phase, guest_key, joined_at, erase_requested, deleted_at FROM rentals WHERE sandbox_id=?", sandbox.id) : undefined;
   return {
     id: row.id,
     kind: row.kind,
@@ -493,7 +515,9 @@ function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
           id: sandbox.id,
           plan: sandbox.plan,
           billing: sandbox.billing,
-          state: sandbox.state,
+          state: deps.config.boat ? (sandbox.state === "ended" || rental?.erase_requested || rental?.deleted_at != null ||
+            row.period_end !== null && row.period_end <= deps.clock.now() ? "ended" : rental?.joined_at != null ? "ready" : "starting") : sandbox.state,
+          ...(deps.config.boat ? { computerKey: rental?.joined_at != null ? rental.guest_key : null } : {}),
           pendingPlan: sandbox.pending_plan,
           pendingBilling: sandbox.pending_billing,
           overCapacity: sandbox.over_capacity === 1,

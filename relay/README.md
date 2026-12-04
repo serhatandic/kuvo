@@ -5,6 +5,13 @@ boxes. The relay cannot read the traffic. It also serves signed setup lease
 requests at `POST /setup-lease`, keeping the main-computer lease, authorized
 roster and Work Queue number floor in `DATA_DIR/setup-leases`. The retired phone app's push
 registrations and pushes are closed: an old phone or box may still send them, and they're dropped unread.
+Signed setup members can also hold a peer-encrypted owner request at `POST /custody` while a
+rented computer wakes. The relay verifies the current setup signing roster, cannot read the
+ciphertext, and holds it in `DATA_DIR/custody.sqlite` until the recipient acknowledges durable
+acceptance or five minutes expire. Each setup can hold 32 operations, 256 KiB of ciphertext total,
+24 KiB per operation; the relay as a whole holds 4,096 operations and 16 MiB. Acknowledgment deletes
+the ciphertext immediately; only a short-lived receipt remains to prevent a repeated operation
+from restoring it. The sender retains its local outbox until the owner itself acknowledges.
 See the [Kuvo Link protocol](../protocol/PROTOCOL.md).
 
 ## Run it
@@ -21,7 +28,8 @@ Settings come from the environment:
 | Variable | |
 | --- | --- |
 | `PORT`, `HOST` | Where to listen (`8790`, `0.0.0.0`) |
-| `DATA_DIR` | Private data root for setup leases (`./data`) |
+| `DATA_DIR` | Private data root for setup leases and custody (`./data`) |
+| `CUSTODY_WAKE_URL`, `CUSTODY_WAKE_SECRET` | Optional private HTTPS account broker (HTTP only on loopback or the dedicated internal service name) `/v1/rentals/wake-from-relay` endpoint and scoped shared secret (at least 32 characters); both unset leaves custody without automatic wake |
 | `TRUST_PROXY` | `1` behind a proxy on the same host, so limits per address use `X-Forwarded-For` |
 | `LEASE_RELAY_HOST_IPS` | Comma-separated addresses boxes on this host connect from |
 
@@ -34,7 +42,7 @@ cut off as too slow.
 ## Deploy
 
 `docker compose up -d --build` runs it on `127.0.0.1:8790`, for a proxy in front that ends
-TLS, passes WebSocket upgrades and `/setup-lease` through, and sets `X-Forwarded-For`, so devices connect to
+TLS, passes WebSocket upgrades, `/setup-lease` and `/custody` through, and sets `X-Forwarded-For`, so devices connect to
 `wss://<your host>/`. Settings go in `.env` (see `.env.example`).
 
 The deployment configuration points to `wss://kuvolink.porigam.com.tr/`, behind
@@ -46,6 +54,17 @@ on HTTPS, with per-route rate limits. HTTP serves ACME challenges and redirects 
 The shared http-level settings (load once) are in `nginx/01-kuvo-common.conf` and
 the shared server settings in `nginx/kuvo-link-proxy.conf` (the edge includes it from
 `/opt/edge/nginx/`). The container is capped at one CPU and 512 MB.
+
+For the custody rollout, the existing writable `/data` volume also needs room for the bounded
+SQLite database. Update the relay image and the two nginx snippets together (the new exact
+`/custody` location permits 48 KiB signed envelopes, rate limits them and disables access logging).
+Before recreating either container with the revised VPS Compose files (even with rentals disabled), create the dedicated internal Docker network `kuvo-custody`
+(`docker network create --internal kuvo-custody`); attach only the relay and account services
+(the revised VPS compose overrides do this). Set `CUSTODY_WAKE_URL` to
+`http://kuvoaccount-custody:8791/v1/rentals/wake-from-relay` and
+`CUSTODY_WAKE_SECRET` to the same new secret as `BOAT_RELAY_WAKE_SECRET` in Account; never use an
+account/admin or Boat credential. Do not enable a public guest route to that endpoint. The account nginx exact location denies the public route; before live activation, enforce private transport access on the account listener as well. The account
+broker remains stand-in-only until real guest enrollment/activity fencing is complete.
 
 The deployment checkout at `/root/projects/kuvo-link` is a sparse checkout of
 `serhatandic/kuvo` on `main`, with only `relay/` checked out. Keep the server's existing
