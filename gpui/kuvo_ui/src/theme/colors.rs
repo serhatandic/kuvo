@@ -114,7 +114,8 @@ pub struct Art {
 pub struct BotTone {
     pub body_lightness: f32,
     pub body_chroma: f32,
-    /// What an offline bot's body greys towards.
+    /// What an offline bot's body fades towards: far enough from the theme's surfaces that the
+    /// face still shows (the mark floor), its colour faded.
     pub offline_lightness: f32,
     /// The eyes: a soft deep shade of the bot's own colour, not black.
     pub eye_lightness: f32,
@@ -348,9 +349,9 @@ fn art(dark: bool, p: &Palette) -> Art {
         chart_bar: chart.opacity(if dark { 0.72 } else { 0.62 }),
         chart_grid: if dark { white().opacity(0.06) } else { black().opacity(0.055) },
         bot: if dark {
-            BotTone { body_lightness: 0.68, body_chroma: 0.072, offline_lightness: 0.46, eye_lightness: 0.31, eye_chroma: 0.04, eye_offline_lightness: 0.3 }
+            BotTone { body_lightness: 0.68, body_chroma: 0.072, offline_lightness: 0.6, eye_lightness: 0.31, eye_chroma: 0.04, eye_offline_lightness: 0.28 }
         } else {
-            BotTone { body_lightness: 0.81, body_chroma: 0.078, offline_lightness: 0.8, eye_lightness: 0.41, eye_chroma: 0.055, eye_offline_lightness: 0.58 }
+            BotTone { body_lightness: 0.81, body_chroma: 0.078, offline_lightness: 0.7, eye_lightness: 0.41, eye_chroma: 0.055, eye_offline_lightness: 0.42 }
         },
         thumb: if dark {
             Thumb {
