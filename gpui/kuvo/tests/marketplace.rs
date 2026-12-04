@@ -6,7 +6,7 @@
 
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
-use kuvo::stand_in::marketplace::Sample;
+use kuvo::stand_in::marketplace::{Layout, Sample};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::settings::SettingsView;
 use kuvo::workspace::Workspace;
@@ -28,6 +28,15 @@ fn open_older(cx: &mut TestAppContext, sample: Sample) -> (StandIn, Entity<Works
 }
 
 fn open_box(cx: &mut TestAppContext, sample: Sample, older: bool) -> (StandIn, Entity<Workspace>, &mut VisualTestContext) {
+    open_computers(cx, sample, older, None)
+}
+
+/// A box that keeps each computer's sign-in (#5457), over these computers.
+fn open_fleet(cx: &mut TestAppContext, layout: Layout) -> (StandIn, Entity<Workspace>, &mut VisualTestContext) {
+    open_computers(cx, Sample::InUse, false, Some(layout))
+}
+
+fn open_computers(cx: &mut TestAppContext, sample: Sample, older: bool, layout: Option<Layout>) -> (StandIn, Entity<Workspace>, &mut VisualTestContext) {
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
@@ -37,6 +46,9 @@ fn open_box(cx: &mut TestAppContext, sample: Sample, older: bool) -> (StandIn, E
         stand_in.set_lacks(&[kuvo_box::marketplace::INTEGRATIONS]);
     }
     stand_in.marketplace_sample(sample);
+    if let Some(layout) = layout {
+        stand_in.marketplace_fleet(layout);
+    }
     let client = BoxClient::new(stand_in.clone());
     let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
     let workspace = window.root(cx).unwrap();
@@ -876,4 +888,317 @@ fn a_link_of_your_own_says_its_address(cx: &mut TestAppContext) {
     click(cx, "market-chip-added");
     assert_eq!(lines("mcp-example-com", &workspace, cx), Some(("Custom MCP server.".into(), None)));
     assert!(!shown(cx, "market-address-mcp-example-com"));
+}
+
+// MARK: Signing in on every computer (#5457): the integration's sheet is its computers, each with
+// the box's words and actions; Sign In on All goes through them in turn; a computer that's back asks.
+
+type Cx = VisualTestContext;
+
+fn words(workspace: &Entity<Workspace>, cx: &mut Cx) -> kuvo::marketplace::SheetWords {
+    workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).sheet_words()).expect("an integration's sheet of computers")
+}
+
+fn row(words: &kuvo::marketplace::SheetWords, computer: &str) -> kuvo::marketplace::RowWords {
+    words.rows.iter().find(|row| row.computer == computer).cloned().unwrap_or_else(|| panic!("a row for {computer}"))
+}
+
+fn open_integration(cx: &mut Cx, id: &str) {
+    click(cx, "rail-marketplace");
+    click(cx, &format!("market-item-{id}"));
+    assert!(shown(cx, "market-app-sheet"));
+}
+
+/// Time passes while a sign-in is followed (its status is asked every second and a half).
+fn follow(cx: &mut Cx) {
+    cx.executor().advance_clock(std::time::Duration::from_millis(1600));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn one_computer_signs_in_from_its_row_and_the_sheet_says_the_integration_once(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::One);
+    open_integration(cx, "linear");
+    let said = words(&workspace, cx);
+    assert_eq!((said.name.as_str(), said.rows.len()), ("Linear", 1));
+    assert_eq!(said.signed_in.as_deref(), Some("Signed in on 0 of 1 computers"));
+    let here = row(&said, "here-key");
+    assert_eq!((here.words.as_str(), here.actions.as_slice()), ("Not signed in", ["Sign In".to_owned()].as_slice()));
+    // The name is the sheet's head, once: no title bar over a repeat of it.
+    assert!(shown(cx, "market-app-name") && shown(cx, "market-signins-row-here-key") && shown(cx, "market-sheet-close"));
+    assert!(!shown(cx, "market-rename"), "a catalog integration keeps its name");
+    assert!(!shown(cx, "market-signin-all") && shown(cx, "market-signin-done"), "one computer: its row's Sign In is the only one");
+    click(cx, "market-signin-here-key");
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/marketplace/apps/linear/sign-in"), vec![json!({ "computer": "here-key" })]);
+    assert!(cx.opened_url().is_some_and(|url| url.starts_with("https://auth.example.com/linear/")));
+    assert_eq!(row(&words(&workspace, cx), "here-key").words, "Waiting for you in the browser");
+    assert!(shown(cx, "market-signin-page") && shown(cx, "market-signin-cancel-here-key"));
+    // Allowed in the browser: the row says so, and the sheet stays.
+    stand_in.marketplace_sign_in_done("linear", "here-key");
+    follow(cx);
+    let said = words(&workspace, cx);
+    assert_eq!((row(&said, "here-key").words.as_str(), said.signed_in.as_deref()), ("Signed in", Some("Signed in everywhere")));
+    assert!(shown(cx, "market-app-sheet") && !shown(cx, "market-signin-page") && shown(cx, "market-signin-more-here-key"));
+}
+
+#[gpui::test]
+fn a_computer_that_is_signed_in_offers_signing_in_again_or_out(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::Two);
+    open_integration(cx, "notion");
+    let said = words(&workspace, cx);
+    assert_eq!(row(&said, "here-key").actions, ["Sign Out", "Sign In Again"]);
+    assert_eq!(said.signed_in.as_deref(), Some("Signed in on 1 of 2 computers"));
+    // Sign Out sends only that computer.
+    click(cx, "market-signin-more-here-key");
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/marketplace/apps/notion/sign-out"), vec![json!({ "computer": "here-key" })]);
+    assert_eq!(row(&words(&workspace, cx), "here-key").words, "Not signed in");
+}
+
+#[gpui::test]
+fn sign_in_on_all_goes_through_the_computers_in_turn_with_the_boxs_progress(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::Three);
+    open_integration(cx, "linear");
+    assert_eq!(words(&workspace, cx).sign_in_all.as_deref(), Some("Sign In on All 3"));
+    click(cx, "market-signin-all");
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/marketplace/apps/linear/sign-in-all"), vec![json!({ "action": "start" })]);
+    // The first computer's page opens here; its row says it's waited on, and the others wait.
+    let first = cx.opened_url().expect("its page");
+    assert!(first.starts_with("https://auth.example.com/linear/"), "{first}");
+    let said = words(&workspace, cx);
+    assert_eq!(row(&said, "here-key").words, "Waiting for you in the browser");
+    assert_eq!(row(&said, "mini-key").words, "Not signed in");
+    assert!(shown(cx, "market-signin-skip-here-key") && shown(cx, "market-signin-all-stop"));
+    // Each computer's turn opens its own page, once, as the one before is done.
+    let mut pages = vec![first];
+    for (done, next) in [("here-key", Some("mini-key")), ("mini-key", Some("hetzner-key")), ("hetzner-key", None)] {
+        stand_in.marketplace_sign_in_done("linear", done);
+        follow(cx);
+        if next.is_some() {
+            let page = cx.opened_url().expect("the next page");
+            assert!(!pages.contains(&page), "a new page for the next computer");
+            pages.push(page);
+        }
+    }
+    let said = words(&workspace, cx);
+    assert_eq!(said.signed_in.as_deref(), Some("Signed in everywhere"));
+    assert!(said.rows.iter().all(|row| row.words == "Signed in") && said.sign_in_all.is_none());
+    assert!(!shown(cx, "market-signin-all") && shown(cx, "market-signin-done"), "nothing left to sign in");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/apps/linear/sign-in-all");
+    assert!(sent.iter().any(|body| body["action"] == json!("next") && body["computer"] == json!("mini-key")), "{sent:?}");
+}
+
+#[gpui::test]
+fn a_computer_can_be_skipped_and_the_rest_go_on(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::Three);
+    open_integration(cx, "linear");
+    click(cx, "market-signin-all");
+    click(cx, "market-signin-skip-here-key");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/apps/linear/sign-in-all");
+    assert!(sent.iter().any(|body| body["action"] == json!("skip") && body["computer"] == json!("here-key")), "{sent:?}");
+    // Its turn is over; the next computer's page is open.
+    let said = words(&workspace, cx);
+    assert_eq!(row(&said, "here-key").words, "Not signed in");
+    assert_eq!(row(&said, "mini-key").words, "Waiting for you in the browser");
+    assert!(shown(cx, "market-signin-skip-mini-key") && !shown(cx, "market-signin-skip-here-key"));
+    // Finish Later stops the run and sends it, keeping what's done.
+    stand_in.marketplace_sign_in_done("linear", "mini-key");
+    follow(cx);
+    assert_eq!(row(&words(&workspace, cx), "hetzner-key").words, "Waiting for you in the browser");
+    click(cx, "market-signin-all-stop");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/apps/linear/sign-in-all");
+    assert!(sent.iter().any(|body| body["action"] == json!("cancel")), "{sent:?}");
+    assert!(!shown(cx, "market-signin-all-stop") && shown(cx, "market-signin-all"));
+    assert_eq!(row(&words(&workspace, cx), "mini-key").words, "Signed in");
+}
+
+#[gpui::test]
+fn an_away_computer_and_one_that_cant_keep_sign_ins_say_so_and_are_not_asked(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::ThreeOneAway);
+    open_integration(cx, "linear");
+    let said = words(&workspace, cx);
+    let away = row(&said, "hetzner-key");
+    assert_eq!((away.words.as_str(), away.actions.len()), ("Away", 0));
+    assert_eq!(away.line.as_deref(), Some("You’ll be reminded when this computer is back."));
+    assert!(!shown(cx, "market-signin-hetzner-key") && shown(cx, "market-signins-row-hetzner-key"));
+    assert_eq!(said.sign_in_all.as_deref(), Some("Sign In on All 2"), "only the two that can");
+    click(cx, "market-signin-all");
+    stand_in.marketplace_sign_in_done("linear", "here-key");
+    follow(cx);
+    stand_in.marketplace_sign_in_done("linear", "mini-key");
+    follow(cx);
+    let said = words(&workspace, cx);
+    assert_eq!(row(&said, "hetzner-key").words, "Away", "never asked");
+    assert_eq!(said.signed_in.as_deref(), Some("Signed in on 2 of 3 computers"));
+    assert!(!shown(cx, "market-signin-all") && shown(cx, "market-signin-done"));
+}
+
+#[gpui::test]
+fn a_computer_from_before_says_it_cant_keep_sign_ins_yet(cx: &mut TestAppContext) {
+    let (_, workspace, cx) = open_fleet(cx, Layout::ThreeOneOld);
+    open_integration(cx, "linear");
+    let old = row(&words(&workspace, cx), "hetzner-key");
+    assert_eq!((old.words.as_str(), old.line.as_deref(), old.actions.len()), ("Can’t keep sign-ins yet", Some("Update Kuvo Code on this computer first."), 0));
+    assert!(!shown(cx, "market-signin-hetzner-key"));
+}
+
+#[gpui::test]
+fn a_refused_sign_in_says_so_and_can_be_tried_again(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::Two);
+    stand_in.marketplace_sign_in_refused("linear", "mini-key");
+    open_integration(cx, "linear");
+    let refused = row(&words(&workspace, cx), "mini-key");
+    assert_eq!((refused.words.as_str(), refused.actions.as_slice()), ("Sign-in refused", ["Try Again".to_owned()].as_slice()));
+    click(cx, "market-signin-mini-key");
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/marketplace/apps/linear/try-again"), vec![json!({ "computer": "mini-key" })]);
+}
+
+#[gpui::test]
+fn a_token_is_typed_on_its_own_computer_and_another_computers_row_is_off(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::Two);
+    open_integration(cx, "github");
+    // Another computer's token is entered there: its button is off, and the box says why.
+    let mini = row(&words(&workspace, cx), "mini-key");
+    assert_eq!(mini.line.as_deref(), Some("Enter the service’s token on this computer."));
+    click(cx, "market-signin-mini-key");
+    assert!(stand_in.seen_at("POST", "kuvo/marketplace/apps/github/sign-in").is_empty(), "nothing sent for it");
+    click(cx, "market-signin-here-key");
+    assert!(shown(cx, "market-signin-token-field"));
+    click(cx, "market-signin-token-field");
+    cx.simulate_input("ghp_fleet_token");
+    click(cx, "market-signin-token-go");
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/marketplace/apps/github/sign-in"), vec![json!({ "computer": "here-key", "token": "ghp_fleet_token" })]);
+    assert_eq!(row(&words(&workspace, cx), "here-key").words, "Signed in");
+    assert!(!shown(cx, "market-signin-token-field"));
+}
+
+#[gpui::test]
+fn a_link_that_names_itself_is_added_under_that_name_with_a_sheet_of_its_computers(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::Three);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("https://mcp.cloudflare.com/mcp");
+    click(cx, "market-add-submit");
+    // Added under the name the server gave, signing in on every computer asked for.
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom");
+    let added = sent.last().expect("added");
+    assert_eq!((added["title"].clone(), added["signInAll"].clone(), added["check"].clone()), (json!("Cloudflare"), json!(true), json!(false)));
+    assert!(stand_in.seen_at("POST", "kuvo/marketplace/apps/cloudflare/sign-in").is_empty(), "no sign-in began on this computer alone");
+    // Its sheet: the name once, its host, its icon, and what the computers are for.
+    assert!(shown(cx, "market-app-sheet") && shown(cx, "market-signins-intro") && shown(cx, "market-app-name"));
+    let said = words(&workspace, cx);
+    assert_eq!((said.name.as_str(), said.line.as_str()), ("Cloudflare", "mcp.cloudflare.com"));
+    assert_eq!(said.rows.len(), 3);
+    assert!(shown(cx, "market-logo-cloudflare"), "its own icon");
+    assert!(shown(cx, "market-rename"), "a name of yours can be changed");
+    assert_eq!(said.sign_in_all.as_deref(), Some("Sign In on All 3"));
+}
+
+#[gpui::test]
+fn a_name_of_your_own_is_changed_in_the_sheet_and_sent(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::Two);
+    open_integration(cx, "internal-deploy");
+    click(cx, "market-rename");
+    assert!(shown(cx, "market-rename-field"));
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("Deploys");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/marketplace/apps/internal-deploy/rename"), vec![json!({ "name": "Deploys" })]);
+    assert_eq!(words(&workspace, cx).name, "Deploys");
+    assert!(!shown(cx, "market-rename-field") && shown(cx, "market-app-name"));
+}
+
+#[gpui::test]
+fn remove_asks_where_in_the_boxs_scopes_and_sends_the_one_picked(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::Two);
+    open_integration(cx, "notion");
+    click(cx, "market-remove-open");
+    assert!(shown(cx, "market-confirm") && shown(cx, "market-remove-scope-here") && shown(cx, "market-remove-scope-all"));
+    assert!(stand_in.seen_at("POST", "kuvo/marketplace/apps/notion/remove").is_empty(), "nothing is removed until it's answered");
+    // The box's first choice is offered first: this computer only.
+    click(cx, "market-confirm-go");
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/marketplace/apps/notion/remove"), vec![json!({ "scope": "here" })]);
+    assert!(shown(cx, "market-app-sheet"), "the others keep it");
+    assert_eq!(row(&words(&workspace, cx), "here-key").words, "Not signed in");
+    click(cx, "market-remove-open");
+    click(cx, "market-remove-scope-all");
+    click(cx, "market-confirm-go");
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/marketplace/apps/notion/remove").last(), Some(&json!({ "scope": "all" })));
+    assert!(!shown(cx, "market-app-sheet"));
+    assert!(shown(cx, "market-button-notion") && !shown(cx, "market-status-notion"), "gone from every computer: to add again");
+}
+
+#[gpui::test]
+fn a_computer_that_is_back_asks_to_be_signed_in_and_can_be_left_for_later(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::ThreeOneAway);
+    click(cx, "rail-marketplace");
+    assert!(!shown(cx, "market-reminder-hetzner-key"), "away is not back");
+    stand_in.marketplace_computer_back("hetzner-key");
+    // Read again as the window is shown again.
+    workspace.update_in(cx, |workspace, _, cx| workspace.marketplace().update(cx, |view, cx| view.read_again(cx)));
+    cx.run_until_parked();
+    assert!(shown(cx, "market-reminder-hetzner-key"));
+    let reminders = workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).reminder_words());
+    assert_eq!(reminders.len(), 1);
+    assert!(reminders[0].1.starts_with("hetzner is back."), "{reminders:?}");
+    // Later: the box is told, and the reminder goes.
+    click(cx, "market-reminder-later-hetzner-key");
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/marketplace/reminders/later"), vec![json!({ "computer": "hetzner-key" })]);
+    assert!(!shown(cx, "market-reminder-hetzner-key"));
+}
+
+#[gpui::test]
+fn signing_in_from_the_reminder_opens_the_integration_and_starts_that_computer(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::ThreeOneAway);
+    click(cx, "rail-marketplace");
+    stand_in.marketplace_computer_back("hetzner-key");
+    workspace.update_in(cx, |workspace, _, cx| workspace.marketplace().update(cx, |view, cx| view.read_again(cx)));
+    cx.run_until_parked();
+    click(cx, "market-reminder-go-hetzner-key");
+    assert!(shown(cx, "market-app-sheet"));
+    let sent: Vec<_> = stand_in.seen().into_iter().filter(|seen| seen.method == "POST" && seen.path.ends_with("/sign-in")).filter_map(|seen| seen.body).collect();
+    assert_eq!(sent, vec![json!({ "computer": "hetzner-key" })], "only the computer that's back");
+    assert!(cx.opened_url().is_some_and(|url| url.starts_with("https://auth.example.com/")));
+}
+
+/// The sheet draws only what the box says; a box from before keeps the sheet it had.
+#[gpui::test]
+fn a_box_from_before_per_computer_sign_ins_keeps_its_connect_sheet(cx: &mut TestAppContext) {
+    let (_, workspace, cx) = open(cx, Sample::InUse);
+    open_integration(cx, "linear");
+    assert!(workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).sheet_words()).is_none());
+    assert!(shown(cx, "market-app-connect") && !shown(cx, "market-signins"));
+}
+
+/// An integration that asks for no sign-in has no computers to show: on a box that keeps sign-ins
+/// per computer, adding it still closes its sheet as it did.
+#[gpui::test]
+fn an_integration_that_asks_for_no_sign_in_closes_its_sheet_when_added(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open_fleet(cx, Layout::Two);
+    click(cx, "rail-marketplace");
+    click(cx, "market-button-huggingface");
+    assert!(shown(cx, "market-app-sheet") && !shown(cx, "market-signins"));
+    click(cx, "market-app-add");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/marketplace/apps/huggingface/add").len(), 1);
+    assert!(!shown(cx, "market-app-sheet"));
+}
+
+/// While one computer's page is open, another sign-in waits: it would leave that attempt behind.
+#[gpui::test]
+fn while_a_page_is_open_another_sign_in_waits(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open_fleet(cx, Layout::Three);
+    open_integration(cx, "notion");
+    click(cx, "market-signin-mini-key");
+    assert!(shown(cx, "market-signin-cancel-mini-key"));
+    // (The other computer's Sign In and Sign In on All are off; nothing more is sent.)
+    click(cx, "market-signin-hetzner-key");
+    click(cx, "market-signin-all");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/marketplace/apps/notion/sign-in").len(), 1);
+    assert!(stand_in.seen_at("POST", "kuvo/marketplace/apps/notion/sign-in-all").is_empty());
+    click(cx, "market-signin-cancel-mini-key");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/marketplace/apps/notion/cancel").len(), 1);
+    assert!(!shown(cx, "market-signin-page"));
 }

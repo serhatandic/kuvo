@@ -50,6 +50,34 @@ struct Screen {
 
 type Panel = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 
+/// The Marketplace of a box that keeps each computer's sign-in (#5457): five computers, one a Kuvo
+/// from before and one away, and where Cloudflare and the others stand in each step.
+fn market_fleet(stand_in: &StandIn, step: &str) {
+    use kuvo::stand_in::marketplace::Layout;
+    stand_in.marketplace_fleet(if step == "9-one" { Layout::One } else { Layout::Five });
+    if step != "1-add" {
+        stand_in.marketplace_cloudflare();
+    }
+    let done = |app: &str, on: &[&str]| on.iter().for_each(|computer| stand_in.marketplace_sign_in_done(app, computer));
+    match step {
+        "3-signing" => done("cloudflare", &["here-key"]),
+        "4-app" => done("linear", &["here-key"]),
+        "5-sheet" | "6-remove" | "11-rename" => {
+            done("cloudflare", &["here-key", "hetzner-key"]);
+            stand_in.marketplace_sign_in_refused("cloudflare", "lokum-key");
+        }
+        "7-list" | "8-back" => {
+            done("cloudflare", &["here-key", "hetzner-key"]);
+            done("notion", &["hetzner-key", "lokum-key"]);
+            done("sentry", &["hetzner-key"]);
+            if step == "8-back" {
+                stand_in.marketplace_computer_back("air-key");
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Create Project's sheet with two folders added on this computer.
 fn ui1127_create_project(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.add_project(window, cx);
@@ -954,6 +982,17 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "library-deleted", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "library-deleted-list", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "library-deleted-menu", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-fleet-1-add", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-fleet-2-computers", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-fleet-3-signing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-fleet-4-app", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-fleet-5-sheet", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-fleet-6-remove", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-fleet-7-list", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-fleet-8-back", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-fleet-9-one", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-fleet-10-token", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-fleet-11-rename", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-apps", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-category", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-connect", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -4184,6 +4223,9 @@ fn main() -> anyhow::Result<()> {
                 // (Your Servers and Add Custom are an older box's: one without one Integrations list.)
                 if screen.slug.starts_with("market-servers") || screen.slug == "market-custom" || screen.slug == "market-older-apps" {
                     stand_in.set_lacks(&[kuvo_box::marketplace::INTEGRATIONS]);
+                }
+                if let Some(step) = screen.slug.strip_prefix("market-fleet-") {
+                    market_fleet(&stand_in, step);
                 }
             }
             match screen.slug {
