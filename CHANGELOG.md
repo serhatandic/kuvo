@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A Work Queue item's description opens at its start instead of scrolled to its end, and dragging a selection past the top or bottom of a text field scrolls it on.
 - "Move to…" says a reason that applies to every computer (such as a command still running) once at the top, instead of under each computer.
 - The Library's "Show in conversation" scrolls to the message the file came in, reading back through older messages when it's further up.
 - In the Bots sidebar a bot on another computer says what it's doing, as one here does ("1 at work · lab"), an idle bot says "Last active 3h ago", and while an agent works the message field says what Send does ("Sent to the agent at its next step…").

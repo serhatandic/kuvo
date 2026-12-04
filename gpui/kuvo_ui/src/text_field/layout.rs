@@ -528,6 +528,7 @@ impl Element for TextElement {
                 layout.origin = point(bounds.origin.x - field.scroll, bounds.origin.y);
             }
             field.reveal_caret = false;
+            field.bounds = Some(bounds);
 
             let origin = layout.origin;
             let selection = if showing_placeholder {
@@ -585,6 +586,16 @@ impl Element for TextElement {
         // A field that isn't focused keeps its selection, greyed, as macOS does.
         let selection_color = if focus.is_focused(window) { colors.selection } else { colors.pressed };
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.field.clone()), cx);
+        // A drag that began in it goes on wherever the pointer goes, past its edges too (its own
+        // move listener hears only the pointer over it).
+        if self.field.read(cx).selecting {
+            let field = self.field.clone();
+            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Bubble && !bounds.contains(&event.position) {
+                    field.update(cx, |field, cx| field.drag_to(event.position, window, cx));
+                }
+            });
+        }
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             for pill in prepainted.chips.drain(..) {
                 window.paint_quad(fill(pill, colors.accent.opacity(0.12)).corner_radii(px(5.)));
