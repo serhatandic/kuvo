@@ -661,7 +661,7 @@ impl Owner {
         }
         let discard = body["discard"] != false;
         let forget = body["forget"] == true;
-        self.remove_tree(tree, discard, forget, false, &rows)
+        self.remove_tree(tree, discard, forget, false, &rows, None)
             .await?;
         Ok(json!({}))
     }
@@ -673,6 +673,7 @@ impl Owner {
         forget: bool,
         keep: bool,
         rows: &[WorktreeConversation],
+        sweep: Option<&tokio::sync::watch::Receiver<()>>,
     ) -> Result<(), Refusal> {
         if rows.iter().any(|row| tree.contains(row) && row.running) {
             return Err(conflict(format!(
@@ -747,6 +748,14 @@ impl Owner {
             None
         };
         let removed: Result<(), Refusal> = async {
+            // A sweep shares one inventory. If a conversation changed during Git's
+            // preparatory work, leave the checkout for the next sweep.
+            let running = self.engine.running_sessions();
+            if sweep.is_some_and(|due| due.has_changed().unwrap_or(true))
+                || rows.iter().any(|row| tree.contains(row) && running.contains(&row.session))
+            {
+                return Err(conflict(crate::config::CHANGED_SINCE));
+            }
             if gone {
                 let _ = git(&tree.project, &["worktree", "prune"]).await;
             } else {
@@ -970,12 +979,13 @@ impl Owner {
         Ok(())
     }
 
-    async fn sweep(&self) -> Result<(), Refusal> {
+    async fn sweep(&self, due: &mut tokio::sync::watch::Receiver<()>) -> Result<(), Refusal> {
         let _turn = self.turn.lock().await;
         let records = read(&self.home)?;
         if records.worktrees.is_empty() && records.restorable.is_empty() {
             return Ok(());
         }
+        due.borrow_and_update();
         let Ok(rows) = self.engine.worktree_sessions().await else {
             return Ok(());
         };
@@ -1010,43 +1020,42 @@ impl Owner {
                 })
         };
         for tree in read(&self.home)?.worktrees {
+            if due.has_changed().unwrap_or(true) {
+                return Ok(());
+            }
             if !goes(&tree, &rows) {
                 continue;
             }
-            let Ok(now) = self.engine.worktree_sessions().await else {
-                continue;
-            };
-            if !goes(&tree, &now) {
-                continue;
-            }
-            let keep = now.iter().any(|row| row.independent && tree.contains(row));
-            let _ = self.remove_tree(tree, !keep, false, keep, &now).await;
+            let keep = rows.iter().any(|row| row.independent && tree.contains(row));
+            let _ = self.remove_tree(tree, !keep, false, keep, &rows, Some(due)).await;
         }
-        // Only drop a saved checkout after a fresh complete inventory confirms its last session is gone.
-        if read(&self.home)?.restorable.is_empty() {
+        // The complete inventory also identifies saved checkouts whose last session is gone.
+        if due.has_changed().unwrap_or(true) {
             return Ok(());
         }
-        let Ok(now) = self.engine.worktree_sessions().await else {
-            return Ok(());
-        };
         let orphans: Vec<_> = read(&self.home)?
             .restorable
             .into_iter()
             .filter(|saved| {
-                !now.iter()
+                !rows.iter()
                     .any(|row| row.independent && saved.tree.contains(row))
             })
             .collect();
+        let mut removed = Vec::new();
         for saved in &orphans {
+            if due.has_changed().unwrap_or(true) {
+                break;
+            }
             if let Some(commit) = &saved.snapshot {
                 drop_snapshot(&saved.tree, commit).await;
             }
+            removed.push(saved);
         }
-        if !orphans.is_empty() {
+        if !removed.is_empty() {
             change(&self.home, |records| {
                 records
                     .restorable
-                    .retain(|saved| !orphans.iter().any(|gone| gone.tree.root == saved.tree.root))
+                    .retain(|saved| !removed.iter().any(|gone| gone.tree.root == saved.tree.root))
             })
             .await?;
         }
@@ -1062,7 +1071,7 @@ fn watch(owner: Owner) {
     tokio::spawn(listen(owner.clone(), due));
     tokio::spawn(async move {
         loop {
-            let _ = owner.sweep().await;
+            let _ = owner.sweep(&mut sweeps).await;
             if sweeps.changed().await.is_err() {
                 return;
             }
@@ -1083,6 +1092,19 @@ async fn listen(owner: Owner, due: tokio::sync::watch::Sender<()>) {
         .subscribe(owner.home.join("agents/sessions"), Options { create: true, recursive: true })
         .await
         .ok();
+    // The agent can report a finished turn before its holder has durably
+    // cleared the active-turn note. Watch the holder records too, but only
+    // sweep when their set of held conversations changes.
+    let mut holder_files = files
+        .subscribe(owner.home.join("run/agents/hold"), Options { create: true, recursive: false })
+        .await
+        .ok();
+    let runtime = kuvo_store::home::Home::new(owner.home.clone())
+        .ok()
+        .map(|home| kuvo_agents::runtime::Runtime::for_home(&home));
+    // The watch's initial rescan establishes the baseline and requests a
+    // sweep after subscription, closing the startup race.
+    let mut held: Option<std::collections::BTreeSet<String>> = None;
     loop {
         let wanted = tokio::select! {
             change = states.changed() => { if change.is_err() { return; } true },
@@ -1099,9 +1121,43 @@ async fn listen(owner: Owner, due: tokio::sync::watch::Sender<()>) {
                 Some(Notice::Rescan | Notice::Failed(_)) => true,
                 None => { conversations = None; false }
             },
+            notice = async {
+                match &mut holder_files { Some(notices) => notices.recv().await, None => std::future::pending().await }
+            } => {
+                let records_changed = match notice {
+                    Some(Notice::Changed { paths }) => paths.iter().any(|path| path.extension().is_some_and(|ext| ext == "json")),
+                    Some(Notice::Rescan | Notice::Failed(_)) => true,
+                    None => { holder_files = None; false }
+                };
+                if records_changed && read(&owner.home).is_ok_and(|records| records.worktrees.is_empty() && records.restorable.is_empty()) {
+                    held = None;
+                    false
+                } else if records_changed {
+                    if let Some(runtime) = &runtime {
+                        match runtime.held_sessions().await {
+                            Ok(now) => {
+                                let before = held.replace(now);
+                                match (before.as_ref(), held.as_ref()) {
+                                    (Some(before), Some(now)) => owner.concerns(
+                                        before.symmetric_difference(now).map(String::as_str).collect()
+                                    ).await,
+                                    _ => true,
+                                }
+                            }
+                            Err(_) => { held = None; true }
+                        }
+                    } else { true }
+                } else { false }
+            },
             event = async {
                 match &mut agents { Some(events) => events.recv().await, None => std::future::pending().await }
             } => match event {
+                // The finished turn's metadata and holder may settle after the
+                // execution result. The later idle event confirms it is worth
+                // another sweep, even if that earlier inventory still saw it busy.
+                Ok(event) if matches!(event.kind, "session.execution.started" | "session.idle") => {
+                    owner.concerns(std::collections::BTreeSet::from([event.session.as_str()])).await
+                }
                 Ok(event) => {
                     if event.kind == "session.created" { let _ = owner.engine.tell_worktree(&event.session).await; }
                     matches!(

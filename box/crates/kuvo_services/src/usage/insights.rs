@@ -454,6 +454,7 @@ impl Service {
         };
         let mut computers = vec![computer];
         computers.extend(self.peer_history(now));
+        drop(_gate);
         super::history::view(computers, now, zone, &pricing, fallback.as_deref(), chosen)
     }
     pub fn follow_prices(&self, personal: &std::path::Path) -> Option<tokio::task::JoinHandle<()>> {
