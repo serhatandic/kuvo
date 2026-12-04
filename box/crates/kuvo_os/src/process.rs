@@ -20,7 +20,15 @@ mod sys;
 mod descriptors;
 pub use descriptors::{OPEN_FILES_WANTED, raise_open_files, raised_open_files};
 mod priority;
-pub use priority::{background_command, wait_for_background_memory, wait_for_background_memory_or_cancel};
+pub use priority::{
+    background_command, wait_for_background_memory, wait_for_background_memory_or_cancel,
+};
+
+/// Milliseconds of awake time since boot, comparable across processes. Unlike
+/// wall time this does not jump after clock corrections or during suspension.
+pub fn awake_millis() -> io::Result<i64> {
+    sys::awake_millis()
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,7 +73,7 @@ impl ProcessIdentity {
     }
 
     /// The executable of this exact live process, not one that reused its PID.
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     pub fn executable_path(&self) -> io::Result<Option<PathBuf>> {
         if self.state() != ProcessState::Live {
             return Ok(None);
@@ -169,7 +177,9 @@ pub fn own_arguments(pid: u32) -> Option<Vec<String>> {
     if crate::windows::user_sid_of(pid).ok()? != own {
         return None;
     }
-    sys::arguments(pid).ok().filter(|arguments| !arguments.is_empty())
+    sys::arguments(pid)
+        .ok()
+        .filter(|arguments| !arguments.is_empty())
 }
 
 /// Read only a matching Windows process's arguments, checking its creation
@@ -515,6 +525,16 @@ impl AdoptedProcess {
         self.0.stop(grace)
     }
 
+    /// Stop it and, after the grace, whatever is left of its process group (on Windows, its job):
+    /// a hung resident and the workers it started inline. Processes in a session (Windows: a job)
+    /// of their own, such as agent holders, are never touched.
+    pub fn stop_group(&mut self, grace: Duration) -> io::Result<()> {
+        #[cfg(unix)]
+        return self.0.stop_group(grace);
+        #[cfg(windows)]
+        self.0.stop(grace)
+    }
+
     /// Ask it to stop (SIGTERM), without waiting for it to.
     #[cfg(unix)]
     pub fn terminate(&self) -> io::Result<()> {
@@ -559,7 +579,13 @@ fn own_memory() -> Option<u64> {
     let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
     // SAFETY: the buffer has the advertised length and type for PROC_PIDTASKINFO.
     let read = unsafe {
-        libc::proc_pidinfo(std::process::id() as i32, libc::PROC_PIDTASKINFO, 0, info.as_mut_ptr().cast(), size)
+        libc::proc_pidinfo(
+            std::process::id() as i32,
+            libc::PROC_PIDTASKINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
     };
     // SAFETY: proc_pidinfo filled the whole structure when it returned its size.
     (read == size).then(|| unsafe { info.assume_init() }.pti_resident_size)

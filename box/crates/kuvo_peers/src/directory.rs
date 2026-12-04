@@ -304,6 +304,8 @@ pub struct ComputerFacts {
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UpdateFacts {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub feed_unreachable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kuvo: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -438,6 +440,7 @@ impl ComputerFacts {
                 .map(str::to_owned)
         };
         UpdateFacts {
+            feed_unreachable: self.extra.get("feedUnreachable").and_then(Value::as_bool).unwrap_or(false),
             kuvo: self.kuvo.clone(),
             installed_sha256: text("installedSha256"),
             release_target: text("releaseTarget"),
@@ -553,6 +556,7 @@ impl<'de> Deserialize<'de> for ComputerFacts {
                 matches!(
                     key.as_str(),
                     "layout"
+                        | "feedUnreachable"
                         | "installedSha256"
                         | "staged"
                         | "switching"

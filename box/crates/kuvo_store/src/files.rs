@@ -13,6 +13,31 @@ pub fn is_write_draft(name: &std::ffi::OsStr) -> bool {
 
 pub(crate) use kuvo_os::files::parent;
 
+/// Remove the drafts in `folder` that no write has finished for `age`: what a writer killed
+/// mid-write leaves. A draft is never published, so nothing it held is lost. Returns how many went.
+pub fn sweep_drafts(folder: &Path, age: std::time::Duration) -> io::Result<usize> {
+    let mut removed = 0;
+    for name in list_checked(folder)? {
+        if !is_write_draft(&name) {
+            continue;
+        }
+        let draft = folder.join(&name);
+        let abandoned = fs::symlink_metadata(&draft).is_ok_and(|meta| {
+            meta.is_file()
+                && meta
+                    .modified()
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|elapsed| elapsed >= age)
+        });
+        if abandoned {
+            remove_file_synced(&draft)?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
 pub fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
@@ -118,6 +143,7 @@ pub fn write_secret(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// up: a restart of the box keeps it, a power cut may not.
 pub fn write_atomic_unflushed(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let replaced = (|| {
+        crate::fence::check()?;
         let folder = parent(path)?;
         platform::private_dirs(folder)?;
         let mut temp = tempfile::Builder::new()
@@ -184,6 +210,7 @@ fn publish_prepared(
     prepare: impl FnOnce(&fs::File) -> io::Result<()>,
     generate: impl FnOnce(&mut fs::File) -> io::Result<()>,
 ) -> io::Result<()> {
+    crate::fence::check()?;
     let folder = parent(path)?;
     if let Some(through) = through {
         check_ancestor(folder, through)?;
@@ -225,6 +252,7 @@ fn existing_ancestor(mut folder: &Path) -> io::Result<&Path> {
 }
 
 pub fn replace_synced(from: &Path, to: &Path) -> io::Result<()> {
+    crate::fence::check()?;
     platform::replace(from, to).map_err(|error| at("moving", from, error))?;
     sync_parent(to)?;
     if parent(from)? != parent(to)? {
@@ -286,6 +314,7 @@ pub fn remove_empty_dir_synced(path: &Path) -> io::Result<()> {
 }
 
 fn remove_synced(path: &Path, remove: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    crate::fence::check()?;
     match remove(path) {
         Ok(()) => sync_parent(path),
         // An earlier attempt may have unlinked the name but failed its barrier.
@@ -596,6 +625,7 @@ pub fn write_staged_range(path: &Path, offset: u64, bytes: &[u8]) -> io::Result<
     use std::io::{Seek, SeekFrom};
 
     let write = || {
+        crate::fence::check()?;
         let mut file = open_staged(path)?;
         file.seek(SeekFrom::Start(offset))?;
         file.write_all(bytes)?;
@@ -611,6 +641,7 @@ pub fn append_staged_line(path: &Path, complete_length: u64, line: &[u8]) -> io:
     use std::io::{Seek, SeekFrom};
 
     let write = || {
+        crate::fence::check()?;
         let mut file = open_staged(path)?;
         let length = file.metadata()?.len();
         if length < complete_length {

@@ -8,6 +8,12 @@ try {
     $name = $env:KUVO_TASK_NAME
     $sid = $env:KUVO_TASK_SID
     $program = $env:KUVO_TASK_PROGRAM
+    $arguments = $env:KUVO_TASK_ARGUMENTS
+    $xml = $env:KUVO_TASK_XML
+    function Resolve-Sid($name) {
+        if ($name -match '^S-[0-9-]+$') { return $name }
+        return [Security.Principal.NTAccount]::new($name).Translate([Security.Principal.SecurityIdentifier]).Value
+    }
     $task = $null
     try {
         $task = $folder.GetTask($name)
@@ -16,17 +22,53 @@ try {
     }
     if ($null -ne $task) {
         $current = $task.Definition
-        $principal = $current.Principal.UserId
-        if ($principal -ne $sid) {
-            $principal = [Security.Principal.NTAccount]::new($principal).Translate([Security.Principal.SecurityIdentifier]).Value
-        }
+        $principal = Resolve-Sid $current.Principal.UserId
         if ($principal -ne $sid -or $current.Actions.Count -ne 1 -or
-            $current.Actions.Item(1).Path -ne $program -or $current.Actions.Item(1).Arguments) {
+            $current.Actions.Item(1).Path -ne $program -or [string]$current.Actions.Item(1).Arguments -ne [string]$arguments) {
             throw 'A different program already uses this task name.'
         }
     }
     switch ($env:KUVO_TASK_ACTION) {
+        'rescue-current' {
+            # Return only the normalized operational fields of an owned job.
+            if ($null -eq $task -or $current.Triggers.Count -ne 2 -or
+                $current.Triggers.Item(1).Type -ne 9 -or
+                $current.Triggers.Item(2).Type -ne 2) {
+                [Console]::WriteLine('null')
+                break
+            }
+            $logon = $current.Triggers.Item(1)
+            $calendar = $current.Triggers.Item(2)
+            $logonUser = ''
+            if ($logon.UserId) { $logonUser = Resolve-Sid $logon.UserId }
+            $facts = @{
+                logonUser = $logonUser
+                logonEnabled = [bool]$logon.Enabled
+                calendarEnabled = [bool]$calendar.Enabled
+                daysInterval = [int]$calendar.DaysInterval
+                startBoundary = [string]$calendar.StartBoundary
+                endBoundary = [string]$calendar.EndBoundary
+                interval = [string]$calendar.Repetition.Interval
+                duration = [string]$calendar.Repetition.Duration
+                stopAtDurationEnd = [bool]$calendar.Repetition.StopAtDurationEnd
+                enabled = [bool]$current.Settings.Enabled
+                multipleInstances = [int]$current.Settings.MultipleInstances
+                executionTimeLimit = [string]$current.Settings.ExecutionTimeLimit
+                startWhenAvailable = [bool]$current.Settings.StartWhenAvailable
+                disallowBattery = [bool]$current.Settings.DisallowStartIfOnBatteries
+                stopOnBattery = [bool]$current.Settings.StopIfGoingOnBatteries
+                runLevel = [int]$current.Principal.RunLevel
+                logonType = [int]$current.Principal.LogonType
+            }
+            [Console]::WriteLine(($facts | ConvertTo-Json -Compress))
+        }
         'register' {
+            if ($xml) {
+                $acl = "O:${sid}D:P(A;;GA;;;${sid})(A;;GA;;;SY)"
+                [void]$folder.RegisterTask($name, $xml, 6, $sid, $null, 3, $acl)
+                [Console]::WriteLine('registered')
+                break
+            }
             if ($null -ne $task) { break }
             $definition = $scheduler.NewTask(0)
             $definition.RegistrationInfo.Description = 'Starts Kuvo when you sign in.'

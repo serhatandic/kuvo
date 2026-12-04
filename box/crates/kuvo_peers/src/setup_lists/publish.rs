@@ -354,9 +354,8 @@ async fn publish_round(
         let before = announcements.get(&peer.key);
         // A successfully queued announcement is not a delivery receipt. Ordinary
         // authenticated mail renews reach, not the version facts we last heard.
-        // Ask independently of the outgoing directory digest, and keep telling
-        // a lagging computer the main's signed choice until it has caught up.
-        // The existing minute heartbeat bounds retries without a new timer.
+        // Ask independently of the outgoing directory digest. The existing
+        // heartbeat bounds refreshes without a new timer.
         let stale = known.is_none_or(|entry| {
             entry.received_at.is_none_or(|at| {
                 !(0..ANNOUNCEMENT_REFRESH).contains(&now.saturating_sub(at))
@@ -367,20 +366,7 @@ async fn publish_round(
                 .mail(host.clone(), envelope(json!({"at": now, "ask": "agents"})))
                 .await;
         }
-        let computer = &state["computer"];
-        let main_release = view.roster.main.is_some()
-            && view.roster.here == view.roster.main
-            && (computer["runningManifest"].is_string() || computer["releaseManifest"].is_string());
-        // Use the fleet's signed-pack comparison (including another build
-        // with the same version name), not a second version ordering rule.
-        let behind = main_release
-            && !matches!(view.update.peer_rows.get(&peer.key), Some(FleetRow::UpToDate(_)));
-        let reachable = !view.reach.peer_is_away(
-            &peer_id, known.and_then(|entry| entry.heard), now,
-        );
-        let repeat_release = refresh.heartbeat && reachable && (stale || behind);
         if forced
-            || repeat_release
             || before.is_none_or(|sent| {
                 &sent.digest != announcement_digest
                     || now.saturating_sub(sent.at) >= ANNOUNCEMENT_REFRESH

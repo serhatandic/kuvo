@@ -28,6 +28,30 @@ const targetNames = [
   "aarch64-apple-darwin", "x86_64-apple-darwin",
   "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-pc-windows-gnullvm",
 ];
+// Publishing re-signs the already checked manifest after its packs are
+// uploaded, directly before exposing the feed. The pack bytes do not change.
+if (process.argv[2] === "--schedule") {
+  if (process.argv.length !== 4 || !process.env.KUVO_BOX_SIGNING_KEY) throw new Error("Give the signed manifest and its release signing key.");
+  const signingKey = crypto.createPrivateKey(process.env.KUVO_BOX_SIGNING_KEY);
+  if (signingKey.asymmetricKeyType !== "ed25519") throw new Error("The release key must be Ed25519.");
+  const publicKey = crypto.createPublicKey(signingKey);
+  const signed = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+  const bytes = Buffer.from(signed.manifest, "base64");
+  const raw = publicKey.export({ type: "spki", format: "der" }).subarray(-32);
+  if (!raw.equals(Buffer.from(signed.key, "base64")) ||
+      !crypto.verify(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), publicKey, Buffer.from(signed.signature, "base64"))) {
+    throw new Error("The manifest is not signed by the release key.");
+  }
+  const body = JSON.parse(bytes);
+  if (body.kuvo !== "box/1") throw new Error("That is not a box release.");
+  const published = new Date();
+  body.released = published.toISOString();
+  body.switchAt = new Date(published.getTime() + 15 * 60_000).toISOString();
+  const manifest = Buffer.from(JSON.stringify(body));
+  const signature = crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), manifest]), signingKey);
+  process.stdout.write(JSON.stringify({ manifest: manifest.toString("base64"), signature: signature.toString("base64"), key: raw.toString("base64url") }) + "\n");
+  process.exit(0);
+}
 const [version, pack, url, boxFile, ...options] = process.argv.slice(2);
 if (!version || !pack || !url || !boxFile || !process.env.KUVO_BOX_SIGNING_KEY) {
   console.error("Usage: KUVO_BOX_SIGNING_KEY=<PEM> node scripts/sign-box.mjs <version> <pack> <pack's URL> <box.json|--rust-packs> [--bridge <signed boxes.json>]");
@@ -99,10 +123,13 @@ if (targets.length) {
 // (box/resources/install/kuvo-install reads this with `sed`, on a computer with nothing to parse JSON
 // yet: one line, with `version`, `engine` and `sha256` each named once, and each system's builds
 // as objects of `url` and `integrity`. Keep it so, or change that script with it.)
+const published = new Date();
+const switchAt = new Date(published.getTime() + 15 * 60_000).toISOString();
 const manifest = Buffer.from(JSON.stringify({
   kuvo: "box/1",
   version,
-  released: new Date().toISOString(),
+  released: published.toISOString(),
+  switchAt,
   engine: box.engine,
   ...(layout ? { layout: Number(layout[1]) } : {}),
   linux: box.linux,

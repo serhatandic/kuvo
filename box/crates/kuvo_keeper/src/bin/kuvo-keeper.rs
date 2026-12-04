@@ -1,0 +1,57 @@
+//! A keeper executable independent of the resident and its dependencies.
+
+use std::{env, io, process::ExitCode};
+
+use kuvo_keeper::{Command, SELECTOR};
+use kuvo_os::platform::{Account, Environment, Platform};
+use kuvo_store::home::Home;
+
+fn main() -> ExitCode {
+    if env::args_os().skip(1).eq(["--build-stamp"]) {
+        println!(
+            "{}",
+            option_env!("KUVO_BUILD_COMMIT").unwrap_or("development")
+        );
+        return ExitCode::SUCCESS;
+    }
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("kuvo-keeper: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> io::Result<()> {
+    let env: Environment = env::vars_os().collect();
+    let profile = Account::current()?.home_folder(Platform::current(), &env)?;
+    let root = env
+        .get(std::ffi::OsStr::new("KUVO_HOME"))
+        .map_or_else(|| profile.join(".kuvo-code"), std::path::PathBuf::from);
+    let home = Home::new(root)?;
+    // Unix legacy installations still delegate the release trial to the shell
+    // supervisor. Scheduled rescue additionally respects deliberate stops.
+    let args: Vec<_> = env::args().skip(1).collect();
+    let command = if args == ["keep", "rescue"] {
+        Command::Rescue
+    } else if args == ["keep", "probe"] {
+        Command::Probe
+    } else if args == ["keep", "updates"] {
+        // (How a keeper hands updates to the one it adopted.)
+        Command::Updates
+    } else if home.root().join(SELECTOR).is_file() {
+        Command::Run
+    } else {
+        Command::Updates
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(kuvo_keeper::execute(
+        &home,
+        env,
+        command,
+        std::future::pending(),
+    ))
+}

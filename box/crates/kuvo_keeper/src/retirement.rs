@@ -66,7 +66,7 @@ pub(crate) fn sweep(home: &Home, staged: &Release) -> io::Result<()> {
     let versions = home.root().join("versions");
     let mut retired = Vec::new();
     {
-        let _selection = locks::try_file_lock(&home.run().join(".keeper-selection.lock"))?;
+        let selection = crate::lease::Lease::take(home, crate::lease::SELECTION)?;
         if home.run().join("previous").try_exists()? {
             return Ok(());
         }
@@ -75,6 +75,7 @@ pub(crate) fn sweep(home: &Home, staged: &Release) -> io::Result<()> {
             return Ok(());
         }
         for entry in fs::read_dir(&versions)? {
+            selection.pulse()?;
             let entry = entry?;
             if !entry.file_type()?.is_dir() {
                 continue;
