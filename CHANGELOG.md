@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Adding a web integration retries temporary connection failures and follows the server’s OAuth discovery. If it cannot connect, Add names the computer and server; if the service requires a key instead of an automatic sign-in, Add explains its Authorization header.
+
 - Agents’ help follows the current Computers buttons for adding, handing over the main role and unlinking computers.
 
 - The new-session view no longer has a dotted background, so Settings › Appearance has no Dotted background switch either.

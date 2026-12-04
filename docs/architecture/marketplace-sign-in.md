@@ -86,6 +86,15 @@ Read `GET kuvo/marketplace/apps/:id/duplicates` on returning computers: it
 returns `{duplicates,uncheckedComputers}` even for already installed apps.
 To resolve a duplicate for an installed app, send the same explicit
 replacement decision to `POST kuvo/marketplace/apps/:id/add`. Recheck before retrying a partial replacement.
+A new web add discovers OAuth from the initialize challenge before saving. If the
+provider does not offer dynamic client registration, the request is refused with
+key/header guidance so the user can edit the same form; a configured Authorization
+header bypasses OAuth discovery. The discovery client keeps both IPv4 and IPv6 in
+Happy Eyeballs, preferring IPv4 where the OS has no IPv6 route. Only connection
+failures before an HTTP request is sent are retried within the existing request
+time budget. Connection failures name the computer and host; protocol or sign-in
+errors are reported separately. Agent tool calls retain their ordinary connection
+budget.
 To start the new fleet flow instead of the old local-only OAuth flow, send
 `signInAll:true` in the custom add request and call the start route after add.
 Older clients that supply another computer in a custom web add but expect the
