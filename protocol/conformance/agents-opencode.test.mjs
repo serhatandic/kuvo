@@ -20,7 +20,7 @@ const skip = !pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode (u
 
 describe("OpenCode conversations", { skip }, () => {
   const binary = boxBinary();
-  let root, home, work, model, relay, box, listener, engine, worker;
+  let root, home, work, model, relay, box, listener, engine, worker, nativeVersion;
   const script = [];
 
   before(async () => {
@@ -45,6 +45,7 @@ describe("OpenCode conversations", { skip }, () => {
       fs.chmodSync(path.join(home, "bin", "kuvo-wake"), 0o755);
     }
     const plain = { ...isolatedEnv(root), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
+    nativeVersion = execFileSync(program, ["--version"], { env: plain, cwd: root, encoding: "utf8" }).trim();
     // The Rust box as a released one starts (the reference's engine, as its own start gives it).
     const env = binary.typescript || process.platform === "win32" ? plain : releasedStart(home, plain);
     relay = await localRelay();
@@ -236,7 +237,11 @@ describe("OpenCode conversations", { skip }, () => {
     };
     const roles = async () => {
       const server = JSON.parse(fs.readFileSync(path.join(home,"run/agents/opencode/server.json"),"utf8"));
-      const answer = await request({port:server.port,password:server.password},"GET","api/agent");
+      // On 2.4.4 a cold location's agent inventory is not initialized.
+      // Query the conversation's already initialized location (not the
+      // server's unrelated default workspace).
+      const answer = await request({port:server.port,password:server.password},"GET","api/agent",undefined,
+        {"x-opencode-directory":encodeURIComponent(work)});
       assert.equal(answer.status,200,answer.text);
       return answer.json.data ?? answer.json;
     };
@@ -506,24 +511,49 @@ describe("OpenCode conversations", { skip }, () => {
 
   test("/compact summarizes the conversation with its model, and it goes on after", { timeout: 90000 }, async () => {
     // (Its summary requests, however many it makes, answered as such: the reply to "Go on." is "After.")
-    const answer = messages => ({ text: JSON.stringify(messages.at(-1) ?? "").includes("Go on.") ? "After." : "The summary." });
+    // Both releases validate the summary against their structured template
+    // (packages/core/src/session/compaction.ts). Plain text is rejected.
+    const answer = messages => ({ text: JSON.stringify(messages.at(-1) ?? "").includes("Go on.") ? "After." : "## Objective\n- The summary." });
     script.push({ text: "Before." }, answer, answer, answer, answer);
     const id = await begin();
     await send(id, "Before.");
     await answered(id, "Before.");
+    // The streaming reply is not yet a completed context to summarize.
+    await until(async () => (await messages(id)).at(-1)?.type === "idle",
+      "The first turn did not finish before compaction.", 30000);
     const asked = model.requests.length;
-    await send(id, "/compact");
+    // The app submits /compact as its explicit command endpoint, not
+    // a raw user prompt (2.4.4's prompt route treats that as literal text).
+    const compact = await call("POST", `${await prefix(id)}api/session/${id}/compact`, {});
+    assert.equal(compact.status, 200, compact.text);
     await until(() => model.requests.slice(asked).some(each => JSON.stringify(each.messages).toLowerCase().includes("summar")),
       "Its model was never asked for a summary.", 60000, 200);
+    await until(async () => (await messages(id)).some(row => row.type === "compaction" && row.status === "completed"),
+      "OpenCode did not complete the summary.", 60000, 200);
     await send(id, "Go on.");
     await answered(id, "After.");
   });
 
+  // The 2.4.4 subagent tool (packages/core/src/tool/plugin/subagent.ts)
+  // always runs in the background. Parent and child model requests may arrive
+  // in either order, unlike the foreground default in 2.2.6. Match the actual
+  // requesting conversation and require the real result before the final reply.
+  const childRequest = prompt => messages => messages.some(row =>
+    row.role === "user" && words(row).endsWith(prompt));
+  const childResult = result => messages => messages.some(row =>
+    (row.role === "tool" || row.role === "user" && words(row).startsWith("<background-result"))
+      && words(row).includes(result));
+  const backgroundStarted = messages => messages.some(row => row.role === "tool"
+    && words(row).includes("working in the background"));
+  const stoppedChild = messages => messages.some(row =>
+    row.role === "user" && words(row).startsWith("<background-result")
+      || row.role === "tool" && !words(row).includes("working in the background"));
+
   test("a subagent it starts runs, and its work shows on its step", { timeout: 90000 }, async () => {
     script.push(
       { tools: [{ name: "subagent", args: { agent: "general", description: "Look around", prompt: "Say what you see." } }] },
-      { text: "I see a folder." },
-      { text: "The subagent saw a folder." },
+      { when: childRequest("Say what you see."), text: "I see a folder." },
+      { when: childResult("I see a folder."), text: "The subagent saw a folder." },
     );
     const id = await begin();
     await send(id, "Use a subagent.");
@@ -549,10 +579,10 @@ describe("OpenCode conversations", { skip }, () => {
     const item = made.json.item.id;
     script.push(
       {tools:[{name:"subagent",args:{agent:"general",description:"Update queue",prompt:"Read and update the queue."}}]},
-      {tools:[{name:"kuvo-browser_queue_show",args:{item}}]},
-      {tools:[{name:"kuvo-browser_queue_update",args:{item,note:"From OpenCode child"}}]},
-      {text:"Child finished."},
-      {text:"Parent finished."},
+      {when:childRequest("Read and update the queue."), tools:[{name:"kuvo-browser_queue_show",args:{item}}]},
+      {when:childRequest("Read and update the queue."), tools:[{name:"kuvo-browser_queue_update",args:{item,note:"From OpenCode child"}}]},
+      {when:childRequest("Read and update the queue."),text:"Child finished."},
+      {when:childResult("Child finished."),text:"Parent finished."},
     );
     await send(id,"Delegate queue work.");
     let parentRows, childRows, pending;
@@ -580,7 +610,13 @@ describe("OpenCode conversations", { skip }, () => {
   });
 
   test("Stop reaches an OpenCode child's native turn while its parent can continue",{timeout:120000},async()=>{
-    const before=model.stopped;script.push({tools:[{name:"subagent",args:{agent:"general",description:"Look around",prompt:"Wait here."}}]},{hang:true},{text:"I continued after the child."});
+    const before=model.stopped;
+    script.push(
+      {tools:[{name:"subagent",args:{agent:"general",description:"Look around",prompt:"Wait here."}}]},
+      {when:childRequest("Wait here."),hang:true},
+      {when:stoppedChild,text:"I continued after the child."},
+      {when:backgroundStarted,text:"While the child works."},
+    );
     const id=await begin();
     let ended=false;
     try {
@@ -588,8 +624,19 @@ describe("OpenCode conversations", { skip }, () => {
     let lastList;
     const child=await until(async()=>{const list=await call("GET","kuvo/sessions/list");lastList=list.json;return Object.entries(list.json.sessions??{}).find(([,row])=>row.parent===id&&(binary.typescript||row.running))?.[0];},()=>["The active child was not on the list.",JSON.stringify({at:lastList?.at,pending:lastList?.pending,listed:Object.keys(lastList?.sessions??{}).length,parent:lastList?.sessions?.[id],children:Object.entries(lastList?.sessions??{}).filter(([,row])=>row.parent),modelRequests:model.requests.length,stopped:model.stopped}),box.log()].join("\n"),30000);
     await until(()=>model.requests.some(asked=>asked.tools?.length&&JSON.stringify(asked.messages).includes("Wait here.")),"The child's native request never arrived",30000);
+    if (nativeVersion === "opencode v2.4.4") {
+      await answered(id, "While the child works.");
+      // Wait until OpenCode really ended the parent's first native turn.
+      // The child's own run must still be stoppable through Kuvo.
+      const server = JSON.parse(fs.readFileSync(path.join(home,"run/agents/opencode/server.json"),"utf8"));
+      await until(async () => {
+        const active = (await request(server,"GET","api/session/active")).json?.data;
+        return active?.[child] && !active[id];
+      }, "The parent did not go idle while the child stayed active.", 30000);
+    }
     const listed=await call("GET","kuvo/sessions/list");
     assert.deepEqual(Object.entries(listed.json.sessions).filter(([,row])=>row.parent===id).map(([key])=>key),[child]);
+    if (!binary.typescript) assert.ok(listed.json.sessions[child].running, "The live child was marked ended.");
     const stop=await call("POST",`kuvo/sessions/${child}/stop`);assert.equal(stop.status,200,stop.text);
     await until(()=>model.stopped>before,"The native child's request wasn't interrupted",30000);
     await answered(id,"I continued after the child.");
@@ -609,6 +656,76 @@ describe("OpenCode conversations", { skip }, () => {
     } finally {
       if(!ended) await call("POST",`kuvo/sessions/${id}/stop`,undefined,5000).catch(()=>{});
     }
+  });
+
+  test("Stop on an idle native OpenCode parent stops its background child too", {
+    timeout: 120000, skip: binary.typescript,
+  }, async () => {
+    const stopped = model.stopped;
+    script.push(
+      { tools: [{ name: "subagent", args: { agent: "general", description: "Background work",
+        prompt: "Hold this child.", ...(nativeVersion === "opencode v2.2.6" ? { background: true } : {}) } }] },
+      { when: childRequest("Hold this child."), hang: true },
+      { when: backgroundStarted, text: "Child is still working." },
+    );
+    const id = await begin();
+    await send(id, "Start background work.");
+    try {
+      const rows = await answered(id, "Child is still working.");
+      const child = tools(rows).find(part => part.name === "subagent")?.state?.metadata?.sessionID;
+      assert.ok(child, JSON.stringify(tools(rows)));
+      await until(() => model.requests.some(request => request.tools?.length
+        && childRequest("Hold this child.")(request.messages)), "The child's request never arrived.");
+      const server = JSON.parse(fs.readFileSync(path.join(home, "run/agents/opencode/server.json"), "utf8"));
+      const active = async () => (await request(server, "GET", "api/session/active")).json.data;
+      await until(async () => {
+        const running = await active();
+        return running[child] && !running[id];
+      }, "The native parent did not go idle.", 30000);
+      const stop = await call("POST", `kuvo/sessions/${id}/stop`, {});
+      assert.equal(stop.status, 200, stop.text);
+      await until(() => model.stopped > stopped, "The background child's model request was not stopped.", 30000);
+      await until(async () => (await messages(child)).at(-1)?.outcome === "interrupted"
+        && (await messages(id)).at(-1)?.outcome === "interrupted", "Both conversations did not stop.", 30000);
+      const running = await active();
+      assert.ok(!running[id] && !running[child], JSON.stringify(running));
+    } finally {
+      await call("POST", `kuvo/sessions/${id}/stop`, undefined, 5000).catch(() => {});
+    }
+  });
+
+  test("a follow-up to an OpenCode child keeps both replies in the same child conversation", {
+    timeout: 120000, skip: binary.typescript,
+  }, async () => {
+    const follow = messages => {
+      const report = messages.find(row => (row.role === "tool" || row.role === "user")
+        && words(row).includes("First child reply.") && /sessionID="ses_/.test(words(row)));
+      assert.ok(report, "The parent did not receive its child's reply and native ID.");
+      const child = words(report).match(/sessionID="(ses_[^"]+)"/)?.[1];
+      assert.ok(child, "The parent did not receive its child's native ID.");
+      return { tools: [{ name: "subagent", args: { agent: "general", description: "Follow up",
+        sessionID: child, prompt: "Second child task." } }] };
+    };
+    follow.when = childResult("First child reply.");
+    script.push(
+      { tools: [{ name: "subagent", args: { agent: "general", description: "First task", prompt: "First child task." } }] },
+      { when: childRequest("First child task."), text: "First child reply." },
+      follow,
+      { when: childRequest("Second child task."), text: "Second child reply." },
+      { when: childResult("Second child reply."), text: "Both replies received." },
+    );
+    const id = await begin();
+    await send(id, "Ask one child twice.");
+    const rows = await answered(id, "Both replies received.");
+    const children = tools(rows).filter(part => part.name === "subagent")
+      .map(part => part.state?.metadata?.sessionID);
+    assert.equal(children.length, 2);
+    assert.ok(children[0]);
+    assert.equal(children[1], children[0]);
+    const childRows = await answered(children[0], "Second child reply.");
+    assert.match(said(childRows), /First child reply\./);
+    const listed = (await call("GET", "kuvo/sessions/list")).json.sessions;
+    assert.deepEqual(Object.entries(listed).filter(([, row]) => row.parent === id).map(([key]) => key), [children[0]]);
   });
 
   test("its wake-ups are its own: set by its tools or from the app, and Wake Up Now reaches it", { timeout: 90000 }, async () => {
@@ -674,8 +791,12 @@ describe("OpenCode conversations", { skip }, () => {
     script.push({ text: "Titled." });
     const id = await begin();
     await send(id, "Name this.");
-    const rows = await answered(id, "Titled.");
-    const reply = rows.filter(row => role(row) === "assistant").at(-1);
+    await answered(id, "Titled.");
+    let reply;
+    await until(async () => {
+      reply = (await messages(id)).filter(row => role(row) === "assistant").at(-1);
+      return reply?.info?.time?.completed || reply?.time?.completed;
+    }, "The streamed step did not finish.", 30000);
     const tokens = reply.info?.tokens ?? reply.tokens;
     assert.deepEqual({ input: tokens?.input, output: tokens?.output }, { input: 100, output: 10 }, JSON.stringify(reply).slice(0, 800));
     const at = await prefix(id);

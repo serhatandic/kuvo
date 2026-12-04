@@ -256,6 +256,12 @@ impl Inner {
             delivered: HashSet::new(),
             sent: HashSet::new(),
             submitting: HashSet::new(),
+            admitted: HashSet::new(),
+            background_waiting: HashSet::new(),
+            background_notified: HashSet::new(),
+            background_reports: HashSet::new(),
+            stopping: false,
+            gap_pending: false,
             pending_success: false,
             first: String::new(),
             asks: tokio::task::JoinSet::new(),
@@ -400,6 +406,12 @@ impl Inner {
             delivered,
             sent: under.sent.iter().cloned().collect(),
             submitting: HashSet::new(),
+            admitted: HashSet::new(),
+            background_waiting: HashSet::new(),
+            background_notified: HashSet::new(),
+            background_reports: HashSet::new(),
+            stopping: false,
+            gap_pending: false,
             pending_success: false,
             first: under.first.clone(),
             asks: tokio::task::JoinSet::new(),
@@ -407,10 +419,14 @@ impl Inner {
         };
         self.carried.begun(&under);
         for child in &under.children {
+            let input = rows.iter().flat_map(|row| row["content"].as_array().into_iter().flatten())
+                .find(|part| part["id"] == child.call)
+                .map(|part| part["state"]["input"].clone());
             listener
-                .adopt_child(&child.native, &child.call, true)
+                .adopt_child(&child.native, &child.call, true, input)
                 .await?;
         }
+        listener.restore_background(&rows).await?;
         for event in &mut told {
             listener.link_event(event);
         }
@@ -658,8 +674,9 @@ struct Live {
 enum Control {
     /// Told to stop, and it didn't say it has.
     Stopped,
+    StopRoot(oneshot::Sender<io::Result<()>>),
     Sent(String, oneshot::Sender<()>),
-    Submitted(String),
+    Submitted(String, bool),
     StopChild(String, oneshot::Sender<io::Result<bool>>),
     Freeze {
         ready: oneshot::Sender<()>,
@@ -677,6 +694,27 @@ impl Live {
             message: prompt.id.clone(),
             holder: None,
         }
+    }
+
+    async fn interrupt_native(&self, native: &str) -> io::Result<()> {
+        self.caller
+            .call(
+                Method::POST,
+                &format!("api/session/{native}/interrupt"),
+                None,
+                Some(&self.directory),
+            )
+            .await
+            .map_err(io::Error::from)?;
+        Ok(())
+    }
+
+    async fn cancel_background_report(&self, id: &str) {
+        let _ = self.caller.call(
+            Method::DELETE, &format!("api/session/{}/inbox/{}", self.native, server::encode(id)),
+            None, Some(&self.directory),
+        ).await;
+        let _ = self.interrupt_native(&self.native).await;
     }
 
     async fn submit(&self, prompt: &Prompt) -> Result<Value, server::Failure> {
@@ -789,39 +827,35 @@ impl ActiveTurn for Live {
                 return Ok(Steer::Declined);
             }
             let answer = self.submit(&prompt).await;
-            let _ = self.control.send(Control::Submitted(prompt.id.clone()));
-            match answer {
-                // This POST's exact native input receipt is a durable admission.
-                Ok(answer)
-                    if answer["data"]["id"] == prompt.id
-                        && answer["data"]["sessionID"] == self.native
-                        && answer["data"]["type"] == "user" =>
-                {
-                    Ok(Steer::Accepted)
-                }
+            // This POST's exact native input receipt is a durable admission.
+            let admitted = answer.is_ok_and(|answer| answer["data"]["id"] == prompt.id
+                && answer["data"]["sessionID"] == self.native
+                && answer["data"]["type"] == "user");
+            let _ = self.control.send(Control::Submitted(prompt.id.clone(), admitted));
+            if admitted {
+                Ok(Steer::Accepted)
+            } else {
                 // Neither a lost answer nor a conflict proves whether this ID was accepted.
-                _ => Ok(Steer::InDoubt(self.receipt(&prompt))),
+                Ok(Steer::InDoubt(self.receipt(&prompt)))
             }
         })
     }
 
     fn interrupt(&self) -> AdapterCall<'_, ()> {
         Box::pin(async move {
-            let _ = self
-                .caller
-                .call(
-                    Method::POST,
-                    &format!("api/session/{}/interrupt", self.native),
-                    None,
-                    Some(&self.directory),
-                )
-                .await;
+            // Only the listener knows which native children are still live,
+            // including ones whose parent has already gone native-idle.
+            let (reply, stopped) = oneshot::channel();
+            if self.control.send(Control::StopRoot(reply)).is_err() {
+                return Ok(());
+            }
+            let result = stopped.await.unwrap_or(Ok(()));
             let control = self.control.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(STOP).await;
                 let _ = control.send(Control::Stopped);
             });
-            Ok(())
+            result
         })
     }
 }
@@ -876,10 +910,26 @@ struct Listener {
     delivered: HashSet<String>,
     sent: HashSet<String>,
     submitting: HashSet<String>,
+    /// Exact receipts whose native delivery event must precede the final event.
+    admitted: HashSet<String>,
+    /// Background subagents whose completion has yet to be admitted to the parent.
+    background_waiting: HashSet<String>,
+    background_notified: HashSet<String>,
+    background_reports: HashSet<String>,
+    stopping: bool,
+    gap_pending: bool,
     pending_success: bool,
     first: String,
     asks: tokio::task::JoinSet<()>,
     turn: Arc<Live>,
+}
+
+fn active_id(active: &Value, session: &str) -> Option<bool> {
+    Some(match active {
+        Value::Array(ids) => ids.iter().any(|id| id.as_str() == Some(session)),
+        Value::Object(ids) => ids.get(session).is_some_and(|busy| busy.as_bool() != Some(false)),
+        _ => return None,
+    })
 }
 
 impl Listener {
@@ -911,6 +961,7 @@ impl Listener {
                         }
                     },
                     Err(broadcast::error::RecvError::Lagged(_)) => {
+                        self.gap_pending = true;
                         if let Some(outcome) = self.settled().await {
                             break outcome;
                         }
@@ -920,8 +971,22 @@ impl Listener {
                 // Only while a success may have been followed by another
                 // native run: a delayed response or transient read can clear it.
                 _ = recheck.tick(),
-                    if self.pending_success && self.submitting.is_empty() => {
-                    if self.native_work_pending().await == Some(false) {
+                    if self.gap_pending || self.stopping || self.pending_success && self.submitting.is_empty() => {
+                    if self.gap_pending {
+                        if let Some(outcome) = self.settled().await {
+                            break outcome;
+                        }
+                        continue;
+                    }
+                    if self.stopping {
+                        if self.stop_settled().await {
+                            break Outcome::Interrupted;
+                        }
+                        // A failed native interrupt must not abandon an active
+                        // child or leave the root's completion turn running.
+                        let _ = self.stop_root().await;
+                    } else if self.background_waiting.is_empty()
+                        && !self.awaiting_delivery().await && self.native_work_pending().await == Some(false) {
                         break Outcome::Succeeded;
                     }
                 },
@@ -932,10 +997,14 @@ impl Listener {
                         self.submitting.insert(id);
                         let _ = ready.send(());
                     }
-                    Some(Control::Submitted(id)) => {
+                    Some(Control::Submitted(id, admitted)) => {
                         self.submitting.remove(&id);
+                        if admitted {
+                            self.admitted.insert(id);
+                        }
                     }
                     Some(Control::StopChild(id, reply)) => { let _ = reply.send(self.stop_child(&id).await); }
+                    Some(Control::StopRoot(reply)) => { let _ = reply.send(self.stop_root().await); }
                     Some(Control::Freeze { ready, decided, done }) => {
                         let _ = ready.send(());
                         if decided.await.unwrap_or(false) {
@@ -945,6 +1014,12 @@ impl Listener {
                             // Keep the old root sink open until the resident goes. The new owner replays the native records.
                             std::future::pending::<()>().await;
                         } else { let _ = done.send(Ok(())); }
+                    }
+                    Some(Control::Stopped) if self.stopping && !self.children.is_empty() => {
+                        if self.stop_settled().await {
+                            break Outcome::Interrupted;
+                        }
+                        let _ = self.stop_root().await;
                     }
                     Some(Control::Stopped) | None => break Outcome::Interrupted,
                 },
@@ -959,7 +1034,10 @@ impl Listener {
         match event.kind {
             Kind::Exited if data["intentional"] == true => return Ok(Some(Outcome::Interrupted)),
             Kind::Exited => return Ok(Some(Outcome::AgentExited(None))),
-            Kind::Reconnected => return Ok(self.settled().await),
+            Kind::Reconnected => {
+                self.gap_pending = true;
+                return Ok(self.settled().await);
+            }
             _ => {}
         }
         let session = data["sessionID"]
@@ -999,10 +1077,28 @@ impl Listener {
             _ => {}
         }
         if child {
+            if self.stopping && event.kind == Kind::ExecutionStarted {
+                let _ = self.turn.interrupt_native(session).await;
+            }
             self.child(session, event).await?;
             return Ok(None);
         }
         if !ours {
+            return Ok(None);
+        }
+        if event.kind == Kind::InboxEnqueued && data["item"]["type"] == "synthetic" {
+            if let Some(id) = data["inboxID"].as_str() {
+                self.background_notification(id, &data["item"]["payload"]["metadata"], false);
+                if self.stopping && self.sent.contains(id) {
+                    // Its completion can wake an otherwise idle root. Cancel
+                    // the pending report, or stop the run if it was promoted.
+                    self.turn.cancel_background_report(id).await;
+                }
+            }
+            return Ok(None);
+        }
+        if self.stopping && event.kind == Kind::ExecutionStarted {
+            let _ = self.turn.interrupt_native(&self.native).await;
             return Ok(None);
         }
         if event.kind == Kind::InboxDelivered
@@ -1015,6 +1111,12 @@ impl Listener {
             return Ok(None);
         }
         if let Some(ended) = Ended::of(event.kind, data) {
+            if self.stopping {
+                if self.stop_settled().await {
+                    return Ok(Some(Outcome::Interrupted));
+                }
+                return Ok(None);
+            }
             // A new input can have started another run just as this one ended.
             // An anticipated POST is not itself evidence that any work remains.
             if matches!(ended, Ended::Succeeded) && self.defer_success().await {
@@ -1030,11 +1132,34 @@ impl Listener {
             event.kind,
             Kind::ToolProgress | Kind::ToolSucceeded | Kind::ToolFailed
         ) && let Some(native) = data["metadata"]["sessionID"].as_str()
-            && let Some(pending) = self.pending_children.remove(native)
         {
             let call = data["id"].as_str().unwrap_or("");
-            self.adopt_child(native, call, matches!(pending, PendingChild::NeedsReplay))
-                .await?;
+            let pending = self.pending_children.remove(native);
+            // A follow-up names an existing child, so there is no session.created
+            // event. The tool input is the explicit link to that native child.
+            let input = self.projection_input(call);
+            let known = pending.is_some() || self.children.contains_key(native);
+            let own = if !known && input["sessionID"] == native && self.projection.is_subagent(call) {
+                self.turn.caller.call(
+                    Method::GET, &format!("api/session/{}", server::encode(native)),
+                    None, Some(&self.turn.directory),
+                ).await.is_ok_and(|info| info["data"]["parentID"] == self.native)
+            } else {
+                false
+            };
+            if known || own
+            {
+                self.adopt_child(native, call, matches!(pending, Some(PendingChild::NeedsReplay)), Some(input))
+                    .await?;
+            }
+        }
+        // In 2.4.4 the subagent tool always returns immediately. OpenCode
+        // can go idle on the parent while its child runs, then starts another
+        // native turn for the child's synthetic completion message.
+        if event.kind == Kind::ToolSucceeded && data["metadata"]["status"] == "running"
+            && let Some(native) = data["metadata"]["sessionID"].as_str()
+        {
+            self.background_started(native);
         }
         if event.kind == Kind::StepStarted {
             self.pending_success = false;
@@ -1070,18 +1195,51 @@ impl Listener {
         else {
             return Ok(false);
         };
-        self.turn
-            .caller
-            .call(
-                Method::POST,
-                &format!("api/session/{native}/interrupt"),
-                None,
-                Some(&self.turn.directory),
-            )
-            .await
-            .map_err(io::Error::from)?;
+        self.turn.interrupt_native(native).await?;
         Ok(true)
     }
+
+    async fn stop_root(&mut self) -> io::Result<()> {
+        self.stopping = true;
+        let mut result = Ok(());
+        for (native, child) in &self.children {
+            if child.run.is_some() && let Err(error) = self.turn.interrupt_native(native).await {
+                result = Err(error);
+            }
+        }
+        if let Err(error) = self.turn.interrupt_native(&self.native).await {
+            result = Err(error);
+        }
+        result
+    }
+
+    async fn stop_settled(&mut self) -> bool {
+        if !self.background_waiting.is_empty()
+            || self.children.values().any(|child| child.run.is_some())
+        {
+            return false;
+        }
+        // A background completion must not still have a native wake in the
+        // inbox. Ordinary accepted user inputs, unlike these automatic
+        // reports, are not discarded merely because the user pressed Stop.
+        if !self.background_reports.is_empty() {
+            let Ok(inbox) = self.turn.caller.call(
+                Method::GET, &format!("api/session/{}/inbox", self.native),
+                None, Some(&self.turn.directory),
+            ).await else { return false };
+            let Some(rows) = inbox["data"].as_array() else { return false };
+            let pending: Vec<_> = rows.iter().filter_map(|row| row["id"].as_str())
+                .filter(|id| self.background_reports.contains(*id)).collect();
+            if !pending.is_empty() {
+                for id in pending {
+                    self.turn.cancel_background_report(id).await;
+                }
+                return false;
+            }
+        }
+        self.native_busy().await == Some(false)
+    }
+
 
     async fn detach_children(&mut self) -> io::Result<()> {
         let mut result = Ok(());
@@ -1104,11 +1262,26 @@ impl Listener {
     }
 
     /// A subagent's session: its own conversation, from the step that started it.
-    async fn adopt_child(&mut self, native: &str, call: &str, replay: bool) -> io::Result<()> {
-        if self.children.contains_key(native) {
+    async fn adopt_child(&mut self, native: &str, call: &str, replay: bool, input: Option<Value>) -> io::Result<()> {
+        let input = input.unwrap_or_else(|| self.projection_input(call));
+        let background = input["background"] == true;
+        if let Some(child) = self.children.get_mut(native) {
+            if child.call == call {
+                return Ok(());
+            }
+            // A new call to a previously finished child starts its next
+            // portable turn. Steering a still-running child keeps that turn.
+            if child.run.is_none() {
+                let logical = crate::subagent::continued_turn(&child.id, &self.first, call);
+                let turn = self.sink.resume_subagent(&child.id, logical, background).await?;
+                child.run = Some(ChildRun { turn, projection: Projection::default() });
+            }
+            child.call = call.into();
+            self.background_notified.remove(native);
+            self.carried.child(&self.session, native, call);
             return Ok(());
         }
-        let input = self.projection_input(call);
+        let continued = input["sessionID"] == native;
         let task = Task {
             native_id: Some(native.to_owned()),
             requested_model: None,
@@ -1120,10 +1293,22 @@ impl Listener {
             prompt: input["prompt"].as_str().map(str::to_owned),
             agent: input["agent"].as_str().map(str::to_owned),
             model: self.model.clone(),
-            background: false,
+            background,
             messages: Messages::unavailable(),
         };
-        let turn = self.sink.subagent(task).await?;
+        let turn = if continued {
+            // On a resident switch the previous round's writer may have
+            // detached with no final outcome yet. Reopen its continued ID,
+            // never the original child's first turn.
+            let logical = crate::subagent::continued_turn(native, &self.first, call);
+            match self.sink.resume_subagent(native, logical, background).await {
+                Ok(turn) => turn,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => self.sink.subagent(task).await?,
+                Err(error) => return Err(error),
+            }
+        } else {
+            self.sink.subagent(task).await?
+        };
         let id = turn.id().to_owned();
         let mut run = turn.running_turn().is_some().then(|| ChildRun {
             turn,
@@ -1143,9 +1328,12 @@ impl Listener {
                 .await
                 .map_err(io::Error::from)?;
             let rows = read["data"].as_array().cloned().unwrap_or_default();
-            if let Some(first) = rows
-                .iter()
-                .find(|row| row["type"] == "user")
+            let first = if continued {
+                rows.iter().rfind(|row| row["type"] == "user")
+            } else {
+                rows.iter().find(|row| row["type"] == "user")
+            };
+            if let Some(first) = first
                 .and_then(|row| row["id"].as_str())
             {
                 let (events, ended) = child.projection.replay(&rows, first);
@@ -1198,12 +1386,174 @@ impl Listener {
         Ok(())
     }
 
+    fn background_started(&mut self, native: &str) {
+        if let Some(child) = self.children.get(native) {
+            if let Some(run) = &child.run {
+                run.turn.in_background(true);
+            }
+            if !self.background_notified.contains(native) {
+                self.background_waiting.insert(native.to_owned());
+            }
+        }
+    }
+
+    fn background_notification(&mut self, id: &str, metadata: &Value, delivered: bool) {
+        if metadata["source"] != "subagent" {
+            return;
+        }
+        let Some(native) = metadata["childID"].as_str() else { return };
+        if !self.children.contains_key(native) && !self.pending_children.contains_key(native) {
+            return;
+        }
+        self.background_notified.insert(native.to_owned());
+        self.background_waiting.remove(native);
+        self.background_reports.insert(id.to_owned());
+        if self.sent.insert(id.to_owned()) {
+            self.carried.sent(&self.session, id);
+        }
+        self.admitted.insert(id.to_owned());
+        if delivered {
+            self.delivered.insert(id.to_owned());
+        }
+    }
+
+    /// Reconstruct background work at a resident switch from OpenCode's own
+    /// transcript and admitted inbox, not from a version-specific assumption.
+    async fn restore_background(&mut self, rows: &[Value]) -> io::Result<()> {
+        // Only the latest call of each child is current. A previous completed
+        // round may have used the same native session ID.
+        let start = rows.iter().position(|row| row["id"] == self.first);
+        let rows = &rows[start.unwrap_or(0)..];
+        let mut latest = HashMap::new();
+        for (at, row) in rows.iter().enumerate() {
+            for part in row["content"].as_array().into_iter().flatten() {
+                if part["type"] == "tool" && part["name"] == "subagent"
+                    && let Some(native) = part["state"]["metadata"]["sessionID"].as_str()
+                    && let Some(call) = part["id"].as_str()
+                    && (start.is_some() || self.children.contains_key(native))
+                {
+                    latest.insert(native, (at, call, &part["state"]));
+                }
+            }
+        }
+        for (native, (at, call, state)) in latest {
+            // A feed gap may have hidden both session.created and tool.progress.
+            if !self.children.contains_key(native) {
+                let info = self.turn.caller.call(
+                    Method::GET, &format!("api/session/{}", server::encode(native)),
+                    None, Some(&self.turn.directory),
+                ).await.map_err(io::Error::from)?;
+                if info["data"]["parentID"] != self.native {
+                    continue;
+                }
+            }
+            self.adopt_child(native, call, true, Some(state["input"].clone())).await?;
+            if state["status"] == "completed" && state["metadata"]["status"] == "running" {
+                self.background_started(native);
+            }
+            for row in &rows[at..] {
+                if row["type"] == "synthetic" && row["metadata"]["childID"] == native
+                    && let Some(id) = row["id"].as_str()
+                {
+                    self.background_notification(id, &row["metadata"], true);
+                }
+            }
+        }
+        if !self.children.is_empty() {
+            let inbox = self.turn.caller.call(
+                Method::GET, &format!("api/session/{}/inbox", self.native),
+                None, Some(&self.turn.directory),
+            ).await.map_err(io::Error::from)?;
+            for row in inbox["data"].as_array().into_iter().flatten() {
+                if row["type"] == "synthetic" && let Some(id) = row["id"].as_str() {
+                    self.background_notification(id, &row["payload"]["metadata"], false);
+                    if self.stopping && self.sent.contains(id) {
+                        self.turn.cancel_background_report(id).await;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Called only after an actual feed gap. On a healthy feed, a snapshot
+    /// ahead of the listener is not permission to skip pending events.
+    async fn reconcile_after_gap(&mut self) -> io::Result<()> {
+        let read = self.turn.caller.call(
+            Method::GET, &format!("api/session/{}/message?limit=200&order=desc", self.native),
+            None, Some(&self.turn.directory),
+        ).await.map_err(io::Error::from)?;
+        let mut rows = read["data"].as_array().cloned().unwrap_or_default();
+        rows.reverse();
+        for row in &rows {
+            if let Some(id) = row["id"].as_str() && self.sent.contains(id) {
+                self.delivered.insert(id.to_owned());
+            }
+        }
+        self.restore_background(&rows).await?;
+        let active = self.turn.caller.call(Method::GET, "api/session/active", None, None)
+            .await.map_err(io::Error::from)?;
+        for (native, child) in &mut self.children {
+            if active_id(&active["data"], native) != Some(false) || child.run.is_none() {
+                continue;
+            }
+            let read = self.turn.caller.call(
+                Method::GET, &format!("api/session/{}/message?limit=1&order=desc", server::encode(native)),
+                None, Some(&self.turn.directory),
+            ).await.map_err(io::Error::from)?;
+            let Some(row) = read["data"].as_array().and_then(|rows| rows.first())
+                .filter(|row| row["type"] == "idle") else { continue };
+            let ended = match row["outcome"].as_str() {
+                Some("interrupted") => Ended::Interrupted,
+                Some("failed") => Ended::Failed(TurnError {
+                    kind: "engine".into(), message: "OpenCode stopped with an error.".into(),
+                    status: None, limit: None,
+                }),
+                _ => Ended::Succeeded,
+            };
+            if let Some(mut run) = child.run.take() {
+                run.turn.event(TurnEvent::Notice("Some agent output could not be replayed after reconnecting.".into())).await?;
+                for event in run.projection.end(&ended) {
+                    run.turn.event(event).await?;
+                }
+                run.turn.finish(ended.outcome(None)).await?;
+            }
+        }
+        Ok(())
+    }
+
     async fn defer_success(&mut self) -> bool {
         let waiting = self.sent.iter().any(|id| !self.delivered.contains(id));
-        if !self.submitting.is_empty() || waiting && self.native_work_pending().await != Some(false)
+        if !self.background_waiting.is_empty()
+            || !self.submitting.is_empty() || self.awaiting_delivery().await
+            || waiting && self.native_work_pending().await != Some(false)
         {
             self.pending_success = true;
             return true;
+        }
+        false
+    }
+
+    /// A successful turn may be followed by a second complete native turn
+    /// before our listener even reads the first success event. Native inactivity
+    /// cannot end the portable turn while the delivery/step events of an
+    /// admitted steer are still ahead of us in the feed.
+    async fn awaiting_delivery(&mut self) -> bool {
+        let waiting: Vec<_> = self.sent.iter()
+            .filter(|id| *id != &self.first && !self.delivered.contains(*id))
+            .cloned().collect();
+        for id in waiting {
+            if self.admitted.contains(&id) {
+                return true;
+            }
+            let receipt = SteerReceipt {
+                thread: self.native.clone(), turn: self.first.clone(),
+                message: id.clone(), holder: None,
+            };
+            if confirmed(&self.turn.caller, &self.turn.directory, &receipt).await {
+                self.admitted.insert(id);
+                return true;
+            }
         }
         false
     }
@@ -1242,19 +1592,24 @@ impl Listener {
             .call(Method::GET, "api/session/active", None, None)
             .await
             .ok()?;
-        let busy = match &active["data"] {
-            Value::Array(ids) => ids.iter().any(|id| id.as_str() == Some(&self.native)),
-            Value::Object(ids) => ids
-                .get(&self.native)
-                .is_some_and(|busy| busy.as_bool() != Some(false)),
-            _ => return None,
-        };
-        Some(busy)
+        active_id(&active["data"], &self.native)
     }
 
     /// After its feed dropped: whether the turn ended meanwhile, as its session says.
     async fn settled(&mut self) -> Option<Outcome> {
-        if !self.submitting.is_empty() || self.native_busy().await != Some(false) {
+        if self.reconcile_after_gap().await.is_err() {
+            return None;
+        }
+        // The child's run may have ended but its synthetic report is not
+        // durable yet. Keep reconciling this known gap until it is accounted for.
+        self.gap_pending = !self.background_waiting.is_empty()
+            && !self.children.values().any(|child| child.run.is_some());
+        if self.stopping {
+            return self.stop_settled().await.then_some(Outcome::Interrupted);
+        }
+        if !self.background_waiting.is_empty()
+            || self.children.values().any(|child| child.run.is_some())
+            || !self.submitting.is_empty() || self.native_busy().await != Some(false) {
             return None;
         }
         let info = self
@@ -1690,6 +2045,12 @@ mod tests {
             delivered: HashSet::new(),
             sent: HashSet::new(),
             submitting: HashSet::new(),
+            admitted: HashSet::new(),
+            background_waiting: HashSet::new(),
+            background_notified: HashSet::new(),
+            background_reports: HashSet::new(),
+            stopping: false,
+            gap_pending: false,
             pending_success: false,
             first: String::new(),
             asks: tokio::task::JoinSet::new(),

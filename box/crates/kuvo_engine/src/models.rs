@@ -240,6 +240,22 @@ impl Catalog {
                 api::segment(directory).parse().ok()?,
             );
         }
+        // Since OpenCode 2.4.4, a cold Location activates its plugins in the
+        // background. An early model response can omit configured providers
+        // (even while the free default is present). The plugin inventory is
+        // published after activation, so wait for it before reading this folder.
+        tokio::time::timeout(CATALOG_WAIT, async {
+            loop {
+                match lease.get_data::<Vec<Value>>("api/plugin", &headers, CATALOG_WAIT).await {
+                    Ok(rows) if !rows.is_empty() => return Some(()),
+                    Ok(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+                    // Older servers without the inventory endpoint loaded their
+                    // models as part of initializing the Location.
+                    Err(error) if error.status() == Some(StatusCode::NOT_FOUND) => return Some(()),
+                    Err(_) => return None,
+                }
+            }
+        }).await.ok()??;
         let (providers, models, accounts, fallback) = tokio::join!(
             lease.get_data::<Vec<Value>>("api/provider", &headers, CATALOG_WAIT),
             lease.get_data::<Vec<Value>>("api/model", &headers, CATALOG_WAIT),

@@ -1,9 +1,6 @@
-// OpenCode conversations made before OpenCode was a coding agent here: a home where the reference
-// box made one on its engine (the pinned OpenCode, a labelled stand-in model), then the box under
-// test on a copy of that home. The Rust box lists it from OpenCode's database without starting
-// OpenCode, reads it from OpenCode's export the first time it's opened, and continues it on the
-// OpenCode agent; the reference does all three on its engine. The app must see the same.
-import { releasedFixture } from "./released-pack.mjs";
+// OpenCode conversations made before its adapter opened them: the real native server creates
+// two turns in a private home using a labelled stand-in model. Kuvo lists the native database
+// without starting OpenCode, opens its full export, then continues the same native conversation.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -15,12 +12,11 @@ import { boxBinary, isolatedEnv, launch, localRelay, privateHome, request, scrat
 import { STAND_IN, standInModel, standInSettings } from "./opencode-model.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
-const reference = process.env.KUVO_CONFORMANCE_REFERENCE ?? releasedFixture("kuvo-link.js");
 const version = "2.2.6";
 const headers = { "x-kuvo-from": "app" };
 const skip = (!pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode (used in place).")
-  || (!fs.existsSync(reference) && "Set KUVO_CONFORMANCE_BRIDGE to a stored release: it makes the home.")
-  || (process.platform === "win32" && "The reference makes the home, and it doesn't run on Windows.");
+  || (boxBinary().typescript && "Native history is tested on the Rust box.")
+  || (process.platform === "win32" && "The process assertion uses Unix ps.");
 
 // (The engine's rows are `{ info, parts }`, the agents' `{ type, content }`: the app reads both.)
 const role = row => row.info?.role ?? row.role ?? row.type;
@@ -36,7 +32,7 @@ describe("OpenCode conversations from before", { skip }, () => {
   let id, earlier;
   const script = [];
 
-  /** OpenCode's server on `at`, as the reference's box runs it. */
+  /** OpenCode's native server on scratch `at`, without any Kuvo conversation store. */
   async function engineOn(at) {
     const reserve = net.createServer();
     await new Promise(resolve => reserve.listen(0, "127.0.0.1", resolve));
@@ -45,18 +41,12 @@ describe("OpenCode conversations from before", { skip }, () => {
     const password = "scratch-engine";
     const dirs = Object.fromEntries(["data", "config", "state", "cache"].map(sub => [`XDG_${sub.toUpperCase()}_HOME`, path.join(at, sub)]));
     for (const folder of [...Object.values(dirs), path.join(at, "workspace")]) fs.mkdirSync(folder, { recursive: true });
-    const worker = launch(path.join(at, "engine", version, "opencode"), ["serve", "--port", String(port), "--hostname", "127.0.0.1"],
+    engine = launch(path.join(at, "engine", version, "opencode"), ["serve", "--port", String(port), "--hostname", "127.0.0.1"],
       { ...env, ...dirs, OPENCODE_PASSWORD: password, OPENCODE_SERVER_PASSWORD: password }, path.join(at, "workspace"));
-    await until(async () => (await request({ port, password }, "GET", "api/session?limit=1").catch(() => null))?.status === 200, "The reference's engine", 30000);
-    write(path.join(at, "run", "engine.json"), JSON.stringify({ port, password, pid: worker.child.pid, version }));
-    return worker;
-  }
-
-  /** `which` box on `at`, with an engine for the reference. */
-  async function serve(which, at) {
-    const worker = which.typescript ? await engineOn(at) : null;
-    const started = startBox({ binary: which, home: at, env, relay });
-    return { box: started, listener: await started.ready(), worker };
+    const record = { port, password };
+    await until(async () => (await request(record, "GET", "api/session?limit=1").catch(() => null))?.status === 200,
+      "The native engine did not start.", 30000);
+    return record;
   }
 
   const call = (method, route, body, timeout = 30000) => request(listener, method, route, body, headers, timeout);
@@ -108,25 +98,36 @@ describe("OpenCode conversations from before", { skip }, () => {
     env = { ...isolatedEnv(root), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
     relay = await localRelay();
 
-    // The reference makes the conversation on its engine: two turns.
-    ({ box, listener, worker: engine } = await serve(boxBinary(reference), made));
-    const started = await call("POST", "kuvo/sessions", { folder: work, model: STAND_IN });
+    // Make the historical conversation through the actual native API, so
+    // both releases create their own database (without importing it into Kuvo).
+    const record = await engineOn(made);
+    const native = (method, route, body) => request(record, method, route, body,
+      { "x-opencode-directory": encodeURIComponent(work) });
+    const started = await native("POST", "api/session",
+      { title: "Saved history fixture", location: { directory: work }, agent: "build", model: STAND_IN });
     assert.equal(started.status, 200, started.text);
-    id = started.json.info?.id ?? started.json.id;
+    id = started.json.data?.id;
+    assert.match(id, /^ses_/);
     script.push({ text: "First answer." }, { text: "Second answer." });
-    await send(id, "First message.");
-    await answered(id, "First answer.");
-    await send(id, "Second message.");
-    earlier = await answered(id, "Second answer.");
-    await until(async () => !JSON.stringify((await call("GET", "kuvo/sessions/list")).json).includes('"running":true'), "its turn ended", 30000);
-    await box.stop();
+    for (const [label, words, reply] of [["first", "First message.", "First answer."],
+      ["second", "Second message.", "Second answer."]]) {
+      const sent = await native("POST", `api/session/${id}/prompt`, { id: `msg_history_${label}`, text: words, delivery: "steer" });
+      assert.equal(sent.status, 200, sent.text);
+      await until(async () => {
+        const read = await native("GET", `api/session/${id}/message?limit=50&order=asc`);
+        assert.equal(read.status, 200, read.text);
+        earlier = read.json.data;
+        return earlier.at(-1)?.type === "idle" && earlier.at(-1).outcome === "succeeded"
+          && text(earlier, "assistant").includes(reply);
+      }, `Native history never completed the ${label} turn.`, 30000);
+    }
     await engine.stop();
     engine = null;
-    fs.rmSync(path.join(made, "run", "engine.json"), { force: true });
 
     // The box under test on a copy of that home.
     fs.cpSync(made, home, { recursive: true, verbatimSymlinks: true });
-    ({ box, listener, worker: engine } = await serve(binary, home));
+    box = startBox({ binary, home, env, relay });
+    listener = await box.ready();
   });
 
   after(async () => {
@@ -140,7 +141,7 @@ describe("OpenCode conversations from before", { skip }, () => {
 
   test("it's listed with its title, and listing starts no OpenCode", { timeout: 60000 }, async () => {
     let list;
-    await until(async () => JSON.stringify((list = await call("GET", "kuvo/sessions/list")).json).includes(id),
+    await until(async () => (list = await call("GET", "kuvo/sessions/list")).json?.sessions?.[id]?.title === "Saved history fixture",
       () => `It isn't listed: ${list?.text?.slice(0, 1500)}`, 30000, 250);
     if (!binary.typescript) {
       assert.deepEqual(openCodeOn(home), [], "Listing started OpenCode.");

@@ -360,7 +360,7 @@ async fn text_of(engine: &Engine, place: Place<'_>, session: &Value) -> Option<K
     let file = engine.home.join("search").join(format!("{name}.json"));
     let revision = updated(session);
     if let Some(kept) = disk::read::<Kept>(&file).await.ok().flatten()
-        && kept.version == 2
+        && kept.version == 3
         && kept.updated == revision
     {
         return Some(kept);
@@ -368,7 +368,7 @@ async fn text_of(engine: &Engine, place: Place<'_>, session: &Value) -> Option<K
     let messages = place.messages(engine, id).await?;
     let text = search_text(&messages, session);
     let kept = Kept {
-        version: 2,
+        version: 3,
         updated: revision,
         folded: fold(&text),
         text,
