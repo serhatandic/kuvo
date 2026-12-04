@@ -17,14 +17,13 @@
 pub(super) mod files;
 pub(super) mod waiting;
 
-use super::store::{Error, Store};
+use super::store::{Error, Item, Store};
 use files::{MainMark, Mark, Row};
 use kuvo_peers::{directory::ComputerKey, relay::RelayHandle, setup_lists::Reader};
 use kuvo_setup::SetupHandle;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
-    hash::{Hash, Hasher},
     io,
     sync::Arc,
     time::Duration,
@@ -44,6 +43,9 @@ const SETTLING: Duration = Duration::from_secs(8);
 const SAYING: i64 = 60_000;
 /// How long a member waits for an answer before asking the main again.
 const ASKING_AGAIN: Duration = Duration::from_secs(10);
+/// A large snapshot may still be arriving when a member repeats its ask.
+/// Do not queue another whole snapshot for the same base immediately.
+const OFFER_AGAIN: Duration = Duration::from_secs(30);
 /// A page of the whole queue, in mail.
 const PAGE_BYTES: usize = 2_500_000;
 /// Changes the main keeps to send a member that missed a few.
@@ -71,11 +73,16 @@ struct Delta {
 #[derive(Default)]
 struct MainSide {
     /// The term this side counts in, once primed.
+    setup: String,
     term: u64,
     seq: u64,
     /// Each item as last sent: its hash.
-    sent: HashMap<String, u64>,
+    sent: HashMap<String, String>,
+    // The store shares the parsed rows until the files change. An unchanged
+    // exchange round need not hash or clone the whole queue.
+    items: Option<Arc<Vec<Item>>>,
     history: VecDeque<Delta>,
+    full_offers: HashMap<ComputerKey, ((u64, u64), Instant)>,
     said: i64,
     /// The members online when it last said where it stands: one that comes online is told at once.
     heard: HashSet<ComputerKey>,
@@ -134,11 +141,14 @@ struct Inner {
     held: watch::Sender<HashMap<ComputerKey, (u64, u64)>>,
 }
 
-fn hash(row: &Row) -> u64 {
-    let mut hasher = std::hash::DefaultHasher::new();
-    row.owner.hash(&mut hasher);
-    row.item.to_string().hash(&mut hasher);
-    hasher.finish()
+fn hash(owner: &str, item: &impl serde::Serialize) -> String {
+    // A stable fingerprint, unlike DefaultHasher, even across new builds.
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(owner.as_bytes());
+    hasher.update([0]);
+    hasher.update(serde_json::to_vec(item).expect("serializing a saved JSON item"));
+    kuvo_wire::keys::encode(&hasher.finalize())
 }
 
 fn rows_of(value: &Value) -> Result<Vec<Row>, Error> {
@@ -185,13 +195,13 @@ impl Copies {
     /// The main, where writes go from here: a member whose main keeps the queue (it says so, or
     /// this computer holds a copy of it). None: write here, as before.
     pub fn main_for_writes(&self) -> Option<(ComputerKey, Value)> {
-        let Role::Member { main, .. } = self.role() else {
+        let Role::Member { main, setup } = self.role() else {
             return None;
         };
         let view = self.0.peers.view();
         let keeps = view.advertises(&main, FEATURE)
             || files::read_mark(&self.0.store)
-                .is_some_and(|mark| mark.main == kuvo_wire::keys::encode(&main));
+                .is_some_and(|mark| mark.setup == setup && mark.main == kuvo_wire::keys::encode(&main));
         if !keeps {
             return None;
         }
@@ -222,6 +232,9 @@ impl Copies {
             return None;
         }
         let here = self.0.peers.view().roster.name.clone();
+        if files::read_main(&self.0.store).is_some_and(|mark| mark.setup == setup && mark.term == term && mark.ready) {
+            return Some(format!("{here} is still recovering the Work Queue. Try again in a moment."));
+        }
         Some(format!(
             "{here} has just become the main computer and is catching up on the Work Queue. Try again in a moment."
         ))
@@ -312,6 +325,7 @@ impl Copies {
                 let every = now.saturating_sub(main.said) >= SAYING;
                 // (One gone offline is told again when it's back.)
                 main.heard.retain(|key| online.iter().any(|(each, _)| each == key));
+                main.full_offers.retain(|key, _| online.iter().any(|(each, _)| each == key));
                 let told: Vec<_> = online
                     .into_iter()
                     .filter(|(key, _)| every || !main.heard.contains(key))
@@ -386,46 +400,61 @@ impl Copies {
         if self.role() != (Role::Main { setup: setup.into(), term }) || !self.ready(setup, term) {
             return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
         }
-        if main.term != term {
-            // (Primed from what's kept: its count goes on past any change it may not have sent, so
-            // each member asks for the whole of it once.)
-            let mark = self.blocking(files::checked_main).await?;
-            let seq = mark.map_or(0, |mark| mark.seq) + 1;
-            let rows = self.blocking(files::kept_rows).await?;
-            let mark = MainMark { setup: setup.into(), term, seq, ready: true };
-            self.blocking(move |store| files::write_main(store, &mark)).await?;
-            *main = MainSide {
-                term,
-                seq,
-                sent: rows.iter().filter_map(|row| Some((row.id()?.to_owned(), hash(row)))).collect(),
-                ..MainSide::default()
-            };
-            drop(guard);
-            let at = json!({"copyAt":{"setup":setup,"term":term,"seq":seq}});
-            for (_, host) in self.online() {
-                self.send(host, at.clone()).await;
+        if main.term != term || main.setup != setup {
+            let (mark, counted) = self.blocking(|store| {
+                let mark = files::checked_main(store)?;
+                let counted = mark.as_ref().and_then(|mark| files::counted_digests(store, mark));
+                Ok((mark, counted))
+            }).await?;
+            let mark = mark.filter(|mark| mark.setup == setup && mark.term == term);
+            let seq = mark.as_ref().map_or(0, |mark| mark.seq);
+            if let Some(sent) = mark.and(counted) {
+                // A restart is not a change of authority. Resume counting
+                // from the last durable position and publish any writes
+                // that happened before the previous process could count them.
+                *main = MainSide { setup: setup.into(), term, seq, sent, ..MainSide::default() };
+            } else {
+                // The old format has no counted fingerprints; renew its copy
+                // once without claiming to know which rows changed.
+                let seq = seq + 1;
+                let items = self.blocking(Store::shared_items).await?;
+                let sent: HashMap<_, _> = items.iter().map(|item| (item.id.clone(), hash(&item.owner, &item.saved))).collect();
+                let mark = MainMark { setup: setup.into(), term, seq, ready: true };
+                let counted = sent.clone();
+                self.blocking(move |store| files::write_counted(store, &mark, counted)).await?;
+                *main = MainSide { setup: setup.into(), term, seq, sent, items: Some(items), ..MainSide::default() };
+                drop(guard);
+                let at = json!({"copyAt":{"setup":setup,"term":term,"seq":seq}});
+                for (_, host) in self.online() {
+                    self.send(host, at.clone()).await;
+                }
+                return Ok(seq);
             }
-            return Ok(seq);
         }
-        let rows = self.blocking(files::kept_rows).await?;
+        let items = self.blocking(Store::shared_items).await?;
+        if main.items.as_ref().is_some_and(|before| Arc::ptr_eq(before, &items)) {
+            return Ok(main.seq);
+        }
         let mut current = HashMap::new();
         let mut changed = Vec::new();
-        for row in rows {
-            let Some(id) = row.id().map(str::to_owned) else { continue };
-            let hashed = hash(&row);
-            if main.sent.get(&id) != Some(&hashed) {
-                changed.push(row);
+        for item in items.iter() {
+            let hashed = hash(&item.owner, &item.saved);
+            if main.sent.get(&item.id) != Some(&hashed) {
+                changed.push(Row { owner: item.owner.clone(), item: Value::Object(item.saved.clone()) });
             }
-            current.insert(id, hashed);
+            current.insert(item.id.clone(), hashed);
         }
         let gone: Vec<String> = main.sent.keys().filter(|id| !current.contains_key(*id)).cloned().collect();
         if changed.is_empty() && gone.is_empty() {
+            main.items = Some(items);
             return Ok(main.seq);
         }
         let delta = Delta { seq: main.seq + 1, base: main.seq, rows: changed, gone };
         let mark = MainMark { setup: setup.into(), term, seq: delta.seq, ready: true };
-        self.blocking(move |store| files::write_main(store, &mark)).await?;
+        let counted = current.clone();
+        self.blocking(move |store| files::write_counted(store, &mark, counted)).await?;
         main.sent = current;
+        main.items = Some(items);
         main.seq = delta.seq;
         main.history.push_back(delta.clone());
         while main.history.len() > HISTORY {
@@ -608,7 +637,7 @@ impl Copies {
             self.take_copy(&setup, &sender, copy).await?;
         } else if let Some(at) = field("copyAt").filter(|_| from_main) {
             let mark = self.blocking(|store| Ok(files::read_mark(store))).await?;
-            if mark.is_none_or(|mark| mark.setup != setup || mark.main != sender || Some(mark.position()) != position(at)) {
+            if mark.is_none_or(|mark| mark.setup != setup || mark.main != sender || position(at).is_some_and(|at| mark.position() < at)) {
                 self.ask(&setup, &from).await?;
             }
         } else if let Some(ask) = field("copyAsk") {
@@ -758,7 +787,7 @@ impl Copies {
     async fn answer_ask(&self, setup: &str, term: u64, from: ComputerKey, ask: &Value) -> Result<(), Error> {
         self.publish(setup, term).await?;
         let guard = self.lock().await?;
-        let main = self.0.main.lock().await;
+        let mut main = self.0.main.lock().await;
         if self.role() != (Role::Main { setup: setup.into(), term }) || !self.ready(setup, term) {
             return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
         }
@@ -787,8 +816,11 @@ impl Copies {
             }
             return Ok(());
         }
+        if main.full_offers.get(&from).is_some_and(|(base, sent)| *base == at && sent.elapsed() < OFFER_AGAIN) {
+            return Ok(());
+        }
         let rows = self.blocking(files::kept_rows).await?;
-        let hashes: HashMap<_, _> = rows.iter().filter_map(|row| Some((row.id()?.to_owned(), hash(row)))).collect();
+        let hashes: HashMap<_, _> = rows.iter().filter_map(|row| Some((row.id()?.to_owned(), hash(&row.owner, &row.item)))).collect();
         if hashes != main.sent {
             // A writer arrived between the count and the snapshot. Never name
             // uncounted rows with an earlier position; publish the new delta
@@ -804,6 +836,7 @@ impl Copies {
         for (page, rows) in pages.into_iter().enumerate() {
             self.send_to(&from, json!({"copy":{"setup":setup,"term":term,"seq":seq,"page":page,"of":of,"rows":rows}})).await;
         }
+        main.full_offers.insert(from, (at, Instant::now()));
         drop(main);
         Ok(())
     }

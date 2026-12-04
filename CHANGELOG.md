@@ -12,6 +12,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A bot on another computer reads its model, files and Files tab from that computer, even when its connection arrives after the bot’s conversation opens or changes during an update.
 - Vault settings describe copying SSH public keys, checking pasted private keys and bringing over earlier saved passwords. A browser save prompt can remember never to offer saving on that site.
 - Each session with a pull request shows one coloured status icon before its time in the sidebar (draft, checks running, waiting for review, changes requested, approved, checks failing, conflicts, merged, closed), and resting the pointer on a session shows a card with its folder, branch and model and the pull request as one line, in the words the computer gives it.
+- The Work Queue keeps its place when the main computer restarts instead of sending another whole unchanged copy, and keeps writes waiting while that computer is busy instead of calling it away.
+
 - Agents’ help follows the current Computers buttons for adding, handing over the main role and unlinking computers.
 
 - The new-session view no longer has a dotted background, so Settings › Appearance has no Dotted background switch either.

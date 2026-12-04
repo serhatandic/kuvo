@@ -291,6 +291,8 @@ struct Exchange {
     waiting_numbers: bool,
     /// What's kept from before the queue lived on the main, settled in this role.
     settled_before: Option<Role>,
+    /// Next attempt at an interrupted copy commit when its writer is busy.
+    recover_after: Option<i64>,
 }
 
 impl Writer {
@@ -435,8 +437,29 @@ impl Writer {
         let store = self.store.clone();
         if tokio::task::spawn_blocking(move || crate::queue::copies::files::transition_pending(&store))
             .await.map_err(io::Error::other)?? {
-            let _guard = self.lock().await.map_err(|_| io::Error::other("The Work Queue is busy."))?;
+            let now = Timestamp::now().as_millisecond();
+            if let Some(at) = exchange.recover_after.filter(|at| *at > now) {
+                return Ok(Some(at));
+            }
+            // Upkeep is also what receives forwarded writes. Do not spend a
+            // writer's three-second lock wait on every incoming mail while
+            // recovering; a reachable main must still answer that it is busy.
+            let store = self.store.clone();
+            match tokio::task::spawn_blocking(move || lock_queue_wait(&store, Duration::ZERO))
+                .await.map_err(io::Error::other)? {
+                Ok(_guard) => {}
+                Err(Error::Busy) => {
+                    let at = now.saturating_add(1_000);
+                    exchange.recover_after = Some(at);
+                    return Ok(Some(at));
+                }
+                Err(error) => {
+                    exchange.recover_after = Some(now.saturating_add(2_000));
+                    return Err(error);
+                }
+            }
         }
+        exchange.recover_after = None;
         if let Some(setup) = self.setup.queue_setup()
             && let Some(accepted) = setup.labels
         {
@@ -1366,9 +1389,14 @@ impl Document {
 }
 
 fn lock_queue(queue: &Store) -> Result<OwnedLock, Error> {
+    lock_queue_wait(queue, Duration::from_secs(3))
+}
+
+fn lock_queue_wait(queue: &Store, wait: Duration) -> Result<OwnedLock, Error> {
     files::create_private_dirs(&queue.root)?;
     migration::migrate(&queue.root)?;
-    let lock = store::exclusive(&queue.root.join(".lock"), Duration::from_secs(3))?;
+    let lock = store::exclusive(&queue.root.join(".lock"), wait)
+        .map_err(|error| if error.kind() == io::ErrorKind::WouldBlock { Error::Busy } else { error.into() })?;
     crate::queue::copies::files::recover_transition(queue)?;
     Ok(lock)
 }
