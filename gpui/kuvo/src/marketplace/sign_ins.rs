@@ -28,6 +28,9 @@ pub(super) struct Checklist {
     pub removing: Option<String>,
     /// What to do once the details are read (a shot's state).
     pub begin: Begin,
+    /// Connected on a box that keeps sign-ins per computer: stays open for the checklist, unless the
+    /// integration turns out to have none (it asks for no sign-in).
+    pub close_if_plain: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -85,12 +88,18 @@ fn nonempty(words: &Option<String>) -> Option<String> {
 }
 
 impl MarketplaceView {
+    /// Whether the box signs in on every computer from the sheet: what an added link is asked for.
+    pub(super) fn signs_in_everywhere(&self) -> bool {
+        self.keeps_sign_ins() && self.client.advertises(kuvo_box::marketplace::SIGN_IN_ALL)
+    }
+
     /// Whether the box keeps each computer's sign-in and says it.
     pub(super) fn keeps_sign_ins(&self) -> bool {
         self.client.advertises(kuvo_box::marketplace::REMOTE_SIGN_IN)
     }
 
-    /// This window's computer, by its key (where a sign-in's page is opened and finished).
+    /// The computer whose box answers this window, by its key (the one that receives a sign-in's
+    /// callback and is asked to finish it).
     fn here_key(&self) -> Option<String> {
         self.computers().into_iter().find(|computer| computer.here).map(|computer| computer.key)
     }
@@ -213,19 +222,30 @@ impl MarketplaceView {
 
     /// The sheet's integration read again (the box's words for each computer), and the list under it.
     pub(super) fn reread_app(&mut self, cx: &mut Context<Self>) {
+        self.read_now(cx);
+        self.reread_details(cx);
+    }
+
+    /// Only the sheet's integration (what a poll needs: the list is read as the run ends).
+    fn reread_details(&mut self, cx: &mut Context<Self>) {
         let Some(Sheet::App(sheet)) = &self.sheet else { return };
         let (client, id) = (self.client.clone(), sheet.id.clone());
-        self.read_now(cx);
         let wanted = id.clone();
         let read = cx.background_executor().spawn(async move { client.marketplace_app(&wanted) });
         cx.spawn(async move |this, cx| {
             let read = read.await;
             this.update(cx, |this, cx| {
+                let mut plain = false;
                 if let Some(Sheet::App(sheet)) = &mut this.sheet
                     && sheet.id == id
                     && let Ok(details) = read
                 {
+                    plain = sheet.checklist.close_if_plain && details.item.sign_ins.is_empty();
+                    sheet.checklist.close_if_plain = false;
                     sheet.details = Reading::Ready(details);
+                }
+                if plain {
+                    this.close_sheet(cx);
                 }
                 cx.notify();
             })
@@ -259,10 +279,17 @@ impl MarketplaceView {
         let Some(Sheet::App(sheet)) = &self.sheet else { return };
         let (id, computer, action_id) = (sheet.id.clone(), row.computer.clone(), action.id.clone());
         let on = computer.clone();
+        let asked = id.clone();
         self.run(
             move |client| client.app_sign_in_on(&id, &action_id, &computer, None),
             move |this, done, window, cx| match done {
+                Ok(Connected::SignIn(sign_in)) if !this.still_on(&asked) => {
+                    // (The sheet was closed or another opened meanwhile: its page isn't opened.)
+                    let (client, attempt) = (this.client.clone(), sign_in.attempt);
+                    cx.background_executor().spawn(async move { client.cancel_marketplace_sign_in(&asked, &attempt) }).detach();
+                }
                 Ok(Connected::SignIn(sign_in)) => {
+                    this.clear_callback(cx);
                     kuvo_ui::links::open(&sign_in.opens, kuvo_ui::links::Place::SignIn, cx);
                     if let Some(state) = this.checklist_mut() {
                         state.signing_on = Some(on);
@@ -279,6 +306,19 @@ impl MarketplaceView {
             window,
             cx,
         );
+    }
+
+    /// Whether the open sheet is still the one of integration `id`.
+    fn still_on(&self, id: &str) -> bool {
+        matches!(&self.sheet, Some(Sheet::App(sheet)) if sheet.id == id)
+    }
+
+    /// A pasted address belongs to the sign-in it was pasted for.
+    fn clear_callback(&mut self, cx: &mut Context<Self>) {
+        if let Some(Sheet::App(sheet)) = &self.sheet {
+            let callback = sheet.callback.clone();
+            callback.update(cx, |field, cx| field.set_text("", cx));
+        }
     }
 
     /// The token typed on a row is sent to its computer.
@@ -329,9 +369,15 @@ impl MarketplaceView {
             return;
         }
         let id = sheet.id.clone();
+        let asked = id.clone();
         self.run(
             move |client| client.sign_in_all(&id, SignInStep::Start),
             move |this, started, window, cx| match started {
+                Ok(all) if !this.still_on(&asked) => {
+                    // (The sheet was closed or another opened meanwhile: the run is stopped.)
+                    let (client, attempt) = (this.client.clone(), all.attempt);
+                    cx.background_executor().spawn(async move { client.sign_in_all(&asked, SignInStep::Cancel { attempt: &attempt }) }).detach();
+                }
                 Ok(all) => {
                     if this.take_all(all, Some(title), window, cx) {
                         this.follow_all(window, cx);
@@ -354,10 +400,9 @@ impl MarketplaceView {
             let state = &mut sheet.checklist;
             state.all = None;
             state.signing_on = None;
+            state.token = None;
             sheet.sign_in = None;
-            if let Some(why) = all.cancel_pending.filter(|_| all.state == "cancelled") {
-                let _ = why;
-            }
+            self.clear_callback(cx);
             self.reread_app(cx);
             return false;
         }
@@ -385,20 +430,29 @@ impl MarketplaceView {
             }
             None => {}
         }
+        let opened_now = open.is_some();
         if let Some((computer, sign_in)) = open {
             kuvo_ui::links::open(&sign_in.opens, kuvo_ui::links::Place::SignIn, cx);
             sheet.checklist.signing_on = Some(computer);
             sheet.sign_in = Some(sign_in);
+        } else if skip || !matches!(&all.current, Some(Current { sign_in: Some(_), .. })) {
+            // (No page for the computer whose turn it is: the last one's page and token form go.)
+            sheet.checklist.signing_on = None;
+            sheet.sign_in = None;
         }
         let token_on = match &all.current {
-            Some(Current { computer, sign_in: None, .. }) if Some(computer) == here.as_ref() => Some(computer.clone()),
+            Some(Current { computer, sign_in: None, .. }) if !skip => Some(computer.clone()),
             _ => None,
         };
+        if token_on.is_none() || sheet.checklist.token.as_ref().is_some_and(|ask| Some(&ask.computer) != token_on.as_ref()) {
+            sheet.checklist.token = None;
+        }
+        let clear = opened_now || sheet.sign_in.is_none();
         sheet.checklist.all = Some(AllRun { attempt: all.attempt, title, current: all.current, opened, skip });
         if let Some(computer) = token_on
             && sheet.checklist.token.is_none()
             && let Some(row) = self.row_of(&computer)
-            && let Some(action) = row.actions.iter().find(|action| action.form.is_some()).cloned()
+            && let Some(action) = row.actions.iter().find(|action| action.form.is_some() && action.enabled).cloned()
             && let Some(form) = action.form.clone()
             && let Some(first) = form.fields.first()
         {
@@ -407,7 +461,10 @@ impl MarketplaceView {
                 state.token = Some(TokenAsk { computer, action: action.id.clone(), form, field });
             }
         }
-        self.reread_app(cx);
+        if clear {
+            self.clear_callback(cx);
+        }
+        self.reread_details(cx);
         true
     }
 
@@ -503,8 +560,10 @@ impl MarketplaceView {
                 if let Some(Sheet::App(sheet)) = &mut this.sheet {
                     sheet.checklist.all = None;
                     sheet.checklist.signing_on = None;
+                    sheet.checklist.token = None;
                     sheet.sign_in = None;
                 }
+                this.clear_callback(cx);
                 this.reread_app(cx);
             },
             window,
@@ -514,6 +573,7 @@ impl MarketplaceView {
 
     /// A sign-in finished from the address pasted here: where it goes on from.
     pub(super) fn finished_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_callback(cx);
         if self.checklist_state().is_some_and(|state| state.all.is_some()) {
             // (The run asks the box what's next.)
             self.reread_app(cx);
@@ -768,6 +828,8 @@ impl MarketplaceView {
         let running = state.all.is_some();
         let turn = state.all.as_ref().and_then(|run| run.current.as_ref()).is_some_and(|current| current.computer == row.computer);
         let single = state.signing_on.as_deref() == Some(row.computer.as_str()) && !running;
+        // (A page is open for one computer: another sign-in waits, or it would be left behind.)
+        let page_open = sheet.sign_in.is_some() && !running;
         let paste = (!self.client.here()).then(|| sheet.callback.clone());
         let page = sheet.sign_in.clone().filter(|_| state.signing_on.as_deref() == Some(row.computer.as_str()));
         let token = state.token.as_ref().filter(|ask| ask.computer == row.computer).map(|ask| (ask.form.clone(), ask.field.clone()));
@@ -790,7 +852,7 @@ impl MarketplaceView {
         } else {
             div().flex().items_center().gap(space::S1_5).child(div().size(px(6.)).rounded(radius::PILL).bg(dot)).child(div().text_ui(TypeSize::Caption).text_color(words_color).child(row.words.clone())).into_any_element()
         };
-        let busy = self.working || running || single;
+        let busy = self.working || running || page_open;
         let trailing: Option<AnyElement> = if turn {
             Some(Button::new(SharedString::from(format!("market-signin-skip-{key}")), "Skip").ghost().size(ButtonSize::Small).disabled(self.working).on_click(cx.listener(|this, _, window, cx| this.skip_current(window, cx))).into_any_element())
         } else if single {
@@ -799,7 +861,7 @@ impl MarketplaceView {
             None
         } else if row.state == "signed-in" {
             let actions = row.actions.clone();
-            if actions.is_empty() || running {
+            if actions.is_empty() || running || page_open {
                 None
             } else {
                 let trigger = Button::icon_only(SharedString::from(format!("market-signin-more-{key}")), IconName::More, "More").ghost().size(ButtonSize::Small).into_any_element();
@@ -860,8 +922,7 @@ impl MarketplaceView {
                                 .flex()
                                 .items_center()
                                 .gap(space::S1_5)
-                                .child(div().text_role(TextRole::RowTitle).text_color(c.text).child(row.name.clone()))
-                                .when(row.here && row.name != "This Mac", |d| d.child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("· This Mac"))),
+                                .child(div().text_role(TextRole::RowTitle).text_color(c.text).child(row.name.clone())),
                         )
                         .child(words)
                         .children(nonempty(&row.line).map(|line| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(line))),
@@ -915,6 +976,12 @@ impl MarketplaceView {
                     .items_center()
                     .gap(space::S2)
                     .child(div().flex_1().min_w_0().child(self.input("market-signin-token-field".into(), &field, true, cx)))
+                    .child(Button::new("market-signin-token-cancel", "Cancel").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(state) = this.checklist_mut() {
+                            state.token = None;
+                        }
+                        cx.notify();
+                    })))
                     .child(Button::new("market-signin-token-go", form.submit.clone()).primary().size(ButtonSize::Small).loading(self.working).on_click(cx.listener(|this, _, window, cx| this.submit_token(window, cx))))
                     .into_any_element(),
             );
@@ -930,6 +997,7 @@ impl MarketplaceView {
         let item = details.item.clone();
         let c = cx.theme().colors.clone();
         let state = &sheet.checklist;
+        let page_open = sheet.sign_in.is_some() && state.all.is_none();
         let (just_added, rename, running, run_title) = (state.just_added, state.rename.clone(), state.all.is_some(), state.all.as_ref().map(|run| run.title.clone()));
         let tile = self.tile(Section::Apps, &item, 44., cx);
         let line = nonempty(&item.host).or_else(|| nonempty(&item.address)).unwrap_or_else(|| item.summary.clone());
@@ -1000,7 +1068,8 @@ impl MarketplaceView {
         if let Some(action) = item.checklist_action("remove").cloned() {
             left.push(Button::new("market-remove-open", action.title.clone()).ghost().disabled(self.working).on_click(cx.listener(move |this, _, window, cx| this.ask_remove(&action, window, cx))).into_any_element());
         }
-        let all = item.checklist_action("sign-in-all").cloned();
+        // (One computer: its own row's Sign In is the same thing.)
+        let all = item.checklist_action("sign-in-all").cloned().filter(|_| item.sign_ins.len() > 1);
         let mut buttons = Vec::new();
         if running {
             buttons.push(Button::new("market-signin-all-stop", "Finish Later").on_click(cx.listener(|this, _, window, cx| this.stop_all(window, cx))).into_any_element());
@@ -1015,7 +1084,7 @@ impl MarketplaceView {
             buttons.push(button.into_any_element());
             if let Some(action) = all {
                 let title = action.title.clone();
-                buttons.push(Button::new("market-signin-all", action.title).primary().disabled(!action.enabled || self.working).on_click(cx.listener(move |this, _, window, cx| this.sign_in_all(title.clone(), window, cx))).into_any_element());
+                buttons.push(Button::new("market-signin-all", action.title).primary().disabled(!action.enabled || self.working || page_open).on_click(cx.listener(move |this, _, window, cx| this.sign_in_all(title.clone(), window, cx))).into_any_element());
             }
         }
         Some(self.frame_parts("market-app-sheet", 600., head, body, left, buttons, None, cx))

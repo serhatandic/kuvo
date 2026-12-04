@@ -927,6 +927,7 @@ fn one_computer_signs_in_from_its_row_and_the_sheet_says_the_integration_once(cx
     // The name is the sheet's head, once: no title bar over a repeat of it.
     assert!(shown(cx, "market-app-name") && shown(cx, "market-signins-row-here-key") && shown(cx, "market-sheet-close"));
     assert!(!shown(cx, "market-rename"), "a catalog integration keeps its name");
+    assert!(!shown(cx, "market-signin-all") && shown(cx, "market-signin-done"), "one computer: its row's Sign In is the only one");
     click(cx, "market-signin-here-key");
     assert_eq!(bodies(&stand_in, "POST", "kuvo/marketplace/apps/linear/sign-in"), vec![json!({ "computer": "here-key" })]);
     assert!(cx.opened_url().is_some_and(|url| url.starts_with("https://auth.example.com/linear/")));
@@ -1170,4 +1171,34 @@ fn a_box_from_before_per_computer_sign_ins_keeps_its_connect_sheet(cx: &mut Test
     open_integration(cx, "linear");
     assert!(workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).sheet_words()).is_none());
     assert!(shown(cx, "market-app-connect") && !shown(cx, "market-signins"));
+}
+
+/// An integration that asks for no sign-in has no computers to show: on a box that keeps sign-ins
+/// per computer, adding it still closes its sheet as it did.
+#[gpui::test]
+fn an_integration_that_asks_for_no_sign_in_closes_its_sheet_when_added(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open_fleet(cx, Layout::Two);
+    click(cx, "rail-marketplace");
+    click(cx, "market-button-huggingface");
+    assert!(shown(cx, "market-app-sheet") && !shown(cx, "market-signins"));
+    click(cx, "market-app-add");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/marketplace/apps/huggingface/add").len(), 1);
+    assert!(!shown(cx, "market-app-sheet"));
+}
+
+/// While one computer's page is open, another sign-in waits: it would leave that attempt behind.
+#[gpui::test]
+fn while_a_page_is_open_another_sign_in_waits(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open_fleet(cx, Layout::Three);
+    open_integration(cx, "notion");
+    click(cx, "market-signin-mini-key");
+    assert!(shown(cx, "market-signin-cancel-mini-key"));
+    // (The other computer's Sign In and Sign In on All are off; nothing more is sent.)
+    click(cx, "market-signin-hetzner-key");
+    click(cx, "market-signin-all");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/marketplace/apps/notion/sign-in").len(), 1);
+    assert!(stand_in.seen_at("POST", "kuvo/marketplace/apps/notion/sign-in-all").is_empty());
+    click(cx, "market-signin-cancel-mini-key");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/marketplace/apps/notion/cancel").len(), 1);
+    assert!(!shown(cx, "market-signin-page"));
 }
