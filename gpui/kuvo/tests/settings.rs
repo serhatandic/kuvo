@@ -375,6 +375,8 @@ fn a_computer_without_the_open_section_shows_its_own_page_on_that_tab(cx: &mut T
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (added, page) = kuvo::stand_in::settings::every_kind();
     stand_in.add_settings_section(added, page);
+    // (A row of a kind from a newer box among them.)
+    stand_in.newer_than_today();
     let (workspace, cx) = open(cx, stand_in.clone());
     section(&workspace, cx, "samples");
     assert!(shown(cx, "row-proxy"));
@@ -466,6 +468,8 @@ fn every_kind_of_row_is_drawn_from_the_boxs_description(cx: &mut TestAppContext)
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (added, page) = kuvo::stand_in::settings::every_kind();
     stand_in.add_settings_section(added, page);
+    // (A row of a kind from a newer box among them.)
+    stand_in.newer_than_today();
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "samples");
     for row in ["row-proxy", "row-keep", "row-projects", "row-token", "row-key", "row-reads", "row-rules", "row-docs", "row-pair", "row-background", "row-later", "row-cache", "row-hosts", "row-hosts-empty"] {

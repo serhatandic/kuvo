@@ -103,6 +103,14 @@ impl Settings {
                 let mut sections = self.sections();
                 if let Some(listed) = sections.as_array_mut() {
                     listed.insert(3.min(listed.len()), Settings::computer_section(name, here));
+                    // (Each with its line and the words it's found by, where a test's says none.)
+                    for section in listed.iter_mut() {
+                        for (name, none) in [("line", json!("")), ("keywords", json!([]))] {
+                            if section.get(name).is_none() {
+                                section[name] = none;
+                            }
+                        }
+                    }
                 }
                 match search {
                     // (A box that doesn't search, as the TypeScript one: its sections alone.)
