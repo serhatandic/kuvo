@@ -14,7 +14,7 @@ const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 const credential = process.env.KUVO_CONFORMANCE_OPENCODE_GO;
 const model = { providerID: "opencode-go", id: "deepseek-v4.1-flash" };
 const headers = { "x-kuvo-from": "app" };
-const words = new URL("../../box/src/shared/bot-words.json", import.meta.url);
+const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
 
 test("a real bot and two real sessions it starts talk through Kuvo: a question in parts, whole reports, no messages to the bot", {
   skip: (boxBinary().typescript && "The TypeScript box is frozen: this is the Rust box's channel.")

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { relayLeaseStandIn } from "../../box/bridge-tests/relay-lease-stand-in.js";
+import { relayLeaseStandIn } from "./stand-ins/relay-lease-stand-in.mjs";
 import { boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
 import { agentsOn } from "./acp.mjs";
 import { settingsEngine, startClaudeBridge, stopFixtureHolders } from "./claude.mjs";

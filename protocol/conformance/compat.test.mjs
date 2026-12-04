@@ -1,4 +1,5 @@
 // Tagged SSH transcripts and golden homes opened by the selected box binary.
+import { hasWire, loadWire } from "./paired.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -277,17 +278,17 @@ test("the beta.1 Mac alone replaces its peer list, even before its address is kn
 });
 
 // The beta.1 Mac keeps its machines' records: a rename asked on one of them is made there, never saved here.
-test("a rename on a beta.1 machine is handed to the Mac that keeps its records", { timeout: 60000 }, async () => {
+test("a rename on a beta.1 machine is handed to the Mac that keeps its records", { timeout: 60000, skip: !hasWire() && "Provide the stored release wire fixture" }, async () => {
   const root = scratch();
   const relay = await localRelay();
   let proc;
   const mac = relay.device(fixed(3));
   try {
-    const wire = await import(new URL("../../box/dist/kuvo-link.js", import.meta.url).href);
     const seed = path.join(root, "release");
     await generateRelease(tags[1], seed, { app: false });
     const home = path.join(seed, "machine"), env = isolatedEnv(root);
     privateHome(home);
+    const wire = await loadWire(home, env);
     const file = path.join(home, "run/link.json");
     const before = readJSON(file), { setup, mail, roster } = readJSON(path.join(seed, "vectors.json"));
     const key = JSON.parse(setup.input).mac;
@@ -420,7 +421,7 @@ test("a machine refuses a settings seed in a format it doesn't know before writi
 // (The TypeScript box syncs folders as it writes, which native Windows refuses, so no computer there
 // has this home; WSL 2 does.)
 test("the current TypeScript beta's durable records survive opening at layout 23", {
-  timeout: 30000, skip: process.platform === "win32" && "The TypeScript box can't make or keep this home on native Windows.",
+  timeout: 30000, skip: boxBinary().typescript && "Reopens the captured home in the native box." || process.platform === "win32" && "The macOS fixture has Unix paths.",
 }, async () => {
   const root = scratch();
   const relay = await localRelay();
@@ -432,13 +433,22 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     const durable = [
       "folder-version.json", "box/projects.json", "box/opencode.json", "box/time-zone.json",
       "bots/personalities.json", "run/work-queue/labels.json", "run/work-queue/queues/usr_you.json",
-      "agents/usage/settings.json", "agents/sessions/ses_golden/session.json",
+      "agents/usage/settings.json",
       "box/vault/key.json", "box/vault/items.json", "box/vault/grants.json", "box/vault/paused.json",
       "box/git.json", "box/keys/KUVO_KEY_NOTION",
-      "groups/grp_golden/group.json", "groups/grp_golden/messages.json", "run/queues.json",
+      "groups/grp_golden/group.json", "groups/grp_golden/messages.json",
     ];
     const bytes = durable.map(file => readFileSync(path.join(home, file)));
     const original = readJSON(path.join(home, "run/link.json"));
+    const sessionFile = path.join(home, "agents/sessions/ses_golden/session.json");
+    const sessionBefore = readJSON(sessionFile);
+    const queueFile = path.join(home, "run/queues.json");
+    const queueBefore = readJSON(queueFile);
+    const transcriptBefore = new DatabaseSync(path.join(home, "agents/sessions/ses_golden/messages-v1.sqlite"), { readOnly: true });
+    let originalMessage;
+    try {
+      originalMessage = JSON.parse(transcriptBefore.prepare("SELECT body FROM message ORDER BY position").get().body);
+    } finally { transcriptBefore.close(); }
     assert.equal(layout(home), 23);
     proc = startBox({ binary, home, env, relay });
     const server = await proc.ready();
@@ -462,7 +472,31 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     assert.ok(Array.isArray(agents.agents), "the resident publishes the agents directory");
     await until(() => !existsSync(path.join(home, "run/outbox/sending/ltr_golden.json")),
       "the expired letter remained in the outbox");
+    // The captured turn was open when its writer stopped. On first native
+    // startup it must settle exactly once, retaining the original message.
+    await until(() => readJSON(sessionFile).outcome === "interrupted",
+      "the golden conversation did not settle its interrupted turn");
+    // The expired letter reports its failure into the sender's waiting queue,
+    // without replacing the prompt already kept there.
+    await until(() => readJSON(queueFile).ses_golden.waiting.length === 2,
+      "the expired letter did not report its failure to the saved queue");
     await proc.stop();
+    const afterQueue = readJSON(queueFile);
+    const notice = afterQueue.ses_golden.waiting[1];
+    assert.match(notice.id, /^msg_[A-Za-z0-9_-]+$/);
+    assert.notEqual(notice.id, queueBefore.ses_golden.waiting[0].id);
+    assert.ok(Number.isSafeInteger(notice.at) && notice.at >= sessionBefore.time.activity && notice.at <= Date.now());
+    assert.deepEqual(afterQueue, { ...queueBefore, ses_golden: {
+      ...queueBefore.ses_golden, waiting: [...queueBefore.ses_golden.waiting, {
+        id: notice.id,
+        text: "[Not delivered] Your message to that chat on another computer wasn't delivered. It couldn't get there in two days of trying.",
+        from: "Your other computers", at: notice.at,
+      }],
+    } });
+    assert.deepEqual(readJSON(sessionFile), {
+      ...sessionBefore, time: { ...sessionBefore.time, idle: sessionBefore.time.activity },
+      outcome: "interrupted",
+    });
     const link = readJSON(path.join(home, "run/link.json"));
     assert.equal(link.key, original.key);
     assert.deepEqual(link.computerHistory, original.computerHistory);
@@ -479,7 +513,14 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     const insights = new DatabaseSync(path.join(home, "agents/usage/insights.sqlite"), { readOnly: true });
     try {
       const messages = transcript.prepare("SELECT body FROM message ORDER BY position").all().map(row => JSON.parse(row.body));
-      assert.deepEqual(messages.map(({ id, text }) => [id, text]), [["msg_golden", "Keep this conversation."]]);
+      assert.equal(messages.length, 2);
+      assert.deepEqual(messages[0], originalMessage);
+      assert.deepEqual([messages[0].id, messages[0].text], ["msg_golden", "Keep this conversation."]);
+      assert.deepEqual(
+        { type: messages[1].type, outcome: messages[1].outcome, reason: messages[1].reason, time: messages[1].time },
+        { type: "idle", outcome: "interrupted", reason: "restart", time: { created: sessionBefore.time.activity } },
+      );
+      assert.notEqual(messages[1].id, messages[0].id);
       assert.equal(insights.prepare("PRAGMA user_version").get().user_version, 1);
       assert.equal(JSON.parse(insights.prepare("SELECT body FROM state WHERE key = 'fixture'").get().body).fixture, "golden");
     } finally {

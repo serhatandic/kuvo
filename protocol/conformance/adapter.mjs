@@ -6,8 +6,8 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { relayStandIn } from "../../box/bridge-tests/relay-stand-in.js";
-import { watchTestProcesses } from "../../box/bridge-tests/test-home-processes.js";
+import { relayStandIn } from "./stand-ins/relay-stand-in.mjs";
+import { watchTestProcesses } from "./stand-ins/test-home-processes.mjs";
 import { createHash } from "node:crypto";
 
 export function scratch() {
@@ -127,7 +127,7 @@ export function releasedStart(home, env) {
   for (const folder of ["data", "config", "state", "cache", "workspace", "integrations", "tmp", "bin"]) fs.mkdirSync(path.join(K, folder), { recursive: true });
   // (Its programs, as a release puts them in its folder: the wake-ups' runner.)
   if (process.platform !== "win32") {
-    fs.copyFileSync(new URL("../../box/src/keeper/kuvo-wake", import.meta.url), path.join(K, "bin", "kuvo-wake"));
+    fs.copyFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url), path.join(K, "bin", "kuvo-wake"));
     fs.chmodSync(path.join(K, "bin", "kuvo-wake"), 0o755);
   }
   const script = 'K="$HOME/.kuvo-code"; E="$K/engine/2.2.5/opencode"; [ -x "$E" ] || E="$K/engine/$(for d in "$K"/engine/*/; do [ -x "${d}opencode" ] && basename "$d"; done | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)/opencode"; XDG_DATA_HOME="$K/data" XDG_CONFIG_HOME="$K/config" XDG_STATE_HOME="$K/state" XDG_CACHE_HOME="$K/cache" BUN_INSTALL="$K/cache/bun" KUVO_HOME="$K" KUVO_LANG="en" BUN_BE_BUN=1 exec "$E" --config=/dev/null --no-env-file "$HOME/.kuvo-code/bin/kuvo-browser.js" mcp';

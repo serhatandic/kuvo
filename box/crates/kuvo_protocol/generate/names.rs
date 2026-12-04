@@ -4,6 +4,10 @@ use std::collections::HashSet;
 pub struct Names(HashSet<String>);
 
 impl Names {
+    pub fn contains(&self, name: &str) -> bool {
+        self.0.contains(name)
+    }
+
     pub fn take(&mut self, base: &str) -> String {
         let mut name = base.to_owned();
         let mut suffix = 2;

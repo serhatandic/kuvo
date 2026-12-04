@@ -15,10 +15,9 @@ cd "$(dirname "$0")/.."
 
 SERVICE="Kuvo Code box signing key"
 ACCOUNT=kuvo-box
-# Where the box's link pins it, in its sources (box/src): change it there, then run
-# scripts/build-box.sh.
-PINS=$(grep -rl 'export const UPDATE_KEYS' box/src | head -n 1)
-[ -n "$PINS" ] || { echo "No UPDATE_KEYS in box/src: where the box's link pins its key has moved." >&2; exit 1; }
+# Public pins live in the Rust keeper.
+PINS=box/crates/kuvo_keeper/src/manifest.rs
+[ -f "$PINS" ] || { echo "No Rust release pins at $PINS." >&2; exit 1; }
 
 umask 077
 TMP=$(mktemp -d)
@@ -38,7 +37,7 @@ else
             exit 1
         fi
         cp "$GIVEN" "$TMP/key.pem"
-    elif grep -q 'UPDATE_KEYS = \["' "$PINS"; then
+    elif grep -q 'const RELEASE_UPDATE_KEY: &str = "[^"]\+' "$PINS"; then
         # A new key wouldn't be the one machines trust.
         echo "The box's link pins a key that isn't in your keychain: give its .pem file (scripts/set-box-key.sh path/to/key.pem). Nothing was changed." >&2
         exit 1
@@ -70,6 +69,6 @@ fi
 if grep -q "\"$PUBLIC\"" "$PINS"; then
     echo "The box's link pins its public key already: releases carry what machines run, signed."
 else
-    echo "Its public key, for UPDATE_KEYS in $PINS (then run scripts/build-box.sh):"
+    echo "Its public key, for UPDATE_KEYS in $PINS (then run scripts/cargo-box.sh build):"
     echo "  $PUBLIC"
 fi

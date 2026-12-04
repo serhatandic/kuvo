@@ -7,6 +7,7 @@
     "approval.reviewer": "Auto approval reviewer removed with Auto approval. Auto and its reviewer are postponed past 0.8 (rust-settings-coverage.md, 11-25).",
     "approval.seen": "Auto reviewer decisions seen acknowledgement retired with Auto approval. Auto and its reviewer are postponed past 0.8 (rust-settings-coverage.md, 11-25).",
     "approval.stopped": "Auto reviewer handling of sandbox-stopped commands was dropped along with Auto approval.",
+    "auto.lists": "Custom Auto was retired (#825); the historical feature name remains readable.",
     "box.appKeys": "Old Mac app key proof path; Swift app front is retired (rust-box.md §5).",
     "box.rehome.run": "Old in-place app-folder move; migration runs once during installation (rust-box.md §5).",
     "box.serve": "Old split-launch kept-for-client server; the resident and keeper own the server now (rust-box.md §5).",
@@ -99,6 +100,28 @@
         "machine"
       ],
       "why": "Mac sign-in transfer only; a machine has no old Mac sign-ins."
+    },
+    "engine.start": {
+      "kinds": [
+        "mac"
+      ],
+      "why": "The native Mac resident does not advertise this machine-only capability."
+    },
+    "rental.guest": {
+      "kinds": ["machine", "mac"],
+      "why": "Only rental guests advertise this feature; neither fixture is a rental."
+    },
+    "pieces": {
+      "kinds": [
+        "mac"
+      ],
+      "why": "The native Mac resident does not advertise this machine-only capability."
+    },
+    "update": {
+      "kinds": [
+        "mac"
+      ],
+      "why": "The native Mac resident does not advertise this machine-only capability."
     }
   },
   "scenarios": {

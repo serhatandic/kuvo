@@ -3,13 +3,14 @@
 // on the sending computer, then reach the conversation's agent there and their receipts settle.
 // The box under test (KUVO_BOX_BIN) is one side; KUVO_LEAD_BIN, the TypeScript box by default,
 // is the other.
+import { releasedFixture } from "./released-pack.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
 import { boxBinary, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
-const otherFile = process.env.KUVO_LEAD_BIN || new URL("../../box/dist/kuvo-link.js", import.meta.url).pathname;
+const otherFile = process.env.KUVO_LEAD_BIN || releasedFixture("kuvo-link.js");
 const other = fs.existsSync(otherFile) ? boxBinary(otherFile) : null;
 const skip = !other ? "no other box (KUVO_LEAD_BIN)" : other.typescript && process.platform === "win32" ? "the TypeScript box doesn't run on native Windows" : false;
 const headers = { "x-kuvo-from": "app" };

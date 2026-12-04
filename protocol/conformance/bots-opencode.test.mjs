@@ -18,7 +18,7 @@ const headers = { "x-kuvo-from": "app" };
 const binary = boxBinary();
 const skip = (!pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode (used in place).")
   || (binary.typescript && process.platform === "win32" && "The reference runs on Unix.");
-const words = new URL("../../box/src/shared/bot-words.json", import.meta.url);
+const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
 
 for (const [where, mac, told] of [
   ["a machine", false, "You have a web browser: one on this machine"],

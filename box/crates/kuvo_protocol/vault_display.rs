@@ -56,7 +56,7 @@ fn extend_fields(shape: &mut Shape) -> Result<(), Box<dyn Error>> {
         }
         Shape::Compound(Compound::List(Child::Owned(child)) | Compound::Map(Child::Owned(child))) => extend_fields(child)?,
         Shape::Compound(Compound::OneOf(children)) => {
-            for child in children.to_mut() { if let Child::Owned(child) = child { extend_fields(child)?; } }
+            for child in children.to_mut() { if let Some(child) = child.owned_mut() { extend_fields(child)?; } }
         }
         _ => {}
     }

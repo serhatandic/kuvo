@@ -1,17 +1,19 @@
 // A desktop paired with one computer's box and talking to it over the relay, as the app does with
 // every computer but its own: paired by the box on that computer, then a Noise session through the
-// relay stand-in. The wire format comes from the TypeScript bundle.
+// relay stand-in. The wire format comes from a stored signed release.
+import { releasedFixture } from "./released-pack.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { readJSON, relayAddress, until } from "./adapter.mjs";
 
-export const wireFixture = fileURLToPath(new URL("../../box/dist/kuvo-link.js", import.meta.url));
+export const wireFixture = releasedFixture("kuvo-link.js");
 
 export const hasWire = () => fs.existsSync(wireFixture);
 
 export async function loadWire(home, env) {
+  assert.ok(hasWire(), "Set KUVO_CONFORMANCE_BRIDGE to the stored signed release for wire scenarios.");
   const fixtureEnv = { ...env, KUVO_HOME: home };
   const previous = Object.fromEntries(Object.keys(fixtureEnv).map(key => [key, process.env[key]]));
   Object.assign(process.env, fixtureEnv);

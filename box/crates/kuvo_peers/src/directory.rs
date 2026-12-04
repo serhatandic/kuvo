@@ -6,13 +6,13 @@ use kuvo_protocol::json::{Null, Nullable};
 use kuvo_protocol::routes::types::{
     GetKuvoBoxAtWorkStatus200AskingItem as Asking,
     GetKuvoComputersStatus200ComputersItemAgents as ComputerAgents,
-    GetKuvoComputersStatus200ComputersItemAgentsState4 as AgentState,
+    GetKuvoComputersStatus200ComputersItemAgentsState as AgentState,
     GetKuvoComputersStatus200ComputersItemAtWorkItem as AtWork,
     GetKuvoSetupOutputsStatus200PendingComputersItem as Computer,
     PostKuvoUpdateRetryStatus202 as FleetRow, PostKuvoUpdateRetryStatus202Cannot as CannotRow,
     PostKuvoUpdateRetryStatus202CannotState as CannotState,
     PostKuvoUpdateRetryStatus202UpToDateLine as FleetLine,
-    PostKuvoUpdateRetryStatus202UpToDateLineTone2 as FleetTone,
+    PostKuvoUpdateRetryStatus202UpToDateLineTone as FleetTone,
 };
 use kuvo_wire::keys::{Address, Host, encode};
 use serde::{Deserialize, Deserializer, Serialize};

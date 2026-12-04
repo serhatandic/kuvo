@@ -12,7 +12,7 @@ async function bot(t, name, fields={}) {
   const {computer}=await bench(t,{agents:true});
   const here=await computer(name), id="bot_durable", session="ses_botDurable";
   const folder=path.join(here.home,"bots",id);
-  write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/src/shared/bot-words.json",import.meta.url)));
+  write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
   write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name:"Scout",look:{color:"sky",shape:"gem",face:"wink"},job:"Old",...fields}));
   write(path.join(folder,"session"),session);
   write(path.join(folder,"directory"),path.join(folder,"workspace"));

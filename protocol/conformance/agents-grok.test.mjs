@@ -287,7 +287,7 @@ describe("Grok", { skip }, () => {
     const id = "ses_grokWakeOne";
     if (process.platform !== "win32") {
       fs.mkdirSync(path.join(acp.home, "bin"), { recursive: true });
-      fs.copyFileSync(new URL("../../box/src/keeper/kuvo-wake", import.meta.url), path.join(acp.home, "bin", "kuvo-wake"));
+      fs.copyFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url), path.join(acp.home, "bin", "kuvo-wake"));
       fs.chmodSync(path.join(acp.home, "bin", "kuvo-wake"), 0o755);
     }
     const made = await request(acp.listener, "POST", "kuvo/agent-tools", { name: "schedule_wake_up", arguments: { when: "+2h", note: "Look again." }, session: id }, headers);

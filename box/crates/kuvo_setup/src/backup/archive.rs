@@ -378,10 +378,13 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires a scratch home from the current golden generator"]
     fn golden_backup_envelope_authenticates_and_retains_the_saved_bytes() {
-        let home =
-            PathBuf::from(std::env::var_os("KUVO_TEST_BACKUP_GOLDEN").unwrap()).join("machine");
+        let golden = tempfile::tempdir().unwrap();
+        let archive = include_bytes!("../../../../../protocol/conformance/compat/fixtures/golden-home.tar.gz");
+        tar::Archive::new(flate2::read::GzDecoder::new(archive.as_slice()))
+            .unpack(golden.path())
+            .unwrap();
+        let home = golden.path().join("machine");
         let owner = "K9OVBGEgLiQvK66DwHcRnVukrjAFg9frt5I7Im2FM0M";
         let file = home.join("fixture-deposit").join(owner).join("point.kuvo");
         let scratch = tempfile::tempdir().unwrap();

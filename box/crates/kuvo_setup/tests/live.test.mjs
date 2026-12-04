@@ -9,7 +9,7 @@ import http from "node:http";
 import {
   boxBinary, isolatedEnv, localRelay, readJSON, relayAddress, request, scratch, startBox, until, write,
 } from "../../../../protocol/conformance/adapter.mjs";
-import { relayLeaseStandIn } from "../../../bridge-tests/relay-lease-stand-in.js";
+import { relayLeaseStandIn } from "../../../../protocol/conformance/stand-ins/relay-lease-stand-in.mjs";
 import { seedPeerSetup } from "../../../../protocol/conformance/peer-fixture.mjs";
 
 const binary = boxBinary();

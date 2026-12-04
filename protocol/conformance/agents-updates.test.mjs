@@ -296,27 +296,6 @@ test("an interrupted update already installed settles to Updated on restart", { 
     assert.equal(row.notice.data.action, undefined);
   }));
 
-test("an update waits for the turns of its program under way, and a second ask doesn't start it early", { skip: skip || (!boxBinary().typescript && "The Rust box installs updates side by side without waiting for running turns."), timeout: 90000 }, () =>
-  withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: (codex) => {
-    write(path.join(codex.root, "codex-update-to"), "2.0.0");
-    codex.script("keep working", [{ until: "turn-go" }, ["item/completed", { item: { type: "agentMessage", id: "a1", text: "Done working." } }]]);
-    codex.seed("ses_drain");
-  } }, async (box) => {
-    await box.codex.prompt("ses_drain", "keep working");
-    await until(() => box.codex.sent("turn/start").length === 1, "Codex's turn never started.");
-    assert.deepEqual((await box.ask(updates + "/" + provider)).value.data, { updating: ["codex"] });
-    await new Promise((done) => setTimeout(done, 300));
-    assert.equal(box.updatesRun(), 0);
-    assert.deepEqual((await box.ask(updates + "/" + provider, "POST", { confirmed: true })).value.data, { updating: ["codex"] });
-    await new Promise((done) => setTimeout(done, 300));
-    assert.equal(box.updatesRun(), 0);
-    box.codex.go("turn-go");
-    await box.codex.idles("ses_drain");
-    const after = await box.settled();
-    assert.equal(after.programUpdate.state, "updated", JSON.stringify(after));
-    assert.equal(box.updatesRun(), 1);
-  }));
-
 test("one that fails says why to every client, and is offered again until the version moves on", { skip, timeout: 90000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "1.1.0", work: !boxBinary().typescript, prepare: (codex) => codex.go("codex-update-fails") }, async (box) => {
     await box.known();
@@ -380,7 +359,7 @@ test("a program under someone else's node_modules isn't the box's to update, alo
 
 test("a bot's reply is system-only, but an agent update is news for the bell", { skip: boxBinary().typescript, timeout: 120000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: codex => {
-    write(path.join(codex.home, "bin", "bot-words.json"), fs.readFileSync(new URL("../../box/src/shared/bot-words.json", import.meta.url)));
+    write(path.join(codex.home, "bin", "bot-words.json"), fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url)));
     write(path.join(codex.root, ".codex", "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-test", display_name: "GPT Test", visibility: "list", priority: 0 }] }));
     // The previous release kept both kinds of news together, with no destination.
     write(path.join(codex.home, "run", "notices", "told.json"), JSON.stringify(

@@ -376,7 +376,7 @@ async fn a_full_relay_event_queue_pauses_input_without_stopping_the_connection()
     }).await.unwrap();
 }
 
-/// Run after scripts/build-built.sh and installing the relay deps, with KUVO_RS15_BUN set.
+/// Run with the link extracted from a stored release (KUVO_RS15_TS_BIN), relay deps, and KUVO_RS15_BUN.
 #[tokio::test]
 #[ignore = "live TypeScript box and local production relay"]
 async fn typescript_and_rust_exchange_a_paired_request_and_an_outbox_letter() {
@@ -460,7 +460,7 @@ async fn typescript_and_rust_exchange_a_paired_request_and_an_outbox_letter() {
     )
     .unwrap();
     let mut typescript = Command::new(bun)
-        .arg(root.join("box/dist/kuvo-link.js"))
+        .arg(std::env::var_os("KUVO_RS15_TS_BIN").expect("set KUVO_RS15_TS_BIN to a stored release link"))
         .arg("run")
         .current_dir(&home)
         .env_clear()

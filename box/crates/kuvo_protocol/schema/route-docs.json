@@ -1,0 +1,1910 @@
+{
+  "areas": {
+    "account": "Kuvo Account, held by the setup, never by the desktop client.",
+    "approval": "How much a conversation's agent does on its own, kept on the box (PROTOCOL.md, \"Per area\").",
+    "artifacts": "What a box's agents made (PROTOCOL.md, \"Per area\"): a place's list and Timeline, one thing with its versions, a version's bytes and what it changed, pinning, putting a version back, and what the copies take. The coding agents' bridge keeps the record and answers (src/agents/artifacts/routes.ts), and the box passes its answers on as they are: these are the shapes it answers in. Times are seconds since 1970.",
+    "asks": "What agents ask you for while they browse (PROTOCOL.md, \"Per area\"): a sign-in, a code or a step only you can do, as the cards over the composer show them, and a client's answer.",
+    "bots": "Bots (PROTOCOL.md, \"Per area\"): the bots that live on the box asked, New Bot's templates, a bot made, changed, deleted, brought here from another computer and told what it is now.",
+    "box": "The box itself (PROTOCOL.md, \"This computer's box\" and \"Updates\"): what it is and runs, its updates, the phones paired with it, whether you're at a computer, and who `&` can name.",
+    "browser": "The browser's data on a box (PROTOCOL.md, \"The browser\"): its history and site icons, the sites that keep data in it, and its settings. Every box keeps its own, in its `browser` folder, and they never leave it but in these answers.",
+    "changes": "Changes: a project's changes on the box as git has them, for a client to show and parse, and staging, unstaging, discarding, committing and pushing them there, bringing a branch's work back (Merge into…, Create Pull Request), and the repository's branches and status.",
+    "custom-auto": "The model-list settings kept by the agents service; running a turn on one is separate.",
+    "groups": "Group chats (PROTOCOL.md, \"Per area\"): those that live on the box asked, one chat's messages, who can be in one, and what a client does to them. The coding agents' bridge there runs them and answers (src/agents/groups/link.ts), and the box passes its answers on as they are: these are the shapes it answers in.",
+    "integrations": "Integrations (PROTOCOL.md, \"Per area\"): Settings › Integrations, each box its own, from the catalog its Mac leaves in its `bin` (`integrations.json`), with how each is doing there.",
+    "library": "The Library (PROTOCOL.md, \"Per area\"): what was handed over to you on each of your computers (a file an agent showed, a picture it generated, a file you attached), gathered by the box a client asks; an item's file and thumbnail; removing one from it. Times are seconds since 1970.",
+    "line": "The one line (PROTOCOL.md, \"The line\"; server/line.ts): every change a client draws, pushed on one stream, numbered, with a heartbeat.",
+    "mac": "What only this Mac's box answers: by itself in a home of its own (`mac/own-machines.ts`), through the retired Mac app where there is one (PhoneLink), or by itself while that app is closed: its own features, its machines, and the machines your phones reach directly. (Its other own route, `kuvo/mac`, has no shape here yet: `mac/own-mac.ts` and its test say it.) Usage is every box's: `kuvo/agents/api/kuvo/usage…`.",
+    "marketplace": "",
+    "messages": "A client's message as fields, and the parts of messages (PROTOCOL.md, \"A message's parts\").",
+    "misc": "A box's folders to choose one from (`kuvo/folders`), those worth starting in (`kuvo/folders/suggested`), every file under one (`kuvo/folders/tree`), the files under one that what's typed finds (`kuvo/files/find`), npm's plugins its engine can load (`kuvo/plugins/search`), an MCP server's program (`kuvo/programs`), a provider of your own's models (`kuvo/providers/models`), a sign-in's return loaded on the computer it's for (`kuvo/sign-in/return`), and the ways to sign in to an account and how a sign-in is going, in the box's words (`kuvo/sign-in/methods`, `kuvo/sign-in/status`).",
+    "moves": "Move to Computer (PROTOCOL.md, \"Moves\"): a bot, a chat or a group chat moved whole to another of your computers, the boxes doing it between themselves; clients ask once and watch.",
+    "ownership": "",
+    "personalities": "Personalities you make (PROTOCOL.md, \"Per area\"): the box's copy of the library, changed by any client, and the library whole for the app beside the box, which meets it with your other computers' copies.",
+    "projects": "Projects: the box's own list, which every client reads and changes.",
+    "sandbox": "The sandbox agents' commands run in on a box (PROTOCOL.md, \"Per area\").",
+    "sessions": "A conversation carried on with the coding agents (`kuvo/sessions/<id>/agents`; PROTOCOL.md, \"Models\"), as picking one of their models in it does; a session started with a task (`kuvo/sessions`), and the agents' tools every box answers (`kuvo/agent-tools`; PROTOCOL.md, \"Work\"). A conversation's queue, what it asks you (\"A conversation's asks\"), what \"@\" and \"&\" suggest in it, and its side threads.",
+    "settings-pages": "A box's settings, as it describes them to every client (PROTOCOL.md, \"Per area\", `settings`): its sections, and each section's page of rows, with their words, values, whether each can be changed from where it's asked (and why not), and a revision of each row's own. A client draws a row by its `kind` alone, so a new client draws every setting a box has.",
+    "settings": "This box's own settings (PROTOCOL.md, \"Per area\"), Also Apply, Settings › MCP Servers' popular servers, and its integrations' keys.",
+    "skills": "Skills (PROTOCOL.md, \"Per area\"): each box's own skills folder, its Recently Deleted, and GitHub's collections, which a box reaches for every client.",
+    "typed": "What's written in a conversation's composer, sent (PROTOCOL.md, \"What a typed message means\").",
+    "vault": "The vault (PROTOCOL.md, \"Per area\"): sign-ins, keys, files and notes this box keeps for its agents, who may use which, what was used, what agents ask for, and the agents' own door to it. No answer an agent can get holds a value; those that do (`…/values`, `kuvo/vault/key`) answer only clients.",
+    "wakes": "Wake-ups and watches (`kuvo/wakes`): a conversation's or a bot's, as the bar over the Mac's composer shows them.",
+    "work-queue": "",
+    "work": "",
+    "worktrees": "Worktrees: the git worktrees the box's sessions run in, each on a branch of its own, made, listed and removed by the box, and where new ones go."
+  },
+  "routes": {
+    "GET kuvo/account/availability": {
+      "area": "account"
+    },
+    "POST kuvo/account/signin/start": {
+      "area": "account"
+    },
+    "POST kuvo/account/signin/verify": {
+      "area": "account"
+    },
+    "GET kuvo/account/me": {
+      "area": "account"
+    },
+    "GET kuvo/account/sessions": {
+      "area": "account"
+    },
+    "DELETE kuvo/account/sessions/:id": {
+      "area": "account"
+    },
+    "POST kuvo/account/holds": {
+      "area": "account"
+    },
+    "GET kuvo/account/holds/:id": {
+      "area": "account"
+    },
+    "DELETE kuvo/account/holds/:id": {
+      "area": "account"
+    },
+    "GET kuvo/account/subscriptions": {
+      "area": "account"
+    },
+    "POST kuvo/account/subscriptions/:id/change": {
+      "area": "account"
+    },
+    "POST kuvo/account/subscriptions/:id/cancel": {
+      "area": "account"
+    },
+    "POST kuvo/account/billing/portal": {
+      "area": "account"
+    },
+    "GET kuvo/account/licence": {
+      "area": "account"
+    },
+    "POST kuvo/account/licence/checkout": {
+      "area": "account"
+    },
+    "POST kuvo/account/waitlist": {
+      "area": "account"
+    },
+    "DELETE kuvo/account/waitlist": {
+      "area": "account"
+    },
+    "GET kuvo/approval": {
+      "area": "approval",
+      "description": "This computer's approval: Full Access confirmed here, the default for new conversations, Auto's state."
+    },
+    "PATCH kuvo/approval": {
+      "area": "approval",
+      "description": "Confirms Full Access here (`fullAccess`), or lets your other computers start work here (`otherComputers`)."
+    },
+    "GET kuvo/sessions/:id/approval": {
+      "area": "approval",
+      "description": "A conversation's approval, what it comes to here now, and what it can be set to (a subagent: its parent's)."
+    },
+    "PUT kuvo/sessions/:id/approval": {
+      "area": "approval",
+      "description": "Sets a conversation's approval (`{approval}`); a subagent's is changed on the conversation that started it."
+    },
+    "GET kuvo/sessions/:id/decisions": {
+      "area": "approval",
+      "description": "Auto's reviewer's decisions in a conversation, the latest last, and whether Auto is paused there."
+    },
+    "POST kuvo/sessions/:id/decisions": {
+      "area": "approval",
+      "description": "`{approve: id}` runs one held back, once; `{revoke: id}` takes a folder back; `{resume}`; `{seen}`."
+    },
+    "GET kuvo/setup/outputs": {
+      "area": "artifacts",
+      "description": "Outputs of the conversation and delegated sessions on this setup (`session`), or every output with the words in its path (`q`), or both; page with `before`. Each other computer is asked for its page as it is now (`outputs.pages`); nothing is copied ahead. With `outputs.kind`, optional `kind` (one of KIND; `picture` or `image` includes image downloads and filenames) filters before paging, newest first, with optional `limit` (up to 200). Computers without the feature contribute matching rows from their usual page."
+    },
+    "GET kuvo/setup/outputs/events": {
+      "area": "artifacts"
+    },
+    "GET kuvo/artifacts": {
+      "area": "artifacts",
+      "description": "A scope's things (one of `session=`, `bot=`, `group=`, `project=`), pinned first; page with `before`."
+    },
+    "GET kuvo/artifacts/timeline": {
+      "area": "artifacts",
+      "description": "Every version made in a scope, newest first, each with its thing; `by=<bot>` for one bot's."
+    },
+    "GET kuvo/artifacts/storage": {
+      "area": "artifacts",
+      "description": "What the copies of versions take on disk, the budget for older ones, and whether free space is low."
+    },
+    "POST kuvo/artifacts/storage": {
+      "area": "artifacts",
+      "description": "Sets the budget for older versions' copies (`{budget}`); older ones past it go at once."
+    },
+    "POST kuvo/artifacts/storage/clear": {
+      "area": "artifacts",
+      "description": "Clears older versions' copies (`{before?}`, seconds)."
+    },
+    "GET kuvo/artifacts/:id": {
+      "area": "artifacts"
+    },
+    "POST kuvo/artifacts/:id/pin": {
+      "area": "artifacts",
+      "description": "Pins it for you, or not (`{pinned, note?}`)."
+    },
+    "POST kuvo/artifacts/:id/restore": {
+      "area": "artifacts",
+      "description": "Writes a version back to the file (`{version}`); what it replaced is kept as a version, to undo it."
+    },
+    "GET kuvo/artifacts/:id/versions/:n": {
+      "area": "artifacts",
+      "description": "A version's bytes; 410 when it has no copy or was a deletion."
+    },
+    "GET kuvo/artifacts/:id/versions/:n/changes": {
+      "area": "artifacts",
+      "description": "What a version changed since the one before (or `from=<m>`): words, lines, or a pair to show side by side."
+    },
+    "GET kuvo/asks": {
+      "area": "asks"
+    },
+    "GET kuvo/asks/events": {
+      "area": "asks"
+    },
+    "POST kuvo/asks/:id": {
+      "area": "asks",
+      "description": "Answers one (`signIn`, `code`, `done`, `declined`); what's typed goes only to the page, never the agent."
+    },
+    "GET kuvo/bots": {
+      "area": "bots"
+    },
+    "GET kuvo/bots/events": {
+      "area": "bots"
+    },
+    "POST kuvo/bots": {
+      "area": "bots",
+      "description": "Makes a bot here, as New Bot does; the same `request` id gets the same answer for an hour. With `bots.make.job`: `job: {line?: string, details?: string}` (or a string) overrides the template's job, is kept on the bot and fills firstMessage. An empty entered job clears it. A named `personality` overrides the template's, null means default tone, omitted inherits."
+    },
+    "GET kuvo/bots/templates": {
+      "area": "bots",
+      "description": "What New Bot offers here: templates, personalities, looks, the starting model and the projects."
+    },
+    "POST kuvo/bots/retell": {
+      "area": "bots",
+      "description": "Tells each bot here what it is now (its instructions from the box's words), after they changed."
+    },
+    "PATCH kuvo/bots/:id": {
+      "area": "bots",
+      "description": "Changes a bot as Edit Bot does; one on another of your computers is held for it (202)."
+    },
+    "DELETE kuvo/bots/:id": {
+      "area": "bots",
+      "description": "Deletes a bot: its conversation, wake-ups and folder (to the trash); one elsewhere is held for it (202)."
+    },
+    "POST kuvo/bots/:id/arrived": {
+      "area": "bots",
+      "description": "Makes a bot a client just moved here this box's own: its folder, clock, rules and what it's told."
+    },
+    "POST kuvo/bots/:id/seen": {
+      "area": "bots",
+      "description": "Reads a bot's own conversation, never the sessions working for it."
+    },
+    "GET kuvo/computers/add/credentials": {
+      "area": "box",
+      "description": "The sign-ins and keys a new computer could take, from the main; send the ids picked as `credentials`."
+    },
+    "POST kuvo/computers/add/code": {
+      "area": "box",
+      "description": "A private join code from the main for `kuvo-install join` on the new computer; unused, it ends in 15 min."
+    },
+    "GET kuvo/computers/add": {
+      "area": "box",
+      "description": "Whether this box can add computers (else `why`), SSH hosts to suggest, and its tries."
+    },
+    "GET kuvo/computers/add/events": {
+      "area": "box"
+    },
+    "POST kuvo/computers/add": {
+      "area": "box",
+      "description": "Add a computer over SSH (`destination` as `ssh` takes it); a member passes it to the main."
+    },
+    "POST kuvo/computers/add/:id/answer": {
+      "area": "box",
+      "description": "Answer what a try asks (a host key, an account to recover); `at` names the ask it answers."
+    },
+    "DELETE kuvo/computers/add/:id": {
+      "area": "box",
+      "description": "Stop a try under way (at its next step), or forget one that's over."
+    },
+    "POST kuvo/computers/:key/setup": {
+      "area": "box",
+      "description": "Set Up Again over SSH at the address it was added under, bringing its Kuvo up to this box's."
+    },
+    "POST kuvo/computers/:key/uninstall": {
+      "area": "box",
+      "description": "Uninstall Kuvo Code there over SSH, then remove it from your computers as DELETE does."
+    },
+    "POST kuvo/update/retry": {
+      "area": "box",
+      "description": "Try Again on a row of the setup's update; with another computer's `key`, passed on to it by mail."
+    },
+    "POST kuvo/computers/joining/retry": {
+      "area": "box",
+      "description": "Try Again on a machine still joining (`joining`, by its `id`): its next try at once."
+    },
+    "POST kuvo/computers/:key/update": {
+      "area": "box",
+      "description": "Update Now on a machine this box set up over SSH: its Kuvo brought up to this box's at once."
+    },
+    "GET kuvo/computers": {
+      "area": "box",
+      "description": "Your computers as one list, from any box: this one first, then its peers, with reach and actions."
+    },
+    "GET kuvo/computers/events": {
+      "area": "box"
+    },
+    "PATCH kuvo/computers/:key": {
+      "area": "box",
+      "description": "Rename a computer; any member takes it, and the main saves the setup's accepted name."
+    },
+    "GET kuvo/box/backups/status": {
+      "area": "box",
+      "description": "Backup health on this computer for a paired device: whether on, destination, last check, attention."
+    },
+    "DELETE kuvo/computers/:key": {
+      "area": "box",
+      "description": "Remove a computer from your setup (any member passes it on); Kuvo keeps running there on its own."
+    },
+    "POST kuvo/computers/:key/removal-plan": {
+      "area": "box",
+      "description": "What unlinking or wiping that computer would move, export or leave behind, before you choose."
+    },
+    "POST kuvo/computers/:key/unlink": {
+      "area": "box",
+      "description": "Unlink it into a setup of its own, its sessions and bots kept there; resend the same `operation`."
+    },
+    "POST kuvo/computers/:key/unlink-and-wipe": {
+      "area": "box",
+      "description": "Unlink it and delete Kuvo Code's data there, after any move or export you chose (`prepare`)."
+    },
+    "POST kuvo/computers/:key/connect": {
+      "area": "box",
+      "description": "Reach an away peer again now; it's listed `connecting` for 20 seconds meanwhile."
+    },
+    "GET kuvo/info": {
+      "area": "box",
+      "description": "What this box is and runs: kind, versions, features and compatibility; a client asks it first."
+    },
+    "GET kuvo/update": {
+      "area": "box",
+      "description": "This box's own update: its version, the latest it knows, the step under way, why it can't update."
+    },
+    "POST kuvo/update": {
+      "area": "box",
+      "description": "Update Now / Check for Updates (`now: true`); on a member, its main checks for a release."
+    },
+    "POST kuvo/box/update": {
+      "area": "box",
+      "description": "Offer a signed release from a folder here (Kuvo Code's own); the box checks it, then takes it."
+    },
+    "GET kuvo/box/rehome": {
+      "area": "box",
+      "description": "How moving this Mac's box out of the app's folder into a home of its own stands."
+    },
+    "POST kuvo/box/rehome": {
+      "area": "box",
+      "description": "Ask to move this Mac's box now or back, or hand over an earlier app's sign-ins (`signIns: true`)."
+    },
+    "GET kuvo/box/permissions": {
+      "area": "box",
+      "description": "What macOS allows Kuvo Helper, the program this Mac's box runs under, each in words."
+    },
+    "POST kuvo/box/permissions": {
+      "area": "box",
+      "description": "Put one permission off (`later`, a client's Not Now), kept so every client agrees."
+    },
+    "GET kuvo/box/app": {
+      "area": "box",
+      "description": "This Mac's desktop app as its box knows it: where it is, whether it's open or updating."
+    },
+    "POST kuvo/box/app": {
+      "area": "box",
+      "description": "The desktop app registers itself and its version with this Mac's box."
+    },
+    "POST kuvo/box/app/open": {
+      "area": "box",
+      "description": "Open this Mac's desktop app for an agent's browser call (from Kuvo Code's own processes)."
+    },
+    "POST kuvo/box/proof": {
+      "area": "box",
+      "description": "This Mac's signed proof for one of your machines' vaults: for its key, or for one request."
+    },
+    "GET kuvo/box/serve": {
+      "area": "box"
+    },
+    "GET kuvo/box/at-work": {
+      "area": "box",
+      "description": "What's at work in Kuvo on this computer, as facts for Kuvo Helper's menu bar item."
+    },
+    "GET kuvo/box/at-work/events": {
+      "area": "box"
+    },
+    "POST kuvo/box/stop": {
+      "area": "box",
+      "description": "Stop Kuvo on this Mac until it next starts; only from this Mac's helper or app."
+    },
+    "POST kuvo/box/serve": {
+      "area": "box",
+      "description": "Say whether Kuvo Code wants the box's server kept running (`needed`); Kuvo Code itself only."
+    },
+    "GET kuvo/browser": {
+      "area": "box",
+      "description": "The browser agents use on this machine: missing, being set up, ready or failed."
+    },
+    "POST kuvo/browser": {
+      "area": "box",
+      "description": "Set up the pinned browser now (`now` skips a failure's wait; `repair` sets it up again)."
+    },
+    "GET kuvo/file": {
+      "area": "box",
+      "description": "A file's bytes on this computer, by its full path, for a viewer."
+    },
+    "GET kuvo/file/info": {
+      "area": "box",
+      "description": "A file's name, size and kind (picture, PDF, text, other), or that it isn't there."
+    },
+    "GET kuvo/file/text": {
+      "area": "box",
+      "description": "A file's text for a viewer, or `text: false` for one that isn't UTF-8 text."
+    },
+    "GET kuvo/phones": {
+      "area": "box",
+      "description": "The devices paired here (phones and desktop apps), `you` being the one asking."
+    },
+    "POST kuvo/phones/remove": {
+      "area": "box",
+      "description": "Remove a paired device; a member passes it to the main."
+    },
+    "POST kuvo/phones/pair": {
+      "area": "box",
+      "description": "A one-use pairing link (ten minutes) from the main; a member answers 409 naming the main."
+    },
+    "POST kuvo/devices/pair": {
+      "area": "box",
+      "description": "Pair this computer's Kuvo Code desktop app as one of your devices; a member passes it to the main."
+    },
+    "DELETE kuvo/phones/pair": {
+      "area": "box",
+      "description": "End a pairing link (`?token=`) before it's used."
+    },
+    "GET kuvo/setup": {
+      "area": "box",
+      "description": "Your setup as this box says it: id, epoch, main computer, this box's role, every computer."
+    },
+    "POST kuvo/setup/handover": {
+      "area": "box",
+      "description": "Make another computer the main one; asked of any member, the target confirms the same epoch."
+    },
+    "GET kuvo/setup/events": {
+      "area": "box"
+    },
+    "POST kuvo/setup/judge": {
+      "area": "box",
+      "description": "Judge what an SSH probe found on a computer (free, ours, another setup's, older), and if it joins."
+    },
+    "POST kuvo/setup/attached": {
+      "area": "box",
+      "description": "Kuvo Code on this computer says it uses this box in place (said on its card from then on)."
+    },
+    "GET kuvo/setup/ready": {
+      "area": "box",
+      "description": "Whether a first run has anything to ask about your accounts here, or goes on to where to work."
+    },
+    "POST kuvo/setup/welcomed": {
+      "area": "box",
+      "description": "Set whether you've had the first run with this box (`false`: have it again)."
+    },
+    "GET kuvo/analytics": {
+      "area": "box",
+      "description": "The analytics switch, and whether this computer sends (docs/telemetry.md lists what)."
+    },
+    "PUT kuvo/analytics": {
+      "area": "box",
+      "description": "Turn analytics on or off for all your computers (off sends one last event, then nothing), or say the first-launch note was shown (`noted`), once for the setup: nothing is recorded before."
+    },
+    "GET kuvo/analytics/sent": {
+      "area": "box",
+      "description": "What this computer sent lately."
+    },
+    "POST kuvo/analytics/events": {
+      "area": "box",
+      "description": "The app's own events, sent from here; only the app's events on the published list are taken."
+    },
+    "GET kuvo/help": {
+      "area": "box",
+      "description": "The Help menu's links and What's New, as this computer's release has them."
+    },
+    "POST kuvo/help/seen": {
+      "area": "box",
+      "description": "What's New was shown for this version: it doesn't show again by itself."
+    },
+    "GET kuvo/attention": {
+      "area": "box",
+      "description": "Whether a client is in use here, and how many notices are held for it."
+    },
+    "POST kuvo/attention": {
+      "area": "box",
+      "description": "A client in use says so for `for` seconds (renewed, at most 60), so phone notices wait."
+    },
+    "POST kuvo/attention/notice": {
+      "area": "box",
+      "description": "This Mac's app hands its box a notice for an ask from its panel's browser."
+    },
+    "POST kuvo/attention/answered": {
+      "area": "box",
+      "description": "This Mac's app says a request or ask was answered there, so its held notice never goes."
+    },
+    "GET kuvo/setup/notices/events": {
+      "area": "box",
+      "description": "Recent notices for the whole setup. Owners and their original notice IDs stay stable."
+    },
+    "GET kuvo/notices": {
+      "area": "box",
+      "description": "What the box told lately (ten minutes), for clients to show as their own notifications."
+    },
+    "GET kuvo/notices/events": {
+      "area": "box"
+    },
+    "GET kuvo/named": {
+      "area": "box",
+      "description": "Who `&` can name: this box's bots and latest sessions, then those your other computers told of."
+    },
+    "POST kuvo/agents/api/kuvo/accounts": {
+      "area": "box",
+      "description": "The plans whose sign-in ended and couldn't be renewed, until one works again. Manage a separate account in its own coding-agent folder."
+    },
+    "PATCH kuvo/agents/api/kuvo/accounts/:provider": {
+      "area": "box"
+    },
+    "DELETE kuvo/agents/api/kuvo/accounts/:provider": {
+      "area": "box"
+    },
+    "GET kuvo/accounts/ended": {
+      "area": "box"
+    },
+    "POST kuvo/accounts/:provider/forget": {
+      "area": "box",
+      "description": "Disconnect a plan: this box's sign-ins and keys for it removed."
+    },
+    "GET kuvo/accounts/refreshable": {
+      "area": "box",
+      "description": "The providers Refresh Models can bring new models to."
+    },
+    "POST kuvo/accounts/:provider/refresh": {
+      "area": "box",
+      "description": "Refresh Models: the engine's lists made afresh without a restart; busy folders get them later."
+    },
+    "GET kuvo/accounts/credentials": {
+      "area": "box",
+      "description": "This box's sign-ins, each with its plan, label and whether it's the one in use."
+    },
+    "GET kuvo/accounts/found": {
+      "area": "box",
+      "description": "For the first launch: coding agents, opencode keys and shell keys found here (names only)."
+    },
+    "POST kuvo/accounts/found/use": {
+      "area": "box",
+      "description": "Copy an opencode key found here in as that plan's sign-in."
+    },
+    "POST kuvo/engine/start": {
+      "area": "box",
+      "description": "Start a machine's engine that an older Mac's Stop left down."
+    },
+    "POST kuvo/engine/restart": {
+      "area": "box",
+      "description": "Start this computer's engine over; what runs in it stops."
+    },
+    "GET kuvo/agents/api/kuvo/updates/notices": {
+      "area": "box",
+      "description": "The coding agents' update notices, the bridge's (PROTOCOL.md, \"Updates\")."
+    },
+    "DELETE kuvo/agents/api/kuvo/updates/notices/:id": {
+      "area": "box",
+      "description": "Dismiss one coding agent's update notice."
+    },
+    "POST kuvo/agents/start": {
+      "area": "box",
+      "description": "Try Again for the coding agents (PROTOCOL.md, \"The coding agents' state\"): the box's own route, among those it passes on to the bridge (`kuvo/agents/…`)."
+    },
+    "POST kuvo/shell/:id/stop": {
+      "area": "box",
+      "description": "Stop a command a session left running, the engine's or a coding agent's."
+    },
+    "GET kuvo/browser/view": {
+      "area": "browser",
+      "description": "The browser's live view, opened as a socket (101); 426 for a plain request."
+    },
+    "GET kuvo/browser/history": {
+      "area": "browser",
+      "description": "The sites the browser opened, most suggested first."
+    },
+    "DELETE kuvo/browser/history": {
+      "area": "browser",
+      "description": "Clear the history, the keeper's notes not taken in yet too."
+    },
+    "DELETE kuvo/browser/history/:host": {
+      "area": "browser",
+      "description": "Take one site out of the history, with its icon, until it's visited again."
+    },
+    "GET kuvo/browser/icons/:host": {
+      "area": "browser",
+      "description": "A site's icon as its pages gave it, or 404."
+    },
+    "GET kuvo/browser/sites": {
+      "area": "browser",
+      "description": "The sites keeping cookies or storage in the browser, by registrable domain."
+    },
+    "DELETE kuvo/browser/sites": {
+      "area": "browser",
+      "description": "Remove every site's data, signing the browser out of them."
+    },
+    "DELETE kuvo/browser/sites/:site": {
+      "area": "browser",
+      "description": "Remove one site's data, signing the browser out of it."
+    },
+    "GET kuvo/browser/settings": {
+      "area": "browser",
+      "description": "Search engine, tidying agents' tabs, offering to save passwords, and the Never sites."
+    },
+    "PATCH kuvo/browser/settings": {
+      "area": "browser",
+      "description": "Change any of those settings; `never` replaces the whole list."
+    },
+    "PUT kuvo/browser/settings/never/:host": {
+      "area": "browser",
+      "description": "Add one host to the sites passwords are never saved for."
+    },
+    "DELETE kuvo/browser/settings/never/:host": {
+      "area": "browser",
+      "description": "Take one host off the Never list."
+    },
+    "POST kuvo/git/changes": {
+      "area": "changes",
+      "description": "What changed in a folder's repository in a scope, as git's diff, for a client to show and parse."
+    },
+    "POST kuvo/git/changes/count": {
+      "area": "changes",
+      "description": "How much changed in a scope (files, lines added and removed), without the diff."
+    },
+    "GET kuvo/git/files": {
+      "area": "changes",
+      "description": "A folder's changed files, grouped as a Changes panel shows them, with what each button does."
+    },
+    "GET kuvo/git/files/events": {
+      "area": "changes"
+    },
+    "POST kuvo/git/branches": {
+      "area": "changes",
+      "description": "The repository's branches for a branch menu, and where Merge into… would take a worktree's."
+    },
+    "POST kuvo/git/switch": {
+      "area": "changes",
+      "description": "Switch the repository to a branch, or a new one (`create`), uncommitted changes coming along."
+    },
+    "POST kuvo/git/status": {
+      "area": "changes",
+      "description": "Whether anything in the folder's repository isn't committed."
+    },
+    "POST kuvo/git/stage": {
+      "area": "changes"
+    },
+    "POST kuvo/git/unstage": {
+      "area": "changes"
+    },
+    "POST kuvo/git/discard": {
+      "area": "changes",
+      "description": "Throw a file's changes away (a new file to the Trash); 409 if it changed since its `stamp`."
+    },
+    "GET kuvo/git/show": {
+      "area": "changes",
+      "description": "A file as git keeps it (`object`: `HEAD:path` or `:path`), for a picture's old side."
+    },
+    "POST kuvo/git/commit": {
+      "area": "changes",
+      "description": "Commit what's staged (or everything), pushing if asked; 422 `committed` when only the push failed."
+    },
+    "POST kuvo/git/push": {
+      "area": "changes",
+      "description": "Push what the folder's branch has to its remote."
+    },
+    "POST kuvo/git/merge": {
+      "area": "changes",
+      "description": "Merge into…: a worktree's branch taken back into its base; 409 when it would conflict."
+    },
+    "POST kuvo/git/pull-request": {
+      "area": "changes",
+      "description": "Create Pull Request: made with `gh` where it can be, else the host's page to make it on."
+    },
+    "POST kuvo/git/pull-request/draft": {
+      "area": "changes",
+      "description": "Create Pull Request's confirmation: branch, base, title and description from the commits."
+    },
+    "POST kuvo/git/commit-diff": {
+      "area": "changes",
+      "description": "What a commit would take, cut short, for writing its message (`prompt`: what a model is asked)."
+    },
+    "POST kuvo/git/settings/move": {
+      "area": "changes",
+      "description": "Hand a Mac's Settings › Git to this box once, kept where it has none of its own yet."
+    },
+    "GET kuvo/git/backups": {
+      "area": "changes",
+      "description": "A repository's branch backups, taken as agents' turns start and end, newest first."
+    },
+    "POST kuvo/git/backups/restore": {
+      "area": "changes",
+      "description": "Take a branch backup back: branches, stashes, and the repository itself if its `.git` went."
+    },
+    "GET kuvo/agents/api/kuvo/auto": {
+      "area": "custom-auto"
+    },
+    "POST kuvo/agents/api/kuvo/auto": {
+      "area": "custom-auto"
+    },
+    "PUT kuvo/agents/api/kuvo/auto/:id": {
+      "area": "custom-auto"
+    },
+    "DELETE kuvo/agents/api/kuvo/auto/:id": {
+      "area": "custom-auto"
+    },
+    "PUT kuvo/agents/api/kuvo/auto/order": {
+      "area": "custom-auto"
+    },
+    "DELETE kuvo/agents/api/kuvo/auto/limits": {
+      "area": "custom-auto"
+    },
+    "GET kuvo/groups": {
+      "area": "groups"
+    },
+    "GET kuvo/groups/events": {
+      "area": "groups"
+    },
+    "POST kuvo/groups": {
+      "area": "groups",
+      "description": "Makes a group chat here (`{name, members, purpose?, meeting?}`, at least two of the joinable bots)."
+    },
+    "GET kuvo/groups/joinable": {
+      "area": "groups",
+      "description": "Who can be in a chat made here: offer exactly these in New and Edit Group Chat."
+    },
+    "GET kuvo/groups/:id": {
+      "area": "groups",
+      "description": "One chat's latest messages, who's talking and what they're doing."
+    },
+    "GET kuvo/groups/:id/events": {
+      "area": "groups",
+      "description": "One chat as it changes; a line without `messages` means they're as they were."
+    },
+    "POST kuvo/groups/:id": {
+      "area": "groups",
+      "description": "Writes to the chat (`{text}`, only the words: the chat's computer adds the named-agents block)."
+    },
+    "PATCH kuvo/groups/:id": {
+      "area": "groups"
+    },
+    "DELETE kuvo/groups/:id": {
+      "area": "groups"
+    },
+    "POST kuvo/groups/:id/stop": {
+      "area": "groups",
+      "description": "Stops the discussion; the bot talking stops mid-sentence."
+    },
+    "POST kuvo/groups/:id/keep-going": {
+      "area": "groups",
+      "description": "After the limit of turns, lets the bots go on talking."
+    },
+    "POST kuvo/groups/:id/viewed": {
+      "area": "groups",
+      "description": "Marks the chat read, on every client."
+    },
+    "POST kuvo/groups/:id/undo": {
+      "area": "groups",
+      "description": "Takes a message of yours back (`{message}`) and answers what it said."
+    },
+    "POST kuvo/groups/:id/start": {
+      "area": "groups",
+      "description": "Hands each proposed part of a wrap-up (`{message}`) to its bot's own conversation."
+    },
+    "GET kuvo/groups/:id/mentions": {
+      "area": "groups",
+      "description": "What \"&\" offers in this chat: its bots, then guests."
+    },
+    "GET kuvo/integrations": {
+      "area": "integrations",
+      "description": "Every integration this box offers, in the page's order, with how each one added here is doing."
+    },
+    "POST kuvo/integrations/:id": {
+      "area": "integrations",
+      "description": "Adds it, as Connect does (`{keys?}`; those not given stay as kept here); added again, rewrites it."
+    },
+    "DELETE kuvo/integrations/:id": {
+      "area": "integrations",
+      "description": "Removes it, as Remove… does: it, its sign-in, what its server kept and its keys."
+    },
+    "GET kuvo/setup/library/events": {
+      "area": "library",
+      "description": "The Library on the line: kept copies of every computer's part, filtered on the box; away rows keep `seen`."
+    },
+    "GET kuvo/library": {
+      "area": "library",
+      "description": "The newest 1,000 items across your computers, each with its computer (`source`, `kind`, `q`, `hidden`)."
+    },
+    "GET kuvo/library/:id": {
+      "area": "library",
+      "description": "One item; `computer=<key>` for one on another computer, asked by mail."
+    },
+    "GET kuvo/library/:id/file": {
+      "area": "library",
+      "description": "An item's bytes (the Library copy for saved images; 410 when unavailable)."
+    },
+    "GET kuvo/library/:id/thumbnail": {
+      "area": "library",
+      "description": "A PNG thumbnail, or the picture as it is; 404 for none."
+    },
+    "POST kuvo/library/:id/hide": {
+      "area": "library",
+      "description": "Removes an item from the Library (`{hidden}`; false puts it back); unreferenced Library image copies are released."
+    },
+    "GET kuvo/line": {
+      "area": "line",
+      "description": "The one stream: a hello, then numbered topic lines, refusals, gaps and heartbeats."
+    },
+    "POST kuvo/line/watch": {
+      "area": "line",
+      "description": "Change an open line's topics; 404 with `fresh` means open the line again with every topic."
+    },
+    "GET kuvo/machines": {
+      "area": "mac",
+      "description": "This Mac's machines as Settings › Machines lists them, with the app closed too."
+    },
+    "GET kuvo/hosts": {
+      "area": "mac",
+      "description": "Your machines' relay addresses, for phones to reach them directly while the Mac is closed."
+    },
+    "DELETE kuvo/hosts/:machine": {
+      "area": "mac",
+      "description": "Forget a machine this Mac removed, so phones are no longer given it."
+    },
+    "GET kuvo/marketplace": {
+      "area": "marketplace",
+      "description": "Browse: three ordered areas (apps, agents, skills) and computer choices (`q`, `category`, `added=true` for apps; legacy `origin`). Apps rows: `kind: \"web\" | \"local\"`, `added`, `category` (empty for custom); local rows also carry `server`, `computer` (key), `computerName`, `transport` and an opaque computer-qualified id. Custom links carry `address` (HTTP(S) origin only). With a category or Added filter, `filteredLine` and `filteredCount` describe the results; category counts follow Added. `connection` is the live state on the current computer (web) or owning computer (local). `marketplace.integrations` indicates unified rows; computer.integrations indicates a local integration can be installed there. Older boxes omit these fields."
+    },
+    "POST kuvo/marketplace/refresh": {
+      "area": "marketplace",
+      "description": "Reads the public catalog index again; the last good copy stays if it doesn't validate."
+    },
+    "POST kuvo/marketplace/apps/custom": {
+      "area": "marketplace",
+      "description": "Adds your own integration: {input, title?, computer?, headers?: map(string), environment?: map(string), codemode?, check?}. With check:true, detects kind \"web\" (explicit HTTPS link) or \"local\", returns ready, title, id, nameTaken and URL or computer/server without installing. Authorization uses {env:NAME}, optionally preceded by its scheme; no file references in headers. Add returns id, kind and optional signIn / signInError on a web link. Legacy {title,url,id?,summary?,auth?} also works."
+    },
+    "GET kuvo/marketplace/apps/:id": {
+      "area": "marketplace",
+      "description": "An app's details and its actions' words."
+    },
+    "GET kuvo/marketplace/apps/:id/logo": {
+      "area": "marketplace"
+    },
+    "POST kuvo/marketplace/apps/:id/add": {
+      "area": "marketplace",
+      "description": "Adds a catalog app across the setup."
+    },
+    "DELETE kuvo/marketplace/apps/:id": {
+      "area": "marketplace",
+      "description": "Removes a setup-wide app, or a local integration by its opaque local:<computer-key>:<server> ID."
+    },
+    "POST kuvo/marketplace/apps/:id/connect": {
+      "area": "marketplace",
+      "description": "Connects it here: `{token}` for a token server, else an OAuth flow to open (202: `attempt`, `opens`)."
+    },
+    "POST kuvo/marketplace/apps/:id/disconnect": {
+      "area": "marketplace",
+      "description": "Removes this computer's credentials for the app."
+    },
+    "GET kuvo/marketplace/apps/:id/status": {
+      "area": "marketplace",
+      "description": "How an OAuth connect (`attempt=`) stands."
+    },
+    "POST kuvo/marketplace/apps/:id/cancel": {
+      "area": "marketplace",
+      "description": "Gives up on an OAuth connect (`{attempt}`)."
+    },
+    "POST kuvo/marketplace/apps/:id/finish": {
+      "area": "marketplace",
+      "description": "Finishes an OAuth connect from another computer with the full callback address and its `attempt`."
+    },
+    "GET kuvo/marketplace/agents/:id": {
+      "area": "marketplace"
+    },
+    "GET kuvo/marketplace/agents/:id/options": {
+      "area": "marketplace",
+      "description": "What adding an agent on a computer (`computer=<key>`) offers: models, accounts, missing apps, routines."
+    },
+    "POST kuvo/marketplace/agents/:id/add": {
+      "area": "marketplace",
+      "description": "Adds the agent as a bot on the chosen computer, with its skills; the same `request` on a retry."
+    },
+    "POST kuvo/marketplace/skills/create": {
+      "area": "marketplace",
+      "description": "Makes a skill of your own (`{name, description, instructions}`)."
+    },
+    "POST kuvo/marketplace/skills/preview": {
+      "area": "marketplace",
+      "description": "Reads a skill to install (a folder, a GitHub link, or a repository path) and shows its exact files."
+    },
+    "POST kuvo/marketplace/skills/install": {
+      "area": "marketplace",
+      "description": "Installs exactly the bytes a preview showed (`{preview, was?}`)."
+    },
+    "POST kuvo/marketplace/skills/restore": {
+      "area": "marketplace",
+      "description": "Restores a skill from Recently Deleted (`{id}`) and lifts its setup-wide removal."
+    },
+    "POST kuvo/marketplace/skills/places": {
+      "area": "marketplace",
+      "description": "Adds a folder to Other Places, where this computer finds skills (`{place}`)."
+    },
+    "DELETE kuvo/marketplace/skills/places": {
+      "area": "marketplace",
+      "description": "Removes one of Other Places (`{index}`)."
+    },
+    "POST kuvo/marketplace/skills/:id/enabled": {
+      "area": "marketplace",
+      "description": "Turns a skill on or off on this computer (`{on}`)."
+    },
+    "GET kuvo/marketplace/skills/:id": {
+      "area": "marketplace",
+      "description": "A skill's details, its actions, and an opaque `revision` for edits and removal."
+    },
+    "POST kuvo/marketplace/skills/:id/add": {
+      "area": "marketplace",
+      "description": "Installs a catalog skill (`{version, revision, was?}`)."
+    },
+    "POST kuvo/marketplace/skills/:id/update-preview": {
+      "area": "marketplace",
+      "description": "Previews an installed GitHub skill's update, to install with the previous revision."
+    },
+    "PATCH kuvo/marketplace/skills/:id": {
+      "area": "marketplace",
+      "description": "Edits an authored or folder skill (`{description, instructions, was}`)."
+    },
+    "DELETE kuvo/marketplace/skills/:id": {
+      "area": "marketplace",
+      "description": "Removes an installed skill setup-wide (`{was}`); each computer moves its folder to Recently Deleted."
+    },
+    "POST kuvo/sessions/:id/send": {
+      "area": "messages",
+      "description": "Send a message into a session; to an owner elsewhere it's saved here and answered 202. (The engine's answer, or its coding agents' bridge's, as it gave it.)"
+    },
+    "POST kuvo/messages/parts": {
+      "area": "messages",
+      "description": "The parts of messages from before parts were kept (`texts`, at most 500)."
+    },
+    "GET kuvo/folders": {
+      "area": "misc",
+      "description": "The folders in one of this computer's folders, to choose one from (`files=1`: its files too)."
+    },
+    "POST kuvo/folders": {
+      "area": "misc",
+      "description": "Make a new folder where asked."
+    },
+    "GET kuvo/folders/suggested": {
+      "area": "misc",
+      "description": "Folders worth starting in here: those agents worked in first, newest first, then repositories."
+    },
+    "GET kuvo/folders/tree": {
+      "area": "misc",
+      "description": "Every file under a folder, for a project's file filter and \"@\" (`dated=1`: when each changed)."
+    },
+    "GET kuvo/files/find": {
+      "area": "misc",
+      "description": "The files under a folder that what's typed finds, best first, and the web address it reads as."
+    },
+    "GET kuvo/plugins/search": {
+      "area": "misc",
+      "description": "npm packages a search finds, for plugins the engine can load."
+    },
+    "GET kuvo/programs": {
+      "area": "misc",
+      "description": "Whether this computer has the program an MCP server's command names, found as the engine finds it."
+    },
+    "POST kuvo/providers/models": {
+      "area": "misc",
+      "description": "The models a provider of your own lists at its address, asked from this computer."
+    },
+    "POST kuvo/sign-in/return": {
+      "area": "misc",
+      "description": "Load a sign-in's return address on the computer it's for, so the sign-in finishes there."
+    },
+    "GET kuvo/sign-in/methods": {
+      "area": "misc",
+      "description": "The ways to sign in to an account, in the order a client offers them."
+    },
+    "GET kuvo/sign-in/accounts": {
+      "area": "misc",
+      "description": "Every account the engine or the coding agents list, how it stands and what can be done now."
+    },
+    "GET kuvo/accounts/catalog": {
+      "area": "misc",
+      "description": "One account catalog for Settings and the first run, each source's refusal where it's down. agents=1 asks only for coding agents (for update progress); no provider discovery."
+    },
+    "POST kuvo/sign-in/action": {
+      "area": "misc",
+      "description": "Complete or cancel a sign-in, add a key, or connect credentials the computer already has."
+    },
+    "GET kuvo/sign-in/status": {
+      "area": "misc",
+      "description": "How a started sign-in is going, and what a client says once it ended without signing in."
+    },
+    "POST kuvo/sign-in/start": {
+      "area": "misc",
+      "description": "Start signing in by one of an account's ways: its page, code and how it ends."
+    },
+    "POST kuvo/agents/api/integration/:provider/connect/oauth": {
+      "area": "misc",
+      "description": "The native sign-in for a coding-agent account."
+    },
+    "GET kuvo/agents/api/integration/:provider/connect/oauth/:attempt": {
+      "area": "misc"
+    },
+    "POST kuvo/agents/api/integration/:provider/connect/oauth/:attempt/complete": {
+      "area": "misc"
+    },
+    "DELETE kuvo/agents/api/integration/:provider/connect/oauth/:attempt": {
+      "area": "misc"
+    },
+    "POST kuvo/agents/api/integration/:provider/connect/key": {
+      "area": "misc"
+    },
+    "POST kuvo/agents/api/integration/:provider/disconnect": {
+      "area": "misc"
+    },
+    "GET kuvo/agents/api/integration": {
+      "area": "misc",
+      "description": "Settings › Accounts' rows: every coding-agent account here (`fresh=1`: asked anew), or one, each with its sign-in, its program's version and update, and its ways in (agent-accounts.md)."
+    },
+    "GET kuvo/agents/api/integration/:provider": {
+      "area": "misc"
+    },
+    "POST kuvo/agents/api/integration/:provider/install": {
+      "area": "misc",
+      "description": "Its program installed with its maker's installer (`metadata.install`), as you'd run it in Terminal."
+    },
+    "GET kuvo/agents/api/event": {
+      "area": "misc",
+      "description": "The coding agents' events (`text/event-stream`): their accounts, programs and updates, and their conversations' turns."
+    },
+    "POST kuvo/agents/api/kuvo/updates": {
+      "area": "misc",
+      "description": "Updating the agents' programs, answered as it starts (`metadata.programUpdate` says how it goes): Update All, or one account's program; and how one went, seen (`at`), for every client."
+    },
+    "POST kuvo/agents/api/kuvo/updates/:provider": {
+      "area": "misc"
+    },
+    "DELETE kuvo/agents/api/kuvo/updates/:provider": {
+      "area": "misc"
+    },
+    "GET kuvo/setup/search": {
+      "area": "misc",
+      "description": "Searches reachable computers when asked and names computers whose search could not run."
+    },
+    "GET kuvo/search": {
+      "area": "misc",
+      "description": "Sessions whose conversation has the words searched for, the latest first."
+    },
+    "GET kuvo/moves": {
+      "area": "moves",
+      "description": "Moves under way here, conversations listed here that don't live here (`away`), and recent ones."
+    },
+    "GET kuvo/moves/events": {
+      "area": "moves"
+    },
+    "GET kuvo/moves/places": {
+      "area": "moves",
+      "description": "Your other computers a bot, chat or group chat could move to now, with why not, and what stays here."
+    },
+    "GET kuvo/moves/receipt": {
+      "area": "moves",
+      "description": "How a move begun with `receipt: true` stands (`?id=`): moving, done or failed; kept 90 days."
+    },
+    "POST kuvo/moves": {
+      "area": "moves",
+      "description": "Move it to another computer: answers once it ends, or at once (202) with `receipt: true`."
+    },
+    "GET kuvo/sessions/:session/notes": {
+      "area": "ownership",
+      "description": "A session's text notes as their owner has them: the active note ids, revision and choices."
+    },
+    "GET kuvo/sessions/:session/notes/:note": {
+      "area": "ownership",
+      "description": "One note's text, revision, open choices and whether it was deleted."
+    },
+    "PATCH kuvo/sessions/:session/notes/:note": {
+      "area": "ownership",
+      "description": "Create or edit a note against the revision read (an offline edit); 202: saved here."
+    },
+    "DELETE kuvo/sessions/:session/notes/:note": {
+      "area": "ownership",
+      "description": "Delete a note at a known revision; its id is never used again."
+    },
+    "GET kuvo/data/edits": {
+      "area": "ownership",
+      "description": "The owner's view of a record for offline editing: fields, revision, choices, deleted."
+    },
+    "POST kuvo/data/edits": {
+      "area": "ownership",
+      "description": "Propose an edit against `baseRevision`, changed fields only; 202: saved here, poll its receipt."
+    },
+    "GET kuvo/data/edits/outbox": {
+      "area": "ownership",
+      "description": "Edits pending on this box, with text recoverable after a restart."
+    },
+    "GET kuvo/data/edits/:operation": {
+      "area": "ownership",
+      "description": "An edit's receipt (committed, choice, deleted, refresh, pending) and its recoverable text."
+    },
+    "GET kuvo/data/owner": {
+      "area": "ownership",
+      "description": "Who owns a record, and this box's last observation of it (received, absent, never received)."
+    },
+    "POST kuvo/data/messages": {
+      "area": "ownership",
+      "description": "Send to a conversation whose owner is elsewhere: saved here before 202, delivered by its owner."
+    },
+    "GET kuvo/data/messages/:operation": {
+      "area": "ownership",
+      "description": "A message receipt kept on this box: pending, committed (`acceptedAt`) or interrupted."
+    },
+    "GET kuvo/personalities": {
+      "area": "personalities",
+      "description": "The personalities you made, on the computer asked (Kuvo Code's own presets aren't listed)."
+    },
+    "GET kuvo/personalities/events": {
+      "area": "personalities"
+    },
+    "POST kuvo/personalities": {
+      "area": "personalities",
+      "description": "Makes one (`{name, description}`, id `custom.<uuid>`)."
+    },
+    "GET kuvo/personalities/document": {
+      "area": "personalities",
+      "description": "The library whole, as the box keeps and signs it; only for the app beside the box (`x-kuvo-from: app`)."
+    },
+    "POST kuvo/personalities/take": {
+      "area": "personalities",
+      "description": "Meets another computer's copy (`{document}`) with this one's; app only; answers the ids that changed here."
+    },
+    "PATCH kuvo/personalities/:id": {
+      "area": "personalities"
+    },
+    "DELETE kuvo/personalities/:id": {
+      "area": "personalities",
+      "description": "Removes one you made; kept as removed so no other copy brings it back."
+    },
+    "GET kuvo/projects": {
+      "area": "projects"
+    },
+    "GET kuvo/projects/events": {
+      "area": "projects"
+    },
+    "PUT kuvo/projects": {
+      "area": "projects",
+      "description": "Add a project or change one (its name, other folders, Run command)."
+    },
+    "DELETE kuvo/projects": {
+      "area": "projects",
+      "description": "Remove Project: off the list, its sessions archived, its settings kept. Removed: how many of its sessions were archived, and which (each client's lists hide them at once). (A project with sessions that couldn't be archived stays, and says how many were and weren't.)"
+    },
+    "GET kuvo/sandbox": {
+      "area": "sandbox",
+      "description": "Whether agents' commands here run in the sandbox, why not, and what a client offers to put it right."
+    },
+    "POST kuvo/sandbox/check": {
+      "area": "sandbox",
+      "description": "Sets the sandbox up and checks it again now; answers the state."
+    },
+    "POST kuvo/sandbox/restart": {
+      "area": "sandbox",
+      "description": "Answers its ask to restart agents started before it was on (`{restart}`: true restarts them, false not)."
+    },
+    "GET kuvo/sandbox/asks": {
+      "area": "sandbox",
+      "description": "Commands agents ask to run outside the sandbox, and how Auto's reviewer took up folder asks."
+    },
+    "GET kuvo/sandbox/asks/events": {
+      "area": "sandbox"
+    },
+    "POST kuvo/sandbox/asks/:id": {
+      "area": "sandbox",
+      "description": "Answers one (`{answer: once | always | no}`); `always` without the ask's `always` counts as once."
+    },
+    "GET kuvo/sandbox/allowed": {
+      "area": "sandbox",
+      "description": "Also Allowed: the folders a project's, a bot's or the chats' commands may write in the sandbox."
+    },
+    "POST kuvo/sandbox/allowed": {
+      "area": "sandbox",
+      "description": "Adds a folder to Also Allowed (at most 8 a project; never home, system or Kuvo Code folders, or secrets)."
+    },
+    "DELETE kuvo/sandbox/allowed/:id": {
+      "area": "sandbox"
+    },
+    "GET kuvo/sandbox/tools": {
+      "area": "sandbox",
+      "description": "The agents' `sandbox_ask` tool, for a tool server to list (only while the sandbox is on)."
+    },
+    "POST kuvo/sandbox/tools": {
+      "area": "sandbox",
+      "description": "Runs a `sandbox_ask` call (`{session, name, arguments}`), only while that conversation is making it."
+    },
+    "POST kuvo/sandbox/stopped": {
+      "area": "sandbox",
+      "description": "From the engine's plugin: a command the sandbox stopped; in Auto its reviewer may run it again outside."
+    },
+    "GET kuvo/agents/api/session/:id/message": {
+      "area": "sessions",
+      "description": "The transcript of a coding-agent session, kept in the same format across box updates."
+    },
+    "POST kuvo/agents/api/session/:id/prompt": {
+      "area": "sessions"
+    },
+    "POST kuvo/agents/api/session/:id/interrupt": {
+      "area": "sessions"
+    },
+    "DELETE kuvo/agents/api/session/:id/background": {
+      "area": "sessions",
+      "description": "Stop what a coding-agent conversation left running besides its turn: the commands its agent left running."
+    },
+    "DELETE kuvo/agents/api/shell/:id": {
+      "area": "sessions",
+      "description": "Stop one command a coding agent runs (the bars over the composer): one its turn waits on stops that turn."
+    },
+    "GET kuvo/agents/api/shell/:id/output": {
+      "area": "sessions",
+      "description": "What one printed, from byte `cursor` on (`limit` bytes at most); only its end is kept, so what's asked from before that comes from where it begins."
+    },
+    "GET kuvo/agents/api/session/active": {
+      "area": "sessions",
+      "description": "The coding-agent conversations with a run under way now (`release-switch`: and the turns that follow an engine model through this bridge)."
+    },
+    "GET kuvo/agents/api/session/:id": {
+      "area": "sessions",
+      "description": "A coding-agent conversation as clients read it: how full its context is, its model's window (`context=0`: as saved, without asking its agent) and where it's summarized."
+    },
+    "POST kuvo/agents/api/session/:id/model": {
+      "area": "sessions",
+      "description": "A coding-agent conversation's model (with its effort as `variant`) from its next turn."
+    },
+    "POST kuvo/agents/api/session/:id/agent": {
+      "area": "sessions",
+      "description": "A coding-agent conversation's mode (`build`, `plan`, an agent of yours) from its next message."
+    },
+    "POST kuvo/agents/api/session/:id/compact": {
+      "area": "sessions",
+      "description": "Summarize a coding-agent conversation now, or once its turn ends (`waiting`)."
+    },
+    "GET kuvo/agents/api/session/:id/permission": {
+      "area": "sessions"
+    },
+    "POST kuvo/agents/api/session/:id/permission/:request/reply": {
+      "area": "sessions"
+    },
+    "GET kuvo/agents/api/session/:id/form": {
+      "area": "sessions"
+    },
+    "POST kuvo/agents/api/session/:id/form/:request/reply": {
+      "area": "sessions"
+    },
+    "DELETE kuvo/agents/api/session/:id/form/:request": {
+      "area": "sessions"
+    },
+    "POST kuvo/sessions/:id/agents": {
+      "area": "sessions",
+      "description": "Carry a conversation on with the coding agents, as picking one of their models does."
+    },
+    "POST kuvo/sessions/:id/folders": {
+      "area": "sessions",
+      "description": "Give a conversation its project's other folders as a client opens it."
+    },
+    "POST kuvo/sessions/:id/move": {
+      "area": "sessions",
+      "description": "Move a conversation into a project, given its folders; one at work moves at its next step."
+    },
+    "POST kuvo/sessions/deletes": {
+      "area": "sessions",
+      "description": "Delete All's question for several sessions, in the box's words; then DELETE each."
+    },
+    "GET kuvo/sessions/:id/actions": {
+      "area": "sessions",
+      "description": "What a session's menu offers now, each with any confirm in the box's words; `held` while it moves."
+    },
+    "POST kuvo/sessions/:id/archive": {
+      "area": "sessions",
+      "description": "Archive or bring back (`archived`); with `was`, refused (409) if it changed since it was read."
+    },
+    "POST kuvo/sessions/:id/pin": {
+      "area": "sessions",
+      "description": "Pin or unpin (`pinned`); with `was`, refused (409) if it changed since it was read."
+    },
+    "POST kuvo/sessions/:id/read": {
+      "area": "sessions",
+      "description": "Read up to where its last turn ended, as a client opens it, wherever it lives on this box; `read` false where there was nothing new. What it asks still waits on you."
+    },
+    "POST kuvo/sessions/:id/rename": {
+      "area": "sessions"
+    },
+    "DELETE kuvo/sessions/:id": {
+      "area": "sessions",
+      "description": "Delete a session where it runs, with its wake-ups and watches; one already gone counts as done."
+    },
+    "POST kuvo/sessions": {
+      "area": "sessions",
+      "description": "Start a session here, with a task or empty for your first message; Runs on asks the chosen box."
+    },
+    "POST kuvo/agent-tools": {
+      "area": "sessions",
+      "description": "Answer one of Kuvo Code's own agent tools for a conversation; tool servers only pass calls on."
+    },
+    "GET kuvo/sessions/queues/events": {
+      "area": "sessions",
+      "description": "Every session here whose queue is paused or holds something, now and at each change."
+    },
+    "GET kuvo/sessions/glance": {
+      "area": "sessions",
+      "description": "Each session's branch, pull request, account and since when it waits on you (`?sessions=`, ≤200)."
+    },
+    "POST kuvo/sessions/read": {
+      "area": "sessions",
+      "description": "Mark All as Read: every conversation and group chat on this box marked read. Computers with sessions.read.project accept ?project=<local directory key>; group chats aren't filed under projects. Do not send a scope to older computers."
+    },
+    "GET kuvo/sessions/glance/events": {
+      "area": "sessions"
+    },
+    "GET kuvo/sessions/list": {
+      "area": "sessions",
+      "description": "This box's sessions as every client's lists go by them: facts, projects, Needs you."
+    },
+    "GET kuvo/sessions/list/events": {
+      "area": "sessions",
+      "description": "The list now, then a line as anything changes; `since` resumes from a line's `at`."
+    },
+    "GET kuvo/sessions/page": {
+      "area": "sessions",
+      "description": "A project's list as far as \"Show more\"'s cursor goes, in the order it shows."
+    },
+    "GET kuvo/sessions/:session/location": {
+      "area": "sessions",
+      "description": "Where a session lives, from this box's kept lists: a runtime here, or the computer it's on."
+    },
+    "GET kuvo/peer-session/:computer/:session/location": {
+      "area": "sessions",
+      "description": "Where the owning computer runs its session (`place`, `running`), read through this box."
+    },
+    "GET kuvo/peer-session/:computer/:session/session": {
+      "area": "sessions",
+      "description": "A session on another computer, as its owner has it, read through this box."
+    },
+    "GET kuvo/peer-session/:computer/:session/messages": {
+      "area": "sessions",
+      "description": "A page of a session's messages from its owning computer (the usual message query)."
+    },
+    "GET kuvo/peer-session/:computer/:session/events": {
+      "area": "sessions",
+      "description": "A session's live events from its owning computer, through this box."
+    },
+    "GET kuvo/peer-session/:computer/:session/asks": {
+      "area": "sessions",
+      "description": "What a session on another computer asks you; answer on the owner's own routes."
+    },
+    "GET kuvo/peer-session/:computer/:session/asks/events": {
+      "area": "sessions"
+    },
+    "GET kuvo/peer-session/:computer/:session/queue": {
+      "area": "sessions",
+      "description": "A session's queue from its owning computer; queue actions go to the owner's routes."
+    },
+    "GET kuvo/peer-session/:computer/:session/queue/events": {
+      "area": "sessions"
+    },
+    "GET kuvo/data/messages/:operation/events": {
+      "area": "sessions",
+      "description": "Follow a message receipt kept on this box, as `GET kuvo/data/messages/:operation` says it."
+    },
+    "POST kuvo/sessions/:id/delivery": {
+      "area": "sessions",
+      "description": "Leave a composer draft with this box to deliver to its owner (`?computer=`), once per id."
+    },
+    "GET kuvo/sessions/:id/delivery": {
+      "area": "sessions",
+      "description": "The drafts still waiting at this box to reach the conversation's owner."
+    },
+    "GET kuvo/sessions/:id/delivery/events": {
+      "area": "sessions",
+      "description": "The owner's queue plus drafts waiting here; `deliveryLine` says what still waits here."
+    },
+    "DELETE kuvo/sessions/:id/delivery/:message": {
+      "area": "sessions",
+      "description": "Take back a draft still waiting here; a `receipt` makes the removal replayable."
+    },
+    "POST kuvo/sessions/:id/delivery/:message/steer": {
+      "area": "sessions",
+      "description": "Have a draft still waiting here go to its owner as a steer."
+    },
+    "POST kuvo/sessions/:id/delivery/:message/ack": {
+      "area": "sessions",
+      "description": "Clear a removed draft's recovery copy once the client restored it (`receipt`)."
+    },
+    "GET kuvo/sessions/:id/delivery/:message/edit": {
+      "area": "sessions",
+      "description": "Edit a draft still waiting here in its place (`queue.edit`, as the queue's own edit): 404 once it reached its conversation's queue (edited there) or went to the agent (`delivered`)."
+    },
+    "POST kuvo/sessions/:id/delivery/:message/edit": {
+      "area": "sessions"
+    },
+    "POST kuvo/sessions/:id/delivery/:message/now": {
+      "area": "sessions",
+      "description": "Have a draft still waiting here go to its owner as Send Now."
+    },
+    "GET kuvo/setup/sessions/list/events": {
+      "area": "sessions",
+      "description": "The session list merged across your computers, in `kuvo/sessions/list`'s shape."
+    },
+    "GET kuvo/setup/sessions/events": {
+      "area": "sessions",
+      "description": "Every computer's sessions and projects as rows naming their computer, whole each time."
+    },
+    "GET kuvo/setup/waiting/counts": {
+      "area": "sessions",
+      "description": "What waits on you across the setup, as one total of sessions, bots and Work Queue items."
+    },
+    "GET kuvo/setup/waiting/counts/events": {
+      "area": "sessions"
+    },
+    "GET kuvo/setup/waiting/events": {
+      "area": "sessions",
+      "description": "Every computer's sessions waiting on you, each with its oldest ask in the box's words."
+    },
+    "GET kuvo/setup/queues/events": {
+      "area": "sessions",
+      "description": "Every computer's paused or holding queues, with the actions each row offers."
+    },
+    "GET kuvo/setup/runs-on/events": {
+      "area": "sessions",
+      "description": "Runs on: each computer a new session can start on, with its models and coding agents."
+    },
+    "GET kuvo/waiting": {
+      "area": "sessions",
+      "description": "How many things wait on you in each area on this box (sessions, bots, Work Queue), for badges."
+    },
+    "GET kuvo/waiting/events": {
+      "area": "sessions"
+    },
+    "GET kuvo/sessions/models": {
+      "area": "sessions",
+      "description": "Each session's model, whether it runs, and the composer's refusal and action, in the box's words."
+    },
+    "GET kuvo/models/offered": {
+      "area": "sessions",
+      "description": "The models a picker offers here, in order, and the one a new session starts on."
+    },
+    "GET kuvo/models/starred": {
+      "area": "sessions",
+      "description": "Your starred models, kept by the box so every picker shows the same stars."
+    },
+    "POST kuvo/models/starred": {
+      "area": "sessions",
+      "description": "Star or unstar one model (`starred: true|false`), setup-wide: a member passes it to the main."
+    },
+    "POST kuvo/models/speed": {
+      "area": "sessions",
+      "description": "Pick the speed a provider's turns run at on this box (`speed`: a speed's id, null for Standard)."
+    },
+    "GET kuvo/sessions/:id/queue": {
+      "area": "sessions",
+      "description": "A session's queue: paused, held, what waits on the box; `?items=1` adds every message in order."
+    },
+    "GET kuvo/sessions/:id/queue/events": {
+      "area": "sessions"
+    },
+    "GET kuvo/sessions/:id/asks": {
+      "area": "sessions",
+      "description": "What a conversation waits on you for, as the cards over its composer show it, oldest first."
+    },
+    "GET kuvo/sessions/:id/asks/events": {
+      "area": "sessions"
+    },
+    "POST kuvo/sessions/:id/asks/:ask": {
+      "area": "sessions",
+      "description": "Answer one ask (a choice, words, or dismiss), sent live to where the session runs."
+    },
+    "GET kuvo/sessions/:id/mentions": {
+      "area": "sessions",
+      "description": "What \"@\" (`for=files`) or \"&\" (`for=agents`) suggest for what's typed, ranked by the box."
+    },
+    "POST kuvo/sessions/:id/stop": {
+      "area": "sessions",
+      "description": "Stop: hold and pause the queue, then stop the run; `items` holds sends still on their way."
+    },
+    "POST kuvo/sessions/:id/queue/hold": {
+      "area": "sessions",
+      "description": "Hold and pause the queue without stopping the run (before an undo or a move)."
+    },
+    "POST kuvo/sessions/:id/queue/reorder": {
+      "area": "sessions",
+      "description": "Move a waiting message before or after another (`item`, `anchor`, `before`)."
+    },
+    "POST kuvo/sessions/:id/queue/resume": {
+      "area": "sessions",
+      "description": "Unpause the queue; the next message goes now."
+    },
+    "POST kuvo/sessions/:id/queue/:item/now": {
+      "area": "sessions",
+      "description": "Send Now: unpause, send this message, and stop the run under way to go on with it."
+    },
+    "POST kuvo/sessions/:id/queue/:item/steer": {
+      "area": "sessions",
+      "description": "Steer: unpause and hand this message to the run under way at its next step."
+    },
+    "POST kuvo/sessions/:id/queue/add": {
+      "area": "sessions",
+      "description": "Add a message to the queue (Undo puts one back with `before`); it waits on the box while paused."
+    },
+    "GET kuvo/sessions/:id/queue/:item/edit": {
+      "area": "sessions",
+      "description": "Edit a waiting message in its place: opened with its words and files and the revision a save names; saved with `words` (and `files`) only while it's still at that revision. Its place, id and way stay; one handed to the agent meanwhile is never sent again (404 `delivered`)."
+    },
+    "POST kuvo/sessions/:id/queue/:item/edit": {
+      "area": "sessions"
+    },
+    "POST kuvo/sessions/:id/queue/:item/ack": {
+      "area": "sessions",
+      "description": "Clear a removal's recovery copy (`receipt`) once the client has used it."
+    },
+    "GET kuvo/agents/api/kuvo/btw/:session/threads": {
+      "area": "sessions",
+      "description": "(The coding agents' bridge's, passed on by the box's link as it came.)"
+    },
+    "GET kuvo/agents/api/kuvo/btw/:session/threads/events": {
+      "area": "sessions"
+    },
+    "DELETE kuvo/sessions/:id/queue/:item": {
+      "area": "sessions",
+      "description": "Take a waiting message away, whole, for Edit or Undo; `?receipt=` makes it replayable."
+    },
+    "GET kuvo/settings": {
+      "area": "settings-pages",
+      "description": "The box's settings sections, in order, for a sidebar; with `?q=words`, what's found on them."
+    },
+    "GET kuvo/settings/:section": {
+      "area": "settings-pages",
+      "description": "A section's page of rows; a client draws each row by its `kind` alone."
+    },
+    "GET kuvo/settings/:section/events": {
+      "area": "settings-pages"
+    },
+    "PATCH kuvo/settings/:section": {
+      "area": "settings-pages",
+      "description": "Changes one row (`{row, value, was}`); 409 with the page as it is now when the row changed since."
+    },
+    "POST kuvo/settings/:section/:row/:action": {
+      "area": "settings-pages",
+      "description": "Does a row's action (`{was, values?}`: its form's values, or a flow's `code`)."
+    },
+    "POST kuvo/settings/:section/:row/:action/check": {
+      "area": "settings-pages",
+      "description": "Checks a form's values as they're typed, changing nothing; secrets are sent only as `•`s."
+    },
+    "GET kuvo/config": {
+      "area": "settings",
+      "description": "This computer's own engine settings, the whole document; each computer keeps its own."
+    },
+    "PATCH kuvo/config": {
+      "area": "settings",
+      "description": "Changes some settings (`{changes: [{path, value, was?}]}`); a stale `was` is a 409: read again."
+    },
+    "POST kuvo/config/apply": {
+      "area": "settings",
+      "description": "Also Apply: another computer's changes made here too, as this one names its own; `dry` changes nothing."
+    },
+    "POST kuvo/config/change-sets": {
+      "area": "settings",
+      "description": "Keeps the changes named by `PATCH kuvo/config`'s receipts as one change set for Also Apply elsewhere."
+    },
+    "GET kuvo/config/apply/:plan": {
+      "area": "settings",
+      "description": "How an Also Apply plan went."
+    },
+    "GET kuvo/mcp/catalog": {
+      "area": "settings",
+      "description": "Settings › MCP Servers' popular servers, and whether each is added here."
+    },
+    "POST kuvo/mcp/catalog/:id": {
+      "area": "settings",
+      "description": "Adds a popular server as its Add button does; turn it off or remove it through `kuvo/config`."
+    },
+    "GET kuvo/keys": {
+      "area": "settings",
+      "description": "The names of this computer's integrations' keys (`KUVO_KEY_…`); set a key before adding what names it."
+    },
+    "GET kuvo/keys/:name": {
+      "area": "settings"
+    },
+    "PUT kuvo/keys/:name": {
+      "area": "settings"
+    },
+    "DELETE kuvo/keys/:name": {
+      "area": "settings"
+    },
+    "GET kuvo/claude-code": {
+      "area": "settings",
+      "description": "Claude Code's agents here (`~/.claude/agents`) to bring over: import by writing `settings` at `path`."
+    },
+    "GET kuvo/skills": {
+      "area": "skills",
+      "description": "This computer's skills folder, the folders in it, and which skills came from GitHub."
+    },
+    "GET kuvo/skills/:name": {
+      "area": "skills",
+      "description": "A skill's SKILL.md, by its folder's name."
+    },
+    "PUT kuvo/skills/:name": {
+      "area": "skills",
+      "description": "Writes a skill's SKILL.md (`{text, new?, was?}`); a `was` that no longer matches is a 409."
+    },
+    "DELETE kuvo/skills/:name": {
+      "area": "skills",
+      "description": "Puts a skill's folder in Recently Deleted for 30 days (`{was?}`)."
+    },
+    "GET kuvo/skill-trash": {
+      "area": "skills",
+      "description": "Recently Deleted, newest first, with when each goes."
+    },
+    "POST kuvo/skill-trash/:id/restore": {
+      "area": "skills",
+      "description": "Brings a skill back whole under its name; 409 when a skill has that name now."
+    },
+    "GET kuvo/skill-library": {
+      "area": "skills",
+      "description": "The well-known skill collections on GitHub, which the box reaches for every client."
+    },
+    "POST kuvo/skill-library/install": {
+      "area": "skills",
+      "description": "Installs a skill from GitHub (`{repository, path}`) under its folder's name."
+    },
+    "GET kuvo/skill-library/:owner/:name": {
+      "area": "skills",
+      "description": "A GitHub repository's skills, each with what its SKILL.md says it is."
+    },
+    "GET kuvo/skill-library/:owner/:name/about": {
+      "area": "skills",
+      "description": "What one skill's SKILL.md says it is (`path=`)."
+    },
+    "POST kuvo/sessions/:id/draft": {
+      "area": "typed",
+      "description": "Send what's typed in the composer, once per `id`; the box checks the model or sends it back."
+    },
+    "POST kuvo/sessions/:id/submit": {
+      "area": "typed",
+      "description": "The same send through another computer, kept as a submission whose outcome can be recovered."
+    },
+    "GET kuvo/sessions/:id/submissions": {
+      "area": "typed",
+      "description": "A conversation's submissions and their outcomes, for a send whose answer was lost."
+    },
+    "GET kuvo/sessions/:id/submissions/:submission": {
+      "area": "typed",
+      "description": "One submission's outcome."
+    },
+    "GET kuvo/sessions/:id/typed": {
+      "area": "typed",
+      "description": "For 0.7.x clients: nothing is offered after \"/\" (Kuvo has no typed keywords)."
+    },
+    "POST kuvo/sessions/:id/typed": {
+      "area": "typed",
+      "description": "For 0.7.x clients: what a typed text means; the client then sends the message itself."
+    },
+    "GET kuvo/vault": {
+      "area": "vault",
+      "description": "Everything a Vault page shows: its state, its items without their values, and its grants."
+    },
+    "POST kuvo/vault/items": {
+      "area": "vault",
+      "description": "Adds an item (`{kind, name, values, …}`); names are unique; a sign-in needs a site."
+    },
+    "PATCH kuvo/vault/items/:id": {
+      "area": "vault",
+      "description": "Changes an item; a value `null` takes it away."
+    },
+    "DELETE kuvo/vault/items/:id": {
+      "area": "vault",
+      "description": "Removes an item, with its values and grants."
+    },
+    "GET kuvo/vault/items/:id/values": {
+      "area": "vault",
+      "description": "An item's values, for Show on a client (noted `shown`); never answered to an agent."
+    },
+    "POST kuvo/vault/items/:id/same": {
+      "area": "vault",
+      "description": "Whether the supplied fields match the saved values, without showing them."
+    },
+    "GET kuvo/vault/grants": {
+      "area": "vault",
+      "description": "Who may use which item, and how (on its own, or asking you each time)."
+    },
+    "POST kuvo/vault/grants": {
+      "area": "vault",
+      "description": "Grants an item (`{item, who, how}`); `how: null` takes the grant away."
+    },
+    "GET kuvo/vault/activity": {
+      "area": "vault",
+      "description": "What happened with the vault, newest first, never a value; `mine` marks what the asking client did."
+    },
+    "POST kuvo/vault/pause": {
+      "area": "vault",
+      "description": "Pauses or resumes agents' use (`{paused, bot?}`): everyone's, or one bot's or conversation's."
+    },
+    "POST kuvo/vault/key": {
+      "area": "vault",
+      "description": "The machine vault's unlock key, for a client to keep; makes the vault if there's none. 409 on a Mac."
+    },
+    "POST kuvo/vault/unlock": {
+      "area": "vault",
+      "description": "Unlocks a machine's vault after a restart (`{key}`); 403 for a key that isn't this vault's."
+    },
+    "GET kuvo/vault/asks": {
+      "area": "vault",
+      "description": "What agents wait on you for: to use an item they may only use by asking, or one they need."
+    },
+    "GET kuvo/vault/asks/events": {
+      "area": "vault"
+    },
+    "POST kuvo/vault/asks/:id": {
+      "area": "vault",
+      "description": "Answers one (`{answer: once | always | no, item?}`); unanswered after 15 minutes counts as no."
+    },
+    "GET kuvo/vault/tools": {
+      "area": "vault",
+      "description": "The agents' vault tools, for a tool server to list; none where agents' commands aren't all sandboxed."
+    },
+    "POST kuvo/vault/tools": {
+      "area": "vault",
+      "description": "Runs an agent's vault tool call (`{name, arguments, session}`), only while that conversation is making it."
+    },
+    "POST kuvo/vault/fill": {
+      "area": "vault",
+      "description": "Values for the browser's own process to fill, only on an https page of the item's sites, under its grants."
+    },
+    "GET kuvo/wakes": {
+      "area": "wakes",
+      "description": "Every conversation here with wake-ups or watches: its soonest, and its wake-ups, watches and pause."
+    },
+    "GET kuvo/wakes/events": {
+      "area": "wakes"
+    },
+    "GET kuvo/wakes/:session": {
+      "area": "wakes"
+    },
+    "GET kuvo/wakes/:session/events": {
+      "area": "wakes"
+    },
+    "POST kuvo/wakes/:session": {
+      "area": "wakes",
+      "description": "Add a wake-up (`due`, `note`, `every?`), at least a minute away."
+    },
+    "POST kuvo/wakes/:session/watch": {
+      "area": "wakes",
+      "description": "Make a watch: a shell `check` run every so often, and a `note` for when its output changes."
+    },
+    "POST kuvo/wakes/:session/pause": {
+      "area": "wakes",
+      "description": "Pause or let go of a conversation's wake-ups (`paused`), or hold them as archiving does."
+    },
+    "POST kuvo/wakes/:session/cancel": {
+      "area": "wakes",
+      "description": "Cancel one wake-up (`wake`) or watch (`watch`)."
+    },
+    "POST kuvo/wakes/:session/now": {
+      "area": "wakes",
+      "description": "Send one wake-up now; a repeating one still comes back at its time."
+    },
+    "GET kuvo/work-queue": {
+      "area": "work-queue",
+      "description": "An owner's view (`owner=ses_…|grp_…|usr_you|all`), across your computers; `q`, filters and `counts=1`."
+    },
+    "GET kuvo/work-queue/events": {
+      "area": "work-queue"
+    },
+    "GET api/integration/github-work-queue": {
+      "area": "work-queue",
+      "description": "The provider API carried through the coding agents' bridge for Work Queue GitHub sign-in."
+    },
+    "POST api/integration/github-work-queue/connect/oauth": {
+      "area": "work-queue"
+    },
+    "GET api/integration/github-work-queue/connect/oauth/:attempt": {
+      "area": "work-queue"
+    },
+    "DELETE api/integration/github-work-queue/connect/oauth/:attempt": {
+      "area": "work-queue"
+    },
+    "GET kuvo/work-queue/tools": {
+      "area": "work-queue",
+      "description": "The agents' `queue_…` tools (MCP definitions) and their instructions, for a tool server to list."
+    },
+    "POST kuvo/work-queue/tools": {
+      "area": "work-queue",
+      "description": "Runs an agent's `queue_…` call (`{name, arguments, session}`), only while that session is making it."
+    },
+    "GET kuvo/work-queue/refs": {
+      "area": "work-queue",
+      "description": "What each ref names (`refs=243,12`: a `#n`, an id or a `gh:` issue), for chips; null for one unknown."
+    },
+    "POST kuvo/work-queue/refs": {
+      "area": "work-queue",
+      "description": "Refs as a list (`{refs}`), or `{text}` → the `#n` mentions in a description (UTF-16 ranges)."
+    },
+    "GET kuvo/work-queue/labels": {
+      "area": "work-queue"
+    },
+    "POST kuvo/work-queue/labels": {
+      "area": "work-queue",
+      "description": "Adds (`{add, color?}`), changes (`{change, name?, color?}`) or removes (`{remove}`) a label."
+    },
+    "POST kuvo/work-queue/labels/restore": {
+      "area": "work-queue",
+      "description": "Restores saved label definitions with their ids through the main computer (`{library, force?}`)."
+    },
+    "GET kuvo/work-queue/labels/restore": {
+      "area": "work-queue",
+      "description": "Previews a label restore without saving it; answered by the main computer."
+    },
+    "POST kuvo/work-queue/items": {
+      "area": "work-queue",
+      "description": "Adds an item; send a client operation id (`x-kuvo-operation`) and reuse it on a retry."
+    },
+    "POST kuvo/work-queue/import": {
+      "area": "work-queue",
+      "description": "Imports items from Markdown backlog files on the box (`{owner, files}`), keeping their numbers where free."
+    },
+    "GET kuvo/work-queue/items/:item": {
+      "area": "work-queue",
+      "description": "One item whole, by id or number; one on another computer is read from there (`told: false`) when it can be."
+    },
+    "GET kuvo/work-queue/items/:item/files/:name": {
+      "area": "work-queue",
+      "description": "An item's file; one on another computer comes from there, 4 MB at most, else 413."
+    },
+    "PATCH kuvo/work-queue/items/:item": {
+      "area": "work-queue",
+      "description": "Changes only what's sent; one kept on another computer is changed there by its box. With work-queue.notes.edit, send one of {noteEdit:{id,text}} or {noteDelete:{id}}, by the note id from GET. Only clients may use the route; the user can edit or delete any note. Do not combine with other changes or a base revision."
+    },
+    "POST kuvo/work-queue/items/:item/restore": {
+      "area": "work-queue",
+      "description": "Brings a deleted item back (kept 30 days)."
+    },
+    "DELETE kuvo/work-queue/items/:item": {
+      "area": "work-queue",
+      "description": "Deletes an item (kept 30 days); one on its way to another computer has its hand-off called off."
+    },
+    "GET kuvo/work": {
+      "area": "work",
+      "description": "A bot's work (`?bot=`): its sessions latest first, the asks it answered, today's counts, its limits."
+    },
+    "GET kuvo/work/events": {
+      "area": "work",
+      "description": "`{changed: {<bot>: ms}}` as each bot's work changes; read that bot's work again when it moves."
+    },
+    "GET kuvo/work/background": {
+      "area": "work",
+      "description": "What still runs for each session besides its own turn: commands, subagents, tasks."
+    },
+    "GET kuvo/work/background/events": {
+      "area": "work"
+    },
+    "GET kuvo/work/background/:session": {
+      "area": "work",
+      "description": "Each command, subagent and session at work for one conversation, for its composer's bars."
+    },
+    "GET kuvo/work/background/:session/events": {
+      "area": "work"
+    },
+    "GET kuvo/work/background/:session/commands/:id/output": {
+      "area": "work",
+      "description": "The end of a command's output (24,000 bytes), read where it runs; `cut` when there was more."
+    },
+    "GET kuvo/work/background/:session/commands/:id/output/events": {
+      "area": "work",
+      "description": "That output as it grows or its state changes, read about once a second while followed."
+    },
+    "GET kuvo/work/subagents/:session": {
+      "area": "work",
+      "description": "A conversation's subagents: those at work, and those done (three deep, the latest 100)."
+    },
+    "GET kuvo/work/subagents/:session/events": {
+      "area": "work"
+    },
+    "POST kuvo/bots/:id/stop-all": {
+      "area": "work",
+      "description": "Stop All for a bot: every session of its work that's working, and its own turn."
+    },
+    "GET kuvo/work/oversight": {
+      "area": "work",
+      "description": "What bots just did to their own sessions (started, told, read, answered, stopped, finished)."
+    },
+    "GET kuvo/work/oversight/events": {
+      "area": "work"
+    },
+    "GET kuvo/work/asks": {
+      "area": "work",
+      "description": "What agents ask before they act (make or clone a project, use a limit reset), waiting on you."
+    },
+    "GET kuvo/work/asks/events": {
+      "area": "work"
+    },
+    "POST kuvo/work/asks/:id": {
+      "area": "work",
+      "description": "Answer one (`allow`, `always`, `deny`): allowed, it's done there and then."
+    },
+    "GET kuvo/work/settings": {
+      "area": "work",
+      "description": "Where bots make new projects here (`projectsFolder`), and on a Mac whether it keeps awake."
+    },
+    "PATCH kuvo/work/settings": {
+      "area": "work",
+      "description": "Pick the projects folder (a full path, or null), or on a Mac `keepsAwake` and `awakeOnBattery`."
+    },
+    "GET kuvo/work/unanswering": {
+      "area": "work",
+      "description": "Models held back after failing at an account's or model's limit, until reset or answered."
+    },
+    "POST kuvo/projects/new": {
+      "area": "work",
+      "description": "Make a project from a client in the projects folder (403 `needs` until one is picked)."
+    },
+    "GET kuvo/worktrees": {
+      "area": "worktrees"
+    },
+    "GET kuvo/worktrees/events": {
+      "area": "worktrees"
+    },
+    "POST kuvo/worktrees": {
+      "area": "worktrees",
+      "description": "A new one, for a session to run in: as the box keeps it."
+    },
+    "POST kuvo/worktrees/remove": {
+      "area": "worktrees",
+      "description": "Remove a worktree as Remove… does: its folder, and with `discard` what wasn't committed."
+    },
+    "POST kuvo/worktrees/restore": {
+      "area": "worktrees",
+      "description": "A removed one back where it was, for its sessions: as the box keeps it again."
+    },
+    "POST kuvo/worktrees/record": {
+      "area": "worktrees",
+      "description": "Keep a worktree an older Mac kept before its box did (`removed`: one it removed)."
+    },
+    "GET kuvo/worktrees/where": {
+      "area": "worktrees",
+      "description": "Where new worktrees go, as the engine reads it, with each project's folder for them."
+    }
+  }
+}

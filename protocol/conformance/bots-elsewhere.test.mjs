@@ -1,7 +1,7 @@
 // The bots of your other computers (PROTOCOL.md, `bots.elsewhere`): each computer lists the bots
 // the others told it of in `kuvo/bots`, with their look, job, computer and what deleting one there
 // takes; one that lives here is this computer's own, whatever another says. The box under test
-// (KUVO_BOX_BIN) is Lab; Studio runs KUVO_LEAD_BIN, the TypeScript box by default.
+// (KUVO_BOX_BIN) is Lab; Studio runs KUVO_LEAD_BIN, the current box by default.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -10,7 +10,7 @@ import { boxBinary, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
 
-const otherFile = process.env.KUVO_LEAD_BIN || new URL("../../box/dist/kuvo-link.js", import.meta.url).pathname;
+const otherFile = process.env.KUVO_LEAD_BIN || process.env.KUVO_BOX_BIN;
 const other = fs.existsSync(otherFile) ? boxBinary(otherFile) : null;
 const skip = !other ? "no other box (KUVO_LEAD_BIN)" : other.typescript && process.platform === "win32" ? "the TypeScript box doesn't run on native Windows" : false;
 
