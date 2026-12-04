@@ -82,6 +82,7 @@ pub fn run(
     fence: &Fence,
     env: &kuvo_os::platform::Environment,
 ) -> Reading {
+    let Ok(_rental) = kuvo_os::rental::enter() else { return Reading::None("the rented computer cannot take work right now".into()); };
     if matches!(fence, Fence::NotReady) {
         return Reading::None("the check can't run yet".into());
     }
@@ -217,6 +218,10 @@ fn run_shell(
         if started.elapsed() >= LIMIT {
             let _ = child.stop(GRACE, |_| {});
             return Some(124);
+        }
+        if kuvo_os::rental::blocked() == Some(kuvo_os::rental::Blocked::Unpaid) {
+            let _ = child.stop(GRACE, |_| {});
+            return Some(125);
         }
         std::thread::sleep(Duration::from_millis(50));
     }

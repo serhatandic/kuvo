@@ -628,6 +628,43 @@ struct ClientBody {
     body: Body,
     _lease: ClientLease,
 }
+
+struct RentalBody {
+    body: Body,
+    _permit: kuvo_os::rental::Permit,
+}
+impl hyper::body::Body for RentalBody {
+    type Data = Bytes;
+    type Error = io::Error;
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<io::Result<Frame<Bytes>>>> {
+        Pin::new(&mut self.body).poll_frame(cx)
+    }
+    fn is_end_stream(&self) -> bool { self.body.is_end_stream() }
+    fn size_hint(&self) -> hyper::body::SizeHint { self.body.size_hint() }
+}
+
+// Lists and health checks must not keep a rented computer awake. Unknown operations are
+// conservatively work; editing, live conversation/file reads and terminals all take a permit.
+fn rental_passive(request: &DispatchRequest) -> bool {
+    let Some(canonical) = path::canonical(&request.path) else { return false; };
+    let path = canonical.split('?').next().unwrap_or_default();
+    if request.method == Method::POST && path == "kuvo/line/watch" { return true; }
+    if !matches!(request.method, Method::GET | Method::HEAD) { return false; }
+    if path.starts_with("kuvo/setup/") { return true; }
+    matches!(path,
+        "kuvo/info" | "kuvo/setup" | "kuvo/computers" | "kuvo/sessions/list" |
+        "kuvo/line" | "kuvo/computers/events" | "kuvo/sessions/list/events" |
+        "kuvo/sessions/glance/events" | "kuvo/sessions/queues/events" | "kuvo/sessions/page" |
+        "kuvo/projects" | "kuvo/bots" | "kuvo/bots/events" | "api/session" | "kuvo/agents/api/session" | "kuvo/notices" |
+        "kuvo/notices/events" | "kuvo/events" | "kuvo/account/me" | "kuvo/account/subscriptions")
+}
+
+fn rental_refusal(reason: kuvo_os::rental::Blocked) -> Refusal {
+    match reason {
+        kuvo_os::rental::Blocked::Sleeping => Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The rented computer is preparing to sleep. Try again."),
+        kuvo_os::rental::Blocked::Unpaid => Refusal::new(StatusCode::PAYMENT_REQUIRED, "The rented computer's paid plan has ended or cannot be verified."),
+    }
+}
 impl hyper::body::Body for ClientBody {
     type Data = Bytes;
     type Error = io::Error;
@@ -696,6 +733,18 @@ impl Dispatcher {
         extensions: http::Extensions,
     ) -> Reply {
         let _step = kuvo_telemetry::steps::step("kuvo_server::dispatch::dispatch_scoped");
+        // Reject before dispatching a handler; a response stream owns the admission until it ends.
+        let rental = if admissible(&request).is_ok() && !rental_passive(&request) {
+            // Resident-to-resident archive/list reads must not reset the user idle clock.
+            // They still cross the same barrier, so a non-passive internal handler cannot
+            // start after the drain has completed.
+            let quiet = matches!(request.method, Method::GET | Method::HEAD) && matches!(request.caller.transport(),
+                Transport::Http { internal: true, .. } | Transport::Ssh { internal: true });
+            match if quiet { kuvo_os::rental::enter_quiet() } else { kuvo_os::rental::enter() } {
+                Ok(permit) => permit,
+                Err(reason) => return rental_refusal(reason).reply(),
+            }
+        } else { None };
         let client = self
             .0
             .client_activity
@@ -716,6 +765,9 @@ impl Dispatcher {
             })
             .map(ClientLease::new);
         let mut reply = self.route(request, cancel, extensions).await;
+        if let Some(permit) = rental {
+            reply.body = RentalBody { body: reply.body, _permit: permit }.boxed_unsync();
+        }
         if let Some(lease) = client {
             reply.body = ClientBody {
                 body: reply.body,
@@ -737,6 +789,7 @@ impl Dispatcher {
         cancel: CancellationToken,
     ) -> SocketResult {
         admissible(&request)?;
+        let _rental = kuvo_os::rental::enter().map_err(rental_refusal)?;
         if request.method != Method::GET || !request.body.is_empty() {
             return Err(unavailable_path());
         }

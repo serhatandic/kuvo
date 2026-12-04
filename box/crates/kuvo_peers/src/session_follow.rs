@@ -357,6 +357,7 @@ pub struct Follows {
     relay: Option<RelayHandle>,
     reach_again: ReachAgain,
     open: Arc<AtomicUsize>,
+    rentals: Option<ownership::Handle>,
 }
 
 impl Follows {
@@ -370,7 +371,14 @@ impl Follows {
             relay,
             reach_again,
             open: Arc::default(),
+            rentals: None,
         }
+    }
+
+    pub fn with_rentals(mut self, rentals: ownership::Handle) -> Self { self.rentals = Some(rentals); self }
+    pub fn wake_status(&self, peer: ComputerKey) -> Option<ownership::WakeStatus> { self.rentals.as_ref()?.wake_status(peer) }
+    pub async fn request_wake(&self, peer: ComputerKey, retry: bool) -> bool {
+        match &self.rentals { Some(rentals) => rentals.wake_rental(peer, retry).await, None => false }
     }
 
     /// The read `resource` of `session` on `computer` (`here`, or this computer's own key, is a
@@ -423,6 +431,10 @@ impl Follows {
         else {
             return refused(StatusCode::NOT_FOUND, NO_COMPUTER);
         };
+        // An explicit conversation view is demand. Cached lists do not enter this route.
+        if resource != Resource::Location && view.relay_connected {
+            let _ = self.request_wake(peer.key, false).await;
+        }
         if view
             .announced
             .get(computer)
@@ -484,7 +496,14 @@ impl Follows {
             .await;
         let unanswered = if sent.is_ok() {
             match opened.head(events, newest).await {
-                Ok(answer) => return answer,
+                Ok(answer) => {
+                    // A live socket may be the old guest fenced while its provider stop is in
+                    // flight. Only a refusal (not every ordinary live read) renews demand.
+                    if answer.status == StatusCode::SERVICE_UNAVAILABLE && let Some(rentals) = &self.rentals {
+                        let _ = rentals.wake_rental_after_refusal(peer.key).await;
+                    }
+                    return answer;
+                },
                 Err(unanswered) => *unanswered,
             }
         } else {
@@ -494,7 +513,10 @@ impl Follows {
         if newest {
             self.last_copy(&self.reader.view(), &peer, session).await
         } else {
-            refused(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE)
+            if let Some(status) = self.wake_status(peer.key) {
+                let (state, message) = status.words();
+                Reply::json(StatusCode::SERVICE_UNAVAILABLE, json!({"message":message,"wake":state}))
+            } else { refused(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE) }
         }
     }
 
@@ -517,6 +539,12 @@ impl Follows {
             })
             .filter(|seen| *seen != 0);
         let mut away = json!({"computer": peer.computer()});
+        let wake = self.wake_status(peer.key).map(|status| {
+            let (state, message) = status.words();
+            away["wake"] = state.into();
+            away["message"] = message.into();
+            json!({"state":state,"message":message})
+        });
         if let Some(seen) = seen {
             away["lastSeen"] = seen.into();
         }
@@ -533,7 +561,9 @@ impl Follows {
                 row["canEdit"] = false.into();
             }
         }
-        Reply::json(StatusCode::OK, json!({"data": data, "away": away}))
+        let mut answer = json!({"data": data, "away": away});
+        if let Some(wake) = wake { answer["wake"] = wake; }
+        Reply::json(StatusCode::OK, answer)
     }
 }
 
@@ -642,6 +672,9 @@ impl Opened {
                 return Err(Box::new(self));
             };
             if newest && status >= 500 {
+                if status == 503 && let Some(rentals) = &self.follows.rentals {
+                    let _ = rentals.wake_rental_after_refusal(self.peer.key).await;
+                }
                 return Err(Box::new(self));
             }
             break (status, kind, part);
@@ -928,9 +961,16 @@ impl Answer {
         query: String,
     ) {
         let end = self.state.end.clone();
-        let reply = tokio::select! {
-            () = end.cancelled() => return,
-            reply = own_conversation(&self.reader, &dispatcher, &session, resource, &query, end.clone()) => reply,
+        // The remote event stream is a live view too. Its existing 35-second renewal lease
+        // releases the admission even when the viewer disappears without closing it.
+        let admission = if resource == Resource::Location { Ok(None) } else { kuvo_os::rental::enter() };
+        let reply = if let Err(reason) = &admission {
+            refused(if *reason == kuvo_os::rental::Blocked::Unpaid { StatusCode::PAYMENT_REQUIRED } else { StatusCode::SERVICE_UNAVAILABLE }, "The rented computer cannot take work right now.")
+        } else {
+            tokio::select! {
+                () = end.cancelled() => return,
+                reply = own_conversation(&self.reader, &dispatcher, &session, resource, &query, end.clone()) => reply,
+            }
         };
         let kind = reply
             .headers

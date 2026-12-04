@@ -237,6 +237,7 @@ impl BoxClient {
     /// A new terminal on the box: the engine's shell, in `directory` (the engine's own folder when
     /// none).
     pub fn create_pty(&self, directory: Option<&str>) -> Result<PtyInfo, PtyError> {
+        self.transport().open_intent();
         let response = self.send(&create_request(directory))?;
         response.verified()?;
         read_info(&response.body)
@@ -266,6 +267,7 @@ impl BoxClient {
 
     /// Opens a terminal's socket: what it printed so far comes first, then what it prints.
     pub fn connect_pty(&self, id: &str, directory: Option<&str>) -> Result<PtyConnection, PtyError> {
+        self.transport().open_intent();
         let socket = self.socket(&located(Request::get(format!("{}/connect", route(id))), directory))?;
         Ok(PtyConnection { incoming: socket.incoming, outgoing: socket.outgoing, cursor: Arc::new(AtomicU64::new(0)) })
     }

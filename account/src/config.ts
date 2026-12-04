@@ -174,7 +174,7 @@ export function parseConfig(env: Env): Config {
   }
 
   let boat: BoatConfig | null = null;
-  if (env.BOAT_API_KEY || env.BOAT_API_BASE || env.BOAT_TEMPLATE || env.BOAT_NETWORK_ALLOW || env.BOAT_BROKER_SECRET || env.BOAT_BROKER_URL || env.BOAT_RELAY_WAKE_SECRET) {
+  if (env.BOAT_API_KEY || env.BOAT_API_BASE || env.BOAT_TEMPLATE || env.BOAT_NETWORK_ALLOW || env.BOAT_BROKER_SECRET || env.BOAT_BROKER_URL || env.BOAT_RELAY_WAKE_SECRET || env.BOAT_EXPORT_HOSTS) {
     const base = url("BOAT_API_BASE");
     const apiKey = required("BOAT_API_KEY");
     const template = required("BOAT_TEMPLATE");
@@ -189,7 +189,8 @@ export function parseConfig(env: Env): Config {
       (u.protocol === "https:" || (u.protocol === "http:" && ["127.0.0.1", "localhost"].includes(u.hostname)));
     // Provider activation remains loopback-only until real peer enrollment, stop fencing and custody land.
     if (base && !["127.0.0.1", "localhost"].includes(base.hostname)) problems.push("Boat lifecycle development broker accepts only a loopback provider stand-in");
-    if (clean(base) && clean(brokerUrl) && allow.length && allow.includes(brokerUrl.hostname)) boat = { base, apiKey, template, allow, brokerUrl, brokerSecret, relayWakeSecret };
+    const exportHosts = (env.BOAT_EXPORT_HOSTS ?? base?.hostname ?? "").split(",").map(value => value.trim()).filter(Boolean);
+    if (clean(base) && clean(brokerUrl) && allow.length && allow.includes(brokerUrl.hostname) && exportHosts.length) boat = { base, apiKey, template, allow, brokerUrl, brokerSecret, relayWakeSecret, exportHosts };
     else problems.push("BOAT_API_BASE and BOAT_BROKER_URL must be clean HTTPS or loopback HTTP URLs; the network allowlist must include the broker host");
   }
   const port = whole("PORT", 8791);

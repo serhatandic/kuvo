@@ -360,6 +360,19 @@ enum PreparedRequest {
 }
 
 impl SetupHandle {
+    /// Only the buying setup can process an irreversible broker tombstone. Use the ordinary
+    /// signed membership removal; the provider, not this device, owns erasing the disk.
+    pub async fn rental_revoke(&self, peer: [u8; 32], expected: &str) -> Result<bool, Error> {
+        if self.queue_setup().is_none_or(|scope| scope.id != expected) { return Err(Error::Conflict); }
+        let key = encode(&peer);
+        let request = Unlink::wiping(false);
+        if let Some(answer) = self.unlink_main(&key, &request, Submitter::Computer).await.map_err(|_| Error::Conflict)? {
+            return Ok(answer.status == 200 || answer.status == 202);
+        }
+        let answer = self.request_command(Command::ComputerViaMain(ComputerRequest::Unlink { key, request }, Submitter::Computer)).await?;
+        Ok(answer.status == 200 || answer.status == 202)
+    }
+
     /// Get the main's ordinary installer invitation with no agent credentials selected, then
     /// seal it to the computer key bound by the rental claim. The broker only sees ciphertext.
     pub async fn rental_offer(&self, peer: [u8; 32], expected: &str) -> Result<(String, u64), Error> {

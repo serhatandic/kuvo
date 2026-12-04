@@ -103,6 +103,11 @@ impl Client {
 }
 
 impl ownership::Custody for Client {
+    fn wake(&self, peer: ComputerKey) -> ownership::CustodyFuture<'_, bool> {
+        Box::pin(async move {
+            self.send(json!({"action":"wake","recipient":encode(&peer)})).await.is_some_and(|answer| answer["accepted"] == true)
+        })
+    }
     fn hold<'a>(
         &'a self,
         peer: ComputerKey,

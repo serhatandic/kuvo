@@ -879,6 +879,18 @@ impl Engine {
         peer: ComputerKey,
         request: OwnedRequest,
     ) -> OwnedReply {
+        let _rental = if matches!(&request.action, OwnerAction::Outcome { .. }) { None } else {
+            match kuvo_os::rental::enter() {
+                Ok(permit) => permit,
+                Err(why) => return OwnedReply {
+                    status: match why {
+                        kuvo_os::rental::Blocked::Sleeping => 503,
+                        kuvo_os::rental::Blocked::Unpaid => 402,
+                    },
+                    body: json!({"message":"The rented computer cannot take work right now."}),
+                },
+            }
+        };
         match self.handle_owner_request(list, peer, request).await {
             Ok(body) => OwnedReply { status: 200, body },
             Err(error) => {

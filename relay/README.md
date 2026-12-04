@@ -12,6 +12,7 @@ acceptance or five minutes expire. Each setup can hold 32 operations, 256 KiB of
 24 KiB per operation; the relay as a whole holds 4,096 operations and 16 MiB. Acknowledgment deletes
 the ciphertext immediately; only a short-lived receipt remains to prevent a repeated operation
 from restoring it. The sender retains its local outbox until the owner itself acknowledges.
+A signed wake-only action on the same route stores no message, coalesces demand for ten seconds, and is bounded per setup and globally. Expired custody and wake records are removed periodically, even when no new requests arrive. Deploy the revised relay with the existing private broker URL/secret and custody volume; no new public route is needed.
 See the [Kuvo Link protocol](../protocol/PROTOCOL.md).
 
 ## Run it
