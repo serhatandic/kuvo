@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach } from "node:test";
 import { createService, type Service } from "../src/app.ts";
-import { noBoatWatch } from "../src/boat.ts";
+import { BoatClient, noBoatWatch } from "../src/boat.ts";
 import type { Clock } from "../src/clock.ts";
 import { parseConfig, type Config, type Env } from "../src/config.ts";
 import { CreemClient } from "../src/creem.ts";
@@ -22,6 +22,7 @@ import { createHttpServer } from "../src/http.ts";
 import type { HumanCheck } from "../src/human-check.ts";
 import type { Mail, Mailer } from "../src/mail.ts";
 import { PRODUCTS, productKey } from "../src/plans.ts";
+import { FakeBoat } from "./fake-boat.ts";
 import { FakeCreem } from "./fake-creem.ts";
 
 export const START = Date.parse("2026-12-01T09:00:00Z");
@@ -102,6 +103,7 @@ interface Running {
   server: Server;
   base: string;
   creem: FakeCreem;
+  boat: FakeBoat | null;
 }
 
 let running: Running | null = null;
@@ -112,13 +114,17 @@ function current(): Running {
 }
 
 /** Starts a fresh service before each test in the file (with `env` overrides) and stops it after. */
-export function useService(env: Env = {}): void {
+export function useService(env: Env = {}, withBoat = false): void {
   beforeEach(async () => {
     clock.at = START;
     mail.sent = [];
     mail.failing = false;
     humanCheck.accepted = null;
-    const config: Config = parseConfig(testEnv(env));
+    const boat = withBoat ? new FakeBoat() : null;
+    await boat?.start();
+    const config: Config = parseConfig(testEnv({ ...env, ...(boat ? { BOAT_API_BASE: boat.base,
+      BOAT_API_KEY: boat.key, BOAT_TEMPLATE: "kuvo-test", BOAT_NETWORK_ALLOW: "broker.test",
+      BOAT_BROKER_URL: "https://broker.test", BOAT_BROKER_SECRET: "test-broker-secret-0123456789abcdefgh", BOAT_RELAY_WAKE_SECRET: "test-wake-secret-0123456789abcdefgh" } : {}) }));
     const folder = mkdtempSync(join(tmpdir(), "kuvo-account-test-"));
     const db = new Db(databasePath(folder));
     const creem = new FakeCreem(clock, Object.entries(PRODUCT_IDS).filter(([k]) => k.endsWith("_yearly")).map(([, v]) => v));
@@ -129,14 +135,14 @@ export function useService(env: Env = {}): void {
       mailer: mail,
       config,
       hasher: new Hasher(config.signinSecret),
-      boat: noBoatWatch,
+      boat: config.boat ? new BoatClient(config.boat) : noBoatWatch,
       creem: new CreemClient(creem.base, creem.apiKey),
       humanCheck,
     };
     const service = createService(deps);
     const server = createHttpServer(service, { trustProxy: true });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    running = { folder, db, deps, service, server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, creem };
+    running = { folder, db, deps, service, server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, creem, boat };
   });
   afterEach(async () => {
     const r = current();
@@ -144,6 +150,7 @@ export function useService(env: Env = {}): void {
     await new Promise<void>((resolve) => r.server.close(() => resolve()));
     r.server.closeAllConnections();
     await r.creem.stop();
+    await r.boat?.stop();
     r.db.close();
     rmSync(r.folder, { recursive: true, force: true });
   });
@@ -151,7 +158,9 @@ export function useService(env: Env = {}): void {
 
 export const db = () => current().db;
 export const deps = () => current().deps;
+export const boat = () => current().boat!;
 export const creem = () => current().creem;
+export const serviceBase = () => current().base;
 export const dataFolder = () => current().folder;
 
 export interface Answer {

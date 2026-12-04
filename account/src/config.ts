@@ -1,6 +1,7 @@
 // The service's settings, read once from the environment at start and checked: a missing or weak
 // value stops the service from starting, with every problem listed.
 
+import type { BoatConfig } from "./boat.ts";
 import type { OpenPanelConfig } from "./analytics.ts";
 import { PRODUCTS, productKey, type Product } from "./plans.ts";
 
@@ -56,6 +57,7 @@ export interface Config {
   thresholds: Thresholds;
   /** Optional, write-only client on our private OpenPanel network. */
   openPanel: OpenPanelConfig | null;
+  boat: BoatConfig | null;
 }
 
 export class ConfigError extends Error {}
@@ -171,6 +173,25 @@ export function parseConfig(env: Env): Config {
     }
   }
 
+  let boat: BoatConfig | null = null;
+  if (env.BOAT_API_KEY || env.BOAT_API_BASE || env.BOAT_TEMPLATE || env.BOAT_NETWORK_ALLOW || env.BOAT_BROKER_SECRET || env.BOAT_BROKER_URL || env.BOAT_RELAY_WAKE_SECRET) {
+    const base = url("BOAT_API_BASE");
+    const apiKey = required("BOAT_API_KEY");
+    const template = required("BOAT_TEMPLATE");
+    const brokerUrl = url("BOAT_BROKER_URL");
+    const brokerSecret = secret("BOAT_BROKER_SECRET");
+    const relayWakeSecret = secret("BOAT_RELAY_WAKE_SECRET");
+    if (new Set([signinSecret, adminKey, brokerSecret, relayWakeSecret]).size !== 4) problems.push("Boat broker and relay wake secrets must be distinct from account secrets");
+    if (brokerUrl && publicBaseUrl && brokerUrl.hostname === publicBaseUrl.hostname) problems.push("BOAT_BROKER_URL must use a separate guest-only host");
+    const allow = required("BOAT_NETWORK_ALLOW").split(",").map(s => s.trim()).filter(Boolean);
+    if (!allow.length) problems.push("BOAT_NETWORK_ALLOW must contain host-enforced allowlist entries");
+    const clean = (u: URL | null): u is URL => u !== null && !u.username && !u.password && !u.search && !u.hash &&
+      (u.protocol === "https:" || (u.protocol === "http:" && ["127.0.0.1", "localhost"].includes(u.hostname)));
+    // Provider activation remains loopback-only until real peer enrollment, stop fencing and custody land.
+    if (base && !["127.0.0.1", "localhost"].includes(base.hostname)) problems.push("Boat lifecycle development broker accepts only a loopback provider stand-in");
+    if (clean(base) && clean(brokerUrl) && allow.length && allow.includes(brokerUrl.hostname)) boat = { base, apiKey, template, allow, brokerUrl, brokerSecret, relayWakeSecret };
+    else problems.push("BOAT_API_BASE and BOAT_BROKER_URL must be clean HTTPS or loopback HTTP URLs; the network allowlist must include the broker host");
+  }
   const port = whole("PORT", 8791);
   if (problems.length > 0 || !publicBaseUrl || !successUrl || !websiteUrl) throw new ConfigError(problems.join("; "));
   return {
@@ -197,6 +218,7 @@ export function parseConfig(env: Env): Config {
     websiteUrl,
     thresholds,
     openPanel,
+    boat,
   };
 }
 
