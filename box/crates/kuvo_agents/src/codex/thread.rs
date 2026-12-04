@@ -78,7 +78,7 @@ const STEER_AGAIN_LAST: Duration = Duration::from_secs(64);
 /// A sleep that ended: one starting in the same breath is looked for this long after.
 const BREATH: Duration = Duration::from_millis(50);
 /// What a sleep it started after its answer went in is told.
-const ANSWERED: &str = "Your question has its answer, so there's nothing to wait for on it:";
+pub(super) const ANSWERED: &str = "Your question has its answer, so there's nothing to wait for on it:";
 /// How often the commands it left running while any runs, and a list's wait.
 const TERMINALS: Duration = Duration::from_secs(30);
 /// Pages of a terminal list followed at most.
@@ -2374,9 +2374,17 @@ impl Actor {
                     .as_str()
                     .unwrap_or("question")
                     .to_owned();
+                let already_heard = active.from.is_some()
+                    && thread.zip(turn).is_some_and(|(thread, turn)| {
+                        self.server.as_ref().is_some_and(|server| {
+                            server.settled_questions.contains(thread, turn, &item)
+                        })
+                    });
                 // (What it heard before asking this isn't what a sleep from here on is about.)
                 self.answered.retain(|each| !each.heard);
-                self.ask(item, titles);
+                if !already_heard {
+                    self.ask(item, titles);
+                }
             }
         }
         if matches!(method, "item/started" | "item/completed") {

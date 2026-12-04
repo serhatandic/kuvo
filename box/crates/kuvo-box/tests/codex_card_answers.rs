@@ -7,7 +7,7 @@ use kuvo_agents::{
     accounts::AgentKind,
     codex::CodexFactory,
     hold::{HoldKind, Limits, Output, Start},
-    inbox::{Delivery, Input, ReceiptFields, SavedReceipt},
+    inbox::{Delivery, InboxEvent, Input, ReceiptFields, SavedReceipt},
     live_asks::AskKey,
     permissions::ConfigLocation,
     resident::ResidentAgents,
@@ -16,6 +16,7 @@ use kuvo_agents::{
     session::Answer,
     session_runs::{SessionRuns, Update},
     session_store::{MessageOrder, SessionStore},
+    turn_told::{Block, Told},
 };
 use kuvo_store::home::Home;
 use serde_json::{Value, json};
@@ -53,6 +54,55 @@ fn a_codex_card_answer_starting_the_next_native_turn_survives_restart() {
 #[test]
 fn a_saved_card_receipt_that_never_reached_the_holder_is_delivered_after_restart() {
     scenario(false, false, true);
+}
+
+#[test]
+fn an_old_unrecorded_answer_does_not_reopen_but_a_pending_question_does() {
+    legacy_scenario(false);
+}
+
+#[test]
+fn an_untagged_answer_to_one_of_two_old_questions_is_ambiguous() {
+    legacy_scenario(true);
+}
+
+fn legacy_scenario(ambiguous: bool) {
+    let root = tempfile::Builder::new()
+        .prefix("ka-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let _cleanup = Cleanup(root.path().to_owned());
+    fs::write(root.path().join("legacy"), "").unwrap();
+    if ambiguous {
+        fs::write(root.path().join("ambiguous"), "").unwrap();
+    }
+    fs::write(root.path().join("allow"), "").unwrap();
+    fs::write(root.path().join("reply"), "").unwrap();
+    let original = env::current_exe().unwrap();
+    let trial = root.path().join("replacement");
+    fs::hard_link(&original, &trial)
+        .or_else(|_| fs::copy(&original, &trial).map(drop))
+        .unwrap();
+    let mut first = launch(&original, root.path(), "first");
+    assert_eq!(report(&mut first), "legacy answered");
+    first.stop();
+    // beta.59 sent the answer via Said/turn/steer without a client ID,
+    // and did not write ask-replies or any inbox receipt. Recreate that
+    // exact on-disk boundary after exercising the real adapter's Said path.
+    fs::remove_dir_all(
+        root.path()
+            .join("agents/sessions")
+            .join(SESSION)
+            .join("ask-replies"),
+    )
+    .unwrap();
+    let mut next = launch(&trial, root.path(), "legacy-next");
+    let mut next_output = BufReader::new(next.0.stdout.take().unwrap());
+    assert_eq!(read_report(&mut next_output), "legacy restored");
+    assert!(next.0.wait().unwrap().success());
+    let accepted: Vec<Value> =
+        serde_json::from_slice(&fs::read(root.path().join("accepted.json")).unwrap()).unwrap();
+    assert_eq!(accepted, vec![json!({"clientId":null,"text":WORDS})]);
 }
 
 fn scenario(rollback: bool, between: bool, prewrite: bool) {
@@ -362,6 +412,7 @@ async fn drive(root: PathBuf, binary: PathBuf, mode: &str) {
         ConfigLocation::Machine,
         update,
     );
+    let mut feed = runs.events();
     if mode == "trial" {
         while !runs.running().contains(SESSION) {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -376,11 +427,11 @@ async fn drive(root: PathBuf, binary: PathBuf, mode: &str) {
     if mode == "first" {
         let mut pending = runs.asks().pending();
         let key = pending
-            .wait_for(|asks| !asks.is_empty())
+            .wait_for(|asks| asks.keys().any(|key| key.id == "codex-question-question"))
             .await
             .unwrap()
             .keys()
-            .next()
+            .find(|key| key.id == "codex-question-question")
             .unwrap()
             .clone();
         assert_eq!(key.id, "codex-question-question");
@@ -412,6 +463,31 @@ async fn drive(root: PathBuf, binary: PathBuf, mode: &str) {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        if root.join("legacy").exists() {
+            if root.join("ambiguous").exists() {
+                pending.wait_for(|asks| asks.len() == 2).await.unwrap();
+            }
+            runs.asks()
+                .reply(
+                    key,
+                    kuvo_agents::live_asks::Reply::Question(Answer::Submitted(
+                        json!({"q0":WORDS}).as_object().unwrap().clone(),
+                    )),
+                )
+                .await
+                .unwrap();
+            pending
+                .wait_for(|asks| asks.keys().any(|key| key.id == "codex-question-pending"))
+                .await
+                .unwrap();
+            assert_eq!(pending.borrow().len(), 1);
+            assert!(runs.inbox(SESSION).await.unwrap().unwrap().is_empty());
+            // The other async question must remain open even after the
+            // native turn has ended. Observe the real resident feed.
+            wait_for_step_end(&mut feed).await;
+            println!("CARD-REPORT legacy answered");
+            return std::future::pending::<()>().await;
+        }
         runs.reply_question(
             key,
             Answer::Submitted(json!({"q0":WORDS}).as_object().unwrap().clone()),
@@ -420,6 +496,33 @@ async fn drive(root: PathBuf, binary: PathBuf, mode: &str) {
         .unwrap();
         println!("CARD-REPORT answered");
         std::future::pending::<()>().await;
+    }
+    if mode == "legacy-next" {
+        let mut pending = runs.asks().pending();
+        wait_for_step_end(&mut feed).await;
+        pending
+            .wait_for(|asks| asks.keys().any(|key| key.id == "codex-question-pending"))
+            .await
+            .unwrap();
+        if root.join("ambiguous").exists() {
+            pending.wait_for(|asks| asks.len() == 2).await.unwrap();
+        }
+        assert_eq!(
+            pending
+                .borrow()
+                .keys()
+                .map(|key| key.id.as_str())
+                .collect::<Vec<_>>(),
+            if root.join("ambiguous").exists() {
+                vec!["codex-question-pending", "codex-question-question"]
+            } else {
+                vec!["codex-question-pending"]
+            },
+            "the replay must not reopen a proved answer or guess an ambiguous answer"
+        );
+        runtime.holders().stop_all().await.unwrap();
+        println!("CARD-REPORT legacy restored");
+        return;
     }
     loop {
         let rows = store
@@ -457,11 +560,33 @@ async fn drive(root: PathBuf, binary: PathBuf, mode: &str) {
     println!("CARD-REPORT delivered");
 }
 
+async fn wait_for_step_end(feed: &mut tokio::sync::broadcast::Receiver<InboxEvent>) {
+    let mut final_words = false;
+    loop {
+        if let InboxEvent::Told { session, told } = feed.recv().await.unwrap()
+            && session == SESSION
+        {
+            match told {
+                Told::Block {
+                    change: Block::Ended { text },
+                    ..
+                } => {
+                    final_words |= text.contains("Working while waiting.");
+                }
+                Told::StepEnded { .. } if final_words => return,
+                _ => {}
+            }
+        }
+    }
+}
+
 #[test]
 #[ignore = "scripted app-server process"]
 fn card_app_server() {
     let root = PathBuf::from(env::var_os("CARD_ROOT").unwrap());
     let between = root.join("between").exists();
+    let legacy = root.join("legacy").exists();
+    let ambiguous = root.join("ambiguous").exists();
     let notice = |method: &str, params: Value| {
         println!(
             "{}",
@@ -478,6 +603,16 @@ fn card_app_server() {
         "item":{"type":"agentMessage","id":"question","text":"Continue?","delivery":"async",
             "questions":[{"title":"Continue?","options":[WORDS]}]}}),
     );
+    let pending_question = || {
+        notice(
+            "item/completed",
+            json!({"threadId":THREAD,"turnId":NATIVE,
+        "item":{"type":"agentMessage","id":"pending","text":"Another question","questions":[{"title":"Still pending?","options":["Yes","No"]}]}}),
+        )
+    };
+    if ambiguous {
+        pending_question();
+    }
     if between {
         notice(
             "turn/completed",
@@ -500,7 +635,8 @@ fn card_app_server() {
         let params = &request["params"];
         let result = match request["method"].as_str() {
             Some("turn/steer" | "turn/start") => {
-                let client = params["clientUserMessageId"].as_str().unwrap();
+                let client = params["clientUserMessageId"].as_str();
+                assert_eq!(client.is_none(), legacy);
                 let text = params["input"][0]["text"].as_str().unwrap();
                 assert_eq!(text, WORDS);
                 fs::write(root.join("handed"), "").unwrap();
@@ -517,6 +653,32 @@ fn card_app_server() {
                 until("permission to return the native reply", || {
                     root.join("reply").exists()
                 });
+                if legacy {
+                    for method in ["item/started", "item/completed"] {
+                        notice(
+                            method,
+                            json!({"threadId":THREAD,"turnId":NATIVE,
+                            "item":{"type":"userMessage","id":"old-answer","content":[{"type":"text","text":text}]}}),
+                        );
+                    }
+                    notice(
+                        "item/completed",
+                        json!({"threadId":THREAD,"turnId":NATIVE,
+                        "item":{"type":"agentMessage","id":"progress","text":"Continuing with the second approach."}}),
+                    );
+                    if !ambiguous {
+                        pending_question();
+                    }
+                    notice(
+                        "item/completed",
+                        json!({"threadId":THREAD,"turnId":NATIVE,
+                        "item":{"type":"agentMessage","id":"more","text":"Working while waiting."}}),
+                    );
+                    notice(
+                        "turn/completed",
+                        json!({"threadId":THREAD,"turn":{"id":NATIVE,"status":"completed"}}),
+                    );
+                }
                 if between {
                     notice(
                         "turn/started",
