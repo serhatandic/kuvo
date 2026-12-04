@@ -14,9 +14,9 @@ use sha2::{Digest, Sha256};
 use crate::Release;
 
 pub(crate) const RELEASE_UPDATE_KEY: &str = "iLSFoygG8wg+r2yj+/qnoMHpZIhPKRNLlf9vpEKmx0A=";
-// Fill with the raw 32-byte Ed25519 public key, base64 encoded, before the 0.8 release.
-// An empty slot is deliberately not a trusted key.
-pub const OFFLINE_UPDATE_KEY: &str = "";
+// The offline key's raw 32-byte Ed25519 public half, base64 encoded (pinned 12-04; its private
+// half never touches an online machine). Releases signed by either key are trusted.
+pub const OFFLINE_UPDATE_KEY: &str = "kRwiADDw23nx3wUTNuGGgyXkHS3YKN0s2EvxjYetPps=";
 pub const UPDATE_KEYS: &[&str] = &[RELEASE_UPDATE_KEY, OFFLINE_UPDATE_KEY];
 
 /// A scratch installation may use its own fixture key instead of the release pins.
