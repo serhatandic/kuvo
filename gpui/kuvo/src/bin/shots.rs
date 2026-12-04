@@ -1005,6 +1005,15 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-yours", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-preview", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-new-skill", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-skill-editor-empty", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-skill-editor-written", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-skill-editor-preview", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-skill-editor-file", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-skill-editor-drafting", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-skill-editor-drafted", width: 1280., height: 1240., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-skill-editor-stopped", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-skill-editor-taken", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-skill-editor-edit", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-loading", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // Integrations (#5311): only those added, a link and a command being added; and as an older box draws it.
@@ -4322,6 +4331,20 @@ fn main() -> anyhow::Result<()> {
                 }
                 if let Some(step) = screen.slug.strip_prefix("market-fleet-") {
                     market_fleet(&stand_in, step);
+                }
+                {
+                    use kuvo::stand_in::marketplace::SkillDraft;
+                    let held = match screen.slug {
+                        "market-skill-editor-written" | "market-skill-editor-preview" | "market-skill-editor-file" => Some(SkillDraft::Written),
+                        "market-skill-editor-drafting" => Some(SkillDraft::Drafting),
+                        "market-skill-editor-drafted" => Some(SkillDraft::Drafted),
+                        "market-skill-editor-stopped" => Some(SkillDraft::Stopped),
+                        "market-skill-editor-taken" => Some(SkillDraft::Taken),
+                        _ => None,
+                    };
+                    if let Some(held) = held {
+                        stand_in.marketplace_skill_draft(held);
+                    }
                 }
             }
             match screen.slug {
