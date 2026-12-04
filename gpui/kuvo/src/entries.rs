@@ -54,6 +54,10 @@ pub enum Entry {
     /// How a turn ended, at its end, when it didn't finish (stopped, or failed). A finished turn
     /// shows nothing there (the user, 11-17: no "Worked for" line).
     TurnEnd { id: String, outcome: String },
+    /// One of the box's notes that woke the agent and has no card (a session still working, a late
+    /// answer of yours): its `line`, in the box's words, a line of what happened. The agent's turn
+    /// after it is a reply of its own.
+    Note { id: String, line: String },
     /// A run under way, after what it has said so far.
     Working { title: String },
     /// Yours, sent from here and on its way (`Composer::outgoing`): drawn at once as your message,
@@ -95,7 +99,7 @@ impl Entry {
             Entry::Earlier => "earlier",
             Entry::Working { .. } => "working",
             Entry::Message(message) => message.id(),
-            Entry::TurnEnd { id, .. } | Entry::Outgoing { id, .. } => id,
+            Entry::TurnEnd { id, .. } | Entry::Outgoing { id, .. } | Entry::Note { id, .. } => id,
             Entry::Words { key, .. } | Entry::Steps { key, .. } | Entry::Sent { key, .. } => key,
         }
     }
@@ -149,9 +153,10 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
             continue;
         }
         let row = match &message {
-            // Its sessions' news shows, as messages from them; the box's other notes don't.
+            // Its sessions' news shows, as messages from them; the box's other notes as their line
+            // (one still working, say), which ends the reply before it.
             Message::User(user) if !user.news().is_empty() || user.unread_news().is_some() => Some(Entry::Message(Box::new(message))),
-            Message::User(user) if user.is_box_note() => None,
+            Message::User(user) if user.is_box_note() => user.note_line().map(|line| Entry::Note { id: user.id.clone(), line }),
             Message::User(_) => Some(Entry::Message(Box::new(message))),
             Message::System(note) if !note.text.trim().is_empty() => Some(Entry::Message(Box::new(message))),
             Message::Shell(_) => Some(Entry::Message(Box::new(message))),
@@ -412,6 +417,7 @@ pub fn render(
             from_agents(key, &sent_letters(step, *part), step.time.created, open, toggle, around, &sel, looks, cx)
         }
         Entry::TurnEnd { outcome, .. } => turn_end(outcome, cx),
+        Entry::Note { id, line } => note_line(id, line, cx),
         Entry::Working { title } => working(title, cx),
     };
     frame_with(ix, entry.key(), body, matches!(entry, Entry::Working { .. }), actions)
@@ -2315,6 +2321,22 @@ fn turn_end(outcome: &str, cx: &App) -> AnyElement {
     div().flex().justify_center().text_ui(TypeSize::Caption).text_color(color).child(words).into_any_element()
 }
 
+/// One of the box's notes, as its line: quiet, as a turn's end is, on one line.
+fn note_line(id: &str, line: &str, cx: &App) -> AnyElement {
+    let c = &cx.theme().colors;
+    let selector = format!("note-line-{id}");
+    let line = line.lines().next().unwrap_or_default().to_owned();
+    div()
+        .debug_selector(move || selector)
+        .flex()
+        .justify_center()
+        .min_w_0()
+        .text_ui(TypeSize::Caption)
+        .text_color(c.text_faint)
+        .child(div().min_w_0().truncate().child(line))
+        .into_any_element()
+}
+
 fn quiet_line(words: String, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     div().flex().justify_center().text_ui(TypeSize::Caption).text_color(c.text_faint).child(words).into_any_element()
@@ -2578,16 +2600,19 @@ mod tests {
                 { "type": "user", "id": "m1", "time": { "created": 1 }, "text": "[From &Mira] Done", "metadata": { "kuvo": { "parts": { "words": "Done.\n\nAll green.", "mail": { "name": "Mira", "session": "ses_m" } } } } },
                 { "type": "user", "id": "m2", "time": { "created": 2 }, "text": "[Session asks] …", "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "x" }, "news": [{ "session": "ses_a", "title": "Sign-in", "status": "asks", "said": "May I run npm i?" }] } } },
                 { "type": "user", "id": "m3", "time": { "created": 3 }, "text": "[Goal started]", "metadata": { "kuvo": { "note": { "from": "Goal", "line": "Goal started" } } } },
-                // Only one still working: nothing to show.
-                { "type": "user", "id": "m4", "time": { "created": 4 }, "text": "[Session still working] …", "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "x" }, "news": [] } } },
+                // Only one still working: no card, its line.
+                { "type": "user", "id": "m4", "time": { "created": 4 }, "text": "[Session still working] …", "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "“Sign-in” still working" }, "news": [] } } },
                 // Worded in a way its box couldn't read: whole, rather than lost.
                 { "type": "user", "id": "m5", "time": { "created": 5 }, "text": "[Session dreamed] \"Sign-in\" saw sheep.", "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "x" } } } },
             ]),
             false,
             None,
         ));
-        assert_eq!(keys(&rows), ["m1", "m2", "m5"]);
-        let Entry::Message(message) = &rows[2] else { panic!() };
+        assert_eq!(keys(&rows), ["m1", "m2", "m3", "m4", "m5"]);
+        // The box's other notes are their lines, never your words.
+        assert_eq!(rows[2], Entry::Note { id: "m3".into(), line: "Goal started".into() });
+        assert_eq!(rows[3], Entry::Note { id: "m4".into(), line: "“Sign-in” still working".into() });
+        let Entry::Message(message) = &rows[4] else { panic!() };
         let Message::User(user) = &**message else { panic!() };
         assert_eq!(letters(user)[0].said, "[Session dreamed] \"Sign-in\" saw sheep.");
         let Entry::Message(message) = &rows[0] else { panic!() };
@@ -2601,6 +2626,40 @@ mod tests {
         // Its words are selectable once it's shown whole.
         assert!(units(&rows[0], &HashSet::new(), None).is_empty());
         assert!(!units(&rows[0], &HashSet::from([Fold::Card("m1".into(), 0)]), None).is_empty());
+    }
+
+    /// A bot woken again and again (#5532): its reply to you, then its replies to two "[Session
+    /// still working]" notes. Each wake shows its line, and each turn it started is a reply of its
+    /// own, with its own steps and its own end; none joins the reply before it.
+    #[test]
+    fn each_turn_a_note_woke_is_a_reply_of_its_own_after_the_notes_line() {
+        let still = |id: &str, at: f64| json!({ "type": "user", "id": id, "time": { "created": at }, "text": "[Session still working] \"New Skill\" in kuvo-ai (address ses_s): its turn ended…", "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "“New Skill” still working" }, "news": [] } } });
+        let idle = |id: &str, at: f64| json!({ "type": "idle", "id": id, "time": { "created": at }, "outcome": "succeeded" });
+        let (rows, _) = entries(conversation(
+            json!([
+                { "type": "user", "id": "u1", "time": { "created": 1 }, "text": "Delete the old branches." },
+                step("a1", 2.0, json!([tool_part("t1", "bash", "completed", json!({ "command": "git branch -D old" })), { "type": "text", "text": "I deleted the 8 branches." }])),
+                idle("i1", 3.0),
+                still("w1", 4.0),
+                step("a2", 5.0, json!([tool_part("t2", "kuvo-browser_watch_for_change", "completed", json!({})), { "type": "text", "text": "It's still waiting its turn." }])),
+                idle("i2", 6.0),
+                still("w2", 7.0),
+                step("a3", 8.0, json!([{ "type": "text", "text": "It fixed the four compile errors." }])),
+                idle("i3", 9.0),
+            ]),
+            false,
+            None,
+        ));
+        assert_eq!(keys(&rows), ["u1", "a1", "a1#1", "w1", "a2", "a2#1", "w2", "a3"]);
+        assert_eq!(rows[3], Entry::Note { id: "w1".into(), line: "“New Skill” still working".into() });
+        // Each turn's steps are its own group: a2's watch isn't counted with a1's command.
+        let Entry::Steps { items, .. } = &rows[4] else { panic!("a2's steps") };
+        assert_eq!(items.iter().map(|(step, _)| step.id.as_str()).collect::<Vec<_>>(), ["a2"]);
+        // Three replies, each ending with its own words.
+        let ends = reply_ends(&rows);
+        assert_eq!(ends, [None, Some(2), Some(2), None, Some(5), Some(5), None, Some(7)]);
+        // (The line is never your words to copy.)
+        assert_eq!(copyable(&rows[3]), None);
     }
 
     #[test]

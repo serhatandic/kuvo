@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A bot woken by one of its sessions’ news (one still working, say) shows what woke it as a quiet line, and each turn it was woken for is a reply of its own instead of joining the reply before it.
 - A conversation whose model can’t run on its computer says so on its model button (“opus not signed in here”), and the model picker says why above the models that can, with Sign In opening that computer’s Accounts.
 - An agent’s update in Notifications always says where it stands: Updating… until it ends in Updated or in why it couldn’t, with Try Again, whichever app started it. Every row names its computer, and an updated row no longer repeats the version its title says.
 - Open conversations and their side panels keep their connection to the right computer when its connection changes, without needing to open the conversation again.
