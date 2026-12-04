@@ -8,7 +8,7 @@ use kuvo_engine::{
     PeerReply, SessionOwner, SessionOwnership, Unanswered,
 };
 use kuvo_peers::ownership::{
-    Admission, Error, Failed, Handle, IncomingRequests, PairingState, PeerOwner, Reply,
+    Admission, CustodyStatus, Error, Failed, Handle, IncomingRequests, PairingState, PeerOwner, Reply,
 };
 use kuvo_server::Refusal;
 use serde_json::json;
@@ -32,6 +32,7 @@ fn unanswered(failed: Failed) -> Unanswered {
     match failed {
         Failed::Unsent(error) => Unanswered::Refused(refusal(error)),
         Failed::Unanswered(error) => Unanswered::Lost(refusal(error)),
+        Failed::Custody => Unanswered::Custody,
     }
 }
 
@@ -86,6 +87,17 @@ impl SessionOwnership for OwnerPort {
         }
     }
 
+    fn hold(&self, target: ComputerKey, request: OwnedRequest) -> PeerReply<'_> {
+        Box::pin(async move {
+            let request = serde_json::to_value(request).and_then(serde_json::from_value)
+                .map_err(|_| refusal(Error::Invalid))?;
+            Err(match self.0.hold_if_rental(target, &request).await {
+                CustodyStatus::Held => Unanswered::Custody,
+                CustodyStatus::Refused => Unanswered::Refused(refusal(Error::Unreachable)),
+                CustodyStatus::Unknown => Unanswered::Lost(refusal(Error::Unreachable)),
+            })
+        })
+    }
     fn request(&self, target: ComputerKey, request: OwnedRequest, wait: Duration) -> PeerReply<'_> {
         Box::pin(async move {
             let request = serde_json::to_value(request)
@@ -122,7 +134,8 @@ pub(crate) async fn serve(
         let handle = handle.clone();
         let engine = engine.clone();
         let sessions = sessions.clone();
-        active.spawn(async move {
+        let custody = incoming.is_custody();
+        let job = async move {
             let refused = |status, message| Reply { status, body: json!({"message": message}) };
             let mut answer = match handle.admit(&incoming) {
                 Ok(Admission::Allowed) => match serde_json::to_value(incoming.request()).and_then(serde_json::from_value) {
@@ -152,6 +165,8 @@ pub(crate) async fn serve(
                 .into();
             }
             let _ = handle.reply(&incoming, answer).await;
-        });
+        };
+        // Custody is one ordered lane. Don't take another held operation before this one settles.
+        if custody { job.await; } else { active.spawn(job); }
     }
 }

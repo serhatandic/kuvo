@@ -79,6 +79,12 @@ impl PreparedSetup {
         self.files.write_bytes("run/link.version", build.as_bytes())
     }
 
+    pub fn custody(&self) -> Option<std::sync::Arc<dyn kuvo_peers::ownership::Custody>> {
+        let identity = self.identity.as_ref()?;
+        let setup = self.link.setup().ok()?;
+        crate::custody::client(setup.position.id.clone(), self.link.relay.as_deref()?, identity)
+    }
+
     pub fn relay_config(&self) -> Result<Option<relay::Config>, Error> {
         self.identity
             .as_ref()
