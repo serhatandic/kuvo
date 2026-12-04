@@ -135,6 +135,7 @@ struct Decor {
     /// A subagent under it runs.
     running: bool,
     subagents: Option<Vec<String>>,
+    helper_note: Option<String>,
     asked: Option<u64>,
     child_ask: bool,
     own_ask: bool,
@@ -150,6 +151,11 @@ impl Decor {
         }
         if let Some(subagents) = &self.subagents {
             facts.extra.insert("subagents".into(), json!(subagents));
+        }
+        if let Some(note) = &self.helper_note {
+            if let Some(messages) = facts.extra.get_mut("messages") {
+                messages["note"] = json!(note);
+            }
         }
         if let Some(at) = self.asked {
             facts.extra.insert("asked".into(), json!(at));
@@ -456,6 +462,16 @@ fn decorate(
     let parent = |id: &str| -> Option<&str> {
         base.get(id)?.facts.extra.get("parent").and_then(Value::as_str)
     };
+    for (id, row) in base {
+        if row.facts.extra.get("messages").is_some_and(|messages| messages["via"] == "none") {
+            let title = parent(id)
+                .and_then(|up| base.get(up))
+                .and_then(|row| row.facts.extra.get("title"))
+                .and_then(Value::as_str);
+            decor.entry(id.clone()).or_default().helper_note =
+                Some(kuvo_store::helper_message_note(title));
+        }
+    }
     let subagents = base.iter().filter(|(_, row)| row.facts.kind == Kind::Subagent);
     let mut busy_ancestors = BTreeSet::new();
     for (_, row) in subagents.clone().filter(|(_, row)| row.facts.flag("running")) {

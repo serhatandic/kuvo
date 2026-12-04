@@ -2254,7 +2254,9 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
     }
     if kind == Kind::Subagent {
         set("parent", json!(session.parent));
-        let messages = note("messages");
+    }
+    let messages = note("messages");
+    if kind == Kind::Subagent || messages["via"] == "none" {
         set(
             "messages",
             if messages.is_object() {

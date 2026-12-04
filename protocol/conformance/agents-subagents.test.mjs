@@ -10,6 +10,8 @@ import { scriptedCodex } from "./codex.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
 
 const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
+const helperNote = (title) => `This is a helper of “${title}”. Write to it there instead.`;
+const refusal = (legacy, title) => boxBinary().typescript ? legacy : new RegExp(helperNote(title).replaceAll(".", "\\."));
 const words = (text, session) => ({
   ...(session ? { session } : {}),
   update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
@@ -63,7 +65,7 @@ test("a spawned agent has its own task, tool steps and answer, linked from the p
     assert.match(JSON.stringify(toolCalls(rows)), /three files/);
     const writing = await ask("POST", acp.route(child) + "/prompt", { id: "msg_for_child", text: "More work" });
     assert.equal(writing.status, 400, writing.text);
-    assert.match(writing.text, /can't take messages for its subagents/);
+    assert.match(writing.text, refusal(/can't take messages for its subagents/, "ACP fixture"));
     acp.go("parent-finish");
     const final = await acp.idles(parent);
     const childEnd = await acp.idles(child);
@@ -155,7 +157,7 @@ test("Codex's spawned agent keeps its conversation and runs past the turn that s
     assert.equal(Boolean(active.json.data?.[child]), true);
     const writing = await ask("POST", codex.route(child) + "/prompt", { id: "msg_to_child", text: "Continue" });
     assert.equal(writing.status, 400, writing.text);
-    assert.match(writing.text, /take messages only from the agent that started them/);
+    assert.match(writing.text, refusal(/take messages only from the agent that started them/, "Codex fixture"));
     codex.go("child-finish");
     const final = await codex.idles(child);
     assert.equal(final[0].text, "Count the files");
@@ -343,7 +345,7 @@ test("Antigravity's own record gives each started child its own steps but not a 
     const first=link.find(row=>row.state.input.description==="Timer Worker").state.metadata.sessionID,second=link.find(row=>row.state.input.description==="Reader").state.metadata.sessionID;
     const made=await request(acp.listener,"GET",acp.route(first),undefined,headers);assert.equal(made.status,200,made.text);assert.equal(made.json.data.parentID,parent);assert.equal(made.json.data.metadata.kuvo.requestedModel,"gemini-flash");assert.equal(made.json.data.metadata.kuvo.ranOn,undefined);
     const complete=await acp.idles(first);assert.equal(complete[0].text,"Wait, then say hi");assert.equal(complete.at(-1).outcome,"succeeded");assert.deepEqual(toolCalls(complete).map(tool=>[tool.name,tool.state.status]),[["schedule","completed"],["send_message","completed"]]);assert.match(texts(complete).join(""),/hi/);
-    const refused=await request(acp.listener,"POST",acp.route(first)+"/prompt",{id:"msg_noAgyChild",text:"More, please"},headers);assert.equal(refused.status,400,refused.text);assert.match(refused.text,/can't take messages for its subagents/);
+    const refused=await request(acp.listener,"POST",acp.route(first)+"/prompt",{id:"msg_noAgyChild",text:"More, please"},headers);assert.equal(refused.status,400,refused.text);assert.match(refused.text,refusal(/can't take messages for its subagents/, "ACP fixture"));
     await until(async()=>toolCalls(await acp.rows(second)).some(tool=>tool.name==="shell"&&tool.state.input.command==="ls"),"The second child's command did not appear",30000);
     acp.go("agy-parent-end");await acp.idles(parent);await acp.idles(second);
     // A later turn contains the entire old record; an asked-for but unstarted child has no row.
@@ -547,7 +549,7 @@ test("Claude's Explore child refuses a message without sending it to the parent"
   try{
     claude.seed(parent,{model:"default"});claude.script("Look around",[...streams("$UUID",[{type:"tool_use",id:call,name:"Agent",input:{description:"Explore",prompt:"Look around",subagent_type:"Explore"}}]),...streams("$UUID",[{type:"text",text:"Reading."}]).map(frame=>({...frame,parent_tool_use_id:call})),{until:"explore-finish"},toolResult(call,"Done."),result(["$UUID"])]);
     await claude.start();await claude.prompt(parent,"Look around");const child=await until(async()=>toolCalls(await claude.rows(parent)).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID,()=>claude.log());
-    const message=await request(claude.listener,"POST",claude.route(child)+"/prompt",{id:"msg_exploreInput",text:"More work"},headers);assert.equal(message.status,400,message.text);assert.match(message.text,/Explore agents can't take messages/);
+    const message=await request(claude.listener,"POST",claude.route(child)+"/prompt",{id:"msg_exploreInput",text:"More work"},headers);assert.equal(message.status,400,message.text);assert.match(message.text,refusal(/Explore agents can't take messages/, "Claude fixture"));
     assert.equal(claude.heard().filter(row=>row.type==="user").length,1);claude.go("explore-finish");await claude.idles(parent);
   }finally{await claude.close();}
 });
@@ -659,9 +661,28 @@ for(const older of [true,false])test(older?"Codex without a child input capabili
   codex.seed(parent);codex.script("Start a child",[["item/started",{item:call}],{spawn:native,omitDirect:older,direct:false},["turn/started",{threadId:native,turn:{id:"child"}}],["item/completed",{item:{...call,status:"completed"}}]]);
   await codex.start();await codex.prompt(parent,"Start a child");const rows=await codex.idles(parent);const child=toolCalls(rows).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID;assert.ok(child);
   const head=await request(codex.listener,"GET",codex.route(child),undefined,headers);assert.equal(head.json.data.metadata.kuvo.messages.via,"none");
+  if(!boxBinary().typescript)assert.equal(head.json.data.metadata.kuvo.messages.note,helperNote("Codex fixture"));
   const reply=await request(codex.listener,"POST",codex.route(child)+"/prompt",{id:"msg_noChildInput",text:"Do more"},headers);assert.equal(reply.status,400,reply.text);
-  assert.match(reply.text,older?/write to the conversation that started it/:/only from the agent that started them/);assert.equal(codex.sent("turn/steer").length,0);
+  assert.match(reply.text,refusal(older?/write to the conversation that started it/:/only from the agent that started them/, "Codex fixture"));assert.equal(codex.sent("turn/steer").length,0);
  }finally{await codex.close();}
+});
+
+test("a read-only helper without a parent refuses a message plainly", {
+  skip: boxBinary().typescript ? "The Rust box supplies this wording." : skip,
+  timeout: 90000,
+}, async () => {
+  const codex = await scriptedCodex();
+  const child = "ses_orphanHelper";
+  try {
+    codex.seed(child, {metadata: {kuvoSubagent: true, kuvo: {messages: {via: "none", note: "Old adapter note"}}}});
+    await codex.start();
+    const reply = await request(codex.listener, "POST", codex.route(child) + "/prompt", {id: "msg_orphanInput", text: "Do more"}, headers);
+    assert.equal(reply.status, 400, reply.text);
+    assert.match(reply.text, /This helper doesn't take messages\./);
+    assert.equal(codex.sent("turn/start").length, 0);
+  } finally {
+    await codex.close();
+  }
 });
 
 test("a Claude child outlives a later parent turn that is stopped",{skip:boxBinary().typescript?"The frozen bridge fixture loses the prior child on the later Stop; its direct Claude scenario passes.":skip,timeout:90000},async()=>{
