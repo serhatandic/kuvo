@@ -636,12 +636,12 @@ impl Prompts {
                 TIMEOUT,
             )
             .await;
-        if !observed {
+        if !observed || !crate::browser::offers_to_save(&live.home, &submit.save.document.site) {
             return None;
         }
         let mut event = json!({"method":"Kuvo.passwordSaveOffer","formatVersion":1,"params":{
             "targetId":submit.save.document.target,"id":submit.save.id,
-            "site":submit.save.document.site
+            "site":submit.save.document.site,"neverTitle":"Never for This Site"
         }});
         if let Some(username) = &submit.save.username {
             event["params"]["username"] = json!(username);
@@ -650,6 +650,17 @@ impl Prompts {
             self.closed(old.id, &old.document.target);
         }
         Some(event)
+    }
+
+    pub(super) async fn never_save(&mut self, live: &Living, page: &Page, params: &Value) -> io::Result<()> {
+        self.expire();
+        if !self.save.as_ref().is_some_and(|save| save.document.target == page.target && params["promptId"] == save.id) {
+            return Err(refused());
+        }
+        let save = self.save.take().ok_or_else(refused)?;
+        self.closed(save.id, &save.document.target);
+        crate::browser::settings::never_save(&live.home, save.document.site.clone()).await
+            .map_err(|_| io::Error::other("Couldn't remember this site."))
     }
 
     pub(super) async fn save(

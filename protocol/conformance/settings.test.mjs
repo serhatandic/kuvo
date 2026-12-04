@@ -1,6 +1,6 @@
 // The actual settings routes, with a private home and the same stored records on both boxes.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import http from "node:http";
 import { execFileSync } from "node:child_process";
@@ -2316,6 +2316,15 @@ test("Vault Add Item checks without the values themselves, refuses in the same w
   assert.ok(!JSON.stringify(await v.activity()).includes(VAULT_SECRET));
   if (!boxBinary().typescript) {
     const keys=row(await v.page(),"ssh-keys");
+    assert.equal(action(keys,"add").form.fields.find(f=>f.id==="private_key").checkSecret,true);
+    const invalid=await v.check(keys,"add",{...opened(keys,"add"),name:"Bad SSH",keySource:"paste",private_key:"not a key"});
+    assert.equal(invalid.json.ready,false);
+    assert.ok(invalid.json.fields.some(f=>f.id==="private_key"&&f.tone==="warning"));
+    const pasted=generateKeyPairSync("ed25519").privateKey.export({type:"pkcs8",format:"pem"});
+    const valid=await v.check(keys,"add",{...opened(keys,"add"),name:"Pasted SSH",keySource:"paste",private_key:pasted});
+    assert.equal(valid.json.ready,true,valid.text);
+    assert.ok(valid.json.fields.some(f=>f.id==="private_key"&&f.tone==="good"&&f.words.includes("SHA256:")));
+    assert.ok(!valid.text.includes("PRIVATE KEY"));
     const generate={...opened(keys,"add"),name:"Generated SSH",keySource:"generate",onlyHere:true,private_key:"a previously pasted invalid key"};
     assert.equal((await v.check(keys,"add",generate)).json.ready,true);
     const added=await v.act(keys,"add",generate);
@@ -2324,10 +2333,15 @@ test("Vault Add Item checks without the values themselves, refuses in the same w
     assert.ok(key.sshPublicKey);
     assert.equal(key.sshKeyType,"Ed25519");
     const keyRow=item(added.json,`item-${key.id}`);
+    assert.equal(action(keyRow,"copy-public-key").copies,key.sshPublicKey);
+    assert.equal(action(keyRow,"edit").form.fields.find(f=>f.id==="private_key").checkSecret,true);
     assert.match(keyRow.line,/Ed25519/);
     assert.match(keyRow.line,/SHA256:/);
     assert.match(keyRow.line,/My bots/);
     assert.equal(opened(keyRow,"edit").onlyHere,true);
+    const forged=await v.check(keyRow,"edit",{...opened(keyRow,"edit"),keySource:"generate",private_key:"not a key"});
+    assert.equal(forged.json.ready,false);
+    assert.ok(forged.json.fields.some(f=>f.id==="private_key"&&f.tone==="warning"));
     return;
   }
   const more=await v.act(row(await v.page(),"items"),"add",{...open,kind:"key",name:"Store Key",hosts:"api.example.com",value:"the-key-value",more:[{key:"Issuer ID",value:"issuer-value"}]});

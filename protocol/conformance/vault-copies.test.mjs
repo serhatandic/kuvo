@@ -6,7 +6,7 @@ import { generateKeyPairSync } from "node:crypto";
 import path from "node:path";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
-import { boxBinary, until } from "./adapter.mjs";
+import { boxBinary, relayAddress, until } from "./adapter.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
 
 const VAULT = "kuvo/vault";
@@ -175,7 +175,28 @@ test("joined computers keep independent sealed copies, local-only items stay put
   // The still-running main removes both entries while devbox is away.
   // A returning computer must not keep a usable stale copy, and the physical
   // sealed files retire. Keep the main running so its lease remains current.
+  // Ensure the holder's metadata is here before exercising the offline page.
+  await until(async () => (await listed(primary)).find(item=>item.id===keyPrivate),
+    "the local key was not in the main catalogue",30000);
   await b.process.stop();
+  // Losing the relay makes all remote holders unavailable immediately. This
+  // avoids waiting for the real peer-standing grace period on a stopped box.
+  const mainAddress=relayAddress(Buffer.from(JSON.parse(fs.readFileSync(path.join(main.home,"run/link.json"),"utf8")).secret,"base64url"));
+  const reconnect=fixture.relay.disconnect(mainAddress);
+  try {
+    await until(async () => (await listed(primary)).find(item=>item.id===keyPrivate)?.onlyOnComputerAway===true,
+      "the key holding computer was not marked away",30000);
+    const awayPage=(await primary("GET","kuvo/settings/vault",undefined,header)).json;
+    const awayRow=awayPage.groups.flatMap(g=>g.rows.flatMap(r=>r.items??[r])).find(r=>r.id===`item-${keyPrivate}`);
+    const copy=awayRow.actions.find(a=>a.id==="copy-public-key");
+    assert.equal(copy.copies,localKey.json.item.sshPublicKey);
+    assert.equal(copy.can,undefined);
+    assert.doesNotMatch(awayRow.line,/away/);
+    assert.ok(awayRow.actions.filter(a=>a.id!==copy.id).every(a=>a.can?.why.includes("devbox is away")));
+  } finally {
+    reconnect();
+  }
+  await until(()=>fixture.relay.has(mainAddress),"the main did not reconnect",30000);
   for (const id of [shared.id, privateItem.id]) {
     const answer = await primary("DELETE", `${VAULT}/items/${id}`, undefined, header);
     assert.equal(answer.status, 200, answer.text);

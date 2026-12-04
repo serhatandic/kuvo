@@ -201,7 +201,7 @@ fn form_fields(item: Option<&Item>, computer: &str, ssh: bool) -> Vec<Value> {
         if item.is_none() {
             key_fields.push(json!({"id":"keySource","title":"Key","kind":"choice","value":"paste","choices":[{"id":"paste","title":"Paste One"},{"id":"generate","title":"Make a New Ed25519 Key"}]}));
         }
-        let mut private = json!({"id":"private_key","title":"Private Key","kind":"secret","multi":true,"mono":true,"placeholder":if item.is_some(){"Unchanged"}else{"Paste your private key"}});
+        let mut private = json!({"id":"private_key","title":"Private Key","kind":"secret","checkSecret":true,"multi":true,"mono":true,"placeholder":if item.is_some(){"Unchanged"}else{"Paste your private key"}});
         if item.is_none() {
             private["shown"] = json!({"field":"keySource","is":["paste"]});
         }
@@ -718,6 +718,7 @@ pub async fn read(ctx: &Context) -> Value {
             {"id":"delete","title":"Delete…","style":"destructive","confirm":{"title":format!("Delete “{}” from the vault?",item.name),"body":"Agents can’t use it any more. The account or service it’s for isn’t affected.","button":"Delete"}}
         ]});
         if let Some(public) = &item.ssh_public_key {
+            row["actions"].as_array_mut().unwrap().push(json!({"id":"copy-public-key","title":"Copy Public Key","copies":public}));
             row["actions"][0]["form"]["fields"].as_array_mut().unwrap().push(json!({"id":"publicKey","title":"Public Key","kind":"text","value":public,"can":{"why":"Safe to share. This is the public key."},"mono":true}));
         }
         if item.only_on_computer.is_some() {
@@ -728,11 +729,11 @@ pub async fn read(ctx: &Context) -> Value {
                 if details["onlyOnComputerAway"] == true { format!("{holding} is away. It holds this item.") }
                 else { format!("{holding} holds this item. Change it there.") }
             } else { format!("Only on {}",capitalized(&computer)) };
-            row["line"] = json!(format!("{item_line} · {note}"));
+            if !elsewhere || details["onlyOnComputerAway"] != true { row["line"] = json!(format!("{item_line} · {note}")); }
             row["badge"] = json!({"words":if elsewhere {format!("Only on {holding}")}else{format!("Only on {}",capitalized(&computer))},"tone":"quiet"});
             if elsewhere {
                 for action in row["actions"].as_array_mut().unwrap() {
-                    action["can"] = json!({"why":note});
+                    if action["copies"].is_null() { action["can"] = json!({"why":note}); }
                 }
             }
         }
@@ -1358,9 +1359,8 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
 async fn checked_form(ctx: &Context, known: &Facts, item: Option<&Item>, values: &Value) -> Value {
     let mut result = checked(known, item, values, false).answer;
     let private = text(&values["private_key"]);
-    // Older clients send bullets rather than the actual secret in a form
-    // check. The explicit key-check route is for the new clients. Never
-    // pretend a masked value has been validated.
+    // Only the SSH private key field opts into unmasked checks. Older
+    // clients send bullets; never pretend those have been validated.
     let pasted_ssh = item.map(|i|i.ssh_public_key.is_some()).unwrap_or_else(|| values["kind"] == "key" && values["keySource"] == "paste");
     if pasted_ssh && !private.is_empty() && !private.chars().all(|c| c == '•') {
         match ctx.ask(Method::POST, "kuvo/vault/ssh-key/check", Some(json!({"privateKey":private}))).await {
