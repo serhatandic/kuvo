@@ -337,7 +337,10 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
                 if needs.is_empty() { line } else { format!("{line} · {needs}") }
             }
         }
-        Standing::SignedOut if agents && flag("programOnly") && flag("installed") => "Installed".into(),
+        Standing::SignedOut if agents && flag("programOnly") && flag("installed") => {
+            let message = words_of("message");
+            if message.is_empty() { "Installed".into() } else { message }
+        },
         Standing::SignedOut if agents => "Not signed in".into(),
         Standing::SignedOut if !signs_in => match environment.is_empty() {
             true => "Not signed in".into(),
@@ -377,8 +380,13 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
         // Its program's update, on the agent's own sign-in, where its installer can update it.
         let latest = words_of("latestVersion");
         let updating = meta.get("programUpdate").is_some_and(|update| update["state"] == "updating");
-        if !added && !installs && flag("outdated") && flag("updates") && !latest.is_empty() && !updating {
-            actions.push(action("update", &format!("Update to {latest}"), false));
+        if !added && !installs && flag("outdated") && flag("updates") && !updating {
+            let compatible = words_of("compatibility").is_empty();
+            if !latest.is_empty() && (compatible || meta["version"].as_str() != Some(latest.as_str())) {
+                actions.push(action("update", &format!("Update to {latest}"), false));
+            } else if !compatible {
+                actions.push(action("update", "Update", false));
+            }
         }
         if !added && !installs && flag("signsOut") && (!said.is_empty() || standing == Standing::Ended) {
             let stays = match flag("signOutStops") {
