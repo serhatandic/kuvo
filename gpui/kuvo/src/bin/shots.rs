@@ -838,6 +838,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bell5534-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5534_states) },
     Screen { slug: "chip5533-unavailable", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_unavailable) },
     Screen { slug: "chip5533-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_picker) },
+    Screen { slug: "wake5532-replies", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(wake5532_replies) },
     Screen { slug: "queue5261-note-hover", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item_activity) },
     Screen { slug: "queue5261-note-editing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue5261_note_editing) },
     Screen { slug: "queue5261-note-delete", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue5261_note_delete) },
@@ -2167,6 +2168,13 @@ fn chip5533_picker(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
     if let Some((_, view)) = workspace.bot_chat() {
         view.read(cx).composer().clone().update(cx, |composer, cx| composer.open_model_picker(window, cx));
     }
+}
+
+/// Mira woken twice by a session still working (#5532): each turn a reply of its own, after the
+/// line of what woke it.
+fn wake5532_replies(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.show_area(Area::Bots, window, cx);
+    workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx);
 }
 
 /// A note written again in its place (#5261).
@@ -4243,6 +4251,26 @@ fn main() -> anyhow::Result<()> {
                     "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": "signIn",
                     "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": "opus needs a sign-in to Claude Code: sign in, or choose another model.",
                     "action": { "do": "signIn", "label": "Sign In", "help": "Sign in to Claude Code" } }));
+            }
+            if screen.slug == "wake5532-replies" {
+                let still = |id: &str, at: f64| serde_json::json!({ "type": "user", "id": id, "time": { "created": at }, "text": "[Session still working] \"New Skill: writing a skill in a small sheet\" in kuvo-ai (address ses_skill): its turn ended…",
+                    "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "“New Skill: writing a skill in a small sheet” still working" }, "news": [] } } });
+                let idle = |id: &str, at: f64| serde_json::json!({ "type": "idle", "id": id, "time": { "created": at }, "outcome": "succeeded" });
+                let said = |id: &str, at: f64, content: serde_json::Value| serde_json::json!({ "type": "assistant", "id": id, "time": { "created": at, "completed": at + 1000. }, "agent": "build", "finish": "stop", "content": content });
+                let t = NOW - 600_000.;
+                stand_in.add_message("ses_mira", serde_json::json!({ "type": "user", "id": "w_u1", "time": { "created": t }, "text": "Delete the old branches, and leave the MacBook signed out." }));
+                stand_in.add_message("ses_mira", said("w_a1", t + 1000., serde_json::json!([
+                    { "type": "tool", "id": "w_t1", "name": "bash", "state": { "status": "completed", "input": { "command": "git branch -D old-1 old-2" } } },
+                    { "type": "tool", "id": "w_t2", "name": "edit", "state": { "status": "completed", "input": { "filePath": "/Users/sam/notes.md" } } },
+                    { "type": "text", "text": "I deleted the 8 branches and their old working copies. Their last commits are saved in my notes.\n\nI'll leave the MacBook signed out." }
+                ])));
+                stand_in.add_message("ses_mira", idle("w_i1", t + 3000.));
+                stand_in.add_message("ses_mira", still("w_n1", t + 200_000.));
+                stand_in.add_message("ses_mira", said("w_a2", t + 201_000., serde_json::json!([{ "type": "text", "text": "The skill editor session is still waiting its turn behind other sessions' builds. Nothing to do until it reports." }])));
+                stand_in.add_message("ses_mira", idle("w_i2", t + 203_000.));
+                stand_in.add_message("ses_mira", still("w_n2", t + 400_000.));
+                stand_in.add_message("ses_mira", said("w_a3", t + 401_000., serde_json::json!([{ "type": "text", "text": "The skill editor session fixed the four compile errors its first type check found. It's now waiting for another session's build to finish. There's nothing for me to do until it reports." }])));
+                stand_in.add_message("ses_mira", idle("w_i3", t + 403_000.));
             }
             if screen.slug == "sidebar5386-unread-hidden" {
                 use kuvo_box::transport::Transport as _;
