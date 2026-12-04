@@ -314,6 +314,15 @@ fn a_ready_release_stays_selected_and_a_damaged_release_rolls_code_back() {
         "{reason}"
     );
     assert!(reason.contains("could not start"), "{reason}");
+    // It says so, by the releases' names.
+    let status = kuvo_keeper::update_status::read(
+        &kuvo_store::home::Home::new(computer.home.clone()).unwrap(),
+        &computer.scratch.path().join("profile"),
+    )
+    .unwrap();
+    assert_eq!(status["last"]["result"], "failed", "{status}");
+    assert_eq!(status["last"]["from"], "0.8.0-beta.2");
+    assert_eq!(status["last"]["to"], "0.8.0-beta.3");
 
     reader.seek(SeekFrom::Start(0)).unwrap();
     old_contents.clear();
@@ -568,6 +577,154 @@ fn a_legacy_manifest_starts_the_split_link_when_the_marker_asks_for_it() {
     );
     assert!(command("off").status().unwrap().success());
     Computer::wait_exit(&mut keeper);
+}
+
+/// The stand-in for a hung box: the keeper launches this test binary as a release's `kuvo-box
+/// serve` (the test filter is `serve`). It never stops when asked, never answers, and keeps a
+/// worker in its process group and a holder in a session of its own. Elsewhere it does nothing.
+#[cfg(unix)]
+#[test]
+fn hung_box_stand_in_serve() {
+    use std::os::unix::process::CommandExt;
+    if std::env::var_os("KUVO_TEST_HUNG_BOX").is_none() {
+        return;
+    }
+    let run = PathBuf::from(std::env::var_os("KUVO_HOME").unwrap()).join("run");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        // Taking SIGTERM, and never acting on it.
+        let _ignored =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
+        let worker = Command::new("/bin/sh")
+            .args(["-c", "trap '' TERM; exec sleep 600"])
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let holder = Command::new("/bin/sleep")
+            .arg("600")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        fs::write(run.join("hung-worker"), worker.id().to_string()).unwrap();
+        fs::write(run.join("hung-holder"), holder.id().to_string()).unwrap();
+        std::future::pending::<()>().await
+    });
+}
+
+/// Kill, by exact PID, what a scenario's stand-ins started and left running.
+#[cfg(unix)]
+struct Leftovers(Vec<ProcessIdentity>);
+
+#[cfg(unix)]
+impl Drop for Leftovers {
+    fn drop(&mut self) {
+        for process in &self.0 {
+            if process.state() == ProcessState::Live {
+                let _ = Command::new("/bin/kill")
+                    .args(["-KILL", &process.pid.to_string()])
+                    .status();
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hung_box_is_killed_with_its_workers_at_the_switch_and_its_holder_lives_on() {
+    let computer = Computer::new();
+    let hung = computer.home.join(INITIAL);
+    fs::create_dir_all(&hung).unwrap();
+    fs::write(
+        hung.join("../box.json"),
+        json!({"kuvo":"box/1","version":"0.8.0-beta.1","launch":"rust"}).to_string(),
+    )
+    .unwrap();
+    fs::copy(std::env::current_exe().unwrap(), hung.join("kuvo-box")).unwrap();
+    computer.stage(GOOD, "0.8.0-beta.2", true);
+    computer.control(&["select", INITIAL]);
+    let keeper = || {
+        ChildGuard(
+            computer
+                .command()
+                .env("KUVO_TEST_HUNG_BOX", "1")
+                .arg("keep")
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let mut first = keeper();
+    computer.wait_for_keeper(&first);
+    let identity = |name: &str| {
+        until(Duration::from_secs(20), name, || {
+            let pid = fs::read_to_string(computer.home.join("run").join(name)).ok()?;
+            ProcessIdentity::read(pid.trim().parse().ok()?).ok()?
+        })
+    };
+    let worker = identity("hung-worker");
+    let holder = identity("hung-holder");
+    let record: Value =
+        serde_json::from_slice(&fs::read(computer.home.join("run/keeper-resident.json")).unwrap())
+            .unwrap();
+    let resident: ProcessIdentity = serde_json::from_value(record["identity"].clone()).unwrap();
+    let _leftovers = Leftovers(vec![resident.clone(), worker.clone(), holder.clone()]);
+
+    // A keeper restart adopts the hung box, as the rescue job's start would.
+    first.0.kill().unwrap();
+    Computer::wait_exit(&mut first);
+    assert_eq!(resident.state(), ProcessState::Live);
+    let second = keeper();
+    computer.wait_for_keeper(&second);
+
+    computer.control(&["select", GOOD]);
+    let asked = Instant::now();
+    until(
+        Duration::from_secs(40),
+        "the hung box and the worker in its group are killed",
+        || {
+            (resident.state() == ProcessState::Stale && worker.state() == ProcessState::Stale)
+                .then_some(())
+        },
+    );
+    assert!(
+        asked.elapsed() >= Duration::from_secs(8),
+        "it had its grace first: {:?}",
+        asked.elapsed()
+    );
+    assert_eq!(
+        holder.state(),
+        ProcessState::Live,
+        "a holder in its own session lives on"
+    );
+    computer.ready(None);
+    until(Duration::from_secs(20), "the next release is confirmed", || {
+        (!computer.home.join("run/previous").exists()).then_some(())
+    });
+    assert_eq!(
+        fs::read_to_string(computer.home.join(SELECTOR)).unwrap(),
+        GOOD
+    );
+    drop(second);
+}
+
+#[test]
+fn a_box_another_has_replaced_stops_without_another_write() {
+    let computer = Computer::new();
+    computer.stage(INITIAL, "0.8.0-beta.1", true);
+    computer.control(&["select", INITIAL]);
+    let _keeper = computer.keeper();
+    let resident = computer.ready(None);
+    let epoch = computer.home.join("run/resident-epoch");
+    assert!(!fs::read_to_string(&epoch).unwrap().is_empty());
+    // Another resident's claim, as one that started after this one was given up for stopped.
+    fs::write(&epoch, "a newer box").unwrap();
+    until(Duration::from_secs(10), "the replaced box stops", || {
+        (resident.state() == ProcessState::Stale).then_some(())
+    });
+    assert_eq!(fs::read_to_string(&epoch).unwrap(), "a newer box");
 }
 
 #[test]

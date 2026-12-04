@@ -2,25 +2,24 @@
 
 use std::{
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::LazyLock,
     time::{Duration, SystemTime},
 };
 
 use kuvo_store::{files, home::Home};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::{
-    Command, Release, SELECTOR, execute,
-    manifest::{ReleaseRef, SignedRelease, local_target, sha256},
+    Release, SELECTOR,
+    manifest::{ReleaseRef, SignedRelease, local_target},
     prepare_command::version_order,
     read_record, read_state, retirement, staging, update_status,
 };
 
 mod offer;
 
-const STAGE_WAIT: i64 = 300_000;
 const MAX_BRIDGE_ENVELOPE: usize = 8192;
 
 #[derive(Deserialize)]
@@ -84,14 +83,21 @@ impl Candidate {
     pub fn engine(&self) -> &str {
         self.signed.engine()
     }
-    pub fn old_enough_for_automatic_check(&self) -> bool {
-        self.signed.released().is_some_and(|release| {
-            jiff::Timestamp::now()
-                .as_millisecond()
-                .saturating_sub(release.as_millisecond())
-                >= 3 * 86_400_000
-        })
+    /// Private releases publish packs next to their channel manifest. Public
+    /// GitHub release packs are versioned, so use the installed public channel.
+    pub(crate) fn private_feed(&self) -> Option<String> {
+        let pack = self.signed.pack_for(local_target().ok()?).ok()?;
+        let url = reqwest::Url::parse(&pack.url).ok()?;
+        if url.host_str() == Some("github.com") || !matches!(url.scheme(), "http" | "https") {
+            return None;
+        }
+        Some(url.join("boxes.json").ok()?.to_string())
     }
+
+    pub fn switch_at(&self) -> Option<i64> {
+        self.signed.switch_at()
+    }
+
     pub fn newer_than(&self, version: Option<&str>) -> bool {
         version_order(self.version()) > version.and_then(version_order)
     }
@@ -164,94 +170,9 @@ impl Candidate {
             .filter(|bridge| bridge.signed.runs_on(target)))
     }
 
-    /// Keep the last TypeScript release available for computers that missed it.
-    pub fn held_bridge(&self, home: &Home) -> io::Result<bool> {
-        let folder = bridge_folder(home)?;
-        Ok(
-            files::read(&folder.join("boxes.json"))?.as_deref() == Some(self.envelope.as_bytes())
-                && fs::symlink_metadata(folder.join("pack"))
-                    .is_ok_and(|entry| entry.is_file() && entry.len() <= staging::MAX_PACK),
-        )
-    }
-
-    pub async fn retain_bridge(&self, home: &Home, fetcher: &Fetcher) -> io::Result<()> {
-        if self.held_bridge(home)? {
-            return Ok(());
-        }
-        let reference = self.local()?;
-        let pack = self.signed.pack_for(local_target()?)?;
-        let file = pack.filename()?;
-        let prior = ["running", "release", "previous-choice"]
-            .into_iter()
-            .find_map(|name| {
-                let folder = home.updates().join(name);
-                let manifest = files::text_of(&folder.join("boxes.json"))?;
-                (manifest.trim() == self.envelope.trim()).then(|| folder.join(&file))
-            });
-        let bytes = match prior {
-            Some(path) => match staging::read_release(&path, staging::MAX_PACK) {
-                Ok(bytes) if reference.matches_bytes(&bytes) => bytes,
-                _ => self.download(fetcher).await?,
-            },
-            None => self.download(fetcher).await?,
-        };
-        if !reference.matches_bytes(&bytes) {
-            return Err(io::Error::other(
-                "The TypeScript bridge doesn't match its signed manifest.",
-            ));
-        }
-        let folder = bridge_folder(home)?;
-        files::write_secret(&folder.join("pack"), &bytes)?;
-        files::write_secret(&folder.join("boxes.json"), self.envelope.as_bytes())
-    }
-
-    pub fn receive_offer(home: &Home, source: &Path, key: &[String]) -> io::Result<()> {
-        offer::receive(home, source, key)
-    }
-
-    /// Fetched from the feed by a computer that isn't the main: kept as an offer, with its pack,
-    /// for the main to take (and pull from here) when it can't reach the feed itself.
-    pub async fn offer_fetched(&self, home: &Home, key: &[String], fetcher: &Fetcher) -> io::Result<()> {
-        let pack = self.download(fetcher).await?;
-        let (home, key, candidate) = (home.clone(), key.to_owned(), self.clone());
-        tokio::task::spawn_blocking(move || offer::take(&home, &key, &candidate, |_| Ok(pack)))
-            .await
-            .map_err(io::Error::other)?
-    }
-
-    pub fn offered(home: &Home, key: &[String]) -> Option<Self> {
-        offer::latest(home, key)
-    }
-
     pub fn kept(home: &Home, key: &[String]) -> Option<Self> {
         let envelope = files::text_of(&home.updates().join("release/boxes.json"))?;
         Self::verify(envelope, key).ok()
-    }
-
-    /// Keep reporting an already prepared release while the main computer cannot tell us its choice.
-    pub fn prepared_while_waiting(
-        home: &Home,
-        key: &[String],
-        installed: &str,
-    ) -> io::Result<Option<Self>> {
-        let Some(candidate) =
-            Self::kept(home, key).filter(|candidate| candidate.newer_than(Some(installed)))
-        else {
-            return Ok(None);
-        };
-        if candidate.is_prepared(home)? {
-            Ok(Some(candidate))
-        } else {
-            Ok(None)
-        }
-    }
-
-    pub fn keep(&self, home: &Home) -> io::Result<()> {
-        let path = home.updates().join("release/boxes.json");
-        if files::read(&path)?.as_deref() == Some(self.envelope.as_bytes()) {
-            return Ok(());
-        }
-        files::write_secret(&path, self.envelope.as_bytes())
     }
 
     pub fn is_prepared(&self, home: &Home) -> io::Result<bool> {
@@ -291,6 +212,92 @@ impl Candidate {
             Some(bytes) => Ok(bytes),
             None => self.download(fetcher).await,
         }
+    }
+
+    /// Reuse a verified local or peer archive, otherwise stream the signed
+    /// pack directly to a scratch file in this installation.
+    pub(crate) async fn archive(
+        &self,
+        home: &Home,
+        keys: &[String],
+        fetcher: &Fetcher,
+    ) -> io::Result<File> {
+        let local = self.local()?;
+        let (held_home, keys, reference) = (home.clone(), keys.to_vec(), local.clone());
+        let held = tokio::task::spawn_blocking(move || {
+            let mut held = HeldPack::find(
+                &held_home,
+                &keys,
+                &reference.version,
+                Some(&reference.sha256),
+            )
+            .ok()??;
+            staging::verify_pack(&mut held.file, &reference.sha256).ok()?;
+            Some(held.file)
+        })
+        .await
+        .map_err(io::Error::other)?;
+        let mut file = match held {
+            Some(file) => file,
+            None => {
+                let pack = self.signed.pack_for(local_target()?)?;
+                files::create_private_dirs(&home.updates())?;
+                let mut file = tempfile::tempfile_in(home.updates())?;
+                for wait in [
+                    Duration::from_secs(5),
+                    Duration::from_secs(20),
+                    Duration::ZERO,
+                ] {
+                    file.set_len(0)?;
+                    file.seek(SeekFrom::Start(0))?;
+                    match download_once_into(
+                        &fetcher.0,
+                        &pack.url,
+                        staging::MAX_PACK,
+                        Duration::from_secs(300),
+                        &mut file,
+                    )
+                    .await
+                    {
+                        Ok(()) => break,
+                        Err(DownloadError::Request(error))
+                            if !wait.is_zero() && retry_download(&error) =>
+                        {
+                            tokio::time::sleep(wait).await;
+                        }
+                        Err(error) => return Err(error.into_io()),
+                    }
+                }
+                file
+            }
+        };
+        tokio::task::spawn_blocking(move || {
+            staging::verify_pack(&mut file, &local.sha256)?;
+            Ok(file)
+        })
+        .await
+        .map_err(io::Error::other)?
+    }
+
+    pub(crate) async fn prepare_file(
+        self,
+        home: Home,
+        file: File,
+        step: impl Fn(update_status::Step) + Send + 'static,
+    ) -> io::Result<()> {
+        tokio::task::spawn_blocking(move || {
+            staging::prepare_file(
+                &home,
+                &self.signed,
+                local_target()?,
+                file,
+                self.envelope.as_bytes(),
+                step,
+            )?;
+            Ok(())
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 
     pub async fn download(&self, fetcher: &Fetcher) -> io::Result<Vec<u8>> {
@@ -373,58 +380,10 @@ impl Candidate {
         .map_err(io::Error::other)?
     }
 
-    pub async fn prepare(
-        self,
-        home: Home,
-        bytes: Vec<u8>,
-        step: impl Fn(update_status::Step) + Send + 'static,
-    ) -> io::Result<()> {
-        tokio::task::spawn_blocking(move || {
-            staging::prepare(
-                &home,
-                &self.signed,
-                local_target()?,
-                &bytes,
-                self.envelope.as_bytes(),
-                step,
-            )?;
-            Ok(())
-        })
-        .await
-        .map_err(io::Error::other)?
-    }
-
-    pub fn primary_may_switch(
-        &self,
-        home: &Home,
-        now: i64,
-        ready_count: usize,
-        reachable: usize,
-    ) -> io::Result<bool> {
-        #[derive(Deserialize, Serialize)]
-        struct Clock {
-            release: String,
-            at: i64,
+    pub(crate) async fn activate(&self, home: &Home, now: i64) -> io::Result<()> {
+        if self.switch_at().is_none_or(|at| now < at) {
+            return Ok(());
         }
-        let path = home.run().join("fleet-stage-clock.json");
-        let release = sha256(self.envelope.as_bytes());
-        let local = self.is_prepared(home)?;
-        if !local && ready_count == 0 {
-            return Ok(false);
-        }
-        // (A TypeScript main computer kept its wait under the release's version and pack.)
-        let clock = match read_state::<Clock>(&path)? {
-            Some(clock) if clock.release == release => clock,
-            _ => {
-                let clock = Clock { release, at: now };
-                files::write_secret(&path, &serde_json::to_vec(&clock)?)?;
-                clock
-            }
-        };
-        Ok(local && (ready_count == reachable || now.saturating_sub(clock.at) >= STAGE_WAIT))
-    }
-
-    pub async fn activate(&self, home: &Home) -> io::Result<()> {
         if !self.is_prepared(home)? || stopped(home) || home.run().join("previous").exists() {
             return Ok(());
         }
@@ -434,25 +393,11 @@ impl Candidate {
             self.envelope.as_bytes(),
         )?;
         if home.root().join(SELECTOR).is_file() {
-            execute(
-                home,
-                Default::default(),
-                Command::Select(release),
-                std::future::pending(),
-            )
-            .await
+            crate::Installation::open(home)?.select(release, true).await
         } else {
             shell_switch(home, release).await
         }
     }
-}
-
-fn bridge_folder(home: &Home) -> io::Result<PathBuf> {
-    update_folder(
-        home,
-        "bridge",
-        "The TypeScript bridge folder is not a directory.",
-    )
 }
 
 fn update_folder(home: &Home, name: &str, message: &str) -> io::Result<PathBuf> {
@@ -470,8 +415,6 @@ fn update_folder(home: &Home, name: &str, message: &str) -> io::Result<PathBuf> 
     }
     Ok(folder)
 }
-
-pub const PACK_PART: usize = 30_000;
 
 pub struct HeldPack {
     pub candidate: Candidate,
@@ -642,19 +585,6 @@ impl HeldPack {
         } else {
             Err(not_as_signed())
         }
-    }
-
-    pub fn part(&mut self, index: usize) -> io::Result<Option<Vec<u8>>> {
-        let Some(start) = index
-            .checked_mul(PACK_PART)
-            .filter(|start| *start < self.size)
-        else {
-            return Ok(None);
-        };
-        let mut bytes = vec![0; (self.size - start).min(PACK_PART)];
-        self.file.seek(SeekFrom::Start(start as u64))?;
-        self.file.read_exact(&mut bytes)?;
-        Ok(Some(bytes))
     }
 }
 
@@ -843,9 +773,6 @@ impl FeedRelease {
     pub fn newer_than(&self, version: Option<&str>) -> bool {
         self.0.newer_than(version)
     }
-    pub fn old_enough_for_automatic_check(&self) -> bool {
-        self.0.old_enough_for_automatic_check()
-    }
     pub fn into_shared(self) -> io::Result<Candidate> {
         if !self.0.signed.spreads() {
             return Err(io::Error::other(
@@ -913,6 +840,7 @@ fn retry_download(error: &reqwest::Error) -> bool {
 
 enum DownloadError {
     Request(reqwest::Error),
+    Local(io::Error),
     TooLarge,
 }
 
@@ -920,6 +848,7 @@ impl DownloadError {
     fn into_io(self) -> io::Error {
         match self {
             Self::Request(source) => io::Error::other(source),
+            Self::Local(source) => source,
             Self::TooLarge => io::Error::other("It's larger than a release can be."),
         }
     }
@@ -931,6 +860,18 @@ async fn download_once(
     max: u64,
     timeout: Duration,
 ) -> Result<Vec<u8>, DownloadError> {
+    let mut bytes = Vec::new();
+    download_once_into(client, url, max, timeout, &mut bytes).await?;
+    Ok(bytes)
+}
+
+async fn download_once_into(
+    client: &reqwest::Client,
+    url: &str,
+    max: u64,
+    timeout: Duration,
+    output: &mut (impl Write + Send),
+) -> Result<(), DownloadError> {
     let mut response = client
         .get(url)
         .timeout(timeout)
@@ -938,22 +879,22 @@ async fn download_once(
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(DownloadError::Request)?;
-    let mut bytes = Vec::new();
+    let mut size = 0u64;
     while let Some(chunk) = response.chunk().await.map_err(DownloadError::Request)? {
-        if (bytes.len() + chunk.len()) as u64 > max {
+        size = size.saturating_add(chunk.len() as u64);
+        if size > max {
             return Err(DownloadError::TooLarge);
         }
-        bytes.extend_from_slice(&chunk);
+        output.write_all(&chunk).map_err(DownloadError::Local)?;
     }
-    Ok(bytes)
+    Ok(())
 }
 
 #[cfg(unix)]
 async fn shell_switch(home: &Home, target: Release) -> io::Result<()> {
-    let _stage = kuvo_store::locks::try_file_lock(&home.run().join(".release-staging.lock"))?;
+    let _stage = crate::lease::Lease::take(home, crate::lease::STAGING)?;
     target.validate(home.root())?;
-    // The detached keeper command must outlive the outgoing resident. Only
-    // ask to keep workers after the keeper itself has confirmed compatibility.
+    // The detached keeper command must outlive the outgoing resident.
     let root = home
         .root()
         .parent()
@@ -964,28 +905,43 @@ async fn shell_switch(home: &Home, target: Release) -> io::Result<()> {
         .to_str()
         .ok_or_else(|| io::Error::other("Invalid bin link"))?
         .parse()?;
-    if current == target {
+    if version_order(target.version()) <= version_order(current.version()) {
         return Ok(());
     }
     let keeper = crate::shell_keeper(&home.root().join(target.to_string()));
-    let checked = std::process::Command::new("/bin/sh")
-        .arg(&keeper)
-        .args(["switch-engine", &target.to_string()])
-        .env("HOME", root)
-        .output()?;
-    if !checked.status.success() || checked.stdout != b"keep\n" {
-        return Err(io::Error::other(
-            "The update is waiting for an engine handover.",
-        ));
-    }
+    // The staged shell keeper checks engine compatibility under its own
+    // switch lock. Permit a restart if necessary rather than rejecting a
+    // changed engine pin or plugin forever. No synchronous preflight can
+    // strand the independent updater.
     let previous = home.run().join("previous");
     files::write_new(&previous, current.to_string().as_bytes())?;
     if let Err(error) = update_status::mark_shell_trial(home, &current, &target) {
         eprintln!("Recording the shell keeper trial: {error}");
     }
-    // This resident (the switch runs in it) makes way for the next: its coding agents go on.
-    if let Some(resident) = kuvo_os::process::ProcessIdentity::read(std::process::id())? {
-        crate::worker::announce_next(&home.run(), &resident)?;
+    // Identify the outgoing resident, not this separate updater. Its coding
+    // agents continue under the next resident.
+    let resident_pid = files::read(&home.run().join("serve.json"))
+        .ok()
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice::<kuvo_server::ServeRecord>(&bytes).ok())
+        .map(|record| record.pid);
+    if let Some(pid) = resident_pid
+        && let Ok(Some(resident)) = kuvo_os::process::ProcessIdentity::read(pid)
+        && let Ok(expected) = current.executable(home.root()).canonicalize()
+        && resident
+            .executable_path()
+            .ok()
+            .flatten()
+            .and_then(|path| path.canonicalize().ok())
+            .as_ref()
+            == Some(&expected)
+    {
+        if let Err(error) = crate::worker::announce_next(&home.run(), &resident) {
+            // A verified live resident needs the handover marker to preserve
+            // its agents. Retry rather than interrupting an ordinary switch.
+            files::remove_file_synced(&previous)?;
+            return Err(error);
+        }
     }
     let mut command = kuvo_os::process::Spawn::new("/bin/sh", std::env::vars_os().collect());
     command
@@ -997,12 +953,14 @@ async fn shell_switch(home: &Home, target: Release) -> io::Result<()> {
         "stop".into(),
         "--switch".into(),
         target.to_string().into(),
-        "keep".into(),
+        "restart".into(),
     ];
     match command.spawn() {
         Ok(mut child) => child.leave_running_on_drop(),
         Err(error) => {
-            crate::worker::withdraw_next(&home.run())?;
+            if let Err(cleanup) = crate::worker::withdraw_next(&home.run()) {
+                eprintln!("Removing the outgoing resident record: {cleanup}");
+            }
             files::remove_file_synced(&previous)?;
             return Err(error);
         }
@@ -1072,14 +1030,19 @@ mod tests {
     }
 
     #[test]
-    fn the_release_pins_exclude_empty_slots_and_a_fixture_replaces_them() {
+    fn both_release_pins_are_present_and_a_fixture_replaces_them() {
         use crate::manifest::{UPDATE_KEYS, update_keys};
         let pins = update_keys(None);
         assert_eq!(
             pins,
-            UPDATE_KEYS.iter().copied().filter(|key| !key.is_empty()).map(str::to_owned).collect::<Vec<_>>()
+            UPDATE_KEYS
+                .iter()
+                .copied()
+                .filter(|key| !key.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
         );
-        assert!(!pins.is_empty());
+        assert_eq!(pins.len(), 2);
         let fixture = STANDARD.encode(SigningKey::from_bytes(&[10; 32]).verifying_key().as_bytes());
         assert_eq!(update_keys(Some(&fixture)), vec![fixture]);
     }
@@ -1155,76 +1118,36 @@ mod tests {
     }
 
     #[test]
-    fn a_member_stays_ready_while_the_main_switches() {
+    fn a_signed_schedule_cannot_be_changed_without_resigning() {
         let signer = SigningKey::from_bytes(&[7; 32]);
         let key = [STANDARD.encode(signer.verifying_key().as_bytes())];
         let here = crate::manifest::local_target().unwrap();
-        let release = json!({"kuvo": "box/1", "version": "0.8.1", "engine": "2.2.6", "spreads": true,
-            "launch": "rust", "pack": pack("box"), "packs": {here: pack(here)}});
-        let candidate = Candidate::verify(signed(&signer, &release), &key).unwrap();
-        let folder = tempfile::tempdir().unwrap();
-        let home = kuvo_store::home::Home::new(folder.path().join(".kuvo-code")).unwrap();
-        std::fs::create_dir_all(home.run()).unwrap();
-        std::fs::create_dir_all(home.updates().join("release")).unwrap();
-        candidate.keep(&home).unwrap();
-        // A signed choice alone isn't readiness.
-        assert!(
-            Candidate::prepared_while_waiting(&home, &key, "0.8.0")
-                .unwrap()
-                .is_none()
+        let release = json!({"kuvo":"box/1","version":"0.8.0","engine":"2.2.6","spreads":true,
+            "launch":"rust","pack":pack("box"),"packs":{here:pack(here)},
+            "switchAt":"2026-12-04T13:15:00Z"});
+        let envelope = signed(&signer, &release);
+        let candidate = Candidate::verify(envelope.clone(), &key).unwrap();
+        assert_eq!(
+            candidate.switch_at(),
+            Some(
+                "2026-12-04T13:15:00Z"
+                    .parse::<jiff::Timestamp>()
+                    .unwrap()
+                    .as_millisecond()
+            )
         );
-        let local = candidate.local().unwrap();
-        let target = local.target().unwrap();
-        std::fs::create_dir_all(target.executable(home.root()).parent().unwrap()).unwrap();
-        std::fs::write(target.executable(home.root()), b"fixture").unwrap();
-        std::fs::write(
-            target.folder(home.root()).join("box.json"),
-            release.to_string(),
-        )
-        .unwrap();
-        std::fs::write(
-            home.run().join("fleet-ready.json"),
-            serde_json::to_vec(&local).unwrap(),
-        )
-        .unwrap();
-        assert!(candidate.is_prepared(&home).unwrap());
-        // When the main restarts without announcing a signed choice yet, a member still
-        // has exactly the pack it already prepared, and advertises it until the main returns.
-        let still_ready = Candidate::prepared_while_waiting(&home, &key, "0.8.0")
-            .unwrap()
-            .unwrap();
-        assert_eq!(still_ready.local().unwrap(), local);
-        assert!(still_ready.is_prepared(&home).unwrap());
-        // After this version is installed, the ready marker is no longer a pending release.
-        assert!(
-            Candidate::prepared_while_waiting(&home, &key, "0.8.1")
+        let mut tampered: Value = serde_json::from_str(&envelope).unwrap();
+        let mut changed = release.clone();
+        changed["switchAt"] = json!("2026-12-04T13:00:00Z");
+        tampered["manifest"] = json!(STANDARD.encode(serde_json::to_vec(&changed).unwrap()));
+        assert!(Candidate::verify(tampered.to_string(), &key).is_err());
+        let mut legacy = release.clone();
+        legacy.as_object_mut().unwrap().remove("switchAt");
+        assert_eq!(
+            Candidate::verify(signed(&signer, &legacy), &key)
                 .unwrap()
-                .is_none()
+                .switch_at(),
+            None
         );
-    }
-
-    #[test]
-    fn a_main_computers_wait_survives_the_clock_the_typescript_box_left() {
-        let signer = SigningKey::from_bytes(&[7; 32]);
-        let key = [STANDARD.encode(signer.verifying_key().as_bytes())];
-        let here = crate::manifest::local_target().unwrap();
-        let release = json!({"kuvo": "box/1", "version": "0.8.0", "engine": "2.2.6", "spreads": true,
-            "launch": "rust", "pack": pack("box"), "packs": {here: pack(here)}});
-        let candidate = Candidate::verify(signed(&signer, &release), &key).unwrap();
-        let folder = tempfile::tempdir().unwrap();
-        let home = kuvo_store::home::Home::new(folder.path().join(".kuvo-code")).unwrap();
-        std::fs::create_dir_all(home.run()).unwrap();
-        // A TypeScript main computer kept its wait under the release's version and pack.
-        let clock = home.run().join("fleet-stage-clock.json");
-        std::fs::write(&clock, r#"{"version":"0.8.0","sha256":"ab","at":1000}"#).unwrap();
-        // Not ready here, one other computer ready: the round goes on, waiting.
-        assert!(!candidate.primary_may_switch(&home, 5_000, 1, 2).unwrap());
-        let kept: Value = serde_json::from_slice(&std::fs::read(&clock).unwrap()).unwrap();
-        assert_eq!(kept["at"], 5_000, "the wait starts again from this round");
-        std::fs::write(&clock, b"{").unwrap();
-        assert!(!candidate.primary_may_switch(&home, 6_000, 1, 2).unwrap());
-        let rebuilt: Value = serde_json::from_slice(&std::fs::read(&clock).unwrap()).unwrap();
-        assert_eq!(rebuilt["at"], 6_000);
-        assert_eq!(rebuilt["release"], kept["release"]);
     }
 }

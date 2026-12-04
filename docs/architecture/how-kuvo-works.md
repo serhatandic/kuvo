@@ -17,7 +17,7 @@ bar) show what a box says and ask it to change things. Computers reach each othe
 |---|---|---|
 | Who's the main computer | A 60-second lease at Kuvo's relay. The main renews it every 10 s. When it lapses, another computer claims it: always-on computers at once, the rest a minute later. The new main signs a certificate for the next epoch, and the rest follow. A main without a fresh lease pauses setup-wide changes and says so, unless it's alone in its setup, where nothing could take over. A new setup starts in this model, epoch 1's certificate and checkpoint signed as it's made. **Marked:** setups that haven't converted keep the old model's branches. | `relay/src/leases.ts`; `setup/relay-lease.ts`, `lease.ts`, `takeover.ts`, `leadership.ts` |
 | Shared data | The main saves setup-wide values alone: membership, devices, settings, personalities, labels and the user's custom subagents. It publishes them as one signed copy. Members keep that copy, so whoever takes over starts from it. | `setup/shared.ts`; `box/src/shared/data-declarations.ts` |
-| Updates | The main holds the newest signed release: from the feed, from Update Now, or from what a member offers. Every computer that's on prepares it beside the version it runs, then says it's staged or why it can't be. The main switches when every computer that's on is staged, or 5 minutes after the first one is. The others switch when they see it running. Staging leaves ordinary work available. The box supplies the release status and available actions. A switch is one rename of the `bin` link, and the keeper switches back if the new version doesn't answer. It keeps a compatible engine running and waits for engine turns that a restart or bridge handover would cut. An attempt that waits five minutes defers the switch. A computer that's off catches up when it's back. The desktop app updates itself through Sparkle, as an installed app does. **Marked:** the old trial, engine swap and quiet-moment wait still run for computers whose `bin` isn't a link yet. | `updates/fleet.ts`, `update.ts`, `keep.ts`; `box/src/keeper/kuvo-start` |
+| Updates | The Rust keeper checks the installed release channel every five minutes, prepares signed releases beside the running version, and independently switches at the signed release time or when ready thereafter. The resident only reports status and retains authenticated legacy installer repair. Mixed versions work; an away computer catches up when it returns. No peer update packs or main barrier. See [Updates that cannot get stuck](updates-unstoppable.md). The desktop app updates itself through Sparkle. | `box/crates/kuvo_keeper`, `box/crates/kuvo-box/src/updates.rs` |
 | Where logic lives | The box decides, and clients draw. One set of routes serves every client, and a feature list says what each box has. | `server/router.ts`, `areas/*`; `box/src/shared/features.ts`; `box/src/shared/routes`; `protocol/PROTOCOL.md` |
 | Who owns a conversation, bot or group, and how others find it | The computer it lives on. A move hands it from one computer to another, and only those two take part. "Where does this live?" is one rule, in `ownerOf`: here, if this computer has it (its session list, bots and group chats); else where this computer's move journal sent it; else the one computer that says it has it. Each computer announces every record it has (`owns`, digests of the IDs). A request that reaches the wrong computer goes on to the owner, or the client is told where the record is. **Marked:** letters and the agents list still find a peer's conversation their own way (`peerOf`, with `moved` notices). | `ownership/resolve.ts` (`ownerOf`); `moves/move.ts`, `moves/records.ts`; `peers/agents.ts`; `ownership/messages.ts` |
 | Running agents | The **engine** (opencode, unmodified, one folder per version) runs provider-model sessions. The resident starts it on demand and parks it after an idle period. The **agents bridge** runs Claude Code, Codex, Cursor, Grok and Antigravity. Each agent's process runs under a **holder** of its own. A bridge on its way out (an update, a release switch) lets go of every holder, at work or between turns, and never stops one; only the new bridge attaches, and takes each up where it is. The tools relay keeps its port and keys, so a held agent's tools keep working. The box keeps each session's queue. | `box/src/agents/` (`kuvo-agents.js`), `box/src/agents/hold/`; `engine/queue.ts` |
@@ -109,21 +109,16 @@ current-model setup creation have landed. Letters still have their own peer loca
   Revisit the generation fence by stopping writers before capturing the backup.
   Remove the all-member merge capability check once all supported releases can merge.
 
-Sparkle updates the installed desktop client. The fleet update runs on the boxes.
+Sparkle updates the installed desktop client. Each Rust keeper updates its computer independently.
 
 See [Kuvo on Windows](windows.md) for the WSL, native box and desktop plan.
 
 ### Update All
 
-`POST kuvo/update {"now":true}` on any computer asks the main computer to advance the
-signed release already being prepared, without fetching a different release first. This
-is the same action as the older Update Now: when no usable candidate is known, it checks
-the feed instead. The main still switches automatically as soon as the preparation
-barrier permits (all reachable computers are ready, or the existing five-minute grace
-has elapsed), under its current lease. A click never bypasses verification, active-turn
-safety, or rollback; an away computer catches up when it returns. A member keeps the
-request for the main when it cannot be reached. A request for the version already running
-on the main does not initiate another check.
+On the Rust box, `POST kuvo/update {"now":true}` requests a fresh local keeper feed
+check. It cannot advance the signed release's switch time. The old offer and remote
+retry routes no longer coordinate releases; the authenticated installer repair remains
+for older installations. A computer that cannot reach its feed reports the reason.
 
 `GET kuvo/computers` and its events include `setupUpdate` with the setup's state,
 version, away and behind computers, an optional setup-wide `reason`, and a

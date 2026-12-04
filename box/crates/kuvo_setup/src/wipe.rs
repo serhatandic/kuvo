@@ -152,6 +152,11 @@ pub(crate) fn check(home: &Path) -> io::Result<()> {
             Err(error) => return Err(error),
         }
     }
+    if kuvo_keeper::rescue::startup_present(&folder)? {
+        return Err(io::Error::other(
+            "Kuvo Code couldn’t confirm its startup entries were removed.",
+        ));
+    }
     #[cfg(windows)]
     if kuvo_keeper::windows::StartupTask::for_home(&root)?.registered()? {
         return Err(io::Error::other(

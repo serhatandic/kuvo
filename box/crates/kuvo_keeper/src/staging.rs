@@ -6,14 +6,14 @@ pub use repair::{repair_selected, repair_with_fetch};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Cursor, Read, Seek, SeekFrom, Write},
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
 use flate2::read::GzDecoder;
-use kuvo_store::{files, format::ObjectFormat, home::Home, locks};
+use kuvo_store::{files, format::ObjectFormat, home::Home};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -95,7 +95,9 @@ pub fn check_install_media(_home: &Home, source: &Path, key: &[String]) -> io::R
     let checked: io::Result<()> = (|| {
         let envelope = read_release(&source.join("boxes.json"), MAX_ENVELOPE)?;
         let signed = SignedRelease::verify(&envelope, key)?;
-        if !signed.launches_rust() { return Err(damaged()); }
+        if !signed.launches_rust() {
+            return Err(damaged());
+        }
         let target = crate::manifest::local_target()?;
         let pack = signed.pack_for(target)?;
         let archive = File::open(source.join(pack.filename()?))?;
@@ -127,7 +129,85 @@ pub fn prepare(
     envelope: &[u8],
     step: impl Fn(crate::update_status::Step),
 ) -> io::Result<ReleaseRef> {
-    prepare_pack(home, signed, target, bytes, envelope, StageFor::Fleet, step)
+    prepare_pack(
+        home,
+        signed,
+        target,
+        Cursor::new(bytes),
+        envelope,
+        StageFor::Fleet,
+        step,
+    )
+}
+
+/// The autonomous updater keeps the compressed archive on disk. The same
+/// signed file-list verification and publication serve offline media and peers.
+pub(crate) fn prepare_file(
+    home: &Home,
+    signed: &SignedRelease,
+    target: &str,
+    file: File,
+    envelope: &[u8],
+    step: impl Fn(crate::update_status::Step),
+) -> io::Result<ReleaseRef> {
+    prepare_pack(home, signed, target, file, envelope, StageFor::Fleet, step)
+}
+
+pub(crate) fn verify_pack(reader: &mut (impl Read + Seek), expected: &str) -> io::Result<()> {
+    reader.seek(SeekFrom::Start(0))?;
+    let mut digest = Sha256::new();
+    let size = io::copy(&mut (&mut *reader).take(MAX_PACK + 1), &mut digest)?;
+    if size > MAX_PACK || format!("{:x}", digest.finalize()) != expected {
+        return Err(damaged());
+    }
+    reader.seek(SeekFrom::Start(0))?;
+    Ok(())
+}
+
+/// Derive file digests from the signed archive itself, not the mutable
+/// installation receipt. Only a release whose archive is still retained may
+/// supply an executable to the independently running rescue job.
+pub(crate) fn signed_file_list(
+    home: &Home,
+    release: &Release,
+    keys: &[String],
+) -> io::Result<Option<BTreeMap<String, String>>> {
+    let folder = release.folder(home.root());
+    if !folder.join(SIGNED).is_file() || !folder.join("pack").is_file() {
+        return Ok(None);
+    }
+    let envelope = read_release(&folder.join(SIGNED), MAX_ENVELOPE)?;
+    let signed = SignedRelease::verify(&envelope, keys)?;
+    let pack = signed.pack_for(crate::manifest::local_target()?)?;
+    let reference = signed.reference(pack);
+    if reference.target()? != *release {
+        return Err(damaged());
+    }
+    let mut file = File::open(folder.join("pack"))?;
+    verify_pack(&mut file, &reference.sha256)?;
+    let mut archive = tar::Archive::new(GzDecoder::new(file).take(MAX_EXPANDED));
+    let mut found = None;
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let path = entry.path_bytes();
+        if path.as_ref() != b"box.json" && path.as_ref() != b"./box.json" {
+            continue;
+        }
+        if found.is_some() || !entry.header().entry_type().is_file() || entry.size() > 10_000_000 {
+            return Err(damaged());
+        }
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes)?;
+        let contents = contents(&bytes)?;
+        if contents.kuvo != "box/1"
+            || contents.launch != "rust"
+            || contents.version != reference.version
+        {
+            return Err(damaged());
+        }
+        found = Some(names(&contents)?);
+    }
+    found.map(Some).ok_or_else(damaged)
 }
 
 enum StageFor {
@@ -139,15 +219,13 @@ fn prepare_pack(
     home: &Home,
     signed: &SignedRelease,
     target: &str,
-    bytes: &[u8],
+    mut archive: impl Read + Seek,
     envelope: &[u8],
     purpose: StageFor,
     step: impl Fn(crate::update_status::Step),
 ) -> io::Result<ReleaseRef> {
     let pack = signed.pack_for(target)?;
-    if bytes.len() as u64 > MAX_PACK || sha256(bytes) != pack.sha256 {
-        return Err(damaged());
-    }
+    verify_pack(&mut archive, &pack.sha256)?;
     let reference = signed.reference(pack);
     let release = reference.target()?;
     let versions = home.root().join("versions");
@@ -155,8 +233,22 @@ fn prepare_pack(
     files::create_private_dirs(&home.run())?;
     // Serialize stage publication and its ready fact. Download and signature admission
     // are outside the lock and the running release never waits on it.
-    let _lock = locks::try_file_lock(&home.run().join(".release-staging.lock"))?;
+    let lock = match crate::lease::Lease::take(home, crate::lease::STAGING) {
+        Err(error)
+            if error.kind() == io::ErrorKind::WouldBlock
+                && matches!(purpose, StageFor::Fleet)
+                && signed
+                    .switch_at()
+                    .is_some_and(|at| at <= crate::updater::clock_now(home))
+                && crate::rescue::allowed(home) =>
+        {
+            crate::lease::recover(home, crate::lease::STAGING, true)?;
+            crate::lease::Lease::take(home, crate::lease::STAGING)?
+        }
+        result => result?,
+    };
     for entry in fs::read_dir(&versions)? {
+        lock.pulse()?;
         let entry = entry?;
         let name = entry.file_name();
         if name
@@ -170,7 +262,8 @@ fn prepare_pack(
     let draft = tempfile::Builder::new()
         .prefix(".staging-")
         .tempdir_in(&versions)?;
-    let (contents, actual) = unpack_checked(draft.path(), signed, &reference, bytes)?;
+    let (contents, actual) =
+        unpack_checked(draft.path(), signed, &reference, &mut archive, Some(&lock))?;
     if matches!(purpose, StageFor::Install) && !actual.contains_key("bin/kuvo-start") {
         return Err(io::Error::other("The selected release has no keeper."));
     }
@@ -206,9 +299,16 @@ fn prepare_pack(
     });
     let receipt = serde_json::to_vec(&receipt)?;
     files::write_secret(&bin.join(".installed.json"), &receipt)?;
+    lock.pulse()?;
     publish(home, draft.path(), &release, &receipt, &actual)?;
+    lock.pulse()?;
     let folder = release.folder(home.root());
-    files::write_secret(&folder.join("pack"), bytes)?;
+    archive.seek(SeekFrom::Start(0))?;
+    files::write_generated(&folder.join("pack"), |file| {
+        io::copy(&mut archive, file)?;
+        Ok(())
+    })?;
+    lock.pulse()?;
     keep_signed(&folder, envelope)?;
     if matches!(purpose, StageFor::Fleet) {
         files::write_secret(
@@ -226,9 +326,10 @@ fn unpack_checked(
     folder: &Path,
     signed: &SignedRelease,
     reference: &ReleaseRef,
-    bytes: &[u8],
+    archive: impl Read,
+    lease: Option<&crate::lease::Lease>,
 ) -> io::Result<(Contents, BTreeMap<String, String>)> {
-    let actual = unpack(folder, bytes)?;
+    let actual = unpack(folder, archive, lease)?;
     let manifest_path = folder.join("box.json");
     let manifest = read_release(&manifest_path, 10_000_000)?;
     let contents = contents(&manifest)?;
@@ -279,7 +380,7 @@ pub fn prepare_install(home: &Home, signed: &SignedRelease, source: &Path) -> io
     let media = Home::new(draft.path().to_owned())?;
     let release = media.root().join("release");
     files::create_private_dirs(&release)?;
-    unpack_checked(&release, signed, &reference, &bytes)?;
+    unpack_checked(&release, signed, &reference, bytes.as_slice(), None)?;
     probe_program(
         &release.join("bin/kuvo-box"),
         &["selftest"],
@@ -348,7 +449,7 @@ pub fn prepare_install_selection(
         home,
         signed,
         target,
-        &bytes,
+        Cursor::new(bytes),
         envelope,
         StageFor::Install,
         |_| {},
@@ -414,7 +515,8 @@ pub fn select_initial(home: &Home, selection: &Release) -> io::Result<()> {
 pub fn select_first_release(home: &Path, runtime: &[&str]) -> io::Result<()> {
     let run = home.join("run");
     files::create_private_dirs(&run)?;
-    let _lock = locks::try_file_lock(&run.join(".keeper-selection.lock"))?;
+    let selection_home = Home::new(home.to_owned())?;
+    let _lock = crate::lease::Lease::take(&selection_home, crate::lease::SELECTION)?;
     let selector = home.join(SELECTOR);
     if Release::read(&selector)?.is_some() {
         return Ok(());
@@ -463,11 +565,16 @@ pub fn select_first_release(home: &Path, runtime: &[&str]) -> io::Result<()> {
     let signed = home.join(SIGNED);
     if signed.try_exists()? {
         match read_release(&signed, MAX_ENVELOPE) {
-            Ok(envelope) if crate::manifest::claimed_version(&envelope).as_deref() == Some(contents.version.as_str()) => {
+            Ok(envelope)
+                if crate::manifest::claimed_version(&envelope).as_deref()
+                    == Some(contents.version.as_str()) =>
+            {
                 keep_signed(&folder, &envelope)?;
             }
             Ok(_) => eprintln!("The signed record beside bin is another release's; it isn't kept."),
-            Err(error) => eprintln!("The signed record beside bin can't be read ({error}); it isn't kept."),
+            Err(error) => {
+                eprintln!("The signed record beside bin can't be read ({error}); it isn't kept.")
+            }
         }
     }
     release.validate(home)?;
@@ -626,10 +733,17 @@ fn bundle_part(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._+ -".contains(&b))
 }
 
-fn unpack(folder: &Path, bytes: &[u8]) -> io::Result<BTreeMap<String, String>> {
-    let mut archive = tar::Archive::new(GzDecoder::new(bytes).take(MAX_EXPANDED));
+fn unpack(
+    folder: &Path,
+    source: impl Read,
+    lease: Option<&crate::lease::Lease>,
+) -> io::Result<BTreeMap<String, String>> {
+    let mut archive = tar::Archive::new(GzDecoder::new(source).take(MAX_EXPANDED));
     let mut hashes = BTreeMap::new();
     for entry in archive.entries()? {
+        if let Some(lease) = lease {
+            lease.pulse()?;
+        }
         let mut entry = entry?;
         let raw = entry.path_bytes().into_owned();
         let raw = std::str::from_utf8(&raw).map_err(|_| outside())?;
@@ -659,7 +773,7 @@ fn unpack(folder: &Path, bytes: &[u8]) -> io::Result<BTreeMap<String, String>> {
             .create_new(true)
             .open(&path)?;
         let mut digest = Sha256::new();
-        let size = io::copy(&mut entry, &mut DigestFile(&mut file, &mut digest))?;
+        let size = io::copy(&mut entry, &mut DigestFile(&mut file, &mut digest, lease))?;
         if size != entry.size() {
             return Err(damaged());
         }
@@ -719,12 +833,19 @@ fn safe_component(part: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._+ -".contains(&b))
 }
 
-struct DigestFile<'a>(&'a mut File, &'a mut Sha256);
+struct DigestFile<'a>(
+    &'a mut File,
+    &'a mut Sha256,
+    Option<&'a crate::lease::Lease>,
+);
 
 impl Write for DigestFile<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let written = self.0.write(bytes)?;
         self.1.update(&bytes[..written]);
+        if let Some(lease) = self.2 {
+            lease.pulse()?;
+        }
         Ok(written)
     }
 
@@ -818,7 +939,8 @@ mod tests {
         fs::write(home.join("box.json"), record.to_string()).unwrap();
         let envelope = |version: &str| {
             use base64::Engine as _;
-            let manifest = base64::engine::general_purpose::STANDARD.encode(json!({"kuvo": "box/1", "version": version}).to_string());
+            let manifest = base64::engine::general_purpose::STANDARD
+                .encode(json!({"kuvo": "box/1", "version": version}).to_string());
             json!({"manifest": manifest, "signature": "", "key": ""}).to_string()
         };
         // Another release's, left from an earlier one: not kept.
@@ -838,7 +960,10 @@ mod tests {
         select_first_release(&home, &[]).unwrap();
         let home = Home::new(home).unwrap();
         let (_, selected) = fleet::installed(&home).unwrap();
-        assert_eq!(fleet::installed_envelope(&home, &selected.unwrap()), Some(signed));
+        assert_eq!(
+            fleet::installed_envelope(&home, &selected.unwrap()),
+            Some(signed)
+        );
     }
 
     /// One without it is still named by its release (an older package): nothing is made up.

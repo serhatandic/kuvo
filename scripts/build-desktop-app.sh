@@ -128,7 +128,7 @@ RUST_TARGETS="aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl
 if [ -n "${RUST_PROGRAMS:-}" ]; then
     RUST_PROGRAMS=$(cd "$RUST_PROGRAMS" && pwd -P)
     for target in $RUST_TARGETS; do
-        case "$target" in *-windows-*) names="kuvo-box.exe kuvo-starter.exe libunwind.dll" ;; *) names=kuvo-box ;; esac
+        case "$target" in *-windows-*) names="kuvo-box.exe kuvo-keeper.exe kuvo-starter.exe libunwind.dll" ;; *) names="kuvo-box kuvo-keeper" ;; esac
         for name in $names; do
             test -s "$RUST_PROGRAMS/rust-program-$target/$name" || { echo "RUST_PROGRAMS has no rust-program-$target/$name." >&2; exit 2; }
         done

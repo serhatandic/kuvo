@@ -859,3 +859,14 @@ fn listeners<Row>(family: u32, read: impl Fn(&Row) -> (u32, u16)) -> io::Result<
     };
     Ok(rows.iter().map(read).collect())
 }
+pub(super) fn awake_millis() -> io::Result<i64> {
+    let mut ticks = 0;
+    // SAFETY: the OS writes a single u64 to a valid pointer.
+    if unsafe {
+        windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime(&mut ticks)
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((ticks / 10_000) as i64)
+}

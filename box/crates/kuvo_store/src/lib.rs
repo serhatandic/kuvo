@@ -5,6 +5,7 @@ pub mod background;
 pub mod debug_timer_report;
 pub mod declarations;
 pub mod diff;
+pub mod fence;
 pub mod files;
 pub mod format;
 pub mod home;
