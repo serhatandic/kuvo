@@ -36,12 +36,12 @@ fn this_macs_box_is_found_by_its_record_and_lists_its_sessions() {
         // (Held a moment first, as a box holds a request: the interim answer is skipped.)
         "kuvo/info" => Answer::Whole { status: 200, body: mac_info(current_features()), interim: true },
         "kuvo/sessions/list" => Answer::json(200, json!({
-            "archivedGroups": [], "at": "7",
+            "archivedGroups": [], "needsYou": [], "at": "7",
             "full": true,
             "sessions": { "ses_a": session("project", "/home/me/web", 10.0), "ses_b": session("project", "/home/me/api", 20.0), "ses_sub": { "kind": "subagent", "directory": "/home/me/web", "created": 1, "updated": 30, "parent": "ses_a" } },
-            "projects": { "/home/me/web": { "name": "Website", "updated": 10 }, "/home/me/api": { "updated": 20 } }
+            "projects": { "/home/me/web": { "name": "Website", "updated": 10, "asking": 0, "working": 0 }, "/home/me/api": { "updated": 20, "asking": 0, "working": 0 } }
         })),
-        _ => Answer::json(404, json!({})),
+        _ => Answer::json(404, json!({"message": "Not found."})),
     });
     let (_home, _serve, client) = this_mac(&stand_in);
 
@@ -133,7 +133,7 @@ fn a_box_held_as_it_says_is_still_asked_until_it_updates() {
     assert!(client.messages("ses_1", Where::Engine, 10).is_ok());
 
     // One that answers no kuvo/info at all is held.
-    stand_in.answer(|_| Answer::json(404, json!({})));
+    stand_in.answer(|_| Answer::json(404, json!({"message": "Not found."})));
     assert!(matches!(client.connect(), Err(Error::NeedsUpdating { .. })));
     assert!(client.gate().is_held());
 }
@@ -142,29 +142,29 @@ fn a_box_held_as_it_says_is_still_asked_until_it_updates() {
 fn the_session_list_follows_the_box_and_resumes_where_it_was() {
     let stand_in = StandInBox::start(|seen| match seen.route() {
         "kuvo/info" => Answer::json(200, mac_info(current_features())),
-        _ => Answer::json(500, json!({})),
+        _ => Answer::json(500, json!({"message": "Not available."})),
     });
     let first = stand_in.stream_for("kuvo/sessions/list/events");
     let second = stand_in.stream_for("kuvo/sessions/list/events");
     let (_home, _serve, client) = this_mac(&stand_in);
     let follow = client.follow_sessions(at_once());
 
-    let projects = json!({ "/home/me/web": { "updated": 20 } });
-    first.send(json!({ "archivedGroups": [], "at": "1", "full": true, "sessions": { "ses_a": session("project", "/home/me/web", 10.0), "ses_b": session("project", "/home/me/web", 20.0) }, "projects": projects }).to_string()).unwrap();
+    let projects = json!({ "/home/me/web": { "updated": 20, "asking": 0, "working": 0 } });
+    first.send(json!({ "archivedGroups": [], "needsYou": [], "at": "1", "full": true, "sessions": { "ses_a": session("project", "/home/me/web", 10.0), "ses_b": session("project", "/home/me/web", 20.0) }, "projects": projects }).to_string()).unwrap();
     let ListUpdate::Listing(listing) = follow.next_blocking().unwrap() else { panic!("the list") };
     assert_eq!(listing.sidebar().projects[0].sessions, vec!["ses_b", "ses_a"]);
 
     // A change: one renamed and moved to the top, one deleted.
     let mut renamed = session("project", "/home/me/web", 30.0);
     renamed["title"] = json!("Renamed");
-    first.send(json!({ "archivedGroups": [], "at": "2", "sessions": { "ses_a": renamed }, "gone": ["ses_b"], "projects": projects }).to_string()).unwrap();
+    first.send(json!({ "archivedGroups": [], "needsYou": [], "at": "2", "sessions": { "ses_a": renamed }, "gone": ["ses_b"], "projects": projects }).to_string()).unwrap();
     let ListUpdate::Listing(listing) = follow.next_blocking().unwrap() else { panic!("the change") };
     assert_eq!(listing.sidebar().projects[0].sessions, vec!["ses_a"]);
     assert_eq!(listing.facts("ses_a").unwrap().title.as_deref(), Some("Renamed"));
 
     // The list's own stream ends: the box opens it again, and the line goes on.
     drop(first);
-    second.send(json!({ "archivedGroups": [], "at": "3", "sessions": { "ses_c": { "kind": "chat", "directory": "/home/me/.kuvo-code/chats", "created": 1, "updated": 40 } }, "projects": projects }).to_string()).unwrap();
+    second.send(json!({ "archivedGroups": [], "needsYou": [], "at": "3", "sessions": { "ses_c": { "kind": "chat", "directory": "/home/me/.kuvo-code/chats", "created": 1, "updated": 40 } }, "projects": projects }).to_string()).unwrap();
     let ListUpdate::Listing(listing) = follow.next_blocking().unwrap() else { panic!("the list again") };
     assert_eq!(listing.sidebar().chats, vec!["ses_c"]);
     assert_eq!(listing.sidebar().projects[0].sessions, vec!["ses_a"]);
@@ -229,7 +229,7 @@ fn a_conversation_opens_from_another_computer() {
             "kuvo/sessions/ses_codex/location" => Answer::json(200, json!({
                 "on": { "id": computer, "name": "Mini", "away": false, "actions": ["open", "manage"] }
             })),
-            _ => Answer::json(404, json!({})),
+            _ => Answer::json(404, json!({"message": "Not found."})),
         }
     });
     let _events = stand_in.stream_for(&format!("{base}/events"));
@@ -251,9 +251,9 @@ fn a_conversation_streams_its_words_and_is_read_again_as_steps_end() {
         "api/session/ses_1/message" => {
             let mut newest: Vec<Value> = messages.lock().unwrap().as_array().unwrap().clone();
             newest.reverse();
-            Answer::json(200, json!({ "data": newest, "cursor": null }))
+            Answer::json(200, json!({ "data": newest, "cursor": {} }))
         }
-        _ => Answer::json(404, json!({})),
+        _ => Answer::json(404, json!({"message": "Not found."})),
     });
     let events = stand_in.stream_for("api/event");
     let (_home, _serve, client) = this_mac(&stand_in);
@@ -318,9 +318,9 @@ fn a_conversation_opened_again_shows_what_it_showed_at_once_as_its_box_is_read_a
         "api/session/ses_1/message" => {
             let (answers, opened) = &*gate;
             drop(opened.wait_while(answers.lock().unwrap(), |answers| !*answers).unwrap());
-            Answer::json(200, json!({ "data": messages.lock().unwrap().clone(), "cursor": null }))
+            Answer::json(200, json!({ "data": messages.lock().unwrap().clone(), "cursor": {} }))
         }
-        _ => Answer::json(404, json!({})),
+        _ => Answer::json(404, json!({"message": "Not found."})),
     });
     let _events = stand_in.stream_for("api/event");
     let (_home, _serve, client) = this_mac(&stand_in);
@@ -365,8 +365,8 @@ fn a_running_conversation_keeps_delivery_and_live_steps_across_reconnect() {
     use std::sync::{Arc, Mutex};
 
     for place in [Where::Agents, Where::Engine] {
-        let queued = |first: usize| json!({ "paused": false, "items": (first..=3).map(|n| json!({
-            "id": format!("msg_user_{n}"), "words": format!("message {n}"), "on": "engine", "delivery": "steer", "held": false,
+        let queued = |first: usize| json!({ "paused": false, "held": [], "items": (first..=3).map(|n| json!({
+            "id": format!("msg_user_{n}"), "words": format!("message {n}"), "on": "engine", "delivery": "steer", "held": false, "files": [], "from": null,
         })).collect::<Vec<_>>() });
         let session = "ses_live";
         let stored = Arc::new(Mutex::new(vec![user("msg_start", "Start", 0.0)]));
@@ -385,9 +385,9 @@ fn a_running_conversation_keeps_delivery_and_live_steps_across_reconnect() {
                 let skip = if seen.path.contains("cursor=older") { 100 } else { 0 };
                 let page: Vec<Value> = messages.iter().rev().skip(skip).take(100).cloned().collect();
                 let next = (messages.len() > skip + 100).then_some("older");
-                Answer::json(200, json!({ "data": page, "cursor": { "next": next } }))
+                Answer::json(200, json!({ "data": page, "cursor": next.map_or_else(|| json!({}), |next| json!({"next": next})) }))
             } else {
-                Answer::json(404, json!({}))
+                Answer::json(404, json!({"message": "Not found."}))
             }
         });
         let event_route = place.events_route();
@@ -492,9 +492,9 @@ fn a_reply_grows_as_its_agent_writes_it() {
         "kuvo/agents/api/session/active" => Answer::json(200, json!({ "data": { "ses_grows": { "type": "busy" } } })),
         "kuvo/agents/api/session/ses_grows/message" => {
             counted.fetch_add(1, Ordering::SeqCst);
-            Answer::json(200, json!({ "data": [user("msg_ask", "Say hello slowly.", 1.0)] }))
+            Answer::json(200, json!({ "data": [user("msg_ask", "Say hello slowly.", 1.0)], "cursor": {} }))
         }
-        _ => Answer::json(404, json!({})),
+        _ => Answer::json(404, json!({"message": "Not found."})),
     });
     let events = stand_in.stream_for(&Where::Agents.events_route());
     let (_home, _serve, client) = this_mac(&stand_in);
@@ -534,9 +534,9 @@ fn a_coding_agents_conversation_is_read_from_its_bridge() {
     let stand_in = StandInBox::start(|seen| match seen.route() {
         "kuvo/info" => Answer::json(200, mac_info(current_features())),
         "kuvo/sessions/ses_cc/location" => Answer::json(200, json!({ "place": "agents", "running": false })),
-        "kuvo/agents/api/session/ses_cc/message" => Answer::json(200, json!({ "data": [assistant("msg_2", "From Claude Code.", 2.0), user("msg_1", "Hi", 1.0)] })),
+        "kuvo/agents/api/session/ses_cc/message" => Answer::json(200, json!({ "data": [assistant("msg_2", "From Claude Code.", 2.0), user("msg_1", "Hi", 1.0)], "cursor": {} })),
         "kuvo/sessions/ses_none/location" => Answer::json(404, json!({ "message": "That conversation isn’t there any more." })),
-        _ => Answer::json(500, json!({})),
+        _ => Answer::json(500, json!({"message": "Not available."})),
     });
     let (_home, _serve, client) = this_mac(&stand_in);
     let location = client.where_is("ses_cc").unwrap();
@@ -553,7 +553,7 @@ fn a_composer_sends_its_fields_and_slash_or_bang_is_just_text() {
     let stand_in = StandInBox::start(|seen| match (seen.method.as_str(), seen.route()) {
         (_, "kuvo/info") => Answer::json(200, mac_info(current_features())),
         ("POST", "kuvo/sessions/ses_1/send") => Answer::json(200, json!({})),
-        _ => Answer::json(404, json!({})),
+        _ => Answer::json(404, json!({"message": "Not found."})),
     });
     let (_home, _serve, client) = this_mac(&stand_in);
     let quote = |words: &str| format!("> the line\n\n{words}");
@@ -605,16 +605,23 @@ fn a_composer_sends_its_fields_and_slash_or_bang_is_just_text() {
     assert!(stand_in.seen().iter().all(|seen| !seen.route().ends_with("/typed") && !seen.route().ends_with("/shell") && !seen.route().ends_with("/command")));
 }
 
+fn queue_item(id: &str, status: &str) -> Value {
+    json!({"id": id, "owner": "you", "title": id, "status": status, "order": 0,
+        "priority": "normal", "labels": [], "sessions": [], "noteCount": 0, "fileCount": 0,
+        "linkCount": 0, "created": {"at": 0, "by": {"user": true}},
+        "updated": {"at": 0, "by": {"user": true}}})
+}
+
 #[test]
 fn the_work_and_ask_counts() {
     let stand_in = StandInBox::start(|seen| match seen.route() {
         "kuvo/info" => Answer::json(200, mac_info(current_features())),
         // (The count of what's open is the box's, whatever its list says.)
-        "kuvo/work-queue" => Answer::json(200, json!({ "owner": "all", "statuses": [], "priorities": [], "labels": [], "assignees": [], "owners": [], "removed": [], "computers": [], "items": [
-            { "id": "a", "status": "todo" }, { "id": "b", "status": "done" }, { "id": "c", "status": "backlog" }
+        "kuvo/work-queue" => Answer::json(200, json!({ "owner": "all", "statuses": [], "priorities": [], "labels": [], "colors": [], "new": {"status":"todo","priority":"normal"}, "today":"2026-01-01", "assignees": [], "owners": [], "removed": [], "computers": [], "items": [
+            queue_item("a", "todo"), queue_item("b", "done"), queue_item("c", "backlog")
         ], "counts": { "open": 2, "statuses": {}, "priorities": {}, "labels": {}, "sources": {}, "computers": {}, "removed": 0 } })),
         "kuvo/asks" => Answer::json(200, json!({ "asks": [{ "id": "1", "kind": "signIn", "host": "x.com" }] })),
-        _ => Answer::json(404, json!({})),
+        _ => Answer::json(404, json!({"message": "Not found."})),
     });
     let (_home, _serve, client) = this_mac(&stand_in);
     assert_eq!(client.work_counts().unwrap(), kuvo_box::WorkCounts { open: 2, all: 3 });
@@ -628,10 +635,10 @@ fn the_work_counts_from_a_box_that_lists_none() {
     let stand_in = StandInBox::start(|seen| match seen.route() {
         "kuvo/info" => Answer::json(200, mac_info(current_features())),
         // As a box that pages answers `rows=0`: nothing listed, every status counted.
-        "kuvo/work-queue" => Answer::json(200, json!({ "owner": "all", "statuses": [], "priorities": [], "labels": [], "assignees": [], "owners": [], "removed": [], "computers": [], "items": [],
+        "kuvo/work-queue" => Answer::json(200, json!({ "owner": "all", "statuses": [], "priorities": [], "labels": [], "colors": [], "new": {"status":"todo","priority":"normal"}, "today":"2026-01-01", "assignees": [], "owners": [], "removed": [], "computers": [], "items": [],
             "counts": { "open": 2, "statuses": { "todo": 1, "backlog": 1, "done": 3 }, "priorities": {}, "labels": {}, "sources": {}, "computers": {}, "removed": 0 },
             "more": { "todo": 1, "backlog": 1, "done": 3 } })),
-        _ => Answer::json(404, json!({})),
+        _ => Answer::json(404, json!({"message": "Not found."})),
     });
     let (_home, _serve, client) = this_mac(&stand_in);
     assert_eq!(client.work_counts().unwrap(), kuvo_box::WorkCounts { open: 2, all: 5 });
@@ -647,7 +654,7 @@ fn a_box_whose_server_started_again_is_found_at_its_new_place_and_read_again() {
     // It starts again (an update, say): a new process, port and password, and it's an older one.
     let again = StandInBox::start(|seen| match seen.route() {
         "kuvo/info" => Answer::json(200, held(mac_info(json!(["sessions.list"])), &["messages.send"])),
-        _ => Answer::json(200, json!({ "archivedGroups": [], "at": "1", "sessions": {}, "projects": {} })),
+        _ => Answer::json(200, json!({ "archivedGroups": [], "needsYou": [], "at": "1", "sessions": {}, "projects": {} })),
     });
     let second_serve = ServeProcess::start();
     write_record(&app_box(home.path()), second_serve.pid(), again.port, &again.password);
@@ -691,7 +698,7 @@ fn a_read_landing_mid_reply_keeps_the_words_streamed_so_far() {
             let step = json!({ "type": "assistant", "id": "msg_2", "time": { "created": 2 }, "agent": "build", "model": {}, "content": [{ "type": "text", "text": "" }] });
             Answer::json(200, json!({ "data": [step, user("msg_1", "Hi", 1.0), user("msg_0", "Before", 0.5)] }))
         }
-        _ => Answer::json(404, json!({})),
+        _ => Answer::json(404, json!({"message": "Not found."})),
     });
     let events = stand_in.stream_for("api/event");
     let (_home, _serve, client) = this_mac(&stand_in);
@@ -730,7 +737,7 @@ fn a_conversation_that_isnt_there_ends_its_follow_saying_so() {
     let stand_in = StandInBox::start(|seen| match seen.route() {
         "kuvo/info" => Answer::json(200, mac_info(current_features())),
         "kuvo/sessions/ses_gone/location" => Answer::json(404, json!({ "message": "That conversation isn’t there any more." })),
-        _ => Answer::json(500, json!({})),
+        _ => Answer::json(500, json!({"message": "Not available."})),
     });
     let (_home, _serve, client) = this_mac(&stand_in);
     let follow = client.follow_conversation("ses_gone", at_once());
@@ -778,7 +785,7 @@ fn a_conversation_shows_each_message_by_its_parts_and_pages_back() {
             let texts: Vec<String> = serde_json::from_value(seen.body.as_ref().unwrap()["texts"].clone()).unwrap();
             Answer::json(200, json!({ "parts": texts.iter().map(|text| json!({ "words": format!("read {text}") })).collect::<Vec<_>>() }))
         }
-        _ => Answer::json(404, json!({})),
+        _ => Answer::json(404, json!({"message": "Not found."})),
     });
     let events = stand_in.stream_for("api/event");
     let (_home, _serve, client) = this_mac(&stand_in);
@@ -835,7 +842,7 @@ fn after_a_gap_a_conversation_starts_again_from_its_newest() {
             Answer::json(200, json!({ "data": newest.lock().unwrap().clone(), "cursor": { "next": "c" } }))
         }
         "kuvo/messages/parts" => Answer::json(503, json!({ "message": "Not now." })),
-        _ => Answer::json(404, json!({})),
+        _ => Answer::json(404, json!({"message": "Not found."})),
     });
     let events = stand_in.stream_for("api/event");
     let (_home, _serve, client) = this_mac(&stand_in);
@@ -862,7 +869,7 @@ fn what_waits_on_you_follows_the_boxs_counts() {
     use kuvo_box::follow::Followed;
     let stand_in = StandInBox::start(|seen| match seen.route() {
         "kuvo/info" => Answer::json(200, mac_info(current_features())),
-        _ => Answer::json(404, json!({})),
+        _ => Answer::json(404, json!({"message": "Not found."})),
     });
     let lines = stand_in.stream_for("kuvo/setup/waiting/counts/events");
     let (_home, _serve, client) = this_mac(&stand_in);
@@ -877,7 +884,7 @@ fn what_waits_on_you_follows_the_boxs_counts() {
 #[test]
 fn usage_follows_changes_and_skips_heartbeats() {
     use kuvo_box::follow::Followed;
-    let stand_in = StandInBox::start(|_| Answer::json(404, json!({})));
+    let stand_in = StandInBox::start(|_| Answer::json(404, json!({"message": "Not found."})));
     let lines = stand_in.stream_for("kuvo/agents/api/kuvo/limits/events");
     let (_home, _serve, client) = this_mac(&stand_in);
     let follow = client.follow_usage();
@@ -913,7 +920,7 @@ fn a_sessions_menu_is_what_its_box_says_and_does() {
         ("DELETE", "kuvo/sessions/ses_a") => Answer::json(200, json!({ "session": "ses_a" })),
         ("POST", "kuvo/sessions/deletes") => Answer::json(200, json!({ "title": "Delete 2 sessions?", "message": "Their messages and undo snapshots go too. This can’t be undone.", "label": "Delete" })),
         (_, route) if route.starts_with("kuvo/sessions/ses_moving") => Answer::json(409, json!({ "message": moving })),
-        _ => Answer::json(404, json!({})),
+        _ => Answer::json(404, json!({"message": "Not found."})),
     });
     let (_home, _serve, client) = this_mac(&stand_in);
     client.connect().expect("kuvo/info");
@@ -958,7 +965,7 @@ fn a_first_run_reads_the_boxs_folders_and_says_when_its_done() {
         ] })),
         "kuvo/setup" => Answer::json(200, json!({ "setup": null, "epoch": null, "primary": null, "you": { "key": null, "role": null }, "computers": [], "startsFromOthers": { "value": null, "default": "off" }, "heldBy": [], "welcomed": false })),
         "kuvo/setup/welcomed" => Answer::json(200, json!({ "welcomed": true })),
-        _ => Answer::json(404, json!({})),
+        _ => Answer::json(404, json!({"message": "Not found."})),
     });
     let (_home, _serve, client) = this_mac(&stand_in);
     client.connect().unwrap();
@@ -1003,7 +1010,7 @@ fn a_boxs_settings_are_read_changed_and_followed_as_the_box_says_them() {
         ("PATCH", "kuvo/settings/permissions") => Answer::json(403, json!({ "message": held })),
         ("PATCH", "kuvo/settings/engine") => Answer::json(409, json!({ "message": "The engine's settings file can't be changed from here: line 2." })),
         ("POST", "kuvo/settings/browser/never-localhost%3A3000/offer-again") => Answer::json(200, page(true, "of1")),
-        _ => Answer::json(404, json!({})),
+        _ => Answer::json(404, json!({"message": "Not found."})),
     });
     let lines = stand_in.stream_for("kuvo/settings/browser/events");
     let (_home, _serve, client) = this_mac(&stand_in);

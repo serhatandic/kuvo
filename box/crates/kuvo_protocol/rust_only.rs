@@ -32,4 +32,12 @@ pub(super) const ADDITIONS: &[(&str, Option<u16>)] = &[
     ("POST kuvo/agents/api/session/:id/edit-resend", None),
     ("POST kuvo/vault/ssh-key/check", None),
     ("POST kuvo/account/rentals/:id/export", None),
+    ("POST kuvo/sessions/:id/stop", Some(504)),
+    ("POST kuvo/sessions/:id/queue/hold", Some(504)),
+    ("GET kuvo/sessions/:id/queue/:item/edit", Some(504)),
+    ("POST kuvo/sessions/:id/queue/:item/edit", Some(504)),
+    ("DELETE kuvo/sessions/:id/queue/:item", Some(504)),
 ];
+
+// Request bodies added to a shared route that didn't declare one in the frozen export.
+pub(super) const BODY_ADDITIONS: &[&str] = &["POST kuvo/box/rehome"];

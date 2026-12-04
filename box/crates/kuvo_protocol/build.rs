@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use serde::{Deserialize, Serialize};
 
 mod bell_notices;
+mod reply_fields;
 mod bot_import;
 mod file_previews;
 mod generate;
@@ -267,6 +268,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     let native: Vec<String> = features.iter().filter(|name| !baseline.contains(name.as_str())).cloned().collect();
     extend_info(&mut answers, &native)?;
     extend_activity(&mut answers)?;
+    reply_fields::extend(&mut answers)?;
     extend_outputs(&mut answers)?;
     extend_primary_bot(&mut answers)?;
     rehome_import::extend(&mut answers)?;

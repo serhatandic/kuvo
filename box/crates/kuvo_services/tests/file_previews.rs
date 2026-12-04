@@ -12,7 +12,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use http::{HeaderMap, Method, StatusCode};
-use http_body_util::BodyExt;
 use kuvo_os::platform::Platform;
 use kuvo_server::{Caller, DispatchRequest, Dispatcher, LineTiming, LocalOrigin, Registry, Transport};
 use kuvo_services::files::{Places, register_files};
@@ -84,7 +83,7 @@ impl Box {
         Answer {
             status: reply.status,
             content_type,
-            bytes: reply.body.collect().await.unwrap().to_bytes().to_vec(),
+            bytes: reply.checked_body("GET", path).await.to_vec(),
         }
     }
 
