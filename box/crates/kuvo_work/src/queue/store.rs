@@ -27,6 +27,10 @@ pub(super) enum Error {
     Io(#[from] io::Error),
     #[error("{0}")]
     Migration(String),
+    #[error("The Work Queue is still updating its copy. Try again in a moment.")]
+    Transition,
+    #[error("The Work Queue is busy. Try again in a moment.")]
+    Busy,
 }
 
 pub(super) fn exclusive(
@@ -195,7 +199,7 @@ impl Store {
                 }
             }
             if Instant::now() >= until {
-                return Err(Error::Migration("The Work Queue is changing computers. Try again in a moment.".into()));
+                return Err(Error::Transition);
             }
             // Live small copy commits should not make a normal read refuse.
             // A journal which cannot settle is still a refusal, never empty.
