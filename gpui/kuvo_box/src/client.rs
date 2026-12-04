@@ -282,6 +282,9 @@ impl BoxClient {
     /// A client bound to a named computer, not to its current connection. A long-lived
     /// conversation uses the latest connection as it arrives or is replaced.
     pub fn peer_for_owner(&self, key: &str, name: &str) -> Self {
+        if let Some(transport) = self.transport.owner_peer(key, name) {
+            return Self::over(transport);
+        }
         Self::new(crate::boxes::OwnerPeer::new(self.clone(), key, name))
     }
 
