@@ -53,12 +53,23 @@ test("agent accounts open a legacy index and keep the original account when anot
     });
   });
 
-test("clearing Custom Auto limits refuses a malformed saved list", { skip: boxBinary().typescript }, t=>withAgentFixture(t,home=>{
+test("old model lists are ignored and their retired routes are not found", { skip: boxBinary().typescript }, t=>withAgentFixture(t,home=>{
   write(path.join(home,"agents/auto.json"),JSON.stringify({lists:[{id:"auto",name:"Saved",entries:[{providerID:"codex-cli","modelID":"gpt"},null]}],limits:[]}));
 },async(listener,home)=>{
   const file=path.join(home,"agents/auto.json"),kept=readFileSync(file,"utf8");
-  const reply=await request(listener,"DELETE","kuvo/agents/api/kuvo/auto/limits",undefined,headers);
-  assert.equal(reply.status,500,reply.text);
+  const shown=await request(listener,"GET","kuvo/settings",undefined,headers);
+  assert.equal(shown.status,200,shown.text);
+  assert.ok(!shown.json.sections.some(section=>section.id==="custom-auto"));
+  const accountsReply=await request(listener,"GET","kuvo/agents/api/integration",undefined,headers);
+  assert.equal(accountsReply.status,200,accountsReply.text);
+  const offered=await request(listener,"GET","kuvo/models/offered",undefined,headers);
+  assert.equal(offered.status,200,offered.text);
+  assert.ok(offered.json.models.every(model=>model.providerID!=="auto"));
+  for (const [method,route] of [["GET","kuvo/settings/custom-auto"],["GET","kuvo/agents/api/kuvo/auto"],["DELETE","kuvo/agents/api/kuvo/auto/limits"]]) {
+    const reply=await request(listener,method,route,undefined,headers);
+    assert.equal(reply.status,404,reply.text);
+    assert.equal(typeof reply.json.message,"string",reply.text);
+  }
   assert.equal(readFileSync(file,"utf8"),kept);
 }));
 

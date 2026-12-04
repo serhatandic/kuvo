@@ -174,38 +174,6 @@ impl Projection {
         self.context_model.as_deref()
     }
 
-    /// Custom Auto need not wait through a maker's retry once it has said it is limited.
-    pub fn auto_limit(&mut self, frame: &Value) -> Option<TurnError> {
-        if frame["type"] == "system" && frame["subtype"] == "api_retry" {
-            match frame["error"].as_str() {
-                Some("billing_error") => {
-                    self.limit.get_or_insert(Limit {
-                        scope: LimitScope::Provider,
-                        resets_at: None,
-                        brief: false,
-                    });
-                }
-                Some("rate_limit") => {
-                    self.limit.get_or_insert(Limit {
-                        scope: LimitScope::Model,
-                        resets_at: None,
-                        brief: true,
-                    });
-                }
-                _ => {}
-            }
-        }
-        self.limit.clone().map(|limit| TurnError {
-            kind: "limit".into(),
-            message: self
-                .problem
-                .clone()
-                .unwrap_or_else(|| "Claude's API is rate limiting this model.".into()),
-            status: None,
-            limit: Some(limit),
-        })
-    }
-
     pub fn failure(&self, frame: &Value) -> Option<TurnError> {
         let succeeded =
             frame["subtype"] == "success" && frame["is_error"] != true && !self.compact_failed;

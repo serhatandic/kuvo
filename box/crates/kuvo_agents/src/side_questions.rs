@@ -165,7 +165,6 @@ pub struct SideQuestions {
     file: PathBuf,
     store: SessionStore,
     agents: ResidentAgents,
-    auto: crate::custom_auto::Store,
     questions: Arc<Mutex<Kept>>,
     changed: Arc<watch::Sender<u64>>,
     stop: tokio_util::sync::CancellationToken,
@@ -186,7 +185,6 @@ impl SideQuestions {
             file,
             store,
             agents,
-            auto: crate::custom_auto::Store::new(home),
             questions: Arc::new(Mutex::new(questions)),
             changed: Arc::new(watch::channel(0).0),
             stop: Default::default(),
@@ -540,14 +538,8 @@ impl SideQuestions {
     }
 
     async fn answer(&self, question: &Question) -> io::Result<String> {
-        let header = self
-            .store
-            .read(&question.session)
-            .await?
-            .ok_or_else(|| missing("There's no such conversation here."))?
-            .into_fields();
         let own: Model =
-            serde_json::from_value(header.get("model").cloned().unwrap_or(Value::Null))
+            serde_json::from_value(crate::session_runs::resolve_legacy_model(&self.store, &self.agents, &question.session).await?.unwrap_or(Value::Null))
                 .map_err(|_| bad("This session has no model yet."))?;
         let earlier = {
             let kept = self.questions.lock().await;
@@ -591,21 +583,12 @@ impl SideQuestions {
         }
         prompt.push_str(&format!("\n<question>\n{}\n</question>", question.question));
         let roster = self.agents.roster();
-        let candidates = if own.provider == "auto" {
-            self.auto
-                .candidates(&own.id, &roster)
-                .await?
-                .into_iter()
-                .map(|entry| entry.model_ref())
-                .collect::<Vec<_>>()
-        } else {
-            vec![own.native()]
-        };
+        let candidates = vec![own.native()];
         let find = |provider: &str| {
             Provider::of_model(provider).and_then(|provider| roster.find(&provider))
         };
         let name = |provider: &str| find(provider).map(|entry| entry.account.kind.display_name());
-        if let Some(model) = &question.model {
+        if let Some(model) = question.model.as_ref().filter(|model| model.provider != "auto") {
             let allowed = candidates
                 .iter()
                 .any(|candidate| candidate.provider == model.provider);

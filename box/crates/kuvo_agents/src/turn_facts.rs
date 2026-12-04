@@ -160,13 +160,8 @@ impl TurnFacts {
         });
     }
 
-    /// The model a later attempt (Auto) ran on.
-    pub(crate) fn ran_on(&mut self, model: &ModelRef) {
-        self.model = model.clone();
-    }
-
     /// The turn is over: what it was, sent once, from this computer.
-    pub(crate) fn finish(mut self, outcome: Option<&Outcome>, cancelled: bool, retried: bool) {
+    pub(crate) fn finish(mut self, outcome: Option<&Outcome>, cancelled: bool) {
         if let Some(before) = self.compacted.take() {
             self.compacted(before, None);
         }
@@ -211,7 +206,7 @@ impl TurnFacts {
             started_by: self.started_by,
             end: Some(end),
             cause,
-            retries_exhausted: (retried && end == TurnEnd::Failed).then_some(true),
+            retries_exhausted: None,
             duration_ms: Ms::new(self.began.elapsed().as_millis() as u64),
             queue_wait_ms: self.queue_wait.and_then(|wait| Ms::new(wait.as_millis() as u64)),
             agent_start_ms: since(self.agent_started),

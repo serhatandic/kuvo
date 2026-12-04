@@ -6,7 +6,6 @@ mod agents;
 mod archived;
 mod claude;
 mod computer;
-mod custom_auto;
 mod kit;
 mod mcp;
 mod mcp_sign_in;
@@ -37,9 +36,9 @@ use tokio_util::sync::CancellationToken;
 use crate::config::CHANGED_SINCE;
 use kit::*;
 
-/// The resident serves the pages, the vault's forms and Custom Auto's kept lists. Your Servers'
+/// The resident serves the pages, the vault's forms. Your Servers'
 /// sign-ins are its flows (`settings.flows`, advertised with the box's routes).
-pub const FEATURES: &[&str] = &["settings", "settings.vault", "auto.lists", "claude-code"];
+pub const FEATURES: &[&str] = &["settings", "settings.vault", "claude-code"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -58,13 +57,12 @@ enum Section {
     Agents,
     Vault,
     Mcp,
-    CustomAuto,
     Skills,
     Advanced,
 }
 
 impl Section {
-    const ALL: [Self; 18] = [
+    const ALL: [Self; 17] = [
         Self::Clock,
         Self::Instructions,
         Self::Activity,
@@ -80,7 +78,6 @@ impl Section {
         Self::Agents,
         Self::Vault,
         Self::Mcp,
-        Self::CustomAuto,
         Self::Skills,
         Self::Advanced,
     ];
@@ -102,7 +99,6 @@ impl Section {
             Self::Agents => "agents",
             Self::Vault => "vault",
             Self::Mcp => "mcp",
-            Self::CustomAuto => "custom-auto",
             Self::Skills => "skills",
             Self::Advanced => "advanced",
         }
@@ -113,7 +109,7 @@ impl Section {
     fn tab(self) -> Option<&'static str> {
         Some(match self {
             Self::Computer => "overview",
-            Self::NewSessions | Self::Conversations | Self::CustomAuto | Self::Agents => "agents",
+            Self::NewSessions | Self::Conversations | Self::Agents => "agents",
             Self::Permissions => "permissions",
             Self::Git | Self::Worktrees => "projects",
             Self::Browser => "browser",
@@ -198,7 +194,6 @@ impl Settings {
                 "box/vault/items.json",
                 "run/engine.json",
             ],
-            Section::CustomAuto => vec!["agents/auto.json", "box/models.json"],
             Section::Skills => vec![
                 "box/marketplace/standalone-v1.json",
                 "box/marketplace/removed-skills.json",
@@ -274,8 +269,7 @@ async fn agent_events(
                 Ok(event)
                     if event.kind.starts_with("model.")
                         || event.kind.starts_with("integration.")
-                        || event.kind == "kuvo.agent.account.changed"
-                        || event.kind == "kuvo.auto.updated" =>
+                        || event.kind == "kuvo.agent.account.changed" =>
                 {
                     return;
                 }
@@ -672,7 +666,11 @@ pub fn register(
         measurement: Arc::new(sizes::Measurement::default()),
         mcp_sign_ins: Default::default(),
     });
-    custom_auto::register(routes, settings.clone());
+    // Old clients may still request the removed model-list API.
+    routes.retire(
+        |path| path == "kuvo/agents/api/kuvo/auto" || path.starts_with("kuvo/agents/api/kuvo/auto/"),
+        "This model-list feature is no longer available.",
+    );
     let state = settings.clone();
     routes.register::<get_kuvo_settings::Spec, _, _>(Access::Any, move |call| {
         let ctx = Context::new(state.clone(), &call);
@@ -694,7 +692,7 @@ pub fn register(
             // (Asked to look again, as a model choice opens: the lists are read anew first.)
             let query = call.request.path.split_once('?').map_or("", |(_, query)| query);
             let refresh = form_urlencoded::parse(query.as_bytes()).any(|(key, value)| key == "refresh-models" && value == "1");
-            if refresh && matches!(section, Section::Agents | Section::CustomAuto) {
+            if refresh && matches!(section, Section::Agents) {
                 ctx.settings.engine.refresh_settings_models(true).await;
             }
             Ok(typed(ctx.read(section).await))
@@ -707,11 +705,11 @@ pub fn register(
             let section = Section::parse(&decoded(call.param("section")))?;
             let mut changed = ctx.settings.changed.subscribe();
             let mut files = FileSet::new(ctx.settings.watches.clone());
-            let mut peer = matches!(section, Section::Archived | Section::Computer | Section::CustomAuto | Section::Vault).then(|| ctx.settings.peers.clone());
+            let mut peer = matches!(section, Section::Archived | Section::Computer | Section::Vault).then(|| ctx.settings.peers.clone());
             let mut setup = matches!(section, Section::Clock | Section::Instructions | Section::Activity | Section::Archived | Section::Computer | Section::Mcp).then(|| ctx.settings.setup.clone());
             let mut sessions = matches!(section, Section::Archived | Section::Worktrees).then(|| ctx.settings.sessions.clone());
-            let mut engine = matches!(section, Section::Agents | Section::Computer | Section::Worktrees | Section::Mcp | Section::CustomAuto).then(|| ctx.settings.engine.states());
-            let mut agent = matches!(section, Section::CustomAuto | Section::Agents | Section::NewSessions).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
+            let mut engine = matches!(section, Section::Agents | Section::Computer | Section::Worktrees | Section::Mcp).then(|| ctx.settings.engine.states());
+            let mut agent = matches!(section, Section::Agents | Section::NewSessions).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
             let mut vault = matches!(section, Section::Vault | Section::Mcp).then(|| ctx.settings.vault.changes());
             let mut asks = (section == Section::Vault).then(|| ctx.settings.vault.session_waiting());
             let mut sizes = (section == Section::Storage).then(|| ctx.settings.measurement.changes());
@@ -837,18 +835,4 @@ pub fn register(
         },
     );
     ArchiveHandle(settings)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::agent_events;
-    use futures_util::FutureExt;
-
-    #[test]
-    fn custom_auto_change_wakes_a_followed_settings_page() {
-        let feed = kuvo_agents::feed::Feed::default();
-        let mut source = Some(feed.subscribe());
-        feed.emit("kuvo.auto.updated", serde_json::json!({}));
-        assert!(agent_events(&mut source).now_or_never().is_some());
-    }
 }

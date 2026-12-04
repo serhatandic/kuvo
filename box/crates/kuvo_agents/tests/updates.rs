@@ -47,6 +47,8 @@ struct Script {
     recover: Recover,
     let_go: Vec<String>,
     prompts: Vec<String>,
+    catalog_ready: bool,
+    include_opencode: bool,
 }
 
 type Shared = Arc<Mutex<Script>>;
@@ -86,11 +88,41 @@ impl Agent for StandAgent {
     fn probe_account(
         &self,
     ) -> futures_util::future::BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
-        Box::pin(async { Err(CheckFailure::TimedOut) })
+        let ready = self.0.lock().unwrap().catalog_ready;
+        Box::pin(async move {
+            if !ready {
+                return Err(CheckFailure::TimedOut);
+            }
+            Ok(AccountStatus {
+                installed: true,
+                signed_in: true,
+                label: None,
+                identity: None,
+                label_describes_method: false,
+                message: None,
+                ended: false,
+                unchecked: false,
+            })
+        })
     }
 
     fn models(&self, _: bool) -> AdapterCall<'_, Models> {
-        Box::pin(async { Ok(Models::default()) })
+        let ready = self.0.lock().unwrap().catalog_ready;
+        Box::pin(async move {
+            Ok(if ready {
+                Models {
+                    complete: true,
+                    generation: None,
+                    models: vec![kuvo_agents::catalog::Model {
+                        id: "default-model".into(),
+                        name: "Default Model".into(),
+                        ..Default::default()
+                    }],
+                }
+            } else {
+                Models::default()
+            })
+        })
     }
 
     fn open_thread(&self, _: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {
@@ -228,6 +260,8 @@ impl Case {
                 recover,
                 let_go: Vec::new(),
                 prompts: Vec::new(),
+                catalog_ready: false,
+                include_opencode: false,
             })),
         };
         let folder = case.root.join("agents/sessions/ses_held");
@@ -284,10 +318,13 @@ impl Case {
     /// The next resident, taking up `adopted` with `handover`.
     async fn next(&self, adopted: Vec<AdoptedTurn>, handover: Option<Handover>) -> SessionRuns {
         let home = kuvo_store::home::Home::new(self.root.clone()).unwrap();
-        let factories = HashMap::from([(
+        let mut factories = HashMap::from([(
             AgentKind::Codex,
             Arc::new(Stand(self.script.clone())) as Arc<dyn Factory>,
         )]);
+        if self.script.lock().unwrap().include_opencode {
+            factories.insert(AgentKind::OpenCode, Arc::new(Stand(self.script.clone())));
+        }
         let (agents, _) = ResidentAgents::start(Runtime::for_home(&home), factories)
             .await
             .unwrap();
@@ -407,7 +444,8 @@ async fn a_handover_without_its_held_agent_cannot_hold_up_the_conversations_appr
                 turn: TURN.into(),
                 asks: vec!["missing".into()],
                 always: Vec::new(),
-                auto: None,
+                replay_from: 0,
+                legacy_checkpoint: false,
             },
         )]),
         ..Default::default()
@@ -437,7 +475,8 @@ async fn a_turn_taken_up_shows_its_ask_again_once_and_keeps_what_you_approved() 
                     action: "edit".into(),
                     patterns: vec!["b.txt".into()],
                 }],
-                auto: None,
+                replay_from: 0,
+                legacy_checkpoint: false,
             },
         )]),
         ..Default::default()
@@ -540,4 +579,155 @@ async fn what_waits_behind_a_turn_that_wont_go_on_goes_once_in_order_after_the_u
             (json!("succeeded"), Value::Null),
         ]
     );
+}
+
+async fn legacy_multi_maker_turn() -> Case {
+    let case = Case::left_under_way(Recover::Replays).await;
+    let folder = case.root.join("agents/sessions/ses_held");
+    let mut header: Value =
+        serde_json::from_slice(&std::fs::read(folder.join("session.json")).unwrap()).unwrap();
+    header["model"] = json!({"providerID":"auto","id":"gone"});
+    std::fs::write(folder.join("session.json"), header.to_string()).unwrap();
+    // The previous maker's completed work and the switch notice belong to an
+    // earlier native attempt, and must not be overwritten by Codex's replay.
+    let prefix = format!("msg_{TURN}_");
+    case.store.write_messages("ses_held", vec![
+        json!({"type":"assistant","id":format!("{prefix}1"),"agent":"build",
+            "model":{"providerID":"claude-code","id":"older"},"time":{"created":11,"completed":12},
+            "content":[{"type":"text","text":"Earlier maker.","time":{"created":11}}]}),
+        json!({"type":"synthetic","id":format!("{prefix}2"),"text":"Claude stopped: limit. Going on with Codex.",
+            "time":{"created":13},"metadata":{"kuvo":{"notice":true}}}),
+        json!({"type":"assistant","id":format!("{prefix}3"),"agent":"build",
+            "model":{"providerID":"codex-cli","id":"one"},"time":{"created":14},
+            "content":[{"type":"text","text":"Before the crash.","time":{"created":14}}]}),
+    ]).await.unwrap();
+    case
+}
+
+#[tokio::test]
+async fn a_removed_automatic_model_falls_back_and_the_next_prompt_finishes() {
+    let case = legacy_multi_maker_turn().await;
+    case.script.lock().unwrap().catalog_ready = true;
+    let prefix = format!("msg_{TURN}_");
+    let handover: Handover = serde_json::from_value(json!({
+        "sessions": {"ses_held": {"turn": TURN, "auto": {"obsolete": true}}}
+    }))
+    .unwrap();
+    let runs = case.next(vec![case.adopted()], Some(handover)).await;
+    let rows = case.ended().await;
+    assert_eq!(outcomes(&rows), [json!("succeeded")]);
+    assert_eq!(texts(&rows), ["Earlier maker.", "After the crash."]);
+    assert!(rows.iter().any(|row| row["id"] == format!("{prefix}2")));
+    let input = Input::new(
+        "msg_held00000002".into(),
+        "next".into(),
+        Vec::new(),
+        Delivery::Steer,
+    );
+    runs.prompt("ses_held".into(), input, None).await.unwrap();
+    until("prompt delivered", || {
+        case.script.lock().unwrap().prompts == ["next"]
+    })
+    .await;
+    let rows = case.ended().await;
+    assert_eq!(outcomes(&rows), [json!("succeeded"), json!("succeeded")]);
+    let header = case
+        .store
+        .read("ses_held")
+        .await
+        .unwrap()
+        .unwrap()
+        .into_fields();
+    assert_eq!(
+        header["model"],
+        json!({"providerID":"codex-cli","id":"default-model"})
+    );
+    assert!(runs.inbox("ses_held").await.unwrap().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn removed_automatic_model_settings_do_not_affect_an_ordinary_turn() {
+    let case = Case::left_under_way(Recover::Replays).await;
+    let folder = case.root.join("agents/sessions/ses_held");
+    // Neither obsolete list storage nor per-conversation holds should be parsed.
+    std::fs::write(case.root.join("agents/auto.json"), "unreadable").unwrap();
+    std::fs::write(folder.join("agent.json"), r#"{"autoHeld":false}"#).unwrap();
+    let runs = case.next(Vec::new(), None).await;
+    case.ended().await;
+    let input = Input::new(
+        "msg_held00000002".into(),
+        "next".into(),
+        Vec::new(),
+        Delivery::Steer,
+    );
+    runs.prompt("ses_held".into(), input, None).await.unwrap();
+    until("prompt delivered", || {
+        case.script.lock().unwrap().prompts == ["next"]
+    })
+    .await;
+    let rows = case.ended().await;
+    assert_eq!(outcomes(&rows).last(), Some(&json!("succeeded")));
+    let header = case
+        .store
+        .read("ses_held")
+        .await
+        .unwrap()
+        .unwrap()
+        .into_fields();
+    assert_eq!(
+        header["model"],
+        json!({"providerID":"codex-cli","id":"one"})
+    );
+    assert!(runs.inbox("ses_held").await.unwrap().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn removed_automatic_model_notice_is_not_special_without_a_legacy_checkpoint() {
+    let case = Case::left_under_way(Recover::Replays).await;
+    let prefix = format!("msg_{TURN}_");
+    case.store.write_messages("ses_held", vec![
+        json!({"type":"synthetic","id":format!("{prefix}1"),"text":"An agent stopped. Going on with another task.",
+            "time":{"created":11},"metadata":{"kuvo":{"notice":true}}}),
+        json!({"type":"assistant","id":format!("{prefix}2"),"agent":"build",
+            "model":{"providerID":"codex-cli","id":"one"},"time":{"created":12},
+            "content":[{"type":"text","text":"Before the crash.","time":{"created":12}}]}),
+    ]).await.unwrap();
+    let _runs = case.next(vec![case.adopted()], None).await;
+    let rows = case.ended().await;
+    assert_eq!(outcomes(&rows), [json!("succeeded")]);
+    assert_eq!(texts(&rows), ["After the crash."]);
+    assert!(!rows.iter().any(|row| row["type"] == "synthetic"));
+}
+
+#[tokio::test]
+async fn removed_automatic_model_recovers_without_a_saved_handover() {
+    let case = legacy_multi_maker_turn().await;
+    let _runs = case.next(vec![case.adopted()], None).await;
+    let rows = case.ended().await;
+    assert_eq!(outcomes(&rows), [json!("succeeded")]);
+    assert_eq!(texts(&rows), ["Earlier maker.", "After the crash."]);
+}
+
+#[tokio::test]
+async fn removed_automatic_model_prefers_the_previous_connected_engine() {
+    let case = Case::left_under_way(Recover::Replays).await;
+    let folder = case.root.join("agents/sessions/ses_held");
+    let mut header: Value = serde_json::from_slice(&std::fs::read(folder.join("session.json")).unwrap()).unwrap();
+    header["model"] = json!({"providerID":"auto","id":"gone"});
+    std::fs::write(folder.join("session.json"), header.to_string()).unwrap();
+    let actual = json!({"providerID":"opencode-go","id":"ordinary"});
+    case.store.write_messages("ses_held", vec![
+        json!({"type":"assistant","id":format!("msg_{TURN}_1"),"agent":"build",
+               "model":actual,"time":{"created":11,"completed":12},
+               "content":[{"type":"text","text":"Earlier answer.","time":{"created":11}}]}),
+    ]).await.unwrap();
+    {
+        let mut script = case.script.lock().unwrap();
+        script.catalog_ready = true;
+        script.include_opencode = true;
+    }
+    let runs = case.next(Vec::new(), None).await;
+    case.ended().await;
+    let resolved = runs.resolve_legacy_model("ses_held").await.unwrap();
+    assert_eq!(resolved, Some(actual));
 }

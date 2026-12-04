@@ -70,7 +70,6 @@ pub(crate) fn turn_setup(
             instructions: String::new(),
             permissions,
             plan,
-            auto: false,
             start_cancel: Default::default(),
         },
         policy,

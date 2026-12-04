@@ -461,6 +461,14 @@ impl AgentSessionSource for Inventory {
                 };
             };
             let mut fields = saved.into_fields();
+            if fields.get("model").is_some_and(|model| model["providerID"] == "auto")
+                && let Some(runs) = &self.running
+            {
+                runs.resolve_legacy_model(id).await?;
+                if let Some(migrated) = self.store.read(id).await? {
+                    fields = migrated.into_fields();
+                }
+            }
             // How much its model holds, as its agent's list says, until a turn says.
             if !fields.contains_key("contextWindow")
                 && let Some(window) = self.listed_window(&fields).await
@@ -660,23 +668,13 @@ impl AgentSessionSource for Inventory {
 
     fn create(&self, new: NewAgentSession) -> AgentCall<'_, Map<String, Value>> {
         Box::pin(async move {
-            let model = new.model["id"]
+            let _model = new.model["id"]
                 .as_str()
                 .filter(|id| !id.is_empty())
                 .ok_or_else(no_model)?;
             let provider = new.model["providerID"].as_str().ok_or_else(no_model)?;
             let agents = self.agents.as_ref().ok_or_else(no_model)?;
-            if provider == kuvo_agents::custom_auto::PROVIDER {
-                if !kuvo_agents::custom_auto::Store::new(&self.home)
-                    .has_models(model)
-                    .await?
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        kuvo_agents::custom_auto::EMPTY,
-                    ));
-                }
-            } else if !Provider::of_model(provider)
+            if !Provider::of_model(provider)
                 .is_some_and(|provider| agents.roster().find(&provider).is_some())
             {
                 return Err(no_model());

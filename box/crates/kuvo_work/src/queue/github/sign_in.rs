@@ -494,7 +494,7 @@ impl SignIn {
             && agents.is_ok();
         let runs = models.as_ref().is_some_and(|models| {
             models.models.iter().any(|model| {
-                model["retiring"] != true && model["hidden"] != true && model["providerID"] != "auto"
+                model["retiring"] != true && model["hidden"] != true
                     && (model["side"] == "agents" || (engine_models_known && model["free"] != true))
             })
         });

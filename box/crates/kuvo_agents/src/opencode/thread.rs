@@ -263,9 +263,6 @@ impl Inner {
         };
         let first = match &input.kind {
             TurnKind::Compact => format!("msg_kuvo{}", uuid::Uuid::new_v4().simple()),
-            TurnKind::Prompt(_) if input.auto => {
-                format!("msg_kuvo{}", uuid::Uuid::new_v4().simple())
-            }
             TurnKind::Prompt(prompt) => prompt.id.clone(),
             TurnKind::Recover { .. } | TurnKind::AgentStarted => unreachable!(),
         };
@@ -1694,7 +1691,6 @@ mod tests {
             instructions: String::new(),
             permissions: crate::session::PermissionMode::AskFirst,
             plan: false,
-            auto: false,
             start_cancel: Default::default(),
         };
         conversation

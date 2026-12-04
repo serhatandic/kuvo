@@ -71,7 +71,7 @@ pub const FEATURES: &[&str] = &[
 pub use active_tool::{ActiveTool, QueueToolOrigin, StartedComputer, StartedSession};
 pub use send_result::{SendOutcome, SendResult};
 pub use agent_models::{
-    AgentCatalog, AgentModel, AgentModelSource, AutoModel, CatalogRead, ModelAccount,
+    AgentCatalog, AgentModel, AgentModelSource, CatalogRead, ModelAccount,
 };
 pub use agent_sessions::{
     AgentAsk, AgentCall, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,
