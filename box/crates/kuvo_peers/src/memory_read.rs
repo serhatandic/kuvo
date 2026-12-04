@@ -56,6 +56,8 @@ pub enum Kind {
     },
     /// Explicit project removal, never a queued operation.
     ProjectRemoval,
+    /// OAuth browser return: never written to an outbox or replay ledger.
+    MarketplaceSignIn,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -216,7 +218,7 @@ impl Handle {
         getrandom::fill(&mut random).map_err(io::Error::other)?;
         let id = format!("wqa_{}", encode(&random));
         let at = self.reader.now();
-        let removing = read.kind == Kind::ProjectRemoval;
+        let removing = matches!(read.kind, Kind::ProjectRemoval | Kind::MarketplaceSignIn);
         let act = Act::new(id.clone(), at, read);
         if !act.valid() {
             return Err(Error::Invalid);
@@ -278,7 +280,8 @@ impl Handle {
     }
 
     /// Each service selects the operations it accepts. Only the explicitly
-    /// admitted project removal can reach a handler with a non-GET method.
+    /// admitted project removal and Marketplace sign-in can reach a handler
+    /// with a non-GET method.
     pub fn serve<F, Fut>(&self, handler: F) -> Option<tokio::task::JoinHandle<()>>
     where
         F: Fn(ComputerKey, Read) -> Fut + Send + 'static,
@@ -335,7 +338,8 @@ impl Handle {
             let at = self.reader.now();
             let sent = act.at;
             let read = act.into_read();
-            let removing = read.kind == Kind::ProjectRemoval;
+            let signing = read.kind == Kind::MarketplaceSignIn;
+            let removing = matches!(read.kind, Kind::ProjectRemoval | Kind::MarketplaceSignIn);
             let age = at.saturating_sub(sent).max(0) as u64;
             // A late mutation must not start a fresh timeout after its sender has
             // already stopped waiting. Read operations keep their historic window.
@@ -363,7 +367,7 @@ impl Handle {
                     },
                     None if expired => Answer {
                         status: 503,
-                        value: json!({"message": "The request arrived too late. The project wasn't removed; try again."}),
+                        value: json!({"message": if signing { "The sign-in request arrived too late. Try again." } else { "The request arrived too late. The project wasn't removed; try again." }}),
                     },
                     None => Answer {
                         status: if removing { 400 } else { 409 },
@@ -398,6 +402,11 @@ impl Handle {
 
 impl Read {
     fn wait(&self) -> Duration {
+        if self.kind == Kind::MarketplaceSignIn {
+            return Duration::from_secs(if self.item.starts_with("app-connection/remote-start/") { 60 }
+                else if self.item.starts_with("app-connection/remote-status/") || self.item.starts_with("app-connection/remote-connection/") { 5 }
+                else { 20 });
+        }
         Duration::from_secs(
             if matches!(self.kind, Kind::File { .. } | Kind::ProjectRemoval)
                 || self.area.as_deref() == Some("backup")
@@ -416,6 +425,7 @@ impl Act {
             Kind::Record => ("GET", None, None),
             Kind::File { name } => ("GET", Some("file".to_owned()), Some(name)),
             Kind::ProjectRemoval => ("DELETE", None, None),
+            Kind::MarketplaceSignIn => ("POST", None, None),
         };
         Self {
             id,
@@ -444,6 +454,8 @@ impl Act {
                     Some("file") => self.name.as_deref().is_some_and(short),
                     _ => false,
                 },
+                "POST" => self.area.as_deref() == Some("marketplace")
+                    && marketplace_sign_in_item(&self.item) && self.action.is_none() && self.name.is_none(),
                 "DELETE" => {
                     self.area.as_deref() == Some("projects")
                         && self.item == "remove"
@@ -457,6 +469,8 @@ impl Act {
     fn into_read(self) -> Read {
         let kind = if self.method == "DELETE" {
             Kind::ProjectRemoval
+        } else if self.method == "POST" {
+            Kind::MarketplaceSignIn
         } else if self.action.as_deref() == Some("file") {
             Kind::File {
                 name: self.name.unwrap_or_default(),
@@ -471,6 +485,16 @@ impl Act {
             body: self.body,
         }
     }
+}
+
+/// The exact OAuth operations the immediate peer lane admits.
+pub fn marketplace_sign_in_item(item: &str) -> bool {
+    item.strip_prefix("app-connection/").and_then(|s| s.split_once('/'))
+        .is_some_and(|(action, id)| {
+            matches!(action, "remote-start" | "remote-finish" | "remote-status" | "remote-cancel" | "remote-connection" | "remote-sign-out")
+            && !id.is_empty() && id.len() <= 100
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
 }
 
 pub(crate) fn is_memory(envelope: &Envelope) -> bool {

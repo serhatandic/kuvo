@@ -25,6 +25,8 @@ mod ssh_agent;
 mod ssh_keys;
 mod store;
 mod system_key;
+#[cfg(feature = "agent-runtime-fixture")]
+pub(crate) use system_key::isolated as isolated_fixture_home;
 mod tools;
 pub(crate) use tools::VaultToolOrigin;
 

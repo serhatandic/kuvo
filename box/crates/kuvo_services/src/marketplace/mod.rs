@@ -21,12 +21,13 @@ use crate::{
     vault::Resident as VaultResident,
 };
 
-pub const FEATURES: &[&str] = &["marketplace", "marketplace.skills.remove", "marketplace.integrations", "marketplace.sign-in-all", "marketplace.app-snapshot", "marketplace.skills.add-to-kuvo", "marketplace.skills.editor"];
+pub const FEATURES: &[&str] = &["marketplace", "marketplace.skills.remove", "marketplace.integrations", "marketplace.sign-in-all", "marketplace.app-snapshot", "marketplace.skills.add-to-kuvo", "marketplace.skills.editor", "marketplace.remote-sign-in"];
 
 pub struct ResidentMarketplace {
     pub service: Arc<routes::MarketplaceService>,
     relay: Option<connections::RelayServer>,
     projection: tokio::task::JoinHandle<()>,
+    presence: tokio::task::JoinHandle<()>,
 }
 
 impl ResidentMarketplace {
@@ -112,16 +113,23 @@ impl ResidentMarketplace {
                     .flatten();
             }
         });
+        let svc = service.clone();
+        let presence = tokio::spawn(async move {
+            let observed = svc.clone();
+            svc.peers.watch_presence(Box::new(move || observed.observe_presence())).await;
+        });
         Self {
             service,
             relay,
             projection,
+            presence,
         }
     }
 
     pub async fn stop(self) {
         self.service.editor.stop_all();
         self.projection.abort();
+        self.presence.abort();
         if let Some(relay) = self.relay {
             relay.stop().await;
         }
