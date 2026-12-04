@@ -2,9 +2,10 @@
 //! with a 60 px preview the box that has the file made (a picture, a PDF's first page, a text's
 //! first lines in small mono, a sheet's first cells, else its kind's mark), its name under it and
 //! its kind and size under that, × in the corner. Many keep to one row that scrolls sideways. The
-//! conversation's composer and a side chat's draw theirs so; the app draws only what the box said.
+//! conversation's composer and a side chat's draw theirs so, and a sent message the same tile (no ×)
+//! over its bubble, in a row that wraps (#5555); the app draws only what the box said.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -13,7 +14,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::BoxClient;
-use kuvo_box::attachments::{Tile, TileKind};
+use kuvo_box::attachments::{Carried, How, Tile, TileKind};
+use crate::pictures::{Looks, Read};
 use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
     theme::{MONO_FONT, radius, space},
@@ -32,11 +34,18 @@ pub struct Previews {
     said: HashMap<PathBuf, Tile>,
     pictures: HashMap<PathBuf, Arc<Image>>,
     asked: HashMap<PathBuf, String>,
+    /// Files whose box was asked for their tiles (by a conversation, for what it shows sent).
+    requested: HashSet<PathBuf>,
 }
 
 impl Previews {
     pub fn tile(&self, path: &Path) -> Option<&Tile> {
         self.said.get(path)
+    }
+
+    /// The preview's picture of `path`, once read.
+    pub fn picture(&self, path: &Path) -> Option<&Arc<Image>> {
+        self.pictures.get(path)
     }
 
     /// What `path`'s box said of it; its preview's picture read from there, where it has one.
@@ -68,17 +77,42 @@ impl Previews {
     /// `paths`' tiles, as `client`'s box says them (one on this computer, which has them): for a
     /// view that names nothing in its words (a side chat).
     pub fn read(&mut self, client: &BoxClient, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        if paths.is_empty() || !client.here() || !client.advertises(kuvo_box::attachments::PREVIEW_FEATURE) {
+        if !client.here() {
+            return;
+        }
+        self.read_on(client, paths, cx);
+    }
+
+    /// `paths`' tiles, as `client`'s box says them, each asked once: the files a sent message
+    /// carries, which are on its conversation's computer.
+    pub fn read_new(&mut self, client: &BoxClient, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        // (Not marked asked until its box can be asked: one not answering yet is asked later.)
+        if !client.advertises(kuvo_box::attachments::PREVIEW_FEATURE) {
+            return;
+        }
+        let new = paths.into_iter().filter(|path| !self.said.contains_key(path) && self.requested.insert(path.clone())).collect();
+        self.read_on(client, new, cx);
+    }
+
+    fn read_on(&mut self, client: &BoxClient, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() || !client.advertises(kuvo_box::attachments::PREVIEW_FEATURE) {
             return;
         }
         let asked = client.clone();
-        let read = cx.background_executor().spawn(async move { paths.into_iter().filter_map(|path| asked.attachment_tile(&path, &[]).ok().map(|tile| (path, tile))).collect::<Vec<_>>() });
+        let read = cx.background_executor().spawn(async move { paths.into_iter().map(|path| { let said = asked.attachment_tile(&path, &[]); (path, said) }).collect::<Vec<_>>() });
         let client = client.clone();
         cx.spawn(async move |this, cx| {
             let tiles = read.await;
             this.update(cx, |this, cx| {
-                for (path, tile) in tiles {
-                    this.take(path, tile, &client, cx);
+                for (path, said) in tiles {
+                    match said {
+                        Ok(tile) => this.take(path, tile, &client, cx),
+                        // (Its box didn't answer: asked again next time; one that's gone, not.)
+                        Err(kuvo_box::Error::NotFound) => {}
+                        Err(_) => {
+                            this.requested.remove(&path);
+                        }
+                    }
                 }
             })
             .ok();
@@ -125,7 +159,9 @@ pub fn strip<V: 'static>(
                 Box::new(move |_, _, cx| cx.reveal_path(&path))
             };
             let (said, picture) = shown[at].clone();
-            tile(at, path, said.as_ref(), picture, open, remove, cx)
+            let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            let face = Face { at, name, picture_kind: super::is_picture(path), local: Some(path.clone()), said, picture, trouble: None };
+            tile(face, Some(open), Some(Box::new(remove)), cx)
         })
         .collect();
     let c = cx.theme().colors.clone();
@@ -190,21 +226,36 @@ pub fn short_name(name: &str) -> String {
     format!("{head}…{tail}")
 }
 
-fn tile<V: 'static>(
-    at: usize,
-    path: &Path,
-    said: Option<&Tile>,
-    picture: Option<Arc<Image>>,
-    open: Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>,
-    remove: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &mut Context<V>,
-) -> AnyElement {
+/// What a tile draws: its place among the tiles around it (`at`, the number its parts' selectors
+/// and its element carry), what's known of its file, and its name until its box says it.
+pub struct Face {
+    pub at: usize,
+    pub name: String,
+    /// A picture, by its name, whether its box has said so or not.
+    pub picture_kind: bool,
+    /// Where the file is on this computer, to draw a picture from it before its box says a preview.
+    pub local: Option<PathBuf>,
+    pub said: Option<Tile>,
+    pub picture: Option<Arc<Image>>,
+    /// What went wrong reading it, in place of its kind and size ("Try Again", "Not found").
+    pub trouble: Option<(String, SharedString)>,
+}
+
+/// What a tile does when it's clicked.
+pub type Open = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>;
+
+/// One attachment's tile: the composer's (× taking it off, `remove`) and a sent message's alike.
+/// `open`: none for one that has nothing to open (no pointer over it).
+pub fn tile(face: Face, open: Option<Open>, remove: Option<Open>, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
-    let name = said.map(|tile| tile.name.clone()).unwrap_or_else(|| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
-    let detail = said.map(Tile::detail);
-    let tip: SharedString = match &detail {
-        Some(detail) => format!("{name}\n{detail}").into(),
-        None => name.clone().into(),
+    let Face { at, name, said, .. } = &face;
+    let at = *at;
+    let name = said.as_ref().map(|tile| tile.name.clone()).unwrap_or_else(|| name.clone());
+    let detail = face.trouble.as_ref().map(|(short, _)| short.clone()).or_else(|| said.as_ref().map(Tile::detail));
+    let tip: SharedString = match (&face.trouble, &detail) {
+        (Some((_, why)), _) => format!("{name}\n{why}").into(),
+        (None, Some(detail)) => format!("{name}\n{detail}").into(),
+        (None, None) => name.clone().into(),
     };
     let preview = div()
         .relative()
@@ -215,8 +266,8 @@ fn tile<V: 'static>(
         .border_1()
         .border_color(c.border)
         .bg(c.sunken)
-        .child(preview_of(at, path, said, picture, cx))
-        .child(
+        .child(preview_of(&face, cx))
+        .children(remove.map(|remove| {
             div()
                 .id(("detach", at))
                 .debug_selector(move || format!("detach-{at}"))
@@ -230,8 +281,8 @@ fn tile<V: 'static>(
                 .cursor_pointer()
                 .on_click(remove)
                 .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("Remove").build(cx))
-                .child(Icon::new(IconName::Close).size(IconSize::XSmall).color(c.text_muted)),
-        );
+                .child(Icon::new(IconName::Close).size(IconSize::XSmall).color(c.text_muted))
+        }));
     let selector = format!("attached-{at}");
     let named = format!("attached-name-{name}");
     div()
@@ -242,8 +293,7 @@ fn tile<V: 'static>(
         .flex()
         .flex_col()
         .gap(px(3.))
-        .cursor_pointer()
-        .on_click(open)
+        .when_some(open, |d, open| d.cursor_pointer().on_click(open))
         .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(tip.clone()).build(cx))
         .child(preview)
         .child(div().debug_selector(move || named).pt(px(1.)).truncate().text_ui(TypeSize::Caption).text_color(c.text).child(short_name(&name)))
@@ -255,21 +305,23 @@ fn tile<V: 'static>(
 }
 
 /// The preview's inside: the picture, the first lines or cells, else the kind's mark.
-fn preview_of<V: 'static>(at: usize, path: &Path, said: Option<&Tile>, picture: Option<Arc<Image>>, cx: &mut Context<V>) -> AnyElement {
+fn preview_of(face: &Face, cx: &App) -> AnyElement {
+    let Face { at, said, picture, picture_kind, local, .. } = face;
+    let (at, picture_kind) = (*at, *picture_kind);
+    let said = said.as_ref();
     let c = cx.theme().colors.clone();
     let syntax = cx.theme().colors.syntax.clone();
     if let Some(picture) = picture {
-        return div().debug_selector(move || format!("tile-picture-{at}")).size_full().child(img(picture).size_full().object_fit(ObjectFit::Cover)).into_any_element();
+        return div().debug_selector(move || format!("tile-picture-{at}")).size_full().child(img(picture.clone()).size_full().object_fit(ObjectFit::Cover)).into_any_element();
     }
     let kind = said.map(|tile| tile.kind);
     // COMPAT: a box before `file.preview` (or one still making it) gives no picture: a picture on
     // this computer is drawn from its file, as before #5269. Goes once every box says `file.preview`.
-    if super::is_picture(path) && said.is_none_or(|tile| tile.preview.picture.is_none()) {
-        let path = path.to_path_buf();
+    if let Some(path) = local.as_ref().filter(|_| picture_kind && said.is_none_or(|tile| tile.preview.picture.is_none())) {
         return div()
             .debug_selector(move || format!("tile-picture-{at}"))
             .size_full()
-            .child(img(path).size_full().object_fit(ObjectFit::Cover).with_fallback(|| Icon::new(IconName::Image).size(IconSize::Medium).into_any_element()))
+            .child(img(path.clone()).size_full().object_fit(ObjectFit::Cover).with_fallback(|| Icon::new(IconName::Image).size(IconSize::Medium).into_any_element()))
             .into_any_element();
     }
     if let Some(lines) = said.and_then(|tile| tile.preview.lines.as_ref()).filter(|lines| !lines.is_empty()) {
@@ -320,7 +372,7 @@ fn preview_of<V: 'static>(at: usize, path: &Path, said: Option<&Tile>, picture: 
     let icon = match kind {
         Some(TileKind::Picture) => IconName::Image,
         Some(TileKind::Archive) => IconName::Archive,
-        None if super::is_picture(path) => IconName::Image,
+        None if picture_kind => IconName::Image,
         _ => IconName::File,
     };
     let label = said.and_then(|tile| tile.kind_label.clone()).filter(|_| !matches!(kind, Some(TileKind::Picture) | None));
@@ -342,6 +394,71 @@ const KEYWORDS: &[&str] = &[
     "pub", "fn", "let", "use", "impl", "struct", "enum", "const", "mod", "async", "function", "def", "class", "import", "export", "from", "return", "if", "else",
     "for", "while", "match", "type", "interface", "var", "package", "func",
 ];
+
+/// What a sent message carried, as the tiles the composer showed it as: in a row at its end that
+/// wraps, over its bubble. A picture is as the conversation has read it, and opens in the viewer
+/// as its pictures do; the rest are as their box said them (`Previews::read_new`) and open as a
+/// file it shows does. None with nothing carried.
+pub fn sent_row(ix: usize, carried: &[Carried], looks: &Looks, cx: &App) -> Option<AnyElement> {
+    if carried.is_empty() {
+        return None;
+    }
+    let tiles = carried.iter().enumerate().map(|(n, each)| {
+        // (Past the composer's own numbers, so no two tiles of a window share one.)
+        let at = (ix + 1) * 1000 + n;
+        let mut face = Face { at, name: each.name.clone(), picture_kind: false, local: None, said: None, picture: None, trouble: None };
+        let open: Option<Open> = match &each.how {
+            How::Picture(id) => {
+                face.picture_kind = true;
+                let (id, open, retry) = (id.clone(), looks.open.clone(), looks.again.clone());
+                match looks.read.get(&id) {
+                    Some(Read::Shown { thumb, image, .. }) => {
+                        face.picture = Some(thumb.clone());
+                        let label = Path::new(&each.name).extension().map(|extension| extension.to_string_lossy().to_uppercase());
+                        face.said = Some(Tile { name: each.name.clone(), size: image.bytes().len() as u64, kind: TileKind::Picture, kind_label: label, ..Tile::default() });
+                        Some(Box::new(move |_, window, cx| open(&id, window, cx)))
+                    }
+                    // (One that couldn't be read says so; a click reads it again where that may help.)
+                    Some(Read::Failed { why, again: true }) => {
+                        face.trouble = Some(("Try Again".into(), why.clone().into()));
+                        Some(Box::new(move |_, window, cx| retry(&id, window, cx)))
+                    }
+                    Some(Read::Failed { why, again: false }) => {
+                        face.trouble = Some(("Can’t be shown".into(), why.clone().into()));
+                        None
+                    }
+                    Some(Read::Missing) => {
+                        face.trouble = Some(("Not found".into(), "This picture is no longer there.".into()));
+                        None
+                    }
+                    _ => Some(Box::new(move |_, window, cx| open(&id, window, cx))),
+                }
+            }
+            How::Path(path) | How::Here(path) => {
+                let path = PathBuf::from(path);
+                face.said = looks.previews.and_then(|previews| previews.tile(&path)).cloned();
+                face.picture = looks.previews.and_then(|previews| previews.picture(&path)).cloned();
+                if matches!(each.how, How::Here(_)) {
+                    // (On this computer: shown in its folder, as the composer's tile does.)
+                    Some(Box::new(move |_, _, cx| cx.reveal_path(&path)))
+                } else {
+                    let (path, open) = (path.to_string_lossy().into_owned(), looks.file_actions.open_path.clone());
+                    Some(Box::new(move |_, window, cx| open(&path, window, cx)))
+                }
+            }
+            How::Bare { size } => {
+                face.said = size.map(|size| Tile { name: each.name.clone(), size, ..Tile::default() });
+                None
+            }
+        };
+        let key = match &each.how {
+            How::Picture(id) | How::Path(id) | How::Here(id) => id.clone(),
+            How::Bare { .. } => each.name.clone(),
+        };
+        div().debug_selector(move || format!("sent-file-{key}")).flex_none().child(tile(face, open, None, cx)).into_any_element()
+    });
+    Some(div().debug_selector(move || format!("sent-files-{ix}")).flex().flex_wrap().justify_end().gap(space::S2).children(tiles).into_any_element())
+}
 
 /// A shared entity for a composer's previews.
 pub fn previews(cx: &mut App) -> Entity<Previews> {

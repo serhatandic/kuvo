@@ -137,6 +137,89 @@ fn quotes_answered(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
     view.update(cx, |view, cx| view.quote("The 409 now sets the error on the email field.", window, cx));
 }
 
+/// What the "sent-files-*" screens carry, by name: a picture (`png`), a PDF, and files of other kinds.
+fn sent_files_named(kind: &str) -> Vec<&'static str> {
+    match kind {
+        "one-picture" => vec!["Pasted Image 2026-12-05 at 01.22.28.png"],
+        "one-pdf" => vec!["kasım.pdf"],
+        "both" => vec!["kasım.pdf", "Pasted Image 2026-12-05 at 01.22.28.png"],
+        _ => vec!["Pasted Image 2026-12-05 at 01.22.28.png", "kasım.pdf", "crash.log", "notes.md", "budget.csv", "main.rs", "bundle.zip", "Pasted Image 2026-12-05 at 01.26.03.png"],
+    }
+}
+
+fn sent_files_bytes(name: &str) -> Vec<u8> {
+    match name.rsplit('.').next().unwrap_or("") {
+        "png" => encode_png(checkout_desktop_image(name.contains("01.26"))),
+        "pdf" => b"%PDF-1.4\n/Type /Page\n/Type /Page\n/Type /Page\n".to_vec(),
+        "log" => b"15:02:11 INFO started\n15:02:12 WARN retrying\n15:02:14 ERROR gave up\n".to_vec(),
+        "md" => b"# Notes\n\nThe checkout needs a dark surface.\n- card\n- total\n".to_vec(),
+        "csv" => b"Item,Count,Price\nApples,3,1.20\nPears,7,2.10\n".to_vec(),
+        "rs" => b"use std::fmt;\n\nfn main() {\n    let total = 3;\n    println!(\"{total}\");\n}\n".to_vec(),
+        _ => vec![0; 48 * 1024],
+    }
+}
+
+/// A folder of the screens' own, under the temporary one.
+fn sent_files_dir() -> PathBuf {
+    std::env::temp_dir().join("kuvo-5555-shots")
+}
+
+/// One of yours, sent with the files of a "sent-files-*" screen as a box keeps them: the picture
+/// carried in the message, the rest kept in a folder of the box's own (named only by its file).
+fn sent_files_message(stand_in: &StandIn, kind: &str) {
+    use base64::Engine as _;
+    let dir = sent_files_dir();
+    let kept = dir.join("dd13b45d");
+    std::fs::create_dir_all(&kept).ok();
+    let (mut carried, mut paths) = (Vec::new(), Vec::new());
+    let names = sent_files_named(kind);
+    for name in &names {
+        let bytes = sent_files_bytes(name);
+        if name.ends_with(".png") {
+            carried.push(serde_json::json!({ "mime": "image/png", "name": name, "source": { "type": "uri", "uri": format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)) } }));
+        } else {
+            std::fs::write(kept.join(name), &bytes).ok();
+            paths.push(kept.join(name).to_string_lossy().into_owned());
+        }
+    }
+    let words = format!("{} what do you make of these?", names.iter().map(|name| format!("[{name}]")).collect::<Vec<_>>().join(" "));
+    stand_in.add_message("ses_recipes", serde_json::json!({
+        "type": "user", "id": "msg_files", "time": { "created": NOW - 60_000. }, "text": words, "files": carried,
+        "metadata": { "kuvo": { "parts": { "words": words, "paths": paths } } },
+    }));
+}
+
+/// The same files, attached in the composer, for the screen to show beside what was sent.
+fn sent_files_composer(kind: &str, workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    let Some(view) = workspace.conversation().cloned() else { return };
+    let composer = view.read(cx).composer().clone();
+    let dir = sent_files_dir();
+    let paths: Vec<PathBuf> = sent_files_named(kind)
+        .into_iter()
+        .map(|name| {
+            std::fs::write(dir.join(name), sent_files_bytes(name)).ok();
+            dir.join(name)
+        })
+        .collect();
+    composer.update(cx, |composer, cx| composer.attach(paths, cx));
+}
+
+fn sent_files_one_picture(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    sent_files_composer("one-picture", workspace, cx);
+}
+
+fn sent_files_one_pdf(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    sent_files_composer("one-pdf", workspace, cx);
+}
+
+fn sent_files_both(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    sent_files_composer("both", workspace, cx);
+}
+
+fn sent_files_many(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    sent_files_composer("many", workspace, cx);
+}
+
 /// Two pictures pasted while writing: their names chips in the words.
 fn picture_chips(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     let Some(view) = workspace.conversation().cloned() else { return };
@@ -466,6 +549,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "composer-floor-1129", width: 1280., height: 820., session: Some("ses_lighthouse"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // Pictures named in the words as chips (#5116).
     Screen { slug: "picture-chips-1129", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(picture_chips) },
+    Screen { slug: "sent-files-one-picture", width: 1100., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sent_files_one_picture) },
+    Screen { slug: "sent-files-one-pdf", width: 1100., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sent_files_one_pdf) },
+    Screen { slug: "sent-files-both", width: 1100., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sent_files_both) },
+    Screen { slug: "sent-files-many", width: 1100., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sent_files_many) },
     // Quote's reply box under the selection, a picture pasted in it (#5123, #5156).
     Screen { slug: "quote-reply-1129", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(quote_reply) },
     // Ask in side chat: a new side chat with the words quoted (#5123).
@@ -4240,6 +4327,9 @@ fn main() -> anyhow::Result<()> {
                 if screen.slug == "sign-in-elsewhere-busy" { std::mem::forget(held) } else { drop(held) }
                 stand_in.set_sign_in_return_port(port);
             }
+            if let Some(kind) = screen.slug.strip_prefix("sent-files-") {
+                sent_files_message(&stand_in, kind);
+            }
             if screen.slug.starts_with("edit-sent-") {
                 edit_sent_conversation(&stand_in, screen.slug == "edit-sent-after");
                 if screen.slug == "edit-sent-files" {
@@ -6116,6 +6206,7 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
     }
     // (The files #5269's composer shots attached.)
     let _ = std::fs::remove_dir_all(std::env::temp_dir().join("kuvo-shots-5269"));
+    let _ = std::fs::remove_dir_all(sent_files_dir());
     Ok(())
 }
 

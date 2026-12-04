@@ -2118,6 +2118,12 @@ impl Composer {
         self.item_keys.iter().copied().zip(&self.attached)
     }
 
+    /// What its box said of each file it holds, which a conversation reads too, for the files its
+    /// messages carry: one tile, in the composer and in what was sent.
+    pub fn previews(&self) -> &Entity<tiles::Previews> {
+        &self.previews
+    }
+
     pub fn attached(&self) -> &[PathBuf] {
         &self.attached
     }

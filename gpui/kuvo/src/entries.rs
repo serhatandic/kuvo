@@ -17,7 +17,9 @@ use gpui::{
 use kuvo_box::messages::{Content, Message, News, Step};
 use kuvo_box::{Conversation, Parts, pictures};
 use kuvo_box::parts::Pasted;
+use kuvo_box::attachments::{Carried, How};
 use kuvo_box::pictures::Picture;
+use crate::composer::tiles::sent_row;
 
 use crate::pictures::Looks;
 use crate::queue::chat_references::Items;
@@ -63,11 +65,12 @@ pub enum Entry {
     /// Yours, sent from here and on its way (`Composer::outgoing`): drawn at once as your message,
     /// until the box's copy (by the same id) takes its place. `failed`: why it couldn't go; `waits`:
     /// its box took it while the agent works, and it's read at the agent's next step.
-    /// `files`: the names of those that aren't pictures; `pictures`: those that are, read from here.
+    /// `files`: every file it carries, in the order attached, each drawn as its tile; `pictures`: those
+    /// that are pictures, read from here.
     /// `editing`: the composer holds it to change in place (`queue.edit`). `delivery_line`: where it
     /// is while it hasn't left this computer, in its box's words (its queue item's `deliveryLine`).
     /// `pasted`: what was pasted in its words.
-    Outgoing { id: String, words: String, pasted: Vec<Pasted>, files: Vec<String>, pictures: Vec<Picture>, failed: Option<String>, interruption: Option<String>, waits: bool, held: bool, editing: bool, delivery_line: Option<String> },
+    Outgoing { id: String, words: String, pasted: Vec<Pasted>, files: Vec<Carried>, pictures: Vec<Picture>, failed: Option<String>, interruption: Option<String>, waits: bool, held: bool, editing: bool, delivery_line: Option<String> },
 }
 
 impl Entry {
@@ -122,8 +125,17 @@ impl Entry {
     /// be taken back. `delivery_line`: its box's words for where it is, while it hasn't left this
     /// computer.
     pub fn outgoing(outgoing: &crate::composer::Outgoing, waits: bool, delivery_line: Option<String>) -> (Entry, u64) {
-        let files = outgoing.files.iter().filter(|path| !pictures::is_picture_path(&path.to_string_lossy())).map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()).collect();
         let shown = pictures::of_sending(&outgoing.id, &outgoing.files);
+        let files = outgoing
+            .files
+            .iter()
+            .enumerate()
+            .map(|(n, path)| {
+                let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                let how = if pictures::is_picture_path(&path.to_string_lossy()) { How::Picture(format!("{}#{n}", outgoing.id)) } else { How::Here(path.to_string_lossy().into_owned()) };
+                Carried { name, how }
+            })
+            .collect();
         let waits = waits && outgoing.failed.is_none();
         let interruption = outgoing.interruption().map(str::to_owned);
         let revision = if outgoing.failed.is_some() { u64::MAX - 1 } else if waits { u64::MAX - 2 } else if interruption.is_some() { u64::MAX - 3 } else { u64::MAX };
@@ -293,24 +305,9 @@ fn shows(step: &Step) -> bool {
 /// The widest a conversation's column gets: it stays readable in a wide window.
 pub const COLUMN: f32 = 720.;
 
-/// How large pictures are drawn: one a step brought (one alone, several), as 0.7 drew them, fitted
-/// to the column; and yours, as thumbnails on your message (one alone, several), 240 points on
-/// their longest side at most (the user, 11-16: 0.7's 360 × 220 looked out of place).
+/// How large pictures are drawn that a step brought (one alone, several), as 0.7 drew them, fitted
+/// to the column. (Yours are tiles: `composer::tiles::sent_row`.)
 const MADE: ((f32, f32), (f32, f32)) = ((560., 420.), (300., 200.));
-const YOURS: ((f32, f32), (f32, f32)) = ((240., 240.), (160., 160.));
-
-/// Your pictures, as thumbnails on your side, over your words: in a row that wraps, the first
-/// nearest the bubble.
-fn yours_pictures(list: &[Picture], looks: &Looks, cx: &App) -> AnyElement {
-    let (most_w, most_h) = if list.len() == 1 { YOURS.0 } else { YOURS.1 };
-    div()
-        .flex()
-        .flex_wrap()
-        .justify_end()
-        .gap(space::S1_5)
-        .children(list.iter().map(|each| crate::pictures::picture(each, most_w, most_h, looks, cx)))
-        .into_any_element()
-}
 
 /// What's opened in a conversation, each by its step's id and which of the step's blocks it is:
 /// a thinking block, a tool step showing what it printed or changed, or that output (or one of its
@@ -377,12 +374,13 @@ pub fn render(
     let actions = actions.map(|actions| (actions_row(entry.key(), matches!(entry, Entry::Message(_)), &actions, cx), actions.shown));
     let body: AnyElement = match entry {
         Entry::Earlier => own,
-        Entry::Outgoing { words, pasted, files, pictures, failed, interruption, waits, held, editing, delivery_line, .. } => {
+        Entry::Outgoing { words, pasted, files, failed, interruption, waits, held, editing, delivery_line, .. } => {
             let sel = Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), &[]);
-            let shown = (!pictures.is_empty()).then(|| yours_pictures(pictures, looks, cx));
+            // (Its words without the names written for its files; its files as tiles, over them.)
+            let (parts, files) = kuvo_box::attachments::without_names(Parts { pasted: pasted.clone(), ..Parts::words(words.clone()) }, files.clone());
+            let shown = sent_row(ix, &files, looks, cx);
             let state = Waiting { failed: failed.as_deref(), interruption: interruption.as_deref(), waits: *waits, held: *held, editing: *editing, delivery_line: delivery_line.as_deref() };
-            let parts = Parts { pasted: pasted.clone(), ..Parts::words(words.clone()) };
-            outgoing(ix, entry.key(), &parts, files, shown, state, (open, toggle), sel, own, cx)
+            outgoing(ix, entry.key(), &parts, shown, state, (open, toggle), sel, own, cx)
         }
         Entry::Message(message) => match &**message {
             Message::User(user) if user.is_letter() => {
@@ -437,14 +435,22 @@ pub fn message_body(
 ) -> AnyElement {
     let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(key.to_owned()), base);
     match message {
-        // The pictures it carried, as thumbnails on it, over its words (as 0.7 put them).
+        // The files it carried, as the tiles the composer showed them as, over its words.
         Message::User(user) => {
-            let shown: Vec<Picture> = looks.shown.iter().filter(|picture| picture.id.starts_with(&format!("{}#", user.id)) || picture.id.starts_with(&format!("{}@", user.id))).cloned().collect();
-            let words = user_message(ix, key, &user.parts(), open, toggle, sel(&[]), looks, cx);
-            if shown.is_empty() {
-                words
-            } else {
-                div().w_full().flex().flex_col().items_end().gap(space::S1_5).child(yours_pictures(&shown, looks, cx)).child(words).into_any_element()
+            // (Its copy came without its files: what you sent from here, meanwhile, its pictures
+            // among the conversation's.)
+            let mut more: Vec<Carried> = looks
+                .shown
+                .iter()
+                .filter(|picture| picture.id.starts_with(&format!("{}#", user.id)) || picture.id.starts_with(&format!("{}@", user.id)))
+                .map(|picture| Carried { name: picture.name.clone().unwrap_or_else(|| "Picture".into()), how: How::Picture(picture.id.clone()) })
+                .collect();
+            more.extend(looks.kept.iter().cloned());
+            let sent = kuvo_box::attachments::of_message_with(user, more);
+            let words = user_message(ix, key, &sent.parts, open, toggle, sel(&[]), looks, cx);
+            match sent_row(ix, &sent.carried, looks, cx) {
+                Some(files) => div().w_full().flex().flex_col().items_end().gap(space::S1_5).child(files).child(words).into_any_element(),
+                None => words,
             }
         }
         Message::Assistant(step) => agent_step(step, open, toggle, &sel, looks, cx),
@@ -554,7 +560,7 @@ pub fn copyable(entry: &Entry) -> Option<(String, f64)> {
     match entry {
         Entry::Message(message) => match &**message {
             Message::User(user) if !user.is_letter() => {
-                let words = user.parts().words.trim().to_owned();
+                let words = kuvo_box::attachments::of_message(user).parts.words.trim().to_owned();
                 (!words.is_empty()).then_some((words, user.time.created))
             }
             _ => None,
@@ -576,7 +582,10 @@ pub fn copyable(entry: &Entry) -> Option<(String, f64)> {
 pub fn files_only(entry: &Entry) -> Option<f64> {
     match entry {
         Entry::Message(message) => match &**message {
-            Message::User(user) if !user.is_letter() && !user.files.is_empty() && user.parts().words.trim().is_empty() => Some(user.time.created),
+            Message::User(user) if !user.is_letter() => {
+                let sent = kuvo_box::attachments::of_message(user);
+                (!sent.carried.is_empty() && sent.parts.words.trim().is_empty()).then_some(user.time.created)
+            }
             _ => None,
         },
         _ => None,
@@ -663,7 +672,11 @@ pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<
             .flat_map(|(n, letter)| markdown::units(&labeled(items, &letter.said, true), &[n as u32]))
             .collect(),
         // (As the box's copy will be: what you wrote.)
-        Entry::Outgoing { words, pasted, .. } => said_units(words, pasted, None),
+        // (As drawn: without the names written for its files.)
+        Entry::Outgoing { words, pasted, files, .. } => {
+            let (parts, _) = kuvo_box::attachments::without_names(Parts { pasted: pasted.clone(), ..Parts::words(words.clone()) }, files.clone());
+            said_units(&parts.words, &parts.pasted, None)
+        }
         _ => Vec::new(),
     }
 }
@@ -672,7 +685,7 @@ pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<
 pub fn message_units(message: &Message, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<Unit> {
     match message {
         Message::User(user) => {
-            let parts = user.parts();
+            let parts = kuvo_box::attachments::of_message(user).parts;
             said_units(&parts.words, &parts.pasted, items)
         }
         Message::Shell(run) => run.output.as_ref().map(|output| well_units(&output.output, Some(&run.command), open.contains(&Fold::Whole(run.id.clone(), 0, 0)), &[0])).unwrap_or_default(),
@@ -738,16 +751,15 @@ struct Waiting<'a> {
     delivery_line: Option<&'a str>,
 }
 
-/// Yours on its way: your message as it will show, its files' names under it, and under them
+/// Yours on its way: your message as it will show, its files as tiles over it, and under it
 /// nothing more while it's on its way, "Reaches it after this step" until the agent has it,
 /// "Editing…" while the composer changes it, or why its box won't take it with `actions` (Edit,
 /// Remove) beside it; and, while it hasn't left this computer, its box's line for where it is
 /// (said once: then not "Reaches it after this step").
 #[allow(clippy::too_many_arguments)]
-fn outgoing(ix: usize, key: &str, parts: &Parts, files: &[String], shown: Option<AnyElement>, state: Waiting, (open, toggle): (&HashSet<Fold>, impl Fn(Fold, &mut App) + Clone + 'static), sel: Selectable, actions: AnyElement, cx: &App) -> AnyElement {
+fn outgoing(ix: usize, key: &str, parts: &Parts, shown: Option<AnyElement>, state: Waiting, (open, toggle): (&HashSet<Fold>, impl Fn(Fold, &mut App) + Clone + 'static), sel: Selectable, actions: AnyElement, cx: &App) -> AnyElement {
     let Waiting { failed, interruption, waits, held, editing, delivery_line } = state;
     let c = &cx.theme().colors;
-    let names = files.iter().enumerate().map(|(n, name)| Chip::new(("sending-file", ix * 1000 + n), name.clone()).icon(IconName::File).into_any_element());
     let sending = failed.is_none() && interruption.is_none() && !waits && !editing;
     let status = match (failed, interruption) {
         (_, Some(why)) => Some(Notice::inline("interrupted", Tone::Warning, SharedString::from(why.to_owned())).into_any_element()),
@@ -794,7 +806,6 @@ fn outgoing(ix: usize, key: &str, parts: &Parts, files: &[String], shown: Option
         // The bubble across the row's width, as a sent one's is: its width (and where its words
         // wrap) the same Sending as Sent, its state on its own line under it.
         .child(div().w_full().child(user_message(ix, key, parts, open, toggle, sel, &Looks::none(), cx)))
-        .when(!files.is_empty(), |d| d.child(div().flex().flex_wrap().justify_end().gap(space::S1).children(names)))
         // (Not sent yet, or waiting for its computer to confirm it: the box's words, quietly, as a
         // state and not a failure; gone once it's left.)
         .children(delivery_line.map(|line| div()
@@ -931,10 +942,6 @@ fn user_message(ix: usize, key: &str, parts: &Parts, open: &HashSet<Fold>, toggl
     }
     let keyword = parts.keyword.clone().map(|keyword| Chip::new(("keyword", ix), keyword).icon(IconName::Sparkle).tone(ChipTone::Accent));
     let mut below: Vec<AnyElement> = Vec::new();
-    // (Pictures it sent as paths show as pictures.)
-    for (n, path) in parts.paths.iter().enumerate().filter(|(_, path)| !pictures::is_picture_path(path)) {
-        below.push(Chip::new(("path", ix * 1000 + n), short_path(path)).icon(IconName::File).into_any_element());
-    }
     if !parts.comments.is_empty() {
         let count = parts.comments.len();
         below.push(Chip::new(("comments", ix), if count == 1 { "1 comment on the changes".to_owned() } else { format!("{count} comments on the changes") }).icon(IconName::Message).into_any_element());

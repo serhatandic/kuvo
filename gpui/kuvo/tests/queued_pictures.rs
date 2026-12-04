@@ -10,6 +10,7 @@ use kuvo::entries::Entry;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
+use kuvo_box::attachments::How;
 use kuvo_box::queue::Queue;
 use kuvo_ui::{Appearance, Theme};
 use serde_json::json;
@@ -44,11 +45,12 @@ fn handed(item: serde_json::Value, view: &Entity<ConversationView>, cx: &mut Vis
     cx.run_until_parked();
 }
 
-/// What the conversation draws of it: its pictures' names, and the files it names.
-fn drawn(view: &Entity<ConversationView>, cx: &mut VisualTestContext) -> (Vec<String>, Vec<String>) {
+/// What the conversation draws of it: its pictures' names, and its files in order, each by its
+/// name and whether it's drawn as a picture.
+fn drawn(view: &Entity<ConversationView>, cx: &mut VisualTestContext) -> (Vec<String>, Vec<(String, bool)>) {
     view.read_with(cx, |view, _| {
         view.entries().iter().find_map(|entry| match entry {
-            Entry::Outgoing { id, pictures, files, .. } if id == "msg_handed" => Some((pictures.iter().filter_map(|picture| picture.name.clone()).collect(), files.clone())),
+            Entry::Outgoing { id, pictures, files, .. } if id == "msg_handed" => Some((pictures.iter().filter_map(|picture| picture.name.clone()).collect(), files.iter().map(|file| (file.name.clone(), matches!(file.how, How::Picture(_)))).collect())),
             _ => None,
         })
     }).expect("drawn in the conversation, for the agent's next step")
@@ -66,5 +68,5 @@ fn a_handed_messages_pictures_show_as_pictures_not_as_names(cx: &mut TestAppCont
             { "uri": "file:///box/attachments/ses_signup/notes.md", "name": "notes.md" },
         ],
     }), &view, cx);
-    assert_eq!(drawn(&view, cx), (vec![picture.to_owned()], vec!["notes.md".to_owned()]), "the picture as a picture; the other file by name");
+    assert_eq!(drawn(&view, cx), (vec![picture.to_owned()], vec![(picture.to_owned(), true), ("notes.md".to_owned(), false)]), "the picture as a picture; the other file by name");
 }
