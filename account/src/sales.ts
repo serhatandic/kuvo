@@ -94,7 +94,7 @@ const HOLD_VERDICT = `
     END AS refusal
   )`;
 
-export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ipHash: string): HoldView {
+export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ipHash: string, rentalSetup: string | null = null): HoldView {
   const { units } = PLANS[plan];
   const now = deps.clock.now();
   const verdictParams = [now, who.accountId, units, now - HOUR, ipHash] as const;
@@ -103,14 +103,15 @@ export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Bil
   return deps.db.transaction(() => {
     const hold = deps.db.get<{ id: string; expires_at: number }>(
       `${HOLD_VERDICT}
-       INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at)
-       SELECT ?6, ?2, ?7, ?8, ?3, ?1, ?9 FROM verdict WHERE refusal IS NULL
+       INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at, rental_setup)
+       SELECT ?6, ?2, ?7, ?8, ?3, ?1, ?9, ?10 FROM verdict WHERE refusal IS NULL
        RETURNING id, expires_at`,
       ...verdictParams,
       randomId("hld"),
       plan,
       billing,
       now + HOLD_RULES.lifetimeMs,
+      rentalSetup,
     );
     if (hold) return { id: hold.id, plan, billing, units, expiresAt: iso(hold.expires_at) };
     const why = deps.db.get<{ refusal: string | null }>(`${HOLD_VERDICT} SELECT refusal FROM verdict`, ...verdictParams);

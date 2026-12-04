@@ -12,6 +12,8 @@ import {
   startLicenceCheckout,
   startSandboxCheckout,
 } from "./billing.ts";
+import { BoatClient } from "./boat.ts";
+import { Rentals } from "./rentals.ts";
 import { Analytics } from "./analytics.ts";
 import { secretsEqual } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
@@ -153,10 +155,13 @@ export interface Service {
   handle(request: Request, clientIp: string | null): Promise<Response>;
   /** The minute job: holds that ran out, subscriptions to read back, boat's alarms, old rows. */
   everyMinute(): Promise<void>;
+  pendingRentalWakes(): Promise<void>;
 }
 
 export function createService(deps: Deps): Service {
   const routes: Route[] = [];
+  const rentals = deps.boat instanceof BoatClient ? new Rentals(deps, deps.boat) : null;
+  const requireRentals = () => { if (!rentals) throw new ApiError("not_found"); return rentals; };
   const analytics = deps.config.openPanel ? new Analytics(deps.config.openPanel, deps.clock) : null;
   const route = (method: string, path: string, handler: Handler) => routes.push({ method, segments: path.split("/").filter(Boolean), handler });
   const admin = (method: string, path: string, handler: Handler) =>
@@ -275,7 +280,9 @@ export function createService(deps: Deps): Service {
   route("POST", "/v1/holds", async (c) => {
     const who = c.signedIn();
     const input = await c.body();
-    return json(await startSandboxCheckout(deps, who, plan(input.plan), billing(input.billing), c.ip()), 201);
+    const setup = input.setupId === undefined ? null : text(input.setupId, 26);
+    if (setup !== null && !/^set_[A-Za-z0-9_-]{22}$/.test(setup)) invalid();
+    return json(await startSandboxCheckout(deps, who, plan(input.plan), billing(input.billing), c.ip(), setup), 201);
   });
 
   route("DELETE", "/v1/holds/:id", async (c) => {
@@ -308,6 +315,15 @@ export function createService(deps: Deps): Service {
     const input = await c.body();
     return json(await startLicenceCheckout(deps, who, billing(input.billing), c.ip()), 201);
   });
+
+  route("GET", "/v1/rentals/:id/export", async c => json(await requireRentals().exportManifest(c.signedIn(), c.param("id"))));
+  route("GET", "/v1/rentals/:id", c => json(requireRentals().view(c.signedIn(), c.param("id"))));
+  route("POST", "/v1/rentals/:id/bind", async c => json(requireRentals().bind(c.signedIn(), c.param("id"), await c.body())));
+  route("POST", "/v1/rentals/:id/joined", async c => json(requireRentals().confirm(c.signedIn(), c.param("id"), await c.body())));
+  route("POST", "/v1/rentals/wake-from-relay", async c => json(requireRentals().wakeFromRelay(c.header("authorization"), await c.body()), 202));
+  route("POST", "/v1/rentals/:id/wake", async c => json(await requireRentals().wake(c.signedIn(), c.param("id")), 202));
+  route("POST", "/v1/rentals/:id/claim", async c => json(requireRentals().register(c.param("id"), await c.body())));
+  route("POST", "/v1/rentals/:id/heartbeat", async c => json(requireRentals().heartbeat(c.param("id"), await c.body())));
 
   // Admin: the admin key; nginx lets only Cloudflare in, and Cloudflare Access can stand in front of /v1/admin.
   admin("GET", "/overview", () => json(overview(deps)));
@@ -393,10 +409,13 @@ export function createService(deps: Deps): Service {
       return new Response(response.body, { status: response.status, headers: merged });
     },
 
+    async pendingRentalWakes() { await rentals?.tickDemand(); },
+
     async everyMinute() {
       analytics?.prune();
       await expireHolds(deps);
       await reconcileSubscriptions(deps);
+      await rentals?.tick();
       await checkBoatAlarms(deps);
       pruneRateCounters(deps);
       pruneSignIn(deps);
