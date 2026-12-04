@@ -9,7 +9,7 @@ use crate::Result;
 use crate::bots::Made;
 use crate::models::Offered;
 use crate::typed::ModelRef;
-use crate::paths::segment;
+use crate::paths::{query_value, segment};
 use crate::transport::Request;
 use crate::BoxClient;
 
@@ -25,6 +25,10 @@ pub const REMOTE_SIGN_IN: &str = "marketplace.remote-sign-in";
 
 /// Sign in on all computers in turn (`apps/:id/sign-in-all`).
 pub const SIGN_IN_ALL: &str = "marketplace.sign-in-all";
+
+/// A skill is written and edited on a page of its own, held by the box until it's saved, and an
+/// agent can draft it there (`skill-editor`, `skill-name`).
+pub const SKILL_EDITOR: &str = "marketplace.skills.editor";
 
 /// What the Marketplace shows now: its computers and its three areas (Apps, Agents, Skills).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -671,6 +675,164 @@ pub struct Available {
     pub revision: String,
 }
 
+/// One of a skill's files in its editor: SKILL.md's text is the instructions; another's text is
+/// there where it's text (a binary one has none, and isn't edited).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct EditorFile {
+    pub path: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+/// A skill in its editor (`kuvo/marketplace/skill-editor`): what's written so far, held by the box
+/// until it's saved, how drafting with an agent stands, and the page's words.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillEditor {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub files: Vec<EditorFile>,
+    /// The saved skill's revision, where it's one that's saved.
+    #[serde(default)]
+    pub revision: Option<String>,
+    /// What every change names, so one made elsewhere meanwhile isn't written over.
+    pub version: String,
+    /// The box holds an unsaved draft of it.
+    #[serde(default)]
+    pub held: bool,
+    /// It can be saved as it is.
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub run_id: Option<String>,
+    /// The model it was drafted with last.
+    #[serde(default)]
+    pub model: Option<ModelRef>,
+    /// `idle`, `drafting`, `drafted` or `stopped`.
+    #[serde(default)]
+    pub draft_state: String,
+    #[serde(default)]
+    pub draft_agent: Option<String>,
+    /// How drafting stands, in the box's words.
+    #[serde(default)]
+    pub draft_words: Option<String>,
+    /// What was there before the agent drafted can come back.
+    #[serde(default)]
+    pub can_undo: bool,
+    #[serde(default)]
+    pub words: std::collections::HashMap<String, String>,
+}
+
+impl SkillEditor {
+    /// The page's word for `key`, as the box says it (empty where it doesn't).
+    pub fn word(&self, key: &str) -> String {
+        self.words.get(key).cloned().unwrap_or_default()
+    }
+
+    pub fn drafting(&self) -> bool {
+        self.draft_state == "drafting"
+    }
+
+    /// Nothing's written in it yet.
+    pub fn is_empty(&self) -> bool {
+        self.name.trim().is_empty() && self.description.trim().is_empty() && self.instructions.trim().is_empty() && self.files.iter().all(|file| file.path == "SKILL.md")
+    }
+}
+
+/// Whether a skill's name can be used on every computer (`kuvo/marketplace/skill-name`).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NameCheck {
+    #[serde(default)]
+    pub valid: bool,
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub words: String,
+    #[serde(default)]
+    pub taken_on: Vec<String>,
+    #[serde(default)]
+    pub unchecked: Vec<String>,
+}
+
+/// What's written in the editor's three fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditorFields {
+    pub name: String,
+    pub description: String,
+    pub instructions: String,
+}
+
+/// A change made in the skill editor, sent with the version it was made to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EditorAct {
+    /// What's typed, kept by the box (not saved).
+    Update(EditorFields),
+    /// Saved for every computer.
+    Save(EditorFields),
+    /// A new file: text, or an imported file's bytes (base64).
+    AddFile { path: String, text: Option<String>, data: Option<String> },
+    EditFile { path: String, text: String },
+    RenameFile { path: String, to: String },
+    DeleteFile { path: String },
+    /// An agent drafts it from `request`, with `model`, starting from what's written.
+    Draft { fields: EditorFields, request: String, model: ModelRef },
+    Stop { run: Option<String> },
+    Undo { run: Option<String> },
+    /// The held draft let go of: back to what's saved, or to nothing.
+    Discard { run: Option<String> },
+}
+
+impl EditorAct {
+    fn body(&self, skill: Option<&str>, version: &str) -> Value {
+        let fields = |action: &str, fields: &EditorFields| json!({ "action": action, "name": fields.name, "description": fields.description, "instructions": fields.instructions });
+        let run = |action: &str, run: &Option<String>| {
+            let mut body = json!({ "action": action });
+            if let Some(run) = run {
+                body["runId"] = json!(run);
+            }
+            body
+        };
+        let mut body = match self {
+            EditorAct::Update(each) => fields("update", each),
+            EditorAct::Save(each) => fields("save", each),
+            EditorAct::AddFile { path, text, data } => {
+                let mut body = json!({ "action": "add-file", "path": path });
+                if let Some(data) = data {
+                    body["data"] = json!(data);
+                } else {
+                    body["text"] = json!(text.clone().unwrap_or_default());
+                }
+                body
+            }
+            EditorAct::EditFile { path, text } => json!({ "action": "edit-file", "path": path, "text": text }),
+            EditorAct::RenameFile { path, to } => json!({ "action": "rename-file", "path": path, "to": to }),
+            EditorAct::DeleteFile { path } => json!({ "action": "delete-file", "path": path }),
+            EditorAct::Draft { fields: each, request, model } => {
+                let mut body = fields("draft", each);
+                body["request"] = json!(request);
+                body["model"] = json!(model);
+                body
+            }
+            EditorAct::Stop { run: id } => run("stop", id),
+            EditorAct::Undo { run: id } => run("undo", id),
+            EditorAct::Discard { run: id } => run("discard", id),
+        };
+        body["version"] = json!(version);
+        if let Some(skill) = skill {
+            body["skill"] = json!(skill);
+        }
+        body
+    }
+}
+
 /// A step of signing in on every computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignInStep<'a> {
@@ -906,6 +1068,35 @@ impl BoxClient {
         let mut request = Request::delete(format!("{ROOT}/skills/places"));
         request.body = Some(json!({ "index": index }));
         self.value(&request)
+    }
+
+    /// A skill in its editor: a new one (`skill` none) or yours to change, as the box holds it.
+    /// `after`: the version last read while an agent drafts it; the box answers once it changes
+    /// (or after a while, the same).
+    pub fn skill_editor(&self, skill: Option<&str>, after: Option<&str>) -> Result<SkillEditor> {
+        let mut query = Vec::new();
+        if let Some(skill) = skill {
+            query.push(format!("skill={}", query_value(skill)));
+        }
+        if let Some(after) = after {
+            query.push(format!("after={}", query_value(after)));
+        }
+        let route = if query.is_empty() { format!("{ROOT}/skill-editor") } else { format!("{ROOT}/skill-editor?{}", query.join("&")) };
+        self.get(&route)
+    }
+
+    /// A change in the editor, made to `version`: what it holds afterwards.
+    pub fn skill_editor_act(&self, skill: Option<&str>, version: &str, act: &EditorAct) -> Result<SkillEditor> {
+        self.value(&Request::post(format!("{ROOT}/skill-editor"), act.body(skill, version)))
+    }
+
+    /// Whether `name` can be a skill's on every computer (`skill`: the one being renamed).
+    pub fn check_skill_name(&self, name: &str, skill: Option<&str>) -> Result<NameCheck> {
+        let mut route = format!("{ROOT}/skill-name?name={}", query_value(name));
+        if let Some(skill) = skill {
+            route.push_str(&format!("&skill={}", query_value(skill)));
+        }
+        self.get(&route)
     }
 }
 

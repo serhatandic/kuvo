@@ -25,6 +25,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Agents keep working even when a computer reconnects after a long stream of output: the saved replay buffer stays bounded, and a conversation shows a notice if some earlier output cannot be recovered. Older held agents are renewed when their work is done.
 
 - Write and review skills in a full-page editor, with supporting files and a held draft. An agent can draft directly into it; only you save the skill. Names are checked on your computers, and earlier Kuvo-owned skills join the shared library when opened.
+- New Skill and Edit open the skill on a page of its own, with the Marketplace’s list still beside it: describe the skill and an agent drafts it there as you watch, then ask for changes or undo the draft; or write it yourself, with Write and Preview and the skill’s files beside it.
 
 - Agents no longer suggest in-chat widgets or Mermaid diagrams until the desktop app can display them.
 - A bot on another computer reads its model, files and Files tab from that computer, even when its connection arrives after the bot’s conversation opens or changes during an update.
