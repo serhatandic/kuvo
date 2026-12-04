@@ -691,7 +691,7 @@ fn activity_more_images_and_docs_filter_to_their_kind_and_images_open_stage_view
             "id": format!("art_img_{i:024}"),
             "path": format!("/tmp/chart-{i}.png"),
             "name": format!("chart-{i}.png"),
-            "kind": "image", "type": "image/png",
+            "kind": "image", "type": "image/png", "shelf": "images",
             "latest": { "n": 1 },
         }), &png);
     }
@@ -700,7 +700,7 @@ fn activity_more_images_and_docs_filter_to_their_kind_and_images_open_stage_view
             "id": format!("art_doc_{i:024}"),
             "path": format!("/tmp/notes-{i}.md"),
             "name": format!("notes-{i}.md"),
-            "kind": "document", "type": "text/markdown",
+            "kind": "document", "type": "text/markdown", "shelf": "docs",
             "latest": { "n": 1 },
         }), b"# Notes");
     }
@@ -708,7 +708,7 @@ fn activity_more_images_and_docs_filter_to_their_kind_and_images_open_stage_view
         "id": "art_csv_000000000000000000000001",
         "path": "/tmp/metrics.csv",
         "name": "metrics.csv",
-        "kind": "data", "type": "text/csv",
+        "kind": "document", "type": "text/csv", "shelf": "data",
         "latest": { "n": 1 },
     }), b"a,b\n1,2\n");
 

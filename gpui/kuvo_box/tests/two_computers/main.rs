@@ -738,6 +738,12 @@ fn every_done_item_on_b_is_listed_on_a_page_by_page_with_its_real_counts() {
 
 // MARK: The Work Queue on the main (#5340)
 
+/// The persisted item record in a computer's own queue (not its read copy).
+fn queue_item_path(home: &std::path::Path, id: &str) -> std::path::PathBuf {
+    let encoded: String = id.bytes().map(|byte| format!("{byte:02x}")).collect();
+    home.join("run/work-queue/queues").join(format!("usr_you~{encoded}.json"))
+}
+
 /// A is the main. An item added on B is made and numbered on A, and B lists it from its copy of A's
 /// queue. With A off, B still lists A's items, and one added on B shows at once, waiting for A
 /// without a number; once A is back it's made there and numbered.
@@ -756,8 +762,7 @@ fn an_item_added_on_b_is_kept_on_the_main_and_one_added_while_the_main_is_off_wa
         on_b.work_queue_view().ok()?.items.into_iter().find(|item| item.id == made.id && item.number.is_some())
     });
     assert!(copied.computer.is_none() && copied.waiting_for.is_none(), "B lists A's item as one of the queue's");
-    let own = std::fs::read_to_string(two.b.home.join("run/work-queue/queues/usr_you.json")).unwrap_or_default();
-    assert!(!own.contains(&made.id), "B keeps no item of its own for it");
+    assert!(!queue_item_path(&two.b.home, &made.id).exists(), "B keeps no item of its own for it");
 
     two.stop_box("A");
     let waiting = on_b.add_work_item(&NewItem { title: "Made while A is off".into(), ..NewItem::default() }).expect("added on B while A is off");
@@ -840,9 +845,12 @@ fn after_the_update_each_computers_own_items_end_up_in_one_list_on_the_main() {
         assert!(rows[0].computer.is_none(), "{letter} is kept on A, the main");
     }
     assert_eq!(app.work_item_file(&item("b"), "plan.txt").expect("B's attachment, read on A"), plan);
-    let kept = std::fs::read_to_string(two.a.home.join("run/work-queue/queues/usr_you.json")).unwrap();
+    let kept = std::fs::read_to_string(queue_item_path(&two.a.home, &item("b"))).unwrap();
     let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
-    let moved = kept["items"].as_array().unwrap().iter().find(|row| row["id"] == item("b")).expect("B's item in A's queue");
+    let rows = kept["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "one item in its own file");
+    let moved = &rows[0];
+    assert_eq!(moved["id"], item("b"), "B's item in A's queue");
     assert_eq!(moved["sessions"][0]["session"], "ses_onbconversation1", "its conversation link is kept");
     assert_eq!(moved["sessions"][0]["computer"], two.b.key.as_str(), "and names the computer the conversation is on");
 
