@@ -65,55 +65,6 @@ export const pathIn = (value, dotted) => dotted.split(".").reduce((inner, key) =
 // ---- What each route answers (protocol/vectors/routes/shapes/answers.json): every answer, whole ----
 
 const shapes = JSON.parse(fs.readFileSync(new URL("../vectors/routes/shapes/answers.json", import.meta.url)));
-// Rust-only capabilities are declared separately while the reference box is frozen.
-export const rustOnlyFeatures = fs.readFileSync(new URL("../../box/crates/kuvo_protocol/FEATURES", import.meta.url), "utf8").trim().split(/\r?\n/).filter(Boolean);
-shapes.routes.push(...JSON.parse(fs.readFileSync(new URL("../../box/crates/kuvo_protocol/bell-notices-shapes.json", import.meta.url))));
-const mergedNotices = shapes.routes.find(route => route.route === "GET kuvo/setup/notices/events").answers[200].object;
-mergedNotices["bellCount?"] = "number";
-mergedNotices["unseenCount?"] = "number";
-const infoShape = shapes.routes.find(route => route.route === "GET kuvo/info");
-for (const variant of infoShape.answers[200].oneOf) {
-  variant.object.features.list.oneOf.push(...rustOnlyFeatures.map(literal => ({ literal })));
-}
-
-// The Rust resident's optional welcome bot designation.
-for (const name of ["GET kuvo/bots", "GET kuvo/bots/events"]) {
-  const object = shapes.routes.find(route => route.route === name).answers[200].object;
-  object["primaryBot?"] = "string";
-  object["primaryOnboardingDone?"] = "bool";
-}
-
-// The Rust box's additive Activity fields extend the frozen reference export,
-// as kuvo_protocol's build does. Older boxes may omit them.
-for (const name of ["GET kuvo/work", "GET kuvo/work/background/:session", "GET kuvo/work/background/:session/events"]) {
-  const activity = shapes.routes.find(route => route.route === name).answers[200].object["activity?"].object;
-  for (const rows of ["sessions", "lastSeenSessions?"]) {
-    activity[rows].list.object["asking?"] = { object: { messageID: "string" } };
-  }
-}
-
-// The Rust box's send result describes the delivery for the conversation card. Use the
-// same shape as kuvo_protocol's build; the frozen reference may omit it.
-const sendResult = JSON.parse(fs.readFileSync(new URL("../../box/crates/kuvo_protocol/send-result-shape.json", import.meta.url)));
-const toolAnswers = shapes.routes.find(route => route.route === "POST kuvo/agent-tools").answers;
-toolAnswers[200].object["sendResult?"] = sendResult;
-toolAnswers[503] = { object: { retryToolCall: "bool", message: "string", "sendResult?": sendResult } };
-
-// Rust list projection. The frozen reference may omit it, as may an older computer.
-const unreadSessions = JSON.parse(fs.readFileSync(new URL("../../box/crates/kuvo_protocol/session-unread-shape.json", import.meta.url)));
-for (const name of ["GET kuvo/sessions/list", "GET kuvo/sessions/list/events", "GET kuvo/setup/sessions/list/events"]) {
-  shapes.routes.find(route => route.route === name).answers[200].object["unreadSessions?"] = unreadSessions;
-}
-
-// Same additive PR facts as the Rust route types, including owner setup rows.
-const prFacts = JSON.parse(fs.readFileSync(new URL("../../box/crates/kuvo_protocol/session-prs-shape.json", import.meta.url)));
-for (const name of ["GET kuvo/sessions/list", "GET kuvo/sessions/list/events", "GET kuvo/setup/sessions/list/events", "GET kuvo/setup/sessions/events"]) {
-  const sessions = shapes.routes.find(route => route.route === name).answers[200].object.sessions;
-  const pull = (sessions.map?.object ?? sessions.list.object.facts.object)["pull?"].object;
-  Object.assign(pull, prFacts.pull);
-  Object.assign(pull["checks?"].object, prFacts.checks);
-}
-
 const show = value => (value === undefined ? "missing" : JSON.stringify(value)?.slice(0, 200));
 const isPlain = value => value !== null && typeof value === "object" && !Array.isArray(value);
 // Why `value` isn't of `shape`, at its first difference, or null when it is.
@@ -180,8 +131,8 @@ export function offShape(method, requestPath, answer) {
   // A refusal says why in the one way all do, or in its route's own where it has one. A HEAD's
   // answer has no body.
   if (answer.status >= 400) return isJSON ? unshaped(known?.answers[answer.status] ?? shapes.error, answer.json, "the refusal") : null;
-  if (verb === "HEAD" && answer.text === "") return known ? null : `HEAD ${route} has no shape in box/src/shared/routes`;
-  if (!known) return `${verb} ${route} has no shape in box/src/shared/routes`;
+  if (verb === "HEAD" && answer.text === "") return known ? null : `HEAD ${route} has no shape in the Rust route schema`;
+  if (!known) return `${verb} ${route} has no shape in the Rust route schema`;
   const shape = known.answers[answer.status];
   if (shape === undefined) return `${known.route} has no shape for ${answer.status}`;
   if (shape === "bytes") return null;

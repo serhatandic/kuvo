@@ -16,7 +16,7 @@ use kuvo_protocol::{
         get_kuvo_box_permissions as read, post_kuvo_box_permissions as later,
         types::{
             GetKuvoBoxPermissionsStatus200ListItem as Row,
-            GetKuvoBoxPermissionsStatus200ListItemId4 as WireId,
+            GetKuvoBoxPermissionsStatus200ListItemId as WireId,
         },
     },
 };

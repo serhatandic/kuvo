@@ -10,9 +10,26 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync
 import { Database } from "bun:sqlite"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { RELEASE_FILES } from "../src/link/add/files"
+// The file list in the released legacy format, for this synthetic move fixture.
+const RELEASE_FILES: readonly (readonly [path: string, mode: number])[] = [
+  ["bin/bot-words.json", 0o644],
+  ["bin/integrations-mac.json", 0o644],
+  ["bin/integrations.json", 0o644],
+  ["bin/kuvo-agents.js", 0o644],
+  ["bin/kuvo-browser.js", 0o644],
+  ["bin/kuvo-launch", 0o700],
+  ["bin/kuvo-link.js", 0o600],
+  ["bin/kuvo-npx", 0o755],
+  ["bin/kuvo-setsid", 0o700],
+  ["bin/kuvo-start", 0o700],
+  ["bin/kuvo-wake", 0o755],
+  ["bin/mcp-catalog.json", 0o644],
+  ["bin/runtime/node", 0o755],
+  ["config/opencode/plugins/kuvo-code.js", 0o644],
+  ["bin/.kuvo-boot", 0o644],
+  ["bin/box-version", 0o644],
+];
 
-export const MAIN = join(import.meta.dir, "..", "src", "link", "main.ts")
 export const APP_ID = "run.kuvo.code.trial713"
 export const PINNED = "2.2.6"
 /** The real pinned engine, where a run names it (never fetched by a test). */
@@ -206,24 +223,6 @@ export function mac07(root: string, given: (mac: Mac) => void = () => {}, { at, 
   given(mac)
   return mac
 }
-
-export interface Ran { status: number | null; signal: string | null; said: Record<string, any> | null; errors: string }
-
-/** `kuvo-link.js rehome .kuvo-code …`, run as the installer runs it: in the box's home. */
-export function rehome(mac: Mac, args: string[], env: Record<string, string> = {}): Ran {
-  const binary = process.env.KUVO_TEST_REHOME_BIN
-  const command = ["rehome", ".kuvo-code", ...args]
-  const result = spawnSync(binary || process.execPath, binary ? command : [MAIN, ...command], {
-    cwd: mac.home, encoding: "utf8", timeout: 120_000,
-    env: { ...clean, HOME: mac.home, TMPDIR: join(mac.home, "tmp"), BUN_BE_BUN: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", KUVO_HOME: mac.K, ...env },
-  })
-  const line = result.stdout.trim().split("\n").pop() ?? ""
-  let said = null
-  try { said = JSON.parse(line) } catch {}
-  return { status: result.status, signal: result.signal, said, errors: result.stderr }
-}
-/** The whole move (`rehome --run`). */
-export const run = (mac: Mac, env: Record<string, string> = {}) => rehome(mac, ["--run", "--app", mac.bundle, "--release", mac.release, "--engine", mac.engine], env)
 
 /** Every file and folder in `folder`: its kind, mode and every byte it holds (a link's target). */
 export function snapshot(folder: string, leave: (relative: string) => boolean = () => false): Record<string, string> {

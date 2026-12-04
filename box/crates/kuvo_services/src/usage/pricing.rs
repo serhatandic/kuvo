@@ -134,9 +134,9 @@ pub struct Pricing {
     multipliers: BTreeMap<String, f64>,
     resolved: std::sync::Mutex<BTreeMap<String, Option<Rates>>>,
 }
-const LITELLM: &str = include_str!("../../../../src/usage/pricing/pricing_litellm_snapshot.json");
-const MODELS: &str = include_str!("../../../../src/usage/pricing/pricing_models_dev_snapshot.json");
-const SUPPLEMENT: &str = include_str!("../../../../src/usage/pricing/pricing_supplement.json");
+const LITELLM: &str = include_str!("../../../../resources/usage/pricing/pricing_litellm_snapshot.json");
+const MODELS: &str = include_str!("../../../../resources/usage/pricing/pricing_models_dev_snapshot.json");
+const SUPPLEMENT: &str = include_str!("../../../../resources/usage/pricing/pricing_supplement.json");
 
 fn cached<T: serde::de::DeserializeOwned>(folder: Option<&Path>, name: &str) -> Option<T> {
     serde_json::from_slice(&std::fs::read(folder?.join(name)).ok()?).ok()

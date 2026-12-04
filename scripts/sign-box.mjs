@@ -4,9 +4,9 @@
 //   KUVO_BOX_SIGNING_KEY=<PEM> node scripts/sign-box.mjs <version> <pack> <pack's URL> <box.json>
 // For a Rust release, add one --target <triple> <pack> <URL> for each target.
 // Or pass --rust-packs in place of <box.json> to check and sign all the named
-// target archives beside the compatibility pack.
+// target archives beside the primary native pack.
 // During the switch add --bridge <signed TypeScript boxes.json> for returning betas.
-// The first pack remains the compatibility pack read by TypeScript computers.
+// The primary pack is the Apple silicon target pack; returning betas use the separately signed bridge.
 // COMPAT: engine and its signed builds are only for older readers; remove them once
 // updates from TypeScript and pre-independent-agent Rust releases are no longer supported.
 //   KUVO_BOX_SPREADS=1   the user's private feed:
@@ -22,6 +22,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { newerVersion } from "./release-version.mjs";
 
 const targetNames = [
   "aarch64-apple-darwin", "x86_64-apple-darwin",
@@ -47,7 +48,7 @@ if (box.version !== version) {
 }
 // The built link's header is also used by the keeper before starting the code.
 const linkFile = path.join(path.dirname(boxFile), "bin", "kuvo-link.js");
-const link = fromPacks || (targets.length && !fs.existsSync(linkFile)) ? "" : fs.readFileSync(linkFile, "utf8");
+const link = fromPacks || !fs.existsSync(linkFile) ? "" : fs.readFileSync(linkFile, "utf8");
 const layout = /^\/\/ Kuvo folder layout ([1-9][0-9]*) [0-9a-f]{12}\n/.exec(link);
 function packed(file, address) {
   const data = fs.readFileSync(file);
@@ -69,8 +70,17 @@ if (targets.length) {
         Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), publicKey, Buffer.from(signed.signature, "base64"));
       const legacy = JSON.parse(bytes);
       if (!valid || bridge.length > 8192 || legacy.kuvo !== "box/1" || legacy.launch === "rust" ||
-          legacy.bridge !== undefined || legacy.spreads !== true || legacy.engine !== box.engine) {
+          legacy.bridge !== undefined || legacy.spreads !== true || legacy.engine !== box.engine || !newerVersion(version, legacy.version)) {
         throw new Error("Give the signed, shareable TypeScript bridge release with the same engine pin.");
+      }
+      const bridgeName = path.posix.basename(new URL(legacy.pack.url).pathname);
+      if (bridgeName !== `box-${legacy.version}.tar.gz` ||
+          !/^\d+\.\d+\.\d+(-beta\.\d+)?$/.test(legacy.version)) {
+        throw new Error("The bridge must name its own versioned pack.");
+      }
+      const bridgePack = packed(path.join(path.dirname(target), bridgeName), legacy.pack.url);
+      if (bridgePack.sha256 !== legacy.pack.sha256 || bridgePack.size !== legacy.pack.size) {
+        throw new Error("The stored bridge pack doesn't match its signed manifest.");
       }
       i += 2;
       continue;
@@ -84,8 +94,9 @@ if (targets.length) {
   if (required.size || box.launch !== "rust") {
     throw new Error("A Rust release needs launch: rust and a pack for every supported target.");
   }
+  if (process.env.KUVO_BOX_SPREADS === "1" && !bridge) throw new Error("A shareable Rust release needs the stored signed bridge.");
 }
-// (box/src/install/kuvo-install reads this with `sed`, on a computer with nothing to parse JSON
+// (box/resources/install/kuvo-install reads this with `sed`, on a computer with nothing to parse JSON
 // yet: one line, with `version`, `engine` and `sha256` each named once, and each system's builds
 // as objects of `url` and `integrity`. Keep it so, or change that script with it.)
 const manifest = Buffer.from(JSON.stringify({
@@ -105,33 +116,37 @@ const signature = crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"),
 const publicKey = crypto.createPublicKey(key).export({ type: "spki", format: "der" }).subarray(-32).toString("base64url");
 process.stdout.write(JSON.stringify({ manifest: manifest.toString("base64"), signature: signature.toString("base64"), key: publicKey }) + "\n");
 
-function collectTargetPacks(version, legacyPack, legacyAddress, options) {
-  const address = new URL(legacyAddress);
-  const legacyName = `box-${version}.tar.gz`;
-  if (!/^\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(version) || path.basename(legacyPack) !== legacyName ||
-      address.protocol !== "https:" || path.posix.basename(address.pathname) !== legacyName) {
-    throw new Error("Name the compatibility pack and its HTTPS download URL for this version.");
+function collectTargetPacks(version, primaryPack, primaryAddress, options) {
+  const address = new URL(primaryAddress);
+  const primaryName = `box-${version}.tar.gz`;
+  if (!/^\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(version) || path.basename(primaryPack) !== primaryName ||
+      (address.protocol !== "https:" && !(address.protocol === "http:" && address.hostname === "127.0.0.1")) || path.posix.basename(address.pathname) !== primaryName) {
+    throw new Error("Name the primary Rust pack and its HTTPS download URL for this version.");
   }
   const contents = file => JSON.parse(execFileSync("tar", ["-xOzf", path.resolve(file), "./box.json"], {
     encoding: "utf8", maxBuffer: 1_000_000,
   }));
-  const legacy = contents(legacyPack);
-  if (legacy.version !== version || legacy.launch === "rust" || !legacy.files?.["bin/kuvo-link.js"]) {
-    throw new Error("Give the TypeScript compatibility pack for this version.");
+  const primary = contents(primaryPack);
+  if (primary.version !== version || primary.launch !== "rust" || !primary.files?.["bin/kuvo-box"]) {
+    throw new Error("Give the primary native pack for this version.");
   }
   const targets = [...options];
   let box;
   for (const target of targetNames) {
     const name = `box-${version}-${target}.tar.gz`;
-    const file = path.join(path.dirname(legacyPack), name);
+    const file = path.join(path.dirname(primaryPack), name);
     const next = contents(file);
     const executable = target.includes("windows") ? "bin/kuvo-box.exe" : "bin/kuvo-box";
     if (next.kuvo !== "box/1" || next.launch !== "rust" || next.version !== version ||
-        next.engine !== legacy.engine || !next.windows?.x86_64 || !next.files?.[executable] ||
+        next.engine !== primary.engine || !next.windows?.x86_64 || !next.files?.[executable] ||
         (target.includes("windows") && !(next.files?.["bin/libunwind.dll"] && next.files?.["bin/kuvo-starter.exe"])) ||
-        !isDeepStrictEqual(next.linux, legacy.linux) || !isDeepStrictEqual(next.darwin, legacy.darwin) ||
+        !isDeepStrictEqual(next.linux, primary.linux) || !isDeepStrictEqual(next.darwin, primary.darwin) ||
         (box && !isDeepStrictEqual(next.windows, box.windows))) {
       throw new Error(`${name} doesn't contain the expected Rust release and engine builds.`);
+    }
+    if (target === "aarch64-apple-darwin" &&
+        !isDeepStrictEqual(packed(primaryPack, primaryAddress).sha256, packed(file, primaryAddress).sha256)) {
+      throw new Error("The primary pack must be the Apple silicon target pack.");
     }
     box ??= next;
     targets.push("--target", target, file, new URL(name, address).href);

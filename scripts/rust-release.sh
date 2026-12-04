@@ -27,7 +27,6 @@
 #   LLVM_MINGW   existing llvm-mingw override for Windows (default ~/.kuvo-code-build/tools/llvm-mingw-20261117-ucrt-macos-universal)
 #   ZIG          existing zig override, whose cc builds the Linux programs' C (default ~/.kuvo-code-build/tools/ziglang/zig);
 #                they link with the toolchain's rust-lld
-#   BUN          for scripts/build-built.sh
 #
 # Self-tests: the Apple silicon program here; the Intel Mac one where Rosetta is installed. The
 # Linux and Windows programs aren't run here: say so, and they're run where they run (a lokum
@@ -36,6 +35,7 @@ set -eu
 SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
 cd "$(dirname "$SELF")/.."
 
+dry_run_mode=0
 TARGETS="aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm"
 BUILD_HOME="${BUILD_HOME:-$HOME/.kuvo-code-build}"
 OUT="${OUT:-$BUILD_HOME/rust-release}"
@@ -107,24 +107,27 @@ check() {
 
 # The TypeScript bridge: a signed release that isn't a Rust one, and the pack it names, beside it.
 check_bridge() {
-    python3 -I - "$1" <<'EOF'
-import base64, hashlib, json, sys, urllib.parse
-from pathlib import Path
-folder = Path(sys.argv[1])
-try:
-    manifest = json.loads(base64.b64decode(json.loads((folder / "boxes.json").read_text())["manifest"]))
-except (OSError, ValueError, KeyError) as error:
-    sys.exit(f"rust-release: the bridge's boxes.json can't be read: {error}")
-if manifest.get("launch") == "rust":
-    sys.exit("rust-release: the bridge is a TypeScript release, not a Rust one.")
-name = urllib.parse.urlparse(manifest["pack"]["url"]).path.rsplit("/", 1)[-1]
-try:
-    data = (folder / name).read_bytes()
-except OSError:
-    sys.exit(f"rust-release: the bridge's pack {name} isn't beside its boxes.json.")
-if hashlib.sha256(data).hexdigest() != manifest["pack"]["sha256"]:
-    sys.exit(f"rust-release: the bridge's pack {name} isn't the one its boxes.json names.")
-print(manifest["version"], name)
+    node --input-type=module - "$1" "$2" <<'EOF'
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { newerVersion } from "./scripts/release-version.mjs";
+const folder = process.argv[2];
+const signed = JSON.parse(fs.readFileSync(path.join(folder, "boxes.json")));
+const bytes = Buffer.from(signed.manifest, "base64");
+const publicKey = crypto.createPublicKey({ type: "spki", format: "der",
+  key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(signed.key, "base64url")]) });
+if (!crypto.verify(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), publicKey, Buffer.from(signed.signature, "base64")))
+  throw new Error("Invalid bridge signature");
+const manifest = JSON.parse(bytes);
+const name = path.posix.basename(new URL(manifest.pack.url).pathname);
+if (manifest.kuvo !== "box/1" || manifest.launch === "rust" || manifest.spreads !== true ||
+    !newerVersion(process.argv[3], manifest.version) || name !== `box-${manifest.version}.tar.gz`)
+  throw new Error("The bridge must be a shareable TypeScript release.");
+const data = fs.readFileSync(path.join(folder, name));
+if (crypto.createHash("sha256").update(data).digest("hex") !== manifest.pack.sha256 || data.length !== manifest.pack.size)
+  throw new Error("The bridge pack doesn't match its signed manifest.");
+console.log(manifest.version, name);
 EOF
 }
 
@@ -200,16 +203,26 @@ toolchain() {
     export MACOSX_DEPLOYMENT_TARGET=13.0
 }
 
+# The dry-run proof may temporarily move the retired tree aside. Only missing
+# frozen files are ignored, and only for the temporary proof's own output.
+clean_checkout() {
+    if [ "${dry_run_mode:-0}" = 1 ]; then
+        [ -z "$(git status --porcelain --untracked-files=no | grep -vE '^ D box/(src|bridge-tests)/' || true)" ]
+    else
+        [ -z "$(git status --porcelain --untracked-files=no)" ]
+    fi
+}
+
 release() {
     version=$1 bridge=$2
     printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$' || die "not a release's version: $version"
     [ -d "$bridge" ] || die "no bridge folder at $bridge."
     bridge=$(cd "$bridge" && pwd -P)
-    [ -z "$(git status --porcelain --untracked-files=no)" ] || die "this checkout has changes not committed: a release is built from one commit."
+    clean_checkout || die "this checkout has changes not committed: a release is built from one commit."
     commit=$(git rev-parse HEAD)
     dest="$OUT/$version"
     [ ! -e "$dest" ] || die "$dest is there already: a staged release is never replaced."
-    bridge_says=$(check_bridge "$bridge")
+    bridge_says=$(check_bridge "$bridge" "$version")
     say "Building the Rust release $version from $commit, with the ${bridge_says% *} bridge."
     [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || die "the five programs are built on a Mac with Apple silicon."
 
@@ -223,8 +236,7 @@ release() {
     PATH="$(printf '%s\n' "$HOME"/.kuvo-code/tools/*/bin | tr '\n' ':')$PATH"
     export PATH
     toolchain "$work/tools"
-    ./scripts/build-built.sh >/dev/null
-    [ -z "$(git status --porcelain --untracked-files=no)" ] || die "building the generated files changed the checkout: commit them first."
+    clean_checkout || die "building the generated files changed the checkout: commit them first."
 
     # One build, every target, in the box's lane; the commit compiled in as the release
     # pipeline's (build.rs reads GITHUB_SHA), and help for this exact release.
@@ -233,7 +245,7 @@ release() {
     for target in $TARGETS; do set -- "$@" --target "$target"; done
     target_dir=$(cd box && cargo metadata --format-version 1 --no-deps --locked | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
     GITHUB_SHA="$commit" KUVO_APP_VERSION="$version" CARGO_INCREMENTAL=0 ./scripts/cargo-box.sh build --locked --release -p kuvo-box --bin kuvo-box --bin kuvo-starter "$@"
-    [ "$(git rev-parse HEAD)" = "$commit" ] && [ -z "$(git status --porcelain --untracked-files=no)" ] ||
+    [ "$(git rev-parse HEAD)" = "$commit" ] && clean_checkout ||
         die "the checkout changed while it built: nothing staged."
 
     programs="$work/programs"
@@ -283,13 +295,13 @@ dry_run() {
     trap 'rm -rf "$test_dir"' EXIT
     trap 'exit 130' INT TERM HUP
     version=9.0.0-beta.1
-    OUT="$test_dir/out" "$SELF" "$version" "$bridge"
+    (OUT="$test_dir/out"; dry_run_mode=1; release "$version" "$bridge")
     staged="$test_dir/out/$version"
     commit=$(git rev-parse HEAD)
     "$SELF" check "$staged/programs" "$commit"
     grep -qx "commit $commit" "$staged/built-from" || die "built-from doesn't name the commit."
     (cd "$staged" && sed 1d built-from | shasum -a 256 -c --quiet) || die "built-from doesn't match what's staged."
-    if OUT="$test_dir/out" "$SELF" "$version" "$bridge" 2>"$test_dir/refused"; then die "a staged release was replaced."; fi
+    if (OUT="$test_dir/out"; dry_run_mode=1; release "$version" "$bridge") 2>"$test_dir/refused"; then die "a staged release was replaced."; fi
     grep -q "never replaced" "$test_dir/refused" || { cat "$test_dir/refused" >&2; die "a staged release wasn't refused as such."; }
 
     # A program from another commit: its commit's digits changed, as another build's would be.

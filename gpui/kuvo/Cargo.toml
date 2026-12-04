@@ -20,7 +20,7 @@ async-channel = "2.5"
 # The terminal's VT state (terminal/): its grid, scrollback, selection and escape sequences. Only
 # its terminal model; the shell runs on the box, in its engine's PTY.
 alacritty_terminal = "0.26"
-base64 = { version = "0.22", optional = true }
+base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 csv = "1"
@@ -76,7 +76,7 @@ base64 = "0.22"
 
 [features]
 # The made-up box (`--stand-in`), and reading it at once for shots and tests; not in the app shipped.
-stand-in = ["kuvo_box/stand-in", "dep:base64", "dep:kuvo_protocol"]
+stand-in = ["kuvo_box/stand-in", "dep:kuvo_protocol"]
 # Offscreen rendering for the shots binary; pulls in GPUI's test support.
 shots = ["stand-in", "gpui/test-support", "gpui_platform/test-support"]
 

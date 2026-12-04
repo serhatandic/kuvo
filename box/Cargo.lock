@@ -1738,6 +1738,7 @@ dependencies = [
  "base64 0.22.1",
  "ctr",
  "ed25519-dalek",
+ "flate2",
  "getrandom 0.3.4",
  "ghash",
  "hex",
@@ -1773,6 +1774,7 @@ name = "kuvo_store"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "flate2",
  "getrandom 0.4.3",
  "hex",
  "jiff",
@@ -1782,6 +1784,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tar",
  "tempfile",
  "thiserror",
  "tokio",

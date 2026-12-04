@@ -43,7 +43,7 @@ test('OpenCode Go reports an ended subscription in Accounts but has no rail circ
   }));
   // Accounts asks the actual OpenCode server for its integration list. Launch
   // Node in its place and forward only to the local engine fixture.
-  const pin = JSON.parse(readFileSync(new URL('../../box/src/shared/engine-pin.json', import.meta.url),'utf8'));
+  const pin = JSON.parse(readFileSync(new URL('../../box/resources/shared/engine-pin.json', import.meta.url),'utf8'));
   const program = path.join(box.home,'engine',pin.version,process.platform === 'win32' ? 'opencode.exe' : 'opencode');
   mkdirSync(path.dirname(program),{recursive:true});
   if (process.platform === 'win32') copyFileSync(process.execPath,program);

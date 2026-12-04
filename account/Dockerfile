@@ -7,7 +7,7 @@ COPY account/package.json ./
 COPY account/migrations ./migrations
 COPY account/src ./src
 COPY docs/telemetry.md /app/docs/telemetry.md
-COPY box/src/usage/pricing/pricing_litellm_snapshot.json box/src/usage/pricing/pricing_models_dev_snapshot.json box/src/usage/pricing/pricing_supplement.json /app/box/src/usage/pricing/
+COPY box/resources/usage/pricing/pricing_litellm_snapshot.json box/resources/usage/pricing/pricing_models_dev_snapshot.json box/resources/usage/pricing/pricing_supplement.json /app/box/resources/usage/pricing/
 RUN mkdir -p /data /backups && chown node:node /data /backups
 USER node
 EXPOSE 8791

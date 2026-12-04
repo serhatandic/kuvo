@@ -1,12 +1,13 @@
-import { cpSync, mkdirSync, mkdtempSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { boxBinary, isolatedEnv, readJSON, scratch, typescriptRuntime } from "../adapter.mjs";
+import { isolatedEnv, readJSON, scratch, typescriptRuntime } from "../adapter.mjs";
 import { saveAppSnapshot } from "./app-snapshot.mjs";
 import { runSync, save, tags, withTag } from "./tagged.mjs";
 
 const worker = fileURLToPath(new URL("./generate-tag.mjs", import.meta.url));
-const currentWorld = fileURLToPath(new URL("./current-world.ts", import.meta.url));
+const captured = fileURLToPath(new URL("./fixtures/golden-home.tar.gz", import.meta.url));
+const capturedRoot = "/tmp/kc-ppVRln";
 const appWorld = fileURLToPath(new URL("./app-world.ts", import.meta.url));
 
 export async function generateRelease(tag, destination, { app = process.platform === "darwin" } = {}) {
@@ -27,26 +28,30 @@ export async function generateRelease(tag, destination, { app = process.platform
   });
 }
 
-export function generateCurrent(destination, binary = boxBinary(process.env.KUVO_CONFORMANCE_TS_BIN ?? "box/dist/kuvo-link.js")) {
-  if (!binary.typescript) throw new Error("The golden home generator needs the TypeScript reference bundle.");
+export function generateCurrent(destination) {
+  // The fixed capture was written by the original beta storage writers. Make
+  // a fresh copy for each scenario; only relocate readable paths, not binary
+  // databases or signatures. The Rust oracle checks the original bytes.
+  mkdirSync(destination, { recursive: true, mode: 0o700 });
+  const env = isolatedEnv(destination);
+  runSync("tar", ["-xzf", captured, "-C", destination], env, destination);
   const home = path.join(destination, "machine");
   const directory = path.join(destination, "project");
-  mkdirSync(home, { recursive: true, mode: 0o700 });
-  const env = { ...isolatedEnv(destination), KUVO_HOME: home, BUN_BE_BUN: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" };
-  const bun = typescriptRuntime();
-  runSync(bun, ["--no-env-file", binary.file, "folder-upgrade"], env, home);
-  runSync(bun, ["--no-env-file", currentWorld, home, directory], env, home);
-  return { home, directory, env };
-}
-
-export function generateHoldTranscript(cache) {
-  const binary = boxBinary(process.env.KUVO_CONFORMANCE_TS_BIN ?? "box/dist/kuvo-link.js");
-  const env = {
-    ...isolatedEnv(cache), KUVO_BOX_BIN: binary.file, KUVO_CONFORMANCE_BUN: typescriptRuntime(),
-    KUVO_CONFORMANCE_HOLDER_TRANSCRIPT: path.join(cache, "holder.json"),
+  const relocate = folder => {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const file = path.join(folder, entry.name);
+      if (entry.isDirectory()) relocate(file);
+      else if (entry.isFile()) {
+        const bytes = readFileSync(file);
+        if (bytes.includes(0)) continue;
+        const before = bytes.toString("utf8");
+        if (!before.includes(capturedRoot)) continue;
+        writeFileSync(file, before.replaceAll("/private" + capturedRoot, destination).replaceAll(capturedRoot, destination));
+      }
+    }
   };
-  const test = fileURLToPath(new URL("../holder.test.mjs", import.meta.url));
-  runSync(process.execPath, ["--test", test], env, cache);
+  relocate(destination);
+  return { home, directory, env: { ...env, KUVO_HOME: home } };
 }
 
 // Each invocation creates a new cache entry. It never writes over an existing fixture.
@@ -59,7 +64,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   for (const tag of tags) await generateRelease(tag, path.join(cache, tag));
   if (!releasesOnly) {
     generateCurrent(path.join(cache, "current"));
-    generateHoldTranscript(cache);
   }
   console.log(cache);
 }

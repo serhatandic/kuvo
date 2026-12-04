@@ -6,8 +6,8 @@ use kuvo_protocol::{
     json::{Null, Nullable},
     routes::types::{
         GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemPermissionChoicesItem as Choice,
-        GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemPermissionChoicesItemAnswer4 as ChoiceAnswer,
-        GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemVaultNeed3 as Need,
+        GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemPermissionChoicesItemAnswer as ChoiceAnswer,
+        GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemVaultNeed as Need,
     },
 };
 use kuvo_server::{DispatchRequest, Refusal};

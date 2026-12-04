@@ -37,7 +37,7 @@ pub struct ToolServer {
 impl Definitions {
     fn current() -> io::Result<Self> {
         let mut definitions: Self =
-            serde_json::from_str(include_str!("../../../../dist/browser-config.json"))
+            serde_json::from_str(include_str!("../../../../resources/browser/config.json"))
                 .map_err(io::Error::other)?;
         // COMPAT (2026-11-30): the generated definitions also serve the frozen
         // TypeScript box. The Rust box owns its supported approval modes.

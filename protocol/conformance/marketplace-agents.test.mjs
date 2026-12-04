@@ -9,7 +9,7 @@ import { boxBinary, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { offShape } from "./match.mjs";
 
-const words = new URL("../../box/src/shared/bot-words.json", import.meta.url);
+const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
 
 test("Add Agent offers the models that run here and makes its bot once, with its job, scope and a paused routine", { timeout: 90000 }, async t => {
   // (Its bot's conversation is a coding agent's: the scripted Grok's.)

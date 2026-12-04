@@ -827,6 +827,7 @@ impl Bots {
     }
 
     // COMPAT(beta.1 deleted-bots): `bots/deleted.json`, for a Mac of 0.8.0-beta.1 or earlier.
+    // Goes on the user's word, once no Mac from before 1.0 connects.
     fn note_deleted(&self, id: &str) -> std::io::Result<()> {
         let file = self.inner.bots.join("deleted.json");
         let _lock = kuvo_store::locks::OwnedLock::acquire(&self.inner.bots.join(".deleted.lock"), std::time::Duration::from_secs(10))?;

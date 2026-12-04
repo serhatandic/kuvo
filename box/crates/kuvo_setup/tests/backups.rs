@@ -1381,7 +1381,6 @@ fn relay_enforces_reservation_limits_and_reclaims_only_stale_uploads() {
 }
 
 #[test]
-#[ignore = "requires a scratch home from the current golden generator"]
 fn a_golden_relay_reservation_is_resumed_and_committed() {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use kuvo_setup::backup::{
@@ -1396,7 +1395,11 @@ fn a_golden_relay_reservation_is_resumed_and_committed() {
             Ok(vec![sender.into()])
         }
     }
-    let golden = PathBuf::from(std::env::var_os("KUVO_TEST_BACKUP_GOLDEN").unwrap());
+    let golden = tempfile::tempdir().unwrap();
+    let archive = include_bytes!("../../../../protocol/conformance/compat/fixtures/golden-home.tar.gz");
+    tar::Archive::new(flate2::read::GzDecoder::new(archive.as_slice()))
+        .unpack(golden.path())
+        .unwrap();
     let setup = "set_8gOLfHXdUhmcVfSh9NOsAQ";
     let owner = "K9OVBGEgLiQvK66DwHcRnVukrjAFg9frt5I7Im2FM0M";
     let folder = format!(".kuvo-backups/relay/{setup}/{owner}");
@@ -1406,7 +1409,7 @@ fn a_golden_relay_reservation_is_resumed_and_committed() {
     kuvo_store::files::create_private_dirs(&staged).unwrap();
     for name in [".upload.json", ".upload.partial"] {
         fs::copy(
-            golden.join("account").join(&folder).join(name),
+            golden.path().join("account").join(&folder).join(name),
             staged.join(name),
         )
         .unwrap();

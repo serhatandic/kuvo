@@ -1,0 +1,1413 @@
+{
+ "chromium": {
+  "version": "158.0.8127.91",
+  "x86_64": {
+   "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.91/linux64/chrome-linux64.zip",
+   "sha256": "698ca3c5923b1e35eb5dbcb2e7a698b9fb3d68a8dc7cc8d76ad8ca68d652391a",
+   "size": 208069515
+  },
+  "aarch64": {
+   "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.91/linux-arm64/chrome-linux-arm64.zip",
+   "sha256": "b8e09d591194e35ff7ed9e39a250a499a356c1734cf2f9affad6fb119e7f7cf5",
+   "size": 205799711
+  }
+ },
+ "packages": {
+  "x86_64": [
+   {
+    "name": "alsa-lib",
+    "version": "1.2.10-2.el8",
+    "repo": "AppStream",
+    "path": "Packages/a/alsa-lib-1.2.10-2.el8.x86_64.rpm",
+    "sha256": "e2533af17c8f83c4d9c71b968ec4121b08a035bdbf770497c65f4853be93574f",
+    "size": 512192
+   },
+   {
+    "name": "at-spi2-atk",
+    "version": "2.26.2-1.el8",
+    "repo": "AppStream",
+    "path": "Packages/a/at-spi2-atk-2.26.2-1.el8.x86_64.rpm",
+    "sha256": "8cf63781b34314ecd9931ac8cfcbd3ffdc526d720bae948a27e868d9beff08e3",
+    "size": 90200
+   },
+   {
+    "name": "at-spi2-core",
+    "version": "2.28.0-1.el8",
+    "repo": "AppStream",
+    "path": "Packages/a/at-spi2-core-2.28.0-1.el8.x86_64.rpm",
+    "sha256": "c9bba632f64d56e6a45b23dc9f79fc6868f292d2a21f638ead6bd48116184a8c",
+    "size": 172052
+   },
+   {
+    "name": "atk",
+    "version": "2.28.1-1.el8",
+    "repo": "AppStream",
+    "path": "Packages/a/atk-2.28.1-1.el8.x86_64.rpm",
+    "sha256": "01abcea12bbada68012f4933c190f269a5053da4e0c6372eea534f04be099530",
+    "size": 276748
+   },
+   {
+    "name": "audit-libs",
+    "version": "3.1.2-1.el8_10.1",
+    "repo": "BaseOS",
+    "path": "Packages/a/audit-libs-3.1.2-1.el8_10.1.x86_64.rpm",
+    "sha256": "80e99067d2ce6eb0fbb5b454a7984cbfe03440b8b526f1130c6efc76169087ba",
+    "size": 126852
+   },
+   {
+    "name": "avahi-libs",
+    "version": "0.7-27.el8_10.1",
+    "repo": "BaseOS",
+    "path": "Packages/a/avahi-libs-0.7-27.el8_10.1.x86_64.rpm",
+    "sha256": "43382568441f17b6bd316543f57574661639e99abe8766cff996654345d6ba0d",
+    "size": 62704
+   },
+   {
+    "name": "bzip2-libs",
+    "version": "1.0.6-28.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/b/bzip2-libs-1.0.6-28.el8_10.x86_64.rpm",
+    "sha256": "14ecb4995555392bd45644630196b6f864d93dba9c56133bb96f199841852ad0",
+    "size": 48232
+   },
+   {
+    "name": "cairo",
+    "version": "1.15.12-6.el8",
+    "repo": "AppStream",
+    "path": "Packages/c/cairo-1.15.12-6.el8.x86_64.rpm",
+    "sha256": "7fd42a923afbaebcff03073c443235685e4094ef7eab8ca48c8043d198b92673",
+    "size": 734772
+   },
+   {
+    "name": "cups-libs",
+    "version": "2.2.6-68.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/c/cups-libs-2.2.6-68.el8_10.x86_64.rpm",
+    "sha256": "9c4a672807d9e99eb468964b15c6fd8263c0efe71bbea0f597b0bf677bb36a42",
+    "size": 448052
+   },
+   {
+    "name": "dbus-libs",
+    "version": "1.12.8-28.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/d/dbus-libs-1.12.8-28.el8_10.x86_64.rpm",
+    "sha256": "977bb6e46172b5db9e121a1406b9b30910e37141b77288b7e24490f159df6592",
+    "size": 188660
+   },
+   {
+    "name": "dejavu-sans-fonts",
+    "version": "2.35-7.el8",
+    "repo": "BaseOS",
+    "path": "Packages/d/dejavu-sans-fonts-2.35-7.el8.noarch.rpm",
+    "sha256": "e6d02d1a8c0df5e81a27f3ce6990dd15eaf7fc9d28d754d6d59c58db6983245e",
+    "size": 1557304
+   },
+   {
+    "name": "expat",
+    "version": "2.5.0-10.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/e/expat-2.5.0-10.el8_10.x86_64.rpm",
+    "sha256": "840144d7240d15f4b1eefa3e1fd23869de87eeb10fcd359716cc732206fabb95",
+    "size": 138956
+   },
+   {
+    "name": "fontconfig",
+    "version": "2.13.1-4.el8",
+    "repo": "BaseOS",
+    "path": "Packages/f/fontconfig-2.13.1-4.el8.x86_64.rpm",
+    "sha256": "6f8bbe7f9c22003405031deeb18ef38815d8dd4935b8766f711ac8abff276601",
+    "size": 279692
+   },
+   {
+    "name": "freetype",
+    "version": "2.9.1-10.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/f/freetype-2.9.1-10.el8_10.x86_64.rpm",
+    "sha256": "379878d60f3d4f01c61209ed57384d3c7f926d7429ec93dc886c22bf64a7cbfd",
+    "size": 402128
+   },
+   {
+    "name": "fribidi",
+    "version": "1.0.4-9.el8",
+    "repo": "AppStream",
+    "path": "Packages/f/fribidi-1.0.4-9.el8.x86_64.rpm",
+    "sha256": "140455eb981d3ea0296f5719b1026b29f8e6316caf885301b5607af38483edec",
+    "size": 90468
+   },
+   {
+    "name": "gawk",
+    "version": "4.2.1-5.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/g/gawk-4.2.1-5.el8_10.x86_64.rpm",
+    "sha256": "f7878baf194d001db5fee551325077225ba12828f3bd2e798cfa2d7560c2e1c1",
+    "size": 1189580
+   },
+   {
+    "name": "glib2",
+    "version": "2.56.4-178.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/g/glib2-2.56.4-178.el8_10.x86_64.rpm",
+    "sha256": "4de61005339df7500199c8a1b7f3201665363bdd7879a378783a7b78849baf7b",
+    "size": 2616576
+   },
+   {
+    "name": "gmp",
+    "version": "6.1.2-12.el8",
+    "repo": "BaseOS",
+    "path": "Packages/g/gmp-6.1.2-12.el8.x86_64.rpm",
+    "sha256": "df8ebe29fce2c3e431bcb5fb169ff8d72cb952aabb945a8ddd0cfb1a7900078f",
+    "size": 324704
+   },
+   {
+    "name": "gnutls",
+    "version": "3.6.16-8.el8_10.6",
+    "repo": "BaseOS",
+    "path": "Packages/g/gnutls-3.6.16-8.el8_10.6.x86_64.rpm",
+    "sha256": "767884dba7c0de979a7e896e068f4d6189db75f0f70a43a9e5d5eb2477500c4e",
+    "size": 1045768
+   },
+   {
+    "name": "google-droid-sans-fonts",
+    "version": "20120715-13.el8",
+    "repo": "AppStream",
+    "path": "Packages/g/google-droid-sans-fonts-20120715-13.el8.noarch.rpm",
+    "sha256": "3db706780458ab81531cf1adac22885bcc51ca37eceabc24fee5c2f5486e82f1",
+    "size": 2602188
+   },
+   {
+    "name": "google-noto-emoji-color-fonts",
+    "version": "20200916-2.el8",
+    "repo": "AppStream",
+    "path": "Packages/g/google-noto-emoji-color-fonts-20200916-2.el8.noarch.rpm",
+    "sha256": "1361deafeac4dd12c648898ddb7d3ecf58becbe687b6da95e3bf1899d1c1c944",
+    "size": 9638932
+   },
+   {
+    "name": "graphite2",
+    "version": "1.3.10-10.el8",
+    "repo": "AppStream",
+    "path": "Packages/g/graphite2-1.3.10-10.el8.x86_64.rpm",
+    "sha256": "b008a03eec2d111f34e4e4857fef2133997ee831d22ab06a5e47beb450d5093b",
+    "size": 123012
+   },
+   {
+    "name": "harfbuzz",
+    "version": "1.7.5-4.el8",
+    "repo": "AppStream",
+    "path": "Packages/h/harfbuzz-1.7.5-4.el8.x86_64.rpm",
+    "sha256": "248547c45cdb44b64f6d3c9cd4cc15dfb5a8eec1ba4696256929798a38665a90",
+    "size": 301732
+   },
+   {
+    "name": "hwdata",
+    "version": "0.314-8.22.el8",
+    "repo": "BaseOS",
+    "path": "Packages/h/hwdata-0.314-8.22.el8.noarch.rpm",
+    "sha256": "08f63531506cc8b97fc047cdd99a378d7ac8e10ebf594dbd7c4dcdb81b2dde69",
+    "size": 1928200
+   },
+   {
+    "name": "keyutils-libs",
+    "version": "1.5.10-9.el8",
+    "repo": "BaseOS",
+    "path": "Packages/k/keyutils-libs-1.5.10-9.el8.x86_64.rpm",
+    "sha256": "f44103f68ed2718427d03edb4a0ebdf187ca12bcb13024b9b88a7e7f802ba95c",
+    "size": 33684
+   },
+   {
+    "name": "krb5-libs",
+    "version": "1.18.2-34.el8_10.1",
+    "repo": "BaseOS",
+    "path": "Packages/k/krb5-libs-1.18.2-34.el8_10.1.x86_64.rpm",
+    "sha256": "909a2cf4ab67f2133b2a4d6f6a42ec9b009ef101683d2c1d70dbddb8a09caf9d",
+    "size": 869468
+   },
+   {
+    "name": "libX11",
+    "version": "1.6.8-10.el8_10",
+    "repo": "AppStream",
+    "path": "Packages/l/libX11-1.6.8-10.el8_10.x86_64.rpm",
+    "sha256": "5316863c61b370e07632b6873ee4f76ea95d2bd077c8a8aa84f7751e92028d16",
+    "size": 625672
+   },
+   {
+    "name": "libXau",
+    "version": "1.0.9-3.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libXau-1.0.9-3.el8.x86_64.rpm",
+    "sha256": "028141ae18fb41c9ee406307953e600eba388282b0d581c7132db5ff22ace362",
+    "size": 37200
+   },
+   {
+    "name": "libXcomposite",
+    "version": "0.4.4-14.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libXcomposite-0.4.4-14.el8.x86_64.rpm",
+    "sha256": "3d0681577ee2961431bcd2cd646f08ad99bf7f19d52b12483e71ebb14fee7ab8",
+    "size": 28092
+   },
+   {
+    "name": "libXdamage",
+    "version": "1.1.4-14.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libXdamage-1.1.4-14.el8.x86_64.rpm",
+    "sha256": "b0fa6e96826a5adf55337191c4c9f3b6a31a4eb1ed81981102058cb4b506e5ef",
+    "size": 26224
+   },
+   {
+    "name": "libXext",
+    "version": "1.3.4-1.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libXext-1.3.4-1.el8.x86_64.rpm",
+    "sha256": "d4b037882da8eb6c588eee822f3227e7caf6ed2e9352ed490f0cd3577ed78470",
+    "size": 45408
+   },
+   {
+    "name": "libXfixes",
+    "version": "5.0.3-7.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libXfixes-5.0.3-7.el8.x86_64.rpm",
+    "sha256": "be03c4d9a5ea3b1b1fb80f301f932ff0488fd80fb7acd9126153956f27cedb13",
+    "size": 24384
+   },
+   {
+    "name": "libXft",
+    "version": "2.3.3-1.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libXft-2.3.3-1.el8.x86_64.rpm",
+    "sha256": "2d4a1d4c0c9e61c70936873f0563ed2ac6b468549c3163bf73f91134ff2e9860",
+    "size": 67216
+   },
+   {
+    "name": "libXi",
+    "version": "1.7.10-4.el8_10",
+    "repo": "AppStream",
+    "path": "Packages/l/libXi-1.7.10-4.el8_10.x86_64.rpm",
+    "sha256": "57a45d7f3d55d13f225f71fc695b75042c0f3003646011b5234989b7e4ffbe96",
+    "size": 49676
+   },
+   {
+    "name": "libXrandr",
+    "version": "1.5.2-1.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libXrandr-1.5.2-1.el8.x86_64.rpm",
+    "sha256": "6e162f68d0459598f596ee0698a504c795d6c992a807dec0e718efdc8a1e225e",
+    "size": 33316
+   },
+   {
+    "name": "libXrender",
+    "version": "0.9.10-8.el8_10",
+    "repo": "AppStream",
+    "path": "Packages/l/libXrender-0.9.10-8.el8_10.x86_64.rpm",
+    "sha256": "4a6c23ac3d3a2c7652aea11c855005ddf75f7bb01eadec244c3b9b620fda48f1",
+    "size": 32428
+   },
+   {
+    "name": "libXtst",
+    "version": "1.2.3-8.el8_10",
+    "repo": "AppStream",
+    "path": "Packages/l/libXtst-1.2.3-8.el8_10.x86_64.rpm",
+    "sha256": "d5f895c517435e97904cd96d71510e6ce1e6206b9849c03681296b6bed35a742",
+    "size": 21160
+   },
+   {
+    "name": "libblkid",
+    "version": "2.32.1-50.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/l/libblkid-2.32.1-50.el8_10.x86_64.rpm",
+    "sha256": "e0c0430b3e47c3a4c825cf6717eb15e426ecf819df08779b8de24c6bff864d14",
+    "size": 226600
+   },
+   {
+    "name": "libcap",
+    "version": "2.48-6.el8_10.1",
+    "repo": "BaseOS",
+    "path": "Packages/l/libcap-2.48-6.el8_10.1.x86_64.rpm",
+    "sha256": "ad1acfa784efcf98d72f8eb268849805fe74d135d79d02384478421a87ffd024",
+    "size": 75496
+   },
+   {
+    "name": "libcap-ng",
+    "version": "0.7.11-1.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libcap-ng-0.7.11-1.el8.x86_64.rpm",
+    "sha256": "761a00cbdad22fc3d308ce6e49aa3b3909cd2a8b93794da53ea74344a280cde5",
+    "size": 33108
+   },
+   {
+    "name": "libcom_err",
+    "version": "1.45.6-7.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/l/libcom_err-1.45.6-7.el8_10.x86_64.rpm",
+    "sha256": "0eb2a80054bc7e421ac4eec9aebfc08d576d8bbe93ffb7237227d32a6f5172e7",
+    "size": 49712
+   },
+   {
+    "name": "libdatrie",
+    "version": "0.2.9-7.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libdatrie-0.2.9-7.el8.x86_64.rpm",
+    "sha256": "af6561333c5b3e0a13d7539c5fc34756cb0facd69184a5dfc3c83cf1a148e8d7",
+    "size": 32744
+   },
+   {
+    "name": "libdrm",
+    "version": "2.4.115-2.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libdrm-2.4.115-2.el8.x86_64.rpm",
+    "sha256": "86becbf4c7dd367cb2e5a1dd286690f64bd3d3b63f1cbcb36493ecc07d74810e",
+    "size": 167392
+   },
+   {
+    "name": "liberation-mono-fonts",
+    "version": "2.00.3-7.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/liberation-mono-fonts-2.00.3-7.el8.noarch.rpm",
+    "sha256": "5455e6eddd7c2d5c109775a8bdd39cc35fb2bf1f4790df9b530358d57926bd56",
+    "size": 516364
+   },
+   {
+    "name": "liberation-sans-fonts",
+    "version": "2.00.3-7.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/liberation-sans-fonts-2.00.3-7.el8.noarch.rpm",
+    "sha256": "3721a1315298f5fe4c3a635d7c3b7048428f711b6a6f90638dcb44aab624537d",
+    "size": 623552
+   },
+   {
+    "name": "liberation-serif-fonts",
+    "version": "2.00.3-7.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/liberation-serif-fonts-2.00.3-7.el8.noarch.rpm",
+    "sha256": "41ebbfca4b7fc586cd22ff6ece89461aa61cd346fda9b4f98d2817c83ef630ff",
+    "size": 622248
+   },
+   {
+    "name": "libffi",
+    "version": "3.1-24.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libffi-3.1-24.el8.x86_64.rpm",
+    "sha256": "c643193dce9c134921489992a7befefba82bb2596d34b7166947c12b278f5f40",
+    "size": 37456
+   },
+   {
+    "name": "libgcrypt",
+    "version": "1.8.5-8.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/l/libgcrypt-1.8.5-8.el8_10.x86_64.rpm",
+    "sha256": "bd8bd915ab9e806a0d5b7af4ccef84b660b645bb56b1e4188ffc8596b1893df1",
+    "size": 472988
+   },
+   {
+    "name": "libgpg-error",
+    "version": "1.31-1.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libgpg-error-1.31-1.el8.x86_64.rpm",
+    "sha256": "2bde4100ef033c41c0eaedfe4c33560bda625b838f2ad2c073d4420039399bdf",
+    "size": 246192
+   },
+   {
+    "name": "libidn2",
+    "version": "2.2.0-1.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libidn2-2.2.0-1.el8.x86_64.rpm",
+    "sha256": "ea3af5771feed5c6e8372db9ab809acb23b7851dfb4936cf9b0ac1cddd9eb6c2",
+    "size": 94544
+   },
+   {
+    "name": "libmount",
+    "version": "2.32.1-50.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/l/libmount-2.32.1-50.el8_10.x86_64.rpm",
+    "sha256": "5cd33a7fb246aa030ab43f5958709012a87b9e41898499b36564555728485daf",
+    "size": 243444
+   },
+   {
+    "name": "libpciaccess",
+    "version": "0.14-1.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libpciaccess-0.14-1.el8.x86_64.rpm",
+    "sha256": "ffa55e88d93b88b63f6bd254d324d220f261d99384caefcf861defdd367da064",
+    "size": 32072
+   },
+   {
+    "name": "libpng",
+    "version": "1.6.34-11.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/l/libpng-1.6.34-11.el8_10.x86_64.rpm",
+    "sha256": "9e38e76bf83800d2e2291e0d4aca4ee9a65ddf003f3f9c1c3398419c57fb9b7b",
+    "size": 129552
+   },
+   {
+    "name": "libselinux",
+    "version": "2.9-11.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/l/libselinux-2.9-11.el8_10.x86_64.rpm",
+    "sha256": "34356ec2bc643df7a2c0c1767db9207bce553bee694539cd60fc987ab3f65b8c",
+    "size": 169120
+   },
+   {
+    "name": "libsepol",
+    "version": "2.9-3.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libsepol-2.9-3.el8.x86_64.rpm",
+    "sha256": "cc017c27e60d9f6d83db9d6828cad89b804d9f50476d88b23e0cd7a69b58f107",
+    "size": 346936
+   },
+   {
+    "name": "libsigsegv",
+    "version": "2.11-5.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libsigsegv-2.11-5.el8.x86_64.rpm",
+    "sha256": "c822032759307cd42191a8b3ddebb4e883cc2bca051c1e629a6d233ca8594eb1",
+    "size": 29864
+   },
+   {
+    "name": "libstdc++",
+    "version": "8.5.0-31.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/l/libstdc++-8.5.0-31.el8_10.x86_64.rpm",
+    "sha256": "309686f503333c6c1e38dbbde4f61b8726f5e101c5331552c6111c4d551c4db0",
+    "size": 485320
+   },
+   {
+    "name": "libtasn1",
+    "version": "4.13-6.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/l/libtasn1-4.13-6.el8_10.x86_64.rpm",
+    "sha256": "4297cd64caf0652ce9403dd0383c8167a2410d31e1bd0f8f15556c2554490e28",
+    "size": 77552
+   },
+   {
+    "name": "libthai",
+    "version": "0.1.27-2.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libthai-0.1.27-2.el8.x86_64.rpm",
+    "sha256": "40184946b4bdf8e00577e89d2aaad32794785946834a92b9b7f6b5bba46da12f",
+    "size": 206476
+   },
+   {
+    "name": "libunistring",
+    "version": "0.9.9-3.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libunistring-0.9.9-3.el8.x86_64.rpm",
+    "sha256": "89202bab5d105ed5c917959f84fda4c8a4d8ee9bd027099f716034e1ed30a103",
+    "size": 428996
+   },
+   {
+    "name": "libuuid",
+    "version": "2.32.1-50.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/l/libuuid-2.32.1-50.el8_10.x86_64.rpm",
+    "sha256": "65a64f77f608e5f825a0afa071b70f99f27e01318a43653801f75a1d49e3ab34",
+    "size": 101076
+   },
+   {
+    "name": "libverto",
+    "version": "0.3.2-2.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libverto-0.3.2-2.el8.x86_64.rpm",
+    "sha256": "710a6b9deeb18e8e2972bc6738cd1ac9403c60bc5c2a83c6229be69075aa0a4e",
+    "size": 23508
+   },
+   {
+    "name": "libwayland-server",
+    "version": "1.21.0-1.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libwayland-server-1.21.0-1.el8.x86_64.rpm",
+    "sha256": "b84ffce6fee146d551c08c36b2e80e42bfdee0ec0e9d331361230a1f02b71c31",
+    "size": 48592
+   },
+   {
+    "name": "libxcb",
+    "version": "1.13.1-1.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libxcb-1.13.1-1.el8.x86_64.rpm",
+    "sha256": "f879eab6ae5acfddf7c6aa6cb7192fec725940babca04b33388fb1f0b5aadb5b",
+    "size": 233644
+   },
+   {
+    "name": "libxcrypt",
+    "version": "4.1.1-6.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libxcrypt-4.1.1-6.el8.x86_64.rpm",
+    "sha256": "da47347fe8c12a83da4b3dc141396172f82cde14530b7746b2c0882651f1a468",
+    "size": 73388
+   },
+   {
+    "name": "libxkbcommon",
+    "version": "0.9.1-1.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libxkbcommon-0.9.1-1.el8.x86_64.rpm",
+    "sha256": "51f79ea9268dae9826ece0bc98c135dd5ca62b08581694ae5401971690fd3766",
+    "size": 117432
+   },
+   {
+    "name": "lz4-libs",
+    "version": "1.8.3-5.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/l/lz4-libs-1.8.3-5.el8_10.x86_64.rpm",
+    "sha256": "d093c42b6784901b035d84394ef2bcab2ffd9c1b51ad5ee8cb62c2a14c0234ed",
+    "size": 66780
+   },
+   {
+    "name": "mesa-libgbm",
+    "version": "23.1.4-4.el8_10",
+    "repo": "AppStream",
+    "path": "Packages/m/mesa-libgbm-23.1.4-4.el8_10.x86_64.rpm",
+    "sha256": "f3d8a910f6898d1b44e1d7a96e25f691beafdd2c99735f2afc904aa3ab63f5f5",
+    "size": 61136
+   },
+   {
+    "name": "mpfr",
+    "version": "3.1.6-1.el8",
+    "repo": "BaseOS",
+    "path": "Packages/m/mpfr-3.1.6-1.el8.x86_64.rpm",
+    "sha256": "64294d87f40c5e7ac7db7d3d7d4b80b7de6a8b9a8ebd4efca104fbb558fbcb94",
+    "size": 224440
+   },
+   {
+    "name": "ncurses-base",
+    "version": "6.1-10.20180224.el8",
+    "repo": "BaseOS",
+    "path": "Packages/n/ncurses-base-6.1-10.20180224.el8.noarch.rpm",
+    "sha256": "647aca6251968e8285c4a0b72670b85a3449096daf196807e9d85a19eacd0c2c",
+    "size": 82176
+   },
+   {
+    "name": "ncurses-libs",
+    "version": "6.1-10.20180224.el8",
+    "repo": "BaseOS",
+    "path": "Packages/n/ncurses-libs-6.1-10.20180224.el8.x86_64.rpm",
+    "sha256": "c429ae46a45c8e65361245ec8b50f553a13d4c339665ee9fe2247972571f282a",
+    "size": 340540
+   },
+   {
+    "name": "nettle",
+    "version": "3.4.1-7.el8",
+    "repo": "BaseOS",
+    "path": "Packages/n/nettle-3.4.1-7.el8.x86_64.rpm",
+    "sha256": "1c462fc46745eb337edf14bc05b508d7cc5cf109c15d8ec0981ba29b3fba779e",
+    "size": 307132
+   },
+   {
+    "name": "nspr",
+    "version": "4.39.0-3.el8_10",
+    "repo": "AppStream",
+    "path": "Packages/n/nspr-4.39.0-3.el8_10.x86_64.rpm",
+    "sha256": "3d6863c8c56363bd21dbe4b413a903d5af273f8e6f0d019cca96bb909b119ddb",
+    "size": 146000
+   },
+   {
+    "name": "nss",
+    "version": "3.124.0-5.el8_10",
+    "repo": "AppStream",
+    "path": "Packages/n/nss-3.124.0-5.el8_10.x86_64.rpm",
+    "sha256": "6aa8eb2babc54dc416ebea43c7d7c561fb09fe1ef84eb8f03a38207338c63ade",
+    "size": 793352
+   },
+   {
+    "name": "nss-softokn",
+    "version": "3.124.0-5.el8_10",
+    "repo": "AppStream",
+    "path": "Packages/n/nss-softokn-3.124.0-5.el8_10.x86_64.rpm",
+    "sha256": "66a3cfd2d5e60dcbbd8e95506f8a94ce76dff52de52f67ace9656d0bccdf8325",
+    "size": 570756
+   },
+   {
+    "name": "nss-softokn-freebl",
+    "version": "3.124.0-5.el8_10",
+    "repo": "AppStream",
+    "path": "Packages/n/nss-softokn-freebl-3.124.0-5.el8_10.x86_64.rpm",
+    "sha256": "cea3f12a61283773caba7baa5a29218ab2727c46de673b517584a0d4708be873",
+    "size": 469600
+   },
+   {
+    "name": "nss-util",
+    "version": "3.124.0-5.el8_10",
+    "repo": "AppStream",
+    "path": "Packages/n/nss-util-3.124.0-5.el8_10.x86_64.rpm",
+    "sha256": "1a8f27bced01b8fc31bb9e381544c2645236b18020ce9146b622a2d42ca8e900",
+    "size": 146916
+   },
+   {
+    "name": "openssl-libs",
+    "version": "1.1.1k-19.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/o/openssl-libs-1.1.1k-19.el8_10.x86_64.rpm",
+    "sha256": "a38f88b519576df8ddb4b51a150785bdf80e9782f65900c8a1a38761cc761a1b",
+    "size": 1543620
+   },
+   {
+    "name": "p11-kit",
+    "version": "0.23.22-2.el8",
+    "repo": "BaseOS",
+    "path": "Packages/p/p11-kit-0.23.22-2.el8.x86_64.rpm",
+    "sha256": "4dffa72079b4babbc6c7dec13408ce75da08bb18239e5e37c0861c39f48f33cd",
+    "size": 333700
+   },
+   {
+    "name": "pango",
+    "version": "1.42.4-8.el8",
+    "repo": "AppStream",
+    "path": "Packages/p/pango-1.42.4-8.el8.x86_64.rpm",
+    "sha256": "481dc7c787260e8d261cd4f7d7499105def3a3a64835e4f7f4ed6ab0ddf92723",
+    "size": 303228
+   },
+   {
+    "name": "pcre",
+    "version": "8.42-6.el8",
+    "repo": "BaseOS",
+    "path": "Packages/p/pcre-8.42-6.el8.x86_64.rpm",
+    "sha256": "0c64dc4099b1af3af95760d573660c792e6df7a68eb5f45f7fdd5b1f5d2879fa",
+    "size": 214540
+   },
+   {
+    "name": "pcre2",
+    "version": "10.32-4.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/p/pcre2-10.32-4.el8_10.x86_64.rpm",
+    "sha256": "656c826a7067aeadcc1e24b5b89859cf3e1355b9ea57da9bcc16d18dc0691262",
+    "size": 251956
+   },
+   {
+    "name": "pixman",
+    "version": "0.38.4-4.el8",
+    "repo": "AppStream",
+    "path": "Packages/p/pixman-0.38.4-4.el8.x86_64.rpm",
+    "sha256": "1e77fd4d381fdfd58aea1d884b2e2a43d97971123ad802b281f8856910c74a7d",
+    "size": 262656
+   },
+   {
+    "name": "readline",
+    "version": "7.0-10.el8",
+    "repo": "BaseOS",
+    "path": "Packages/r/readline-7.0-10.el8.x86_64.rpm",
+    "sha256": "dec3360421313908f8c67f0781dc0bf48660bebfb25f7d629eb2172ac4382e46",
+    "size": 202888
+   },
+   {
+    "name": "sqlite-libs",
+    "version": "3.26.0-28.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/s/sqlite-libs-3.26.0-28.el8_10.x86_64.rpm",
+    "sha256": "3eece9eca61e44fcc836bf0c25b3e023b3d7b2e7c9c0f231f5d1eab1ed86d2c7",
+    "size": 595612
+   },
+   {
+    "name": "systemd-libs",
+    "version": "239-82.el8_10.20",
+    "repo": "BaseOS",
+    "path": "Packages/s/systemd-libs-239-82.el8_10.20.x86_64.rpm",
+    "sha256": "304773f85f6694d91d92b270ac119f84933258f878584a503d38b3a74b0a4b37",
+    "size": 1201680
+   },
+   {
+    "name": "xz-libs",
+    "version": "5.2.4-4.el8_6",
+    "repo": "BaseOS",
+    "path": "Packages/x/xz-libs-5.2.4-4.el8_6.x86_64.rpm",
+    "sha256": "283e7ac93ffee0cb93f33a991a9ab9f06a272caf88a6c56d17696ab1b2e83499",
+    "size": 95016
+   },
+   {
+    "name": "zlib",
+    "version": "1.2.11-26.el8",
+    "repo": "BaseOS",
+    "path": "Packages/z/zlib-1.2.11-26.el8.x86_64.rpm",
+    "sha256": "84465251ea8790b3d8a1c30bdfc8f11711ffe9060becb7335e1b50f4277c5162",
+    "size": 104888
+   }
+  ],
+  "aarch64": [
+   {
+    "name": "alsa-lib",
+    "version": "1.2.10-2.el8",
+    "repo": "AppStream",
+    "path": "Packages/a/alsa-lib-1.2.10-2.el8.aarch64.rpm",
+    "sha256": "6f47e9f77b98c7cabb54573689a2b42004b814f401ac4c723fe3fe7e18bd43c8",
+    "size": 480012
+   },
+   {
+    "name": "at-spi2-atk",
+    "version": "2.26.2-1.el8",
+    "repo": "AppStream",
+    "path": "Packages/a/at-spi2-atk-2.26.2-1.el8.aarch64.rpm",
+    "sha256": "e3d811b78b5161ccd0ae6e52f2065346c7ef32cc04b30499e533463e51bc84e1",
+    "size": 87432
+   },
+   {
+    "name": "at-spi2-core",
+    "version": "2.28.0-1.el8",
+    "repo": "AppStream",
+    "path": "Packages/a/at-spi2-core-2.28.0-1.el8.aarch64.rpm",
+    "sha256": "ce49ea87477cbb515d99d553d6008c4938e483495915a1ac2157971a2c843603",
+    "size": 167688
+   },
+   {
+    "name": "atk",
+    "version": "2.28.1-1.el8",
+    "repo": "AppStream",
+    "path": "Packages/a/atk-2.28.1-1.el8.aarch64.rpm",
+    "sha256": "f4c86e7c30b7c32b74cde902e6e3c62b2bc94a8dfd90b2f84ff91f36a888cb3f",
+    "size": 275232
+   },
+   {
+    "name": "audit-libs",
+    "version": "3.1.2-1.el8_10.1",
+    "repo": "BaseOS",
+    "path": "Packages/a/audit-libs-3.1.2-1.el8_10.1.aarch64.rpm",
+    "sha256": "3978ae37f5d8729b9550dd7e866d955603a2bb8424f2efb078d18615e7ff80aa",
+    "size": 122316
+   },
+   {
+    "name": "avahi-libs",
+    "version": "0.7-27.el8_10.1",
+    "repo": "BaseOS",
+    "path": "Packages/a/avahi-libs-0.7-27.el8_10.1.aarch64.rpm",
+    "sha256": "bbe19406e78b900ef1243febbe82683d55de89db574adf8c22bd59faf21255af",
+    "size": 61124
+   },
+   {
+    "name": "bzip2-libs",
+    "version": "1.0.6-28.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/b/bzip2-libs-1.0.6-28.el8_10.aarch64.rpm",
+    "sha256": "717c4f0cacb8e8db90557145fa5252d0c596bd1babcd3aa16c891ed8a04047b0",
+    "size": 48572
+   },
+   {
+    "name": "cairo",
+    "version": "1.15.12-6.el8",
+    "repo": "AppStream",
+    "path": "Packages/c/cairo-1.15.12-6.el8.aarch64.rpm",
+    "sha256": "a2f61c36e8e33f99be42c3f06a6bf00a8291c5d4b82dd26d46678e6c37aa7da6",
+    "size": 687520
+   },
+   {
+    "name": "cups-libs",
+    "version": "2.2.6-68.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/c/cups-libs-2.2.6-68.el8_10.aarch64.rpm",
+    "sha256": "e47989925ac52cdbf7bb10573040cff1b88d0355f050d22646e6ccc2f5011a71",
+    "size": 432088
+   },
+   {
+    "name": "dbus-libs",
+    "version": "1.12.8-28.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/d/dbus-libs-1.12.8-28.el8_10.aarch64.rpm",
+    "sha256": "15c9ac45196c7d0e7f2bacb6ba01d8e15b45971ada1803aece475fd6e4ba33b6",
+    "size": 180232
+   },
+   {
+    "name": "dejavu-sans-fonts",
+    "version": "2.35-7.el8",
+    "repo": "BaseOS",
+    "path": "Packages/d/dejavu-sans-fonts-2.35-7.el8.noarch.rpm",
+    "sha256": "e6d02d1a8c0df5e81a27f3ce6990dd15eaf7fc9d28d754d6d59c58db6983245e",
+    "size": 1557304
+   },
+   {
+    "name": "expat",
+    "version": "2.5.0-10.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/e/expat-2.5.0-10.el8_10.aarch64.rpm",
+    "sha256": "a50df7783f03f32812133dff07daeffa4525744348941e21171b92ad13e6da04",
+    "size": 128432
+   },
+   {
+    "name": "fontconfig",
+    "version": "2.13.1-4.el8",
+    "repo": "BaseOS",
+    "path": "Packages/f/fontconfig-2.13.1-4.el8.aarch64.rpm",
+    "sha256": "5ef0bde77e19628d72c91a9c4eac7c2a220587aa5c260f7cb2da20e818352ed2",
+    "size": 277760
+   },
+   {
+    "name": "freetype",
+    "version": "2.9.1-10.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/f/freetype-2.9.1-10.el8_10.aarch64.rpm",
+    "sha256": "867f6909ef1fb9e7726904d3669c6318d303cab6392f32fcb6f255aba02bc505",
+    "size": 377804
+   },
+   {
+    "name": "fribidi",
+    "version": "1.0.4-9.el8",
+    "repo": "AppStream",
+    "path": "Packages/f/fribidi-1.0.4-9.el8.aarch64.rpm",
+    "sha256": "7964d32719cc4394bad28738c243f34d3a19768d1983cf75cea778c30c5f38e8",
+    "size": 89604
+   },
+   {
+    "name": "gawk",
+    "version": "4.2.1-5.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/g/gawk-4.2.1-5.el8_10.aarch64.rpm",
+    "sha256": "f03ff11b11f2f9d5a8bfc9d879690fe1b3e334df3bb2a18c710efba901dddee9",
+    "size": 1161744
+   },
+   {
+    "name": "glib2",
+    "version": "2.56.4-178.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/g/glib2-2.56.4-178.el8_10.aarch64.rpm",
+    "sha256": "d78a489948d2eb3a901ffd66f18510c9c63f8e0eb6f0a3413852705b364481e6",
+    "size": 2555864
+   },
+   {
+    "name": "gmp",
+    "version": "6.1.2-12.el8",
+    "repo": "BaseOS",
+    "path": "Packages/g/gmp-6.1.2-12.el8.aarch64.rpm",
+    "sha256": "e8e0dc01c5ee987bc3a2cbc918ad8df68d140c2b3b796bd9c874c449682580f6",
+    "size": 268824
+   },
+   {
+    "name": "gnutls",
+    "version": "3.6.16-8.el8_10.6",
+    "repo": "BaseOS",
+    "path": "Packages/g/gnutls-3.6.16-8.el8_10.6.aarch64.rpm",
+    "sha256": "7ed1ba74a22e6580d42f886c4f2b06d5856b06f9b0cafd3d5698aa1ecd431f7c",
+    "size": 966360
+   },
+   {
+    "name": "google-droid-sans-fonts",
+    "version": "20120715-13.el8",
+    "repo": "AppStream",
+    "path": "Packages/g/google-droid-sans-fonts-20120715-13.el8.noarch.rpm",
+    "sha256": "3db706780458ab81531cf1adac22885bcc51ca37eceabc24fee5c2f5486e82f1",
+    "size": 2602188
+   },
+   {
+    "name": "google-noto-emoji-color-fonts",
+    "version": "20200916-2.el8",
+    "repo": "AppStream",
+    "path": "Packages/g/google-noto-emoji-color-fonts-20200916-2.el8.noarch.rpm",
+    "sha256": "1361deafeac4dd12c648898ddb7d3ecf58becbe687b6da95e3bf1899d1c1c944",
+    "size": 9638932
+   },
+   {
+    "name": "graphite2",
+    "version": "1.3.10-10.el8",
+    "repo": "AppStream",
+    "path": "Packages/g/graphite2-1.3.10-10.el8.aarch64.rpm",
+    "sha256": "1129048fc6126041282299b03c3a9accf963e350f475420b4077c3ce3316eea6",
+    "size": 114272
+   },
+   {
+    "name": "harfbuzz",
+    "version": "1.7.5-4.el8",
+    "repo": "AppStream",
+    "path": "Packages/h/harfbuzz-1.7.5-4.el8.aarch64.rpm",
+    "sha256": "88d1d6cba1c9f6f6b04c2e63a4d5af32c287bdfff9ae39cb4d486d581f217d18",
+    "size": 285704
+   },
+   {
+    "name": "keyutils-libs",
+    "version": "1.5.10-9.el8",
+    "repo": "BaseOS",
+    "path": "Packages/k/keyutils-libs-1.5.10-9.el8.aarch64.rpm",
+    "sha256": "e292a3399c4f77784ec88a2a0429ca018de5dcdb8bede782bed68b81a27d45fa",
+    "size": 33536
+   },
+   {
+    "name": "krb5-libs",
+    "version": "1.18.2-34.el8_10.1",
+    "repo": "BaseOS",
+    "path": "Packages/k/krb5-libs-1.18.2-34.el8_10.1.aarch64.rpm",
+    "sha256": "ce20185964b0a3b08d14b2643fdcfafad6a4efc169fa3cf3443bbce64dac2a87",
+    "size": 846156
+   },
+   {
+    "name": "libX11",
+    "version": "1.6.8-10.el8_10",
+    "repo": "AppStream",
+    "path": "Packages/l/libX11-1.6.8-10.el8_10.aarch64.rpm",
+    "sha256": "bad9e234fb9afbfc2edb8e1ef2ca0e4d93fa4668e85e0c85d707c6d06bd530e4",
+    "size": 602540
+   },
+   {
+    "name": "libXau",
+    "version": "1.0.9-3.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libXau-1.0.9-3.el8.aarch64.rpm",
+    "sha256": "65137a5358789d01fbf2d44b86470c3c07b5256843a2decb4c1bafd5437e03be",
+    "size": 37196
+   },
+   {
+    "name": "libXcomposite",
+    "version": "0.4.4-14.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libXcomposite-0.4.4-14.el8.aarch64.rpm",
+    "sha256": "84317213c36de5f00f1e794d0d3c18925ea726511855e43dd79a90988f4c292e",
+    "size": 28148
+   },
+   {
+    "name": "libXdamage",
+    "version": "1.1.4-14.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libXdamage-1.1.4-14.el8.aarch64.rpm",
+    "sha256": "f766446d5270c5cf7326bb6987c6779a705261cf0dca38bdbfa4df0a78cee3fd",
+    "size": 26292
+   },
+   {
+    "name": "libXext",
+    "version": "1.3.4-1.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libXext-1.3.4-1.el8.aarch64.rpm",
+    "sha256": "04014cbecef59b96e53390b57eb6b2d99d4b5aac01967c70906d9f5fc65545df",
+    "size": 43860
+   },
+   {
+    "name": "libXfixes",
+    "version": "5.0.3-7.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libXfixes-5.0.3-7.el8.aarch64.rpm",
+    "sha256": "bfcf73a30f6dc9a35ea463d532af25450267763654afd600dc50912c01318b0a",
+    "size": 24156
+   },
+   {
+    "name": "libXft",
+    "version": "2.3.3-1.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libXft-2.3.3-1.el8.aarch64.rpm",
+    "sha256": "beba3d59eb167e557966466e1ffe40d1fd2855ec555023399b5103854e4cf31b",
+    "size": 64984
+   },
+   {
+    "name": "libXi",
+    "version": "1.7.10-4.el8_10",
+    "repo": "AppStream",
+    "path": "Packages/l/libXi-1.7.10-4.el8_10.aarch64.rpm",
+    "sha256": "6a1bef32edd43d044643cc76f2109018177fd11118c9dcf5a277c76e4e512329",
+    "size": 47224
+   },
+   {
+    "name": "libXrandr",
+    "version": "1.5.2-1.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libXrandr-1.5.2-1.el8.aarch64.rpm",
+    "sha256": "8652123d8c1cd8afd548e758086467d652217219dfc8c6e22e921d7dc1bedc72",
+    "size": 32356
+   },
+   {
+    "name": "libXrender",
+    "version": "0.9.10-8.el8_10",
+    "repo": "AppStream",
+    "path": "Packages/l/libXrender-0.9.10-8.el8_10.aarch64.rpm",
+    "sha256": "53d8cf6c70e2ba3a401ca8e0ccbfe5de7b499694a3b01bc383d0b535e20d973f",
+    "size": 31076
+   },
+   {
+    "name": "libXtst",
+    "version": "1.2.3-8.el8_10",
+    "repo": "AppStream",
+    "path": "Packages/l/libXtst-1.2.3-8.el8_10.aarch64.rpm",
+    "sha256": "9fac70d7ed7acc1d176faf831ebb9e85d1219e0cc2b66fbcbaf01332a0f2c1f4",
+    "size": 21028
+   },
+   {
+    "name": "libblkid",
+    "version": "2.32.1-50.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/l/libblkid-2.32.1-50.el8_10.aarch64.rpm",
+    "sha256": "030917024daa6442a4b86abbfb05edd460e995b65eaf43c02ec418f090d2b26b",
+    "size": 220264
+   },
+   {
+    "name": "libcap",
+    "version": "2.48-6.el8_10.1",
+    "repo": "BaseOS",
+    "path": "Packages/l/libcap-2.48-6.el8_10.1.aarch64.rpm",
+    "sha256": "50bb67dd5e35184330ad3a31141a73d9ed7aaa3ea83cd357ad76a243cb728d6c",
+    "size": 74612
+   },
+   {
+    "name": "libcap-ng",
+    "version": "0.7.11-1.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libcap-ng-0.7.11-1.el8.aarch64.rpm",
+    "sha256": "ca0c5cd3a6ff1505113b2b220844603077d282b81f790a205e7d23ab6cf68a61",
+    "size": 32480
+   },
+   {
+    "name": "libcom_err",
+    "version": "1.45.6-7.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/l/libcom_err-1.45.6-7.el8_10.aarch64.rpm",
+    "sha256": "5470171e197f6b99945ed4338117168866d61e3f20b79fdd296e43e6154364e8",
+    "size": 49436
+   },
+   {
+    "name": "libdatrie",
+    "version": "0.2.9-7.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libdatrie-0.2.9-7.el8.aarch64.rpm",
+    "sha256": "b681321215e0b6e09d8e9bf0ccb5bf3ea3ce4c9f340f1d7b8c5e26a187dad2cc",
+    "size": 32164
+   },
+   {
+    "name": "libdrm",
+    "version": "2.4.115-2.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libdrm-2.4.115-2.el8.aarch64.rpm",
+    "sha256": "0617d33dae9769fbe5e42a96d85f898963829f7f63657b732ae0aca099ee06cc",
+    "size": 139608
+   },
+   {
+    "name": "liberation-mono-fonts",
+    "version": "2.00.3-7.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/liberation-mono-fonts-2.00.3-7.el8.noarch.rpm",
+    "sha256": "5455e6eddd7c2d5c109775a8bdd39cc35fb2bf1f4790df9b530358d57926bd56",
+    "size": 516364
+   },
+   {
+    "name": "liberation-sans-fonts",
+    "version": "2.00.3-7.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/liberation-sans-fonts-2.00.3-7.el8.noarch.rpm",
+    "sha256": "3721a1315298f5fe4c3a635d7c3b7048428f711b6a6f90638dcb44aab624537d",
+    "size": 623552
+   },
+   {
+    "name": "liberation-serif-fonts",
+    "version": "2.00.3-7.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/liberation-serif-fonts-2.00.3-7.el8.noarch.rpm",
+    "sha256": "41ebbfca4b7fc586cd22ff6ece89461aa61cd346fda9b4f98d2817c83ef630ff",
+    "size": 622248
+   },
+   {
+    "name": "libffi",
+    "version": "3.1-24.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libffi-3.1-24.el8.aarch64.rpm",
+    "sha256": "fad785b129f8a1892cf759a08ccdb879e6ec846a65ffa977409124e67e744266",
+    "size": 36432
+   },
+   {
+    "name": "libgcrypt",
+    "version": "1.8.5-8.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/l/libgcrypt-1.8.5-8.el8_10.aarch64.rpm",
+    "sha256": "ead3e8122e50e74bc8bb4c4ed8240dd2c9ce93f6e93a21bfd6d8e39b35e7fbf1",
+    "size": 399616
+   },
+   {
+    "name": "libgpg-error",
+    "version": "1.31-1.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libgpg-error-1.31-1.el8.aarch64.rpm",
+    "sha256": "5f50acbe7ca1061b08621b3e9e72360811ceafaa34626cb13aa153b9fcef5dd4",
+    "size": 243864
+   },
+   {
+    "name": "libidn2",
+    "version": "2.2.0-1.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libidn2-2.2.0-1.el8.aarch64.rpm",
+    "sha256": "aa0cb5360ef9778dcc983ec8bb5e007829fd6345b855506ce807c760cef9b394",
+    "size": 93916
+   },
+   {
+    "name": "libmount",
+    "version": "2.32.1-50.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/l/libmount-2.32.1-50.el8_10.aarch64.rpm",
+    "sha256": "930d968e05ebc5f2143c6293e78efc9dd475526849d7d1457a4d1f26a548ceca",
+    "size": 236088
+   },
+   {
+    "name": "libpng",
+    "version": "1.6.34-11.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/l/libpng-1.6.34-11.el8_10.aarch64.rpm",
+    "sha256": "e13f61ca5028b42e2b791dd0d7199fc6267feee2c95d385ca3cf9e272a88413f",
+    "size": 122296
+   },
+   {
+    "name": "libselinux",
+    "version": "2.9-11.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/l/libselinux-2.9-11.el8_10.aarch64.rpm",
+    "sha256": "d2a988504e6da4e9e49cddf631341005dfc5da71679649ea0466ae15e00e41a2",
+    "size": 165632
+   },
+   {
+    "name": "libsepol",
+    "version": "2.9-3.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libsepol-2.9-3.el8.aarch64.rpm",
+    "sha256": "e2c55fc5738b9129c59a4fb29fd81be32ee242380398dc007f88ef19429cb747",
+    "size": 327420
+   },
+   {
+    "name": "libsigsegv",
+    "version": "2.11-5.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libsigsegv-2.11-5.el8.aarch64.rpm",
+    "sha256": "f7fe445c5d0651901674b165744bd89fe2d19746ed3c6c2e293ca4bb6fd63563",
+    "size": 29820
+   },
+   {
+    "name": "libstdc++",
+    "version": "8.5.0-31.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/l/libstdc++-8.5.0-31.el8_10.aarch64.rpm",
+    "sha256": "2b96752b7ea5661e5a8c0a4a86cefb4a9c2c3d61e039a9c2f6a31fafcdf09f5d",
+    "size": 454956
+   },
+   {
+    "name": "libtasn1",
+    "version": "4.13-6.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/l/libtasn1-4.13-6.el8_10.aarch64.rpm",
+    "sha256": "dce6d632e2e4c0023b654fe20b42eb4026eae5c1f965354053efad8bf9eb6fbd",
+    "size": 76180
+   },
+   {
+    "name": "libthai",
+    "version": "0.1.27-2.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libthai-0.1.27-2.el8.aarch64.rpm",
+    "sha256": "8be3fbf7fb24f3f58f36c57dbc5fe84925ad936aec239554f7192c0f67e3cffd",
+    "size": 205104
+   },
+   {
+    "name": "libunistring",
+    "version": "0.9.9-3.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libunistring-0.9.9-3.el8.aarch64.rpm",
+    "sha256": "d301863174a399aa70dbab12b92a6a8d709c5bb8001ae4a1501ebf19ef3e8a01",
+    "size": 417572
+   },
+   {
+    "name": "libuuid",
+    "version": "2.32.1-50.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/l/libuuid-2.32.1-50.el8_10.aarch64.rpm",
+    "sha256": "0dfbb8f4a4a31137ed4a127d0315298a828680b69b45a424c0536f8528c88733",
+    "size": 100428
+   },
+   {
+    "name": "libverto",
+    "version": "0.3.2-2.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libverto-0.3.2-2.el8.aarch64.rpm",
+    "sha256": "e4ddc4cd25f70d80627e43a09ac1ad358910f1ea99404e429dcef457951ebebb",
+    "size": 23040
+   },
+   {
+    "name": "libwayland-server",
+    "version": "1.21.0-1.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libwayland-server-1.21.0-1.el8.aarch64.rpm",
+    "sha256": "4c9138f140d7f2e90ab33630f1347be3a4c564272ff0c5bdb59087fb0478d31a",
+    "size": 47280
+   },
+   {
+    "name": "libxcb",
+    "version": "1.13.1-1.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libxcb-1.13.1-1.el8.aarch64.rpm",
+    "sha256": "22cd6b4ee21ed95199ad537921c8d2169c5ba039ab1e024b0da86b79a4e7c4c0",
+    "size": 226828
+   },
+   {
+    "name": "libxcrypt",
+    "version": "4.1.1-6.el8",
+    "repo": "BaseOS",
+    "path": "Packages/l/libxcrypt-4.1.1-6.el8.aarch64.rpm",
+    "sha256": "4297629a9d4951880629af6c9c87f48bc6b785577196fa690b377dbd48a513fd",
+    "size": 73868
+   },
+   {
+    "name": "libxkbcommon",
+    "version": "0.9.1-1.el8",
+    "repo": "AppStream",
+    "path": "Packages/l/libxkbcommon-0.9.1-1.el8.aarch64.rpm",
+    "sha256": "a0d5180639b9b1d89545bfd2f3490b05cd0f091a318cc320ba66e483e164a2cc",
+    "size": 113120
+   },
+   {
+    "name": "lz4-libs",
+    "version": "1.8.3-5.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/l/lz4-libs-1.8.3-5.el8_10.aarch64.rpm",
+    "sha256": "d5241a1d2801500e949b2fdd6b5092be78dcda8da354ed0c9fd900bd39f6d369",
+    "size": 63968
+   },
+   {
+    "name": "mesa-libgbm",
+    "version": "23.1.4-4.el8_10",
+    "repo": "AppStream",
+    "path": "Packages/m/mesa-libgbm-23.1.4-4.el8_10.aarch64.rpm",
+    "sha256": "5ed31c0909d0ddff3cb3911c01e0f8911d00efa74c1a447d20db525c9136f06f",
+    "size": 60212
+   },
+   {
+    "name": "mpfr",
+    "version": "3.1.6-1.el8",
+    "repo": "BaseOS",
+    "path": "Packages/m/mpfr-3.1.6-1.el8.aarch64.rpm",
+    "sha256": "db49b3117ec6268bf14b1ae636706a4ef92116e903c02bb59c31425adb7762a1",
+    "size": 217688
+   },
+   {
+    "name": "ncurses-base",
+    "version": "6.1-10.20180224.el8",
+    "repo": "BaseOS",
+    "path": "Packages/n/ncurses-base-6.1-10.20180224.el8.noarch.rpm",
+    "sha256": "647aca6251968e8285c4a0b72670b85a3449096daf196807e9d85a19eacd0c2c",
+    "size": 82176
+   },
+   {
+    "name": "ncurses-libs",
+    "version": "6.1-10.20180224.el8",
+    "repo": "BaseOS",
+    "path": "Packages/n/ncurses-libs-6.1-10.20180224.el8.aarch64.rpm",
+    "sha256": "0fb33a2d911f4d47dc5fff9465db1641a20691dd23c16798974b2da5b4b560eb",
+    "size": 316632
+   },
+   {
+    "name": "nettle",
+    "version": "3.4.1-7.el8",
+    "repo": "BaseOS",
+    "path": "Packages/n/nettle-3.4.1-7.el8.aarch64.rpm",
+    "sha256": "51eabb0ae5bf19165967d8926043b01302dd36590a0333126ca88b43c480afe8",
+    "size": 313588
+   },
+   {
+    "name": "nspr",
+    "version": "4.39.0-3.el8_10",
+    "repo": "AppStream",
+    "path": "Packages/n/nspr-4.39.0-3.el8_10.aarch64.rpm",
+    "sha256": "fe2321fcefbcac636254dedbf74251c3fb5a0f663486b2dd842508d75b8470f4",
+    "size": 138704
+   },
+   {
+    "name": "nss",
+    "version": "3.124.0-5.el8_10",
+    "repo": "AppStream",
+    "path": "Packages/n/nss-3.124.0-5.el8_10.aarch64.rpm",
+    "sha256": "10c342c757f3ece83a9af1dc328bcbcc50313e12cc0d6036709ebb1cd199836a",
+    "size": 748828
+   },
+   {
+    "name": "nss-softokn",
+    "version": "3.124.0-5.el8_10",
+    "repo": "AppStream",
+    "path": "Packages/n/nss-softokn-3.124.0-5.el8_10.aarch64.rpm",
+    "sha256": "486be6037a02aaeef68b5c164b0d97cd20851260bd63c9685669a686f80c9b47",
+    "size": 550972
+   },
+   {
+    "name": "nss-softokn-freebl",
+    "version": "3.124.0-5.el8_10",
+    "repo": "AppStream",
+    "path": "Packages/n/nss-softokn-freebl-3.124.0-5.el8_10.aarch64.rpm",
+    "sha256": "34c4d3c6293c900d7275c8420341f7cd201a7902b24dbd275b609896af924d43",
+    "size": 438396
+   },
+   {
+    "name": "nss-util",
+    "version": "3.124.0-5.el8_10",
+    "repo": "AppStream",
+    "path": "Packages/n/nss-util-3.124.0-5.el8_10.aarch64.rpm",
+    "sha256": "f5600fd7d1164dc82786389c7dffeeb4a55247d005340f2ca511fdc0c4ea76b8",
+    "size": 143560
+   },
+   {
+    "name": "openssl-libs",
+    "version": "1.1.1k-19.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/o/openssl-libs-1.1.1k-19.el8_10.aarch64.rpm",
+    "sha256": "e9e4e3baab3e23d9f92989a09aa0192af92fcc5582e7adfe2c04fe84c97fc270",
+    "size": 1414544
+   },
+   {
+    "name": "p11-kit",
+    "version": "0.23.22-2.el8",
+    "repo": "BaseOS",
+    "path": "Packages/p/p11-kit-0.23.22-2.el8.aarch64.rpm",
+    "sha256": "b8e63efa3d10d30a54454885d7ade63eca35edcaf0c15eee78f1d64fd87dad66",
+    "size": 315408
+   },
+   {
+    "name": "pango",
+    "version": "1.42.4-8.el8",
+    "repo": "AppStream",
+    "path": "Packages/p/pango-1.42.4-8.el8.aarch64.rpm",
+    "sha256": "92dfee8a42a57a5f76512c0bbd046e247b21130d2307228a245a4612b44a2920",
+    "size": 291112
+   },
+   {
+    "name": "pcre",
+    "version": "8.42-6.el8",
+    "repo": "BaseOS",
+    "path": "Packages/p/pcre-8.42-6.el8.aarch64.rpm",
+    "sha256": "d2233f6aebbb5ac9f90a6d374650c445794fe5ecf857236228a4cc006206b068",
+    "size": 190420
+   },
+   {
+    "name": "pcre2",
+    "version": "10.32-4.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/p/pcre2-10.32-4.el8_10.aarch64.rpm",
+    "sha256": "309cb53677fdde882f3141ab40bb221d4b6f1030bbd865d71752adb404da7289",
+    "size": 223568
+   },
+   {
+    "name": "pixman",
+    "version": "0.38.4-4.el8",
+    "repo": "AppStream",
+    "path": "Packages/p/pixman-0.38.4-4.el8.aarch64.rpm",
+    "sha256": "f71f63385e1c23baa7a54d5bd89ae9c331873a34face544e17b18335593c9f7a",
+    "size": 151768
+   },
+   {
+    "name": "readline",
+    "version": "7.0-10.el8",
+    "repo": "BaseOS",
+    "path": "Packages/r/readline-7.0-10.el8.aarch64.rpm",
+    "sha256": "cee4b35e604faac3f4d785331654c74d3d6c3ded32c8d34ab8f7782ec9157f93",
+    "size": 196356
+   },
+   {
+    "name": "sqlite-libs",
+    "version": "3.26.0-28.el8_10",
+    "repo": "BaseOS",
+    "path": "Packages/s/sqlite-libs-3.26.0-28.el8_10.aarch64.rpm",
+    "sha256": "80c0a26bea044375a6ed6eaa3668e46dbfba9d36644cd37636f4cf90b398b333",
+    "size": 564024
+   },
+   {
+    "name": "systemd-libs",
+    "version": "239-82.el8_10.20",
+    "repo": "BaseOS",
+    "path": "Packages/s/systemd-libs-239-82.el8_10.20.aarch64.rpm",
+    "sha256": "82eb20be1736de7e0538eb11257cb4d710d2951ffc6fe8b875e0816d0db6b09a",
+    "size": 1100696
+   },
+   {
+    "name": "xz-libs",
+    "version": "5.2.4-4.el8_6",
+    "repo": "BaseOS",
+    "path": "Packages/x/xz-libs-5.2.4-4.el8_6.aarch64.rpm",
+    "sha256": "5813ddb231f6b96c4de61e76b8b393b9506d39e490e0b51e54000412b41474f5",
+    "size": 91624
+   },
+   {
+    "name": "zlib",
+    "version": "1.2.11-26.el8",
+    "repo": "BaseOS",
+    "path": "Packages/z/zlib-1.2.11-26.el8.aarch64.rpm",
+    "sha256": "cd82f7d2a702787c02cdda00adee2c53117155c63b08ce0e33f87ad064579db6",
+    "size": 102728
+   }
+  ]
+ }
+}

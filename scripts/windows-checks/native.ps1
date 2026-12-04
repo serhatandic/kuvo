@@ -75,12 +75,10 @@ function Install-Tool($name, $version, $url, $sha, $top) {
     return $binary
 }
 
-# Only one run may own the account's credential baseline at a time.
+# Only one native test run at a time.
 $lock = [IO.File]::Open((Join-Path $tools '.native-run.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 $status = 1
-$baselineEmpty = $false
 $powershell = Join-Path $system 'WindowsPowerShell\v1.0\powershell.exe'
-$credentials = Join-Path $repo 'box\bridge-tests\windows-test-credentials.ps1'
 $config = Join-Path $repo '.windows-checks\selection.json'
 $selection = Get-Content -Raw -LiteralPath $config | ConvertFrom-Json
 if ([Security.Principal.WindowsIdentity]::GetCurrent().Name.Split('\')[-1] -ine $env:KUVO_TEST_DISPOSABLE_ACCOUNT) {
@@ -88,17 +86,6 @@ if ([Security.Principal.WindowsIdentity]::GetCurrent().Name.Split('\')[-1] -ine 
 }
 
 try {
-    # The frozen TypeScript tests can write to Credential Manager. Rust conformance
-    # keeps test vaults in scratch homes and never uses that account-wide store;
-    # in an SSH-only logon it may not even exist.
-    if ($selection.kind -ne 'conformance') {
-        # (Each its own process with Bypass: clearing the environment above drops this one's.)
-        & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $credentials -Action check
-        if ($LASTEXITCODE -eq 42) { throw 'Windows Credential Manager already holds credentials. Use an empty disposable account.' }
-        if ($LASTEXITCODE -ne 0) { throw "The Credential Manager check failed ($LASTEXITCODE)." }
-        $baselineEmpty = $true
-    }
-
     $bunVersion = (Get-Content (Join-Path $repo 'box/.bun-version') -Raw).Trim()
     $nodeVersion = $pins.node.version
     $bun = Install-Tool bun $bunVersion "https://github.com/oven-sh/bun/releases/download/bun-v$bunVersion/bun-windows-x64.zip" $pins.bun.'windows-x64' 'bun-windows-x64'
@@ -134,19 +121,6 @@ try {
         throw 'A test process remained after its job closed.'
     }
 } finally {
-    try {
-        if ($baselineEmpty) {
-            try {
-                $removed = & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $credentials -Action clear
-                if ($LASTEXITCODE -ne 0) { throw "exit $LASTEXITCODE" }
-                Write-Output "Credential Manager: removed $removed run entries."
-            } catch {
-                Write-Output "Credential Manager cleanup failed: $_"
-                if ($status -eq 0) { $status = 1 }
-            }
-        }
-    } finally {
-        $lock.Dispose()
-    }
+    $lock.Dispose()
 }
 exit $status

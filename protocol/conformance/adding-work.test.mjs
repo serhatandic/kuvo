@@ -67,7 +67,7 @@ for (const existingMember of [false, true]) {
     const session = "ses_JoiningWork";
     const bot = "bot_joiningwork";
     const folder = path.join(c.home, "bots", bot);
-    write(path.join(c.home, "bin", "bot-words.json"), readFileSync(new URL("../../box/src/shared/bot-words.json", import.meta.url)));
+    write(path.join(c.home, "bin", "bot-words.json"), readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url)));
     c.agents.seed(session, { title: "Lab conversation", directory: c.home });
     c.agents.seed("ses_JoiningBot", { title: "Lab bot", directory: folder });
     write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id: bot, name: "Lab bot", job: "Read notes", look: { color: "sky", shape: "gem", face: "wink" }, created: "2026-10-01T09:00:00Z", updated: "2026-10-01T09:00:00Z" }));

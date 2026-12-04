@@ -262,7 +262,7 @@ describe("Terminals", { skip }, () => {
 
   // (#5240: the Rust box took sockets only on its own server, and answered one asked through the relay
   // as a plain request.)
-  test("A terminal opened from another of your computers, through the relay, takes what's typed and shows what it prints", { skip: (binary.typescript && "The reference takes sockets through the relay in its link, a process this area doesn't set up (box/src/link/relay/host.ts, `open`).") || (!hasWire() && "The TypeScript wire fixture is not available.") }, async (t) => {
+  test("A terminal opened from another of your computers, through the relay, takes what's typed and shows what it prints", { skip: (binary.typescript && "The reference takes sockets through the relay in its link, a process this area doesn't set up.") || (!hasWire() && "Provide the stored release wire fixture.") }, async (t) => {
     const made = (await call("POST", "api/pty", { cwd: work })).json.data;
     const ask = (method, route, body, headers) => request(listener, method, route, body, headers, 15000);
     const laptop = await relayDesktop(t, relay, { home, env }, ask, Buffer.alloc(32, 77), 418, "Laptop");

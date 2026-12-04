@@ -1,4 +1,4 @@
-//! Run against the TypeScript-generated scratch home and storage oracle.
+//! Reopen the captured beta home and its storage oracle in fresh scratch space.
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use kuvo_store::{files, format, home::Home, layout, sqlite};
@@ -47,11 +47,13 @@ enum Kind {
 }
 
 #[test]
-#[ignore = "requires the scratch oracle from protocol/conformance/compat/storage-golden.mjs"]
 fn type_script_beta_storage_matches_the_oracle() {
-    let root = PathBuf::from(
-        std::env::var_os("STORE_GOLDEN").expect("set STORE_GOLDEN to the oracle's scratch root"),
-    );
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let archive = include_bytes!("../../../../protocol/conformance/compat/fixtures/golden-home.tar.gz");
+    tar::Archive::new(flate2::read::GzDecoder::new(archive.as_slice()))
+        .unpack(root)
+        .unwrap();
     let home = Home::new(root.join("machine")).unwrap();
     let oracle: Oracle =
         serde_json::from_slice(&fs::read(root.join("storage-oracle.json")).unwrap()).unwrap();
@@ -76,7 +78,7 @@ fn type_script_beta_storage_matches_the_oracle() {
             );
         }
     }
-    assert_eq!(families.len(), 55);
+    assert_eq!(families.len(), 56);
     assert!(oracle.envelopes.len() >= 38);
 
     for sample in oracle.envelopes {

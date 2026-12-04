@@ -12,6 +12,7 @@
 #               trusting KEY_DIR's key), or one built with what this build doesn't make (NEW_APP: a
 #               Rust release carried, scripts/build-desktop-app.sh RUST_PROGRAMS). Their versions
 #               are read from them.
+#   NEW_RUST_PROGRAMS  staged native programs when building the new test app instead of NEW_APP.
 #   KEY_DIR     the throwaway update key, as this script writes it (private, public: base64),
 #               when an OLD_APP was built to trust it; made here and gone with the run otherwise
 #   PROMPT=1    Install and Relaunch, as most people get updates: Sparkle's own window offers the
@@ -34,6 +35,12 @@ NEW="${NEW:-9.0.1}"
 PORT="${PORT:-8743}"
 real_app_guard scripts/try-desktop-update.sh "$ID"
 NODE="${NODE:-node}"
+
+# A rehearsal never rebuilds the frozen predecessor. Either carry the
+# already-built old test app and either a new test app or staged native programs.
+[ -n "${OLD_APP:-}" ] || { echo "Supply OLD_APP from a stored test release." >&2; exit 2; }
+[ -n "${NEW_APP:-}" ] || [ -n "${NEW_RUST_PROGRAMS:-}" ] || { echo "Supply NEW_APP or NEW_RUST_PROGRAMS." >&2; exit 2; }
+[ -n "${KEY_DIR:-}" ] || { echo "The existing test app needs its test KEY_DIR." >&2; exit 2; }
 
 temporary=${TMPDIR:-/tmp}
 work=$(mktemp -d "${temporary%/}/kuvo-try-update.XXXXXXXX")
@@ -90,7 +97,7 @@ for version in "$OLD" "$NEW"; do
         mkdir -p "$work/build-$version"
         ditto "$given" "$work/build-$version/Kuvo.app"
     else
-        APP_ID="$ID" VERSION="$version" OUT="$work/build-$version" FEED_URL="$FEED" UPDATE_PUBLIC_KEY="$PUBLIC" ./scripts/build-desktop-app.sh
+        RUST_PROGRAMS="$NEW_RUST_PROGRAMS" APP_ID="$ID" VERSION="$version" OUT="$work/build-$version" FEED_URL="$FEED" UPDATE_PUBLIC_KEY="$PUBLIC" ./scripts/build-desktop-app.sh
     fi
 done
 

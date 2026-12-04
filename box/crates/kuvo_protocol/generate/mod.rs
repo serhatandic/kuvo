@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 
 use crate::Answers;
@@ -65,7 +65,8 @@ pub fn routes(answers: Answers) -> Result<String, String> {
         modules.push_str("}\n");
     }
 
-    let mut output = String::from("// Generated from the TypeScript route export.\n");
+    generator.finish_aliases();
+    let mut output = String::from("// Generated from the Rust route schema.\n");
     writeln!(
         output,
         "#[allow(clippy::large_enum_variant, clippy::type_complexity)] pub mod types {{ {} }}",
@@ -98,11 +99,13 @@ struct Generator {
     names: Names,
     types: String,
     checks: String,
+    aliases: BTreeMap<String, String>,
 }
 
 impl Generator {
     fn intern(&mut self, shape: &Shape, hint: &str) -> usize {
         if let Some(id) = self.shapes.iter().position(|entry| entry.shape == *shape) {
+            self.remember_paths(shape, hint);
             return id;
         }
         let (ty, check) = self.generate(shape, hint);
@@ -117,6 +120,59 @@ impl Generator {
         )
         .unwrap();
         id
+    }
+
+    // Identical shapes share one definition so values can be passed between
+    // routes. Still publish a path name for each use, including nested types:
+    // if either route changes, the other path keeps its name.
+    fn remember_paths(&mut self, shape: &Shape, hint: &str) {
+        if let Some(entry) = self.shapes.iter().find(|entry| entry.shape == *shape)
+            && let Some(name) = entry.ty.strip_prefix("crate::routes::types::")
+            && name != hint
+        {
+            self.aliases.entry(hint.to_owned()).or_insert_with(|| name.to_owned());
+        }
+        match shape {
+            Shape::Compound(Compound::List(child) | Compound::Map(child)) => {
+                self.remember_paths(child.shape(), &format!("{hint}Item"));
+            }
+            Shape::Compound(Compound::Object(fields)) => {
+                for field in fields.0.iter() {
+                    self.remember_paths(field.shape.shape(), &format!("{hint}{}", pascal(&field.name)));
+                }
+            }
+            Shape::Compound(Compound::OneOf(choices)) => {
+                if let [first, second] = choices.as_ref()
+                    && let Some(non_null) = nullable(first.shape(), second.shape())
+                {
+                    self.remember_paths(non_null, hint);
+                } else if choices.iter().all(|choice| matches!(choice.shape(),
+                    Shape::Compound(Compound::Literal(Literal::String(_))))) {
+                    for choice in choices.iter() {
+                        if let Shape::Compound(Compound::Literal(Literal::String(word))) = choice.shape() {
+                            self.remember_paths(choice.shape(), &format!("{hint}Literal{}", pascal(word)));
+                        }
+                    }
+                } else {
+                    let mut variants = HashSet::new();
+                    for choice in choices.iter() {
+                        let variant = choice_name(choice, hint, &mut variants);
+                        self.remember_paths(choice.shape(), &format!("{hint}{variant}"));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn finish_aliases(&mut self) {
+        for (name, target) in &self.aliases {
+            // A concrete type at the same path takes precedence. Normalized
+            // field-name collisions are resolved by the concrete generator.
+            if !self.names.contains(name) && name != target {
+                writeln!(self.types, "pub type {name} = {target};").unwrap();
+            }
+        }
     }
 
     fn generate(&mut self, shape: &Shape, hint: &str) -> (String, String) {
@@ -223,16 +279,19 @@ impl Generator {
                     let id = self.intern(non_null, hint);
                     format!("crate::json::Nullable<{}>", self.shapes[id].ty)
                 } else if let Some(words) = words.filter(|words| !words.is_empty()) {
-                    for choice in choices.iter() {
-                        let id = self.intern(choice.shape(), hint);
+                    // The enum owns its field-path name. Its literals get names
+                    // derived from their wire values, never the enum's counter.
+                    let ty = self.words(hint, &words);
+                    for (choice, word) in choices.iter().zip(words) {
+                        let id = self.intern(choice.shape(), &format!("{hint}Literal{}", pascal(word)));
                         write!(ids, "crate::shape::Child::Static(&SHAPE_{id}),").unwrap();
                     }
-                    self.words(hint, &words)
+                    ty
                 } else {
                     let name = self.names.take(hint);
-                    let mut variants = Names::default();
+                    let mut variants = HashSet::new();
                     for choice in choices.iter() {
-                        let variant = variants.take(&variant_name(choice.shape()));
+                        let variant = choice_name(choice, hint, &mut variants);
                         let id = self.intern(choice.shape(), &format!("{name}{variant}"));
                         write!(ids, "crate::shape::Child::Static(&SHAPE_{id}),").unwrap();
                         let ty = &self.shapes[id].ty;
@@ -280,6 +339,13 @@ fn nullable<'a>(first: &'a Shape, second: &'a Shape) -> Option<&'a Shape> {
     } else {
         None
     }
+}
+
+fn choice_name(choice: &crate::shape::Child, hint: &str, used: &mut HashSet<String>) -> String {
+    let name = choice.label().map(str::to_owned).unwrap_or_else(|| variant_name(choice.shape()));
+    assert!(pascal(&name) == name && used.insert(name.clone()),
+        "Union {hint} has an ambiguous or invalid variant {name:?}; give its alternatives stable labels in the schema");
+    name
 }
 
 fn variant_name(shape: &Shape) -> String {

@@ -7,14 +7,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
-import { relayLeaseStandIn } from "../../box/bridge-tests/relay-lease-stand-in.js";
+import { relayLeaseStandIn } from "./stand-ins/relay-lease-stand-in.mjs";
 import { boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, until } from "./adapter.mjs";
 import { generateRelease } from "./compat/generate.mjs";
 import { runSync, tags, withTag } from "./compat/tagged.mjs";
 
 const runtime = process.env.KUVO_CONFORMANCE_ENGINE;
 const repo = fileURLToPath(new URL("../../", import.meta.url));
-const pin = readJSON(path.join(repo, "box/src/shared/engine-pin.json")).version;
+const pin = readJSON(path.join(repo, "box/resources/shared/engine-pin.json")).version;
 
 // beta.1's `RemoteEngineInstaller.script` runtime choice and `MachineBox.lastLine` command, from
 // its tagged source. (Its folders and `cd "$K/workspace"` are kept; its command environment
@@ -55,8 +55,8 @@ test("the released beta.1 MachineBox command runs through the installed engine a
     assert.equal(runSync(installedEngine, ["--version"], env, home).trim().replace(/^opencode v/, ""), pin);
     // Exactly the pack builder used by scripts/box-release.sh --rust-pack.
     const bunEnv = { ...env, KUVO_HOME: home, BUN_BE_BUN: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" };
-    runSync(installedEngine, [path.join(repo, "box/src/release/files.ts"), repo, "0.8.0", files,
-      windows ? "windows" : "unix", binary.file], bunEnv, home);
+    runSync(process.execPath, [path.join(repo, "scripts/rust-box-files.mjs"), repo, "0.8.0", files,
+      windows ? "windows" : "unix", binary.file], env, home);
     const shim = path.join(files, "bin/kuvo-link.js");
     const manifest = readJSON(path.join(files, "box.json"));
     assert.equal(manifest.launch, "rust");

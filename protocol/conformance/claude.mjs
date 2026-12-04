@@ -1,10 +1,11 @@
 // Keep the reference bridge and both resident binaries on the same private, local CLI fixture.
+import { releasedFixture } from "./released-pack.mjs";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { standInClaude } from "../../box/bridge-tests/claude-stand-in.js";
+import { standInClaude } from "./stand-ins/claude-stand-in.mjs";
 import assert from "node:assert/strict";
 import {
   boxBinary, boxCommand, isolatedEnv, launch, localRelay, privateHome, readJSON, request, scratch,
@@ -27,7 +28,8 @@ export function claudeEnvironment(binary, home, env, fixture) {
 export async function startClaudeBridge(binary, home, env, { engine } = {}) {
   if (!binary.typescript) return undefined;
   fs.rmSync(path.join(home, "run", "bridge.json"), { force: true });
-  const bundle = fileURLToPath(new URL("../../box/dist/kuvo-agents.js", import.meta.url));
+  const bundle = releasedFixture("kuvo-agents.js");
+  assert.ok(bundle, "Set KUVO_CONFORMANCE_BRIDGE to the stored release.");
   const bridge = launch(typescriptRuntime(), ["--config=/dev/null", "--no-env-file", bundle], {
     ...env, KUVO_HOME: home, KUVO_AGENTS_REMOTE: "1", KUVO_AGENTS_PORT: String(await freePort()),
     KUVO_AGENTS_HOME: path.join(home, "agents"), KUVO_AGENTS_PASSWORD: "fixture",

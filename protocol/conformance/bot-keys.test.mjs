@@ -10,7 +10,7 @@ import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
 
 const files = new URL("../../box/test/fixtures/routes/box/", import.meta.url);
-const words = new URL("../../box/src/shared/bot-words.json", import.meta.url);
+const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
 
 function bot(home, engine, id, name, settings) {
   const folder = path.join(home, "bots", id);

@@ -9,7 +9,7 @@ use kuvo_protocol::{
         GetKuvoComputersStatus200FleetUpdate as Summary,
         GetKuvoComputersStatus200FleetUpdatePhase as Phase,
         GetKuvoComputersStatus200FleetUpdateWaiting as Waiting,
-        GetKuvoComputersStatus200FleetUpdateStage2 as Stage, PostKuvoUpdateRetryStatus202 as Row,
+        GetKuvoComputersStatus200FleetUpdateStage as Stage, PostKuvoUpdateRetryStatus202 as Row,
         PostKuvoUpdateRetryStatus202ObjectState as State,
     },
 };

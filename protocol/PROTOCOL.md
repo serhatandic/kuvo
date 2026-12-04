@@ -1,12 +1,12 @@
 # Kuvo Link
 
-How boxes and clients talk. Every computer runs a box (`box/src`). Kuvo Code's desktop app
+How boxes and clients talk. Every computer runs a box (`box/crates`). Kuvo Code's desktop app
 (`gpui/kuvo_box`) reaches its own computer's box over loopback HTTP, and your other computers' boxes
 through the paired relay. SSH is used for setup and recovery, not app requests. Boxes talk to each
 other as peers, by end-to-end encrypted mail through the relay. Read [How Kuvo works](../docs/architecture/how-kuvo-works.md) first.
 
-**What's where.** Every route is documented in its definition in `box/src/shared/routes`: its
-feature, what it takes and answers, and a comment saying what it's for. `scripts/build-built.sh`
+**What's where.** The route schema and descriptions live in `box/crates/kuvo_protocol`: each route names its
+feature, what it takes and answers, and what it is for. `scripts/build-built.sh`
 writes them into `protocol/ROUTES.md`, a readable list kept out of git. This file holds only what a route can't say:
 the principles, the wire below the routes, and the few rules per area that a client must know.
 Add a rule here only when the route can't say it, and keep it to a few lines. Shared test vectors
@@ -117,7 +117,7 @@ shown (each view keeps its last state), and a read that failed because the link 
   query value is percent-decoded once and encoded again (RFC 3986), and empty parts are dropped.
   The box answers `403` for a fragment, a space at either end, a bad escape, a backslash or control
   character, `%2F` inside a part, a `.` or `..` part, or `..` in a query value.
-- **Shapes.** Every answer from a box's own routes matches its shape in `box/src/shared/routes`: only the named
+- **Shapes.** Every answer from a box's own routes matches its shape in the Rust protocol schema: only the named
   fields, and a nullable field sent as `null`, never left out. A refusal is JSON (`{message}`, or
   `{}`), never an empty body. A `kuvo/…` route the box doesn't have answers `404 {}`.
 - `api/…` goes to the engine, and `kuvo/agents/…` to the coding agents' bridge, on the same paths
@@ -253,9 +253,7 @@ Computers in a setup update one after another, and a box meets clients and peers
   for a machine's settings routes until its settings are its own.
 - Peer mail is gated by the peer's features too (`work-queue.forward`, `bots.held` and others). Such
   mail waits until the peer's list names the feature.
-- The lists are `FEATURES` in `box/src/shared/features.ts` (every box), and `MACHINE_FEATURES` and
-  `MAC_FEATURES` in `shared/routes/mac.ts`; while TypeScript is frozen, new Rust-only names
-  go in `box/crates/kuvo_protocol/FEATURES` and extend the generated info shape. Every route
+- The list is `box/crates/kuvo_protocol/FEATURES`; it supplies the generated info shape. Every route
   names one. Add a name on a line of its own, in `LC_ALL=C sort` order. Git merges the file by union, so change nothing but names. `kuvo/info`,
   `api/…` and sockets are always there.
 
@@ -1137,8 +1135,8 @@ closes the socket.
 What a box does only for released Kuvo Code Macs, 0.5 to 0.7.2 and 0.8.0-beta.1, which still
 connect to machines; the 0.7.2 → 0.8 update path depends on it. Each item is marked in the code
 `COMPAT(<version> <item>)`: `scripts/compat.sh` lists the code, `protocol/compat-kinds.txt` says what
-each item is kept for, and `box/bridge-tests/compat.test.js` holds the code's markers to the list
-below. An item goes as its kind says: on the user's word once no such Mac connects, or once what it
+each item is kept for. `scripts/test_compat_markers.mjs` checks the native code's markers; the native
+compatibility tests use captured fixtures and released packs. An item goes as its kind says: on the user's word once no such Mac connects, or once what it
 takes in has been taken in.
 
 **Kuvo Code 0.5 to 0.7.2** (the box notes such a Mac in `run/attached`):

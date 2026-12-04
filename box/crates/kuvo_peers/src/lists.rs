@@ -23,8 +23,8 @@ use crate::{
 pub type Computer = GetKuvoSetupOutputsStatus200PendingComputersItem;
 pub type Facts = GetKuvoSessionsListStatus200SessionsItem;
 pub type ProjectFacts = GetKuvoSessionsListStatus200ProjectsItem;
-pub type Kind = GetKuvoSessionsListStatus200SessionsItemKind4;
-pub type SessionAction = GetKuvoSessionsListStatus200ProjectsItemOnActionsItem2;
+pub type Kind = GetKuvoSessionsListStatus200SessionsItemKind;
+pub type SessionAction = GetKuvoSessionsListStatus200ProjectsItemOnActionsItem;
 pub type RowComputer = GetKuvoSessionsListStatus200ProjectsItemOn;
 pub type Ask = GetKuvoSessionsListStatus200NeedsYouItemAsks;
 pub type Queue = GetKuvoSessionsQueuesEventsStatus200QueuesItem;
@@ -75,7 +75,7 @@ pub struct Waiting {
 pub struct Queued {
     pub session: String,
     pub queue: Queue,
-    pub actions: Vec<GetKuvoSetupQueuesEventsStatus200QueuesItemActionsItem4>,
+    pub actions: Vec<GetKuvoSetupQueuesEventsStatus200QueuesItemActionsItem>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -584,7 +584,7 @@ pub(crate) fn record(id: &str) -> (RecordScope, String) {
 
 fn default_ask() -> Ask {
     Ask {
-        kind: GetKuvoSessionsListStatus200NeedsYouItemAsksKind3::Other,
+        kind: GetKuvoSessionsListStatus200NeedsYouItemAsksKind::Other,
         summary: "waits on you".into(),
     }
 }

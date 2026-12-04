@@ -42,7 +42,7 @@ test("a live group hears from Claude Code on Haiku and Codex on GPT-6-Luna",{tim
     const env={...base,CLAUDE_CONFIG_DIR:claudeConfig,CODEX_HOME:codexConfig,KUVO_TEST_PATH_ONLY:"1",KUVO_SANDBOX:"off",PATH:[bin,"/usr/bin:/bin"].join(path.delimiter)};
     write(path.join(home,"folder-version.json"),'{"version":23}\n');
     write(path.join(home,"box","opencode.json"),"{}\n");
-    write(path.join(home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/src/shared/bot-words.json",import.meta.url)));
+    write(path.join(home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
     for(const [bot,name,providerID,id,seed] of [
       ["bot_ada","Ada","claude-code","haiku",seedSession],
       ["bot_ben","Ben","codex-cli","gpt-6-luna",seedCodexSession],

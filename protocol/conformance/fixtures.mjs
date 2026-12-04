@@ -9,8 +9,8 @@ import { askFirst, headers } from "./claude.mjs";
 import { git, sessionOf } from "./engine.mjs";
 
 const files = new URL("../../box/test/fixtures/routes/box/", import.meta.url);
-const words = new URL("../../box/src/shared/bot-words.json", import.meta.url);
-const wake = new URL("../../box/src/keeper/kuvo-wake", import.meta.url);
+const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
+const wake = new URL("../../box/resources/keeper/kuvo-wake", import.meta.url);
 
 export function seed(home, root, mac, engine) {
   write(path.join(home, "folder-version.json"), '{"version":23}\n');

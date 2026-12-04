@@ -305,7 +305,7 @@ async function watchParts(pair, inspect) {
   });
 }
 
-test("a multi-megabyte conversation page arrives whole with the same output as its local read", { timeout: 120000 }, async t => {
+test("a multi-megabyte conversation page arrives whole with the same output as its local read", { timeout: 120000, skip: !hasWire() && "Provide the stored release wire fixture" }, async t => {
   const output = "A long command output: ü字\n".repeat(130000);
   const pair = await conversationPair(t, { messages: [{ id: "msg_big", type: "assistant",
     time: { created: 1, completed: 2 }, content: [{ id: "part_big", type: "tool", name: "shell",
@@ -345,7 +345,7 @@ test("the other computer reads the owning computer's plain tool words", { timeou
   assert.deepEqual(far.json.data[0].content.map(part => [part.name, part.title, part.doing]), calls);
 });
 
-test("a saved Codex conversation with large tool outputs opens on another computer", { timeout: 120000 }, async t => {
+test("a saved Codex conversation with large tool outputs opens on another computer", { timeout: 120000, skip: !hasWire() && "Provide the stored release wire fixture" }, async t => {
   // Mostly repetitive logs, plus distinct lines which don't fit in one compressed block.
   const output = "Saved command output: ü字\n".repeat(100000) + Array.from({ length: 1500 }, (_, index) =>
     createHash("sha256").update(String(index)).digest("hex") + "\n").join("");
@@ -429,7 +429,7 @@ test("a long conversation on another computer opens at its newest page, its hist
 });
 
 test("a missing conversation chunk fails the reply and keeps the previous complete page", {
-  timeout: 120000, skip: boxBinary().typescript && "The frozen reference ends a broken stream as a successful reply",
+  timeout: 120000, skip: !hasWire() ? "Provide the stored release wire fixture" : boxBinary().typescript && "The frozen reference ends a broken stream as a successful reply",
 }, async t => {
   const pair = await conversationPair(t);
   await livePage(pair.read);
@@ -460,7 +460,7 @@ test("a missing conversation chunk fails the reply and keeps the previous comple
 });
 
 test("an owner whose conversation event source breaks reports failure, not end", {
-  timeout: 120000, skip: boxBinary().typescript && "The frozen reference sends end after an owner abort",
+  timeout: 120000, skip: !hasWire() ? "Provide the stored release wire fixture" : boxBinary().typescript && "The frozen reference sends end after an owner abort",
 }, async t => {
   const pair = await conversationPair(t);
   await livePage(pair.read);

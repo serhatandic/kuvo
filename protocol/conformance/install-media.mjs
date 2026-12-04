@@ -93,7 +93,7 @@ export async function linuxInstallMedia(t, binary, root, key, beforeStart = "", 
   const tree = path.join(media, "files");
   const version = "0.8.0";
   const pin = "2.2.6";
-  const starter = fs.readFileSync(new URL("../../box/src/keeper/kuvo-start", import.meta.url), "utf8")
+  const starter = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8")
     .replaceAll("@ENGINE@", pin).replace("#!/bin/sh\n", `#!/bin/sh\n${beforeStart}`);
   const payload = {
     "bin/box-version": Buffer.from(version + "\n"),
@@ -113,7 +113,7 @@ export async function linuxInstallMedia(t, binary, root, key, beforeStart = "", 
   const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
   write(path.join(media, "boxes.json"), encode(envelope({ kuvo: "box/1", version, engine: pin, launch: "rust", spreads: true,
     pack, packs: { [target]: pack }, linux: { [arch]: feed.build } }, key)));
-  fs.copyFileSync(new URL("../../box/src/install/kuvo-install", import.meta.url), path.join(media, "kuvo-install"));
+  fs.copyFileSync(new URL("../../box/resources/install/kuvo-install", import.meta.url), path.join(media, "kuvo-install"));
   fs.copyFileSync(binary.file, path.join(media, "kuvo-install-bin"));
   return { media, tree, version, pack, bytes, feed };
 }

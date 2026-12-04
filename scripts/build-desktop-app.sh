@@ -35,7 +35,7 @@
 #               kuvo-starter.exe and libunwind.dll), for all five targets: the release built here is
 #               then the Rust one, as scripts/rust-release.sh prepares it, carried whole in the app
 #               (a box given the app's folder takes the pack for its target from beside boxes.json):
-#               the TypeScript compatibility pack, each target's pack (scripts/box-release.sh
+#               the primary native pack, each target's pack (scripts/box-release.sh
 #               --rust-pack) and boxes.json naming them all (scripts/sign-box.mjs), at BOX_URL's
 #               folder; and beside kuvo-install the Mac's program it hands making and moving to
 #               (kuvo-install-bin, the Apple silicon kuvo-box), which stages the Mac's pack as an
@@ -67,7 +67,7 @@ if [ -n "${BOX_RELEASE:-}" ] || [ "${FEED:-}" = 1 ]; then
     echo "Prepacked and public-feed builds are retired; use scripts/private-feed.sh for releases." >&2
     exit 2
 fi
-# The box releases' key, out of the environment at once: only scripts/box-release.sh is given it,
+# The box releases' key, out of the environment at once: only scripts/sign-box.mjs is given it,
 # never cargo, the helper's build or anything else this runs.
 BOX_SIGNING_KEY="${KUVO_BOX_SIGNING_KEY:-}"
 unset KUVO_BOX_SIGNING_KEY
@@ -124,6 +124,7 @@ fi
 FEED_URL="${FEED_URL:-}"
 UPDATE_PUBLIC_KEY="${UPDATE_PUBLIC_KEY:-}"
 RUST_TARGETS="aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm"
+[ -n "${RUST_PROGRAMS:-}" ] || { echo "Provide RUST_PROGRAMS from scripts/rust-release.sh." >&2; exit 2; }
 if [ -n "${RUST_PROGRAMS:-}" ]; then
     RUST_PROGRAMS=$(cd "$RUST_PROGRAMS" && pwd -P)
     for target in $RUST_TARGETS; do
@@ -161,9 +162,6 @@ NEW="$APP.new"
 trap 'rm -rf "$work" "$NEW"' EXIT
 # (Nor an earlier build's zip of this version, to be carried in this one's place.)
 rm -rf "$NEW" "$OUT/Kuvo-$VERSION.zip"
-
-# Generate the box's bundles and vectors before compiling the app.
-./scripts/build-built.sh
 
 # Snapshot the versioned executable while still holding the Rust slot, before another build
 # can replace it. Ask Cargo where it built, including when the caller sets a target directory.
@@ -256,32 +254,32 @@ if [ -z "$BOX_SIGNING_KEY" ]; then
     BOX_SIGNING_KEY=$("$NODE" -e 'process.stdout.write(require("node:crypto").generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }))')
     echo "No KUVO_BOX_SIGNING_KEY: the box's release is signed with a key made for this build, which no box trusts for an update."
 fi
-env -u BOX_SOURCES KUVO_BOX_SIGNING_KEY="$BOX_SIGNING_KEY" NODE="$NODE" ./scripts/box-release.sh "$VERSION" "$BOX_URL" "$RELEASE_DIR" "$work/helper/Kuvo Helper.app"
-if [ -n "${RUST_PROGRAMS:-}" ]; then
-    # The Rust release, as scripts/rust-release.sh prepares it: each target's pack beside the
-    # compatibility pack, at the same folder's address, and boxes.json signed again naming them.
-    set --
-    for target in $RUST_TARGETS; do
-        case "$target" in *-windows-*) program=kuvo-box.exe ;; *) program=kuvo-box ;; esac
-        case "$target" in *-apple-darwin) bundle="$work/helper/Kuvo Helper.app" ;; *) bundle="" ;; esac
-        env -u BOX_SOURCES NODE="$NODE" ./scripts/box-release.sh --rust-pack "$target" \
-            "$RUST_PROGRAMS/rust-program-$target/$program" "$VERSION" "$work/rust-$target" ${bundle:+"$bundle"}
-        cp "$work/rust-$target/box-$VERSION-$target.tar.gz" "$RELEASE_DIR/"
-        [ "$target" != aarch64-apple-darwin ] || cp "$work/rust-$target/kuvo-install-bin" "$RELEASE_DIR/"
-        set -- "$@" --target "$target" "$RELEASE_DIR/box-$VERSION-$target.tar.gz" "${BOX_URL%/*}/box-$VERSION-$target.tar.gz"
+mkdir "$RELEASE_DIR"
+# One native release from staged programs, with all five target packs and
+# the stored signed bridge. The primary archive is the Apple silicon target.
+set --
+for target in $RUST_TARGETS; do
+    case "$target" in *-windows-*) program=kuvo-box.exe ;; *) program=kuvo-box ;; esac
+    case "$target" in *-apple-darwin) bundle="$work/helper/Kuvo Helper.app" ;; *) bundle="" ;; esac
+    NODE="$NODE" ./scripts/box-release.sh --rust-pack "$target" \
+        "$RUST_PROGRAMS/rust-program-$target/$program" "$VERSION" "$work/rust-$target" ${bundle:+"$bundle"}
+    cp "$work/rust-$target/box-$VERSION-$target.tar.gz" "$RELEASE_DIR/"
+    if [ "$target" = aarch64-apple-darwin ]; then
+        cp "$work/rust-$target/kuvo-install-bin" "$work/rust-$target/kuvo-install" "$RELEASE_DIR/"
+        cp "$RELEASE_DIR/box-$VERSION-$target.tar.gz" "$RELEASE_DIR/box-$VERSION.tar.gz"
+    fi
+done
+if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
+    set -- "$@" --bridge "$TYPESCRIPT_BRIDGE/boxes.json"
+fi
+KUVO_BOX_SIGNING_KEY="$BOX_SIGNING_KEY" "$NODE" scripts/sign-box.mjs "$VERSION" "$RELEASE_DIR/box-$VERSION.tar.gz" "$BOX_URL" \
+    --rust-packs "$@" >"$work/boxes.json"
+mv "$work/boxes.json" "$RELEASE_DIR/boxes.json"
+if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
+    for name in $(named_packs "$RELEASE_DIR/boxes.json"); do
+        [ -f "$RELEASE_DIR/$name" ] || cp -p "$TYPESCRIPT_BRIDGE/$name" "$RELEASE_DIR/" ||
+            { echo "TYPESCRIPT_BRIDGE has no $name, its pack." >&2; exit 2; }
     done
-    if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
-        set -- "$@" --bridge "$TYPESCRIPT_BRIDGE/boxes.json"
-    fi
-    KUVO_BOX_SIGNING_KEY="$BOX_SIGNING_KEY" "$NODE" scripts/sign-box.mjs "$VERSION" "$RELEASE_DIR/box-$VERSION.tar.gz" "$BOX_URL" \
-        "$work/rust-aarch64-apple-darwin/box.json" "$@" >"$work/boxes.json"
-    mv "$work/boxes.json" "$RELEASE_DIR/boxes.json"
-    if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
-        for name in $(named_packs "$RELEASE_DIR/boxes.json"); do
-            [ -f "$RELEASE_DIR/$name" ] || cp -p "$TYPESCRIPT_BRIDGE/$name" "$RELEASE_DIR/" ||
-                { echo "TYPESCRIPT_BRIDGE has no $name, its pack." >&2; exit 2; }
-        done
-    fi
 fi
 
 # Signed inside out: Sparkle's programs and the framework, kuvo-keys (as Kuvo Code itself to the

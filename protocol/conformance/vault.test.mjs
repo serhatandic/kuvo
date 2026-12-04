@@ -569,7 +569,7 @@ export BUN_BE_BUN=1 BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
 exec ${quote(typescriptRuntime())} --config=/dev/null --no-env-file ${quote(binary.file)} "$@"
 `, { mode: 0o700 });
   } else {
-    write(starter, helperFixtureKeeper(fs.readFileSync(new URL("../../box/src/keeper/kuvo-start", import.meta.url), "utf8")), { mode: 0o700 });
+    write(starter, helperFixtureKeeper(fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8")), { mode: 0o700 });
     fs.copyFileSync(binary.file, path.join(home, "bin/kuvo-box"));
     write(path.join(home, "box.json"), '{"launch":"rust"}\n');
     write(path.join(home, "run/helper-fixture.env"), "KUVO_TEST_RELAY=ws://127.0.0.1:9\nKUVO_TEST_NO_PEERS=1\nKUVO_SANDBOX=off\n", { mode: 0o600 });

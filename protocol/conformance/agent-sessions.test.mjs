@@ -240,13 +240,7 @@ test("the current beta's coding-agent conversation, its waiting message and acco
   { timeout: 90000 }, async t => {
     const golden = scratch();
     t.after(() => rmSync(golden, { recursive: true, force: true }));
-    let source;
-    try {
-      source = generateCurrent(path.join(golden, "current")).home;
-    } catch (error) {
-      t.skip("The golden home is written by the TypeScript reference bundle with Bun: " + error.message);
-      return;
-    }
+    const source = generateCurrent(path.join(golden, "current")).home;
     const trace = process.env.KUVO_CONFORMANCE_AGENT_GOLDEN;
     const id = "ses_golden";
     const app = { "x-kuvo-from": "app" };
