@@ -226,7 +226,7 @@ impl Store {
         {
             return Ok(all.clone());
         }
-        for file in files {
+        for file in super::storage::owner_paths(files)? {
             let Some(owner) = file
                 .file_stem()
                 .and_then(|name| name.to_str())
@@ -546,6 +546,8 @@ impl Item {
     }
 }
 
+pub(super) fn valid_item(value: &Value) -> bool { Item::identity(value).is_some() }
+
 pub(super) fn positive_integer(value: &Value) -> Option<f64> {
     value
         .as_f64()
@@ -628,27 +630,7 @@ pub(super) fn queue_files_checked(folder: &Path) -> io::Result<Vec<PathBuf>> {
 /// An owner document is authoritative. Malformed and temporarily unreadable
 /// files both stay in place; neither constitutes permission to start an empty queue.
 pub(super) fn read_owner_fields(path: &Path, owner: &str) -> Result<Option<Fields>, Error> {
-    let bad = || Error::Migration(format!(
-        "{owner}'s Work Queue file can't be read, so nothing was changed. Its bytes are kept at {}; restore the file before trying again.",
-        path.display()
-    ));
-    let bytes = files::read(path).map_err(|_| Error::Migration(format!(
-        "{owner}'s Work Queue file can't be read just now, so nothing was changed: try again."
-    )))?;
-    let Some(bytes) = bytes else {
-        return Ok(None);
-    };
-    let value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
-    match QUEUE.decode(value) {
-        Ok(record)
-            if record.fields.get("items").and_then(Value::as_array)
-                .is_some_and(|items| items.iter().all(|item| Item::identity(item).is_some())) =>
-        {
-            Ok(Some(record.fields))
-        }
-        Err(error @ format::Error::Unsupported { .. }) => Err(error.into()),
-        _ => Err(bad()),
-    }
+    super::storage::read_owner(path, owner)
 }
 
 pub(super) fn read(path: &Path, schema: ObjectFormat) -> Result<Option<Fields>, Error> {

@@ -99,19 +99,27 @@ async fn queue_count(folder: &Path, list: Option<&Snapshot>) -> usize {
             .file_name()
             .to_str()
             .and_then(|name| name.strip_suffix(".json"))
-            .is_some_and(queue_owner)
+            .is_some_and(|name| queue_owner(name.split_once('~').map_or(name, |(owner, _)| owner)))
         {
             paths.push(file.path());
         }
     }
     paths.sort();
+    let mut split = std::collections::HashSet::new();
     for path in paths {
-        let Ok(bytes) = tokio::fs::read(path).await else {
+        let Ok(bytes) = tokio::fs::read(&path).await else {
             continue;
         };
         let Ok(stored) = serde_json::from_slice::<Value>(&bytes) else {
             continue;
         };
+        let Some(name) = path.file_stem().and_then(|name| name.to_str()) else { continue };
+        if let Some((owner, _)) = name.split_once('~') {
+            if !split.contains(owner) { continue; }
+        } else if stored["formatVersion"] == 2 {
+            split.insert(name.to_owned());
+            continue;
+        }
         let rows = stored["items"].as_array().into_iter().flatten();
         let mut seen = std::collections::BTreeSet::new();
         for item in rows.filter_map(|row| serde_json::from_value::<Item>(row.clone()).ok()) {
@@ -295,4 +303,31 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
             }))
         }
     });
+}
+
+#[cfg(test)]
+mod queue_storage_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn waiting_count_reads_only_committed_item_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path();
+        let put = |name: &str, value: Value| {
+            std::fs::write(path.join(name), serde_json::to_vec(&value).unwrap()).unwrap();
+        };
+        let id = "wqi_00000000000000000001";
+        let item = json!({"id":id,"title":"Waiting","status":"needs-you"});
+        let shard = format!("usr_you~{}.json", hex::encode(id));
+        put("usr_you.json", json!({"formatVersion":1,"owner":"usr_you","items":[item]}));
+        // A migration that was cut before the header commit leaves a stale
+        // staged item file. The legacy file remains the truth.
+        put(&shard, json!({"formatVersion":1,"owner":"usr_you","items":[{"id":id,"title":"Done","status":"done"}]}));
+        assert_eq!(queue_count(path, None).await, 1);
+        put("usr_you.json", json!({"formatVersion":2,"owner":"usr_you"}));
+        assert_eq!(queue_count(path, None).await, 0);
+        put(&shard, json!({"formatVersion":1,"owner":"usr_you","items":[item]}));
+        assert_eq!(queue_count(path, None).await, 1);
+    }
 }

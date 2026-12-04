@@ -149,8 +149,7 @@ impl Compaction {
             }
             if changed {
                 if document.items.is_empty() {
-                    files::remove_file_synced(&document.path)
-                        .map_err(Error::from)
+                    storage::remove_owner(&document.path, owner)
                         .map_err(storage_refusal)?;
                 } else {
                     document.save(&writer.store).map_err(storage_refusal)?;
