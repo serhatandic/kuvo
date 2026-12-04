@@ -27,6 +27,8 @@ enum Change {
     Remove,
     #[cfg(target_os = "linux")]
     Install,
+    #[cfg(any(target_os = "linux", test))]
+    Rescue,
 }
 
 /// A scratch home can use a local stand-in. The real crontab belongs only to
@@ -38,6 +40,11 @@ pub fn uninstall(home: &Home, check: bool) -> io::Result<Option<bool>> {
 #[cfg(target_os = "linux")]
 pub fn install(home: &Home) -> io::Result<Option<bool>> {
     edit(home, Change::Install)
+}
+
+#[cfg(target_os = "linux")]
+pub fn install_rescue(home: &Home) -> io::Result<Option<bool>> {
+    edit(home, Change::Rescue)
 }
 
 fn edit(home: &Home, change: Change) -> io::Result<Option<bool>> {
@@ -65,6 +72,11 @@ fn edit(home: &Home, change: Change) -> io::Result<Option<bool>> {
     let Some(executable) = executable else {
         return Ok(None);
     };
+    let _writer = if matches!(change, Change::Check) {
+        None
+    } else {
+        Some(crate::rescue::wait_lock(&home.run().join(".crontab.lock"))?)
+    };
     env.insert("LC_ALL".into(), "C".into());
     let mut task = Spawn::new(executable, env);
     task.cwd = Some(profile);
@@ -82,41 +94,61 @@ fn edit(home: &Home, change: Change) -> io::Result<Option<bool>> {
         }
         listed.stdout.clear();
     }
-    let mut kept = Vec::with_capacity(listed.stdout.len());
-    let mut found = false;
     #[cfg(target_os = "linux")]
-    let desired = if crate::shell_keeper(&home.bin())
-        .file_name()
-        .is_some_and(|name| name == ".kuvo-start-keeper")
-    {
-        SAVED_START
-    } else {
-        START
-    };
-    #[cfg(target_os = "linux")]
-    let mut current = false;
-    for line in listed.stdout.split_inclusive(|byte| *byte == b'\n') {
-        if line.windows(TAG.len()).any(|part| part == TAG) {
-            found = true;
-            #[cfg(target_os = "linux")]
+    let desired = match change {
+        Change::Install => {
+            if crate::shell_keeper(&home.bin())
+                .file_name()
+                .is_some_and(|name| name == ".kuvo-start-keeper")
             {
-                current |= line == desired;
+                SAVED_START.to_vec()
+            } else {
+                START.to_vec()
             }
+        }
+        Change::Rescue => crate::rescue::cron_lines(),
+        _ => Vec::new(),
+    };
+    #[cfg(not(target_os = "linux"))]
+    let desired = Vec::new();
+    let (found, kept) = rewrite(&listed.stdout, &change, &desired);
+    if !matches!(change, Change::Check) && kept != listed.stdout {
+        write_table(&mut task, kept, "update its lines in")?;
+    }
+    Ok(Some(found))
+}
+
+fn rewrite(table: &[u8], change: &Change, desired: &[u8]) -> (bool, Vec<u8>) {
+    let mut kept = Vec::with_capacity(table.len());
+    let mut found = false;
+    let mut owned = Vec::new();
+    for line in table.split_inclusive(|byte| *byte == b'\n') {
+        let legacy = line.windows(TAG.len()).any(|part| part == TAG);
+        let rescue = line
+            .windows(crate::rescue::CRON_TAG.len())
+            .any(|part| part == crate::rescue::CRON_TAG);
+        let remove = match change {
+            Change::Check | Change::Remove => legacy || rescue,
+            #[cfg(target_os = "linux")]
+            Change::Install => legacy,
+            #[cfg(any(target_os = "linux", test))]
+            Change::Rescue => rescue,
+        };
+        if remove {
+            owned.extend_from_slice(line);
+            found = true;
         } else {
             kept.extend_from_slice(line);
         }
     }
-    match change {
-        Change::Remove if found => write_table(&mut task, kept, "remove its line in")?,
-        #[cfg(target_os = "linux")]
-        Change::Install if !current => {
-            end_line(&mut kept);
-            kept.extend_from_slice(desired);
-            write_table(&mut task, kept, "add its line to")?;
-        }
-        _ => {}
+    if matches!(change, Change::Check) || (found && owned == desired) {
+        return (found, table.to_vec());
     }
-    Ok(Some(found))
+    if !desired.is_empty() {
+        end_line(&mut kept);
+        kept.extend_from_slice(desired);
+    }
+    (found, kept)
 }
 
 fn end_line(table: &mut Vec<u8>) {
@@ -185,5 +217,31 @@ fn reader(pipe: impl Read) -> impl FnOnce() -> io::Result<Vec<u8>> {
             return Err(io::Error::other("The account's crontab is too large."));
         }
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod rescue_tests {
+    use super::*;
+
+    #[test]
+    fn rescue_cron_is_repaired_without_duplicating_or_removing_other_jobs() {
+        let old = b"0 1 * * * backup\n@reboot sh old # kuvo-code: starts its engine again after a restart\n*/1 * * * * outdated # kuvo-code: rescue keeper\n";
+        let desired = crate::rescue::cron_lines();
+        let (_, installed) = rewrite(old, &Change::Rescue, &desired);
+        let expected = [b"0 1 * * * backup\n@reboot sh old # kuvo-code: starts its engine again after a restart\n".as_slice(), desired.as_slice()].concat();
+        assert_eq!(installed, expected);
+        assert_eq!(
+            rewrite(&installed, &Change::Rescue, &desired),
+            (true, installed.clone())
+        );
+        assert_eq!(
+            rewrite(&installed, &Change::Check, &[]),
+            (true, installed.clone())
+        );
+        assert_eq!(
+            rewrite(&installed, &Change::Remove, &[]),
+            (true, b"0 1 * * * backup\n".to_vec())
+        );
     }
 }

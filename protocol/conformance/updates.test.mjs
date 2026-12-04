@@ -1,6 +1,6 @@
 // The update command admits only signed manifests and checks the selected pack before staging.
 // Each scenario uses freshly generated test signing keys and isolated local packs.
-import { releasedFixture } from "./released-pack.mjs";
+import { releasedFixture, releasedPack } from "./released-pack.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, createHmac, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
@@ -16,21 +16,24 @@ import { gzipSync } from "node:zlib";
 
 import { boxBinary, boxCommand, helperFixtureKeeper, isolatedEnv, launch, localRelay, openLine, readJSON, relayAddress, request, scratch, startBox, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { askFirst, canUse, claudeEnvironment, headers, heldClaude, holderRecords, result, seedSession, stopFixtureHolders, stopPids, transcript } from "./claude.mjs";
+import { askFirst, canUse, claudeEnvironment, headers, heldClaude, holderRecords, result, seedSession, settingsEngine, startClaudeBridge, stopFixtureHolders, stopPids, transcript } from "./claude.mjs";
+import { agentsOn } from "./acp.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { seedCodexSession, standInCodex } from "./codex.mjs";
 import { seedLongOutputHistory } from "./output-history.mjs";
 import { sessionOf } from "./engine.mjs";
 import "./update-helper.mjs";
-import { digest, encode, engineFeed, envelope, keypair, linuxInstallMedia, target, targets } from "./install-media.mjs";
+import { digest, encode, engineFeed, envelope as signEnvelope, keypair, linuxInstallMedia, target, targets } from "./install-media.mjs";
 import { onWsl, windowsSide, wslSession } from "./wsl-side.mjs";
+
+const envelope = (body, key, claimed) => signEnvelope(
+  body.launch === "rust" && body.switchAt === undefined
+    ? { ...body, switchAt: new Date(0).toISOString() } : body, key, claimed);
 
 const { peerTransferMs, keeperTrialMs } = readJSON(new URL("../../box/resources/shared/fleet-timing.json", import.meta.url));
 const releaseReturnMs = peerTransferMs + keeperTrialMs;
 const firstPreparationMs = 90_000;
 const leaseElectionMs = 30_000;
-const failoverTestMs = firstPreparationMs + leaseElectionMs + keeperTrialMs + releaseReturnMs;
-const bridgeTestMs = firstPreparationMs + 2 * keeperTrialMs + 2 * releaseReturnMs;
 
 
 function privateWindowsHome(home) {
@@ -52,7 +55,7 @@ function privateWindowsHome(home) {
 function box(t) {
   const binary = boxBinary();
   const root = scratch();
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const env = isolatedEnv(root);
   const home = path.join(env.HOME, "update-home");
   const release = path.join(root, "release");
@@ -78,6 +81,26 @@ function box(t) {
   }
   return { binary, home, release, key, body, update, env: { ...env, KUVO_HOME: home } };
 }
+
+test("publishing signs one switch time fifteen minutes after publication without changing packs", t => {
+  const { release, key, body } = box(t);
+  const signed = signEnvelope({ ...body, released: "2020-01-01T00:00:00Z" }, key);
+  const file = path.join(release, "boxes.json");
+  write(file, encode(signed));
+  const started = Date.now();
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL("../../scripts/sign-box.mjs", import.meta.url)), "--schedule", file], {
+    env: { ...isolatedEnv(release), KUVO_BOX_SIGNING_KEY: key.privateKey.export({ type: "pkcs8", format: "pem" }) },
+    encoding: "utf8", timeout: 15000,
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const published = JSON.parse(run.stdout);
+  const manifest = JSON.parse(Buffer.from(published.manifest, "base64"));
+  assert.equal(published.key, key.key);
+  assert.equal(published.signature, signEnvelope(manifest, key).signature);
+  assert.deepEqual(manifest.pack, body.pack);
+  assert.ok(Date.parse(manifest.released) >= started && Date.parse(manifest.released) <= Date.now());
+  assert.equal(Date.parse(manifest.switchAt) - Date.parse(manifest.released), 15 * 60_000);
+});
 
 test("an update from a stranger or with a changed signature cannot stage code", t => {
   const { home, key, body, update } = box(t);
@@ -412,7 +435,19 @@ for (const keeper of ["helper", "shell", "rust"]) {
     { timeout: releaseReturnMs + firstPreparationMs }, t => heldAcrossSwitch(t, keeper));
 }
 
-async function heldAcrossSwitch(t, keeper) {
+test("a signed shell-kept release with changed engine plugin files still switches and keeps a held turn", {
+  timeout: releaseReturnMs + firstPreparationMs,
+}, t => heldAcrossSwitch(t, "shell", undefined, true));
+
+test("released beta.57 updates itself from the signed feed with a held turn and saved work", {
+  timeout: releaseReturnMs + firstPreparationMs,
+}, t => {
+  const predecessor = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+  if (!predecessor) return t.skip("Supply the stored beta.57 executable.");
+  return heldAcrossSwitch(t, "rust", predecessor);
+});
+
+async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false) {
   const binary = boxBinary();
   if (binary.typescript || process.platform !== "darwin") return t.skip("A signed switch of the native box, with the Mac's engine build.");
   const { computer, relay } = await bench(t);
@@ -421,32 +456,44 @@ async function heldAcrossSwitch(t, keeper) {
   fs.renameSync(here.home, home);
   const run = path.join(home, "run");
   if (keeper === "helper") write(path.join(home, "box/kind"), "mac\n");
-  const current = "0.8.0", next = "0.8.1", engineVersion = "2.2.6";
+  const current = predecessor ? "0.8.0-beta.57" : "0.8.0", next = "0.8.1", engineVersion = "2.2.6";
   const selected = `versions/${current}-222222222222/bin`;
   const native = fs.readFileSync(binary.file);
   const starter = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", engineVersion);
   const setsid = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-setsid", import.meta.url));
-  const writeTree = (folder, version) => {
-    const files = { "bin/kuvo-box": native, "bin/box-version": Buffer.from(version + "\n"), "bin/kuvo-start": starter, "bin/kuvo-setsid": setsid };
+  const writeTree = (folder, version, program = native) => {
+    const files = { "bin/kuvo-box": program,
+      "bin/bot-words.json": fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url)), "bin/box-version": Buffer.from(version + "\n"), "bin/kuvo-start": starter, "bin/kuvo-setsid": setsid };
+    if (version === next && changedPlugin) files["config/opencode/plugins/rehearsal.js"] = Buffer.from("// updated compatibility plugin\n");
+    if (version === next && process.env.KUVO_CONFORMANCE_KEEPER_BIN)
+      files["bin/kuvo-keeper"] = fs.readFileSync(process.env.KUVO_CONFORMANCE_KEEPER_BIN);
     for (const [name, bytes] of Object.entries(files)) write(path.join(folder, name), bytes, { mode: 0o700 });
     fs.mkdirSync(path.join(folder, "bin/opencode-plugins"), { recursive: true });
     write(path.join(folder, "box.json"), encode({ kuvo: "box/1", version, launch: "rust", engine: engineVersion,
       files: Object.fromEntries(Object.entries(files).map(([file, bytes]) => [file, digest(bytes)])) }));
   };
-  writeTree(path.join(home, path.dirname(selected)), current);
-  if (keeper === "rust") write(path.join(home, "active-release"), selected + "\n");
+  writeTree(path.join(home, path.dirname(selected)), current, predecessor ? fs.readFileSync(predecessor) : native);
+  if (keeper === "rust") {
+    write(path.join(home, "active-release"), selected + "\n");
+    write(path.join(home, "bin/bot-words.json"), fs.readFileSync(path.join(home, selected, "bot-words.json")));
+  }
   else fs.symlinkSync(selected, path.join(home, "bin"), "dir");
   write(path.join(run, "engine.json"), encode({ ...here.engine.record, version: engineVersion }));
   const release = path.join(here.env.HOME, "release"), tree = path.join(release, "tree");
   writeTree(tree, next);
   const tar = path.join(release, "signed.tar");
-  assert.equal(spawnSync("tar", ["cf", tar, "-C", tree, "box.json", "bin"], { timeout: 90000 }).status, 0);
+  assert.equal(spawnSync("tar", ["cf", tar, "-C", tree, "box.json", "bin", ...(changedPlugin ? ["config"] : [])], { timeout: 90000 }).status, 0);
   const packBytes = gzipSync(fs.readFileSync(tar), { level: 1 });
   const engine = await engineFeed(t, path.join(release, "engine"), undefined, { damageFirst: false });
   const key = keypair();
   let offered = false, checks = 0;
+  const pending = [];
   const feed = createServer((req, res) => {
-    if (req.url === "/boxes.json") { checks++; return offered ? res.end(signed) : res.writeHead(404).end(); }
+    if (req.url === "/boxes.json") {
+      checks++;
+      if (predecessor && !offered) { pending.push(res); return; }
+      return offered ? res.end(signed) : res.writeHead(404).end();
+    }
     if (req.url === "/next.tar.gz" && offered) return res.end(packBytes);
     res.writeHead(404).end();
   });
@@ -455,7 +502,7 @@ async function heldAcrossSwitch(t, keeper) {
   t.after(() => { feed.close(); feed.closeAllConnections(); });
   const url = `http://127.0.0.1:${feed.address().port}`;
   const pack = { url: `${url}/next.tar.gz`, sha256: digest(packBytes) };
-  const signed = encode(envelope({ kuvo: "box/1", version: next, engine: engineVersion, spreads: true, launch: "rust", pack,
+  const signed = encode(envelope({ switchAt: new Date(0).toISOString(), kuvo: "box/1", version: next, engine: engineVersion, spreads: true, launch: "rust", pack,
     packs: { [target]: pack }, darwin: { [process.arch === "arm64" ? "aarch64" : "x86_64"]: engine.build } }, key));
   const tools = path.join(here.env.HOME, "tools");
   write(path.join(tools, "launchctl"), '#!/bin/sh\ntouch "$HOME/launchd-contacted"\nexit 1\n', { mode: 0o700 });
@@ -499,7 +546,7 @@ async function heldAcrossSwitch(t, keeper) {
     } else if (keeper === "shell") {
       judge = launch("/bin/sh", [shell, "keep"], env, home);
     } else {
-      judge = boxCommand(binary, home, env, relay, ["keep"]);
+      judge = boxCommand(predecessor ? boxBinary(predecessor) : binary, home, env, relay, ["keep"]);
     }
     const first = await ready();
     residents.push(first.pid);
@@ -509,10 +556,27 @@ async function heldAcrossSwitch(t, keeper) {
     const [question] = await until(async () => { const open = await forms(first); return open.length && open; }, "the turn should be waiting on its question");
     const held = await until(() => heldClaude(home, session), "Claude's holder should be recorded");
     const state = path.join(run, "update.json");
-    await until(() => checks > 0 && fs.existsSync(state) && readJSON(state).round, "its first automatic check should finish");
+    let item, bot, setup;
+    if (predecessor) {
+      setup = (await request(first, "GET", "kuvo/setup")).json;
+      const added = await request(first, "POST", "kuvo/work-queue/items", { title: "Rehearsal work", operation: "rehearsal-work" }, headers);
+      assert.equal(added.status, 200, added.text);
+      item = added.json.item.id;
+      const made = await request(first, "POST", "kuvo/bots", { name: "Rehearsal bot", request: "rehearsal-bot", model: { providerID: "claude-code", id: "opus" } }, headers);
+      assert.equal(made.status, 201, made.text);
+      bot = made.json.id ?? made.json.bot?.id;
+      assert.ok(bot, made.text);
+      await until(() => pending.length, "the released resident checks for updates without being asked");
+    } else {
+      await until(() => checks > 0 && fs.existsSync(state) && readJSON(state).round, "its first automatic check should finish");
+    }
+    const began = performance.now();
     offered = true;
-    const manual = await request(first, "POST", "kuvo/update", { now: true });
-    assert.equal(manual.status, 202, manual.text);
+    for (const response of pending) response.end(signed);
+    if (!predecessor) {
+      const manual = await request(first, "POST", "kuvo/update", { now: true });
+      assert.equal(manual.status, 202, manual.text);
+    }
     if (keeper === "rust") {
       const nextTarget = `versions/${next}-${pack.sha256.slice(0, 12)}/bin`;
       await until(() => fs.readFileSync(path.join(home, "active-release"), "utf8").trim() === nextTarget, () => `the switch should select ${next}\n${log()}`, releaseReturnMs);
@@ -526,6 +590,15 @@ async function heldAcrossSwitch(t, keeper) {
     }
     const second = await ready(first.pid);
     residents.push(second.pid);
+    if (predecessor) {
+      await until(() => !fs.existsSync(path.join(run, "previous")), "the released keeper confirms its trial", keeperTrialMs);
+      t.diagnostic("released resident confirmed in " + Math.round(performance.now() - began) + " ms");
+      const saved = await request(second, "GET", "kuvo/work-queue/items/" + item);
+      assert.equal(saved.json?.item?.title, "Rehearsal work", saved.text);
+      const bots = await request(second, "GET", "kuvo/bots");
+      assert.ok(bots.json.bots.some(row => row.id === bot && row.name === "Rehearsal bot"), bots.text);
+      assert.equal((await request(second, "GET", "kuvo/setup")).json.setup, setup.setup);
+    }
     const kept = await until(() => { const record = heldClaude(home, session); return record?.generation > held.generation && record; },
       () => `the new resident should take up Claude's holder\n${JSON.stringify(heldClaude(home, session))}\n${log()}`, 20000);
     assert.deepEqual([kept.pid, kept.child], [held.pid, held.child]);
@@ -807,101 +880,6 @@ for (const mac of [false, true]) test(mac ? "the Mac announces its app and insta
   assert.equal(facts.appCheck, undefined);
 });
 
-test("a legacy bridge recipient gets only the signed bridge facts, not the selected Rust version", async t => {
-  const binary = boxBinary();
-  if (binary.typescript) return t.skip("A native resident's transition announcement.");
-  const { computer, relay } = await bench(t);
-  const here = await computer("Bridge version announcement");
-  const { main } = seedPeerSetup(here.home, relay.url);
-  const { body, key } = box(t);
-  const feed = createServer((_req, res) => res.writeHead(404).end());
-  feed.listen(0, "127.0.0.1");
-  await once(feed, "listening");
-  t.after(() => { feed.close(); feed.closeAllConnections(); });
-  const url = `http://127.0.0.1:${feed.address().port}`;
-  const bridgeVersion = "0.8.0-beta.49", bridgeBytes = Buffer.from("fixture bridge pack");
-  const bridgePack = { url: `${url}/bridge.tar.gz`, sha256: digest(bridgeBytes) };
-  const pack = { url: `${url}/rust.tar.gz`, sha256: digest("fixture Rust pack") };
-  const bridge = encode(envelope({ ...body, version: bridgeVersion, pack: bridgePack }, key)).toString();
-  const signed = encode(envelope({ ...body, pack, bridge, launch: "rust", packs: { [target]: pack } }, key));
-  const selected = `versions/${body.version}-${pack.sha256.slice(0,12)}`;
-  write(path.join(here.home, "active-release"), selected + "/bin");
-  write(path.join(here.home, selected, "boxes.json"), signed);
-  write(path.join(here.home, "updates/bridge/boxes.json"), bridge);
-  write(path.join(here.home, "updates/bridge/pack"), bridgeBytes);
-  const peer = await releaseMailPeer(t, relay, main, 2);
-  await here.start(binary, { KUVO_TEST_RELEASE_FEED: `${url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key }).ready();
-  await peer.ready();
-  peer.announce({ kuvo: "0.8.0-beta.48" });
-  const offered = await peer.receiveComputer(facts => facts.kuvo === bridgeVersion);
-  assert.equal(offered.runningManifest, bridge);
-  assert.equal(offered.installedSha256, bridgePack.sha256);
-  assert.equal(offered.version, undefined, "the special bridge announcement must not carry a fallback Rust version");
-  peer.announce({ kuvo: bridgeVersion, releaseTarget: target });
-  const current = await peer.receiveComputer(facts => facts.kuvo === body.version && facts.version === body.version);
-  assert.equal(current.releaseTarget, target);
-});
-
-test("the computers list counts a computer on the chosen release only once it runs that build", { timeout: 45000 }, async t => {
-  const binary = boxBinary();
-  // (The frozen TypeScript box judges by version name: a computer on the compatibility step,
-  // which names the release's version, shows up to date there.)
-  if (binary.typescript) return t.skip("The Rust fleet worker judges each computer by the build it runs.");
-  const { computer, relay } = await bench(t);
-  const here = await computer("Main");
-  const { main } = seedPeerSetup(here.home, relay.url);
-  const { body, key } = box(t);
-  const feed = createServer((_req, res) => res.writeHead(404).end());
-  feed.listen(0, "127.0.0.1");
-  await once(feed, "listening");
-  t.after(() => { feed.close(); feed.closeAllConnections(); });
-  const url = `http://127.0.0.1:${feed.address().port}`;
-  const other = target === "x86_64-unknown-linux-musl" ? "aarch64-apple-darwin" : "x86_64-unknown-linux-musl";
-  const compatibility = { url: `${url}/box.tar.gz`, sha256: digest("fixture compatibility pack") };
-  const packs = {
-    [target]: { url: `${url}/here.tar.gz`, sha256: digest("this computer's Rust pack") },
-    [other]: { url: `${url}/other.tar.gz`, sha256: digest("the other computer's Rust pack") },
-  };
-  const signed = encode(envelope({ ...body, pack: compatibility, launch: "rust", packs }, key));
-  const selected = `versions/${body.version}-${packs[target].sha256.slice(0, 12)}`;
-  write(path.join(here.home, "active-release"), selected + "/bin");
-  write(path.join(here.home, selected, "boxes.json"), signed);
-  const peer = await releaseMailPeer(t, relay, main, 2);
-  const resident = await here.start(binary, { KUVO_TEST_RELEASE_FEED: `${url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key }).ready();
-  await peer.ready();
-  let seen;
-  const listed = state => until(async () => {
-    const answer = await request(resident, "GET", "kuvo/computers");
-    const row = seen = answer.json?.computers?.find(computer => !computer.here)?.fleetUpdate;
-    return row?.state === state && row.current === body.version && { row, summary: answer.json.fleetUpdate, setupUpdate: answer.json.setupUpdate };
-  }, `the other computer must be listed ${state}`).catch(error => {
-    throw new Error(`${error.message}; it was listed ${JSON.stringify(seen)}`);
-  });
-
-  // The TypeScript box on the compatibility step: the release's version, not its build.
-  peer.announce({ kuvo: body.version, installedSha256: compatibility.sha256 });
-  const { row: stepping, summary: switching, setupUpdate: setupSwitching } = await listed("getting-ready");
-  assert.equal(setupSwitching.state, "updating");
-  assert.equal(setupSwitching.behind.length, 1);
-  assert.equal(stepping.currentSha256, compatibility.sha256);
-  assert.deepEqual([switching.phase, switching.done, switching.title, switching.detail],
-    ["switching", 1, `Switching to ${body.version} · 1 of 2 done`, "1 still to switch."]);
-
-  // Another build under the same version is not the chosen one either.
-  peer.announce({ kuvo: body.version, releaseTarget: other, installedSha256: digest("another build") });
-  await until(async () => {
-    const answer = await request(resident, "GET", "kuvo/computers");
-    const row = answer.json?.computers?.find(computer => !computer.here)?.fleetUpdate;
-    return row?.currentSha256 === digest("another build") && row;
-  }, "the other computer's build must be listed").then(row => assert.notEqual(row.state, "up-to-date"));
-
-  peer.announce({ kuvo: body.version, releaseTarget: other, installedSha256: packs[other].sha256 });
-  const { summary: done, setupUpdate: setupDone } = await listed("up-to-date");
-  assert.equal(setupDone.state, "up-to-date");
-  assert.deepEqual(setupDone.behind, []);
-  assert.deepEqual([done.phase, done.done, done.title], ["done", 2, `All 2 on ${body.version}`]);
-});
-
 test("a Mac app-owned home refuses the own-home app registration", async t => {
   if (process.platform !== "darwin") return t.skip("A Mac app-owned folder.");
   const binary = boxBinary();
@@ -962,119 +940,6 @@ test("the update status reports the installed release and a keeper's failed tria
   assert.deepEqual((await request(ready, "GET", "kuvo/update")).json, { ...answer.json, engineLast });
 });
 
-test("a member asks its main to check the release feed now or when it returns", async t => {
-  const binary = boxBinary();
-  if (binary.typescript || process.platform === "win32") return t.skip("This uses the Rust resident in a disposable Unix account.");
-  // With no lease poll to send incidental mail, the actual relay's departure push
-  // is the source of timely reach changes.
-  const { computer, relay, leases } = await bench(t, { presenceEvents: true });
-  const [main, member] = await Promise.all([computer("Main"), computer("Member")]);
-  const old = main.start();
-  let mainKey, mainAddress;
-  try {
-    const ready = await old.ready();
-    const setup = await request(ready, "GET", "kuvo/setup");
-    mainKey = setup.json.you.key;
-    const identity = readJSON(path.join(main.home, "run/link.json"));
-    mainAddress = relayAddress(Buffer.from(identity.secret, "base64url"));
-    const invite = await request(ready, "POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
-    assert.equal(invite.status, 201, invite.text);
-    await until(() => leases.leaseFor(setup.json.setup), "the main must hold a lease");
-    assert.equal((await member.join(invite.json.code)).code, 0);
-  } finally {
-    await old.stop();
-  }
-
-  const key = keypair();
-  let checked = 0;
-  const feed = createServer((req, res) => {
-    // Members also check the feed independently to offer releases their main
-    // hasn't seen. Only the main's feed requests prove Update Now reached it.
-    if (req.url === "/main/boxes.json") checked += 1;
-    res.end(encode(envelope({ kuvo: "box/1", version: "0.8.0", engine: "2.2.6", spreads: true,
-      pack: { url: "https://example.invalid/current.tar.gz", sha256: digest("current") } }, key)));
-  });
-  feed.listen(0, "127.0.0.1");
-  await once(feed, "listening");
-  t.after(() => { feed.close(); feed.closeAllConnections(); });
-  const start = peer => {
-    const home = path.join(peer.env.HOME, ".kuvo-code");
-    if (!fs.existsSync(home)) {
-      fs.renameSync(peer.home, home);
-      write(path.join(home, "bin/box-version"), "0.8.0\n");
-    }
-    return startBox({ binary, home, relay, env: { ...peer.env,
-      KUVO_TEST_RELEASE_FEED: `http://127.0.0.1:${feed.address().port}/${peer === main ? "main" : "member"}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key,
-    } });
-  };
-  const primary = start(main);
-  let other;
-  try {
-    other = start(member);
-    const [first, second] = await Promise.all([primary.ready(), other.ready()]);
-    await until(async () => (await request(first, "GET", "kuvo/update")).json.latest === "0.8.0", "the first check must finish");
-    assert.equal(checked, 1);
-    const asked = await request(second, "POST", "kuvo/update", { now: true });
-    assert.equal(asked.status, 202, asked.text);
-    assert.match(asked.json.message, /is checking for updates\.$/);
-    await until(async () => checked === 2 && (await request(first, "GET", "kuvo/update")).json.updating === null,
-      "the main must complete the check upon the member's authenticated request");
-
-    const run = path.join(member.env.HOME, ".kuvo-code/run");
-    const carrier = path.join(run, "fleet-check.json");
-    const reach = path.join(run, "peer-reach.json");
-    const memberLink = readJSON(path.join(run, "link.json"));
-    const memberAddress = relayAddress(Buffer.from(memberLink.secret, "base64url"));
-    const resume = relay.pause(mainAddress, memberAddress);
-    // The pause prevents new traffic but cannot recall messages already on the socket.
-    // Append one authenticated fixture announcement, and wait until the member has
-    // filed it. Its actor processes the previous mail before this precise marker.
-    const codec = await referenceMailCodec(t);
-    const announcements = path.join(run, "peer-agents.json");
-    const previous = await until(() => fs.existsSync(announcements) && readJSON(announcements)[mainKey], "the member must have the main's announcement");
-    const at = Math.max(Date.now(), previous.at + 1);
-    const mainLink = readJSON(path.join(main.env.HOME, ".kuvo-code/run/link.json"));
-    const marker = codec.frame(codec.Frame.mail, 0, codec.sealOneWay(encode({ at, agents: { ...previous, at } }),
-      Buffer.from(mainLink.key, "base64url"), Buffer.from((await request(second, "GET", "kuvo/setup")).json.you.key, "base64url")).message);
-    relay.replay({ from: mainAddress, to: memberAddress, payload: marker });
-    await until(() => readJSON(announcements)[mainKey]?.at === at, "the member must file the ordered relay marker");
-    const beforeReach = fs.existsSync(reach) ? readJSON(reach) : {};
-    try {
-      // Preserve the interval after the peer receiver writes the observation
-      // and before its new in-memory view is available to the updater.
-      write(reach, encode({ ...beforeReach, [mainKey]: Date.now() }));
-      const pending = await request(second, "POST", "kuvo/update", { now: true });
-      assert.equal(pending.status, 202, pending.text);
-      assert.match(pending.json.message, /checks for updates when .+ is back\.$/);
-      assert.equal(typeof readJSON(carrier).at, "number");
-    } finally {
-      fs.rmSync(carrier, { force: true });
-      write(reach, encode(beforeReach));
-      resume();
-    }
-    const reconnect = relay.disconnect(mainAddress);
-    try {
-      await until(() => fs.existsSync(reach) && readJSON(reach)[mainKey], "the member must detect that its main is away");
-      const pending = await request(second, "POST", "kuvo/update", { now: true });
-      assert.equal(pending.status, 202, pending.text);
-      assert.match(pending.json.message, /checks for updates when .+ is back\.$/);
-      assert.equal(typeof readJSON(carrier).at, "number");
-      assert.equal(checked, 2);
-      await other.stop();
-      other = start(member);
-      await other.ready();
-      assert.equal(typeof readJSON(carrier).at, "number");
-    } finally {
-      reconnect();
-    }
-    await until(() => checked === 3 && !fs.existsSync(carrier),
-      () => `the kept request must reach the main after it reconnects (checks ${checked}, pending ${fs.existsSync(carrier)}, reach ${fs.existsSync(reach) ? fs.readFileSync(reach, "utf8") : "unrecorded"})\n${primary.log()}\n${other.log()}`);
-  } finally {
-    await other?.stop();
-    await primary.stop();
-  }
-});
-
 test("a discarded release signature does not stop the next signed feed check", async t => {
   const binary = boxBinary();
   if (binary.typescript || process.platform === "win32") return t.skip("This uses a Rust resident in a disposable Unix account.");
@@ -1132,6 +997,58 @@ async function fixtureReleaseFeed(t, packBytes, { holdPack = false, engines = {}
 }
 
 
+// The predecessor predates Rust launch targets. Its own test-feed seam is
+// a command-line option, not the automatic keeper. A direct native pack must
+// not be mistaken for a successful unattended migration; use signed repair.
+test("released beta.1 refuses a direct Rust pack without replacing its data", { timeout: 90000 }, async t => {
+  const binary = boxBinary();
+  if (binary.typescript || process.platform !== "darwin") return t.skip("Uses the released beta.1 Mac link and Bun");
+  const runtime = typescriptRuntime();
+  if (!fs.existsSync(runtime)) return t.skip("Supply the released-link runtime in KUVO_CONFORMANCE_BUN");
+  const { withTag } = await import("./compat/tagged.mjs");
+  const { home, release, env, body } = box(t);
+  fs.mkdirSync(path.join(home, "run"), { recursive: true });
+  const predecessor = "0.8.0-beta.1";
+  const source = path.join(release, "rust-target");
+  const files = {
+    "bin/kuvo-box": fs.readFileSync(binary.file),
+    "bin/kuvo-link.js": fs.readFileSync(new URL("../../box/resources/keeper/legacy-link.js", import.meta.url)),
+    "bin/kuvo-start": fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", body.engine),
+    "bin/box-version": "0.8.0\n",
+  };
+  for (const [name, bytes] of Object.entries(files)) write(path.join(source, name), bytes, { mode: 0o700 });
+  write(path.join(source, "box.json"), encode({ kuvo: "box/1", launch: "rust", version: "0.8.0", engine: body.engine,
+    files: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, digest(bytes)])) }));
+  const tar = path.join(release, "rust-target.tar");
+  const packed = spawnSync("tar", ["cf", tar, "-C", source, "box.json", "bin"], { timeout: 15000 });
+  assert.equal(packed.status, 0, packed.stderr?.toString());
+  const offer = await fixtureReleaseFeed(t, gzipSync(fs.readFileSync(tar)), { engines: { released: "2020-01-01T00:00:00Z" } });
+  write(path.join(home, "workspace/notes.txt"), "Keep my work.\n");
+  const engine = path.join(home, "engine", body.engine, "opencode");
+  fs.mkdirSync(path.dirname(engine), { recursive: true });
+  fs.symlinkSync(runtime, engine);
+  await withTag("v0.8.0-beta.1", async ({ script }) => {
+    const releasedLink = path.join(home, "bin/kuvo-link.js");
+    fs.copyFileSync(script, releasedLink);
+    const before = fs.readFileSync(releasedLink);
+    const started = performance.now();
+    const updater = launch(runtime, ["--no-env-file", releasedLink, "update", "--url", offer.updateEnv.KUVO_TEST_RELEASE_FEED,
+      "--key", offer.updateEnv.KUVO_TEST_RELEASE_KEY], { ...env, BUN_BE_BUN: "1" }, home, "pipe");
+    let output = "";
+    updater.child.stdout.on("data", chunk => { output += chunk; });
+    try {
+      const exit = await updater.exited;
+      assert.equal(exit.code, 0, updater.log());
+      assert.deepEqual(JSON.parse(output), { result: "failed", message: "The new link doesn't work with it here." });
+      assert.equal(offer.downloaded(), 1);
+      assert.equal(fs.readFileSync(path.join(home, "bin/box-version"), "utf8").trim(), predecessor);
+      assert.deepEqual(fs.readFileSync(releasedLink), before);
+      assert.equal(fs.readFileSync(path.join(home, "workspace/notes.txt"), "utf8"), "Keep my work.\n");
+      t.diagnostic("released beta.1 refused direct native media in " + Math.round(performance.now() - started) + " ms");
+    } finally { await updater.stop(); }
+  });
+});
+
 test("the live update status reports checks, downloading and their actual saved outcomes", { timeout: 90000 }, async t => {
   const binary = boxBinary();
   const { computer, relay } = await bench(t);
@@ -1151,7 +1068,7 @@ test("the live update status reports checks, downloading and their actual saved 
   const url = `http://127.0.0.1:${feed.address().port}`;
   const pack = { url: `${url}/pack.tar.gz`, sha256: digest("expected native pack") };
   const body = { kuvo: "box/1", version: fresh, engine, spreads: true, launch: "rust", pack, packs: { [target]: pack }, released: new Date().toISOString() };
-  const env = { ...here.env, KUVO_HOME: home, KUVO_TEST_RELEASE_FEED: `${url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_RELEASE_AGE: "1" };
+  const env = { ...here.env, KUVO_HOME: home, KUVO_TEST_RELEASE_FEED: `${url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key };
   const start = () => startBox({ binary, home, relay, env });
   const state = path.join(home, "run/update.json");
   let child = start(), updater;
@@ -1206,7 +1123,11 @@ test("the live update status reports checks, downloading and their actual saved 
     await until(() => packs.length === 1, "pack response is held open");
     const downloading = await waitStatus(s => s.updating === "downloading", "actual pack download is underway");
     assert.equal(downloading.latest, fresh);
-    if (!binary.typescript) assert.equal((await sendNow()).status, 409);
+    if (!binary.typescript) {
+      assert.equal((await sendNow()).status, 409);
+      assert.equal(checks.length, 4);
+      assert.equal(packs.length, 1);
+    }
     packs[0].end("different bytes from the signed digest");
     const failed = await waitStatus(s => s.last?.result === "failed" && s.updating === null, "damaged signed pack failure is settled");
     assert.deepEqual(failed.last, { at: failed.last.at, result: "failed", message: "The release's files aren't what it says." });
@@ -1215,8 +1136,17 @@ test("the live update status reports checks, downloading and their actual saved 
     await child.stop();
     child = start();
     resident = await child.ready();
-    assert.deepEqual(await status(), failed);
-    assert.equal(checks.length, 4);
+    if (binary.typescript) {
+      assert.deepEqual(await status(), failed);
+      assert.equal(checks.length, 4);
+    } else {
+      await until(() => checks.length === 5, "the restarted keeper checks immediately");
+      const checking = await status();
+      assert.deepEqual(checking.last, failed.last);
+      assert.equal(checking.updating, "checking");
+      checks[4].writeHead(404).end();
+      await waitStatus(current => current.updating === null, "the restarted keeper settles its check");
+    }
   } finally { await updater?.stop(); await child.stop(); }
 });
 
@@ -1260,11 +1190,17 @@ test("unknown and stopped versions settle a blocked update without contacting th
     assert.equal(typeof round, "string");
     write(path.join(home, "bin/box-version"), "0.8.0-beta.1\n");
     write(path.join(home, "run/off"), "");
-    await begin(true);
-    const stopped = await wait("This computer’s box is stopped.");
-    assert.equal(stopped.version, "0.8.0-beta.1");
-    assert.deepEqual(stopped.last, { at: stopped.last.at, result: "blocked", message: "This computer’s box is stopped." });
-    assert.equal(stopped.latest, null);
+    if (binary.typescript) {
+      await begin(true);
+      const stopped = await wait("This computer’s box is stopped.");
+      assert.equal(stopped.version, "0.8.0-beta.1");
+      assert.deepEqual(stopped.last, { at: stopped.last.at, result: "blocked", message: "This computer’s box is stopped." });
+      assert.equal(stopped.latest, null);
+    } else {
+      const stopped = await request(resident, "POST", "kuvo/update", { now: true });
+      assert.equal(stopped.status, 409);
+      assert.equal(stopped.json.message, "This computer’s box is stopped.");
+    }
     assert.equal(readJSON(state).round, round);
     assert.equal(fetches, 0);
   } finally { await updater?.stop(); await child.stop(); }
@@ -1298,353 +1234,7 @@ test("a legacy trial that gave up reports its partial rollback once without chan
   assert.equal(fs.readFileSync(kept, "utf8"), "kept data");
 });
 
-test("only the local app can offer a release from a full folder path", async t => {
-  const { computer } = await bench(t);
-  const here = await computer("Local release offer");
-  const resident = await here.start().ready();
-  const denied = await request(resident, "POST", "kuvo/box/update", { from: "relative" });
-  assert.equal(denied.status, 403, denied.text);
-  assert.deepEqual(denied.json, { message: "Only Kuvo Code offers Kuvo on this computer a release." });
-  for (const origin of ["app", "mac"]) {
-    for (const body of [{ from: "relative" }, {}]) {
-      const answer = await request(resident, "POST", "kuvo/box/update", body, { "x-kuvo-from": origin });
-      assert.equal(answer.status, 400, answer.text);
-      assert.deepEqual(answer.json, { message: "Send the full path to the release folder." });
-    }
-    const missing = await request(resident, "POST", "kuvo/box/update", { from: path.join(here.env.HOME, "no-release") }, { "x-kuvo-from": origin });
-    assert.equal(missing.status, 422, missing.text);
-    assert.deepEqual(missing.json, { message: "That release can't be read." });
-  }
-});
-
-test("the local app's exact signed target offer survives restart and is used without downloading the pack", { timeout: releaseReturnMs + firstPreparationMs }, async t => {
-  const binary = boxBinary();
-  if (binary.typescript) return t.skip("Rust target-specific local release media; the TS signed-offer reference uses receiveRelease.");
-  const { computer, relay } = await bench(t);
-  const here = await computer("App offered release");
-  const home = path.join(here.env.HOME, ".kuvo-code");
-  fs.renameSync(here.home, home);
-  const version = "0.8.0", previous = "0.8.0-beta.1", engineVersion = "2.2.6";
-  const program = process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box";
-  const key = keypair();
-  const oldBytes = Buffer.from("installed signed pack");
-  const oldHash = digest(oldBytes), old = `versions/${previous}-${oldHash.slice(0,12)}/bin`;
-  const native = fs.readFileSync(binary.file);
-  write(path.join(home, old, program), native, { mode: 0o700 });
-  write(path.join(home, old, "box-version"), previous + "\n");
-  write(path.join(home, path.dirname(old), "box.json"), encode({ kuvo: "box/1", version: previous, launch: "rust", engine: engineVersion }));
-  write(path.join(home, "active-release"), old);
-  write(path.join(home, "run/engine.json"), encode({ ...here.engine.record, version: engineVersion }));
-  const release = path.join(here.env.HOME, "release-material"), tree = path.join(release, "tree");
-  const files = { [`bin/${program}`]: native, "bin/box-version": Buffer.from(version + "\n"), ...windowsRuntimeFiles(binary) };
-  if (process.platform !== "win32") {
-    for (const name of ["kuvo-start", "kuvo-setsid"]) files[`bin/${name}`] = fs.readFileSync(new URL(`../../box/resources/keeper/${name}`, import.meta.url));
-  }
-  for (const [file, bytes] of Object.entries(files)) write(path.join(tree, file), bytes, { mode: 0o700 });
-  fs.mkdirSync(path.join(tree, "bin/opencode-plugins"));
-  write(path.join(tree, "box.json"), encode({ kuvo: "box/1", version, launch: "rust", engine: engineVersion,
-    files: Object.fromEntries(Object.entries(files).map(([file, bytes]) => [file, digest(bytes)])) }));
-  const tar = path.join(release, "signed.tar");
-  assert.equal(spawnSync("tar", ["cf", tar, "-C", tree, "box.json", "bin"], { timeout: 90000 }).status, 0);
-  const packBytes = gzipSync(fs.readFileSync(tar), { level: 1 });
-  const engine = await engineFeed(t, path.join(release, "engine"), undefined, { damageFirst: false });
-  const system = process.platform === "win32" ? "windows" : process.platform;
-  const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
-  let packRequests = 0;
-  const feed = createServer((req, res) => {
-    if (req.url !== "/boxes.json") packRequests++;
-    res.writeHead(404).end();
-  });
-  feed.listen(0, "127.0.0.1");
-  await once(feed, "listening");
-  t.after(() => { feed.close(); feed.closeAllConnections(); });
-  const url = `http://127.0.0.1:${feed.address().port}`;
-  const local = { url: `${url}/local.tar.gz`, sha256: digest(packBytes) };
-  const foreignTarget = target === "x86_64-unknown-linux-musl" ? "aarch64-apple-darwin" : "x86_64-unknown-linux-musl";
-  const foreign = { url: `${url}/foreign.tar.gz`, sha256: digest("foreign target") };
-  const base = { kuvo: "box/1", engine: engineVersion, spreads: true, launch: "rust" };
-  const manifest = { ...base, version, pack: foreign, packs: { [target]: local, [foreignTarget]: foreign },
-    [system]: { [arch]: engine.build } };
-  const signed = encode(envelope(manifest, key));
-  const oldPack = { url: `${url}/old.tar.gz`, sha256: oldHash };
-  write(path.join(home, path.dirname(old), "boxes.json"), encode(envelope({ ...base, version: previous, pack: oldPack, packs: { [target]: oldPack } }, key)));
-  write(path.join(home, path.dirname(old), "pack"), oldBytes);
-  const media = path.join(here.env.HOME, "app-offer-media");
-  const source = (name, body, signer = key) => {
-    const folder = path.join(media, name);
-    write(path.join(folder, "boxes.json"), encode(envelope(body, signer)));
-    return folder;
-  };
-  const offer = source("valid", manifest);
-  write(path.join(offer, "local.tar.gz"), packBytes);
-  // Deliberately no foreign or legacy pack file: the local target is authoritative.
-  const damaged = source("damaged", manifest);
-  write(path.join(damaged, "local.tar.gz"), "changed bytes");
-  const stranger = source("stranger", manifest, keypair());
-  const privateRelease = source("private", { ...manifest, spreads: false });
-  const missing = source("missing", manifest);
-  const older = source("older", { ...manifest, version: "0.7.2" });
-  const conflict = source("same-version-conflict", { ...manifest, version: previous });
-  const env = { ...here.env, KUVO_HOME: home, KUVO_TEST_RELAY: relay.url, KUVO_RELAY_URL: relay.url,
-    KUVO_TEST_RELEASE_FEED: `${url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key };
-  const start = () => startBox({ binary, home, relay, env });
-  const keep = (...args) => {
-    const done = spawnSync(binary.file, ["keep", ...args], { env, cwd: home, encoding: "utf8", timeout: 15000 });
-    assert.equal(done.status, 0, done.error?.message ?? done.stderr);
-  };
-  let child = start(), keeper;
-  try {
-    const resident = await child.ready();
-    const share = from => request(resident, "POST", "kuvo/box/update", { from }, { "x-kuvo-from": "app" }, firstPreparationMs);
-    const refused = await share(stranger);
-    assert.equal(refused.status, 422, refused.text);
-    assert.deepEqual(refused.json, { message: "It isn't signed with a key this machine trusts." });
-    const restricted = await share(privateRelease);
-    assert.equal(restricted.status, 422, restricted.text);
-    assert.deepEqual(restricted.json, { message: "This release cannot be shared with your setup." });
-    const unreadable = await share(missing);
-    assert.equal(unreadable.status, 422, unreadable.text);
-    assert.deepEqual(unreadable.json, { message: "That release can't be read." });
-    const changed = await share(damaged);
-    assert.equal(changed.status, 422, changed.text);
-    assert.deepEqual(changed.json, { message: "The release's files aren't what it says." });
-    for (const folder of [older, conflict]) {
-      const ignored = await share(folder);
-      assert.equal(ignored.status, 202, ignored.text);
-      assert.equal(ignored.json.version, previous);
-    }
-    const accepted = await share(offer);
-    assert.equal(accepted.status, 202, accepted.text);
-    assert.equal(accepted.json.version, previous);
-    assert.equal(fs.readFileSync(path.join(home, "active-release"), "utf8").trim(), old);
-    await child.stop();
-    child = undefined;
-    // The app's original media can disappear after its accepted handoff.
-    fs.rmSync(media, { recursive: true, force: true });
-    keeper = launch(binary.file, ["keep"], env, home);
-    const selected = `versions/${version}-${local.sha256.slice(0,12)}/bin`;
-    await until(() => fs.readFileSync(path.join(home, "active-release"), "utf8").trim() === selected && !fs.existsSync(path.join(home, "run/previous")),
-      () => "the keeper did not confirm the signed local offer\n" + keeper.log(), releaseReturnMs);
-    const retained = path.join(home, path.dirname(selected));
-    assert.equal(digest(fs.readFileSync(path.join(retained, "pack"))), local.sha256);
-    assert.deepEqual(readJSON(path.join(retained, "boxes.json")), JSON.parse(signed));
-    assert.equal(packRequests, 0, "the accepted local bytes, not a pack URL, must be used");
-    assert.equal((await request(readJSON(path.join(home, "run/serve.json")), "GET", "kuvo/update")).json.version, version);
-  } finally {
-    await child?.stop();
-    if (keeper) {
-      try { keep("off"); await until(() => keeper.child.exitCode !== null, () => keeper.log(), 15000); }
-      finally { await keeper.stop(); }
-    }
-  }
-});
-
-test("a member shares its newer app offer while following the main's earlier signed choice", { timeout: releaseReturnMs }, async t => {
-  const binary = boxBinary();
-  if (binary.typescript || !fs.existsSync(releasedFixture("kuvo-link.js"))) return t.skip("Rust target-specific release media and reference relay codec.");
-  const { computer, relay } = await bench(t);
-  const here = await computer("Member with app media");
-  const { main, member } = seedPeerSetup(here.home, relay.url, 2);
-  const old = "0.8.0-beta.1", chosen = "0.8.0-beta.2", version = "0.8.0";
-  const key = keypair();
-  let downloads = 0;
-  const feed = createServer((req, res) => {
-    if (req.url !== "/boxes.json") downloads++;
-    res.writeHead(404).end();
-  });
-  feed.listen(0, "127.0.0.1");
-  await once(feed, "listening");
-  t.after(() => { feed.close(); feed.closeAllConnections(); });
-  const url = `http://127.0.0.1:${feed.address().port}`;
-  const bytes = Buffer.from("app's retained newer signed archive");
-  const pack = { url: `${url}/app.tar.gz`, sha256: digest(bytes) };
-  const priorBytes = Buffer.from("main chosen archive");
-  const prior = { url: `${url}/chosen.tar.gz`, sha256: digest(priorBytes) };
-  const base = { kuvo: "box/1", engine: "2.2.6", launch: "rust", spreads: true };
-  const signed = encode(envelope({ ...base, version, pack, packs: { [target]: pack } }, key));
-  const earlier = encode(envelope({ ...base, version: chosen, pack: prior, packs: { [target]: prior } }, key));
-  const source = path.join(here.env.HOME, "app-offer");
-  write(path.join(source, "boxes.json"), signed);
-  write(path.join(source, "app.tar.gz"), bytes);
-  const earlierSource = path.join(here.env.HOME, "earlier-app-media");
-  write(path.join(earlierSource, "boxes.json"), earlier);
-  write(path.join(earlierSource, "chosen.tar.gz"), priorBytes);
-  write(path.join(here.home, "bin/box-version"), old + "\n");
-  const options = { KUVO_TEST_RELEASE_FEED: `${url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key };
-  let child = here.start(binary, options);
-  const peer = await releaseMailPeer(t, relay, member, 1);
-  try {
-    const resident = await child.ready();
-    await peer.ready();
-    peer.announce({ kuvo: old, releaseTarget: target });
-    const share = from => request(resident, "POST", "kuvo/box/update", { from }, { "x-kuvo-from": "app" });
-    const older = await share(earlierSource);
-    assert.equal(older.status, 202, older.text);
-    await peer.receiveComputer(facts => facts.candidate === chosen);
-    peer.send({ want: chosen, sha256: prior.sha256 });
-    const held = await peer.receive(value => value.version === chosen && (value.boxes || value.none));
-    assert.equal(held.size, priorBytes.length);
-    const olderFolder = path.join(here.home, "updates/app-offers", `${chosen}-${prior.sha256}`);
-    const accepted = await share(source);
-    assert.equal(accepted.status, 202, accepted.text);
-    const first = await peer.receiveComputer(facts => facts.candidate === version);
-    assert.equal(first.releaseManifest, signed.toString());
-    assert.equal(first.staged, undefined, "the member does not choose its own offer");
-    assert.equal(downloads, 0);
-    assert.ok(fs.existsSync(olderFolder), "the active transfer protects superseded media");
-    peer.send({ version: chosen, sha256: prior.sha256, part: 0 });
-    const oldPart = await peer.receive(value => value.version === chosen && value.i === 0);
-    assert.deepEqual(Buffer.from(oldPart.d, "base64"), priorBytes);
-    peer.send({ want: version, sha256: pack.sha256 });
-    const newHeader = await peer.receive(value => value.version === version && (value.boxes || value.none));
-    assert.equal(newHeader.size, bytes.length);
-    assert.equal((await share(source)).status, 202);
-    assert.equal(fs.existsSync(olderFolder), false, "unleased superseded media is retired");
-    peer.announce({ kuvo: old, releaseTarget: target, candidate: chosen, releaseManifest: earlier.toString() });
-    const choice = path.join(here.home, "updates/release/boxes.json");
-    await until(() => fs.existsSync(choice) && fs.readFileSync(choice, "utf8") === earlier.toString(), "the member follows its main's earlier offer");
-    fs.rmSync(source, { recursive: true, force: true });
-    fs.rmSync(earlierSource, { recursive: true, force: true });
-    await child.stop();
-    child = here.start(binary, options);
-    await child.ready();
-    await peer.ready();
-    peer.announce({ kuvo: old, releaseTarget: target, candidate: chosen, releaseManifest: earlier.toString() });
-    const after = await peer.receiveComputer(facts => facts.candidate === version);
-    assert.equal(after.releaseManifest, signed.toString());
-    peer.send({ want: version, sha256: pack.sha256 });
-    const header = await peer.receive(value => value.version === version && (value.boxes || value.none));
-    assert.equal(header.boxes, signed.toString());
-    assert.equal(header.size, bytes.length);
-    peer.send({ version, sha256: pack.sha256, part: 0 });
-    const part = await peer.receive(value => value.version === version && value.i === 0);
-    assert.deepEqual(Buffer.from(part.d, "base64"), bytes);
-    assert.equal(fs.readFileSync(path.join(here.home, "bin/box-version"), "utf8").trim(), old);
-  } finally { await child.stop(); }
-});
-
-test("a six-hour release round survives restart and Update Now admits a fresh release", { timeout: releaseReturnMs + firstPreparationMs }, async t => {
-  const binary = boxBinary();
-  if (binary.typescript) return t.skip("The TypeScript reference checks the six-hour round and immediate offer.");
-  const { computer, relay } = await bench(t);
-  const here = await computer("Scheduled update");
-  const home = path.join(here.env.HOME, ".kuvo-code");
-  fs.renameSync(here.home, home);
-  const key = keypair();
-  const version = "0.8.0", previous = "0.8.0-beta.1", engineVersion = "2.2.6";
-  const program = process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box";
-  const old = `versions/${previous}-000000000000`;
-  const native = fs.readFileSync(binary.file);
-  write(path.join(home, old, "bin", program), native, { mode: 0o700 });
-  write(path.join(home, old, "bin/box-version"), previous + "\n");
-  write(path.join(home, old, "box.json"), encode({ kuvo: "box/1", version: previous, launch: "rust", engine: engineVersion }));
-  write(path.join(home, "active-release"), `${old}/bin`);
-  write(path.join(home, "run/engine.json"), encode({ ...here.engine.record, version: engineVersion }));
-  const release = path.join(here.env.HOME, "release");
-  const tree = path.join(release, "tree");
-  const files = { [`bin/${program}`]: native, "bin/box-version": Buffer.from(version + "\n"), ...windowsRuntimeFiles(binary) };
-  if (process.platform !== "win32") {
-    for (const name of ["kuvo-start", "kuvo-setsid"]) files[`bin/${name}`] = fs.readFileSync(new URL(`../../box/resources/keeper/${name}`, import.meta.url));
-  }
-  for (const [file, bytes] of Object.entries(files)) write(path.join(tree, file), bytes, { mode: 0o700 });
-  fs.mkdirSync(path.join(tree, "bin/opencode-plugins"));
-  write(path.join(tree, "box.json"), encode({ kuvo: "box/1", version, launch: "rust", engine: engineVersion,
-    files: Object.fromEntries(Object.entries(files).map(([file, bytes]) => [file, digest(bytes)])) }));
-  const tar = path.join(release, "signed.tar");
-  assert.equal(spawnSync("tar", ["cf", tar, "-C", tree, "box.json", "bin"], { timeout: 90000 }).status, 0);
-  const packBytes = gzipSync(fs.readFileSync(tar), { level: 1 });
-  const probeGate = path.join(release, "probe-go");
-  const gatePath = `'${probeGate.replaceAll("'", "'\\''")}'`;
-  const probeProgram = process.platform === "win32" ? undefined : Buffer.from(`#!/bin/sh
-[ "$1" = --version ] || exit 1
-while [ ! -e ${gatePath} ]; do sleep 0.05; done
-`);
-  const engine = await engineFeed(t, path.join(release, "engine"), probeProgram, { damageFirst: false, holdDownload: true });
-  const system = process.platform === "win32" ? "windows" : process.platform;
-  const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
-  let checks = 0, packs = 0, signed;
-  const feed = createServer((req, res) => {
-    if (req.url === "/boxes.json") { checks++; return res.end(signed); }
-    if (req.url === "/fresh.tar.gz") { packs++; return res.end(packBytes); }
-    res.writeHead(404).end();
-  });
-  feed.listen(0, "127.0.0.1");
-  await once(feed, "listening");
-  t.after(() => { feed.close(); feed.closeAllConnections(); });
-  const url = `http://127.0.0.1:${feed.address().port}`;
-  const pack = { url: `${url}/fresh.tar.gz`, sha256: digest(packBytes) };
-  const older = { url: `${url}/old.tar.gz`, sha256: digest("the old signed pack") };
-  const state = path.join(home, "run/update.json"), kept = path.join(home, "updates/release/boxes.json");
-  const base = { kuvo: "box/1", engine: engineVersion, spreads: true, launch: "rust" };
-  write(kept, encode(envelope({ ...base, version: previous, pack: older, packs: { [target]: older } }, key)));
-  signed = encode(envelope({ ...base, version, released: new Date().toISOString(), pack, packs: { [target]: pack },
-    [system]: { [arch]: engine.build } }, key));
-  const roundSize = 6 * 3600_000;
-  const offset = parseInt(digest(`${os.hostname()} ${home}`).slice(0, 8), 16) % roundSize;
-  const round = () => String(Math.floor((Date.now() + offset) / roundSize));
-  const env = { ...here.env, KUVO_HOME: home, KUVO_TEST_RELAY: relay.url, KUVO_RELAY_URL: relay.url, KUVO_TEST_RELEASE_AGE: "1", KUVO_TEST_RELEASE_FEED: `${url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key };
-  const start = () => startBox({ binary, home, relay, env });
-  const keep = (...args) => {
-    const done = spawnSync(binary.file, ["keep", ...args], { env, cwd: home, encoding: "utf8", timeout: 15000 });
-    assert.equal(done.status, 0, done.error?.message ?? done.stderr);
-  };
-  let child = start(), keeper;
-  try {
-    await child.ready();
-    await until(() => fs.existsSync(state) && readJSON(state).latest === version,
-      () => `the initial automatic check did not finish\n${child.log()}`);
-    assert.equal(readJSON(state).round, round());
-    const automatic = readJSON(state).last;
-    assert.deepEqual(automatic, { at: automatic.at, result: "waiting", version, message: "Automatic checks wait a few days after publication." });
-    assert.equal(checks, 1);
-    assert.equal(packs, 0, "ordinary checks wait three days after publication");
-    const checked = readJSON(state).checked;
-    await child.stop();
-    child = start();
-    await child.ready();
-    // The resident runs its fleet round immediately and every two seconds.
-    await new Promise(resolve => setTimeout(resolve, 4000));
-    assert.equal(checks, 1, "the same automatic round must not fetch after restart");
-    assert.equal(readJSON(state).checked, checked);
-    assert.equal(packs, 0);
-    await child.stop();
-    // A saved earlier round proves the elapsed-round branch without waiting six hours.
-    write(state, encode({ ...readJSON(state), round: String(Number(round()) - 1) }));
-    child = start();
-    await child.ready();
-    await until(() => checks === 2 && readJSON(state).round === round(), "the next elapsed round must check once");
-    assert.equal(packs, 0);
-    await child.stop();
-    child = undefined;
-    keeper = launch(binary.file, ["keep"], env, home);
-    const serve = path.join(home, "run/serve.json");
-    const resident = await until(async () => {
-      try { const record = readJSON(serve); return (await request(record, "GET", "kuvo/info")).status === 200 && record; } catch { return false; }
-    }, () => "the earlier resident did not answer\n" + keeper.log(), 25000);
-    const manual = await request(resident, "POST", "kuvo/update", { now: true });
-    assert.equal(manual.status, 202, manual.text);
-    await until(() => checks === 3 && packs === 1 && fs.readFileSync(kept, "utf8") === signed.toString(),
-      "the manual check must pick the fresh signed offer despite the earlier choice");
-    // The compatibility engine URL is deliberately held forever: no new Rust release reads it.
-    assert.equal(fs.existsSync(engine.calls), false);
-    const selected = `versions/${version}-${pack.sha256.slice(0,12)}/bin`;
-    await until(() => fs.readFileSync(path.join(home, "active-release"), "utf8").trim() === selected && !fs.existsSync(path.join(home, "run/previous")),
-      () => "the keeper did not confirm the manual signed release\n" + keeper.log(), releaseReturnMs);
-    const current = await request(readJSON(serve), "GET", "kuvo/update");
-    assert.equal(current.json.version, version);
-    assert.equal(fs.existsSync(engine.calls), false);
-    assert.deepEqual(current.json.last, { at: current.json.last.at, result: "updated", from: previous, to: version });
-    assert.equal(readJSON(state).round, round());
-  } finally {
-    await child?.stop();
-    if (keeper) {
-      try { keep("off"); await until(() => keeper.child.exitCode !== null, () => keeper.log(), 15000); }
-      finally { await keeper.stop(); }
-    }
-  }
-});
-
-test("an empty release feed is checked only once in the saved automatic round", { timeout: 35000 }, async t => {
+test("an empty release feed is checked on each keeper startup", { timeout: 35000 }, async t => {
   const binary = boxBinary();
   if (binary.typescript) return t.skip("Uses the native automatic release worker.");
   const { computer } = await bench(t);
@@ -1665,40 +1255,8 @@ test("an empty release feed is checked only once in the saved automatic round", 
   await child.stop();
   child = here.start(binary, env);
   const resident = await child.ready();
-  await new Promise(resolve => setTimeout(resolve, 4000));
-  assert.equal(checks, 1);
-  assert.equal(readJSON(state).round, kept);
+  await until(() => checks === 2 && readJSON(state).round !== kept, "the restarted keeper checks the empty feed");
   assert.equal((await request(resident, "GET", "kuvo/update")).json.latest, null);
-});
-
-test("a failed fleet download can be retried for the same signed target", { timeout: 30000 }, async t => {
-  const binary = boxBinary();
-  if (binary.typescript) return t.skip("Uses the Rust fleet worker.");
-  const { computer } = await bench(t);
-  const here = await computer("Standalone", undefined, folder => {
-    privateWindowsHome(path.join(folder, "box"));
-    return {};
-  });
-  const { version, hash, updateEnv, downloaded } = await fixtureReleaseFeed(t);
-  const installed = "0.8.0-beta.1";
-  write(path.join(here.home, "bin/box-version"), installed + "\n");
-  const child = here.start(binary, updateEnv);
-  await child.ready();
-  await until(() => downloaded() === 1, "the updater must try its signed target");
-  const failed = path.join(here.home, "run/fleet-cannot.json");
-  await until(() => fs.existsSync(failed), () => `the fleet failure must be available for retry\n${child.log()}`);
-  assert.deepEqual([readJSON(failed).version, readJSON(failed).sha256, readJSON(failed).fixable], [version, hash, true]);
-  await child.stop();
-  const restarted = here.start(binary, updateEnv);
-  const resident = await restarted.ready();
-  const stale = await request(resident, "POST", "kuvo/update/retry", { target: version, targetSha256: digest("older offer") });
-  assert.equal(stale.status, 409, stale.text);
-  assert.equal(downloaded(), 1);
-  const retry = await request(resident, "POST", "kuvo/update/retry", { target: version, targetSha256: hash });
-  assert.equal(retry.status, 202, retry.text);
-  assert.deepEqual([retry.json.target, retry.json.targetSha256, retry.json.state, retry.json.canRetry], [version, hash, "cannot", false]);
-  await until(() => downloaded() === 2 && fs.existsSync(failed), "the updater must try the same signed target once more");
-  assert.equal((await request(resident, "GET", "kuvo/update")).json.version, installed);
 });
 
 async function pairedUpdateComputers(t, { agents = false } = {}) {
@@ -1971,77 +1529,6 @@ test("the returning bridge stays out of work placement during its Rust trial", {
   assert.equal(direct.status, 202, direct.text);
 });
 
-test("the main can ask a reachable member to retry its failed fleet download", { timeout: 60000 }, async t => {
-  const binary = boxBinary();
-  if (binary.typescript) return t.skip("Uses the Rust fleet worker.");
-  const { main, member } = await pairedUpdateComputers(t);
-
-  const { version, hash, signed, updateEnv, downloaded } = await fixtureReleaseFeed(t);
-  for (const peer of [main, member]) write(path.join(peer.home, "bin/box-version"), "0.8.0-beta.1\n");
-  const [first, second] = await Promise.all([main.start(binary, updateEnv).ready(), member.start(binary, updateEnv).ready()]);
-  const memberSetup = await request(second, "GET", "kuvo/setup");
-  const key = memberSetup.json.you.key;
-  const mainFailure = path.join(main.home, "run/fleet-cannot.json");
-  const memberFailure = path.join(member.home, "run/fleet-cannot.json");
-  await until(() => downloaded() === 2 && fs.existsSync(mainFailure) && fs.existsSync(memberFailure),
-    "both computers must see the failed download");
-  const announced = path.join(main.home, "run/peer-agents.json");
-  const peerFailure = await until(() => fs.existsSync(announced) && readJSON(announced)[key]?.computer?.cannot,
-    "the main must receive the member's failed target");
-  assert.deepEqual([peerFailure.version, peerFailure.sha256, peerFailure.fixable], [version, hash, true]);
-  const initial = file => fs.existsSync(file) && fs.statSync(file, { bigint: true }).ino;
-  const oldMain = initial(mainFailure);
-  const oldMember = initial(memberFailure);
-  // The main already switched while the member's download was unavailable.
-  const release = `versions/${version}-${hash.slice(0, 12)}`;
-  write(path.join(main.home, release, "boxes.json"), signed);
-  write(path.join(main.home, "active-release"), `${release}/bin`);
-  const row = await until(async () => {
-    const answer = await request(first, "GET", "kuvo/computers");
-    const update = answer.json?.computers?.find(row => row.key === key)?.fleetUpdate;
-    return answer.status === 200 && update?.state === "cannot" && update;
-  }, "the member row must show the signed failure");
-  assert.deepEqual(row, {
-    current: "0.8.0-beta.1", target: version, targetSha256: hash, state: "cannot",
-    reason: peerFailure.reason, fixable: true, canRetry: true,
-    line: { words: `beta.1 · ${peerFailure.reason}`, tone: "warning", short: "Can’t update", brief: "Can’t update" },
-  });
-  const stale = await request(first, "POST", "kuvo/update/retry", { target: version, targetSha256: digest("older offer"), key });
-  assert.equal(stale.status, 409, stale.text);
-  const retry = await request(first, "POST", "kuvo/update/retry", { target: version, targetSha256: hash, key });
-  assert.equal(retry.status, 202, retry.text);
-  assert.deepEqual([retry.json.target, retry.json.targetSha256, retry.json.canRetry], [version, hash, false]);
-  await until(() => downloaded() === 3 && initial(memberFailure) && initial(memberFailure) !== oldMember,
-    "the member must try its signed target again");
-  assert.equal(initial(mainFailure), oldMain);
-});
-
-test("the main can ask a member whose new release didn't start there to try it again", { timeout: 60000 }, async t => {
-  const binary = boxBinary();
-  if (binary.typescript) return t.skip("Uses the Rust fleet worker.");
-  const { main, member } = await pairedUpdateComputers(t);
-  const { version, hash, updateEnv, downloaded } = await fixtureReleaseFeed(t);
-  for (const peer of [main, member]) write(path.join(peer.home, "bin/box-version"), "0.8.0-beta.1\n");
-  // The member's keeper refused this release a minute ago: it didn't start there.
-  const refusal = path.join(member.home, "run/update-cannot");
-  write(refusal, `${Math.floor(Date.now() / 1000) - 60} ${version} ${hash.slice(0, 12)}\n`);
-  const [first, second] = await Promise.all([main.start(binary, updateEnv).ready(), member.start(binary, updateEnv).ready()]);
-  const key = (await request(second, "GET", "kuvo/setup")).json.you.key;
-  const reason = `${version} didn't start here`;
-  const row = await until(async () => {
-    const answer = await request(first, "GET", "kuvo/computers");
-    const update = answer.json?.computers?.find(row => row.key === key)?.fleetUpdate;
-    return answer.status === 200 && update?.state === "cannot" && update.reason === reason && update;
-  }, "the main must show the member's refused release, with Try Again");
-  assert.deepEqual([row.target, row.targetSha256, row.fixable, row.canRetry, row.line],
-    [version, hash, true, true, { words: `beta.1 · ${reason}`, tone: "warning", short: "Can’t update", brief: "Can’t update" }]);
-  const before = downloaded();
-  const retry = await request(first, "POST", "kuvo/update/retry", { target: version, targetSha256: hash, key });
-  assert.equal(retry.status, 202, retry.text);
-  await until(() => !fs.existsSync(refusal) && downloaded() > before,
-    "the member must forget its refusal and try the release again");
-});
-
 // A computer that comes back on runs its release repair as it starts; a release it prepares in the
 // same moment meets the repair's hold on the staging files. That's no failure: it waits, then goes on.
 test("a release prepared while the staging files are held is tried again by itself, not left failed", {
@@ -2069,274 +1556,6 @@ test("a release prepared while the staging files are held is tried again by itse
   // Let go, it prepares the release again by itself: this pack can't be unpacked, which it records.
   const after = await until(() => fs.existsSync(failure) && readJSON(failure), "the member must try the release again by itself", 30000);
   assert.notEqual(after.reason, "operation would block");
-});
-
-test("a member keeps its signed switching row during a quiet relay restart", { timeout: 60000 }, async t => {
-  const binary = boxBinary();
-  if (binary.typescript) return t.skip("Uses the Rust fleet worker.");
-  const { main, member } = await pairedUpdateComputers(t);
-  const { version, hash, signed, updateEnv } = await fixtureReleaseFeed(t);
-  const installed = "0.8.0-beta.1";
-  for (const computer of [main, member]) write(path.join(computer.home, "bin/box-version"), installed + "\n");
-  const sender = member.start(binary, updateEnv);
-  let observer = main.start(binary, updateEnv);
-  const [first, second] = await Promise.all([observer.ready(), sender.ready()]);
-  const key = (await request(second, "GET", "kuvo/setup")).json.you.key;
-  const row = async resident => {
-    const answer = await request(resident, "GET", "kuvo/computers");
-    return answer.json?.computers?.find(row => row.key === key)?.fleetUpdate;
-  };
-  await until(async () => (await row(first))?.state === "cannot",
-    "the main must receive the member's first preparation status");
-
-  const release = `versions/${version}-${hash.slice(0, 12)}`;
-  write(path.join(member.home, release, "boxes.json"), signed);
-  write(path.join(member.home, "run/previous"), `versions/${installed}-000000000000/bin`);
-  write(path.join(member.home, "active-release"), `${release}/bin`);
-  const switching = async resident => until(async () => {
-    const update = await row(resident);
-    return update?.state === "updating" && update;
-  }, "the member's row must report the signed switch on trial");
-  const active = await switching(first);
-  assert.deepEqual([active.current, active.target, active.targetSha256, active.stage, active.canRetry],
-    [installed, version, hash, "switching", false]);
-  assert.deepEqual(active.line, { words: `Switching to ${version}…`, tone: "working", phase: "switching", brief: "Switching…" });
-  const retry = await request(first, "POST", "kuvo/update/retry", { key, target: version, targetSha256: hash });
-  assert.equal(retry.status, 409, retry.text);
-  const localRetry = await request(second, "POST", "kuvo/update/retry", { target: version, targetSha256: hash });
-  assert.equal(localRetry.status, 409, localRetry.text);
-
-  await sender.stop();
-  const heardAt = async (age, { withoutComputer = false } = {}) => {
-    await observer.stop();
-    const peers = path.join(main.home, "run/peer-agents.json");
-    const announced = readJSON(peers);
-    const heard = Date.now() - age;
-    announced[key].heard = heard;
-    if (withoutComputer) delete announced[key].computer;
-    write(peers, encode(announced));
-    const reach = path.join(main.home, "run/peer-reach.json");
-    write(reach, encode({ [key]: heard }));
-    observer = main.start(binary, updateEnv);
-    return { resident: await observer.ready(), heard };
-  };
-  const quiet = await heardAt(3 * 60_000);
-  assert.deepEqual(await switching(quiet.resident), active);
-  const offline = async (age, words, withoutComputer = false) => {
-    const expired = await heardAt(age, { withoutComputer });
-    const update = await until(async () => {
-      const update = await row(expired.resident);
-      return update?.state === "off" && update;
-    }, `the quiet computer must say ${words}`);
-    assert.equal(update.seen, expired.heard);
-    assert.deepEqual(update.line, { words, tone: "off", phase: "off", brief: words });
-    if (withoutComputer) assert.equal(update.current, null);
-  };
-  await offline(11 * 60_000 + 10_000, "beta.1 · seen 11 min ago");
-  await offline(2 * 3_600_000 + 5 * 60_000, "beta.1 · seen 2h ago");
-  await offline(26 * 3_600_000, "beta.1 · seen yesterday");
-  await offline(3 * 86_400_000 + 60_000, "beta.1 · seen 3 days ago");
-  await offline(5_000, "Seen just now", true);
-});
-
-test("an away member waits or shows its staged release switching", { timeout: 60000 }, async t => {
-  const binary = boxBinary();
-  if (binary.typescript) return t.skip("Uses the Rust fleet worker.");
-  const { main, member } = await pairedUpdateComputers(t);
-  const { version, hash, signed, updateEnv, downloaded } = await fixtureReleaseFeed(t, undefined, { holdPack: true });
-  const installed = "0.8.0-beta.1";
-  for (const computer of [main, member]) write(path.join(computer.home, "bin/box-version"), installed + "\n");
-  let observer = main.start(binary, updateEnv);
-  let sender = member.start(binary, updateEnv);
-  const [first, second] = await Promise.all([observer.ready(), sender.ready()]);
-  const key = (await request(second, "GET", "kuvo/setup")).json.you.key;
-  const peers = path.join(main.home, "run/peer-agents.json");
-  const reach = path.join(main.home, "run/peer-reach.json");
-  const facts = () => fs.existsSync(peers) && readJSON(peers)[key]?.computer;
-  const rowIn = (resident, state) => until(async () => {
-    const answer = await request(resident, "GET", "kuvo/computers");
-    const row = answer.json?.computers?.find(computer => computer.key === key)?.fleetUpdate;
-    return row?.state === state && row;
-  }, `the member must report ${state}`);
-  const quiet = async age => {
-    await sender.stop();
-    await observer.stop();
-    const announced = readJSON(peers);
-    const heard = Date.now() - age;
-    announced[key].heard = heard;
-    write(peers, encode(announced));
-    write(reach, encode({ [key]: heard }));
-    observer = main.start(binary, updateEnv);
-    return observer.ready();
-  };
-
-  await until(() => downloaded() >= 2 && facts()?.kuvo === installed,
-    "the main must have heard from its member while both pack downloads are held");
-  // The event-driven worker may publish a preparing row before the peer has sent its
-  // target. Compare settled signed facts rather than the intermediate no-digest row.
-  const preparing = await until(async () => {
-    const row = await rowIn(first, "getting-ready");
-    return row.targetSha256 === hash && row;
-  }, "the member's preparing row must name the signed target");
-  const off = await rowIn(await quiet(5_000), "off");
-  assert.deepEqual([off.current, off.target, off.targetSha256, off.line.phase],
-    [preparing.current, preparing.target, preparing.targetSha256, "off"]);
-
-  // Resume with the normal preparation receipt already written, before any trial.
-  const release = path.join(member.home, `versions/${version}-${hash.slice(0, 12)}`);
-  write(path.join(release, "box.json"), encode({ kuvo: "box/1", version, launch: "rust" }));
-  write(path.join(release, "boxes.json"), signed);
-  const program = path.join(release, "bin", process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box");
-  fs.mkdirSync(path.dirname(program), { recursive: true });
-  fs.copyFileSync(binary.file, program);
-  write(path.join(member.home, "run/fleet-ready.json"), encode({ version, sha256: hash }));
-  sender = member.start(binary, updateEnv);
-  await sender.ready();
-  const ready = await rowIn(await observer.ready(), "ready");
-  assert.deepEqual([ready.current, ready.target, ready.targetSha256], [installed, version, hash]);
-  assert.deepEqual(facts().staged, { version, sha256: hash });
-  assert.equal(facts().switching, undefined);
-
-  // The main is restarting, but the member's already prepared pack has not
-  // disappeared. On a cold member restart, mark the main as away before the
-  // fleet worker reads its kept choice; readiness must not go backwards.
-  const mainKey = (await request(await observer.ready(), "GET", "kuvo/setup")).json.you.key;
-  await sender.stop();
-  await observer.stop();
-  write(path.join(member.home, "run/peer-reach.json"), encode({ [mainKey]: Date.now() }));
-  sender = member.start(binary, updateEnv);
-  const waiting = await sender.ready();
-  const stillReady = await until(async () => {
-    const answer = await request(waiting, "GET", "kuvo/computers");
-    const local = answer.json?.computers?.find(computer => computer.here)?.fleetUpdate;
-    return local?.state === "ready" && local;
-  }, "a prepared member must stay Ready while its main is restarting", 5000);
-  assert.deepEqual(stillReady, ready);
-  observer = main.start(binary, updateEnv);
-  await observer.ready();
-
-  const switching = await rowIn(await quiet(3 * 60_000), "updating");
-  assert.deepEqual([switching.current, switching.target, switching.targetSha256, switching.stage, switching.canRetry],
-    [installed, version, hash, "switching", false]);
-  assert.deepEqual(switching.line, { words: `Switching to ${version}…`, tone: "working", phase: "switching", brief: "Switching…" });
-});
-
-test("the computers list shows a retryable failure for the signed fleet target", { timeout: 30000 }, async t => {
-  const binary = boxBinary();
-  if (binary.typescript) return t.skip("Uses the Rust fleet worker.");
-  const { computer } = await bench(t);
-  const here = await computer("Standalone", undefined, folder => {
-    privateWindowsHome(path.join(folder, "box"));
-    return {};
-  });
-  const { version, hash, updateEnv } = await fixtureReleaseFeed(t);
-  const installed = "0.8.0-beta.1";
-  write(path.join(here.home, "bin/box-version"), installed + "\n");
-  const resident = await here.start(binary, updateEnv).ready();
-  const failed = path.join(here.home, "run/fleet-cannot.json");
-  await until(() => fs.existsSync(failed), "the updater must record its failure");
-  const { reason } = readJSON(failed);
-  const { progress, setupUpdate, key } = await until(async () => {
-    const answer = await request(resident, "GET", "kuvo/computers");
-    const row = answer.json?.computers?.find(row => row.here);
-    return answer.status === 200 && row?.fleetUpdate?.state === "cannot" &&
-      { progress: row.fleetUpdate, setupUpdate: answer.json.setupUpdate, key: row.key };
-  }, "the computer row must include the retryable failure");
-  assert.deepEqual(progress, {
-    current: installed, target: version, targetSha256: hash, state: "cannot",
-    reason, fixable: true, canRetry: true,
-    line: { words: `beta.1 · ${reason}`, tone: "warning", short: "Can’t update", brief: "Can’t update" },
-  });
-  assert.equal(setupUpdate.state, "needs-attention");
-  assert.deepEqual(setupUpdate.behindReasons, { [key]: reason });
-});
-
-test("an invalid signed pack offers Try Again, which downloads it again", { timeout: 30000 }, async t => {
-  const binary = boxBinary();
-  if (binary.typescript) return t.skip("Uses the Rust fleet worker.");
-  const { computer } = await bench(t);
-  const here = await computer("Standalone", undefined, folder => {
-    privateWindowsHome(path.join(folder, "box"));
-    return {};
-  });
-  const { version, hash, updateEnv, downloaded } = await fixtureReleaseFeed(t, Buffer.from("not a release archive"));
-  const installed = "0.8.0-beta.1";
-  write(path.join(here.home, "bin/box-version"), installed + "\n");
-  const starting = here.start(binary, updateEnv);
-  const before = await starting.ready();
-  const blocked = resident => until(async () => {
-    const answer = await request(resident, "GET", "kuvo/computers");
-    const row = answer.json?.computers?.find(computer => computer.here)?.fleetUpdate;
-    return row?.state === "cannot" && row;
-  }, () => `the invalid signed pack must leave a blocked row after ${downloaded()} downloads`);
-  const failure = await blocked(before);
-  assert.deepEqual([failure.current, failure.target, failure.targetSha256, failure.fixable, failure.canRetry],
-    [installed, version, hash, true, true]);
-  assert.deepEqual(failure.line, { words: `beta.1 · ${failure.reason}`, tone: "warning", short: "Can’t update", brief: "Can’t update" });
-  await starting.stop();
-  const after = await here.start(binary, updateEnv).ready();
-  assert.deepEqual(await blocked(after), failure);
-  assert.equal(downloaded(), 1, "not again until it has waited");
-  const retry = await request(after, "POST", "kuvo/update/retry", { target: version, targetSha256: hash });
-  assert.equal(retry.status, 202, retry.text);
-  await until(() => downloaded() === 2, "Try Again downloads the release again");
-  assert.equal((await request(after, "GET", "kuvo/update")).json.version, installed);
-});
-
-test("a keeper refusal holds only its signed target, offers Try Again, and is tried again by itself once it has waited", { timeout: 45000 }, async t => {
-  const binary = boxBinary();
-  if (binary.typescript) return t.skip("Uses the Rust fleet worker.");
-  const { computer } = await bench(t);
-  const here = await computer("Standalone", undefined, folder => {
-    privateWindowsHome(path.join(folder, "box"));
-    return {};
-  });
-  const { version, hash, updateEnv, downloaded } = await fixtureReleaseFeed(t);
-  const installed = "0.8.0-beta.1";
-  const refusal = path.join(here.home, "run/update-cannot");
-  // (Refused a minute ago: not due again by itself yet.)
-  const time = Math.floor(Date.now() / 1000) - 60;
-  const reason = `${version} didn't start here`;
-  write(path.join(here.home, "bin/box-version"), installed + "\n");
-  write(refusal, `${time} ${version} ${hash.slice(0, 12)}\n`);
-  const first = here.start(binary, updateEnv);
-  const resident = await first.ready();
-  const blocked = await until(async () => {
-    const answer = await request(resident, "GET", "kuvo/computers");
-    const row = answer.json?.computers?.find(computer => computer.here)?.fleetUpdate;
-    return row?.state === "cannot" && row;
-  }, "the keeper's refusal must appear on the computer row");
-  assert.deepEqual(blocked, {
-    current: installed, target: version, targetSha256: hash, state: "cannot",
-    reason, fixable: true, canRetry: true,
-    line: { words: `beta.1 · ${reason}`, tone: "warning", short: "Can’t update", brief: "Can’t update" },
-  });
-  assert.deepEqual((await request(resident, "GET", "kuvo/update")).json.last,
-    { at: time * 1000, result: "failed", to: version, message: reason });
-  assert.equal(downloaded(), 0);
-  // Try Again: the refusal goes, and the release is fetched again.
-  assert.equal((await request(resident, "POST", "kuvo/update/retry", { target: version, targetSha256: hash })).status, 202);
-  await until(() => downloaded() === 1, "Try Again must try the refused release again");
-  assert.equal(fs.existsSync(refusal), false);
-  await first.stop();
-
-  // A refusal an hour and more old: tried again by itself.
-  fs.rmSync(path.join(here.home, "run/fleet-cannot.json"), { force: true });
-  write(refusal, `${time - 3600} ${version} ${hash.slice(0, 12)}\n`);
-  const later = here.start(binary, updateEnv);
-  await later.ready();
-  await until(() => downloaded() === 2 && !fs.existsSync(refusal), "a refusal that has waited must be tried again");
-  await later.stop();
-
-  fs.rmSync(path.join(here.home, "run/fleet-cannot.json"), { force: true });
-  write(refusal, `${time} ${version} ${digest("another signed pack").slice(0, 12)}\n`);
-  const second = await here.start(binary, updateEnv).ready();
-  await until(() => downloaded() === 3, "a refusal for another pack must leave this download available");
-  const row = await until(async () => {
-    const answer = await request(second, "GET", "kuvo/computers");
-    return answer.json?.computers?.find(computer => computer.here)?.fleetUpdate?.canRetry;
-  }, "the actual download failure must offer retry");
-  assert.equal(row, true);
 });
 
 test("the computers list keeps the update visible from trial to settlement", { timeout: 45000 }, async t => {
@@ -2423,8 +1642,6 @@ test("a machine refuses the Mac Helper's Stop request", async t => {
   assert.deepEqual(answer.json, { message: "Only Kuvo on a Mac, run by Kuvo Helper, is stopped this way." });
   assert.equal(fs.existsSync(path.join(here.home, "run/paused")), false);
 });
-
-
 
 // (The Rust box has no engine release to hold: OpenCode updates beside the one running, as a
 // coding agent does.)
@@ -2626,23 +1843,22 @@ test("Rust prepares its target without changing the selected release and its kee
   const hash = archive(packRoot, "target");
   const legacy = path.join(release, "legacy.tar.gz");
   write(legacy, "pack");
-  // A shareable release requires a signed older bridge descriptor. This
-  // target-selection scenario never launches that pack; its opaque bytes
-  // and signature are synthetic, not a build of the retired box.
-  const bridgeVersion = "0.8.0-beta.1";
+  // Shareable Rust releases carry a separately signed transition manifest.
+  // This case only stages the native target, so the bridge's bytes are a
+  // fixture; they must nevertheless satisfy the real signing command.
+  const bridgeVersion = "0.8.0-beta.49";
   const bridgeName = `box-${bridgeVersion}.tar.gz`;
-  const bridgeManifest = path.join(release, "bridge", "boxes.json");
-  const bridgeBytes = fs.readFileSync(legacy);
-  write(path.join(path.dirname(bridgeManifest), bridgeName), bridgeBytes);
-  write(bridgeManifest, encode(envelope({ ...body, version: bridgeVersion,
-    pack: { url: `https://example.invalid/${bridgeName}`, sha256: digest(bridgeBytes), size: bridgeBytes.length },
-  }, key)));
+  fs.copyFileSync(legacy, path.join(release, bridgeName));
+  const bridgeEnvelope = path.join(release, "bridge.json");
+  write(bridgeEnvelope, encode(signEnvelope({ kuvo: "box/1", version: bridgeVersion,
+    engine: body.engine, spreads: true, pack: { url: `https://example.invalid/${bridgeName}`,
+      sha256: body.pack.sha256, size: fs.statSync(legacy).size } }, key)));
   const signer = fileURLToPath(new URL("../../scripts/sign-box.mjs", import.meta.url));
   const entries = Object.values(targets).flatMap(name => [
     "--target", name, name === target ? file : legacy, `https://example.invalid/${name === target ? "target" : name}.tar.gz`,
   ]);
   const signing = spawnSync(process.execPath, [
-    signer, version, legacy, body.pack.url, metadata, ...entries, "--bridge", bridgeManifest,
+    signer, version, legacy, body.pack.url, metadata, ...entries, "--bridge", bridgeEnvelope,
   ], {
     env: { ...isolatedEnv(release), KUVO_BOX_SPREADS: "1", KUVO_BOX_SIGNING_KEY: key.privateKey.export({ type: "pkcs8", format: "pem" }) },
     encoding: "utf8", timeout: 15000,
@@ -2791,11 +2007,405 @@ test("Rust prepares its target without changing the selected release and its kee
   assert.deepEqual(fs.readdirSync(env.TMPDIR).sort(), tempEntries);
 });
 
-const staleReleaseTestMs = failoverTestMs + 150_000 + 90_000;
-test("a returning computer refreshes stale release announcements while ordinary mail gets through", { timeout: staleReleaseTestMs }, t => fleetRun(t, { staleReleaseFacts: true, shellKeepers: true }));
-test("the updated main catches up a returning older release after its first announcements are lost", { timeout: staleReleaseTestMs }, t => fleetRun(t, { staleReleaseFacts: true, olderStaleReceiver: true, shellKeepers: true }));
-test("the shell keepers wait for a preparing member, then an offline computer catches up", { timeout: failoverTestMs }, t => fleetRun(t, { shellKeepers: true }));
-test("a new main finishes a prepared release after the old main goes away", { timeout: failoverTestMs }, t => fleetRun(t, { failover: true }));
+// The old resident is a stand-in that never processes setup mail or update
+// requests. The native keeper and signed replacement are real.
+test("the independent keeper follows the signed switch time despite a silent resident", { timeout: 180000 }, async t => {
+  const binary = boxBinary();
+  if (binary.typescript || process.platform === "win32") return t.skip("Uses a Unix stand-in resident");
+  const { home, release, key, body, env } = box(t);
+  write(path.join(home, "folder-version.json"), '{"version":23}\n');
+  const initial = "versions/0.8.0-beta.1-000000000000/bin";
+  write(path.join(home, initial, "..", "box.json"), encode({ kuvo: "box/1", version: "0.8.0-beta.1", launch: "rust" }));
+  write(path.join(home, initial, "kuvo-box"), "#!/bin/sh\ntrap '' TERM\nexec /bin/sleep 86400\n", { mode: 0o700 });
+  const control = (...args) => {
+    const run = spawnSync(binary.file, ["keep", ...args], { env, cwd: home, encoding: "utf8", timeout: 15000 });
+    assert.equal(run.status, 0, run.error?.message ?? run.stderr);
+  };
+  control("select", initial);
+  let version = "0.8.0";
+  const source = path.join(release, "silent-resident-pack");
+  const program = fs.readFileSync(binary.file);
+  write(path.join(source, "bin/kuvo-box"), program, { mode: 0o700 });
+  const packFor = version => {
+    write(path.join(source, "bin/box-version"), version + "\n");
+    write(path.join(source, "box.json"), encode({
+      kuvo: "box/1", version, launch: "rust", engine: body.engine,
+      files: { "bin/kuvo-box": digest(program), "bin/box-version": digest(version + "\n") },
+    }));
+    const archive = path.join(release, "silent-resident.tar");
+    const packed = spawnSync("tar", ["cf", archive, "-C", source, "box.json", "bin"], { encoding: "utf8", timeout: 90000 });
+    assert.equal(packed.status, 0, packed.stderr);
+    return gzipSync(fs.readFileSync(archive), { level: 1 });
+  };
+  let pack = packFor(version);
+  let hash = digest(pack);
+  let signed, available = true;
+  const feed = createServer((req, res) => {
+    if (req.url === "/boxes.json" && available) res.end(encode(signed));
+    else if (req.url === "/box.tar.gz") res.end(pack);
+    else res.writeHead(404).end();
+  });
+  feed.listen(0, "127.0.0.1");
+  await once(feed, "listening");
+  t.after(() => { feed.closeAllConnections(); feed.close(); });
+  const base = "http://127.0.0.1:" + feed.address().port;
+  const switchAt = new Date(Date.now() + 60 * 60000).toISOString();
+  const signRelease = () => envelope({ ...body, version, launch: "rust", switchAt,
+    packs: { [target]: { url: base + "/box.tar.gz", sha256: hash } },
+  }, key);
+  signed = signRelease();
+  const keeperEnv = { ...env, KUVO_TEST_RELEASE_FEED: base + "/boxes.json", KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_KEEPER_CLOCK: "1" };
+  const keeperProgram = process.env.KUVO_CONFORMANCE_KEEPER_BIN;
+  const startKeeper = () => keeperProgram
+    ? launch(keeperProgram, [], keeperEnv, home)
+    : launch(binary.file, ["keep"], keeperEnv, home);
+  let keeper = startKeeper();
+  const deadline = path.join(home, "run/keeper-feed.json");
+  const ready = path.join(home, "run/fleet-ready.json");
+  const selector = path.join(home, "active-release");
+  try {
+    await until(() => fs.existsSync(ready) && fs.existsSync(deadline) && fs.existsSync(path.join(home, "run/keeper-resident.json")),
+      () => "the keeper should prepare without resident cooperation: " + keeper.log(), 90000);
+    assert.deepEqual(readJSON(ready), { version, sha256: hash });
+    assert.equal(fs.readFileSync(selector, "utf8"), initial);
+    assert.equal(fs.existsSync(path.join(home, "run/keeper-switch.json")), false);
+    // A newer release is staged but cannot bypass the signed time.
+    version = "0.8.1";
+    pack = packFor(version);
+    hash = digest(pack);
+    signed = signRelease();
+    write(path.join(home, "run/keeper-check-now"), "");
+    await until(() => {
+      try { return readJSON(ready).sha256 === hash; } catch { return false; }
+    }, "the keeper prepares the newer eligible release", 90000);
+    assert.equal(JSON.parse(Buffer.from(JSON.parse(readJSON(deadline).envelope).manifest, "base64")).switchAt, switchAt);
+    assert.equal(fs.readFileSync(selector, "utf8"), initial);
+    // Restart while the signed release is cached and its feed is unavailable.
+    control("off");
+    await until(() => keeper.child.exitCode !== null, () => keeper.log(), 15000);
+    await keeper.stop();
+    const clock = readJSON(deadline);
+    available = false;
+    fs.rmSync(path.join(home, "run/off"));
+    keeper = startKeeper();
+    const worker = path.join(home, "run/keeper-resident.json");
+    const oldWorker = await until(() => {
+      if (!fs.existsSync(worker)) return false;
+      const record = readJSON(worker);
+      return record.release === initial && record;
+    }, "the restarted keeper still runs the old silent resident", 15000);
+    assert.deepEqual(readJSON(deadline), clock, "the signed schedule survives a keeper restart and an empty feed");
+    assert.equal(fs.readFileSync(selector, "utf8"), initial);
+    const clockFile = path.join(home, "run/test-keeper-clock.json");
+    const switchBegan = performance.now();
+    write(clockFile, encode(Date.parse(switchAt) - Date.now() + 1000));
+    const selected = "versions/" + version + "-" + hash.slice(0, 12) + "/bin";
+    await until(async () => {
+      if (fs.readFileSync(selector, "utf8") !== selected || fs.existsSync(path.join(home, "run/previous"))) return false;
+      try {
+        const reply = await request(readJSON(path.join(home, "run/serve.json")), "GET", "kuvo/info");
+        return reply.status === 200;
+      } catch { return false; }
+    }, () => "the keeper should restart on the eligible release: " + keeper.log(), 90000);
+    assert.equal(fs.existsSync(path.join(home, "run/keeper-switch.json")), false);
+    assert.notDeepEqual(readJSON(worker).identity, oldWorker.identity);
+    const elapsed = Math.round(performance.now() - switchBegan);
+    assert.ok(elapsed < keeperTrialMs, "the hung old resident must not exhaust the new release's trial");
+    t.diagnostic("signed switch with an unresponsive resident confirmed in " + elapsed + " ms");
+  } finally {
+    try {
+      control("off");
+      await until(() => keeper.child.exitCode !== null || keeper.child.signalCode !== null,
+        () => "the keeper should finish stopping the resident: " + keeper.log(), 15000);
+    } finally { await keeper.stop(); }
+  }
+});
+
+// The rescue tick must not need the keeper it is recovering. Keep a real
+// signed candidate staged, suspend the old keeper (not the resident), advance
+// the fixture lease and release clocks and invoke the OS job's entrypoint.
+test("rescue takes over an expired live keeper lease and switches without its help", { timeout: 150000 }, async t => {
+  const binary = boxBinary();
+  if (binary.typescript || process.platform === "win32") return t.skip("Unix process suspension and rescue entrypoint");
+  const { home, release, body, env } = box(t);
+  const run = path.join(home, "run");
+  const initial = "versions/0.8.0-beta.57-111111111111/bin";
+  write(path.join(home, "folder-version.json"), '{"version":23}\n');
+  write(path.join(home, initial, "../box.json"), encode({ kuvo: "box/1", version: "0.8.0-beta.57", launch: "rust", engine: body.engine }));
+  const native = fs.readFileSync(binary.file);
+  write(path.join(home, initial, "kuvo-box"), native, { mode: 0o700 });
+  write(path.join(home, initial, "box-version"), "0.8.0-beta.57\n");
+  write(path.join(home, "active-release"), initial);
+  const source = path.join(release, "next");
+  const files = { "bin/kuvo-box": native, "bin/box-version": "0.8.0\n" };
+  for (const [name, bytes] of Object.entries(files)) write(path.join(source, name), bytes, { mode: 0o700 });
+  write(path.join(source, "box.json"), encode({ kuvo: "box/1", version: "0.8.0", launch: "rust", engine: body.engine,
+    files: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, digest(bytes)])) }));
+  const tar = path.join(release, "next.tar");
+  assert.equal(spawnSync("tar", ["cf", tar, "-C", source, "box.json", "bin"], { timeout: 15000 }).status, 0);
+  const switchAt = new Date(Date.now() + 60 * 60000).toISOString();
+  const offer = await fixtureReleaseFeed(t, gzipSync(fs.readFileSync(tar), { level: 1 }), { engines: { switchAt } });
+  const keeperEnv = { ...env, ...offer.updateEnv, KUVO_TEST_LEASE_CLOCK: "1", KUVO_TEST_KEEPER_CLOCK: "1" };
+  const old = launch(binary.file, ["keep"], keeperEnv, home);
+  let rescued;
+  try {
+    const ready = path.join(run, "fleet-ready.json");
+    const lease = path.join(run, ".keeper.lock.owner.json");
+    const owner = await until(() => {
+      try {
+        const record = readJSON(lease);
+        return readJSON(ready).sha256 === offer.hash && record.identity.pid === old.child.pid && record;
+      } catch { return false; }
+    }, () => old.log(), 90000);
+    assert.equal(fs.readFileSync(path.join(home, "active-release"), "utf8").trim(), initial);
+    process.kill(old.child.pid, "SIGSTOP");
+    write(path.join(run, "test-keeper-lease-clock.json"), encode(61000));
+    write(path.join(run, "test-keeper-clock.json"), encode(Date.parse(switchAt) - Date.now() + 1000));
+    const began = performance.now();
+    const keeperProgram = process.env.KUVO_CONFORMANCE_KEEPER_BIN || binary.file;
+    rescued = launch(keeperProgram, ["keep", "rescue"], keeperEnv, home);
+    const expected = `versions/${offer.version}-${offer.hash.slice(0, 12)}/bin`;
+    await until(async () => {
+      try {
+        if (fs.readFileSync(path.join(home, "active-release"), "utf8").trim() !== expected || fs.existsSync(path.join(run, "previous"))) return false;
+        if (readJSON(lease).identity.pid !== rescued.child.pid) return false;
+        return (await request(readJSON(path.join(run, "serve.json")), "GET", "kuvo/info")).status === 200;
+      } catch { return false; }
+    }, () => old.log() + rescued.log(), keeperTrialMs);
+    assert.equal((await old.exited).signal, "SIGKILL");
+    assert.notDeepEqual(readJSON(lease).identity, owner.identity);
+    t.diagnostic("rescue reclaimed the hung keeper and confirmed the release in " + Math.round(performance.now() - began) + " ms");
+  } finally {
+    try {
+      if (rescued) {
+        const stopped = spawnSync(binary.file, ["keep", "off"], { env: keeperEnv, cwd: home, timeout: 20000 });
+        assert.equal(stopped.status, 0, stopped.stderr?.toString());
+        await until(() => rescued.child.exitCode !== null || rescued.child.signalCode !== null, () => rescued.log(), 15000);
+      }
+    } finally { await rescued?.stop(); await old.stop(); }
+  }
+});
+
+// A signed, valid executable passes preparation but never answers as a resident.
+// The keeper must restore the real earlier resident and retain its failure verdict.
+test("a scheduled release that never answers rolls back and its repeated offer stays refused", { timeout: 240000 }, async t => {
+  const binary = boxBinary();
+  if (binary.typescript || process.platform === "win32") return t.skip("Unix health-failure stand-in");
+  const { home, release, body, env } = box(t);
+  const run = path.join(home, "run");
+  const initial = "versions/0.8.0-beta.57-111111111111/bin";
+  write(path.join(home, "folder-version.json"), '{"version":23}\n');
+  write(path.join(home, initial, "../box.json"), encode({ kuvo: "box/1", version: "0.8.0-beta.57", launch: "rust", engine: body.engine }));
+  write(path.join(home, initial, "kuvo-box"), fs.readFileSync(binary.file), { mode: 0o700 });
+  write(path.join(home, initial, "box-version"), "0.8.0-beta.57\n");
+  write(path.join(home, "active-release"), initial);
+  const work = path.join(home, "workspace/notes.txt");
+  write(work, "Keep my work\n");
+  const source = path.join(release, "unhealthy");
+  const program = "#!/bin/sh\nif [ \"$1\" = selftest ]; then echo ok; exit 0; fi\nexec /bin/sleep 86400\n";
+  const files = { "bin/kuvo-box": program, "bin/box-version": "0.8.0\n" };
+  for (const [name, bytes] of Object.entries(files)) write(path.join(source, name), bytes, { mode: 0o700 });
+  write(path.join(source, "box.json"), encode({ kuvo: "box/1", version: "0.8.0", launch: "rust", engine: body.engine,
+    files: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, digest(bytes)])) }));
+  const tar = path.join(release, "unhealthy.tar");
+  const made = spawnSync("tar", ["cf", tar, "-C", source, "box.json", "bin"], { encoding: "utf8", timeout: 15000 });
+  assert.equal(made.status, 0, made.stderr);
+  const offer = await fixtureReleaseFeed(t, gzipSync(fs.readFileSync(tar)), { holdPack: true });
+  const keeperEnv = { ...env, ...offer.updateEnv };
+  const keeper = launch(binary.file, ["keep"], keeperEnv, home);
+  const active = () => fs.readFileSync(path.join(home, "active-release"), "utf8").trim();
+  const health = earlier => until(async () => {
+    try {
+      const record = readJSON(path.join(run, "serve.json"));
+      if (record.pid === earlier) return false;
+      return (await request(record, "GET", "kuvo/info", undefined, {}, 1000)).status === 200 && record;
+    } catch { return false; }
+  }, () => keeper.log(), 30000);
+  try {
+    const before = await health();
+    assert.equal(active(), initial);
+    await until(() => offer.downloaded() > 0, () => keeper.log());
+    offer.releasePack();
+    const selected = `versions/${offer.version}-${offer.hash.slice(0, 12)}/bin`;
+    await until(() => active() === selected, () => keeper.log(), 30000);
+    const began = performance.now();
+    await until(() => active() === initial && !fs.existsSync(path.join(run, "previous")), () => keeper.log(), 135000);
+    const after = await health(before.pid);
+    t.diagnostic("automatic rollback and healthy resident in " + Math.round(performance.now() - began) + " ms");
+    assert.equal(fs.readFileSync(work, "utf8"), "Keep my work\n");
+    const status = async () => (await request(after, "GET", "kuvo/update")).json;
+    const failed = (await status()).last;
+    assert.deepEqual([failed.result, failed.from, failed.to], ["failed", "0.8.0-beta.57", "0.8.0"]);
+    assert.match(failed.message, /120 seconds|didn.t run well/);
+    const checked = readJSON(path.join(run, "update.json")).checked;
+    write(path.join(run, "keeper-check-now"), "");
+    await until(() => readJSON(path.join(run, "update.json")).checked > checked, "the keeper checked the unchanged feed again");
+    assert.deepEqual((await status()).last, failed);
+    assert.equal(active(), initial);
+    assert.equal(offer.downloaded(), 1, "a refused digest must not be staged again");
+  } finally {
+    const stopped = spawnSync(binary.file, ["keep", "off"], { env: keeperEnv, cwd: home, encoding: "utf8", timeout: 20000 });
+    try {
+      assert.equal(stopped.status, 0, stopped.stderr);
+      await until(() => keeper.child.exitCode !== null || keeper.child.signalCode !== null, () => keeper.log(), 15000);
+    } finally { await keeper.stop(); }
+  }
+});
+
+// Two real computers can update independently, including an earlier released
+// resident which still speaks the old peer protocol. The only release source
+// is the signed feed; the delayed pack models readiness after switchAt.
+test("scheduled keepers switch independently with a mixed earlier released resident", { timeout: 240000 }, async t => {
+  const binary = boxBinary();
+  const older = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+  if (binary.typescript || process.platform === "win32" || !older) return t.skip("Requires the earlier released Unix Rust executable");
+  const { computer, leases, relay } = await bench(t);
+  const [main, member] = await Promise.all([computer("Studio"), computer("Lab")]);
+  const initialMain = main.start();
+  const before = main.connect(await initialMain.ready());
+  const setup = await before("GET", "kuvo/setup");
+  const invite = await before("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.json.setup), "the main holds its lease");
+  assert.equal((await member.join(invite.json.code)).code, 0);
+  await until(async () => (await before("GET", "kuvo/setup")).json.computers.length === 2, "both computers enrolled");
+  await initialMain.stop();
+
+  const version = "0.8.0", previous = "0.8.0-beta.57", engine = "2.2.6";
+  const initial = `versions/${previous}-000000000000/bin`;
+  const source = path.join(main.env.HOME, "scheduled-pack");
+  const native = fs.readFileSync(binary.file);
+  const contents = { "bin/kuvo-box": native, "bin/box-version": Buffer.from(version + "\n") };
+  for (const [file, bytes] of Object.entries(contents)) write(path.join(source, file), bytes, { mode: 0o700 });
+  write(path.join(source, "box.json"), encode({ kuvo: "box/1", version, launch: "rust", engine,
+    files: Object.fromEntries(Object.entries(contents).map(([file, bytes]) => [file, digest(bytes)])) }));
+  const archive = path.join(main.env.HOME, "scheduled.tar");
+  assert.equal(spawnSync("tar", ["cf", archive, "-C", source, "box.json", "bin"], { timeout: 90000 }).status, 0);
+  const pack = gzipSync(fs.readFileSync(archive), { level: 1 }), hash = digest(pack);
+  const key = keypair(), switchAt = new Date(Date.now() + 60 * 60000).toISOString();
+  const held = [];
+  let downloads = 0, releaseHeld = false, signed;
+  const feed = createServer((req, res) => {
+    if (req.url === "/boxes.json") return res.end(encode(signed));
+    if (req.url === "/pack.tar.gz") {
+      if (++downloads === 1 || releaseHeld) return res.end(pack);
+      held.push(res);
+    } else res.writeHead(404).end();
+  });
+  feed.listen(0, "127.0.0.1");
+  await once(feed, "listening");
+  t.after(() => { feed.closeAllConnections(); feed.close(); });
+  const url = "http://127.0.0.1:" + feed.address().port;
+  const descriptor = { url: url + "/pack.tar.gz", sha256: hash };
+  signed = envelope({ kuvo: "box/1", version, engine, launch: "rust", spreads: true,
+    switchAt, pack: descriptor, packs: { [target]: descriptor } }, key);
+  const keepers = new Map();
+  const selected = `versions/${version}-${hash.slice(0, 12)}/bin`;
+  const active = peer => fs.readFileSync(path.join(peer.home, "active-release"), "utf8");
+  const ready = peer => {
+    try { return readJSON(path.join(peer.home, "run/fleet-ready.json")).sha256 === hash; }
+    catch { return false; }
+  };
+  const confirmed = peer => active(peer) === selected && !fs.existsSync(path.join(peer.home, "run/previous"));
+  const env = peer => ({ ...peer.env, KUVO_HOME: peer.home,
+    KUVO_TEST_RELEASE_FEED: url + "/boxes.json", KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_KEEPER_CLOCK: "1" });
+  const control = (peer, ...args) => {
+    const result = spawnSync(binary.file, ["keep", ...args], { env: env(peer), cwd: peer.home, encoding: "utf8", timeout: 15000 });
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+  };
+  const start = peer => {
+    const keeper = launch(binary.file, ["keep"], env(peer), peer.home);
+    keepers.set(peer, keeper);
+  };
+  for (const peer of [main, member]) {
+    write(path.join(peer.home, initial, "kuvo-box"), peer === member ? fs.readFileSync(older) : native, { mode: 0o700 });
+    write(path.join(peer.home, initial, "box-version"), previous + "\n");
+    write(path.join(peer.home, initial, "..", "box.json"), encode({ kuvo: "box/1", version: previous, launch: "rust", engine }));
+    control(peer, "select", initial);
+  }
+  const diagnostics = () => [...keepers.values()].map(keeper => keeper.log()).join("\n");
+  try {
+    start(main);
+    await until(() => ready(main), diagnostics, firstPreparationMs);
+    assert.equal(active(main), initial);
+    start(member);
+    await until(() => held.length > 0, "the member's pack is still downloading", firstPreparationMs);
+    const reached = async (peer, name) => {
+      try {
+        const answer = await request(readJSON(path.join(peer.home, "run/serve.json")), "GET", "kuvo/computers");
+        return answer.json.computers.find(row => row.name === name)?.reach === "connected";
+      } catch { return false; }
+    };
+    await until(async () => await reached(main, "Lab") && await reached(member, "Studio"),
+      "the current and released residents coexist", 30000);
+    assert.equal(active(main), initial);
+    assert.equal(active(member), initial);
+    assert.equal(ready(member), false);
+    const offset = Date.parse(switchAt) - Date.now() + 1000;
+    for (const peer of [main, member]) write(path.join(peer.home, "run/test-keeper-clock.json"), encode(offset));
+    await until(() => confirmed(main), diagnostics, keeperTrialMs);
+    assert.equal(active(member), initial, "a slow member does not hold up the other computer");
+    assert.equal(ready(member), false);
+    releaseHeld = true;
+    for (const response of held) response.end(pack);
+    await until(() => confirmed(member), diagnostics, releaseReturnMs);
+    assert.equal(active(main), selected);
+    for (const peer of [main, member]) {
+      assert.equal(fs.existsSync(path.join(peer.home, "run/keeper-switch.json")), false);
+      if (peer === main) assert.equal(fs.existsSync(path.join(peer.home, "run/fleet-stage-clock.json")), false);
+    }
+  } finally {
+    releaseHeld = true;
+    for (const response of held) if (!response.writableEnded) response.end(pack);
+    const cleanup = await Promise.allSettled([...keepers].map(async ([peer, keeper]) => {
+      try {
+        control(peer, "off");
+        await until(() => keeper.child.exitCode !== null || keeper.child.signalCode !== null, diagnostics, 15000);
+      } finally { await keeper.stop(); }
+    }));
+    const failed = cleanup.find(result => result.status === "rejected");
+    if (failed) throw failed.reason;
+  }
+});
+
+test("a feed-isolated connected computer reports the keeper's warning locally and to its peers", { timeout: 60000 }, async t => {
+  const binary = boxBinary();
+  if (binary.typescript || process.platform === "win32") return t.skip("Uses the Rust keeper's file clock");
+  const { main, member, relay } = await pairedUpdateComputers(t);
+  const key = keypair();
+  let reachable = false;
+  const feed = createServer((req, res) => res.writeHead(req.url === "/member" && !reachable ? 403 : 404).end());
+  feed.listen(0, "127.0.0.1");
+  await once(feed, "listening");
+  t.after(() => { feed.closeAllConnections(); feed.close(); });
+  const url = "http://127.0.0.1:" + feed.address().port;
+  for (const peer of [main, member]) write(path.join(peer.home, "bin/box-version"), "0.8.0-beta.1\n");
+  const opts = peer => ({ KUVO_TEST_RELEASE_FEED: url + (peer === member ? "/member" : "/main"),
+    KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_KEEPER_CLOCK: "1" });
+  const a = main.start(binary, opts(main)), b = member.start(binary, opts(member));
+  const [first, second] = await Promise.all([a.ready(), b.ready()]);
+  const record = path.join(member.home, "run/keeper-feed-failure.json");
+  await until(() => fs.existsSync(record), "the first feed refusal is recorded");
+  assert.equal(readJSON(record).unreachable, false);
+  write(path.join(member.home, "run/test-keeper-clock.json"), encode(11 * 60000));
+  write(path.join(member.home, "run/keeper-check-now"), "");
+  await until(() => readJSON(record).unreachable, "the keeper records prolonged feed loss");
+  const warning = "Member can't reach Kuvo's release feed, so it can't update. Check its internet connection.";
+  const local = await request(second, "GET", "kuvo/update");
+  assert.equal(local.json.last.message, warning);
+  await until(async () => {
+    const answer = await request(first, "GET", "kuvo/computers");
+    return answer.json.computers.find(row => row.name === "Member")?.fleetUpdate?.reason === warning;
+  }, "the connected peer's row names the feed failure");
+  reachable = true;
+  write(path.join(member.home, "run/keeper-check-now"), "");
+  await until(() => !fs.existsSync(record), "restoring feed access clears the warning");
+  await until(async () => {
+    const answer = await request(first, "GET", "kuvo/computers");
+    return answer.json.computers.find(row => row.name === "Member")?.fleetUpdate?.reason !== warning;
+  }, "the peer's warning clears");
+});
+
 async function referenceMailCodec(t) {
   const root = scratch();
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
@@ -2843,195 +2453,15 @@ async function releaseMailPeer(t, relay, observer, seed) {
   };
 }
 
-test("release mail sends the signed pack for a computer with a different target", { timeout: 45000 }, async t => {
-  const binary = boxBinary();
-  const wireFixture = releasedFixture("kuvo-link.js");
-  if (binary.typescript || !fs.existsSync(wireFixture)) return t.skip("Uses the Rust target-pack mail with a reference wire peer.");
-  const { computer, relay } = await bench(t);
-  const here = await computer("Mixed target holder");
-  const { main, member } = seedPeerSetup(here.home, relay.url);
-  const version = "0.8.0";
-  const localBytes = Buffer.from("this computer's signed pack");
-  const foreignBytes = Buffer.alloc(70013, 42);
-  const foreignTarget = target === "x86_64-unknown-linux-musl" ? "aarch64-apple-darwin" : "x86_64-unknown-linux-musl";
-  const key = keypair();
-  let signed, downloads = 0, online = true, damaged = true;
-  const feed = createServer((req, res) => {
-    if (req.url === "/boxes.json") return res.end(signed);
-    if (req.url === "/foreign.tar.gz") {
-      downloads++;
-      return online ? res.end(damaged ? Buffer.from("damaged") : foreignBytes) : res.writeHead(404).end();
-    }
-    res.writeHead(404).end();
-  });
-  feed.listen(0, "127.0.0.1");
-  await once(feed, "listening");
-  t.after(() => { feed.close(); feed.closeAllConnections(); });
-  const url = `http://127.0.0.1:${feed.address().port}`;
-  const local = { url: `${url}/local.tar.gz`, sha256: digest(localBytes) };
-  const foreign = { url: `${url}/foreign.tar.gz`, sha256: digest(foreignBytes) };
-  signed = encode(envelope({ kuvo: "box/1", version, engine: "2.2.6", spreads: true, launch: "rust",
-    pack: local, packs: { [target]: local, [foreignTarget]: foreign } }, key));
-  const selected = `versions/${version}-${local.sha256.slice(0,12)}/bin`;
-  const folder = path.join(here.home, path.dirname(selected));
-  write(path.join(here.home, "active-release"), selected + "\n");
-  write(path.join(folder, "boxes.json"), signed);
-  write(path.join(folder, "pack"), localBytes);
-  write(path.join(folder, "bin/box-version"), version + "\n");
-  const updateEnv = { KUVO_TEST_RELEASE_FEED: `${url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key };
-  let child = here.start(binary, updateEnv);
-  const peer = await releaseMailPeer(t, relay, main, 2);
-  const resident = await child.ready();
-  await peer.ready();
-  peer.announce({ kuvo: version, releaseTarget: foreignTarget, installedSha256: foreign.sha256 });
-  const heard = path.join(here.home, "run/peer-agents.json");
-  await until(() => fs.existsSync(heard) && readJSON(heard)[member.key]?.computer?.releaseTarget === foreignTarget,
-    "the holder should hear its member before the request");
-  const { send, receive } = peer;
-  const header = async sha256 => {
-    send({ want: version, sha256 });
-    try { return await receive(value => value.version === version && (value.none || value.boxes)); }
-    catch (error) { throw new Error(`${error.message} for ${sha256 === local.sha256 ? "local" : "foreign"}\n${child.log()}`, { cause: error }); }
-  };
-  await until(async () => (await request(resident, "GET", "kuvo/setup")).json.computers.length === 2,
-    "the local resident must publish the two-computer setup");
-  assert.equal((await header(local.sha256)).size, localBytes.length);
-  assert.deepEqual(await header(digest("not in the signed manifest")), { version, none: true });
-  assert.equal(downloads, 0);
-  assert.deepEqual(await header(foreign.sha256), { version, none: true });
-  assert.equal(downloads, 1);
-  assert.equal(fs.existsSync(path.join(folder, `relay-pack-${foreign.sha256}`)), false);
-  damaged = false;
-  const offered = await header(foreign.sha256);
-  assert.equal(offered.boxes, signed.toString());
-  assert.equal(offered.size, foreignBytes.length);
-  assert.equal(downloads, 2);
-  const chunks = [];
-  for (let part = 0; part * 30000 < foreignBytes.length; part++) {
-    send({ version, sha256: foreign.sha256, part });
-    const answer = await receive(value => value.version === version && value.i === part && value.d);
-    assert.equal(answer.sha256, foreign.sha256);
-    chunks.push(Buffer.from(answer.d, "base64"));
-  }
-  assert.deepEqual(Buffer.concat(chunks), foreignBytes);
-  online = false;
-  assert.equal((await header(local.sha256)).size, localBytes.length);
-  assert.equal((await header(foreign.sha256)).size, foreignBytes.length);
-  // A hash-less legacy request cannot receive an earlier foreign response.
-  send({ version, part: 0 });
-  assert.deepEqual(Buffer.from((await receive(value => value.version === version && value.i === 0 && value.d)).d, "base64"), localBytes);
-  const earlier = readJSON(heard)[member.key].at;
-  await child.stop();
-  await peer.offline();
-  child = here.start(binary, updateEnv);
-  const restarted = await child.ready();
-  await peer.ready();
-  peer.announce({ kuvo: version, releaseTarget: foreignTarget, installedSha256: foreign.sha256 });
-  await until(() => readJSON(heard)[member.key]?.at > earlier, "the restarted holder must hear its member");
-  assert.ok(fs.existsSync(path.join(folder, `relay-pack-${foreign.sha256}`)));
-  assert.equal((await request(restarted, "GET", "kuvo/setup")).json.computers.length, 2);
-  assert.equal((await request(restarted, "GET", "kuvo/update")).json.version, version);
-  assert.equal((await header(local.sha256)).size, localBytes.length);
-  assert.equal((await header(foreign.sha256)).size, foreignBytes.length);
-  assert.equal(downloads, 2, "the donor retains the verified bytes across restart while the pack URL is unavailable");
-  assert.equal(fs.readFileSync(path.join(here.home, "active-release"), "utf8").trim(), selected);
-  assert.deepEqual(fs.readFileSync(path.join(folder, "pack")), localBytes);
-});
-for (const appOffer of [false, true]) test(appOffer
-  ? "a main prepares its own signed pack from a member that has only offered it"
-  : "a computer prepares its own signed pack from a holder on another target",
-{ timeout: releaseReturnMs + firstPreparationMs }, async t => {
-  const binary = boxBinary();
-  const wireFixture = releasedFixture("kuvo-link.js");
-  if (binary.typescript || !fs.existsSync(wireFixture)) return t.skip("Uses Rust target-pack mail with a reference wire peer.");
-  const { computer, relay } = await bench(t);
-  const here = await computer("Mixed target recipient");
-  const { main, member } = seedPeerSetup(here.home, relay.url, appOffer ? 1 : 2);
-  const version = "0.8.0", previous = "0.8.0-beta.1";
-  const program = process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box";
-  const release = path.join(here.env.HOME, "release");
-  const tree = path.join(release, "tree");
-  const files = { [`bin/${program}`]: fs.readFileSync(binary.file), "bin/box-version": Buffer.from(version + "\n"), ...windowsRuntimeFiles(binary) };
-  if (process.platform !== "win32") {
-    for (const name of ["kuvo-start", "kuvo-setsid"]) files[`bin/${name}`] = fs.readFileSync(new URL(`../../box/resources/keeper/${name}`, import.meta.url));
-  }
-  for (const [file, bytes] of Object.entries(files)) write(path.join(tree, file), bytes, { mode: 0o700 });
-  fs.mkdirSync(path.join(tree, "bin/opencode-plugins"));
-  write(path.join(tree, "box.json"), encode({ kuvo: "box/1", version, launch: "rust", engine: "2.2.6",
-    files: Object.fromEntries(Object.entries(files).map(([file, bytes]) => [file, digest(bytes)])) }));
-  const tar = path.join(release, "signed.tar");
-  assert.equal(spawnSync("tar", ["cf", tar, "-C", tree, "box.json", "bin"], { timeout: 90000 }).status, 0);
-  const pack = gzipSync(fs.readFileSync(tar), { level: 1 });
-  const engine = await engineFeed(t, path.join(release, "engine"), undefined, { damageFirst: false });
-  const system = process.platform === "win32" ? "windows" : process.platform;
-  const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
-  const feed = createServer((_req, res) => res.writeHead(404).end());
-  feed.listen(0, "127.0.0.1");
-  await once(feed, "listening");
-  t.after(() => { feed.close(); feed.closeAllConnections(); });
-  const url = `http://127.0.0.1:${feed.address().port}`;
-  const local = { url: `${url}/local.tar.gz`, sha256: digest(pack) };
-  const foreignTarget = target === "x86_64-unknown-linux-musl" ? "aarch64-apple-darwin" : "x86_64-unknown-linux-musl";
-  const foreign = { url: `${url}/foreign.tar.gz`, sha256: digest("other architecture bytes") };
-  const key = keypair();
-  const signed = encode(envelope({ kuvo: "box/1", version, engine: "2.2.6", spreads: true, launch: "rust",
-    pack: foreign, packs: { [target]: local, [foreignTarget]: foreign }, [system]: { [arch]: engine.build } }, key)).toString();
-  write(path.join(here.home, "bin/box-version"), previous + "\n");
-  write(path.join(here.home, "run/engine.json"), encode({ ...here.engine.record, version: "2.2.6" }));
-  const child = here.start(binary, { KUVO_TEST_RELEASE_FEED: `${url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key });
-  const donor = await releaseMailPeer(t, relay, appOffer ? main : member, appOffer ? 2 : 1);
-  await child.ready();
-  await donor.ready();
-  donor.announce({ kuvo: previous, releaseTarget: foreignTarget, candidate: version, releaseManifest: signed,
-    ...(!appOffer && { staged: { version, sha256: foreign.sha256 } }) });
-  const asked = await donor.receive(value => value.want === version);
-  assert.deepEqual(asked, { want: version, sha256: local.sha256 });
-  donor.send({ version, sha256: local.sha256, boxes: signed, size: pack.length });
-  const served = new Set();
-  const parts = Math.ceil(pack.length / 30000);
-  while (served.size < parts) {
-    const { part, sha256 } = await donor.receive(value => value.version === version && Number.isInteger(value.part));
-    assert.equal(sha256, local.sha256);
-    const start = part * 30000;
-    assert.ok(start < pack.length);
-    donor.send({ version, sha256, i: part, d: pack.subarray(start, start + 30000).toString("base64") });
-    served.add(part);
-  }
-  const marker = path.join(here.home, "run/fleet-ready.json");
-  await until(() => {
-    const failed = path.join(here.home, "run/fleet-cannot.json");
-    if (fs.existsSync(failed)) assert.fail(fs.readFileSync(failed, "utf8"));
-    return fs.existsSync(marker);
-  }, () => `the requested target was not prepared\n${child.log()}`, firstPreparationMs);
-  assert.deepEqual(readJSON(marker), { version, sha256: local.sha256 });
-  const retained = path.join(here.home, `versions/${version}-${local.sha256.slice(0, 12)}`);
-  assert.equal(digest(fs.readFileSync(path.join(retained, "pack"))), local.sha256);
-  assert.equal(fs.readFileSync(path.join(retained, "boxes.json"), "utf8"), signed);
-  assert.equal(fs.readFileSync(path.join(here.home, "bin/box-version"), "utf8").trim(), previous);
-  assert.equal(fs.existsSync(path.join(here.home, `versions/${version}-${foreign.sha256.slice(0,12)}`)), false);
-});
-
-test("the main takes a signed release from a member already running it", { timeout: failoverTestMs }, t => fleetRun(t, { aheadMember: true }));
-test("a release pulled over relay reports its checked progress on both computers", { timeout: failoverTestMs }, t => fleetRun(t, { aheadMember: true, pullProgress: true }));
-test("peer transfer keeps its checked progress after the first holder times out", { timeout: failoverTestMs + peerTransferMs },
-  t => fleetRun(t, { aheadMember: true, pullProgress: true, secondSource: true }));
-test("a slow member can catch up after the main's preparation deadline", { timeout: 180000 }, t => fleetRun(t, { shellKeepers: true, stageDeadline: true }));
-test("a TypeScript beta computer that missed the switch catches up to Rust", { timeout: failoverTestMs }, t => fleetRun(t, { returningTypescript: true }));
-test("a member fetches the release from the feed when its main can't reach it, and the update completes", { timeout: failoverTestMs }, t => fleetRun(t, { memberFeed: true }));
-test("a computer back while its main is away waits quietly, then catches up when the main returns", { timeout: 240000 }, t => fleetRun(t, { mainAway: true }));
-test("a TypeScript beta back while the Rust main is away waits quietly, then catches up", { timeout: failoverTestMs + 60000 }, t => fleetRun(t, { returningTypescript: true, mainAway: true }));
-test("the deployed beta back while the Rust main is away waits, then takes the bridge and Rust", { timeout: bridgeTestMs + 60000 }, t => fleetRun(t, { returningTypescript: true, bridgeBeta: true, mainAway: true }));
-test("the deployed beta refuses a direct Rust pack", { timeout: failoverTestMs }, t => fleetRun(t, { returningTypescript: true, expectRefusal: true }));
-test("the deployed beta takes the bridge before joining a Rust fleet", { timeout: bridgeTestMs }, t => fleetRun(t, { returningTypescript: true, bridgeBeta: true }));
 
 // Rehearse a real predecessor-to-candidate switch with held agents and a sizeable
 // pre-main queue. The native keeper publishes the same handover marker as the
 // shell updater (a bare manual stop --switch would not publish that marker).
 test("a member starts after switching releases with a large older Work Queue", { timeout: 240000 }, async t => {
   const binary = boxBinary();
-  const predecessor = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+  const predecessor = process.env.KUVO_CONFORMANCE_BETA56_BOX_BIN;
   if (binary.typescript || process.platform === "win32" || !predecessor) {
-    return t.skip("Supply the previous Rust release executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.");
+    return t.skip("Supply released beta.56 in KUVO_CONFORMANCE_BETA56_BOX_BIN (the fixture uses its pre-strict Outputs index).");
   }
   const { computer, relay } = await bench(t);
   const main = await computer("Studio", binary, () => ({
@@ -3243,819 +2673,6 @@ if [ -e "$KUVO_FIXTURE_CLOCK" ]; then echo 1121; else touch "$KUVO_FIXTURE_CLOCK
     await keeper.stop();
   }
 });
-
-async function fleetRun(t, { failover, returningTypescript, shellKeepers, bridgeBeta, expectRefusal, aheadMember, stageDeadline, pullProgress, secondSource, mainAway, memberFeed, staleReleaseFacts, olderStaleReceiver }) {
-  const binary = boxBinary();
-  const windows = process.platform === "win32";
-  if (binary.typescript || (windows && !failover && !aheadMember)) {
-    return t.skip("This fixture needs the corresponding Rust keeper.");
-  }
-  if (staleReleaseFacts && !fs.existsSync(releasedFixture("kuvo-link.js"))) {
-    return t.skip("Uses the reference wire decoder to drop only the release announcements.");
-  }
-  const olderReceiver = olderStaleReceiver && process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
-  if (olderStaleReceiver && !olderReceiver) return t.skip("Supply the previous Rust executable.");
-  const deployed = bridgeBeta || expectRefusal;
-  const typescript = deployed ? process.env.KUVO_CONFORMANCE_DEPLOYED_TS_BIN : (process.env.KUVO_CONFORMANCE_TS_BIN || releasedFixture("kuvo-link.js"));
-  const previousKeeper = deployed && process.env.KUVO_CONFORMANCE_DEPLOYED_TS_KEEPER;
-  const previousVersion = deployed && "0.8.0-beta.48";
-  const bridgeLink = process.env.KUVO_CONFORMANCE_TS_BIN || releasedFixture("kuvo-link.js");
-  const bridgeAgents = process.env.KUVO_CONFORMANCE_TS_AGENTS || releasedFixture("kuvo-agents.js");
-  if (deployed && (!typescript || !previousKeeper)) return t.skip("Supply the deployed beta bundle and keeper.");
-  if (returningTypescript && (!typescript || !fs.existsSync(typescript))) return t.skip("Supply the TypeScript bundle.");
-  if (bridgeBeta && (!fs.existsSync(bridgeLink) || !fs.existsSync(bridgeAgents))) return t.skip("Supply the bridge beta's link and agents bundles.");
-  const { release, key, body } = box(t);
-  const { computer, leases, relay } = await bench(t);
-  const create = name => computer(name, undefined, folder => {
-    privateWindowsHome(path.join(folder, "box"));
-    return {};
-  });
-  const [main, member, away] = await Promise.all([create("Studio"), create("Lab"), create("Away")]);
-  const old = main.start();
-  const before = main.connect(await old.ready());
-  const setup = await before("GET", "kuvo/setup");
-  assert.equal(setup.status, 200, setup.text);
-  for (const peer of [member, away]) {
-    const invite = await before("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
-    assert.equal(invite.status, 201, invite.text);
-    await until(() => leases.leaseFor(setup.json.setup), "the main must hold a relay lease");
-    const joined = await peer.join(invite.json.code);
-    assert.equal(joined.code, 0, joined.log);
-  }
-  await until(async () => (await before("GET", "kuvo/setup")).json.computers.length === 3,
-    "enrollment should have reached the main");
-  await old.stop();
-
-  const version = "0.8.0";
-  const program = windows ? "kuvo-box.exe" : "kuvo-box";
-  const executable = fs.readFileSync(binary.file);
-  const packRoot = path.join(release, "fleet-source");
-  const keeperFile = name => fileURLToPath(new URL(`../../box/resources/keeper/${name}`, import.meta.url));
-  const starter = fs.readFileSync(keeperFile("kuvo-start"), "utf8").replaceAll("@ENGINE@", body.engine);
-  const setsid = fs.readFileSync(keeperFile("kuvo-setsid"));
-  const launcher = bridgeBeta && fs.readFileSync(keeperFile("kuvo-launch"), "utf8").replaceAll("@ENGINE@", body.engine);
-  const files = {
-    [`bin/${program}`]: executable,
-    "bin/box-version": Buffer.from(version + "\n"),
-    ...windowsRuntimeFiles(binary),
-    ...(!windows && { "bin/kuvo-start": starter, "bin/kuvo-setsid": setsid }),
-  };
-  for (const [file, bytes] of Object.entries(files)) write(path.join(packRoot, file), bytes, { mode: 0o700 });
-  fs.mkdirSync(path.join(packRoot, "bin/opencode-plugins"));
-  write(path.join(packRoot, "box.json"), encode({
-    kuvo: "box/1", version, launch: "rust", engine: body.engine,
-    files: Object.fromEntries(Object.entries(files).map(([file, bytes]) => [file, digest(bytes)])),
-  }));
-  const packFile = path.join(release, "fleet.tar");
-  const archived = spawnSync("tar", ["cf", packFile, "-C", packRoot, "box.json", "bin"], { encoding: "utf8" });
-  assert.equal(archived.status, 0, archived.stderr);
-  const pack = gzipSync(fs.readFileSync(packFile), { level: 1 });
-  const hash = digest(pack);
-  const selected = `versions/${version}-${hash.slice(0, 12)}/bin`;
-  const bridgeVersion = "0.8.0-beta.49";
-  let bridgePack, bridgeHash;
-  if (bridgeBeta) {
-    const tree = path.join(release, "bridge-source");
-    const files = {
-      "bin/kuvo-start": starter, "bin/kuvo-setsid": setsid, "bin/kuvo-launch": launcher,
-      "bin/box-version": bridgeVersion + "\n",
-      "bin/kuvo-link.js": fs.readFileSync(bridgeLink), "bin/kuvo-agents.js": fs.readFileSync(bridgeAgents),
-    };
-    for (const [file, bytes] of Object.entries(files)) write(path.join(tree, file), bytes, { mode: 0o700 });
-    write(path.join(tree, "box.json"), encode({
-      kuvo: "box/1", version: bridgeVersion, engine: body.engine,
-      files: Object.fromEntries(Object.entries(files).map(([file, bytes]) => [file, digest(bytes)])),
-    }));
-    const archive = path.join(release, "bridge.tar");
-    const done = spawnSync("tar", ["cf", archive, "-C", tree, "box.json", "bin"], { encoding: "utf8" });
-    assert.equal(done.status, 0, done.stderr);
-    bridgePack = gzipSync(fs.readFileSync(archive), { level: 1 });
-    bridgeHash = digest(bridgePack);
-  }
-  const waiting = [];
-  let hold = true;
-  let retryDownload = false;
-  let peerOnly = Boolean(aheadMember);
-  let memberFetches = 0;
-  let refusedPacks = 0;
-  let refusedBridges = 0;
-  let downloads = 0;
-  let holdChecks = false;
-  let heldChecks = 0;
-  let signedBridgeRelease;
-  const descriptor = () => ({ url: `http://127.0.0.1:${feed.address().port}/fleet.tar.gz`, sha256: hash });
-  const signedTarget = () => {
-    const pack = descriptor();
-    return envelope({ ...body, pack, launch: "rust", packs: { [target]: pack } }, key);
-  };
-  const feed = createServer((req, res) => {
-    if (req.url === "/boxes.json") {
-      if (aheadMember) return res.writeHead(404).end();
-      if (holdChecks) {
-        heldChecks += 1;
-        return;
-      }
-      res.end(encode(signedBridgeRelease ?? signedTarget()));
-    } else if (req.url === "/fleet.tar.gz") {
-      // (The member's fetch has it; the main can't reach the feed, so another download is refused.)
-      if (memberFeed) {
-        if (memberFetches++ === 0) return res.end(pack);
-        refusedPacks += 1;
-        return res.writeHead(404).end();
-      }
-      if (peerOnly) {
-        if (secondSource && hold) return waiting.push(res);
-        refusedPacks += 1;
-        res.writeHead(404).end();
-      }
-      else if (retryDownload) {
-        retryDownload = false;
-        t.diagnostic("the returning computer received the deliberate 503 and can retry from a peer");
-        res.writeHead(503).end();
-      } else if (++downloads > 1 && hold) waiting.push(res);
-      else res.end(pack);
-    } else if (req.url === `/box-${bridgeVersion}.tar.gz` && bridgePack) {
-      if (peerOnly) {
-        refusedBridges += 1;
-        res.writeHead(404).end();
-      } else res.end(bridgePack);
-    } else {
-      res.writeHead(404).end();
-    }
-  });
-  feed.listen(0, "127.0.0.1");
-  await once(feed, "listening");
-  t.after(() => { feed.close(); feed.closeAllConnections(); });
-  if (bridgeBeta) {
-    const base = `http://127.0.0.1:${feed.address().port}`;
-    const bridge = path.join(release, "bridge-boxes.json");
-    const bridgeName = `box-${bridgeVersion}.tar.gz`;
-    write(path.join(release, bridgeName), bridgePack);
-    write(bridge, encode(envelope({ ...body, version: bridgeVersion,
-      pack: { url: `${base}/${bridgeName}`, sha256: bridgeHash, size: bridgePack.length } }, key)));
-    const archive = path.join(release, "fleet.tar.gz");
-    write(archive, pack);
-    const signer = fileURLToPath(new URL("../../scripts/sign-box.mjs", import.meta.url));
-    const addresses = Object.values(targets).flatMap(triple => ["--target", triple, archive, `${base}/fleet.tar.gz`]);
-    const signed = spawnSync(process.execPath, [signer, version, archive, `${base}/fleet.tar.gz`,
-      path.join(packRoot, "box.json"), "--bridge", bridge, ...addresses], {
-      env: { ...isolatedEnv(release), KUVO_BOX_SPREADS: "1",
-        KUVO_BOX_SIGNING_KEY: key.privateKey.export({ type: "pkcs8", format: "pem" }) },
-      encoding: "utf8", timeout: 15000,
-    });
-    assert.equal(signed.status, 0, signed.error?.message ?? signed.stderr);
-    signedBridgeRelease = JSON.parse(signed.stdout);
-  }
-  const feedURL = `http://127.0.0.1:${feed.address().port}/boxes.json`;
-  const env = computer => ({
-    ...computer.env, KUVO_HOME: computer.home, KUVO_TEST_RELAY: relay.url, KUVO_RELAY_URL: relay.url,
-    // (With memberFeed the main's feed can't be reached: a port nothing listens on.)
-    KUVO_TEST_RELEASE_FEED: memberFeed && computer === main ? "http://127.0.0.1:9/boxes.json" : feedURL,
-    KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_KEEP_ROUND: "1",
-    ...(memberFeed && { KUVO_TEST_MEMBER_FEED_WAIT: "0" }),
-  });
-  const legacy = peer => returningTypescript && peer === away;
-  const versionBefore = peer => legacy(peer) && previousVersion ? previousVersion
-    : peer === away && olderReceiver ? "0.8.0-beta.57" : "0.8.0-beta.1";
-  const holders = aheadMember ? (secondSource ? [member, away] : [member]) : [];
-  const initial = peer => holders.includes(peer) ? selected : `versions/${versionBefore(peer)}-000000000000/bin`;
-  const shell = peer => shellKeepers || legacy(peer);
-  function control(computer, ...args) {
-    const result = shell(computer)
-      ? spawnSync("/bin/sh", [path.join(computer.home, "bin/kuvo-start"), ...args], { cwd: computer.home, env: env(computer), encoding: "utf8", timeout: 15000 })
-      : spawnSync(binary.file, ["keep", ...args], { cwd: computer.home, env: env(computer), encoding: "utf8", timeout: 15000 });
-    assert.equal(result.status, 0, result.error?.message ?? result.stderr);
-  }
-  for (const peer of [main, member, away]) {
-    const bin = initial(peer);
-    if (shell(peer)) {
-      const machineHome = path.join(peer.env.HOME, ".kuvo-code");
-      fs.renameSync(peer.home, machineHome);
-      peer.home = machineHome;
-      const script = legacy(peer) && previousKeeper
-        ? fs.readFileSync(previousKeeper, "utf8").replaceAll("@ENGINE@", body.engine) : starter;
-      write(path.join(peer.home, bin, "kuvo-start"), script, { mode: 0o700 });
-      write(path.join(peer.home, bin, "kuvo-setsid"), setsid, { mode: 0o700 });
-      write(path.join(peer.home, bin, "box-version"), versionBefore(peer) + "\n");
-      fs.mkdirSync(path.join(peer.home, bin, "opencode-plugins"));
-      fs.symlinkSync(bin, path.join(peer.home, "bin"));
-    }
-    const engine = path.join(peer.home, "engine", body.engine, windows ? "opencode.exe" : "opencode");
-    if (legacy(peer)) {
-      write(path.join(peer.home, bin, "kuvo-link.js"), fs.readFileSync(typescript));
-      fs.rmSync(path.join(peer.home, "run/engine.json"));
-      // Let the shell keeper use Bun in place of the embedded runtime.
-      const quote = word => "'" + word.replaceAll("'", "'\\''") + "'";
-      let fixtureTrust = "";
-      let fixtureEngine = "";
-      if (bridgeBeta) {
-        // The normal TS trial checks a live engine and agents bridge before confirming.
-        // Run its own launcher and answer engine traffic through the bench engine.
-        write(path.join(peer.home, "run/launch.env"), "TZ=UTC\n");
-        const proxy = path.join(peer.home, "engine-fixture.cjs");
-        write(proxy, `const http = require("node:http");
-const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
-http.createServer((request, response) => {
-  if (request.method === "GET" && request.url.split("?")[0] === "/api/debug/location") {
-    response.writeHead(200, { "content-type":"application/json" }).end('{"data":[]}');
-    return;
-  }
-  const forward = http.request({ host:"127.0.0.1", port:${peer.engine.record.port}, path:request.url,
-    method:request.method, headers:request.headers }, reply => {
-    response.writeHead(reply.statusCode, reply.headers);
-    reply.pipe(response);
-  });
-  forward.on("error", () => response.destroy());
-  response.on("close", () => forward.destroy());
-  request.pipe(forward);
-}).listen(port, "127.0.0.1", () => console.log("server listening"));\n`);
-        fixtureEngine = `if [ "$1" = serve ]; then exec ${quote(process.execPath)} ${quote(proxy)} "$0" "$@"; fi\n`;
-      }
-      if (previousKeeper) {
-        // This resident predates the fixture-key environment switch. Keep the bundled
-        // program unchanged, and substitute only the public trust anchor it decodes.
-        const preload = path.join(peer.env.HOME, "fixture-release-key.mjs");
-        write(preload, `import { Buffer } from "node:buffer";
-const from = Buffer.from;
-Buffer.from = function (value, encoding, ...args) {
-  const release = value === "iLSFoygG8wg+r2yj+/qnoMHpZIhPKRNLlf9vpEKmx0A=" && encoding === "base64";
-  return from.call(this, release ? process.env.KUVO_TEST_RELEASE_KEY : value, encoding, ...args);
-};\n`);
-        // The resident starts another Bun process to verify and stage the pack.
-        fixtureTrust = `export BUN_OPTIONS=${quote(`--preload=${preload}`)}\n`;
-      }
-      write(engine, `#!/bin/sh\n[ "$1" != --version ] || exit 0\n${fixtureEngine}${fixtureTrust}exec ${quote(typescriptRuntime())} "$@"\n`, { mode: 0o700 });
-      continue;
-    }
-    if (holders.includes(peer)) {
-      const folder = path.join(peer.home, bin, "..");
-      fs.cpSync(packRoot, folder, { recursive: true });
-      write(path.join(folder, "boxes.json"), encode(signedTarget()));
-      write(path.join(folder, "pack"), pack);
-    } else {
-      write(path.join(peer.home, bin, program), peer === away && olderReceiver
-        ? fs.readFileSync(olderReceiver) : executable, { mode: 0o700 });
-      write(path.join(peer.home, bin, "..", "box.json"), encode({
-        kuvo: "box/1", version: versionBefore(peer), launch: "rust", engine: body.engine,
-      }));
-    }
-    write(path.join(peer.home, "run/engine.json"), encode({ ...peer.engine.record, version: body.engine }));
-    if (windows) write(engine, fs.readFileSync(process.execPath));
-    else write(engine, '#!/bin/sh\n[ "$1" = --version ]\n', { mode: 0o700 });
-    if (!shell(peer)) control(peer, "select", bin);
-  }
-  const now = Date.now();
-  const launchers = shellKeepers && process.platform === "darwin" ? [
-    ["older-mac", Buffer.alloc(0)],
-    ["launchers.json", encode({ "an older Mac": now - 26 * 86_400_000, "mac-old": now })],
-  ] : [];
-  for (const [file, data] of launchers) write(path.join(main.home, "run", file), data);
-  const keepers = new Map();
-  function start(peer) {
-    const keeper = shell(peer)
-      ? launch("/bin/sh", [path.join(peer.home, "bin/kuvo-start"), "keep"], env(peer), peer.home)
-      : launch(binary.file, ["keep"], env(peer), peer.home);
-    keepers.set(peer, keeper);
-  }
-  const active = peer => shell(peer)
-    ? fs.readlinkSync(path.join(peer.home, "bin"))
-    : fs.readFileSync(path.join(peer.home, "active-release"), "utf8");
-  const checkRows = failover || (shellKeepers && !stageDeadline);
-  const computers = async peer => {
-    try {
-      const resident = readJSON(path.join(peer.home, "run/serve.json"));
-      const answer = await request(resident, "GET", "kuvo/computers");
-      const rows = Object.fromEntries(answer.json.computers.map(row => [row.name, row.fleetUpdate]));
-      return { rows, summary: answer.json.fleetUpdate, setupUpdate: answer.json.setupUpdate };
-    } catch { return { rows: {} }; }
-  };
-  const startOnline = () => {
-    start(main);
-    start(member);
-  };
-  const checkPullProgress = async () => {
-    const addressOf = peer => relayAddress(Buffer.from(readJSON(path.join(peer.home, "run/link.json")).secret, "base64url"));
-    const partSize = 30_000;
-    const packets = new Map(holders.map(peer => [peer, []]));
-    const stopHolding = holders.map(peer => relay.intercept(addressOf(peer), addressOf(main), packet => {
-      if (packet.payload.length <= partSize) return false;
-      packets.get(peer).push(packet);
-      return true;
-    }));
-    const replied = peer => packets.get(peer).length >= 8;
-    let transfer;
-    const expectFill = async count => {
-      const fill = count / Math.ceil(pack.length / partSize);
-      let last;
-      const rows = await until(async () => {
-        const local = (await computers(main)).rows.Studio;
-        const peer = (await computers(member)).rows.Studio;
-        last = [local, peer];
-        return local?.fill === fill && peer?.fill === fill && [local, peer];
-      }, () => `both computers must report ${count} accepted release parts, last rows ${JSON.stringify(last)}`);
-      for (const row of rows) {
-        assert.deepEqual([row.state, row.target, row.targetSha256], ["getting-ready", version, hash]);
-        assert.deepEqual(row.line, { words: `Getting ready · ${Math.floor(fill * 100)}%`, brief: `Getting ready · ${Math.floor(fill * 100)}%`, tone: "working", phase: "getting-ready", fill });
-      }
-    };
-    try {
-      if (secondSource) start(away);
-      startOnline();
-      if (secondSource) {
-        const seen = path.join(main.home, "run/peer-agents.json");
-        await until(() => waiting.length && fs.existsSync(seen) &&
-          Object.values(readJSON(seen)).filter(entry => entry.computer?.installedSha256 === hash).length === holders.length,
-        "the main must hear that both members hold the signed pack before the feed fails", firstPreparationMs);
-        hold = false;
-        for (const response of waiting) {
-          refusedPacks += 1;
-          response.writeHead(404).end();
-        }
-      }
-      transfer = await until(() => holders.find(replied), "the relay must hold signed release parts", firstPreparationMs);
-      const held = packets.get(transfer);
-      await expectFill(0);
-      const received = held.splice(0, 4);
-      for (const packet of received) relay.replay(packet);
-      await expectFill(4);
-      for (const packet of received) relay.replay(packet);
-      relay.replay(held.shift());
-      await expectFill(5);
-
-      if (secondSource) {
-        const alternate = holders.find(peer => peer !== transfer);
-        const waitingSince = performance.now();
-        await until(() => replied(alternate), "the second member must take over the incomplete transfer", peerTransferMs);
-        t.diagnostic(`second holder answered after ${Math.round(performance.now() - waitingSince)} ms`);
-        transfer = alternate;
-        const second = packets.get(transfer);
-        const recipient = readJSON(path.join(main.home, "run/serve.json"));
-        // Two route requests guarantee the fleet worker completed a row update
-        // after the alternate holder's manifest was accepted.
-        for (let check = 0; check < 2; check += 1) {
-          const reply = await request(recipient, "POST", "kuvo/update/retry", { target: version, targetSha256: digest("other pack") });
-          assert.equal(reply.status, 409, reply.text);
-        }
-        await expectFill(5);
-        for (const packet of second.splice(0, 6)) relay.replay(packet);
-        await expectFill(6);
-      }
-    } finally {
-      for (const stop of stopHolding) stop();
-      if (transfer) for (const packet of packets.get(transfer)) relay.replay(packet);
-    }
-  };
-  const staged = peer => fs.existsSync(path.join(peer.home, "run/fleet-ready.json"));
-  const confirmed = peer => active(peer) === selected && !fs.existsSync(path.join(peer.home, "run/previous"));
-  const shellOutcome = async peer => {
-    if (!shellKeepers) return;
-    const status = await until(async () => {
-      try {
-        const resident = readJSON(path.join(peer.home, "run/serve.json"));
-        const answer = await request(resident, "GET", "kuvo/update");
-        return answer.json?.last?.result === "updated" && answer.json.last;
-      } catch { return false; }
-    }, "the shell keeper must settle the actual confirmed release", keeperTrialMs);
-    assert.deepEqual(status, { at: status.at, result: "updated", from: versionBefore(peer), to: version });
-    assert.equal(readJSON(path.join(peer.home, "run/update.json")).shellTrial, undefined);
-  };
-  const diagnose = () => [...keepers.keys()].map(peer => {
-    return ["serve.log", "engine.log", "agents.log", "update-start.log", "update.log", "update.json", "repair.log", "fleet-ready.json", "fleet-stage-clock.json", "peer-reach.json", "setup-relay-lease.json"].map(name => {
-      const log = path.join(peer.home, "run", name);
-      return fs.existsSync(log) ? `${peer.home} ${name}\n${fs.readFileSync(log, "utf8")}` : "";
-    }).join("\n") + keepers.get(peer).log();
-  }).join("\n");
-  const turnId = "feeda1234567";
-  const sessionId = "ses_update_turn";
-  const holder = path.join(member.home, "run/agents", `kuvo-hold-${turnId}.js`);
-  write(holder, "process.stdin.pipe(process.stdout)\n");
-  const turn = launch(process.execPath, [holder, "release-fixture", turnId, "raw"], env(member), member.home, "pipe");
-  const reply = async text => {
-    const answer = once(turn.child.stdout, "data");
-    turn.child.stdin.write(text + "\n");
-    const [chunk] = await answer;
-    assert.equal(chunk.toString(), text + "\n");
-  };
-  const held = path.join(member.home, "run/agents/hold", `${turnId}.json`);
-  // (The Rust box has no engine turn to see: the turn is a coding agent's, whose holder answers
-  // above, and the resident keeps its record.)
-  const runningTurn = () => !boxBinary().typescript
-    ? until(() => fs.existsSync(held), "the resident must keep the coding agent's held turn")
-    : until(async () => {
-      try {
-        const resident = readJSON(path.join(member.home, "run/serve.json"));
-        const answer = await request(resident, "GET", "api/session/active");
-        return answer.status === 200 && answer.json?.data?.[sessionId]?.type === "busy";
-      } catch { return false; }
-    }, "the resident must still see the stand-in engine's running turn");
-  if (shellKeepers) member.engine.running.add(sessionId);
-  write(path.join(member.home, "run/agents/hold", `${turnId}.json`), encode({
-    proto: "hold/1", holder: "release-fixture", id: turnId, kind: "codex", pid: turn.child.pid, fixture: true,
-  }));
-  try {
-    const began = performance.now();
-    if (aheadMember) assert.equal(active(main), initial(main));
-    if (pullProgress) await checkPullProgress();
-    else startOnline();
-    if (memberFeed) {
-      await until(() => confirmed(main) && confirmed(member), diagnose, releaseReturnMs + firstPreparationMs);
-      t.diagnostic(`fetched by the member, switched on both: ${Math.round(performance.now() - began)} ms`);
-      assert.equal(memberFetches > 1 && refusedPacks > 0, true, "the member fetched the pack; the main took it from the member");
-      assert.equal(active(away), initial(away), "the computer that's away catches up later");
-      return;
-    }
-    if (aheadMember) {
-      await until(() => confirmed(main), diagnose, releaseReturnMs);
-      t.diagnostic(`Retained pack transfer and keeper confirmation: ${Math.round(performance.now() - began)} ms`);
-      assert.equal(active(member), selected);
-      assert.equal(active(away), initial(away));
-      assert.ok(refusedPacks > 0, "the main must get the pack from its member after the download fails");
-      await until(async () => {
-        try {
-          const record = readJSON(path.join(main.home, "run/serve.json"));
-          const answer = await request(record, "GET", "kuvo/update");
-          return answer.status === 200 && answer.json.version === version;
-        } catch { return false; }
-      }, diagnose, 15000);
-      return;
-    }
-    await until(() => waiting.length && (staged(main) || staged(member)), diagnose, firstPreparationMs);
-    assert.equal(readJSON(path.join(main.home, "run/update.json")).latest, version);
-    assert.equal(active(main), initial(main));
-    assert.equal(active(member), initial(member));
-    assert.equal(active(away), initial(away));
-    t.diagnostic(`first preparation in ${Math.round(performance.now() - began)} ms`);
-    if (checkRows) {
-      const { pair: [preparing, ready], summary, setupUpdate } = await until(async () => {
-        const { rows, summary, setupUpdate } = await computers(main);
-        const pair = [rows.Studio, rows.Lab].sort((a, b) => (a?.state ?? "").localeCompare(b?.state ?? ""));
-        return pair[0]?.state === "getting-ready" && pair[1]?.state === "ready"
-          && rows.Away?.state === "off" && { pair, summary, setupUpdate };
-      }, "the computers list must show one ready computer and one still preparing");
-      for (const row of [preparing, ready]) {
-        assert.deepEqual([row.current, row.target, row.targetSha256, row.canRetry],
-          ["0.8.0-beta.1", version, hash, false]);
-      }
-      assert.deepEqual(preparing.line, { words: "Getting ready…", tone: "working", phase: "getting-ready", brief: "Getting ready…" });
-      assert.deepEqual(ready.line, { words: `Ready for ${version}`, tone: "done", phase: "ready", brief: "Ready" });
-      assert.deepEqual([summary.shown, summary.phase, summary.done, summary.updating, summary.behind,
-        summary.title, summary.detail],
-        [true, "getting-ready", 1, 1, 1, `Getting ${version} ready · 1 of 3`, "Your computers stay on beta.1 meanwhile."]);
-      const prepared = staged(main) ? main : member;
-      const watching = prepared === main ? member : main;
-      const seen = path.join(watching.home, "run/peer-agents.json");
-      const facts = await until(() => {
-        if (!fs.existsSync(seen)) return;
-        return Object.values(readJSON(seen)).find(entry => entry.computer?.staged?.sha256 === hash)?.computer;
-      }, "the other computer must receive the prepared release announcement");
-      assert.deepEqual(facts.staged, { version, sha256: hash });
-      assert.equal(facts.kuvo, versionBefore(prepared));
-      assert.equal(facts.runningManifest, undefined);
-      assert.deepEqual(JSON.parse(facts.releaseManifest), signedTarget());
-      const retained = path.join(prepared.home, selected, "..");
-      assert.deepEqual(readJSON(path.join(retained, "boxes.json")), signedTarget());
-      assert.equal(digest(fs.readFileSync(path.join(retained, "pack"))), hash);
-      if (shellKeepers) {
-        const requested = await request(readJSON(path.join(member.home, "run/serve.json")), "POST", "kuvo/update", {now:true});
-        assert.equal(requested.status, 202, requested.text);
-        assert.match(requested.json.message, /update all your computers/i);
-        const onMain = await request(readJSON(path.join(main.home, "run/serve.json")), "POST", "kuvo/update", {now:true});
-        assert.equal(onMain.status, 202, onMain.text);
-        assert.match(onMain.json.message, /update all your computers/i);
-        await until(() => !fs.existsSync(path.join(member.home, "run/fleet-check.json")), "the main accepts the member's update request");
-        assert.equal(active(main), initial(main), "Update All must not bypass the preparation barrier");
-      }
-      assert.equal(setupUpdate.state, "updating");
-      assert.equal(setupUpdate.reason, summary.detail);
-      assert.equal(setupUpdate.behindReasons[setupUpdate.behind.find(row => row.name === "Away").key], "Updates when it’s back.");
-    }
-
-    await reply("turn before release switch");
-    if (shellKeepers) await runningTurn();
-    if (stageDeadline) {
-      // Age only the keeper's saved preparation clock. The relay and the
-      // live member keep running on their normal clocks during this check.
-      const clock = path.join(main.home, "run/fleet-stage-clock.json");
-      await until(() => fs.existsSync(clock) && staged(main), diagnose, 15000);
-      const first = readJSON(clock);
-      const draft = clock + ".fixture";
-      write(draft, encode({ ...first, at: first.at - 300_000 }));
-      fs.renameSync(draft, clock);
-      await until(() => confirmed(main), diagnose, 75000);
-      assert.equal(active(member), initial(member));
-      assert.equal(staged(member), false);
-      t.diagnostic("main confirmed while the member was still waiting for its download");
-    }
-    let leader = main;
-    if (failover) {
-      holdChecks = true;
-      control(main, "off");
-      await keepers.get(main).exited;
-      assert.equal(active(main), initial(main));
-      const offset = 130_000;
-      for (const peer of [member, away]) write(path.join(peer.home, "run/test-setup-clock.json"), encode({ offset }));
-      leases.advance(offset);
-      await until(async () => {
-        const lease = leases.leaseFor(setup.json.setup);
-        if (!lease || lease.holder === setup.json.you.key) return false;
-        try {
-          const resident = readJSON(path.join(member.home, "run/serve.json"));
-          const now = await request(resident, "GET", "kuvo/setup");
-          return now.json?.you?.role === "primary" && lease.holder === now.json.you.key;
-        } catch { return false; }
-      },
-        "the remaining online computer must claim the lease", leaseElectionMs);
-      leader = member;
-      t.diagnostic(`a new main claimed the lease ${Math.round(performance.now() - began)} ms after the first boot`);
-    }
-
-    hold = false;
-    const released = performance.now();
-    for (const res of waiting) res.end(pack);
-    await until(() => confirmed(leader), diagnose, shellKeepers ? releaseReturnMs : failover ? keeperTrialMs : 75000);
-    if (failover) assert.ok(heldChecks > 0, `the new main checks the feed without waiting to activate\n${diagnose()}`);
-    if (!stageDeadline) t.diagnostic(`main confirmed ${Math.round(performance.now() - released)} ms after member download resumed`);
-    await until(() => confirmed(member), diagnose, shellKeepers ? releaseReturnMs : 75000);
-    await shellOutcome(leader);
-    await shellOutcome(member);
-    await reply("same turn after release switch");
-    if (shellKeepers) await runningTurn();
-    if (launchers.length) {
-      const resident = readJSON(path.join(main.home, "run/serve.json"));
-      const reply = await request(resident, "GET", "kuvo/update");
-      assert.equal(reply.status, 200, reply.text);
-      assert.deepEqual([reply.json.version, reply.json.blocked], [version, null]);
-      for (const [file, data] of launchers) {
-        assert.deepEqual(fs.readFileSync(path.join(main.home, "run", file)), data);
-      }
-    }
-    assert.equal(active(away), initial(away));
-    if (checkRows) {
-      const { Lab: current, Away: offline } = await until(async () => {
-        const { rows } = await computers(leader);
-        return rows.Lab?.state === "up-to-date" && rows.Away?.state === "off" && rows;
-      }, "after confirmation the computers list must show the updated and offline computers");
-      assert.deepEqual([current.current, current.currentSha256, current.target, current.targetSha256],
-        [version, hash, version, hash]);
-      assert.deepEqual(current.line, { words: `${version} · Up to date`, tone: "done", phase: "done", brief: "Up to date" });
-      assert.deepEqual(offline.line, { words: "Can’t be reached: updates when it’s back", tone: "off", phase: "off", brief: "Can’t be reached" });
-      if (!failover) {
-        const waiting = await until(async () => {
-          const { summary } = await computers(leader);
-          return summary?.phase === "waiting" && summary;
-        }, "the summary must count the updated and offline computers");
-        assert.deepEqual([waiting.shown, waiting.title, waiting.detail],
-          [true, `${version} · 2 of 3 up to date`, "Away updates when it’s back."]);
-        assert.deepEqual(waiting.waiting.computers, ["Away"]);
-        assert.equal(waiting.waiting.still - waiting.waiting.since, 60_000);
-      }
-    }
-    t.diagnostic(`online member confirmed ${Math.round(performance.now() - released)} ms after its download resumed`);
-
-    if (mainAway) {
-      // The main goes away, and only then does the computer that was off come back: it waits for
-      // the main, quietly, though the member it hears runs the new release.
-      control(main, "off");
-      await keepers.get(main).exited;
-      keepers.delete(main);
-      const attempts = downloads + refusedPacks + refusedBridges;
-      start(away);
-      const heard = path.join(away.home, "run/peer-agents.json");
-      await until(() => fs.existsSync(heard) && Object.values(readJSON(heard)).some(entry => entry.computer?.kuvo === version),
-        () => `the returning computer must hear the updated member\n${diagnose()}`, 60000);
-      const unwelcome = /can.t|couldn.t|fail|error/i;
-      const quiet = async () => {
-        assert.equal(active(away), initial(away));
-        assert.equal(downloads + refusedPacks + refusedBridges, attempts, "it asks nobody but its main for the release");
-        assert.equal(fs.existsSync(path.join(away.home, "run/fleet-cannot.json")), false);
-        assert.equal(fs.existsSync(path.join(away.home, "run/fleet-ready.json")), false);
-        const update = await request(readJSON(path.join(away.home, "run/serve.json")), "GET", "kuvo/update");
-        assert.equal(update.status, 200, update.text);
-        // (Nothing it tried: no update under way and no outcome. The fixture's homes aren't in an
-        // account's own folder, which `blocked` says on every computer here.)
-        assert.deepEqual([update.json.updating, update.json.last], [null, null], update.text);
-        for (const [peer, name] of [[away, "Away"], [member, "Away"], [away, "Lab"]]) {
-          const { rows, summary } = await computers(peer);
-          const row = rows[name];
-          if (row) {
-            assert.notEqual(row.state, "off", JSON.stringify(row));
-            assert.doesNotMatch(row.line?.words ?? "", unwelcome, JSON.stringify(row));
-            assert.ok(!["warning", "blocked"].includes(row.line?.tone), JSON.stringify(row));
-          }
-          for (const words of [summary?.title, summary?.detail]) assert.doesNotMatch(words ?? "", unwelcome, JSON.stringify(summary));
-        }
-      };
-      // (Several of its update rounds, well inside the main's lease, so the member never takes over.)
-      for (let round = 0; round < 8; round += 1) {
-        await quiet();
-        await new Promise(resolve => setTimeout(resolve, 1000));
-      }
-      const seen = (await computers(member)).rows.Away;
-      assert.ok(seen, "the member lists the returning computer's update");
-      t.diagnostic(`the returning computer waited quietly while its main was away; its row on Lab: ${seen.line?.words}`);
-    }
-    const returned = performance.now();
-    // The one that was away comes back: the computer, or with mainAway its main.
-    const comeBack = () => {
-      if (!mainAway) return start(away);
-      fs.rmSync(path.join(main.home, "run/off"));
-      start(main);
-    };
-    retryDownload = Boolean(shellKeepers);
-    peerOnly = Boolean(failover || returningTypescript);
-    // The returning computer has its last complete directory, but the relay lost
-    // unsolicited version announcements around the switch. Normal authenticated
-    // mail still passes. Lose the initial burst and a normal activity heartbeat,
-    // then restore all delivery and require automatic release discovery.
-    let staleFacts;
-    if (staleReleaseFacts) {
-      const { openOneWay, readFrame, Frame } = await referenceMailCodec(t);
-      const link = peer => readJSON(path.join(peer.home, "run/link.json"));
-      const local = link(away), owner = link(main);
-      const address = identity => relayAddress(Buffer.from(identity.secret, "base64url"));
-      const message = (packet, from, to) => {
-        const frame = readFrame(packet.payload);
-        if (frame?.kind !== Frame.mail) return {};
-        return JSON.parse(openOneWay(frame.body, Buffer.from(to.key, "base64url"),
-          Buffer.from(linkPublic(from.key), "base64url")).payload);
-      };
-      const ownerKey = linkPublic(owner.key);
-      const kept = path.join(away.home, "run/peer-agents.json");
-      const oldAt = Date.now() - 60 * 60_000;
-      const copies = Object.fromEntries([main, member].map(peer => [linkPublic(link(peer).key), {
-        at: oldAt, heard: oldAt, list: [], computer: { kuvo: versionBefore(peer), releaseTarget: target },
-      }]));
-      write(kept, encode(copies));
-      staleFacts = { dropping: true, dropped: 0, oldAt, kept, ownerKey, activity: new Set() };
-      for (const peer of [main, member]) {
-        const from = link(peer);
-        t.after(relay.intercept(address(from), address(local), packet => {
-          const value = message(packet, from, local);
-          if (peer === main && Number.isFinite(value.activity?.at)) staleFacts.activity.add(value.activity.at);
-          if (value.agents?.computer?.kuvo === version && staleFacts.dropping) {
-            staleFacts.dropped++;
-            return true;
-          }
-          return false;
-        }));
-      }
-    }
-    const bridgeBin = bridgeBeta ? `versions/${bridgeVersion}-${bridgeHash.slice(0, 12)}/bin` : undefined;
-    const placement = () => runsOn(readJSON(path.join(leader.home, "run/serve.json")));
-    if (bridgeBin) {
-      const source = path.join(leader.home, "run/peer-agents.json");
-      const to = readJSON(path.join(away.home, "run/link.json"));
-      const targetAddress = relayAddress(Buffer.from(to.secret, "base64url"));
-      // (With its main away, the member lists it.)
-      const resident = readJSON(path.join((mainAway ? member : leader).home, "run/serve.json"));
-      const roster = await request(resident, "GET", "kuvo/computers");
-      const awayKey = roster.json?.computers?.find(row => row.name === "Away")?.key;
-      assert.ok(awayKey, "the Rust main should know the returning computer");
-      const held = { bridge: [], rust: [] };
-      const holding = { bridge: true, rust: true };
-      const stopHolding = [main, member].map(peer => {
-        const link = readJSON(path.join(peer.home, "run/link.json"));
-        const from = relayAddress(Buffer.from(link.secret, "base64url"));
-        return relay.intercept(from, targetAddress, packet => {
-          if (packet.payload.length <= 30_000) return false;
-          const phase = active(away) === bridgeBin ? "rust" : "bridge";
-          if (!holding[phase]) return false;
-          held[phase].push(packet);
-          return true;
-        });
-      });
-      const release = phase => {
-        holding[phase] = false;
-        for (const packet of held[phase].splice(0)) relay.replay(packet);
-      };
-      try {
-        comeBack();
-        for (const [phase, prior] of [["bridge", previousVersion], ["rust", bridgeVersion]]) {
-          await until(() => held[phase].length > 0 && readJSON(source)[awayKey]?.computer?.kuvo === prior,
-            () => `the returning beta must ask for its ${phase} release at ${prior}\n${diagnose()}`, peerTransferMs);
-          const { computers } = await placement();
-          assert.ok(computers.some(row => row.here), "the Rust main should be available for work");
-          assert.equal(computers.some(row => row.computer.name === "Away" && !row.away), false,
-            `the returning beta must stay out of work placement at ${prior}`);
-          release(phase);
-          if (phase === "bridge") {
-            await until(() => active(away) === bridgeBin && !fs.existsSync(path.join(away.home, "run/previous")), diagnose, releaseReturnMs);
-            assert.ok(refusedBridges > 0, "the old beta must have reached a peer for its bridge pack");
-            t.diagnostic(`returning ${previousVersion} confirmed the bridge in ${Math.round(performance.now() - returned)} ms`);
-          }
-        }
-      } finally {
-        for (const stop of stopHolding) stop();
-        release("bridge");
-        release("rust");
-      }
-    } else {
-      comeBack();
-    }
-    if (staleFacts) {
-      const reaches = async (computer, name) => {
-        try {
-          const answer = await request(readJSON(path.join(computer.home, "run/serve.json")), "GET", "kuvo/computers");
-          return answer.json.computers.find(row => row.name === name)?.reach === "connected";
-        } catch { return false; }
-      };
-      await until(async () => {
-        const said = readJSON(staleFacts.kept)[staleFacts.ownerKey];
-        return said?.heard > staleFacts.oldAt && said.at === staleFacts.oldAt
-          && said.computer.kuvo === versionBefore(main) && staleFacts.dropped > 0
-          && Math.max(...staleFacts.activity) - Math.min(...staleFacts.activity) >= 30_000
-          && await reaches(away, "Studio") && await reaches(main, "Away");
-      }, "ordinary mail must make both computers connected without refreshing the old version facts", 150000);
-      assert.equal(active(away), initial(away));
-      assert.equal(fs.existsSync(path.join(away.home, "run/fleet-ready.json")), false);
-      await until(async () => {
-        const { setupUpdate } = await computers(main);
-        const behind = setupUpdate?.behind.find(row => row.name === "Away");
-        return behind && setupUpdate.behindReasons[behind.key] === "Catching up to the new version.";
-      }, "the setup says that the connected older computer is catching up");
-      staleFacts.dropping = false;
-      await until(() => {
-        const said = readJSON(staleFacts.kept)[staleFacts.ownerKey]?.computer;
-        return said?.kuvo === version && said.installedSha256 === hash;
-      }, "the connected computer must hear the main's signed release again without a user action", 90000);
-    }
-    const refused = () => {
-      const cannot = path.join(away.home, "run/fleet-cannot.json");
-      return fs.existsSync(cannot) ? readJSON(cannot) : undefined;
-    };
-    if (expectRefusal) {
-      const failure = await until(() => {
-        const failure = refused();
-        return failure?.version === version && failure;
-      }, diagnose, releaseReturnMs);
-      assert.equal(failure.reason, "The new link doesn't work with it here.");
-      assert.equal(active(away), initial(away));
-      assert.ok(refusedPacks > 0);
-      t.diagnostic(`returning ${previousVersion} refused the release in ${Math.round(performance.now() - returned)} ms`);
-      return;
-    }
-    const rustBegan = performance.now();
-    // A failed direct download can fall back to a full checked peer transfer before
-    // the keeper judges the new resident, including when the returning shell retries.
-    // The retained-pack timeout is the real fleet transfer and keeper budget.
-    // A debug-size binary takes longer to cross the old beta's 30 KB windows
-    // than the earlier two-minute shortcut allowed.
-    const returnMs = failover || returningTypescript || shellKeepers ? releaseReturnMs : 65000;
-    await until(() => {
-      const failure = (failover || bridgeBeta) && refused();
-      if (failure?.version === version) {
-        const announcements = path.join(away.home, "run/peer-agents.json");
-        const peers = fs.existsSync(announcements) ? Object.values(readJSON(announcements)).map(({ computer, heard }) => ({ computer, heard })) : [];
-        throw new Error(`${failure.reason}\nReturning peer facts: ${JSON.stringify(peers)}\n${diagnose()}`);
-      }
-      return confirmed(away);
-    }, diagnose, returnMs);
-    await until(async () => {
-      try {
-        const resident = readJSON(path.join(away.home, "run/serve.json"));
-        return (await request(resident, "GET", "kuvo/info")).status === 200;
-      } catch {
-        return false;
-      }
-    }, diagnose);
-    if (checkRows && !failover) {
-      const finished = await until(async () => {
-        const { summary } = await computers(leader);
-        return summary?.phase === "done" && summary;
-      }, "the summary must settle after the last computer returns");
-      assert.deepEqual([finished.shown, finished.done, finished.behind, finished.title],
-        [true, 3, 0, `All 3 on ${version}`]);
-    }
-    assert.equal(retryDownload, false);
-    if (peerOnly) assert.ok(refusedPacks > 0);
-    if (returningTypescript) {
-      const copy = path.join(away.home, "backups/before-rust");
-      assert.equal(fs.readlinkSync(path.join(copy, "bin")), bridgeBin ?? initial(away));
-      assert.equal(fs.readFileSync(path.join(copy, "bin/box-version"), "utf8"), (bridgeBin ? bridgeVersion : versionBefore(away)) + "\n");
-      assert.equal(readJSON(path.join(away.home, selected, "..", "box.json")).launch, "rust");
-    }
-    if (bridgeBin) t.diagnostic(`the bridge then confirmed Rust in ${Math.round(performance.now() - rustBegan)} ms`);
-    if (bridgeBin) {
-      await until(async () => (await placement()).computers.some(row => row.computer.name === "Away" && !row.away),
-        "the returning computer must be available for work after confirming Rust");
-    }
-    await shellOutcome(away);
-    t.diagnostic(`returning computer confirmed in ${Math.round(performance.now() - returned)} ms`);
-  } finally {
-    feed.close();
-    feed.closeAllConnections();
-    await turn.stop();
-    const stopped = await Promise.allSettled([...keepers].map(async ([peer, child]) => {
-      try {
-        control(peer, "off");
-        await until(() => child.child.exitCode !== null || child.child.signalCode !== null, diagnose, 15000);
-      } finally {
-        await child.stop();
-      }
-    }));
-    for (const result of stopped) if (result.status === "rejected") throw result.reason;
-  }
-}
 
 function seedReleasedMachine(root, tag, fixture) {
   const account = path.join(root, `${tag}-released-machine`);
@@ -5866,6 +4483,208 @@ test("the Mac installer waits for a live move", async t => {
   assert.equal(status.verdict, "fresh");
   assert.equal(status.verb, "new");
 });
+
+// An app's signed legacy repair runs the stored bridge's own installer on
+// the released app home. Only the OS launcher and the public feed/key are
+// substituted in this disposable account; the bridge and candidate run as shipped.
+for (const tag of ["v0.7.2", "v0.8.0-beta.1"]) {
+  test(`${tag} repairs to the stored bridge and then updates unattended to Rust`, { timeout: 420000 }, async t => {
+    const binary = boxBinary(), bridgeFolder = process.env.KUVO_CONFORMANCE_BRIDGE;
+    const engineProgram = process.env.KUVO_CONFORMANCE_OPENCODE;
+    if (binary.typescript || process.platform !== "darwin" || !bridgeFolder || !engineProgram)
+      return t.skip("Supply the stored signed bridge and its pinned OpenCode executable on a Mac.");
+    const bridge = releasedPack(bridgeFolder);
+    assert.equal(bridge.manifest.version, "0.8.0-beta.49");
+    const { generateRelease } = await import("./compat/generate.mjs");
+    const root = fs.realpathSync(scratch()), fixture = path.join(root, "legacy");
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    await generateRelease(tag, fixture);
+    const app = readJSON(path.join(fixture, "app-world.json"));
+    const home = app.K, run = path.join(home, "run");
+    // This rehearsal concerns data/identity and the updater, not Keychain
+    // access. The released app fixture has no native key handover tool here.
+    fs.rmSync(path.join(app.bundle, "Contents/MacOS/kuvo-keys"));
+    const original = fs.readFileSync(path.join(app.S, "Chats/c1/notes.md"), "utf8");
+    const originalLink = fs.readFileSync(path.join(app.S, "phone-link.json"));
+    const media = path.join(root, "bridge-media");
+    fs.mkdirSync(media);
+    fs.copyFileSync(bridge.archive, path.join(media, path.basename(bridge.archive)));
+    fs.copyFileSync(path.join(bridgeFolder, "boxes.json"), path.join(media, "boxes.json"));
+    fs.copyFileSync(new URL("../../box/resources/install/kuvo-install", import.meta.url), path.join(media, "kuvo-install"));
+    const key = keypair(), runtime = typescriptRuntime(), pin = bridge.manifest.engine;
+    const candidateTree = path.join(root, "native-pack"), version = "0.8.0";
+    const built = spawnSync(process.execPath, [fileURLToPath(new URL("../../scripts/rust-box-files.mjs", import.meta.url)),
+      fileURLToPath(new URL("../../", import.meta.url)), version, candidateTree, "unix", binary.file],
+      { encoding: "utf8", timeout: 30000 });
+    assert.equal(built.status, 0, built.stderr);
+    const archive = path.join(root, "native.tar");
+    assert.equal(spawnSync("tar", ["cf", archive, "-C", candidateTree, "box.json", "bin", "config"], { timeout: 30000 }).status, 0);
+    const native = gzipSync(fs.readFileSync(archive), { level: 1 }), hash = digest(native);
+    let publish = false, checks = 0, signed;
+    const pending = [];
+    const feed = createServer((req, res) => {
+      if (req.url === "/boxes.json") {
+        checks++;
+        if (!publish) { pending.push(res); return; }
+        return res.end(signed);
+      }
+      if (req.url === "/native.tar.gz") return res.end(native);
+      if (req.url === "/bridge.tar.gz") return res.end(fs.readFileSync(bridge.archive));
+      res.writeHead(404).end();
+    });
+    feed.listen(0, "127.0.0.1"); await once(feed, "listening");
+    t.after(() => { feed.closeAllConnections(); feed.close(); });
+    const base = "http://127.0.0.1:" + feed.address().port;
+    const descriptor = { url: base + "/native.tar.gz", sha256: hash, size: native.length };
+    const embedded = signEnvelope({ ...bridge.manifest,
+      pack: { ...bridge.manifest.pack, url: base + "/bridge.tar.gz" } }, key);
+    signed = encode(signEnvelope({ kuvo: "box/1", engine: bridge.manifest.engine,
+      darwin: bridge.manifest.darwin, linux: bridge.manifest.linux, version, launch: "rust", spreads: true, pack: descriptor,
+      packs: { [target]: descriptor }, bridge: encode(embedded), released: "2020-01-01T00:00:00Z",
+      switchAt: new Date(0).toISOString() }, key));
+    // The released automatic check predates the test-feed seam. The existing
+    // predecessor conformance harness substitutes its public trust anchor in
+    // a runtime preload without rewriting the released bundle. Also route
+    // its fixed public feed to this local test feed.
+    const preload = path.join(root, "fixture-feed.mjs");
+    write(preload, `import { Buffer } from "node:buffer";
+const from = Buffer.from;
+Buffer.from = function(value, encoding, ...args) {
+  return from.call(this, value === "iLSFoygG8wg+r2yj+/qnoMHpZIhPKRNLlf9vpEKmx0A=" && encoding === "base64" ? process.env.KUVO_TEST_RELEASE_KEY : value, encoding, ...args);
+};
+const actual = globalThis.fetch;
+globalThis.fetch = function(input, options) {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (url.endsWith("/releases/latest/download/boxes.json") || url.endsWith("/releases/latest/download/boxes-beta.json")) return actual(process.env.KUVO_TEST_RELEASE_FEED, options);
+  if (new URL(url).hostname === "127.0.0.1") return actual(input, options);
+  return Promise.reject(new Error("Offline rehearsal"));
+};`);
+    const quote = word => "'" + word.replaceAll("'", "'\\''") + "'";
+    const stagedEngine = path.join(app.engine, pin, "opencode");
+    fs.copyFileSync(engineProgram, stagedEngine);
+    fs.chmodSync(stagedEngine, 0o700);
+    const tools = path.join(root, "os-tools"), registration = path.join(tools, "registered");
+    write(path.join(tools, "launchctl"), `#!/bin/sh
+case "$1" in
+ print|kickstart) [ -f ${quote(registration)} ];;
+ bootstrap) touch ${quote(registration)};;
+ *) exit 1;;
+esac
+`, { mode: 0o700 });
+    for (const name of ["open", "security", "crontab", "caffeinate"]) write(path.join(tools, name), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    const env = { ...isolatedEnv(root), HOME: app.home, TMPDIR: path.join(app.home, "tmp"),
+      PATH: tools + ":/usr/bin:/bin:/usr/sbin:/sbin", KUVO_TEST_UNINSTALL_TOOLS: tools,
+      BUN_OPTIONS: "--preload=" + preload, KUVO_TEST_REHOME_KEYCHAIN: path.join(root, "no-keychain"), KUVO_TEST_RELEASE_KEY: key.key,
+      KUVO_TEST_RELEASE_FEED: base + "/boxes.json", KUVO_TEST_KEEP_ROUND: "1", KUVO_TEST_PATH_ONLY: "1",
+      KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_RELAY: "ws://127.0.0.1:1", KUVO_RELAY_URL: "ws://127.0.0.1:1" };
+    const agents = agentsOn(home, env);
+    Object.assign(env, agents.env, { PATH: tools + ":" + agents.env.PATH, KUVO_SANDBOX: "off" });
+    const began = performance.now();
+    const installer = launch("/bin/sh", [path.join(media, "kuvo-install"), "move", "--app", app.bundle], env, app.home, "pipe");
+    let output = "";
+    installer.child.stdout.on("data", chunk => { output += chunk; });
+    try {
+      assert.equal((await installer.exited).code, 0, output + installer.log());
+      assert.equal(JSON.parse(output.trim().split("\n").at(-1)).result, "done", output);
+      assert.equal(fs.readFileSync(path.join(home, "bin/box-version"), "utf8").trim(), bridge.manifest.version);
+      assert.equal(digest(fs.readFileSync(path.join(home, "bin/kuvo-link.js"))), digest(fs.readFileSync(releasedFixture("kuvo-link.js"))));
+      t.diagnostic(tag + " authenticated repair installed the released bridge in " + Math.round(performance.now() - began) + " ms");
+    } finally { await installer.stop(); }
+
+    // The OS's launcher is stood in, not the release updater. It starts the
+    // installed keeper and replaces its foreground service whenever the
+    // keeper selects another release, with no user/app update request.
+    const shell = path.join(home, "bin/kuvo-start");
+    const judge = launch("/bin/sh", [shell, "keep"], { ...env, KUVO_HOME: home }, home);
+    let running, restarting, restartError, stopped = false, agentBridge, settings;
+    const startService = () => {
+      if (stopped) return;
+      const child = running = launch("/bin/sh", [shell, "serve"], { ...env, KUVO_HOME: home }, home);
+      child.child.stdin.write(encode({ password: "test-helper", renews: true }) + "\n");
+      restarting = child.exited.then(async () => {
+        if (stopped || !publish) return;
+        await until(() => stopped || fs.readFileSync(path.join(home, "bin/box-version"), "utf8").trim() === version,
+          "the keeper selects the new release before the Helper restarts it", 120000);
+        if (!stopped) startService();
+      }).catch(error => { restartError ??= error; });
+    };
+    const log = () => judge.log() + ["serve.log", "update.json", "fleet-cannot.json", "fleet-ready.json", "update-start.log", "update-cannot-reason"]
+      .map(name => { const file = path.join(run, name); return fs.existsSync(file) ? "\n" + name + ": " + fs.readFileSync(file, "utf8").slice(-5000) : ""; }).join("");
+    const healthy = wanted => until(async () => {
+      try {
+        if (fs.readFileSync(path.join(home, "bin/box-version"), "utf8").trim() !== wanted) return false;
+        const record = readJSON(path.join(run, "serve.json"));
+        return (await request(record, "GET", "kuvo/info", undefined, {}, 1500)).status === 200 && record;
+      } catch { return false; }
+    }, log, 120000);
+    try {
+      startService();
+      const old = await healthy(bridge.manifest.version);
+      const oldSetup = (await request(old, "GET", "kuvo/setup")).json;
+      const added = await request(old, "POST", "kuvo/work-queue/items", { title: "Repaired work", operation: "repaired-work" }, headers);
+      assert.equal(added.status, 200, added.text);
+      const item = added.json.item.id;
+      const bot = "bot_bridge_rehearsal";
+      write(path.join(home, "bots", bot, "bot.json"), encode({ kuvo: 1, id: bot, name: "Bridge rehearsal bot" }));
+      write(path.join(home, "bots", bot, "session"), "ses_bridge_rehearsal");
+      seedSession(home, "ses_bridge_rehearsal");
+      const runningSession = "ses_bridge_turn";
+      agents.seed(runningSession, { directory: home, title: "Working through repair" });
+      settings = await settingsEngine(home);
+      agentBridge = await startClaudeBridge(boxBinary(releasedFixture("kuvo-link.js")), home, env, { engine: settings });
+      // As when kuvo-start starts the companion itself, expose its actual
+      // process ID to the release keeper's bridge-stop machinery.
+      write(path.join(run, "agents.pid"), String(agentBridge.child.pid) + "\n");
+      await agents.holdTurn(runningSession);
+      const oldRows = await agents.rows(old, runningSession);
+      const token = oldRows.filter(row => row.type === "user").at(-1).text;
+      const oldHolders = holderRecords(home).map(({ id, pid, child }) => ({ id, pid, child }));
+      assert.ok(oldHolders.length, "the installed bridge holds an actual running turn");
+      const switching = performance.now();
+      publish = true; for (const res of pending) res.end(signed);
+      const current = await healthy(version);
+      await until(() => !fs.existsSync(path.join(run, "previous")), log, keeperTrialMs);
+      assert.notEqual(current.pid, old.pid);
+      assert.equal((await request(current, "GET", "kuvo/work-queue/items/" + item)).json?.item?.title, "Repaired work");
+      const newSetup = (await request(current, "GET", "kuvo/setup")).json;
+      assert.equal(newSetup.you?.key, oldSetup.you?.key);
+      assert.equal(newSetup.setup, oldSetup.setup);
+      assert.equal(readJSON(path.join(home, "bots", bot, "bot.json")).name, "Bridge rehearsal bot");
+      assert.equal(readJSON(path.join(home, "agents/sessions/ses_bridge_rehearsal/session.json")).id, "ses_bridge_rehearsal");
+      assert.equal(fs.readFileSync(path.join(app.S, "Chats/c1/notes.md"), "utf8"), original);
+      assert.deepEqual(fs.readFileSync(path.join(app.S, "phone-link.json")), originalLink);
+      const rows = await until(async () => {
+        const read = await agents.rows(current, runningSession);
+        return read.some(row => row.type === "user" && row.text?.includes(token)) && read;
+      }, "the running bridge conversation must still read", 20000);
+      assert.ok(rows.some(row => row.type === "assistant" && row.content?.some(block => block.text === "Working.")));
+      // The one TypeScript-to-Rust handover intentionally ends old-protocol
+      // holders; a Rust holder can only be taken over from a Rust resident.
+      const gone = pid => {
+        if (!pid) return true;
+        const seen = spawnSync("/bin/ps", ["-p", String(pid), "-o", "stat="], { encoding: "utf8" });
+        return seen.status === 1 || (seen.status === 0 && /^Z/.test(seen.stdout.trim()));
+      };
+      await until(() => {
+        const outstanding = holderRecords(home).filter(row => oldHolders.some(old => old.id === row.id && old.pid === row.pid));
+        // A released holder can leave its terminal record after exiting.
+        // Only after its exact process is gone can the new resident safely
+        // ignore it; its final journal must not be thrown away.
+        return oldHolders.every(old => gone(old.pid) && gone(old.child)) && outstanding.every(row => row.exited?.heardAll === true);
+      }, () => "the old holder was not settled at the protocol boundary: " + JSON.stringify(holderRecords(home)) + "\n" + log(), 20000);
+      assert.ok(checks > 0, "the release check must have come from the installed keeper");
+      t.diagnostic(tag + " bridge switched unattended and confirmed in " + Math.round(performance.now() - switching) + " ms");
+    } finally {
+      stopped = true;
+      write(path.join(run, "off"), "");
+      const cleanup = await Promise.allSettled([running?.stop(), restarting, judge.stop(), agentBridge?.stop()]);
+      cleanup.push(...await Promise.allSettled([stopFixtureHolders(home), settings?.close()]));
+      if (restartError) throw restartError;
+      const failed = cleanup.find(result => result.status === "rejected");
+      if (failed) throw failed.reason;
+    }
+  });
+}
 
 test("kuvo-install creates a new Mac home and moves the released homes", { timeout: 420000 }, async t => {
   const binary = boxBinary();

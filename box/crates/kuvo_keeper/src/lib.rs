@@ -1,20 +1,23 @@
-//! The resident supervisor and its installed-release selector.
+//! The independent release updater, resident supervisor and installed-release selector.
 //!
-//! The updater stages complete packs before requesting a selection. The keeper
-//! only switches executable code and records the trial. It never restores a data snapshot.
+//! The keeper checks the installed channel, stages verified complete packs and
+//! switches executable code. It records the trial and never restores a data snapshot.
 
 #[cfg(unix)]
 pub mod crontab;
 pub mod fleet;
+mod lease;
 #[cfg(target_os = "macos")]
 pub mod mac_helper;
 pub mod manifest;
 pub mod prepare_command;
 mod readiness;
 mod release;
+pub mod rescue;
 mod retirement;
 pub mod staging;
 pub mod update_status;
+pub mod updater;
 mod worker;
 #[cfg(target_os = "linux")]
 pub mod wsl_task;
@@ -25,11 +28,13 @@ pub mod windows;
 pub use readiness::{note_startup, resident_info, resident_info_diagnostic};
 pub use release::Release;
 pub use retirement::lease_running_release;
-pub use worker::{next_resident_coming, spent_next_resident, wait_for_helper, wait_for_stop};
+pub use worker::{
+    next_resident_coming, recover_abandoned, spent_next_resident, wait_for_helper, wait_for_stop,
+};
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
-    fs::{self, File},
+    fs,
     future::Future,
     io,
     path::PathBuf,
@@ -64,7 +69,11 @@ pub fn shell_keeper(bin: &std::path::Path) -> PathBuf {
 #[derive(Debug)]
 pub enum Command {
     Run,
+    Updates,
+    Rescue,
     Handover,
+    /// Start, read this home and say so: how a keeper is tried before it replaces another.
+    Probe,
     Select(Release),
     Pause,
     Off,
@@ -127,11 +136,11 @@ impl Installation {
         })
     }
 
-    async fn lock_selection(&self) -> io::Result<File> {
-        let lock = self.run.join(".keeper-selection.lock");
+    async fn lock_selection(&self) -> io::Result<lease::Lease> {
+        let home = Home::new(self.home.clone())?;
         let until = Instant::now() + Duration::from_secs(5);
         loop {
-            match locks::try_file_lock(&lock) {
+            match lease::Lease::take(&home, lease::SELECTION) {
                 Err(error)
                     if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < until =>
                 {
@@ -142,10 +151,18 @@ impl Installation {
         }
     }
 
-    async fn select(&self, next: Release) -> io::Result<()> {
+    async fn select(&self, next: Release, only_newer: bool) -> io::Result<()> {
         let _lock = self.lock_selection().await?;
         next.validate(&self.home)?;
         let current = Release::read(&self.selector)?;
+        if only_newer
+            && current.as_ref().is_some_and(|current| {
+                prepare_command::version_order(next.version())
+                    <= prepare_command::version_order(current.version())
+            })
+        {
+            return Ok(());
+        }
         let previous = Release::read(&self.previous)?;
         if self.reverting.try_exists()? || (previous.is_some() && previous != current) {
             return Err(io::Error::new(
@@ -256,7 +273,16 @@ impl Installation {
             failed.refusal(now.as_secs()).as_bytes(),
         )?;
         previous.write(&self.selector)?;
-        self.finish_rollback()
+        self.finish_rollback()?;
+        // (Told after the selector is sealed: the report never stands in for the rollback.)
+        if let Err(error) = update_status::note_rollback(
+            &Home::new(self.home.clone())?,
+            previous.version(),
+            failed.version(),
+        ) {
+            eprintln!("Recording the rollback: {error}");
+        }
+        Ok(())
     }
 
     fn finish_rollback(&self) -> io::Result<()> {
@@ -326,6 +352,7 @@ impl Installation {
         env: Environment,
         shutdown: impl Future<Output = ()>,
         handing_over: bool,
+        rescuing: bool,
     ) -> io::Result<()> {
         self.prepare_start()?;
         let identity = ProcessIdentity::read(std::process::id())?
@@ -336,11 +363,22 @@ impl Installation {
             None
         };
         let until = Instant::now() + Duration::from_secs(15);
-        let owner = self.run.join(".keeper.lock");
-        let _owner = loop {
-            match locks::try_file_lock(&owner) {
+        let home = Home::new(self.home.clone())?;
+        let owner = loop {
+            match lease::Lease::take(&home, lease::KEEPER) {
                 Ok(lock) => break lock,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock && transfer.is_none() => {
+                    if rescuing {
+                        // A healthy supervisor can outlive the separate updater
+                        // it handed work to. The scheduled rescue also restores
+                        // that updater, without taking over the resident.
+                        let profile = kuvo_os::platform::Account::current()?
+                            .home_folder(kuvo_os::platform::Platform::current(), &env)?;
+                        return tokio::select! {
+                            result = updater::Updater::standalone(&home, &profile, &env, true) => result,
+                            () = shutdown => Ok(()),
+                        };
+                    }
                     return Ok(());
                 }
                 Err(error)
@@ -351,6 +389,9 @@ impl Installation {
                 Err(error) => return Err(error),
             }
         };
+        if rescuing && !rescue::allowed(&Home::new(self.home.clone())?) {
+            return Ok(());
+        }
         let owner_path = self.run.join("keeper-owner");
         let pid_path = self.run.join("box.pid");
         let worker;
@@ -368,7 +409,7 @@ impl Installation {
                 if pending.is_some() {
                     return Ok(());
                 }
-                if !self.run.join("off").try_exists()? {
+                if !rescuing && !self.run.join("off").try_exists()? {
                     files::remove_file_synced(&self.run.join("paused"))?;
                 }
                 Worker::adopt(&self.home, &self.worker)?
@@ -377,7 +418,49 @@ impl Installation {
             files::write_secret(&pid_path, format!("{}\n", identity.pid).as_bytes())?;
             files::remove_file_synced(&self.run.join("keeper-handover"))?;
         }
-        let result = self.rounds(env, shutdown, &identity, worker).await;
+        // Registration is bounded but can still be slower than a normal
+        // resident trial. It must not delay the keeper's actual work.
+        let rescue_home = Home::new(self.home.clone())?;
+        let rescue_env = env.clone();
+        let registration = tokio::task::spawn_blocking(move || {
+            rescue::install_best_effort(&rescue_home, &rescue_env);
+        });
+        let updating = (|| -> io::Result<_> {
+            let profile = kuvo_os::platform::Account::current()?
+                .home_folder(kuvo_os::platform::Platform::current(), &env)?;
+            let home = Home::new(self.home.clone())?;
+            let Some(updater) = updater::Updater::for_home(&home, &profile) else {
+                return Ok(None);
+            };
+            let lock = match lease::Lease::take(&home, lease::UPDATER) {
+                Ok(lock) => lock,
+                // A transitional updater already owns this installation.
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            files::write_secret(
+                &self.run.join("keeper-updater-owner"),
+                &serde_json::to_vec(&identity)?,
+            )?;
+            Ok(Some(tokio::spawn(updater.run(lock, env.clone()))))
+        })()
+        .unwrap_or_else(|error| {
+            eprintln!("Starting Kuvo's independent updater: {error}");
+            None
+        });
+        let result = self.rounds(env, shutdown, &identity, worker, &owner).await;
+        if let Some(task) = updating {
+            task.abort();
+            let _ = task.await;
+            if let Err(error) = updater::release_ownership(&Home::new(self.home.clone())?) {
+                eprintln!("Removing the updater's ownership record: {error}");
+            }
+        }
+        // Do not terminate while a scheduler operation may still publish an
+        // entry. Uninstall also waits for these ownership and install locks.
+        if let Err(error) = registration.await {
+            eprintln!("Kuvo rescue registration stopped: {error}");
+        }
         let cleanup = files::remove_file_synced(&pid_path)
             .and_then(|()| files::remove_file_synced(&owner_path));
         result.and(cleanup)
@@ -389,6 +472,7 @@ impl Installation {
         shutdown: impl Future<Output = ()>,
         identity: &ProcessIdentity,
         mut worker: Option<Worker>,
+        owner: &lease::Lease,
     ) -> io::Result<()> {
         let client = readiness::probe_client()?;
         let mut trial_deadline = Instant::now();
@@ -412,9 +496,13 @@ impl Installation {
         loop {
             tokio::select! {
                 () = &mut shutdown => return Ok(()),
+                _ = tokio::time::sleep(lease::PULSE) => {},
                 _ = files.changed() => {},
                 _ = async { match deadline { Some(at) => timer_fires::sleep_until(Timer::KeeperDeadline, at).await, None => std::future::pending().await } } => {},
                 _ = async { match &mut exited { Some(exit) => { let _ = exit.await; }, None => std::future::pending().await } } => { watched = None; exited = None; },
+            }
+            if let Err(error) = owner.pulse() {
+                eprintln!("Renewing Kuvo's keeper lease: {error}");
             }
             if self.run.join("off").try_exists()? || self.run.join("paused").try_exists()? {
                 self.stop(&mut worker, false).await?;
@@ -574,11 +662,46 @@ pub async fn execute(
     command: Command,
     shutdown: impl Future<Output = ()>,
 ) -> io::Result<()> {
+    if matches!(command, Command::Rescue) {
+        if !rescue::allowed(home) {
+            return Ok(());
+        }
+        // The scheduled job can recover even if both the old resident and its
+        // keeper's event loop are unresponsive.
+        for name in [lease::KEEPER, lease::UPDATER, lease::SELECTION] {
+            if let Err(error) = lease::recover(home, name, updater::due(home)) {
+                eprintln!("Recovering Kuvo's keeper lease: {error}");
+            }
+        }
+        updater::recover_due_locks(home);
+    }
     let installation = Installation::open(home)?;
     match command {
-        Command::Run => installation.supervise(env, shutdown, false).await,
-        Command::Handover => installation.supervise(env, shutdown, true).await,
-        Command::Select(release) => installation.select(release).await,
+        Command::Run => installation.supervise(env, shutdown, false, false).await,
+        Command::Rescue if home.root().join(SELECTOR).is_file() => {
+            installation.supervise(env, shutdown, false, true).await
+        }
+        Command::Updates | Command::Rescue => {
+            if matches!(command, Command::Updates) {
+                // Compatibility start must register rescue even if an older
+                // updater is still alive across the release switch.
+                rescue::install_best_effort(home, &env);
+            }
+            let profile = kuvo_os::platform::Account::current()?
+                .home_folder(kuvo_os::platform::Platform::current(), &env)?;
+            tokio::select! {
+                result = updater::Updater::standalone(home, &profile, &env, matches!(command, Command::Rescue)) => result,
+                () = shutdown => Ok(()),
+            }
+        }
+        Command::Handover => installation.supervise(env, shutdown, true, false).await,
+        Command::Probe => {
+            fleet::installed(home)?;
+            installation.pending_handover()?;
+            println!("{}", rescue::PROBE_ANSWER);
+            Ok(())
+        }
+        Command::Select(release) => installation.select(release, false).await,
         Command::Pause => installation.pause().await,
         Command::Off => installation.off().await,
     }

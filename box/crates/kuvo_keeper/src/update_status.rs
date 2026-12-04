@@ -97,6 +97,17 @@ pub fn note_check(
             fields.insert("round".into(), round.into());
         }
         if let Some(outcome) = outcome {
+            // The new keeper checks immediately after a shell restart. A
+            // routine confirmation that the selected release is current
+            // must not erase the actual successful switch verdict.
+            if round.is_some()
+                && let Outcome::Current { version } = &outcome
+                && fields.get("last").is_some_and(|last| {
+                    last["result"] == "updated" && last["to"] == *version
+                })
+            {
+                return Ok(());
+            }
             if matches!(outcome, Outcome::Updated { .. }) {
                 fields.remove("trial");
             }
@@ -122,7 +133,23 @@ fn change<T>(home: &Home, apply: impl FnOnce(&mut Fields) -> io::Result<T>) -> i
         .read(true)
         .write(true)
         .open(home.run().join(".update-state.lock"))?;
-    lock.lock()?;
+    // Status is diagnostic; a stuck or older resident holding this lock
+    // must not stop the keeper from preparing or selecting a release.
+    let until = std::time::Instant::now() + Duration::from_millis(100);
+    loop {
+        match lock.try_lock().map_err(io::Error::from) {
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            result => {
+                result?;
+                break;
+            }
+        }
+    }
     let mut fields = STATE
         .read(&path)
         .map_err(io::Error::other)?
@@ -158,12 +185,12 @@ pub fn settle_shell_trial(home: &Home) -> io::Result<()> {
     {
         return Ok(());
     }
-    change(home, |fields| {
+    let event = change(home, |fields| {
         if home.run().join("previous").try_exists()? {
-            return Ok(());
+            return Ok(None);
         }
         let Some(trial) = fields.remove("shellTrial") else {
-            return Ok(());
+            return Ok(None);
         };
         let (Some(from), Some(to)) = (
             trial["from"]
@@ -173,23 +200,63 @@ pub fn settle_shell_trial(home: &Home) -> io::Result<()> {
                 .as_str()
                 .and_then(|value| value.parse::<Release>().ok()),
         ) else {
-            return Ok(());
+            return Ok(None);
         };
-        if fleet::selected(home)?.as_ref() == Some(&to) {
+        let selected = fleet::selected(home)?;
+        let at = jiff::Timestamp::now().as_millisecond();
+        if selected.as_ref() == Some(&to) {
             fields.remove("trial");
             fields.insert(
                 "last".into(),
                 serde_json::to_value(LastUpdate {
-                    at: jiff::Timestamp::now().as_millisecond(),
+                    at,
                     outcome: Outcome::Updated {
                         from: from.version().into(),
                         to: to.version().into(),
                     },
                 })?,
             );
+        } else if selected.as_ref() == Some(&from)
+            && switch_failure(home).is_some_and(|failed| {
+                to.refusal(0).split_whitespace().skip(1).eq([
+                    failed.version.as_str(),
+                    failed.digest_prefix.as_str(),
+                ])
+            })
+        {
+            // The shell guard went back on its own, refusing that release. (A switch that never
+            // started leaves no refusal, and nothing to report.)
+            return Ok(Some(rolled_back(fields, from.version(), to.version(), at)));
         }
-        Ok(())
-    })
+        Ok(None)
+    })?;
+    if let Some(event) = event
+        && let Err(error) = append_event(home, &event)
+    {
+        eprintln!("Recording the rollback: {error}");
+    }
+    Ok(())
+}
+
+/// Record that `to` didn't come up healthy and the keeper went back to `from` by itself, as the
+/// app shows any rollback.
+pub(crate) fn note_rollback(home: &Home, from: &str, to: &str) -> io::Result<()> {
+    let at = jiff::Timestamp::now().as_millisecond();
+    let event = change(home, |fields| Ok(rolled_back(fields, from, to, at)))?;
+    append_event(home, &event)
+}
+
+/// Put the rollback in `last`, returning its line for the update log.
+fn rolled_back(fields: &mut Fields, from: &str, to: &str, at: i64) -> Value {
+    let message = format!(
+        "{to} didn't run well here, so it went back to {from}. Your conversations stay as they are."
+    );
+    fields.remove("trial");
+    fields.insert(
+        "last".into(),
+        json!({"at":at,"result":"failed","from":from,"to":to,"message":message}),
+    );
+    json!({"at":at,"version":to,"step":"rollback","message":message})
 }
 
 /// A released updater can leave its old process marker in a migrated home.
@@ -325,7 +392,12 @@ pub fn read(home: &Home, profile: &Path) -> io::Result<Value> {
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .and_then(|entry| entry["version"].as_str().map(str::to_owned));
     let mut last = state.get("last").cloned().unwrap_or(Value::Null);
+    // (A recorded rollback of that same release says more: where it went back to.)
+    let went_back = |failed: &Failed| {
+        last["result"] == "failed" && last["to"] == failed.version.as_str() && last["from"].is_string()
+    };
     if let Some(failed) = switch_failure(home)
+        && !went_back(&failed)
         && last["at"]
             .as_u64()
             .is_none_or(|time| failed.at.saturating_add(1000) >= time)
@@ -401,4 +473,66 @@ fn refusal(record: &str) -> Option<Failed> {
         version: version.into(),
         digest_prefix: digest.into(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FROM: &str = "versions/0.8.0-beta.1-123456789abc/bin";
+    const TO: &str = "versions/0.8.0-beta.2-ba9876543210/bin";
+
+    fn scratch() -> (tempfile::TempDir, Home) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(dir.path().join(".kuvo-code")).unwrap();
+        fs::create_dir_all(home.run()).unwrap();
+        (dir, home)
+    }
+
+    fn last(home: &Home) -> Value {
+        read(home, Path::new("/nowhere")).unwrap()["last"].clone()
+    }
+
+    #[test]
+    fn a_shell_rollback_is_reported_only_when_the_guard_refused_the_release() {
+        let (_dir, home) = scratch();
+        let (from, to): (Release, Release) = (FROM.parse().unwrap(), TO.parse().unwrap());
+        fs::write(home.root().join(SELECTOR), FROM).unwrap();
+
+        // A switch that never started: nothing went back, so nothing is said.
+        mark_shell_trial(&home, &from, &to).unwrap();
+        assert_eq!(last(&home), Value::Null);
+        assert!(!home.run().join("fleet-update.log").exists());
+
+        // The shell guard refused the release and went back.
+        mark_shell_trial(&home, &from, &to).unwrap();
+        fs::write(home.run().join("update-cannot"), to.refusal(1_700_000_000)).unwrap();
+        let last = last(&home);
+        assert_eq!(last["result"], "failed");
+        assert_eq!(last["from"], "0.8.0-beta.1");
+        assert_eq!(last["to"], "0.8.0-beta.2");
+        assert!(
+            last["message"]
+                .as_str()
+                .unwrap()
+                .contains("went back to 0.8.0-beta.1"),
+            "{last}"
+        );
+        let log = fs::read_to_string(home.run().join("fleet-update.log")).unwrap();
+        assert!(log.contains("\"step\":\"rollback\""), "{log}");
+    }
+
+    #[test]
+    fn the_keepers_own_rollback_report_outlasts_its_bare_refusal() {
+        let (_dir, home) = scratch();
+        let to: Release = TO.parse().unwrap();
+        let now = jiff::Timestamp::now().as_second() as u64;
+        fs::write(home.run().join("update-cannot"), to.refusal(now)).unwrap();
+        note_rollback(&home, "0.8.0-beta.1", "0.8.0-beta.2").unwrap();
+        let last = last(&home);
+        assert_eq!(last["from"], "0.8.0-beta.1", "{last}");
+        assert_eq!(last["to"], "0.8.0-beta.2");
+        let log = fs::read_to_string(home.run().join("fleet-update.log")).unwrap();
+        assert!(log.contains("\"step\":\"rollback\""), "{log}");
+    }
 }

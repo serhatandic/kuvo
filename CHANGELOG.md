@@ -42,6 +42,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Text in a file opened in the side panel (Markdown, code, tables, JSON) can be selected and copied as in a conversation: drag, double or triple click, ⌘A, ⌘C, or Copy and Select All from a right-click.
 - A Work Queue item named in a message that's too long for its line wraps as a box on each line it's on, instead of leaving its box behind on the first line.
 - A bot whose computer can't be reached keeps its face, quieter and with its eyes shut, instead of turning grey and vanishing into the background; its hollow mark beside it says it's away.
+- Each computer has its own scheduled recovery check to bring back the updater if it exits, without opening the desktop app.
+- An update goes through even when the running box is stuck: it's stopped after ten seconds, with your coding agents still running, and a new version that doesn't start properly goes back to the previous one by itself and says so. A stalled updater also recovers, and the updater updates itself the same careful way.
+
 - An integration’s sheet shows each computer and where its sign-in stands, with Sign In, Try Again and Sign Out on each row and Sign In on All going through your computers one after another, skipping any that are away or need an update. A computer that comes back asks to be signed in, with Later to leave it. A link of your own is named as the server names itself, shows its host and icon, can be renamed, and is removed from this computer only or from all.
 - Agents keep working even when a computer reconnects after a long stream of output: the saved replay buffer stays bounded, and a conversation shows a notice if some earlier output cannot be recovered. Older held agents are renewed when their work is done.
 
@@ -54,6 +57,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Each session with a pull request shows one coloured status icon before its time in the sidebar (draft, checks running, waiting for review, changes requested, approved, checks failing, conflicts, merged, closed), and resting the pointer on a session shows a card with its folder, branch and model and the pull request as one line, in the words the computer gives it.
 - The Work Queue keeps its place when the main computer restarts instead of sending another whole unchanged copy, and keeps writes waiting while that computer is busy instead of calling it away.
 - Adding a web integration retries temporary connection failures and follows the server’s OAuth discovery. If it cannot connect, Add names the computer and server; if the service requires a key instead of an automatic sign-in, Add explains its Authorization header.
+- A computer that is behind a signed update for half an hour can catch up even if its running box is not answering update messages.
+- Each computer prepares signed updates independently and switches at the release’s scheduled time, even when another computer is behind. Computers shows when a computer cannot reach the release feed.
 
 - Agents’ help follows the current Computers buttons for adding, handing over the main role and unlinking computers.
 

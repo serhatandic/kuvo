@@ -10,12 +10,11 @@ use kuvo_os::{
 use kuvo_store::{files, home::Home};
 use sha2::{Digest, Sha256};
 use std::{
-    fs,
-    io,
+    fs, io,
     os::windows::{ffi::OsStrExt as _, process::CommandExt as _},
     path::{Path, PathBuf},
-    process::Command,
-    time::Duration,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -27,10 +26,19 @@ pub struct StartupTask {
     name: String,
     sid: String,
     program: PathBuf,
+    rescue: bool,
 }
 
 impl StartupTask {
     pub fn for_home(home: &Path) -> io::Result<Self> {
+        Self::named(home, false)
+    }
+
+    pub fn rescue_for_home(home: &Path) -> io::Result<Self> {
+        Self::named(home, true)
+    }
+
+    fn named(home: &Path, rescue: bool) -> io::Result<Self> {
         private_home(home, false)?;
         let sid = user_sid()?;
         let canonical = home.canonicalize()?;
@@ -50,9 +58,18 @@ impl StartupTask {
             "Kuvo test"
         };
         Ok(Self {
-            name: format!("{prefix} {sid} {}", hex::encode(&digest[..12])),
+            name: format!(
+                "{prefix}{} {sid} {}",
+                if rescue { " rescue" } else { "" },
+                hex::encode(&digest[..12])
+            ),
             sid,
-            program: home.join("bin").join(STARTER),
+            program: if rescue {
+                home.join("rescue").join(crate::rescue::WINDOWS_PROGRAM)
+            } else {
+                home.join("bin").join(STARTER)
+            },
+            rescue,
         })
     }
 
@@ -67,7 +84,11 @@ impl StartupTask {
                 "The Kuvo starter is missing",
             ));
         }
-        Ok(self.scheduler("register")?.trim() == "registered")
+        if self.rescue {
+            crate::rescue::register_windows_job(&self.sid, |operation| self.scheduler(operation))
+        } else {
+            Ok(self.scheduler("register")?.trim() == "registered")
+        }
     }
 
     pub fn remove(&self) -> io::Result<()> {
@@ -86,7 +107,7 @@ impl StartupTask {
                 .flat_map(u16::to_le_bytes)
                 .collect::<Vec<_>>(),
         );
-        let output =
+        let mut child =
             Command::new(system_directory()?.join("WindowsPowerShell/v1.0/powershell.exe"))
                 .creation_flags(CREATE_NO_WINDOW)
                 .args([
@@ -100,10 +121,44 @@ impl StartupTask {
                 .env("KUVO_TASK_NAME", &self.name)
                 .env("KUVO_TASK_SID", &self.sid)
                 .env("KUVO_TASK_PROGRAM", &self.program)
-                .output()
+                .env(
+                    "KUVO_TASK_ARGUMENTS",
+                    if self.rescue {
+                        crate::rescue::WINDOWS_ARGS
+                    } else {
+                        ""
+                    },
+                )
+                .env(
+                    "KUVO_TASK_XML",
+                    if self.rescue {
+                        crate::rescue::task_xml(&self.sid, &self.program)
+                    } else {
+                        String::new()
+                    },
+                )
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
                 .map_err(|error| {
                     io::Error::other(format!("Open Windows Task Scheduler: {error}"))
                 })?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let output = loop {
+            if child.try_wait()?.is_some() {
+                break child.wait_with_output()?;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Windows Task Scheduler took too long to answer",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         let reply = String::from_utf8_lossy(&output.stdout);
         if !output.status.success() {
             // The script reports failures as UTF-8 on stdout. Windows PowerShell

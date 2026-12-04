@@ -9,7 +9,7 @@ use crate::{
     manifest::{self, SignedRelease},
 };
 use flate2::read::GzDecoder;
-use kuvo_store::{files, format::ObjectFormat, home::Home, locks};
+use kuvo_store::{files, format::ObjectFormat, home::Home};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -103,7 +103,7 @@ async fn repair_or_fetch(home: &Home, key: &[String], feed: &str) -> io::Result<
     if !reference.matches_bytes(&bytes) {
         return Ok(first);
     }
-    let lock = match locks::try_file_lock(&home.run().join(".release-staging.lock")) {
+    let lock = match crate::lease::Lease::take(home, crate::lease::STAGING) {
         Ok(lock) => lock,
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(first),
         Err(error) => return Err(error),
@@ -182,7 +182,7 @@ fn repair(home: &Home, keys: &[String], now: SystemTime) -> io::Result<Value> {
     let Some(selected) = fleet::selected(home)? else {
         return Ok(none("noRelease"));
     };
-    let _lock = match locks::try_file_lock(&home.run().join(".release-staging.lock")) {
+    let lock = match crate::lease::Lease::take(home, crate::lease::STAGING) {
         Ok(lock) => lock,
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(none("busy")),
         Err(error) => return Err(error),
@@ -227,6 +227,7 @@ fn repair(home: &Home, keys: &[String], now: SystemTime) -> io::Result<Value> {
         || fs::read(&manifest).ok().as_ref() != Some(&packed_manifest);
     let mut wrong = BTreeMap::new();
     for (name, hash) in expected {
+        lock.pulse()?;
         let target = match name.strip_prefix("config/opencode/plugins/") {
             Some(plugin) => folder.join("bin/opencode-plugins").join(plugin),
             None => folder.join(&name),
@@ -252,13 +253,14 @@ fn repair(home: &Home, keys: &[String], now: SystemTime) -> io::Result<Value> {
         // The signed pack digest has already been checked. Extract only the
         // wrong files, checking each one's listed digest before publishing any.
         // An ordinary Mac visit whose files are sound writes no large copies.
-        let Ok(replacements) = replacements(draft.path(), &bytes, &wrong) else {
+        let Ok(replacements) = replacements(draft.path(), &bytes, &wrong, &lock) else {
             return Ok(none("failed"));
         };
         if busy(home, SystemTime::now()) || fleet::selected(home)?.as_ref() != Some(&selected) {
             return Ok(none("busy"));
         }
         for (name, staged) in replacements {
+            lock.pulse()?;
             let (target, _) = &wrong[&name];
             files::create_private_dirs(target.parent().ok_or_else(super::outside)?)?;
             files::replace_synced(&staged, target)?;
@@ -320,6 +322,7 @@ fn replacements(
     draft: &Path,
     bytes: &[u8],
     wrong: &BTreeMap<String, (PathBuf, String)>,
+    lease: &crate::lease::Lease,
 ) -> io::Result<BTreeMap<String, PathBuf>> {
     let mut archive = tar::Archive::new(GzDecoder::new(bytes).take(MAX_EXPANDED));
     let mut kept = BTreeMap::new();
@@ -340,7 +343,10 @@ fn replacements(
             .create_new(true)
             .open(&staged)?;
         let mut digest = Sha256::new();
-        let size = io::copy(&mut entry, &mut DigestFile(&mut file, &mut digest))?;
+        let size = io::copy(
+            &mut entry,
+            &mut DigestFile(&mut file, &mut digest, Some(lease)),
+        )?;
         if size != entry.size() || format!("{:x}", digest.finalize()) != *expected {
             return Err(super::damaged());
         }

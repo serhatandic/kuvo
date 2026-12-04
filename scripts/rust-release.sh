@@ -53,8 +53,8 @@ die() { printf 'rust-release: %s\n' "$*" >&2; exit 1; }
 case "$BUILD_HOME" in /*) ;; *) die "BUILD_HOME must be an absolute path." ;; esac
 
 # The files a target's program is, as scripts/build-desktop-app.sh takes them.
-files_of() { case "$1" in *-windows-*) echo "kuvo-box.exe kuvo-starter.exe libunwind.dll" ;; *) echo kuvo-box ;; esac; }
-program_of() { case "$1" in *-windows-*) echo kuvo-box.exe ;; *) echo kuvo-box ;; esac; }
+files_of() { case "$1" in *-windows-*) echo "kuvo-box.exe kuvo-keeper.exe kuvo-starter.exe libunwind.dll" ;; *) echo "kuvo-box kuvo-keeper" ;; esac; }
+programs_of() { case "$1" in *-windows-*) echo "kuvo-box.exe kuvo-keeper.exe" ;; *) echo "kuvo-box kuvo-keeper" ;; esac; }
 
 # What `file` says a target's program is.
 kind_of() {
@@ -74,11 +74,13 @@ check_stamp() {
     short=$(printf '%s' "$commit" | cut -c1-12)
     bad=0
     for target in $TARGETS; do
-        program="$programs/rust-program-$target/$(program_of "$target")"
-        if [ ! -s "$program" ] || ! LC_ALL=C grep -aqF "$short" "$program"; then
-            say "$target: its program wasn't built from $short." >&2
-            bad=1
-        fi
+        for name in $(programs_of "$target"); do
+            program="$programs/rust-program-$target/$name"
+            if [ ! -s "$program" ] || ! LC_ALL=C grep -aqF "$short" "$program"; then
+                say "$target: $name wasn't built from $short." >&2
+                bad=1
+            fi
+        done
     done
     [ "$bad" = 0 ]
 }
@@ -94,11 +96,13 @@ check() {
         for name in $(files_of "$target"); do
             [ -s "$programs/rust-program-$target/$name" ] || { say "$target: no $name." >&2; bad=1; }
         done
-        program="$programs/rust-program-$target/$(program_of "$target")"
-        [ -s "$program" ] || continue
-        kind=$(file -b "$program")
-        # shellcheck disable=SC2254 # (The kind is a pattern.)
-        case "$kind" in $(kind_of "$target")) ;; *) say "$target: its program is for another system ($kind)." >&2; bad=1; continue ;; esac
+        for name in $(programs_of "$target"); do
+            program="$programs/rust-program-$target/$name"
+            [ -s "$program" ] || continue
+            kind=$(file -b "$program")
+            # shellcheck disable=SC2254 # (The kind is a pattern.)
+            case "$kind" in $(kind_of "$target")) ;; *) say "$target: $name is for another system ($kind)." >&2; bad=1; continue ;; esac
+        done
     done
     [ "$bad" = 0 ] || return 1
     check_stamp "$programs" "$commit" || return 1
@@ -244,7 +248,7 @@ release() {
     set --
     for target in $TARGETS; do set -- "$@" --target "$target"; done
     target_dir=$(cd box && cargo metadata --format-version 1 --no-deps --locked | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
-    GITHUB_SHA="$commit" KUVO_APP_VERSION="$version" CARGO_INCREMENTAL=0 ./scripts/cargo-box.sh build --locked --release -p kuvo-box --bin kuvo-box --bin kuvo-starter "$@"
+    GITHUB_SHA="$commit" KUVO_APP_VERSION="$version" CARGO_INCREMENTAL=0 ./scripts/cargo-box.sh build --locked --release -p kuvo-box --bin kuvo-box --bin kuvo-starter -p kuvo_keeper --bin kuvo-keeper "$@"
     [ "$(git rev-parse HEAD)" = "$commit" ] && clean_checkout ||
         die "the checkout changed while it built: nothing staged."
 
@@ -254,10 +258,10 @@ release() {
         built="$target_dir/$target/release"
         case "$target" in
             *-windows-*)
-                cp "$built/kuvo-box.exe" "$built/kuvo-starter.exe" "$programs/rust-program-$target/"
+                cp "$built/kuvo-box.exe" "$built/kuvo-keeper.exe" "$built/kuvo-starter.exe" "$programs/rust-program-$target/"
                 cp "$LLVM_MINGW/x86_64-w64-mingw32/bin/libunwind.dll" "$programs/rust-program-$target/"
                 ;;
-            *) cp "$built/kuvo-box" "$programs/rust-program-$target/" ;;
+            *) cp "$built/kuvo-box" "$built/kuvo-keeper" "$programs/rust-program-$target/" ;;
         esac
     done
     check "$programs" "$commit" || die "nothing staged: a program isn't what the release needs."

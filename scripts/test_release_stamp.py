@@ -39,6 +39,15 @@ class Stamp(unittest.TestCase):
             }, text=True)
             self.assertNotIn("cargo:rustc-env=KUVO_BUILD_COMMIT=", no_stamp)
 
+            keeper_build = home / "keeper-build-script"
+            subprocess.run([rustc, "--edition", "2024",
+                            str(ROOT / "box/crates/kuvo_keeper/build.rs"), "-o", str(keeper_build)],
+                           env=env, check=True)
+            keeper_stamp = subprocess.check_output([str(keeper_build)], env={
+                **env, "GITHUB_SHA": commit
+            }, text=True)
+            self.assertIn(f"cargo:rustc-env=KUVO_BUILD_COMMIT={commit[:12]}\n", keeper_stamp)
+
             stage = home / "rust-release/9.0.0-beta.1"
             programs = stage / "programs"
             (stage / "bridge").mkdir(parents=True)
@@ -46,10 +55,11 @@ class Stamp(unittest.TestCase):
             for target in TARGETS:
                 path = programs / f"rust-program-{target}"
                 path.mkdir(parents=True)
-                name = "kuvo-box.exe" if "windows" in target else "kuvo-box"
-                (path / name).write_text(commit[:12])
+                for program in ["kuvo-box", "kuvo-keeper"]:
+                    name = program + (".exe" if "windows" in target else "")
+                    (path / name).write_text(commit[:12])
             subprocess.run([str(RELEASE), "check-stamp", str(programs), commit], env=env, check=True)
-            (programs / "rust-program-x86_64-unknown-linux-musl/kuvo-box").write_text("unstamped")
+            (programs / "rust-program-x86_64-unknown-linux-musl/kuvo-keeper").write_text("unstamped")
             (home / "root/feed").mkdir(parents=True)
             (home / "root/feed-url").write_text("http://127.0.0.1:8791/appcast.xml")
             refused = subprocess.run([str(FEED), "build", "9.0.0-beta.1"], env={

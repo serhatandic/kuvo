@@ -11,14 +11,23 @@ fn main() {
 
     fn run() -> io::Result<i32> {
         let own = env::current_exe()?;
+        let rescuing = env::args_os().skip(1).eq(["--rescue"]);
         let (bin, home) = own
             .parent()
             .and_then(|bin| Some((bin, bin.parent()?)))
             .ok_or_else(|| {
                 io::Error::other("Kuvo's starter must be in its installation's bin folder")
             })?;
-        kuvo_os::windows::private_home(home, false)?;
         let run = home.join("run");
+        if rescuing
+            && (!run.is_dir()
+                || run.join("stopped").exists()
+                || run.join("uninstall-stop").exists()
+                || home.join("backup/restoring").exists())
+        {
+            return Ok(0);
+        }
+        kuvo_os::windows::private_home(home, false)?;
         // A recurring task repairs a crashed keeper. A deliberate stop stays stopped.
         if run.join("off").try_exists()? || run.join("paused").try_exists()? {
             return Ok(0);
@@ -41,6 +50,9 @@ fn main() {
             .env
             .insert("KUVO_HOME".into(), home.as_os_str().to_owned());
         command.args.push("keep".into());
+        if rescuing {
+            command.args.push("rescue".into());
+        }
         command.cwd = Some(home.to_owned());
         command.stdout = Stdio::File(log.try_clone()?);
         command.stderr = Stdio::File(log.try_clone()?);

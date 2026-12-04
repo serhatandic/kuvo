@@ -48,6 +48,11 @@ for (const name of ["kuvo-wake", "kuvo-npx", "runtime/node"]) {
 add("bin/kuvo-link.js", 0o600, read("keeper/legacy-link.js"));
 add("config/opencode/plugins/kuvo-code.js", 0o644, read("plugins/kuvo-code.js"));
 add(kind === "windows" ? "bin/kuvo-box.exe" : "bin/kuvo-box", 0o700, fs.readFileSync(executable));
+// Old stored programs remain usable in migration fixtures. Newly staged
+// releases also carry the independent keeper in the signed file list.
+const independent = kind === "windows" ? "kuvo-keeper.exe" : "kuvo-keeper";
+const keeperExecutable = path.join(path.dirname(executable), independent);
+if (fs.existsSync(keeperExecutable)) add(`bin/${independent}`, 0o700, fs.readFileSync(keeperExecutable));
 if (kind === "windows") {
   for (const [name, mode] of [["libunwind.dll", 0o644], ["kuvo-starter.exe", 0o700]])
     add(`bin/${name}`, mode, fs.readFileSync(path.join(path.dirname(executable), name)));

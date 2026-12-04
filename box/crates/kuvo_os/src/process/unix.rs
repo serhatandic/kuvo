@@ -677,6 +677,63 @@ impl Adopted {
         }
         Ok(())
     }
+
+    /// As `stop`, for a process that leads its own group: the whole group (it and the processes
+    /// it started inline) is asked to stop, and after the grace killed. Processes that started a
+    /// session of their own are never in it.
+    pub(super) fn stop_group(&mut self, grace: Duration) -> io::Result<()> {
+        let leader = Pid::from_raw(self.identity.pid as i32).expect("validated PID");
+        let leads = self.identity.state() == ProcessState::Live
+            && rustix::process::getpgid(Some(leader)).is_ok_and(|group| group == leader);
+        if !leads {
+            return self.stop(grace);
+        }
+        let group = self.identity.pid;
+        // A group's ID can't be given to another process while any member lives, so the group is
+        // signalled only while its verified leader or another member still runs.
+        let signal = |signal: Signal| -> io::Result<()> {
+            if self.identity.state() != ProcessState::Live && !group_has_live_members(group)? {
+                return Ok(());
+            }
+            match kill_process_group(leader, signal) {
+                Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
+                // Darwin can refuse a group signal while the group's last process exits: the
+                // verified leader, if that's all that's left, is signalled by itself.
+                #[cfg(target_os = "macos")]
+                Err(rustix::io::Errno::PERM) if !group_has_live_members(group)? => {
+                    if self.identity.state() == ProcessState::Live {
+                        match rustix::process::kill_process(leader, signal) {
+                            Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                    Ok(())
+                }
+                Err(error) => Err(error.into()),
+            }
+        };
+        let gone = |until: Instant| -> io::Result<bool> {
+            loop {
+                if self.identity.state() == ProcessState::Stale && !group_has_live_members(group)? {
+                    return Ok(true);
+                }
+                if Instant::now() >= until {
+                    return Ok(false);
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+        };
+        signal(Signal::TERM)?;
+        if gone(Instant::now() + grace)? {
+            return Ok(());
+        }
+        signal(Signal::KILL)?;
+        if gone(Instant::now() + Duration::from_secs(5))? {
+            Ok(())
+        } else {
+            Err(io::Error::other("the adopted process group did not exit"))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -693,4 +750,17 @@ mod tests {
         let running = start_identity(41, None, || Ok(false)).unwrap_err();
         assert_eq!(running.to_string(), "child start identity is unavailable");
     }
+}
+pub(super) fn awake_millis() -> io::Result<i64> {
+    #[cfg(target_os = "macos")]
+    let clock = libc::CLOCK_UPTIME_RAW;
+    #[cfg(not(target_os = "macos"))]
+    let clock = libc::CLOCK_MONOTONIC;
+    let mut time = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    // SAFETY: clock_gettime initializes the timespec on success.
+    if unsafe { libc::clock_gettime(clock, time.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let time = unsafe { time.assume_init() };
+    Ok((time.tv_sec as i64).saturating_mul(1000) + (time.tv_nsec as i64 / 1_000_000))
 }

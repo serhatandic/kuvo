@@ -179,6 +179,9 @@ fn stopped_machine(
             "The verified pre-wipe backup could not be confirmed.",
         ));
     }
+    // Fence periodic rescue before removing startup entries. An already-started
+    // updater sees this marker and drops ownership before startup removal.
+    files.write_bytes("run/off", b"")?;
     let entries = startup(false).map_err(|source| at(root, source))?;
     // WSL 2's Windows sign-in task removes its record once it's gone.
     if files.path("run/wsl-task").exists() {
@@ -202,7 +205,6 @@ fn stopped_machine(
             "Kuvo Code couldn’t confirm its startup entries were removed.",
         ));
     }
-    files.write_bytes("run/off", b"")?;
     for needed in ["run/serve.needed", "run/link.needed"] {
         remove_file_synced(&files.path(needed))
             .map_err(|source| at(&files.path(needed), source))?;

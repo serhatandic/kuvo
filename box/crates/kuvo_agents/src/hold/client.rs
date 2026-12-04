@@ -291,8 +291,33 @@ fn records(folder: &Path, strict: bool) -> io::Result<Vec<Record>> {
         };
         let record = match serde_json::from_slice::<Record>(&bytes) {
             Ok(record) => record,
-            Err(error) if strict => return Err(error.into()),
-            Err(_) => continue,
+            Err(error) => {
+                let Some(gone) = settled_legacy_holder(&bytes, id) else {
+                    if strict {
+                        return Err(error.into());
+                    }
+                    continue;
+                };
+                // The released TypeScript bridge can leave a terminal
+                // hold/1 record during the one-time Rust migration. It has
+                // no Rust process identity and cannot be adopted. It must
+                // not make every native holder/attachment read fail.
+                if strict && !gone {
+                    return Err(error.into());
+                }
+                if !strict && gone {
+                    // Retain its final journal before discarding stale control
+                    // files. A still-live holder is never touched here.
+                    if super::evidence::retain(folder, id).is_ok() {
+                        for suffix in [".json", ".sock", ".stop"] {
+                            let _ = kuvo_store::files::remove_file_synced(
+                                &folder.join(format!("{id}{suffix}")),
+                            );
+                        }
+                    }
+                }
+                continue;
+            }
         };
         if record.proto != PROTOCOL
             || record.holder != RUST_HOLDER
@@ -333,6 +358,32 @@ fn records(folder: &Path, strict: bool) -> io::Result<Vec<Record>> {
     }
     records.sort_unstable_by(|a, b| a.id.cmp(&b.id));
     Ok(records)
+}
+
+/// A terminal old-protocol holder recorded the agent's exit and closure of
+/// its output streams. Only `true` proves the holder process itself is gone,
+/// allowing strict reads and retirement of its private control files.
+/// Unknown, unreadable and live un-settled records still fail closed.
+fn settled_legacy_holder(bytes: &[u8], id: &str) -> Option<bool> {
+    let row: Value = serde_json::from_slice(bytes).ok()?;
+    let holder = row["holder"].as_str()?;
+    if row["proto"].as_str()? != PROTOCOL
+        || row["id"].as_str()? != id
+        || holder.len() != 16
+        || !holder.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || row.get("process").is_some()
+        || row["exited"]["heardAll"].as_bool() != Some(true)
+        || (row["exited"]["code"].as_i64().is_none() && row["exited"]["signal"].as_str().is_none())
+    {
+        return None;
+    }
+    let pid = u32::try_from(row["pid"].as_u64()?)
+        .ok()
+        .filter(|pid| *pid > 1)?;
+    Some(matches!(
+        kuvo_os::process::ProcessIdentity::read(pid),
+        Ok(None)
+    ))
 }
 
 pub struct Start {
@@ -572,6 +623,54 @@ async fn connect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_settled_released_holder_does_not_block_native_holder_reads() {
+        let scratch = tempfile::tempdir().unwrap();
+        let id = "a0f7f8ca58ab";
+        let record = scratch.path().join(format!("{id}.json"));
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let gone = child.id();
+        assert!(child.wait().unwrap().success());
+        let mut old = serde_json::json!({"proto":"hold/1","holder":"8ae0e39181f985d8",
+            "id":id,"kind":"jsonrpc","pid":gone,"exited":{"code":null,"signal":"SIGTERM","heardAll":true}});
+        let journal = scratch.path().join(format!("{id}.journal"));
+        fs::write(&journal, b"final delivered output\n").unwrap();
+        fs::write(&record, old.to_string()).unwrap();
+        assert!(records(scratch.path(), true).unwrap().is_empty());
+        assert!(
+            record.exists(),
+            "the read-only retention check does not mutate it"
+        );
+        assert!(records(scratch.path(), false).unwrap().is_empty());
+        assert!(!record.exists());
+        assert_eq!(
+            fs::read(
+                scratch
+                    .path()
+                    .join("evidence")
+                    .join(format!("{id}.journal"))
+            )
+            .unwrap(),
+            b"final delivered output\n"
+        );
+
+        old["pid"] = std::process::id().into();
+        fs::write(&record, old.to_string()).unwrap();
+        assert!(records(scratch.path(), true).is_err(), "stream closure is not proof of acknowledgement while the holder lives");
+        assert!(records(scratch.path(), false).unwrap().is_empty());
+        assert!(
+            record.exists(),
+            "a process which might still own the record is untouched"
+        );
+        old["exited"]["heardAll"] = false.into();
+        fs::write(&record, old.to_string()).unwrap();
+        assert!(
+            records(scratch.path(), true).is_err(),
+            "undelivered old output still fences retention"
+        );
+    }
 
     #[tokio::test]
     async fn a_cancelled_start_creates_no_holder() {

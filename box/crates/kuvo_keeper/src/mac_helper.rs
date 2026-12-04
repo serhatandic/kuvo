@@ -552,7 +552,7 @@ fn job_running(answer: &Output) -> Option<bool> {
         })
 }
 
-fn output(command: &mut Command) -> io::Result<Output> {
+pub(crate) fn output(command: &mut Command) -> io::Result<Output> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

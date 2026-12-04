@@ -1,0 +1,843 @@
+//! The independent keeper follows the signed release schedule.
+//! Only authenticated signed releases cross this interface; the keeper does
+//! not read the resident's setup or depend on its event loop.
+use std::{fs, io, path::Path, time::Duration};
+
+use kuvo_store::{files, home::Home};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    fleet::{self, Candidate, Fetcher},
+    manifest::ReleaseRef,
+    update_status::{self, Outcome, Step},
+};
+
+const PUBLIC: &str = "https://github.com/serhatandic/kuvo-code/releases/latest/download/boxes.json";
+const PUBLIC_BETA: &str =
+    "https://github.com/serhatandic/kuvo-code/releases/latest/download/boxes-beta.json";
+const CHECK: Duration = Duration::from_secs(300);
+const FEED: &str = "keeper-feed.json";
+const FEED_FAILURE: &str = "keeper-feed-failure.json";
+const UNREACHABLE_MS: i64 = 10 * 60_000;
+const CHECK_NOW: &str = "keeper-check-now";
+const CHECKING: &str = "keeper-checking";
+
+/// True only for a native keeper that implements this local interface.
+/// Older keepers must continue to work with a new resident during migration.
+pub fn owns_updates(home: &Home) -> bool {
+    use kuvo_os::process::{ProcessIdentity, ProcessState};
+    files::read_state::<ProcessIdentity>(&home.run().join("keeper-updater-owner"))
+        .ok()
+        .flatten()
+        .is_some_and(|owner| owner.state() == ProcessState::Live)
+}
+
+/// Old supervisors survive a release switch. Bootstrap the new rescue job even
+/// while their updater owns the feed; the child will exit after registration.
+pub fn needs_compat_start(home: &Home, scratch: bool) -> bool {
+    !owns_updates(home) || (!scratch && !crate::rescue::installed(home))
+}
+
+/// Let go of the updater's ownership record, unless a keeper given updating already holds it.
+pub(crate) fn release_ownership(home: &Home) -> io::Result<()> {
+    use kuvo_os::process::ProcessIdentity;
+    let path = home.run().join("keeper-updater-owner");
+    let this = ProcessIdentity::read(std::process::id())?;
+    if files::read_state::<ProcessIdentity>(&path)?.is_none_or(|owner| Some(owner) == this) {
+        files::remove_file_synced(&path)?;
+    }
+    Ok(())
+}
+
+/// Start `program` as this home's updater, as the resident's compatible start does.
+pub(crate) fn start_updater(
+    home: &Home,
+    program: &Path,
+    env: &kuvo_os::platform::Environment,
+) -> io::Result<kuvo_os::process::ChildGroup> {
+    let mut launch = kuvo_os::process::Spawn::new(program, env.clone());
+    launch.args = vec!["keep".into(), "updates".into()];
+    launch
+        .env
+        .insert("KUVO_HOME".into(), home.root().as_os_str().into());
+    launch.cwd = Some(home.root().to_owned());
+    let log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(home.run().join("keeper-updates.log"))?;
+    launch.stdout = kuvo_os::process::Stdio::File(log.try_clone()?);
+    launch.stderr = kuvo_os::process::Stdio::File(log);
+    launch.spawn()
+}
+
+/// Recovery is authorized only by a verified, due release, never merely by a
+/// process having opened the staging lock. A scheduled rescue tick can do this
+/// even when the update thread itself has stalled in staging.
+pub(crate) fn due(home: &Home) -> bool {
+    let keys = fleet::trusted_keys(home);
+    let installed = fleet::installed(home).ok().and_then(|(version, _)| version);
+    read_feed(home, &keys)
+        .filter(|candidate| candidate.newer_than(installed.as_deref()))
+        .filter(|candidate| {
+            candidate.local().is_ok_and(|local| {
+                update_status::trial_failure(home, &local.version, &local.sha256).is_none()
+            })
+        })
+        .and_then(|candidate| candidate.switch_at())
+        .is_some_and(|at| at <= clock_now(home))
+}
+pub(crate) fn recover_due_locks(home: &Home) {
+    if due(home) && crate::rescue::allowed(home) {
+        for name in [crate::lease::STAGING, crate::lease::SELECTION] {
+            if let Err(error) = crate::lease::recover(home, name, true) {
+                eprintln!("Recovering Kuvo's update lease: {error}");
+            }
+        }
+    }
+}
+
+pub fn feed_candidate(home: &Home, keys: &[String]) -> Option<Candidate> {
+    read_feed(home, keys)
+}
+
+fn read_feed(home: &Home, keys: &[String]) -> Option<Candidate> {
+    let bytes =
+        crate::staging::read_release(&home.run().join(FEED), 2 * crate::staging::MAX_ENVELOPE)
+            .ok()?;
+    let record: FeedOffer = serde_json::from_slice(&bytes).ok()?;
+    if record.channel != channel(home, keys)?.url {
+        return None;
+    }
+    Candidate::verify(record.envelope, keys).ok()
+}
+
+pub fn request_check(home: &Home) -> io::Result<()> {
+    files::write_secret(&home.run().join(CHECK_NOW), b"")
+}
+
+pub fn progress(home: &Home) -> Option<String> {
+    if !owns_updates(home) {
+        return None;
+    }
+    files::text_of(&home.run().join("keeper-update-step")).or_else(|| {
+        home.run()
+            .join(CHECKING)
+            .exists()
+            .then(|| Step::Checking.words().to_owned())
+    })
+}
+
+pub fn busy(home: &Home) -> bool {
+    home.run().join(CHECK_NOW).exists() || progress(home).is_some()
+}
+
+pub(crate) fn clock_now(home: &Home) -> i64 {
+    let now = jiff::Timestamp::now().as_millisecond();
+    if std::env::var_os("KUVO_TEST_KEEPER_CLOCK").is_some()
+        && crate::prepare_command::is_scratch(home).unwrap_or(false)
+        && let Ok(Some(offset)) =
+            files::read_state::<i64>(&home.run().join("test-keeper-clock.json"))
+    {
+        return now.saturating_add(offset);
+    }
+    now
+}
+
+fn step(home: &Home, step: Option<Step>) {
+    let path = home.run().join("keeper-update-step");
+    let result = match step {
+        Some(step) => files::write_secret(&path, step.words().as_bytes()),
+        None => files::remove_file_synced(&path),
+    };
+    if let Err(error) = result {
+        eprintln!("Recording keeper update progress: {error}");
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct FeedOffer {
+    channel: String,
+    envelope: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct FeedFailure {
+    channel: String,
+    since: i64,
+    unreachable: bool,
+}
+
+pub fn feed_failure_since(home: &Home, keys: &[String]) -> Option<i64> {
+    let channel = channel(home, keys)?;
+    files::read_state::<FeedFailure>(&home.run().join(FEED_FAILURE))
+        .ok()
+        .flatten()
+        .filter(|failure| failure.channel == channel.url && failure.unreachable)
+        .map(|failure| failure.since)
+}
+
+pub fn feed_unreachable(home: &Home, keys: &[String]) -> bool {
+    feed_failure_since(home, keys).is_some()
+}
+
+fn record_feed_access(home: &Home, url: &str, inaccessible: bool, now: i64) -> io::Result<()> {
+    let path = home.run().join(FEED_FAILURE);
+    if !inaccessible {
+        return files::remove_file_synced(&path);
+    }
+    let since = files::read_state::<FeedFailure>(&path)?
+        .filter(|failure| failure.channel == url)
+        .map_or(now, |failure| failure.since);
+    let failure = FeedFailure {
+        channel: url.into(),
+        since,
+        unreachable: now.saturating_sub(since) >= UNREACHABLE_MS,
+    };
+    files::write_secret(&path, &serde_json::to_vec(&failure)?)
+}
+
+#[derive(Serialize)]
+struct Failure {
+    #[serde(flatten)]
+    release: ReleaseRef,
+    reason: String,
+    fixable: bool,
+    download: bool,
+    at: i64,
+}
+
+enum PreparationError {
+    Archive(io::Error),
+    Stage(io::Error),
+}
+
+impl PreparationError {
+    fn details(self) -> (io::Error, bool) {
+        match self {
+            Self::Archive(error) => (error, true),
+            Self::Stage(error) => (error, false),
+        }
+    }
+}
+
+struct Channel {
+    url: String,
+}
+
+fn channel(home: &Home, keys: &[String]) -> Option<Channel> {
+    if crate::prepare_command::is_scratch(home).ok()? {
+        return Some(Channel {
+            url: std::env::var("KUVO_TEST_RELEASE_FEED").ok()?,
+        });
+    }
+    // During a trial the previous working release still owns the channel.
+    let (version, working) = fleet::installed(home).ok()?;
+    let private = working
+        .and_then(|release| fleet::installed_envelope(home, &release))
+        .and_then(|envelope| Candidate::verify(envelope, keys).ok())
+        .and_then(|candidate| candidate.private_feed());
+    Some(Channel {
+        url: private.unwrap_or_else(|| {
+            if version.as_deref().is_some_and(|v| v.contains("-beta.")) {
+                PUBLIC_BETA.into()
+            } else {
+                PUBLIC.into()
+            }
+        }),
+    })
+}
+
+pub struct Updater {
+    home: Home,
+    keys: Vec<String>,
+    fetcher: Fetcher,
+    /// The release whose keeper this updater last offered the rescue job (once each).
+    adopted: std::sync::Mutex<Option<crate::Release>>,
+}
+
+/// How long a keeper given updates has to take them before the one handing over goes back to the
+/// last good keeper and carries on itself. It starts in well under a second.
+const TAKE_OVER: Duration = Duration::from_secs(30);
+
+impl Updater {
+    pub fn for_home(home: &Home, profile: &Path) -> Option<Self> {
+        let scratch = crate::prepare_command::is_scratch(home).ok()?;
+        if scratch {
+            std::env::var("KUVO_TEST_RELEASE_FEED").ok()?;
+            std::env::var("KUVO_TEST_RELEASE_KEY").ok()?;
+        } else if !fleet::checked_home(home, profile) {
+            return None;
+        }
+        Some(Self {
+            home: home.clone(),
+            keys: fleet::trusted_keys(home),
+            fetcher: Fetcher::default(),
+            adopted: std::sync::Mutex::new(None),
+        })
+    }
+
+    /// A round can be driven with an injected time in a disposable installation.
+    /// Feed failures don't erase a verified offer or restart its clock.
+    /// `Ok(true)`: the rescue job has a newer keeper, which should take updating over.
+    async fn round(&self, now: i64) -> io::Result<bool> {
+        self.release_round(now).await?;
+        self.keeper_round().await
+    }
+
+    /// Once a release is confirmed (no trial under way), offer its keeper to the rescue job.
+    async fn keeper_round(&self) -> io::Result<bool> {
+        let home = &self.home;
+        // Windows can't replace the program its rescue job runs from, and an updater started from
+        // the keeper ends with the keeper's job: it needs its own path, through the starter.
+        if cfg!(windows)
+            || fleet::stopped(home)
+            || home.root().join("backup/restoring").exists()
+            || home.run().join("previous").exists()
+        {
+            return Ok(false);
+        }
+        let Some(selected) = fleet::selected(home)? else {
+            return Ok(false);
+        };
+        {
+            let mut adopted = self
+                .adopted
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if adopted.as_ref() == Some(&selected) {
+                return Ok(false);
+            }
+            *adopted = Some(selected.clone());
+        }
+        let owned = home.clone();
+        let adoption = tokio::task::spawn_blocking(move || {
+            crate::rescue::adopt_release_keeper(&owned, &selected)
+        })
+        .await
+        .map_err(io::Error::other)?;
+        match adoption {
+            Ok(crate::rescue::Adoption::Replaced) => Ok(true),
+            Ok(crate::rescue::Adoption::Refused(reason)) => {
+                eprintln!("Kuvo keeps its keeper: {reason}");
+                Ok(false)
+            }
+            Ok(crate::rescue::Adoption::Unchanged) => Ok(false),
+            Err(error) => {
+                eprintln!("Taking the release's keeper: {error}");
+                Ok(false)
+            }
+        }
+    }
+
+    async fn release_round(&self, now: i64) -> io::Result<()> {
+        let home = &self.home;
+        // Old Unix and native supervisors continue to record trial verdicts.
+        // Status is best-effort, never a prerequisite for selection.
+        if let Err(error) = update_status::settle_shell_trial(home)
+            .and_then(|()| update_status::settle_legacy_trial(home))
+        {
+            eprintln!("Recording a previous update: {error}");
+        }
+        if fleet::stopped(home)
+            || home.root().join("backup/restoring").exists()
+            || home.run().join("previous").exists()
+        {
+            return Ok(());
+        }
+        let Some(installed) = fleet::installed(home)?.0 else {
+            return Ok(());
+        };
+        let Some(candidate) =
+            read_feed(home, &self.keys).filter(|candidate| candidate.newer_than(Some(&installed)))
+        else {
+            return Ok(());
+        };
+        let Some(switch_at) = candidate.switch_at() else {
+            return Ok(());
+        };
+        let local = candidate.local()?;
+        let staged = files::read_state::<ReleaseRef>(&home.run().join("fleet-ready.json"))?;
+        if staged.is_some_and(|pin| pin.version == local.version && pin.sha256 != local.sha256) {
+            return Ok(());
+        }
+        if update_status::trial_failure(home, &local.version, &local.sha256).is_some() {
+            return Ok(());
+        }
+        if now >= switch_at {
+            // The staging or selection lock can be held even when the pack
+            // has already been prepared (for example by an old repair).
+            recover_due_locks(home);
+        }
+        if !candidate.is_prepared(home)? {
+            let failure_path = home.run().join("fleet-cannot.json");
+            // Download and staging retries belong to the keeper alone.
+            let failed = files::read_state::<serde_json::Value>(&failure_path)?;
+            if failed.is_some_and(|failed| {
+                failed["version"] == local.version
+                    && failed["sha256"] == local.sha256
+                    && now.saturating_sub(failed["at"].as_i64().unwrap_or(0)) < 60_000
+            }) {
+                return Ok(());
+            }
+            step(home, Some(Step::Downloading));
+            let result = self.prepare(&candidate).await;
+            step(home, None);
+            if let Err(failure) = result {
+                let (error, download) = failure.details();
+                if error.kind() != io::ErrorKind::WouldBlock {
+                    let reason: String = fleet::release_error_message(&error)
+                        .chars()
+                        .take(300)
+                        .collect();
+                    let at = jiff::Timestamp::now().as_millisecond();
+                    files::write_secret(
+                        &failure_path,
+                        &serde_json::to_vec(&Failure {
+                            release: local,
+                            reason: reason.clone(),
+                            fixable: true,
+                            download,
+                            at,
+                        })?,
+                    )?;
+                    update_status::note_last(
+                        home,
+                        at,
+                        Outcome::Failed {
+                            version: (!download).then(|| candidate.version().into()),
+                            message: reason,
+                        },
+                    )?;
+                }
+                return Ok(());
+            }
+            files::remove_file_synced(&failure_path)?;
+            if let Err(error) = update_status::note_last(
+                home,
+                now,
+                Outcome::Waiting {
+                    version: candidate.version().into(),
+                    message: None,
+                },
+            ) {
+                eprintln!("Recording preparation: {error}");
+            }
+        }
+        if clock_now(home) >= switch_at
+            && read_feed(home, &self.keys)
+                .is_some_and(|newest| newest.envelope() == candidate.envelope())
+            && !home.root().join("backup/restoring").exists()
+            && !update_status::legacy_updating(home)
+        {
+            step(home, Some(Step::Installing));
+            let result = candidate.activate(home, clock_now(home)).await;
+            step(home, None);
+            result?;
+        }
+        Ok(())
+    }
+
+    async fn check_feed(&self, manual: bool) -> io::Result<()> {
+        let home = &self.home;
+        if manual {
+            files::remove_file_synced(&home.run().join(CHECK_NOW))?;
+        }
+        let Some(_) = fleet::installed(home)?.0 else {
+            let now = jiff::Timestamp::now().as_millisecond();
+            let marker = now.to_string();
+            update_status::note_check(
+                home,
+                None,
+                now,
+                (!manual).then_some(marker.as_str()),
+                Some(Outcome::Blocked {
+                    message: "This computer’s box version is unknown.".into(),
+                }),
+            )?;
+            return Ok(());
+        };
+        let Some(checked_channel) = channel(home, &self.keys) else {
+            return Ok(());
+        };
+        let mut result = self.fetcher.check(&checked_channel.url, &self.keys).await;
+        // Public releases are currently parked. Until the separate public beta
+        // manifest is published, a missing beta feed uses the existing stable
+        // endpoint. All signature and switch-time checks remain identical.
+        if checked_channel.url == PUBLIC_BETA && matches!(result, Ok(None)) {
+            result = self.fetcher.check(PUBLIC, &self.keys).await;
+        }
+        if channel(home, &self.keys).is_none_or(|channel| channel.url != checked_channel.url) {
+            return Ok(());
+        }
+        let now = clock_now(home);
+        if let Err(error) = record_feed_access(
+            home,
+            &checked_channel.url,
+            result.as_ref().is_err_and(|error| {
+                error
+                    .get_ref()
+                    .is_some_and(|source| source.is::<reqwest::Error>())
+            }),
+            now,
+        ) {
+            eprintln!("Recording feed reachability: {error}");
+        }
+        let marker = now.to_string();
+        let round = (!manual).then_some(marker.as_str());
+        let Some(installed) = fleet::installed(home)?.0 else {
+            return Ok(());
+        };
+        let installed = installed.as_str();
+        match result {
+            Ok(Some(fetched)) => {
+                let version = fetched.version().to_owned();
+                if fetched.newer_than(Some(installed)) {
+                    let candidate = fetched.into_shared()?;
+                    if candidate.switch_at().is_none() {
+                        return Err(io::Error::other("The signed release has no switch time."));
+                    }
+                    let local = candidate.local()?;
+                    let old = read_feed(home, &self.keys);
+                    if files::read_state::<ReleaseRef>(&home.run().join("fleet-ready.json"))?
+                        .is_some_and(|staged| {
+                            staged.version == local.version && staged.sha256 != local.sha256
+                        })
+                    {
+                        return Err(io::Error::other(
+                            "The signed release changed its pack under the same version.",
+                        ));
+                    }
+                    if let Some(old) = &old
+                        && old.version() == candidate.version()
+                        && (old.local()? != local || old.switch_at() != candidate.switch_at())
+                    {
+                        return Err(io::Error::other(
+                            "The signed release changed its pack under the same version.",
+                        ));
+                    }
+                    if old.as_ref().is_none_or(|old| {
+                        candidate.newer_than(Some(old.version()))
+                            || old.local().ok().as_ref() == Some(&local)
+                    }) {
+                        let record = FeedOffer {
+                            channel: checked_channel.url.clone(),
+                            envelope: candidate.envelope().into(),
+                        };
+                        let bytes = serde_json::to_vec(&record)?;
+                        let path = home.run().join(FEED);
+                        if files::read(&path)?.as_deref() != Some(bytes.as_slice()) {
+                            files::write_secret(&path, &bytes)?;
+                        }
+                    }
+                    // A second sighting of a refused digest is not a new
+                    // trial. Retain the keeper's rollback verdict.
+                    let outcome = update_status::trial_failure(home, &local.version, &local.sha256)
+                        .is_none()
+                        .then(|| Outcome::Waiting {
+                            version: version.clone(),
+                            message: None,
+                        });
+                    update_status::note_check(home, Some(&version), now, round, outcome)?;
+                } else {
+                    update_status::note_check(
+                        home,
+                        Some(&version),
+                        now,
+                        round,
+                        Some(Outcome::Current {
+                            version: installed.to_owned(),
+                        }),
+                    )?;
+                }
+            }
+            Ok(None) => update_status::note_check(
+                home,
+                None,
+                now,
+                round,
+                Some(Outcome::Current {
+                    version: installed.to_owned(),
+                }),
+            )?,
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    async fn prepare(&self, candidate: &Candidate) -> Result<(), PreparationError> {
+        let pack = candidate
+            .archive(&self.home, &self.keys, &self.fetcher)
+            .await
+            .map_err(PreparationError::Archive)?;
+        // The embedded bridge remains signed for legacy admission and repair;
+        // ordinary updates no longer fetch a second archive to offer peers.
+        candidate
+            .bridge(&self.keys)
+            .map_err(PreparationError::Stage)?;
+        let home = self.home.clone();
+        candidate
+            .clone()
+            .prepare_file(self.home.clone(), pack, move |phase| {
+                step(&home, Some(phase))
+            })
+            .await
+            .map_err(PreparationError::Stage)
+    }
+
+    /// The independent updater for shell-kept installations. Both the compatible
+    /// start and the rescue job use this same local ownership lock.
+    pub async fn standalone(
+        home: &Home,
+        profile: &Path,
+        env: &kuvo_os::platform::Environment,
+        rescuing: bool,
+    ) -> io::Result<()> {
+        let Some(updater) = Self::for_home(home, profile) else {
+            return Ok(());
+        };
+        let lock = match crate::lease::Lease::take(home, crate::lease::UPDATER) {
+            Ok(lock) => lock,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if rescuing {
+            if !crate::rescue::allowed(home) {
+                return Ok(());
+            }
+            crate::rescue::install_best_effort(home, env);
+        }
+        let owner = kuvo_os::process::ProcessIdentity::read(std::process::id())?
+            .ok_or_else(|| io::Error::other("Couldn't identify the updater"))?;
+        files::write_secret(
+            &home.run().join("keeper-updater-owner"),
+            &serde_json::to_vec(&owner)?,
+        )?;
+        updater.run(lock, env.clone()).await;
+        release_ownership(home)
+    }
+
+    /// Check and update until stopped, holding the updater lock. A newer keeper adopted for the
+    /// rescue job takes updating over from here; one that doesn't is replaced by the last good one,
+    /// and this keeper carries on.
+    pub(crate) async fn run(self, lock: crate::lease::Lease, env: kuvo_os::platform::Environment) {
+        step(&self.home, None);
+        let _ = files::remove_file_synced(&self.home.run().join(CHECKING));
+        let mut lock = Some(lock);
+        while let Some(held) = lock.take() {
+            let adopted = tokio::select! {
+                () = self.feed_loop() => false,
+                adopted = self.update_loop() => adopted,
+                () = held.heartbeat() => false,
+            };
+            if !adopted {
+                return;
+            }
+            lock = self.hand_over(held, &env).await;
+        }
+    }
+
+    /// Give updating to the rescue program just adopted: let go of the lock, start it, and wait
+    /// for it to own updates. If it doesn't, go back to the last good keeper and take the lock
+    /// again (unless another keeper has it by then).
+    async fn hand_over(
+        &self,
+        lock: crate::lease::Lease,
+        env: &kuvo_os::platform::Environment,
+    ) -> Option<crate::lease::Lease> {
+        use kuvo_os::process::{ProcessIdentity, ProcessState};
+        let home = &self.home;
+        let this = ProcessIdentity::read(std::process::id()).ok().flatten();
+        drop(lock);
+        let taken = || {
+            files::read_state::<ProcessIdentity>(&home.run().join("keeper-updater-owner"))
+                .ok()
+                .flatten()
+                .is_some_and(|owner| {
+                    Some(&owner) != this.as_ref() && owner.state() == ProcessState::Live
+                })
+        };
+        match start_updater(home, &crate::rescue::program(home), env) {
+            Ok(mut child) => {
+                let until = tokio::time::Instant::now() + TAKE_OVER;
+                loop {
+                    // (One that has already ended won't take over, unless another updater took the
+                    // lock first: given a moment to say so.)
+                    let ended = child.has_exited().unwrap_or(true);
+                    if ended {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                    if taken() {
+                        child.leave_running_on_drop();
+                        return None;
+                    }
+                    if ended || tokio::time::Instant::now() >= until {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                eprintln!("The new keeper didn't take over: Kuvo goes back to the last good one.");
+                // Only the process started here, by its own handle.
+                let _ =
+                    tokio::task::spawn_blocking(move || child.stop(Duration::from_secs(5), |_| {}))
+                        .await;
+                let owned = home.clone();
+                match tokio::task::spawn_blocking(move || crate::rescue::restore_last_good(&owned))
+                    .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => eprintln!("Going back to the last good keeper: {error}"),
+                    Err(error) => eprintln!("Going back to the last good keeper: {error}"),
+                }
+            }
+            // (Nothing says the new keeper is bad: it stays for the next start, and this one goes on.)
+            Err(error) => eprintln!("Starting the new keeper: {error}"),
+        }
+        let lock = crate::lease::Lease::take(home, crate::lease::UPDATER).ok()?;
+        if let Some(this) = this
+            && let Err(error) = files::write_secret(
+                &home.run().join("keeper-updater-owner"),
+                &serde_json::to_vec(&this).unwrap_or_default(),
+            )
+        {
+            eprintln!("Recording the updater's ownership: {error}");
+        }
+        Some(lock)
+    }
+
+    async fn feed_loop(&self) {
+        let home = &self.home;
+        let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+        files.set_files(vec![
+            home.run().join(CHECK_NOW),
+            home.run().join("off"),
+            home.run().join("paused"),
+            home.run().join("stopped"),
+            home.run().join("previous"),
+            home.root().join(crate::SELECTOR),
+            home.bin(),
+            home.root().join("backup/restoring"),
+        ]);
+        let mut next = tokio::time::Instant::now();
+        let jitter = u64::from(uuid::Uuid::new_v4().as_bytes()[0]) % 31;
+        let mut backoff = CHECK;
+        let mut last_channel = channel(home, &self.keys).map(|channel| channel.url);
+        loop {
+            if self.finished() {
+                return;
+            }
+            let current_channel = channel(home, &self.keys).map(|channel| channel.url);
+            if last_channel != current_channel {
+                last_channel = current_channel;
+                next = tokio::time::Instant::now();
+                backoff = CHECK;
+            }
+            let manual = home.run().join(CHECK_NOW).exists();
+            if (manual || tokio::time::Instant::now() >= next)
+                && !home.root().join("backup/restoring").exists()
+            {
+                if fleet::stopped(home) {
+                    if let Err(error) = update_status::note_last(
+                        home,
+                        jiff::Timestamp::now().as_millisecond(),
+                        Outcome::Blocked {
+                            message: "This computer’s box is stopped.".into(),
+                        },
+                    ) {
+                        eprintln!("Recording the update check: {error}");
+                    }
+                    let _ = files::remove_file_synced(&home.run().join(CHECK_NOW));
+                } else {
+                    let _ = files::write_secret(&home.run().join(CHECKING), b"");
+                    match self.check_feed(manual).await {
+                        Ok(()) => backoff = CHECK,
+                        Err(error) => {
+                            eprintln!("Checking Kuvo's release: {error}");
+                            backoff = (backoff * 2).min(Duration::from_secs(30 * 60));
+                            let at = jiff::Timestamp::now().as_millisecond();
+                            let round = at.to_string();
+                            let _ = update_status::note_check(
+                                home,
+                                None,
+                                at,
+                                (!manual).then_some(round.as_str()),
+                                Some(Outcome::Failed {
+                                    version: None,
+                                    message: fleet::release_error_message(&error)
+                                        .chars()
+                                        .take(300)
+                                        .collect(),
+                                }),
+                            );
+                        }
+                    }
+                    let _ = files::remove_file_synced(&home.run().join(CHECKING));
+                }
+                next = tokio::time::Instant::now() + backoff + Duration::from_secs(jitter);
+            } else if tokio::time::Instant::now() >= next {
+                next = tokio::time::Instant::now() + CHECK;
+            }
+            tokio::select! {
+                _ = files.changed() => {},
+                _ = tokio::time::sleep_until(next) => {},
+            }
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.home.run().join("off").exists()
+            || self.home.run().join("paused").exists()
+            || !self.home.root().exists()
+    }
+
+    /// Returns (true) once the rescue job has adopted a newer keeper.
+    async fn update_loop(&self) -> bool {
+        let home = &self.home;
+        let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+        files.set_files(vec![
+            home.run().join(FEED),
+            home.run().join("test-keeper-clock.json"),
+            home.run().join("previous"),
+            home.run().join("fleet-cannot.json"),
+            home.run().join("off"),
+            home.run().join("paused"),
+            home.run().join("stopped"),
+            home.root().join(crate::SELECTOR),
+            home.bin(),
+            home.root().join("backup/restoring"),
+        ]);
+        loop {
+            if self.finished() {
+                return false;
+            }
+            match self.round(clock_now(home)).await {
+                Ok(true) => return true,
+                Ok(false) => {}
+                Err(error) => eprintln!("Kuvo keeper updates: {error}"),
+            }
+            let installed = fleet::installed(home)
+                .ok()
+                .and_then(|(installed, _)| installed);
+            let pending = feed_candidate(home, &self.keys)
+                .filter(|candidate| candidate.newer_than(installed.as_deref()));
+            let mut wake = None;
+            if let Some(candidate) = pending {
+                // A failed stage or selection retries independently of the feed.
+                wake = Some(tokio::time::Instant::now() + Duration::from_secs(30));
+                if let Some(at) = candidate.switch_at() {
+                    let left = at.saturating_sub(clock_now(home));
+                    if left > 0 {
+                        wake = wake.map(|wake| {
+                            wake.min(
+                                tokio::time::Instant::now() + Duration::from_millis(left as u64),
+                            )
+                        });
+                    }
+                }
+            }
+            tokio::select! {
+                _ = files.changed() => {},
+                _ = async { match wake { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {},
+            }
+        }
+    }
+}
