@@ -491,6 +491,41 @@ impl AccountRows {
         futures_util::future::join_all(listed.map(|entry| self.row(entry, fresh))).await
     }
 
+    /// Help reads only already-observed account state. No program version
+    /// check, vendor process, account update or sign-in observation is started.
+    pub async fn list_passive(&self) -> Vec<Value> {
+        let roster = self.0.agents.roster();
+        let mut rows = Vec::new();
+        for entry in roster.all() {
+            let kind = entry.account.kind;
+            let status = entry.known_status().await;
+            let facts = facts(kind, entry.account.id == "default");
+            let connections = if kind != AgentKind::OpenCode
+                && status.as_ref().is_some_and(|status| status.signed_in)
+            {
+                vec![json!({"type":"agent", "method":"oauth", "status":{"status":"connected","message":"Signed in"}})]
+            } else {
+                Vec::new()
+            };
+            rows.push(json!({
+                "id": entry.account.provider().to_string(),
+                "name": kind.display_name(),
+                "methods": facts.methods,
+                "connections": connections,
+                "metadata": without_nones(json!({
+                    "source":"agent", "agent":kind.name(),
+                    "accountID":entry.account.id,
+                    "programOnly":kind == AgentKind::OpenCode,
+                    "installed":status.as_ref().map(|status|status.installed),
+                    "install":facts.install,
+                    "signInEnded":status.as_ref().is_some_and(|status|status.ended),
+                    "unchecked":status.is_none(),
+                }))
+            }));
+        }
+        rows
+    }
+
     /// One account's row, asked anew.
     pub async fn one(&self, provider: &Provider) -> Option<Value> {
         let roster = self.0.agents.roster();

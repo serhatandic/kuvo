@@ -95,10 +95,15 @@ pub(crate) fn register(
         async move {
             // `fresh`: asked anew (you refreshed, or came back to the app).
             let fresh = query(&call.request.path, "fresh") == Some("1");
-            if fresh {
+            let passive = query(&call.request.path, "passive") == Some("1");
+            if fresh && !passive {
                 kuvo_agents::login_path::refresh(&home).await;
             }
-            let data = rows.list(fresh).await;
+            let data = if passive {
+                rows.list_passive().await
+            } else {
+                rows.list(fresh).await
+            };
             Ok(RouteReply::json::<200>(answer(located(json!(data)))?))
         }
     });

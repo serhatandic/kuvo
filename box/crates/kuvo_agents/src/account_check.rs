@@ -100,6 +100,15 @@ impl KnownAccount {
         }
     }
 
+    /// A current reading, without starting an agent probe. Help uses this
+    /// rather than waking a program merely to explain where its sign-in lives.
+    pub async fn current(&self) -> Option<AccountStatus> {
+        let state = self.state.lock().await;
+        let (at, known) = state.known.as_ref()?;
+        (state.failure.is_none() && at.elapsed() < self.keep && !known.unchecked)
+            .then(|| known.clone())
+    }
+
     /// Keep the last answer while asking again after a program update.
     pub async fn stale(&self) {
         let mut state = self.state.lock().await;

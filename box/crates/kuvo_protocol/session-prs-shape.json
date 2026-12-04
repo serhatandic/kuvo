@@ -2,10 +2,53 @@
   "pull": {
     "baseBranch?": "string",
     "reviewer?": "string",
-    "approvalCount?": "number"
+    "approvalCount?": "number",
+    "display?": {
+      "object": {
+        "state": {
+          "oneOf": [
+            {
+              "literal": "draft"
+            },
+            {
+              "literal": "running"
+            },
+            {
+              "literal": "waiting-review"
+            },
+            {
+              "literal": "changes-requested"
+            },
+            {
+              "literal": "approved"
+            },
+            {
+              "literal": "failing"
+            },
+            {
+              "literal": "conflicts"
+            },
+            {
+              "literal": "merged"
+            },
+            {
+              "literal": "closed"
+            }
+          ]
+        },
+        "words": "string",
+        "also": {
+          "list": "string"
+        }
+      }
+    }
   },
   "checks": {
-    "failedNames?": {"list": "string"},
-    "pendingNames?": {"list": "string"}
+    "failedNames?": {
+      "list": "string"
+    },
+    "pendingNames?": {
+      "list": "string"
+    }
   }
 }

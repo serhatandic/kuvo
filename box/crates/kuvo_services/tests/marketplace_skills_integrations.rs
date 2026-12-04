@@ -162,6 +162,37 @@ async fn bundled_catalog_png_logos_catalog_skill_install_and_bot_scope_projectio
 }
 
 #[tokio::test]
+async fn help_reports_actual_installed_apps_without_connection_details() {
+    use kuvo_agents::tool_relay::NativeTools;
+    use kuvo_services::browser::tools::ToolServer;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (disp, mp, skills, _vault) = make_marketplace_box(tmp.path()).await;
+    assert_eq!(dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/github/add", None).await.0, 200);
+    let (status, _) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+        "title":"Docs MCP", "url":"https://docs.example.com/mcp", "auth":"open"
+    }))).await;
+    assert_eq!(status, 200);
+    let tools = ToolServer::new(tmp.path().join("box"), false).unwrap();
+    tools.attach(&disp);
+    tools.set_marketplace(&mp.service);
+    let reply = tools.request(Some("ses_help"), true, json!({
+        "jsonrpc":"2.0", "id":1, "method":"tools/call",
+        "params":{"name":"kuvo_help","arguments":{"question":"Which integrations are connected?"}}
+    }), tokio_util::sync::CancellationToken::new(), None).await;
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!text.contains("docs.example.com"));
+    assert!(!text.contains("marketplace-docs-mcp"));
+    let reply: Value = serde_json::from_str(text).unwrap();
+    let apps = reply["setup"]["addedAppsOnAgentComputer"].as_array().unwrap();
+    assert!(apps.iter().any(|app| app["name"] == "Docs MCP" && app["connection"] == "ready"));
+    assert!(apps.iter().any(|app| app["name"] == "GitHub" && app["connection"] == "sign-in"));
+    assert!(apps.iter().all(|app| app.as_object().unwrap().len() == 2));
+    skills.stop();
+    mp.stop().await;
+}
+
+#[tokio::test]
 async fn marketplace_app_token_vault_projection_and_removal_clean_credentials() {
     let tmp = tempfile::tempdir().unwrap();
     let (disp, mp, skills, vault) = make_marketplace_box(tmp.path()).await;

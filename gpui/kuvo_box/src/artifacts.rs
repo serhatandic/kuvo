@@ -13,6 +13,13 @@ pub struct Outputs {
     pub pending_computers: Vec<crate::areas::SetupComputer>,
     pub artifacts: Vec<Artifact>,
     pub next: Option<String>,
+    /// How many outputs match in all, and how many of them are pictures, before paging (they don't
+    /// change with `before`). None where the box can't say exactly (a computer away, or an older
+    /// one): not zero, and never to be worked out from the pages read.
+    #[serde(default)]
+    pub total: Option<usize>,
+    #[serde(default, rename = "imageTotal")]
+    pub image_total: Option<usize>,
     /// Each computer asked and how it answered; one that didn't (away, older, failed) says so in
     /// its `message`, and none of its outputs are listed.
     #[serde(default)]

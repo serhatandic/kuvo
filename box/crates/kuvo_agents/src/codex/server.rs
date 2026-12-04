@@ -506,6 +506,13 @@ impl Shared {
             .unwrap_or_default();
         let settings_changed = LaunchSettings::recorded(&meta) != self.program.launch_settings();
         let server = self.serve(controller, compaction, identity, first, turns);
+        // The earlier resident pinned the holder's journal for this one. A resident that took up
+        // active turns asked for their replay complete, and the holder keeps the pin until it's
+        // told to let go; left pinned, the journal fills, the holder stops reading the app-server
+        // and every request to it (thread/start included) goes unanswered. The holder holds back
+        // the release until what was kept has been sent here; it doesn't wait for the turns to
+        // be recovered, which would leave the journal full for as long as that takes.
+        server.rpc.unpin().await;
         let outdated = crate::program_updates::store::is_outdated_executable(
             self.program.home.root(),
             "codex",

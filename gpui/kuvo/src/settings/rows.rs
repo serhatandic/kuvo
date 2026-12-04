@@ -35,14 +35,14 @@ const fn listed(id: &'static str, title: &'static str, icon: IconName, group: &'
 /// `docs/your-settings-pages.md`.
 pub const YOURS: &[Listed] = &[
     // (Drawn by `crate::plans::account`, from the setup's account as the box holds it.)
-    listed("account", "Account", IconName::User, "", "kuvo account sign in sign out email sandbox sandboxes plan plans rent work licence license billing invoices payment"),
+    listed("account", "Kuvo Account", IconName::User, "", "kuvo account sign in sign out email sandbox sandboxes plan plans rent work licence license billing invoices payment"),
     listed("general", "General", IconName::Settings, "", "open files editor code text side panel start browser history terminal time zone clock wake-ups"),
     listed("appearance", "Appearance", IconName::Sun, "", "theme light dark system auto colours colors text size font bigger smaller larger zoom"),
     listed("notifications", "Notifications", IconName::Bell, "", "sound badge dock finished waits asks alerts in app bell in front"),
     listed("shortcuts", "Keyboard", IconName::Grid, "", "keys shortcuts"),
     listed("privacy", "Privacy", IconName::Eye, "", "crash reports anonymous usage analytics"),
     listed("updates", "Updates", IconName::Refresh, "", "version beta check new release automatic download install sparkle"),
-    listed("agents", "Agents", IconName::Bot, "", "instructions every session rules use the work queue items status"),
+    listed("agents", "Agents", IconName::Bot, "", "instructions every session rules use the work queue items status archive inactive merged pull request"),
 ];
 
 /// A computer's sections the desktop app still draws itself, from routes it knows one by one.
@@ -81,6 +81,36 @@ pub fn icon_named(name: &str) -> IconName {
     }
 }
 
+/// What's kept once and handed round (a described form, drawn on each of a thousand rows): a
+/// clone shares it, and two are the same at a glance where they're one.
+#[derive(Debug)]
+pub struct Shared<T>(pub std::sync::Arc<T>);
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Shared(self.0.clone())
+    }
+}
+
+impl<T: PartialEq> PartialEq for Shared<T> {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+    }
+}
+
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> From<T> for Shared<T> {
+    fn from(value: T) -> Self {
+        Shared(std::sync::Arc::new(value))
+    }
+}
+
 /// What a change asks of the box (or, for the theme, of this window).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
@@ -102,6 +132,10 @@ pub enum Act {
     /// A model setting at a path in the engine's settings, from what was read there.
     SetModel { path: &'static [&'static str], model: Option<String>, was: Option<String> },
     SetNotice(Notice, bool),
+    /// Sessions archived by themselves after this many days without activity (none: never).
+    SetAutoArchiveDays(Option<u32>),
+    /// Sessions archived by themselves once their pull request is merged.
+    SetAutoArchiveMerged(bool),
     /// One of your own settings changed, kept on this device.
     Yours(crate::yours::Change),
     /// The app's own updates (`crate::updates`).
@@ -131,8 +165,10 @@ pub enum Act {
     Expand(String),
     /// Goes to a place in Settings (`mod.rs`, its keys): another section, or the other side.
     Go(String),
+    /// Bringing Kuvo 0.7's saved sign-ins over, on the Vault of the Mac that has them.
+    OldSignIns(super::old_sign_ins::OldSignIns),
     /// What a described row offers that asks for values first: its form, as a sheet.
-    Form { at: At, action: String, form: Box<Form> },
+    Form { at: At, action: String, form: Shared<Form> },
     /// A flow's pasted address, sent with the action that takes it (`code`'s).
     Code { at: At, action: String },
     /// What the box offered beside the coding agents' state (Try Again), then the page read again.
@@ -445,6 +481,10 @@ pub struct YoursFacts<'a> {
     pub analytics: &'a Reading<kuvo_box::settings::Analytics>,
     /// The Work Queue's choices, as the window's computer has them.
     pub queue_preferences: &'a Reading<kuvo_box::work_queue::QueuePreferences>,
+    /// The sessions' archive choices, as the window's computer has them.
+    pub archive: &'a Reading<UsageSettings>,
+    /// Rows with a change on its way, by key.
+    pub busy: &'a [(String, String)],
     /// The editors on this Mac General offers.
     pub editors: &'a [crate::yours::editors::Editor],
     pub shortcuts: &'a [super::shortcuts::Shortcut],
@@ -522,7 +562,6 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                     choices: TextSize::ALL.iter().map(|size| (size.ui().label().to_owned(), None, None, Some(Act::Yours(Change::TextSize(*size))), *size == now.text_size)).collect(),
                 },
             );
-            let dots = Row::new("row-dotted-background", "Dotted background", "The dotted sky behind a new session.", yours_switch(!now.plain_background, Change::DottedBackground));
             // The rail's areas, each shown or hidden (a hidden one still opens from its keys).
             let areas = crate::area::Area::HIDEABLE.iter().map(|area| {
                 let on = now.shows_area(area.slug());
@@ -531,11 +570,15 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
             }).collect();
             vec![
                 Block::Group(String::new(), String::new(), vec![theme, light, dark]),
-                Block::Group(String::new(), String::new(), vec![size, dots]),
+                Block::Group(String::new(), String::new(), vec![size]),
                 Block::Group("Show in Sidebar".into(), "A hidden one still opens from its keyboard shortcut.".into(), areas),
             ]
         }
-        "agents" => work_queue(facts.queue_preferences),
+        "agents" => {
+            let mut blocks = work_queue(facts.queue_preferences);
+            blocks.extend(auto_archive(facts.archive, facts.busy));
+            blocks
+        }
         "shortcuts" => shortcuts(facts),
         "updates" => updates(facts),
         "privacy" => {
@@ -601,6 +644,41 @@ fn work_queue(preferences: &Reading<kuvo_box::work_queue::QueuePreferences>) -> 
         Reading::NotYet => return Vec::new(),
     };
     vec![Block::Group("Work Queue".into(), String::new(), vec![row])]
+}
+
+/// Sessions archived by themselves, for all your computers: after N days without activity, or once
+/// their pull request is merged. Never one that's working, asking, queued or pinned. Not drawn
+/// until read; why it couldn't be, if it couldn't.
+fn auto_archive(archive: &Reading<UsageSettings>, busy: &[(String, String)]) -> Option<Block> {
+    let archive = match archive {
+        Reading::Ready(archive) => archive,
+        Reading::NotYet => return None,
+        failed @ Reading::Failed(_) => return unread(failed, "note-auto-archive", "auto-archive"),
+    };
+    let working = |key: &str| busy.iter().find(|(busy, _)| busy == key).map(|(_, words)| Control::Busy(words.clone()));
+    let waiting = busy.iter().any(|(busy, _)| busy.starts_with("auto-archive-"));
+    let days = archive.auto_archive_days;
+    let day_words = |days: Option<u32>| days.map_or("Off".to_owned(), |days| format!("{days} days"));
+    let by_days = Row::new(
+        "auto-archive-days",
+        "Auto-archive inactive sessions",
+        "After this many days without activity. Never a session that’s working, waiting on you or pinned.",
+        working("auto-archive-days").unwrap_or(Control::Menu {
+            shown: Some(day_words(days)),
+            choices: [None, Some(7), Some(14), Some(30), Some(90)]
+                .into_iter()
+                .map(|choice| (day_words(choice), None, None, (!waiting).then_some(Act::SetAutoArchiveDays(choice)), choice == days))
+                .collect(),
+        }),
+    );
+    let merged = archive.auto_archive_merged;
+    let by_merge = Row::new(
+        "auto-archive-merged",
+        "Auto-archive after PR is merged",
+        "Once a session’s pull request is merged.",
+        working("auto-archive-merged").unwrap_or(Control::Switch { on: merged, act: (!waiting).then_some(Act::SetAutoArchiveMerged(!merged)) }),
+    );
+    Some(Block::Group("Sessions".into(), "For sessions on every computer. Archived sessions can be restored.".into(), vec![by_days, by_merge]))
 }
 
 /// The row of whether sessions work from the Work Queue (Agents).

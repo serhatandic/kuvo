@@ -7,7 +7,7 @@ facts and sends actions through its routes. See [How Kuvo works](../docs/archite
   landing view ("The app", below), and `shots`, its screens rendered offscreen.
 - `kuvo_box/`: a client of a Kuvo box, with no GPUI ("Talking to a box", below).
 - `kuvo_ui/`: the blocks, one module each: `theme`, `icon`, `button`, `text_field`,
-  `chat_list`, `markdown`, `code_block`, `menu`, `row`, `small`, plus the dotted `backdrop`.
+  `chat_list`, `markdown`, `code_block`, `menu`, `row`, `small`, plus the dotted `backdrop` (first run, the gallery).
 - `gallery/`: the gallery app (`kuvo_gallery`) and the `shots` binary.
 - `shots/<block>-{light,dark}.png`: each gallery page; `shots/screens-*.png`: the app's screens
   against the stand-in box. Both rendered offscreen.

@@ -696,10 +696,13 @@ pub async fn run(
     )
     .await;
     resident_marketplace.service.give_tool_relay(tools.clone());
-    if let (Some(native), Some(agents)) = (browser_tools.as_ref(), engine.agent_source()) {
-        let editor = resident_marketplace.service.editor.clone();
-        editor.set_agents(agents);
-        native.set_skill_editor(editor);
+    if let Some(native) = browser_tools.as_ref() {
+        native.set_marketplace(&resident_marketplace.service);
+        if let Some(agents) = engine.agent_source() {
+            let editor = resident_marketplace.service.editor.clone();
+            editor.set_agents(agents);
+            native.set_skill_editor(editor);
+        }
     }
     let wakes = kuvo_work::wakes::Wakes::new(home, engine.clone());
     wakes.register(&mut routes);
