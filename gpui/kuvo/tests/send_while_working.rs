@@ -105,9 +105,9 @@ fn while_it_works_return_steers_and_cmd_return_queues_for_after_the_run(cx: &mut
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let (view, _) = open_session(&workspace, "ses_signup", cx);
-    // While it works, the field says what's written goes into its task (0.7's words).
+    // While it works, the field says what Send does: it reaches the agent at its next step.
     let placeholder = view.read_with(cx, |view, cx| view.composer().read(cx).field().read(cx).placeholder_text().to_owned());
-    assert_eq!(placeholder, "Add to the task…");
+    assert_eq!(placeholder, "Sent to the agent at its next step…");
 
     // Return: into the run under way, at the agent's next step.
     cx.simulate_input("Also keep the email field's focus");
