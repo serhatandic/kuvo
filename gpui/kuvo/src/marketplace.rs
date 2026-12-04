@@ -802,7 +802,7 @@ impl MarketplaceView {
             headers: if kind == Some("web") { pairs() } else { Default::default() },
             environment: if kind == Some("local") { pairs() } else { Default::default() },
             codemode: sheet.codemode,
-            sign_in_all: self.client.advertises(kuvo_box::marketplace::SIGN_IN_ALL),
+            sign_in_all: self.signs_in_everywhere(),
         })
     }
 
@@ -927,7 +927,7 @@ impl MarketplaceView {
                     }
                     // (Where each computer signs in on its own: the sheet of its computers, to sign in on
                     // all of them from; one that asks for nothing shows none.)
-                    if let (Some(id), true) = (added.id.clone().filter(|_| added.kind == "web"), this.client.advertises(kuvo_box::marketplace::SIGN_IN_ALL)) {
+                    if let (Some(id), true) = (added.id.clone().filter(|_| added.kind == "web"), this.signs_in_everywhere()) {
                         this.open_app(&id, None, window, cx);
                         if let Some(Sheet::App(sheet)) = &mut this.sheet {
                             sheet.checklist.just_added = true;
@@ -1069,6 +1069,8 @@ impl MarketplaceView {
         {
             sheet.sign_in = None;
             sheet.checklist.signing_on = None;
+            // (An integration that asks for no sign-in has no computers to show: closed as before.)
+            sheet.checklist.close_if_plain = true;
             self.reread_app(cx);
             return;
         }
