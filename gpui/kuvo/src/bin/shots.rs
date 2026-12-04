@@ -661,6 +661,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-page", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bot-move-row", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bot-move-menu", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_menu) },
+    // (#989) Mira busy: every computer's reason the same, said once over them.
+    Screen { slug: "bot-move-menu-busy", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_menu) },
     Screen { slug: "bot-move-confirm", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_confirm) },
     Screen { slug: "bot-move-moving", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bot-move-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_result) },
@@ -2558,8 +2560,6 @@ fn panel_file_markdown(workspace: &mut Workspace, window: &mut Window, cx: &mut 
 fn panel_file_source(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     panel_preview(workspace, "guide.md", true, window, cx);
 }
-fn panel_file_csv(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    panel_preview(workspace, "results.csv", false, window, cx);
 /// (#5302) Text selected in a file in the side panel, rendered and as its source.
 fn panel_file_selected(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     panel_preview(workspace, "guide.md", false, window, cx);
@@ -2573,6 +2573,8 @@ fn panel_file_source_selected(workspace: &mut Workspace, window: &mut Window, cx
         file.update(cx, |file, cx| file.select_text("fn valid", "contains('@')", window, cx));
     }
 }
+fn panel_file_csv(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    panel_preview(workspace, "results.csv", false, window, cx);
 }
 fn panel_file_picture(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     panel_preview(workspace, "hero.png", false, window, cx);
@@ -4569,6 +4571,7 @@ fn main() -> anyhow::Result<()> {
             if screen.slug.starts_with("bot-move-") {
                 stand_in.set_move_scenario(match screen.slug {
                     "bot-move-moving" => MoveScenario::Copying,
+                    "bot-move-menu-busy" => MoveScenario::Busy,
                     "bot-move-failed" | "bot-move-failed-notifications" => MoveScenario::Failed,
                     _ => MoveScenario::Ready,
                 });

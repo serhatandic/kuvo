@@ -8,6 +8,8 @@ use super::{StandIn, State};
 #[derive(Clone, Copy)]
 pub enum Scenario {
     Ready,
+    /// The bot has a command running: no computer can take it until that's done.
+    Busy,
     Copying,
     Failed,
     ReceiptRevoked,
@@ -50,6 +52,14 @@ pub(super) fn answer(state: &mut State, request: &Request) -> Option<(u16, Value
             (200, json!({ "moves": [copy], "away": [] }))
         }
         ("GET", "kuvo/moves", _) => (200, json!({ "moves": [], "away": [] })),
+        ("GET", "kuvo/moves/places", Some(Busy)) => {
+            let why = "Mira has a command running. Wait for it to finish, or stop it, then move Mira.";
+            (200, json!({ "places": [
+                { "key": "key_studio", "name": "Studio", "kind": "machine", "ok": false, "why": why },
+                { "key": "key_macbook", "name": "MacBook Air", "kind": "mac", "ok": false, "why": why },
+                { "key": "key_lab", "name": "lab", "kind": "machine", "ok": false, "why": why },
+            ]}))
+        }
         ("GET", "kuvo/moves/places", Some(_)) => (
             200,
             json!({ "places": [
