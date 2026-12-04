@@ -49,7 +49,7 @@ agents 12/12, asks 1/1 and terminals 7/7; workspace check with all test
 targets and the TypeScript check passed. The terminal scenario protects the
 shared process seam when starting either a terminal or Chrome. The Windows
 unsigned executable imports `libunwind.dll`: the test payload must carry
-that adjacent runtime DLL, exactly as the release workflow and pack
+that adjacent runtime DLL, exactly as the local release build and pack
 assembler already do. The bare executable alone failed to load. All test
 homes and child processes were removed.
 

@@ -9,7 +9,7 @@
 // The first pack remains the compatibility pack read by TypeScript computers.
 // COMPAT: engine and its signed builds are only for older readers; remove them once
 // updates from TypeScript and pre-independent-agent Rust releases are no longer supported.
-//   KUVO_BOX_SPREADS=1   a release for everyone (the release workflow) or the user's private feed:
+//   KUVO_BOX_SPREADS=1   the user's private feed:
 //                        marked `spreads`, so a computer holding it hands it to the user's other
 //                        computers. Without it (a build made for trying an update), no computer
 //                        hands it on or follows it, so it never takes a real release's number

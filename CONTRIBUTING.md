@@ -28,8 +28,7 @@ and `scripts/build-dmg.sh` makes the disk image. See [GPUI local runs](gpui/READ
 and [releases](docs/releases.md).
 
 A release carries what every box runs, for boxes to update themselves with, signed with the
-`KUVO_BOX_SIGNING_KEY` secret (an Ed25519 key; `scripts/set-box-key.sh` makes it once, keeps it in
-your login keychain, uploads it and prints the public key to pin). The box builds it itself, from
+`KUVO_BOX_SIGNING_KEY` (an Ed25519 key read locally from the login Keychain; see [releases](docs/releases.md)). The box builds it itself, from
 its own sources, with no app built or run: `scripts/box-release.sh` writes the files
 (`box/src/release/files.ts`: the keeper's from `box/src/keeper`, the engine's plugin from
 `box/src/plugins`, the catalogs from the table in `box/src/shared/integrations`, the bots' words,
@@ -44,7 +43,7 @@ pinned in the box's link (`UPDATE_KEYS`, in `box/src`) signed; see `protocol/PRO
 
 The desktop app as a Mac bundle, for trying it on a Mac: `scripts/build-desktop-app.sh` builds
 `build/Kuvo.app` (the app, `kuvo-keys`, the icon, and the box's release with Kuvo Helper in its
-pack), always signed ad hoc, and `scripts/check-desktop-app.sh` checks one (`--run`: a dry run
+pack), signed ad hoc by default, and `scripts/check-desktop-app.sh` checks one (`--run`: a dry run
 of a copy with another bundle ID, in a home of its own). With Kuvo Code's own bundle ID (the
 default) it installs into the real `~/.kuvo-code` when opened, so open it only on a Mac or in an
 account kept for that. See [release verification](docs/releases.md) for signing and publication status.
@@ -76,7 +75,7 @@ On macOS the two Cargo wrappers share Cargo's intermediate build directory for o
 `~/.kuvo-code/build/rust` or `~/.kuvo-code/build/rust-box`, respectively. The final artifacts
 stay in each checkout's `target/` (including `box/target/debug/kuvo-box`); a checkout-specific
 workspace wrapper keeps its compiled-in source paths correct. Removing a checkout's target
-directory after the job finishes is safe. Plain Cargo, Clippy, other Cargo subcommands, release/cross builds, CI, target/build
+directory after the job finishes is safe. Plain Cargo, Clippy, other Cargo subcommands, release/cross builds, target/build
 directories and custom workspace wrappers set through arguments or environment stay isolated.
 The shared intermediate directories are private to the lane wrappers; do not point plain Cargo at them. Set `KUVO_SHARED_CARGO=0` to opt out.
 Before and after a shared build its lane prunes its intermediate cache if it exceeds 40 GiB
