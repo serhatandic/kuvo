@@ -78,6 +78,9 @@ struct State {
     after: u64,
     running: bool,
     posting: bool,
+    /// Which stream a watch POST belongs to; the resumable line id alone is not enough.
+    opening: u64,
+    ready: bool,
     /// What closes the stream open now.
     closer: Option<Closer>,
     /// When something last came on the line, and since when it's been tried.
@@ -251,7 +254,7 @@ impl Line {
     /// request at a time, the latest. One it doesn't take opens the line again, with them.
     fn tell(self: &Arc<Self>) {
         let mut state = self.state();
-        if state.posting || state.line.is_none() || state.closer.is_none() || state.told == state.version || !self.transport.streams() {
+        if state.posting || !state.ready || state.line.is_none() || state.closer.is_none() || state.told == state.version || !self.transport.streams() {
             return;
         }
         state.posting = true;
@@ -260,10 +263,10 @@ impl Line {
         let line = self.clone();
         let _ = thread::Builder::new().name("kuvo-box line watch".into()).spawn(move || {
             loop {
-                let (id, watch, version) = {
+                let (id, watch, version, opening) = {
                     let mut state = line.state();
                     match state.line.clone() {
-                        Some(id) if state.told != state.version && state.closer.is_some() => (id, Self::topics(&state), state.version),
+                        Some(id) if state.ready && state.told != state.version && state.closer.is_some() => (id, Self::topics(&state), state.version, state.opening),
                         _ => {
                             state.posting = false;
                             return;
@@ -272,10 +275,12 @@ impl Line {
                 };
                 let taken = transport.send(&Request::post("kuvo/line/watch", json!({ "line": id, "watch": watch }))).is_ok_and(|answer| answer.is_success());
                 let mut state = line.state();
+                if state.opening != opening || !state.ready || state.line.as_deref() != Some(id.as_str()) {
+                    // The reply belongs to a stream that ended, not the one now opening.
+                    continue;
+                }
                 if taken {
-                    if state.line.as_deref() == Some(id.as_str()) {
-                        state.told = state.told.max(version);
-                    }
+                    state.told = state.told.max(version);
                 } else {
                     // Opened again, with every topic in its request.
                     state.posting = false;
@@ -308,6 +313,7 @@ impl Line {
         if state.topics.is_empty() && state.empty.is_none_or(|empty| empty.elapsed() >= linger) {
             state.running = false;
             state.line = None;
+            state.ready = false;
             state.after = 0;
             state.closer = None;
             return true;
@@ -365,6 +371,8 @@ impl Line {
                     path.push_str(&format!("&line={}&after={}", crate::paths::query_value(line), state.after));
                 }
                 state.since = Some(Instant::now());
+                state.opening = state.opening.wrapping_add(1);
+                state.ready = false;
                 (path, state.line.is_some(), state.version)
             };
             let opened = self.transport.open(&Request::get(path), &|closer| {
@@ -407,7 +415,11 @@ impl Line {
                 }
                 Err(_) => {}
             }
-            self.state().closer = None;
+            {
+                let mut state = self.state();
+                state.ready = false;
+                state.closer = None;
+            }
             if !streams {
                 self.state().line = None;
                 self.wait(self.timing().once_again);
@@ -439,6 +451,7 @@ impl Line {
                     state.after = 0;
                 }
                 state.told = version;
+                state.ready = true;
             }
             // Started over where it was resumed: what was missed isn't coming.
             if fresh && resumed {

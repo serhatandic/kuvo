@@ -1,6 +1,7 @@
 //! The client chooses a route to each computer before sending its request.
 
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -66,13 +67,18 @@ pub(crate) struct ComputerTransport {
     ssh: Vec<Arc<dyn Transport>>,
     relay: Option<Arc<dyn Transport>>,
     selected: Mutex<Selection>,
+    retired: AtomicBool,
 }
 
 impl ComputerTransport {
     pub(crate) fn new(name: String, method: ConnectionMethod, ssh: Vec<Arc<dyn Transport>>, relay: Option<Arc<dyn Transport>>) -> Self {
         let ssh = if method == ConnectionMethod::Relay { Vec::new() } else { ssh };
         let relay = if method == ConnectionMethod::Ssh { None } else { relay };
-        Self { name, method, ssh, relay, selected: Mutex::default() }
+        Self { name, method, ssh, relay, selected: Mutex::default(), retired: AtomicBool::new(false) }
+    }
+
+    pub(crate) fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
     }
 
     pub(crate) fn active(&self) -> Option<ConnectionMethod> {
@@ -94,6 +100,9 @@ impl ComputerTransport {
     }
 
     fn select(&self, hold: &dyn Fn(Closer) -> bool) -> Route {
+        if self.retired.load(Ordering::Acquire) {
+            return Route::Unavailable;
+        }
         let checked = self.selected.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).checked;
         if let Some((at, route)) = checked {
             if route != Route::Unpaired && at.elapsed() < Duration::from_secs(30) {
@@ -102,7 +111,7 @@ impl ComputerTransport {
         }
         let mut unpaired = false;
         for (index, ssh) in self.ssh.iter().enumerate() {
-            if !hold(Closer::nothing()) {
+            if self.retired.load(Ordering::Acquire) || !hold(Closer::nothing()) {
                 return Route::Unavailable;
             }
             match ssh.probe(hold) {
@@ -115,6 +124,9 @@ impl ComputerTransport {
     }
 
     fn transport(&self, route: Route) -> Result<&dyn Transport> {
+        if self.retired.load(Ordering::Acquire) {
+            return Err(self.unavailable());
+        }
         match route {
             Route::Ssh(index) => Ok(self.ssh[index].as_ref()),
             Route::Relay => self.relay.as_deref().ok_or_else(|| self.unavailable()),
@@ -195,6 +207,9 @@ impl Transport for ComputerTransport {
 
     /// A socket goes over the relay, even where requests go over SSH, which can't carry one.
     fn socket(&self, request: &Request) -> Result<Socket> {
+        if self.retired.load(Ordering::Acquire) {
+            return Err(self.unavailable());
+        }
         match &self.relay {
             Some(relay) => relay.socket(request),
             None => Err(sockets_not_here(format!("Terminals on {} aren’t available over SSH yet.", self.name))),

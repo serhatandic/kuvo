@@ -30,7 +30,7 @@ use crate::follow::{Follow, Followed, Timing as FollowTiming};
 use crate::gate::Gate;
 use crate::link::{self, Dial, Host, Identity, Keeper, LinkBox, LinkClient};
 use crate::ssh::SshBox;
-use crate::transport::{Closer, Request, Response, Stream, Transport};
+use crate::transport::{Closer, Request, Response, Stream, Transport, WeakCloser};
 
 /// How one of your computers stands with this client.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,7 +167,7 @@ struct ConnectionFacts {
 /// the nearest box's own transport says (a stand-in's peers).
 struct Linked {
     client: BoxClient,
-    link: Option<(LinkClient, Host)>,
+    link: Option<Arc<LinkBox>>,
     /// The address and relay it was made for: made anew when the list says another.
     at: ConnectionFacts,
     selected: Option<Arc<ComputerTransport>>,
@@ -178,8 +178,11 @@ struct Linked {
 impl Linked {
     /// This client no longer talks to that box: its session ends, told.
     fn close(&self) {
-        if let Some((link, host)) = &self.link {
-            link.close(host);
+        if let Some(selected) = &self.selected {
+            selected.retire();
+        }
+        if let Some(link) = &self.link {
+            link.retire();
         }
     }
 }
@@ -193,6 +196,7 @@ struct State {
     nearest_key: Option<String>,
     nearest_has_fleet: Option<bool>,
     linked: HashMap<String, Linked>,
+    transports: HashMap<String, StableClient>,
     /// One connection per relay.
     relays: HashMap<String, LinkClient>,
     reach: HashMap<String, Reach>,
@@ -233,40 +237,146 @@ pub struct Boxes {
     inner: Arc<Inner>,
 }
 
-/// A box's transport that also knows how your other computers are reached ([`Transport::peer`]),
-/// so anything holding one box's client finds another's ([`BoxClient::computer`]).
+/// One transport per computer, independent of the route currently reaching it.
+/// Views and their event line retain this object across changes to that route.
 struct Via {
-    inner: Arc<dyn Transport>,
+    name: String,
+    binding: Mutex<Binding>,
     boxes: Weak<Inner>,
+}
+
+#[derive(Default)]
+struct Binding {
+    route: Option<Arc<dyn Transport>>,
+    revision: u64,
+    server: u64,
+    generation: u64,
+    streams: Vec<WeakCloser>,
+    sockets: Vec<Weak<dyn crate::transport::SocketOut>>,
+}
+
+struct StableClient {
+    transport: Arc<Via>,
+    client: BoxClient,
+    /// The workspace's lifetime, not the underlying connection's revision.
+    made: Option<u64>,
+}
+
+impl Via {
+    fn new(name: String, route: Option<Arc<dyn Transport>>, boxes: Weak<Inner>) -> Self {
+        Self { name, binding: Mutex::new(Binding { route, ..Binding::default() }), boxes }
+    }
+
+    fn binding(&self) -> MutexGuard<'_, Binding> {
+        self.binding.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn unavailable(&self) -> Error {
+        Error::Unreachable(format!("{} isn’t answering.", self.name))
+    }
+
+    fn current(&self) -> Result<(Arc<dyn Transport>, u64)> {
+        let binding = self.binding();
+        Ok((binding.route.clone().ok_or_else(|| self.unavailable())?, binding.revision))
+    }
+
+    /// Detach old streams and sockets so their readers can recover on the new route.
+    fn replace(&self, route: Option<Arc<dyn Transport>>) {
+        let (streams, sockets) = {
+            let mut binding = self.binding();
+            binding.route = route;
+            binding.revision = binding.revision.wrapping_add(1);
+            binding.generation = binding.generation.wrapping_add(1);
+            binding.server = 0;
+            (std::mem::take(&mut binding.streams), std::mem::take(&mut binding.sockets))
+        };
+        for closer in streams.into_iter().filter_map(|weak| weak.upgrade()) { closer(); }
+        for socket in sockets.into_iter().filter_map(|weak| weak.upgrade()) { socket.close(); }
+    }
+
+    fn hold(&self, revision: u64, closer: Closer, hold: &dyn Fn(Closer) -> bool) -> bool {
+        {
+            let mut binding = self.binding();
+            if binding.revision != revision {
+                drop(binding);
+                closer.close();
+                return false;
+            }
+            binding.streams.retain(|weak| weak.strong_count() != 0);
+            let weak = closer.downgrade();
+            if !binding.streams.iter().any(|existing| existing.ptr_eq(&weak)) {
+                binding.streams.push(weak);
+            }
+        }
+        hold(closer)
+    }
 }
 
 impl Transport for Via {
     fn send(&self, request: &Request) -> Result<Response> {
-        self.inner.send(request)
+        self.current()?.0.send(request)
+    }
+
+    fn probe(&self, hold: &dyn Fn(Closer) -> bool) -> Result<()> {
+        let (route, revision) = self.current()?;
+        route.probe(&|closer| self.hold(revision, closer, hold))
     }
 
     fn open(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> Result<Stream> {
-        self.inner.open(request, hold)
+        let (route, revision) = self.current()?;
+        let stream = route.open(request, &|closer| self.hold(revision, closer, hold))?;
+        // A one-shot transport may not have supplied a closer through hold.
+        let mut binding = self.binding();
+        if binding.revision != revision {
+            drop(binding);
+            stream.closer.close();
+            return Err(self.unavailable());
+        }
+        binding.streams.retain(|weak| weak.strong_count() != 0);
+        let weak = stream.closer.downgrade();
+        if !binding.streams.iter().any(|existing| existing.ptr_eq(&weak)) {
+            binding.streams.push(weak);
+        }
+        Ok(stream)
     }
 
     fn socket(&self, request: &Request) -> Result<crate::transport::Socket> {
-        self.inner.socket(request)
+        let (route, revision) = self.current()?;
+        let socket = route.socket(request)?;
+        let mut binding = self.binding();
+        if binding.revision != revision {
+            drop(binding);
+            socket.outgoing.close();
+            return Err(self.unavailable());
+        }
+        binding.sockets.retain(|weak| weak.strong_count() != 0);
+        binding.sockets.push(Arc::downgrade(&socket.outgoing));
+        Ok(socket)
     }
 
     fn refresh(&self) -> u64 {
-        self.inner.refresh()
+        let Ok((route, revision)) = self.current() else { return self.binding().generation };
+        let server = route.refresh();
+        let mut binding = self.binding();
+        if binding.revision == revision && binding.server != server {
+            binding.server = server;
+            binding.generation = binding.generation.wrapping_add(1);
+        }
+        binding.generation
     }
 
     fn streams(&self) -> bool {
-        self.inner.streams()
+        // A temporarily unlinked stream still follows the line and retries as a stream.
+        self.current().map_or(true, |(route, _)| route.streams())
     }
 
     fn here(&self) -> bool {
-        self.inner.here()
+        self.current().is_ok_and(|(route, _)| route.here())
     }
 
     fn setup_client(&self) -> Option<BoxClient> {
-        Boxes { inner: self.boxes.upgrade()? }.nearest()
+        let boxes = Boxes { inner: self.boxes.upgrade()? };
+        boxes.nearest().or_else(|| boxes.lister())
     }
 
     fn peer(&self, key: &str) -> Option<Arc<dyn Transport>> {
@@ -274,12 +384,17 @@ impl Transport for Via {
         boxes.client(key).map(|client| client.transport())
     }
 
+    fn owner_peer(&self, key: &str, name: &str) -> Option<Arc<dyn Transport>> {
+        let boxes = Boxes { inner: self.boxes.upgrade()? };
+        Some(boxes.owner_client(key, name).transport())
+    }
+
     fn describe(&self) -> String {
-        self.inner.describe()
+        self.current().map_or_else(|_| self.name.clone(), |(route, _)| route.describe())
     }
 
     fn take_back(&self, keys: &[String]) {
-        self.inner.take_back(keys)
+        if let Ok((route, _)) = self.current() { route.take_back(keys); }
     }
 }
 
@@ -375,7 +490,7 @@ impl Boxes {
     pub fn new(options: Options) -> Boxes {
         let Options { nearest, keeper, dial, name, app, kept, timing } = options;
         let inner = Arc::new_cyclic(|weak: &Weak<Inner>| Inner {
-            nearest: nearest.clone().map(|transport| BoxClient::new(Via { inner: transport, boxes: weak.clone() })),
+            nearest: nearest.clone().map(|transport| BoxClient::new(Via::new(transport.describe(), Some(transport), weak.clone()))),
             raw: nearest,
             keeper,
             dial,
@@ -499,24 +614,40 @@ impl Boxes {
         self.state().pairing.clone().unwrap_or(Pairing::NotAsked)
     }
 
-    /// The client of the computer with this key: the nearest box's own for itself, a linked one
-    /// for another of your computers; none for one this client doesn't connect to.
+    /// The client of the computer with this key: the nearest box's own for itself, a stable one
+    /// for another computer it has reached, even if its route is temporarily missing.
     pub fn client(&self, key: &str) -> Option<BoxClient> {
         let state = self.state();
         if state.nearest_key.as_deref() == Some(key) {
             return self.inner.nearest.clone();
         }
-        state.linked.get(key).map(|linked| linked.client.clone())
+        state.transports.get(key).filter(|stable| stable.made.is_some()).map(|stable| stable.client.clone())
     }
 
-    /// Which client the computer with this key has now (none: this app doesn't reach it): another
-    /// number, and what was made with the one before holds a client that's been let go.
+    /// Which workspace lifetime the computer has now: unchanged across route replacements
+    /// and temporary unlinking, gone on removal, renewed on explicit pairing.
     pub fn client_made(&self, key: &str) -> Option<u64> {
         let state = self.state();
         if state.nearest_key.as_deref() == Some(key) {
             return Some(0);
         }
-        state.linked.get(key).map(|linked| linked.made)
+        state.transports.get(key).and_then(|stable| stable.made)
+    }
+
+    fn stable<'a>(&self, state: &'a mut State, key: &str, name: &str) -> &'a mut StableClient {
+        state.transports.entry(key.to_owned()).or_insert_with(|| {
+            let transport = Arc::new(Via::new(name.to_owned(), None, Arc::downgrade(&self.inner)));
+            let client = BoxClient::over(transport.clone());
+            StableClient { transport, client, made: None }
+        })
+    }
+
+    fn owner_client(&self, key: &str, name: &str) -> BoxClient {
+        let mut state = self.state();
+        if state.nearest_key.as_deref() == Some(key) && let Some(nearest) = self.nearest() {
+            return nearest;
+        }
+        self.stable(&mut state, key, name).client.clone()
     }
 
     // MARK: The list
@@ -606,8 +737,8 @@ impl Boxes {
                 .map(|identity| {
                     let inner = &self.inner;
                     let link = state.relays.entry(relay.clone()).or_insert_with(|| LinkClient::new(relay.clone(), identity, inner.name.clone(), inner.app.clone(), inner.dial.clone(), inner.timing.link)).clone();
-                    let transport: Arc<dyn Transport> = Arc::new(LinkBox::new(link.clone(), host.clone(), computer.name.clone()));
-                    (transport, Some((link, host)))
+                    let route = Arc::new(LinkBox::new(link, host, computer.name.clone()));
+                    (route.clone() as Arc<dyn Transport>, Some(route))
                 }),
                 // Where the list doesn't say, as the nearest box's own transport reaches it, if it does.
                 _ if at.method == ConnectionMethod::Automatic => self.inner.raw.as_ref().and_then(|raw| raw.peer(&key)).map(|transport| (transport, None)),
@@ -630,30 +761,46 @@ impl Boxes {
             };
             match made {
                 Some((transport, link)) => {
-                    let client = BoxClient::new(Via { inner: transport, boxes: Arc::downgrade(&self.inner) });
+                    let old = state.linked.remove(&key);
                     state.made += 1;
                     let made = state.made;
-                    if let Some(old) = state.linked.insert(key.clone(), Linked { client, link, at, selected, made }) {
+                    let stable = self.stable(state, &key, &computer.name);
+                    if let Some(old) = old {
+                        stable.transport.replace(None);
                         old.close();
                     }
+                    stable.transport.replace(Some(transport));
+                    stable.made.get_or_insert(made);
+                    let client = stable.client.clone();
+                    state.linked.insert(key.clone(), Linked { client, link, at, selected, made });
                     state.reach.insert(key.clone(), Reach::Connecting);
                     state.failing.remove(&key);
                     state.checked.remove(&key);
                 }
                 None => {
                     if let Some(old) = state.linked.remove(&key) {
+                        if let Some(stable) = state.transports.get(&key) {
+                            stable.transport.replace(None);
+                        }
                         old.close();
                     }
                 }
             }
         }
         // One the list drops is never talked to again: its session ends.
-        let dropped: Vec<String> = state.linked.keys().filter(|key| !listed.contains(*key)).cloned().collect();
+        // Keep a transport requested by the Bots list before its computer is first listed.
+        // Once a computer has been listed, absence means removal, not a temporary lack of route.
+        let dropped: HashSet<String> = state.list.iter().map(|computer| &computer.key)
+            .chain(state.linked.keys()).filter(|key| !listed.contains(*key)).cloned().collect();
         for key in dropped {
+            if let Some(stable) = state.transports.remove(&key) {
+                stable.transport.replace(None);
+            }
             if let Some(old) = state.linked.remove(&key) {
                 old.close();
             }
         }
+        state.transports.retain(|key, stable| listed.contains(key) || Arc::strong_count(&stable.transport) > 2);
         state.reach.retain(|key, _| listed.contains(key));
         if state.source.as_ref().is_some_and(|(key, made)| !key.is_empty() && state.linked.get(key).is_none_or(|linked| linked.made != *made)) {
             Self::stop_follow(state);
@@ -780,7 +927,13 @@ impl Boxes {
             state.pairing = None;
             state.asked_again = false;
             // The old key's sessions and relay connections go with it.
-            state.linked.clear();
+            for stable in state.transports.values_mut() {
+                stable.transport.replace(None);
+                stable.made = None;
+            }
+            for (_, linked) in state.linked.drain() {
+                linked.close();
+            }
             for (_, relay) in state.relays.drain() {
                 relay.let_go();
             }
@@ -901,7 +1054,7 @@ impl Boxes {
                             // (Its line gone quiet: asked, to say it's away once it's been so a while.)
                             linked.client.line().silent_for(timing.follow.silent_after) || {
                             let ssh_active = linked.selected.as_ref().and_then(|selected| selected.active()) == Some(ConnectionMethod::Ssh);
-                            !ssh_active && linked.link.as_ref().is_some_and(|(link, host)| !link.is_open(host))
+                            !ssh_active && linked.link.as_ref().is_some_and(|link| !link.is_open())
                                 || !linked.at.ssh.is_empty() && since.is_none_or(|since| since >= timing.look_again)
                                 || matches!(state.reach.get(*key), Some(Reach::Held { .. })) && since.is_none_or(|since| since >= timing.follow.held_again)
                             }

@@ -2,6 +2,7 @@
 //! [`crate::BoxClient`] on top asks both the same way.
 
 use std::io::BufReader;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::client::{LinkClient, words};
@@ -18,21 +19,30 @@ pub struct LinkBox {
     client: LinkClient,
     host: Host,
     label: String,
+    retired: AtomicBool,
 }
 
 impl LinkBox {
     /// `label`: the computer's name, for a refusal of the client's own.
     pub fn new(client: LinkClient, host: Host, label: impl Into<String>) -> LinkBox {
-        LinkBox { client, host, label: label.into() }
+        LinkBox { client, host, label: label.into(), retired: AtomicBool::new(false) }
     }
 
     pub fn host(&self) -> &Host {
         &self.host
     }
 
+    pub(crate) fn retire(&self) {
+        self.client.retire(&self.host, &self.retired);
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.client.is_open(&self.host)
+    }
+
     /// Its answer, whole; failing, whether it went (was put on a session, so the box may have it).
     fn whole(&self, request: &Request, eager: bool) -> std::result::Result<Response, (Error, bool)> {
-        let mut answer = self.client.request_now(&self.host, request, eager).map_err(|error| (error, false))?;
+        let mut answer = self.client.request_now(&self.host, request, eager, Some(&self.retired)).map_err(|error| (error, false))?;
         let (status, content_type) = answer.head().map_err(|error| (error, true))?;
         Ok(Response { status, content_type, body: answer.body().map_err(|error| (error, true))? })
     }
@@ -73,7 +83,7 @@ impl LinkBox {
                         Error::Unreachable(why) => why == words::CLOSED || why == words::TIMED_OUT || why == words::RELAY || (why == words::OFFLINE && went),
                         _ => false,
                     };
-                    if !again {
+                    if !again || self.retired.load(Ordering::Acquire) {
                         if failed.is_some() {
                             log::note(format!("{}: {} {} not sent: {error}", self.label, request.method, request.route()));
                         }
@@ -89,7 +99,7 @@ impl LinkBox {
                     }
                     log::note(format!("{}: {} {} didn’t get there ({error}); sent again {}", self.label, request.method, request.route(), if wait.is_zero() { "now".to_owned() } else { format!("in {wait:?}, or once the relay’s back") }));
                     if !wait.is_zero() {
-                        self.client.wait_for_relay(connections, Instant::now() + wait.min(left), key);
+                        self.client.wait_for_relay(connections, Instant::now() + wait.min(left), key, &self.retired);
                     }
                     // Taken back before it ever went (Stop), or its time's up meanwhile (the
                     // computer slept): not sent.
@@ -123,7 +133,7 @@ impl Transport for LinkBox {
     }
 
     fn open(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> Result<Stream> {
-        let mut answer = self.client.request(&self.host, request)?;
+        let mut answer = self.client.request_now(&self.host, request, false, Some(&self.retired))?;
         let handle = answer.handle();
         let closer = Closer::new(move || handle.cancel());
         if !hold(closer.clone()) {
@@ -135,7 +145,7 @@ impl Transport for LinkBox {
     }
 
     fn socket(&self, request: &Request) -> Result<Socket> {
-        self.client.socket(&self.host, request)
+        self.client.socket_now(&self.host, request, Some(&self.retired))
     }
 
     fn refresh(&self) -> u64 {

@@ -131,6 +131,9 @@ fn a_bot_on_b_opened_in_the_app_on_a_lists_bs_models_in_its_picker(cx: &mut Test
     a_bot_on_b(&two);
     let (workspace, cx) = app_on_a(cx, &two);
     let composer = open_the_bot_and_its_picker_at_once(&workspace, cx);
+    // A direct conversation on B and the bot opened from A share B's connection.
+    let owner = workspace.read_with(cx, |workspace, cx| workspace.bot_chat().unwrap().1.read(cx).client().clone());
+    assert!(owner.same_connection(&two.b_from_a()));
     let opened = Instant::now();
     let models = until(cx, "B's models in the picker", LISTED_WITHIN, |cx| Some(listed(&composer, cx)).filter(|models| !models.is_empty()));
     eprintln!("B's models listed {:?} after the picker opened: {models:?}", opened.elapsed());
