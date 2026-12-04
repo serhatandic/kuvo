@@ -9,6 +9,7 @@ mod generate;
 mod program;
 mod projection;
 mod rewind;
+mod replay_questions;
 mod server;
 mod terminals;
 mod thread;
