@@ -104,7 +104,7 @@ impl RemoteWork for Elsewhere {
                 )));
             }
             let Some(engine) = work.list.engine().bot_engine() else {
-                return Ok(Admission::Retry("The engine isn't running.".into()));
+                return Ok(Admission::Retry("The coding agents on this computer aren't ready yet.".into()));
             };
             // Who it's for lives on the computer that called: never one of this computer's own.
             if work.has_session_here(&engine, &call.from).await {
@@ -141,7 +141,7 @@ impl RemoteWork for Elsewhere {
                 return work.take_start(sender, call).await;
             }
             let engine = work.list.engine().bot_engine();
-            let engine = engine.ok_or_else(|| not_now("The engine isn't running."))?;
+            let engine = engine.ok_or_else(|| not_now("The coding agents on this computer aren't ready yet."))?;
             let (lead, args) = (call.from.as_str(), &call.request.args);
             let said = match call.request.tool {
                 Tool::ListSessions => {

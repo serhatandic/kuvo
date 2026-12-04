@@ -812,7 +812,7 @@ impl LocalSessions {
         }
         Err(Refusal::new(
             StatusCode::SERVICE_UNAVAILABLE,
-            "The engine isn’t running.",
+            "The coding agents on this computer aren’t ready yet.",
         ))
     }
 }

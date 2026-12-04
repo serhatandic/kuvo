@@ -844,7 +844,7 @@ impl Dispatcher {
             if let Some(engine) = &self.0.engine {
                 return engine(request, cancel).await;
             }
-            return Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running.")
+            return Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode isn't running.")
                 .reply();
         }
         unavailable_path().reply()

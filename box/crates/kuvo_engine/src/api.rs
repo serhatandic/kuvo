@@ -102,7 +102,7 @@ impl Engine {
         let lease = self
             .opencode(Demand::Existing)
             .await
-            .ok_or_else(|| "The engine isn't running.".to_owned())?;
+            .ok_or_else(|| "OpenCode isn't running.".to_owned())?;
         self.call_raw(&lease, method, path, body, wait)
             .await
             .map_err(|error| error.to_string())
@@ -245,7 +245,7 @@ impl Engine {
         let lease = self
             .opencode(Demand::Passive)
             .await
-            .ok_or_else(|| "The engine isn't running.".to_owned())?;
+            .ok_or_else(|| "OpenCode isn't running.".to_owned())?;
         self.call_raw(&lease, method, path, None, wait)
             .await
             .map_err(|error| error.to_string())
