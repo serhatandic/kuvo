@@ -33,7 +33,9 @@ use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledT
 use crate::areas::{Reachability, Reading};
 
 mod sign_ins;
+mod skill_editor;
 pub use sign_ins::{RowWords, SheetWords};
+pub use skill_editor::{EditorEvent, SkillEditorView};
 
 /// The Marketplace's three areas, as its sidebar lists them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,6 +283,11 @@ pub struct MarketplaceView {
     /// Another computer's, where it was asked from its Settings (its box and name).
     servers_on: Option<(BoxClient, String)>,
     servers: Option<Entity<crate::settings::SettingsView>>,
+    /// New Skill or Edit, on its own page in place of the list (a box with
+    /// `marketplace.skills.editor`); the sidebar stays.
+    editor: Option<(Entity<SkillEditorView>, [gpui::Subscription; 2])>,
+    /// Its title as the window last had it.
+    editor_title: Option<(String, String)>,
 }
 
 impl MarketplaceView {
@@ -329,6 +336,8 @@ impl MarketplaceView {
             servers_open: false,
             servers_on: None,
             servers: None,
+            editor: None,
+            editor_title: None,
         }
     }
 
@@ -407,9 +416,59 @@ impl MarketplaceView {
         }
     }
 
-    /// The window's title: the area, beside "Marketplace".
-    pub fn title(&self) -> (SharedString, Option<SharedString>) {
+    /// The window's title: the area, beside "Marketplace" (a skill's page: its name, beside the
+    /// box's word for where it's from).
+    pub fn title(&self, cx: &App) -> (SharedString, Option<SharedString>) {
+        if let Some((title, beside)) = self.editor.as_ref().and_then(|(editor, _)| editor.read(cx).title(cx)) {
+            return (title.into(), Some(beside.into()));
+        }
         (self.section_label(self.section).into(), Some("Marketplace".into()))
+    }
+
+    /// The skill page open, if one is.
+    pub fn skill_editor(&self) -> Option<&Entity<SkillEditorView>> {
+        self.editor.as_ref().map(|(editor, _)| editor)
+    }
+
+    /// Whether skills are written on a page of their own.
+    fn writes_skills_on_a_page(&self) -> bool {
+        self.client.advertises(kuvo_box::marketplace::SKILL_EDITOR)
+    }
+
+    /// New Skill (`skill` none) or Edit, on its own page.
+    pub fn open_skill_editor(&mut self, skill: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_sheet(cx);
+        self.leave_skill_editor(cx);
+        self.section = Section::Skills;
+        let editor = cx.new(|cx| SkillEditorView::new(self.client.clone(), skill, window, cx));
+        let events = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| {
+            this.editor = None;
+            this.editor_title = None;
+            if *event == EditorEvent::Saved || this.visible {
+                this.read_now(cx);
+            }
+            cx.notify();
+        });
+        // (The window's title follows its name as it's typed.)
+        let titled = cx.observe(&editor, |this, editor, cx| {
+            let title = editor.read(cx).title(cx);
+            if title != this.editor_title {
+                this.editor_title = title;
+                cx.notify();
+            }
+        });
+        self.editor = Some((editor, [events, titled]));
+        self.editor_title = None;
+        cx.notify();
+    }
+
+    /// Leaves a skill's page for the list (what's written stays held by the box).
+    fn leave_skill_editor(&mut self, cx: &mut Context<Self>) {
+        if let Some((editor, _)) = self.editor.take() {
+            editor.update(cx, |editor, cx| editor.leave(cx));
+            self.editor_title = None;
+            cx.notify();
+        }
     }
 
     /// Whether the box draws one list with filter chips (`marketplace.integrations`), or is older.
@@ -518,6 +577,7 @@ impl MarketplaceView {
     }
 
     fn pick_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.leave_skill_editor(cx);
         let was_servers = std::mem::replace(&mut self.servers_open, false);
         if was_servers {
             // (Left: no longer followed, nor another computer's.)
@@ -542,6 +602,7 @@ impl MarketplaceView {
     }
 
     fn pick_category(&mut self, category: Option<String>, cx: &mut Context<Self>) {
+        self.leave_skill_editor(cx);
         let was_servers = std::mem::replace(&mut self.servers_open, false);
         if was_servers {
             // (Left: no longer followed, nor another computer's.)
@@ -1341,6 +1402,7 @@ impl MarketplaceView {
                 self.run(move |client| client.add_catalog_skill(&id, &available, None), |this, done, _, cx| this.after_skill(done, cx), window, cx);
             }
             "remove" => self.run(move |client| client.remove_skill(&id, revision.as_deref()), |this, done, _, cx| this.after_skill(done, cx), window, cx),
+            "edit" if self.writes_skills_on_a_page() => self.open_skill_editor(Some(id), window, cx),
             "edit" => {
                 if let Some(form) = action.form.clone() {
                     self.open_form(form, FormFor::Edit { id, was: revision }, window, cx);
@@ -1594,7 +1656,9 @@ impl MarketplaceView {
                 Button::new(SharedString::from(format!("market-action-{id}")), action.title.clone())
                     .icon(if id == "create" || id == "custom" { IconName::Plus } else { IconName::Link })
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        if let Some(form) = action.form.clone() {
+                        if action.id == "create" && this.writes_skills_on_a_page() {
+                            this.open_skill_editor(None, window, cx);
+                        } else if let Some(form) = action.form.clone() {
                             let target = match action.id.as_str() {
                                 "custom" => FormFor::Custom,
                                 "create" => FormFor::Create,
@@ -3006,6 +3070,17 @@ impl MarketplaceView {
             "market-custom" | "market-new-skill" => {
                 // (Opened once the box has said its form.)
             }
+            slug if slug.starts_with("market-skill-editor") => {
+                let skill = (slug == "market-skill-editor-edit").then(|| "release".to_owned());
+                self.open_skill_editor(skill, window, cx);
+                if let Some(editor) = self.skill_editor().cloned() {
+                    match slug {
+                        "market-skill-editor-preview" => editor.update(cx, |editor, cx| editor.show("SKILL.md", true, cx)),
+                        "market-skill-editor-file" => editor.update(cx, |editor, cx| editor.show("scripts/check-version.sh", false, cx)),
+                        _ => {}
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -3041,6 +3116,9 @@ impl MarketplaceView {
 impl Render for MarketplaceView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors.clone();
+        if let Some((editor, _)) = &self.editor {
+            return div().debug_selector(|| "marketplace".into()).relative().size_full().min_w_0().bg(c.surface).child(editor.clone());
+        }
         if let Some(servers) = self.servers.clone().filter(|_| self.servers_open()) {
             return div().debug_selector(|| "marketplace".into()).relative().size_full().min_w_0().bg(c.surface).flex().flex_col()
                 .child(

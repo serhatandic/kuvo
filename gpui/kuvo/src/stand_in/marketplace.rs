@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 
 use super::bots::Bots;
 
+mod editor;
 mod fleet;
+pub use editor::{DRAFT_BODY, DRAFT_NAME, DRAFT_WHEN, Held as SkillDraft};
 pub use fleet::Layout;
 
 /// The catalog the box ships (`catalog/index.json`), logos and all.
@@ -60,6 +62,8 @@ pub struct Market {
     pub add_words: Option<[String; 4]>,
     /// Each computer's sign-in (a box with `marketplace.remote-sign-in`), once made.
     fleet: Option<fleet::Fleet>,
+    /// Skills held in their editor (a box with `marketplace.skills.editor`).
+    editor: editor::Editor,
     next: usize,
 }
 
@@ -85,6 +89,7 @@ impl Default for Market {
             filtered_words: None,
             add_words: None,
             fleet: None,
+            editor: editor::Editor::default(),
             next: 1,
         }
     }
@@ -777,6 +782,15 @@ impl Market {
                 made["bot"]["paused"] = json!(paused);
                 json_answer(201, made)
             }
+            ("GET", ["skill-editor"]) => {
+                let (status, value) = self.editor_read(query("skill").as_deref());
+                json_answer(status, value)
+            }
+            ("POST", ["skill-editor"]) => {
+                let (status, value) = self.editor_act(body, name);
+                json_answer(status, value)
+            }
+            ("GET", ["skill-name"]) => json_answer(200, self.skill_name(&query("name").unwrap_or_default(), query("skill").as_deref(), name)),
             ("POST", ["skills", "preview"]) => {
                 let (status, value) = self.preview(body);
                 json_answer(status, value)
