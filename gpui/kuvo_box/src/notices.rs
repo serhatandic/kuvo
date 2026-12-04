@@ -147,6 +147,29 @@ impl Notice {
         self.is_update().then(|| self.data.get("update").map(String::as_str)).flatten()
     }
 
+    /// Where an agent's update has got to, as its computer says it (`updateState`): `available`,
+    /// `updating`, `updated` or `failed`; none from a box from before it said so. It's the row's
+    /// state, whichever client started the update.
+    pub fn update_state(&self) -> Option<&str> {
+        self.is_update().then(|| self.data.get("updateState").map(String::as_str)).flatten().filter(|state| !state.is_empty())
+    }
+
+    /// Why an agent's update didn't go through, in its computer's words (`updateError`).
+    pub fn update_error(&self) -> Option<&str> {
+        self.data.get("updateError").map(String::as_str).filter(|error| !error.is_empty())
+    }
+
+    /// The words of an agent's update's button or progress, as its computer says them
+    /// (`updateLabel`: "Update", "Updating…", "Updated", "Try Again").
+    pub fn update_label(&self) -> Option<&str> {
+        self.data.get("updateLabel").map(String::as_str).filter(|label| !label.is_empty())
+    }
+
+    /// Why its computer can't be reached now (`awayReason`), as the setup says it.
+    pub fn away_reason(&self) -> Option<&str> {
+        self.data.get("awayReason").map(String::as_str).filter(|reason| !reason.is_empty())
+    }
+
     /// An agent's update a client may start (`action: "update"`), with the agent it updates.
     pub fn offers_update(&self) -> Option<&str> {
         (self.is_update() && self.data.get("action").is_some_and(|action| action == "update")).then(|| self.provider()).flatten()

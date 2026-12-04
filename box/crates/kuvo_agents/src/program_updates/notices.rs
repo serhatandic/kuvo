@@ -482,13 +482,10 @@ impl UpdateNotices {
         };
         if notice.kind == Kind::Updated {
             served.title = format!("{name} updated to {}", notice.version);
-            served.body = if notice.progress == Some(Progress::Updated) {
-                format!("You have {}.", notice.version)
-            } else {
-                match &notice.from {
-                    Some(from) => format!("It was {from}."),
-                    None => String::new(),
-                }
+            // (An update run from Kuvo says nothing more: its title says the version it has now.)
+            served.body = match (&notice.progress, &notice.from) {
+                (Some(Progress::Updated), _) | (_, None) => String::new(),
+                (_, Some(from)) => format!("It was {from}."),
             };
             return served;
         }
@@ -524,5 +521,53 @@ impl UpdateNotices {
             .collect::<Vec<_>>()
             .join(" ");
         served
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn codex(installed: &str, latest: &str) -> ProgramNow {
+        ProgramNow {
+            program: "codex".into(),
+            name: "Codex".into(),
+            provider: "codex-cli".into(),
+            maintenance: Maintenance { installed: Some(installed.into()), latest: Some(latest.into()), ..Maintenance::default() },
+            updates: true,
+        }
+    }
+
+    /// An update run from Kuvo keeps one row (#5534): available, updating, then "Codex updated to
+    /// 0.174.0" with nothing under it, never "You have 0.174.0" repeating its title.
+    #[test]
+    fn an_update_run_from_kuvo_ends_in_its_title_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let notices = UpdateNotices::new(&home.path().join("agents"));
+        notices.note(codex("0.173.0", "0.174.0"), false);
+        let offered = notices.bell_list();
+        assert_eq!((offered[0].title.as_str(), offered[0].body.as_str()), ("Codex 0.174.0 is available", "You have 0.173.0."));
+        assert!(notices.progress("codex", None));
+        assert_eq!(notices.bell_list()[0].progress, Some(Progress::Updating));
+        let done = UpdateResult { updated: true, target: Some("0.174.0".into()), version: Some("0.174.0".into()), message: None };
+        assert!(notices.progress("codex", Some(&done)));
+        let updated = notices.bell_list();
+        assert_eq!(updated.len(), 1);
+        assert_eq!((updated[0].id.as_str(), updated[0].kind), (offered[0].id.as_str(), Kind::Updated));
+        assert_eq!((updated[0].title.as_str(), updated[0].body.as_str()), ("Codex updated to 0.174.0", ""));
+        assert_eq!(updated[0].progress, Some(Progress::Updated));
+    }
+
+    /// One the agent did on its own still says what it was.
+    #[test]
+    fn an_agent_that_updated_itself_says_what_it_was() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("box")).unwrap();
+        std::fs::write(home.path().join("box/agents-update-themselves.json"), "true").unwrap();
+        let notices = UpdateNotices::new(&home.path().join("agents"));
+        notices.note(codex("0.173.0", "0.173.0"), true);
+        notices.note(codex("0.174.0", "0.174.0"), true);
+        let updated = notices.bell_list();
+        assert_eq!((updated[0].title.as_str(), updated[0].body.as_str()), ("Codex updated to 0.174.0", "It was 0.173.0."));
     }
 }

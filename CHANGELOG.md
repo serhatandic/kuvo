@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- An agent’s update in Notifications always says where it stands: Updating… until it ends in Updated or in why it couldn’t, with Try Again, whichever app started it. Every row names its computer, and an updated row no longer repeats the version its title says.
 - Open conversations and their side panels keep their connection to the right computer when its connection changes, without needing to open the conversation again.
 
 - An integration’s sheet shows each computer and where its sign-in stands, with Sign In, Try Again and Sign Out on each row and Sign In on All going through your computers one after another, skipping any that are away or need an update. A computer that comes back asks to be signed in, with Later to leave it. A link of your own is named as the server names itself, shows its host and icon, can be renamed, and is removed from this computer only or from all.
