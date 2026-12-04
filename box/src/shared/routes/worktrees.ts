@@ -48,6 +48,7 @@ export const WORKTREE = object({
   branch: string,
   "base?": string,
   sessions: number,
+  "archived?": number,
   working: bool,
   "uncommitted?": bool,
   "ahead?": number,

@@ -680,6 +680,10 @@ async fn native_text_progress_does_not_rewrite_usage_history() {
     service
         .fold_native_files(&root, vec![log.clone()], &limits, at.as_millisecond())
         .unwrap();
+    let changes = service.subscribe_index();
+    service.fold_native(native_index::Change::Roster(vec![root.clone()]), &limits).unwrap();
+    service.fold_native(native_index::Change::Scan(root.clone()), &limits).unwrap();
+    assert!(!changes.has_changed().unwrap(), "unchanged native records are not news");
     let path = home.join("agents/usage/insights.sqlite");
     let reader = kuvo_store::sqlite::open_index(&path, kuvo_store::sqlite::INSIGHTS_BUSY).unwrap();
     reader.execute_batch("BEGIN").unwrap();

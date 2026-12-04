@@ -161,14 +161,10 @@ async function run(t, scenario, kind, features, worktrees) {
         assert.equal(typeof serverBuild, "string");
         shapeProblem = offShape(method, route, { ...answer, json });
       }
-      if (!binary.typescript && method === "GET" && route === "kuvo/worktrees" && shapeProblem?.includes(".archived isn't a field")) {
-        // Rust already includes the archived-session count for Remove Unused Worktrees.
-        // Check that count, then hold the rest of the reply to the frozen reference shape.
-        const worktrees = answer.json.worktrees.map(({ archived, ...row }) => {
-          assert.ok(Number.isSafeInteger(archived) && archived >= 0 && archived <= row.sessions, where);
-          return row;
-        });
-        shapeProblem = offShape(method, route, { ...answer, json: { ...answer.json, worktrees } });
+      if (!binary.typescript && method === "GET" && route === "kuvo/worktrees" && answer.status === 200) {
+        for (const row of answer.json.worktrees) {
+          assert.ok(Number.isSafeInteger(row.archived) && row.archived >= 0 && row.archived <= row.sessions, where);
+        }
       }
       assert.equal(shapeProblem, null, `${where}: ${answer.text.slice(0, 600)}`);
       if (expect.type) assert.ok(answer.type.startsWith(expect.type), `${where}: content-type ${answer.type}`);

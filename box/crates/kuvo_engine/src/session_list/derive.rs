@@ -39,12 +39,14 @@ impl PartialEq for Row {
 #[derive(Default)]
 pub(super) struct Typed {
     last: Vec<Typing>,
+    rows: Arc<Vec<Row>>,
 }
 
 #[derive(Clone)]
 struct Typing {
     header: Arc<Map<String, Value>>,
     session: Arc<Session>,
+    running: bool,
 }
 
 impl Typing {
@@ -53,20 +55,28 @@ impl Typing {
     }
 }
 
-fn type_header(header: &Arc<Map<String, Value>>) -> Option<Typing> {
+fn type_header(header: &Arc<Map<String, Value>>, running: bool) -> Option<Typing> {
     let session = serde_json::from_value::<Session>(Value::Object(header.as_ref().clone())).ok()?;
-    Some(Typing { header: Arc::clone(header), session: Arc::new(session) })
+    Some(Typing { header: Arc::clone(header), session: Arc::new(session), running })
 }
 
 impl Typed {
     /// The coding agents' conversations by id, or `None` when they can't be read.
-    pub(super) async fn read(&mut self, engine: &Engine) -> Option<Vec<Row>> {
+    pub(super) async fn read(&mut self, engine: &Engine) -> Option<Arc<Vec<Row>>> {
         let source = engine.agent_sessions.get()?;
         let listed = source.listing().await.ok()?;
+        Some(self.update(&listed))
+    }
+
+    fn update(&mut self, listed: &[crate::agent_sessions::AgentListedRow]) -> Arc<Vec<Row>> {
+        if self.last.len() == listed.len() && self.last.iter().zip(listed).all(|(last, row)| {
+            Arc::ptr_eq(&last.header, &row.header) && last.running == row.running
+        }) {
+            return Arc::clone(&self.rows);
+        }
         let mut typed = Vec::with_capacity(listed.len());
-        let mut running = Vec::with_capacity(listed.len());
         let mut by_id: Option<HashMap<&str, &Typing>> = None;
-        for row in &listed {
+        for row in listed {
             let id = || row.header.get("id").and_then(Value::as_str);
             // (In the place it had among those typed: one that couldn't be is in neither.)
             let same = self.last.get(typed.len()).filter(|last| {
@@ -87,27 +97,26 @@ impl Typed {
                 Some(last)
                     if Arc::ptr_eq(&last.header, &row.header) || *last.header == *row.header =>
                 {
-                    Typing { header: Arc::clone(&row.header), session: Arc::clone(&last.session) }
+                    Typing { header: Arc::clone(&row.header), session: Arc::clone(&last.session), running: row.running }
                 }
                 _ => {
-                    let Some(typing) = type_header(&row.header) else { continue };
+                    let Some(typing) = type_header(&row.header, row.running) else { continue };
                     typing
                 }
             };
             typed.push(typing);
-            running.push(row.running);
         }
         drop(by_id);
         let mut rows: Vec<Row> = typed
             .iter()
-            .zip(running)
-            .map(|(typing, running)| Row { session: Arc::clone(&typing.session), running })
+            .map(|typing| Row { session: Arc::clone(&typing.session), running: typing.running })
             .collect();
         self.last = typed;
         if !rows.is_sorted_by(|left, right| left.session.id <= right.session.id) {
             rows.sort_unstable_by(|left, right| left.session.id.cmp(&right.session.id));
         }
-        Some(rows)
+        self.rows = Arc::new(rows);
+        Arc::clone(&self.rows)
     }
 }
 
@@ -604,4 +613,30 @@ fn decorate(
         }
     }
     (decor, needs)
+}
+
+#[cfg(test)]
+mod typed_tests {
+    use super::*;
+    use crate::agent_sessions::AgentListedRow;
+
+    #[test]
+    fn only_changed_conversation_is_typed_again() {
+        let mut typed = Typed::default();
+        let header = |id: &str, title: &str| {
+            Arc::new(json!({"id":id,"title":title}).as_object().unwrap().clone())
+        };
+        let mut input = vec![
+            AgentListedRow { header: header("ses_a", "A"), running: false },
+            AgentListedRow { header: header("ses_b", "B"), running: false },
+        ];
+        let before = typed.update(&input);
+        assert!(Arc::ptr_eq(&before, &typed.update(&input)));
+        input[1].header = header("ses_b", "B changed");
+        let after = typed.update(&input);
+        assert!(Arc::ptr_eq(&before[0].session, &after[0].session));
+        assert!(!Arc::ptr_eq(&before[1].session, &after[1].session));
+        assert_eq!(after[1].session.title, "B changed");
+        assert!(Arc::ptr_eq(&after, &typed.update(&input)));
+    }
 }

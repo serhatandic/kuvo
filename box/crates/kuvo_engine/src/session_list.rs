@@ -519,7 +519,7 @@ impl LocalSessions {
             // while the first engine inventory is in flight: a watcher rescan of an
             // unchanged agent directory must not invalidate that engine page.
             let mut typed = derive::Typed::default();
-            let mut agents = typed.read(&engine).await.map(Arc::new);
+            let mut agents = typed.read(&engine).await;
             let mut derive = derive::Derive::default();
             let mut linked = engine_facts::Linked::default();
             let mut inventory: Option<(u64, Inventory, EngineFacts)> = None;
@@ -2020,10 +2020,14 @@ async fn refresh_agents(
     revision: &watch::Sender<u64>,
 ) -> bool {
     let current = typed.read(engine).await;
-    if kept.as_deref() == current.as_ref() {
+    if match (kept.as_ref(), current.as_ref()) {
+        (Some(old), Some(new)) => Arc::ptr_eq(old, new) || old == new,
+        (None, None) => true,
+        _ => false,
+    } {
         return false;
     }
-    *kept = current.map(Arc::new);
+    *kept = current;
     revision.send_modify(|revision| *revision += 1);
     true
 }
