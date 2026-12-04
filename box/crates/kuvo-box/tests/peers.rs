@@ -4723,8 +4723,9 @@ async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart()
             tokio::task::yield_now().await;
         }
         let before = read(&member, "run/work-queue/copy/state.json")["seq"].as_u64().unwrap();
-        let row = read(&main, "run/work-queue/queues/usr_you.json")["items"][0].clone();
-        let other_copy = member.join("run/work-queue/copy/queues/ses_other.json");
+        let owner_file = format!("run/work-queue/queues/usr_you~{}.json", hex_of(id.as_bytes()));
+        let row = read(&main, &owner_file)["items"][0].clone();
+        let other_copy = member.join(format!("run/work-queue/copy/queues/ses_other~{}.json", hex_of(other_id.as_bytes())));
         let unchanged = kuvo_store::files::file_stamp(&other_copy).unwrap().expect("another owner's copy");
         a_process.kill().await.unwrap();
         let lock = kuvo_store::locks::OwnedLock::acquire(
@@ -4782,11 +4783,10 @@ async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart()
         // having been counted. Restart publishes that change, not a new
         // whole snapshot with a guessed position.
         a_process.kill().await.unwrap();
-        let owner_file = "run/work-queue/queues/usr_you.json";
-        let mut owner = read(&main, owner_file);
+        let mut owner = read(&main, &owner_file);
         owner["items"][0]["title"] = "Uncounted write".into();
         owner["items"][0]["updated"]["at"] = system_clock().into();
-        write(&main, owner_file, owner);
+        write(&main, &owner_file, owner);
         let (_a_process, a) = start(&main).await;
         loop {
             let (code, shown) = request(&b, "GET", &item, None, true).await;
@@ -4800,7 +4800,7 @@ async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart()
         // its next write uses the copy. It must not remain behind a fence.
         b_process.kill().await.unwrap();
         let mark = read(&member, "run/work-queue/copy/state.json");
-        let copied = read(&member, "run/work-queue/copy/queues/usr_you.json")["items"].clone();
+        let copied = read(&member, &format!("run/work-queue/copy/queues/usr_you~{}.json", hex_of(id.as_bytes())))["items"].clone();
         write(&member, "run/work-queue/copy-transition.json",
             json!({"kind":"Copy","mark":mark,"changes":{"usr_you":copied},"gone":[]}));
         let (_b_process, b) = start(&member).await;

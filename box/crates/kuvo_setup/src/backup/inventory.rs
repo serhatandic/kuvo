@@ -340,9 +340,82 @@ pub(super) fn queue_manifests(paths: impl IntoIterator<Item = PathBuf>) -> Resul
     Ok(manifests)
 }
 
+// Keep the portable backup representation independent of the live item layout.
+// A header commits the split; files staged before it belong to the old document
+// and must not be restored as extra items.
+fn portable_queues(
+    entries: &mut Vec<(&'static DataDeclaration, &'static Location, String, PathBuf)>,
+    scratch: &Path,
+) -> Result<()> {
+    let mut shards = BTreeMap::<String, Vec<PathBuf>>::new();
+    entries.retain(|(data, _, name, path)| {
+        if data.kind == "queueItems" {
+            if let Some((owner, _)) = name.split_once('~') {
+                shards.entry(format!("{owner}.json")).or_default().push(path.clone());
+                return false;
+            }
+        }
+        true
+    });
+    for (index, (data, _, name, path)) in entries.iter_mut().enumerate() {
+        if data.kind == "queueItems" {
+            let mut header: Value = serde_json::from_slice(&fs::read(&path)?)?;
+            if header["formatVersion"] != 2 {
+                if shards.remove(name).is_some() &&
+                    !matches!(header["formatVersion"].as_u64(), None | Some(0 | 1)) {
+                    return Err(Error::Message("Unreadable Work Queue owner"));
+                }
+                continue;
+            }
+            let owner = path.file_stem().and_then(|name| name.to_str()).ok_or(Error::Message("Unreadable Work Queue owner"))?;
+            if header["owner"] != owner || header.get("items").is_some() {
+                return Err(Error::Message("Unreadable Work Queue owner"));
+            }
+            let mut rows = Vec::new();
+            for shard in shards.remove(name).unwrap_or_default() {
+                let value: Value = serde_json::from_slice(&fs::read(&shard)?)?;
+                let items = value["items"].as_array().ok_or(Error::Message("Unreadable Work Queue item"))?;
+                if value["formatVersion"] != 1 || value["owner"] != owner || items.len() != 1 || !items[0]["title"].is_string() {
+                    return Err(Error::Message("Unreadable Work Queue item"));
+                }
+                for item in items {
+                    let id = item["id"].as_str().filter(|id| item_id(id)).ok_or(Error::Message("Unreadable Work Queue item"))?;
+                    let expected = format!("{owner}~{}.json", hex::encode(id));
+                    if shard.file_name().and_then(|name| name.to_str()) != Some(expected.as_str()) {
+                        return Err(Error::Message("Unreadable Work Queue item"));
+                    }
+                    rows.push(item.clone());
+                }
+            }
+            header["formatVersion"] = 1.into();
+            header["items"] = rows.into();
+            let copy = scratch.join(format!("queue-portable-{index}"));
+            fs::write(&copy, serde_json::to_vec(&header)?)?;
+            *path = copy;
+        } else if data.kind == "queueMigration" && name.ends_with("/model.json") {
+            let mut model: Value = serde_json::from_slice(&fs::read(&path)?)?;
+            if model["model"] == 3 {
+                model["model"] = 2.into();
+                if let Some(fields) = model.as_object_mut() { fields.remove("itemFilesReady"); }
+                let copy = scratch.join(format!("queue-portable-{index}"));
+                fs::write(&copy, serde_json::to_vec(&model)?)?;
+                *path = copy;
+            }
+        }
+    }
+    if !shards.is_empty() {
+        return Err(Error::Message("Work Queue items have no owner file"));
+    }
+    Ok(())
+}
+
 fn queue_snapshot(home: &Home, roots: &Roots, scratch: &Path) -> Result<Vec<Entry>> {
     let _lock = OwnedLock::acquire(&home.run().join("work-queue/.lock"), Duration::from_secs(3))?;
-    let files = file_entries(roots, true)?;
+    if home.run().join("work-queue/copy-transition.json").try_exists()? {
+        return Err(Error::Message("The Work Queue is updating its copy. Try again in a moment."));
+    }
+    let mut files = file_entries(roots, true)?;
+    portable_queues(&mut files, scratch)?;
     let manifests = queue_manifests(
         files
             .iter()

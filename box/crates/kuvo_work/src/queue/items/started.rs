@@ -11,15 +11,15 @@ const BACKGROUND_LIFE: u64 = 6 * 3_600_000;
 
 impl Writer {
     pub(super) async fn settle_migration(&self, now: i64) -> Result<bool, Error> {
-        let model = self.store.root.clone();
-        let pending = tokio::task::spawn_blocking(move || {
-            migration::migrate(&model)?;
-            migration::read_started(&model)
+        let store = self.store.clone();
+        let (converted, pending) = tokio::task::spawn_blocking(move || {
+            let _guard = lock_queue_wait(&store, Duration::ZERO)?;
+            Ok::<_, Error>((migration::split(&store.root)?, migration::read_started(&store.root)?))
         })
         .await
         .map_err(io::Error::other)??;
         if pending.is_empty() {
-            return Ok(true);
+            return Ok(converted);
         }
 
         let Ok(mut working) = self.engine.work_queue_active_sessions().await else {
@@ -34,7 +34,7 @@ impl Writer {
         })
         .await
         .map_err(io::Error::other)??;
-        Ok(true)
+        Ok(converted)
     }
 
     fn settle_started(&self, working: &BTreeSet<String>, now: i64) -> Result<(), Error> {
