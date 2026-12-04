@@ -739,6 +739,18 @@ impl Engine {
         Some(models)
     }
 
+    pub fn provider_sign_in_files(&self) -> Vec<std::path::PathBuf> {
+        kept::provider_sign_in_files(&self.home)
+    }
+
+    /// A confirmed sign-in from OpenCode's saved provider catalog. Never starts the
+    /// engine or reads app integrations as though they were model providers.
+    pub async fn has_signed_in_provider(&self) -> bool {
+        let home = self.home.clone();
+        tokio::task::spawn_blocking(move || kept::has_provider_sign_in(&home))
+            .await.unwrap_or(false)
+    }
+
     /// What a lead may start sessions on here (list_models): the engine's only while it runs.
     pub async fn offered_models(&self) -> OfferedModels {
         self.offered_models_with(Demand::Passive).await

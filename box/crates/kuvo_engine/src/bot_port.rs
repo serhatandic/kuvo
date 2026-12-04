@@ -260,6 +260,25 @@ impl BotEngine {
             .map_err(|error| Unreachable(error.to_string()))
     }
 
+    /// Make a guide conversation without inference, with its first assistant message.
+    pub async fn agent_create_primary(
+        &self, id: &str, body: Value, greeting: &str,
+    ) -> Result<Value, Unreachable> {
+        let source = self.engine.agent_sessions.get()
+            .ok_or_else(|| Unreachable("The coding agents aren’t on this computer.".into()))?;
+        let new = crate::NewAgentSession {
+            id: id.into(),
+            directory: body["location"]["directory"].as_str().unwrap_or_default().into(),
+            agent: None,
+            model: body["model"].clone(),
+            title: body["title"].as_str().map(str::to_owned),
+            permissions: body.get("permissions").cloned(),
+            metadata: body["metadata"].as_object().cloned().unwrap_or_default(),
+        };
+        source.create_primary(new, greeting).await.map(Value::Object)
+            .map_err(|error| Unreachable(error.to_string()))
+    }
+
     /// The conversation renamed; whether it was.
     pub async fn rename(&self, session: &str, title: &str) -> bool {
         let Some(source) = self.theirs(session).await else {

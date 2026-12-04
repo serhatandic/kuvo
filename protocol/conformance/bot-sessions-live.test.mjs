@@ -29,6 +29,7 @@ test("a real bot and two real sessions it starts talk through Kuvo: a question i
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "box", "opencode.json"), "{}\n");
   write(path.join(home, "bin", "bot-words.json"), fs.readFileSync(words));
+  if (!boxBinary().typescript) write(path.join(home, "run", "welcomed.json"), '{"formatVersion":1}\n');
   const program = path.join(home, "engine", "2.2.6", process.platform === "win32" ? "opencode.exe" : "opencode");
   fs.mkdirSync(path.dirname(program), { recursive: true });
   fs.symlinkSync(fs.realpathSync(pinned), program);

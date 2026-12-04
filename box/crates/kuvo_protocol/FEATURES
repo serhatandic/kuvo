@@ -3,6 +3,7 @@ agents.edit-resend
 agents.undo.status
 bots.import
 bots.make.job
+bots.primary
 browser.panel-tabs
 file.preview
 help.setup-seen

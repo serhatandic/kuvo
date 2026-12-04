@@ -1281,6 +1281,8 @@ struct Listed {
     /// Kuvo kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "hasRun")]
+    has_run: bool,
     /// The provider and time first observed at work, beside public list facts.
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "workProvider")]
     work_provider: Option<String>,
@@ -1332,6 +1334,8 @@ struct Facts {
     /// so the kept list has it.)
     #[serde(skip)]
     turn: bool,
+    #[serde(skip)]
+    has_run: bool,
     #[serde(skip)]
     work_provider: Option<String>,
     #[serde(skip)]
@@ -1675,6 +1679,7 @@ impl Snapshot {
                     work: facts.work.clone(),
                     provider: facts.provider.clone(),
                     turn: Some(facts.turn),
+                    has_run: facts.has_run,
                     work_provider: facts.work_provider.clone(),
                     work_since,
                     asking_message: facts.asking_message.clone(),
@@ -2239,6 +2244,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
         work: work::listed_work(session),
         provider: session.extra.get("model").and_then(provider_of),
         turn,
+        has_run: matches!(kind, Kind::Chat | Kind::Project) && (turn || session.time.idle.is_some_and(|at| at > 0)),
         work_provider: session.extra.get("model").and_then(|model| model["providerID"].as_str()).map(str::to_owned),
         asking_message: None,
         waiting_for_ask_news: false,

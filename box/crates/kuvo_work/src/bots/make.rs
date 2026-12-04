@@ -193,7 +193,7 @@ impl Bots {
     }
 
     async fn make_once(&self, given: Value, setup: Option<Setup>) -> Made {
-        let made = self.make_new(given, setup).await;
+        let made = self.make_new(given, setup, None).await;
         if made.is_ok() {
             kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
                 feature: Some(kuvo_telemetry::catalog::Feature::BotCreated),
@@ -202,7 +202,7 @@ impl Bots {
         made
     }
 
-    async fn make_new(&self, given: Value, setup: Option<Setup>) -> Made {
+    pub(super) async fn make_new(&self, given: Value, setup: Option<Setup>, primary: Option<(&str, &str)>) -> Made {
         let no = |status: u16, message: &str| Err((status, message.to_owned()));
         let Some(kit) = self.kit() else {
             return no(409, NO_KIT);
@@ -295,6 +295,7 @@ impl Bots {
         let engine = self.inner.engine.bot_engine();
         let model = match given_model {
             Some(model) => model,
+            None if primary.is_some() => Value::Null,
             None => match &engine {
                 Some(engine) => match reach::starting_model(engine).await {
                     Some(model) => model,
@@ -323,7 +324,7 @@ impl Bots {
             return no(503, AGENTS_DOWN);
         };
 
-        let id = new_id();
+        let id = primary.map(|(id, _)| id.to_owned()).unwrap_or_else(new_id);
         let folder = self.inner.bots.join(&id);
         let directory = project
             .clone()
@@ -347,6 +348,7 @@ impl Bots {
                         .map(|each| (each.id.as_str(), each.instruction.as_str())),
                     job: typed.as_ref().map(|(job, _)| job),
                     setup,
+                    primary: primary.map(|(_, setup)| setup),
                 },
                 &mut session,
             )
@@ -405,6 +407,7 @@ impl Bots {
             personality,
             job,
             setup,
+            primary,
         } = making;
         let fail = |error: std::io::Error| error.to_string();
         // (Marked before anything else is in it: never seen half-made without its marker.)
@@ -442,7 +445,15 @@ impl Bots {
             "permissions": rules,
             "metadata": {"kuvo": {"bot": id}},
         });
-        let made = engine.agent_create(body).await            .map_err(|error| error.to_string())?;
+        let made = if primary.is_some() {
+            // The creation marker names the conversation before any of its files are written.
+            let id = format!("ses_{}", id.trim_start_matches("bot_"));
+            mark_making(folder, Some(&id)).map_err(fail)?;
+            *session = Some(id.clone());
+            engine.agent_create_primary(&id, body, super::primary::GREETING).await
+        } else {
+            engine.agent_create(body).await
+        }.map_err(|error| error.to_string())?;
         let made = made["id"]
             .as_str()
             .filter(|made| !made.is_empty())
@@ -517,6 +528,9 @@ impl Bots {
         described.insert("look".into(), look.clone());
         described.insert("model".into(), model.clone());
         described.insert("name".into(), json!(name));
+        if let Some(setup) = primary {
+            described.insert("primarySetup".into(), json!(setup));
+        }
         if let Some((personality, _)) = personality {
             described.insert("personality".into(), json!(personality));
         }
@@ -613,6 +627,7 @@ struct Making<'a> {
     personality: Option<(&'a str, &'a str)>,
     job: Option<&'a Job>,
     setup: Option<Setup>,
+    primary: Option<&'a str>,
 }
 
 /// The entered job, kept as a short line plus the full details. Keep the previous composer

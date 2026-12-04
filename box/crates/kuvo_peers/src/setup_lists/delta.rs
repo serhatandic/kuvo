@@ -22,6 +22,8 @@ pub(super) struct Delta {
     queues: Option<Vec<Queued>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     catalog: Option<Catalog>,
+    #[serde(default, rename = "agentSignedIn", skip_serializing_if = "Option::is_none")]
+    agent_signed_in: Option<bool>,
     // A delta is sent only after the sender's bot inventory is ready.
     #[serde(skip_serializing_if = "Option::is_none")]
     bots: Option<BTreeMap<String, BotActivity>>,
@@ -56,6 +58,8 @@ impl Delta {
             waiting: (before.waiting != after.waiting).then(|| after.waiting.clone()),
             queues: (before.queues != after.queues).then(|| after.queues.clone()),
             catalog: (before.catalog != after.catalog).then(|| after.catalog.clone()),
+            agent_signed_in: (before.agent_signed_in != after.agent_signed_in)
+                .then_some(after.agent_signed_in).flatten(),
             bots: (before.bots != after.bots)
                 .then(|| after.bots.clone())
                 .flatten(),
@@ -70,6 +74,7 @@ impl Delta {
             && self.waiting.is_none()
             && self.queues.is_none()
             && self.catalog.is_none()
+            && self.agent_signed_in.is_none()
             && self.bots.is_none()
             && self.pull_reason.is_none()
     }
@@ -104,6 +109,9 @@ impl Delta {
         }
         if let Some(catalog) = self.catalog {
             value.catalog = catalog;
+        }
+        if let Some(signed_in) = self.agent_signed_in {
+            value.agent_signed_in = Some(signed_in);
         }
         if let Some(bots) = self.bots {
             value.bots = Some(bots);

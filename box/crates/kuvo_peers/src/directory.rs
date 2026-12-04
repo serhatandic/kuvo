@@ -157,6 +157,8 @@ pub struct AnnouncedAgent {
     /// A bot whose making never finished: there only to be deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfinished: Option<bool>,
+    #[serde(default, rename = "primarySetup", skip_serializing_if = "Option::is_none")]
+    pub primary_setup: Option<String>,
 }
 
 impl AnnouncedAgent {
