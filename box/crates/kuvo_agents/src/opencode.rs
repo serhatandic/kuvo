@@ -6,6 +6,7 @@
 
 mod carried;
 mod events;
+mod native_sign_ins;
 mod rewind;
 pub mod server;
 mod thread;
@@ -40,6 +41,7 @@ use crate::{
 };
 
 pub use server::Server;
+pub use native_sign_ins::{NativeSignIns, NativeSignInSession, ProviderStores};
 
 /// What the box runs OpenCode as: its program and environment.
 #[derive(Clone)]
