@@ -4245,6 +4245,7 @@ impl Workspace {
         self.archived_filter = on;
         self.walked = None;
         self.session_menu.hovered_row = None;
+        self.card.hide();
         self.session_menu.action_error = None;
         self.session_menu.active_popover = None;
         let placeholder = if on { "Search archived" } else { "Search" };
@@ -4394,6 +4395,7 @@ impl Workspace {
             == Some(session)
         {
             self.session_menu.hovered_row = None;
+            self.card.hide();
         }
     }
 

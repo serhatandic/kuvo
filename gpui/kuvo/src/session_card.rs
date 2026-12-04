@@ -37,6 +37,8 @@ pub struct Card {
     resting: Option<Task<()>>,
     /// Each session's model as its computer last said it, read when its row was hovered.
     models: HashMap<String, Model>,
+    /// The folder its computer calls home, to show a path from it.
+    home: Option<String>,
     reading: Option<Task<()>>,
 }
 
@@ -67,17 +69,27 @@ impl Card {
     pub fn model(&self, session: &str) -> Option<&Model> {
         self.models.get(session)
     }
+
+    /// A folder as it reads from its computer's home, once that's known.
+    pub fn folder(&self, path: &str) -> String {
+        match &self.home {
+            Some(home) => crate::first_run::from_home(path, home),
+            None => path.to_owned(),
+        }
+    }
+
+    /// Takes the card away (the pointer left, or what the row showed went).
+    pub fn hide(&mut self) {
+        self.shown = None;
+        self.resting = None;
+    }
 }
 
 /// The pointer moved onto `row` (or off every row): its card shows once the pointer rests, and
 /// its model is read meanwhile.
 pub fn rest_on_row(workspace: &mut Workspace, row: Option<&str>, cx: &mut Context<Workspace>) {
-    {
-        let card = workspace.card_mut();
-        card.shown = None;
-        card.resting = None;
-    }
-    let Some(row) = row else { return };
+    workspace.card_mut().hide();
+    let Some(row) = row.filter(|row| row.starts_with("session-")) else { return };
     let Some(id) = session_from_row_key(row).map(str::to_owned) else { return };
     // (Another computer's session: its folder and model aren't this one's to say.)
     if workspace.client().gate().is_held() || workspace.listing().computer_of(&id).is_some() {
@@ -104,11 +116,23 @@ pub fn rest_on_row(workspace: &mut Workspace, row: Option<&str>, cx: &mut Contex
 fn read_model(workspace: &mut Workspace, session: &str, cx: &mut Context<Workspace>) {
     let client = workspace.client().clone();
     let id = session.to_owned();
-    let read = move |client: kuvo_box::BoxClient, id: String| client.session_models(&[id.as_str()]).ok().and_then(|mut states| states.remove(&id)).as_ref().and_then(Model::of);
-    if !workspace.live() {
-        if let Some(model) = read(client, id.clone()) {
-            workspace.card_mut().models.insert(id, model);
+    let need_home = workspace.card().home.is_none();
+    let read = move |client: kuvo_box::BoxClient, id: String| {
+        let model = client.session_models(&[id.as_str()]).ok().and_then(|mut states| states.remove(&id)).as_ref().and_then(Model::of);
+        let home = need_home.then(|| client.suggested_folders().ok().map(|folders| folders.home)).flatten();
+        (model, home)
+    };
+    let take = |card: &mut Card, id: String, (model, home): (Option<Model>, Option<String>)| {
+        if let Some(model) = model {
+            card.models.insert(id, model);
         }
+        if home.is_some() {
+            card.home = home;
+        }
+    };
+    if !workspace.live() {
+        let read = read(client, id.clone());
+        take(workspace.card_mut(), id, read);
         return;
     }
     let task = cx.background_executor().spawn({
@@ -116,12 +140,10 @@ fn read_model(workspace: &mut Workspace, session: &str, cx: &mut Context<Workspa
         async move { read(client, id) }
     });
     workspace.card_mut().reading = Some(cx.spawn(async move |this, cx| {
-        let model = task.await;
+        let read = task.await;
         this.update(cx, |this, cx| {
-            if let Some(model) = model {
-                this.card_mut().models.insert(id, model);
-                cx.notify();
-            }
+            take(this.card_mut(), id, read);
+            cx.notify();
         })
         .ok();
     }));
@@ -189,16 +211,6 @@ pub struct Seen<'a> {
     pub model: Option<&'a Model>,
 }
 
-/// A folder as it reads from its owner's home (`~/Projects/api`): the first two parts of a macOS
-/// or Linux home are taken for it.
-pub fn from_home(path: &str) -> String {
-    let rest = path.strip_prefix("/Users/").or_else(|| path.strip_prefix("/home/"));
-    match rest.and_then(|rest| rest.split_once('/')) {
-        Some((_, rest)) => format!("~/{rest}"),
-        None => path.to_owned(),
-    }
-}
-
 /// The card beside a row: where the session stands (a pill) and since when; its folder, branch and
 /// model; then its pull request, as one line, and one quiet line for each other thing it says.
 pub fn card(seen: Seen, cx: &App) -> AnyElement {
@@ -210,7 +222,8 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
     } else if seen.running {
         ("At work", None)
     } else if display.is_some_and(|display| display.state == PullState::Approved) {
-        ("Ready to merge", Some(c.success))
+        // (The computer's own words for it.)
+        (display.map_or("Ready to merge", |display| display.words.as_str()), Some(c.success))
     } else {
         ("Idle", None)
     };
@@ -238,7 +251,10 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
             .into_any_element()
     };
     let icon = |name: IconName| Icon::new(name).size(IconSize::Nav).color(c.icon).into_any_element();
-    let text = |words: &str| div().min_w_0().truncate().text_color(c.text).child(words.to_owned()).into_any_element();
+    let text = |kind: &str, words: &str| {
+        let selector = format!("session-card-{kind}-{words}");
+        div().debug_selector(move || selector).min_w_0().truncate().text_color(c.text).child(words.to_owned()).into_any_element()
+    };
     let model_line = seen.model.map(|model| {
         let mark = model
             .service
@@ -250,7 +266,10 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
             .flex()
             .min_w_0()
             .gap(space::S1_5)
-            .child(div().min_w_0().truncate().text_color(c.text).child(model.name.clone()))
+            .child({
+                let selector = format!("session-card-model-{}", model.name);
+                div().debug_selector(move || selector).min_w_0().truncate().text_color(c.text).child(model.name.clone())
+            })
             .children(model.effort.clone().map(|effort| div().flex_none().text_color(c.text_faint).child(effort)))
             .into_any_element();
         line(mark, words)
@@ -327,12 +346,15 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
                 .flex()
                 .items_center()
                 .mb(space::S0_5)
-                .child(div().px(space::S1_5).py(px(1.)).rounded(px(5.)).bg(pill_bg).text_role(TextRole::Meta).text_color(pill_fg).child(pill))
+                .child({
+                    let selector = format!("session-card-pill-{pill}");
+                    div().debug_selector(move || selector).px(space::S1_5).py(px(1.)).rounded(px(5.)).bg(pill_bg).text_role(TextRole::Meta).text_color(pill_fg).child(pill.to_owned())
+                })
                 .child(div().flex_1())
                 .child(div().text_role(TextRole::Meta).text_color(c.text_faint).child(since)),
         )
-        .children(seen.folder.map(|folder| line(icon(IconName::Folder), text(&from_home(folder)))))
-        .children(seen.branch.map(|branch| line(icon(IconName::Branch), text(branch))))
+        .children(seen.folder.map(|folder| line(icon(IconName::Folder), text("folder", folder))))
+        .children(seen.branch.map(|branch| line(icon(IconName::Branch), text("branch", branch))))
         .children(model_line)
         .children(pull_line)
         .into_any_element()

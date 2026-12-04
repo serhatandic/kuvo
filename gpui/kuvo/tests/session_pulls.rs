@@ -120,10 +120,47 @@ fn the_card_is_the_sessions_with_its_folder_branch_model_and_where_it_stands(cx:
     assert!(bounds(cx, "session-card-ses_webhook").is_none(), "no card until the pointer is on the row");
     hover(cx, "ses_webhook");
     assert!(bounds(cx, "session-card-ses_webhook").is_some());
+    // Its folder from its computer's home, its branch, its model with its effort, and the
+    // computer's own words for where it stands.
+    assert!(bounds(cx, "session-card-folder-~/Projects/api").is_some());
+    assert!(bounds(cx, "session-card-branch-webhook-retry-test").is_some());
+    assert!(bounds(cx, "session-card-model-Claude Opus 5.5").is_some());
+    assert!(bounds(cx, "session-card-pill-Ready to merge").is_some());
+    // Waiting on you, and at work, are its own.
+    hover(cx, "ses_limits");
+    assert!(bounds(cx, "session-card-pill-Waiting on you").is_some());
+    hover(cx, "ses_signup");
+    assert!(bounds(cx, "session-card-pill-At work").is_some());
     // Moving off the row takes it away.
     cx.simulate_mouse_move(gpui::point(px(900.), px(300.)), None, Modifiers::default());
     cx.run_until_parked();
-    assert!(bounds(cx, "session-card-ses_webhook").is_none());
+    assert!(bounds(cx, "session-card-ses_signup").is_none());
+}
+
+#[gpui::test]
+fn no_card_shows_over_a_rows_open_menu(cx: &mut TestAppContext) {
+    let (_workspace, cx) = open(cx, every_state());
+    hover(cx, "ses_cache");
+    assert!(bounds(cx, "session-card-ses_cache").is_some());
+    // Its menu open, no card over it.
+    hover(cx, "ses_cache");
+    let row = bounds(cx, "session-project-ses_cache").expect("its row");
+    cx.simulate_mouse_down(row.center(), gpui::MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(row.center(), gpui::MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+    assert!(bounds(cx, "menu-item-Rename…").is_some(), "its menu is open");
+    assert!(bounds(cx, "session-card-ses_cache").is_none());
+}
+
+#[gpui::test]
+fn under_the_pointer_the_row_keeps_its_mark_beside_its_buttons(cx: &mut TestAppContext) {
+    let (_workspace, cx) = open(cx, every_state());
+    let before = bounds(cx, "pull-mark-ses_webhook-approved").expect("its mark");
+    hover(cx, "ses_webhook");
+    let after = bounds(cx, "pull-mark-ses_webhook-approved").expect("its mark, under the pointer");
+    let pin = bounds(cx, "pin-session-project:ses_webhook").expect("its Pin button");
+    assert!(after.right() <= pin.left(), "the mark sits before the buttons that take the time's place");
+    assert!(after.left() <= before.left());
 }
 
 #[gpui::test]
@@ -134,11 +171,4 @@ fn a_session_without_a_pull_request_has_a_card_and_no_pull_request_line(cx: &mut
     for (_, state, _) in NINE {
         assert!(bounds(cx, &format!("pull-card-ses_push-{state}")).is_none());
     }
-}
-
-#[test]
-fn a_folder_reads_from_its_home() {
-    assert_eq!(kuvo::session_card::from_home("/Users/sam/Projects/api"), "~/Projects/api");
-    assert_eq!(kuvo::session_card::from_home("/home/sam/work"), "~/work");
-    assert_eq!(kuvo::session_card::from_home("/srv/api"), "/srv/api");
 }

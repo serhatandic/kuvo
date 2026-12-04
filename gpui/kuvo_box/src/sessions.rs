@@ -110,7 +110,7 @@ pub struct Facts {
     pub branch: Option<String>,
     /// Its pull request on GitHub, as its computer read it (`sessions.pull`); none where it has
     /// none, or its computer doesn't say.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "readable_pull", skip_serializing_if = "Option::is_none")]
     pub pull: Option<Pull>,
     /// Another of your computers' session, as the setup's list says (none: this computer's own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,6 +139,12 @@ pub struct Pull {
     /// Its one state and words; none from a computer before it said them (nothing is drawn then).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<Display>,
+}
+
+/// A pull request this can't read is none, never the whole list lost over one decoration.
+fn readable_pull<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Pull>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 /// The one state of a pull request to draw, in the words to draw beside it.
@@ -733,5 +739,34 @@ pub(crate) fn finder_order(a: &str, b: &str) -> Ordering {
                 right.next();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod pull_tests {
+    use super::*;
+
+    fn facts(pull: serde_json::Value) -> Facts {
+        serde_json::from_value(serde_json::json!({ "kind": "project", "directory": "/work/api", "updated": 1.0, "pull": pull })).expect("the row reads")
+    }
+
+    #[test]
+    fn a_pull_request_reads_with_the_computers_state_and_words() {
+        let pull = facts(serde_json::json!({ "number": 318, "display": { "state": "changes-requested", "words": "Changes requested by dana", "also": ["2 of 7 checks failing"] } })).pull.expect("a pull request");
+        let display = pull.display.expect("its display");
+        assert_eq!((display.state, display.words.as_str(), display.also.len()), (PullState::ChangesRequested, "Changes requested by dana", 1));
+    }
+
+    #[test]
+    fn a_state_a_newer_computer_names_reads_as_unknown_and_an_older_one_sends_none() {
+        let newer = facts(serde_json::json!({ "number": 1, "display": { "state": "parked", "words": "Parked" } })).pull.and_then(|pull| pull.display);
+        assert_eq!(newer.map(|display| display.state), Some(PullState::Unknown));
+        assert_eq!(facts(serde_json::json!({ "number": 1 })).pull.and_then(|pull| pull.display), None);
+    }
+
+    #[test]
+    fn a_pull_request_that_cant_be_read_is_left_out_and_the_row_stays() {
+        assert_eq!(facts(serde_json::json!({ "title": "no number" })).pull, None);
+        assert_eq!(facts(serde_json::json!({ "number": 4, "display": { "state": "draft" } })).pull.and_then(|pull| pull.display), None);
     }
 }
