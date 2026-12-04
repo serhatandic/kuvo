@@ -190,11 +190,13 @@ impl MarketplaceService {
         // The add sheet needs a suggested name before the user chooses one. A
         // server demanding authentication may not expose its name until later.
         let mut probed = false;
+        let mut challenge = None;
         if new_flow && explicit_name.is_none() && !has_authorization(&app) && (!check || app.headers.is_empty()) {
             match self.connections.probe_app(&app).await {
                 Ok((oauth, name, logo)) => {
                     probed = true;
-                    if oauth { app.auth = "oauth".into(); }
+                    if oauth.is_some() { app.auth = "oauth".into(); }
+                    challenge = oauth;
                     if let Some(name) = name {
                         app.title = name;
                         if opt(body, "id").is_none() {
@@ -239,7 +241,7 @@ impl MarketplaceService {
         let reuse = same.is_some() && body["duplicateAction"] == "replace";
         if catalog_taken && !reuse { return no(409, "A catalog app already uses that name."); }
         if installed_taken && new_flow && !reuse { return no(409, "An app already uses that name."); }
-        if reuse { app = same.unwrap().clone(); }
+        if reuse { app = same.unwrap().clone(); challenge = None; }
         // The extra fields are understood only by the new projection. Don't save fields
         // an older main computer could silently discard, or project a keyed link there
         // without its headers.
@@ -261,12 +263,21 @@ impl MarketplaceService {
         if new_flow && !reuse && !probed && !has_authorization(&app) {
             match self.connections.probe_app(&app).await {
                 Ok((oauth, _, logo)) => {
-                    if oauth { app.auth = "oauth".into(); }
+                    if oauth.is_some() { app.auth = "oauth".into(); }
+                    challenge = oauth;
                     app.logo = logo;
                 },
                 Err(e) => return conn_pair(e),
             }
         }
+        // Resolve the provider before saving: if it needs a key instead, keep
+        // the Add sheet open so the user can supply one under Advanced.
+        let discovery = if let Some(challenge) = challenge {
+            match self.connections.discover_oauth(&app, challenge).await {
+                Ok(discovered) => Some(discovered),
+                Err(e) => return conn_pair(e),
+            }
+        } else { None };
         let (status, mut value) = self.save_web_app(&app,&duplicates,&unchecked,new_flow && !reuse).await;
         if let Some(out) = value.as_object_mut() {
             out.insert("id".into(), json!(id));
@@ -291,8 +302,12 @@ impl MarketplaceService {
                 }
                 // Start only against the record the main actually kept, never the proposal.
                 match self.require_app(&id) {
-                    Ok(kept) if kept.url == app.url && kept.auth == app.auth => {
-                        match self.connections.start_sign_in(&kept).await {
+                    Ok(kept) if kept.url == app.url && kept.auth == app.auth && kept.headers == app.headers => {
+                        let started = match discovery {
+                            Some(discovered) => self.connections.start_discovered(&kept, discovered).await,
+                            None => self.connections.start_sign_in(&kept).await,
+                        };
+                        match started {
                             Ok(flow) => value["signIn"] = flow,
                             Err(e) => value["signInError"] = json!(e.message),
                         }

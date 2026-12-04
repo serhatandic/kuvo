@@ -14,6 +14,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Vault settings describe copying SSH public keys, checking pasted private keys and bringing over earlier saved passwords. A browser save prompt can remember never to offer saving on that site.
 - Each session with a pull request shows one coloured status icon before its time in the sidebar (draft, checks running, waiting for review, changes requested, approved, checks failing, conflicts, merged, closed), and resting the pointer on a session shows a card with its folder, branch and model and the pull request as one line, in the words the computer gives it.
 - The Work Queue keeps its place when the main computer restarts instead of sending another whole unchanged copy, and keeps writes waiting while that computer is busy instead of calling it away.
+- Adding a web integration retries temporary connection failures and follows the server’s OAuth discovery. If it cannot connect, Add names the computer and server; if the service requires a key instead of an automatic sign-in, Add explains its Authorization header.
 
 - Agents’ help follows the current Computers buttons for adding, handing over the main role and unlinking computers.
 
