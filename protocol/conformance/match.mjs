@@ -76,6 +76,13 @@ for (const variant of infoShape.answers[200].oneOf) {
   variant.object.features.list.oneOf.push(...rustOnlyFeatures.map(literal => ({ literal })));
 }
 
+// The Rust resident's optional welcome bot designation.
+for (const name of ["GET kuvo/bots", "GET kuvo/bots/events"]) {
+  const object = shapes.routes.find(route => route.route === name).answers[200].object;
+  object["primaryBot?"] = "string";
+  object["primaryOnboardingDone?"] = "bool";
+}
+
 // The Rust box's additive Activity fields extend the frozen reference export,
 // as kuvo_protocol's build does. Older boxes may omit them.
 for (const name of ["GET kuvo/work", "GET kuvo/work/background/:session", "GET kuvo/work/background/:session/events"]) {

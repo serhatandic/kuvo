@@ -10,6 +10,7 @@ pub mod job;
 pub mod kit;
 pub mod list;
 mod make;
+mod primary;
 pub mod move_port;
 pub mod now;
 pub mod own_keys;
@@ -38,7 +39,7 @@ use now::{Rest, Told};
 use setup::{Setup, ZoneFiles};
 
 /// What these routes answer whole.
-pub const FEATURES: &[&str] = &["bots.import", "bots.elsewhere", "bots.held", "bots.make", "bots.make.job", "bots.state"];
+pub const FEATURES: &[&str] = &["bots.import", "bots.elsewhere", "bots.held", "bots.make", "bots.make.job", "bots.primary", "bots.primary.dismiss", "bots.state"];
 
 /// What's said while a bot runs with the coding agents, whose bridge isn't in this box yet.
 pub const AGENTS_DOWN: &str = "The coding agents are restarting. This takes a few seconds.";
@@ -346,23 +347,47 @@ impl Bots {
         let view = self.inner.peers.view();
         let pending = view.pending_bots();
         let mut said = json!({ "pendingComputers": pending, "bots": bots });
+        let setup_id = self.inner.setup.setup_id();
+        let mut primary_id = setup_id.as_ref().and_then(|setup| {
+            said["bots"].as_array()?.iter()
+                .filter(|row| row["unfinished"] != true)
+                .filter_map(|row| row["id"].as_str())
+                .filter(|id| primary::is_primary(id))
+                .find(|id| here::BotHere::read(&self.inner.bots, id)
+                    .is_some_and(|bot| bot.field("primarySetup") == Some(setup.as_str())))
+                .map(str::to_owned)
+        });
+        let mut onboarding_done = primary_id.as_deref().and_then(|id|
+            here::BotHere::read(&self.inner.bots, id)).map(|bot| !primary::onboarding_active(&bot));
         // What's held for your other computers and what they refused, and their bots with both
         // marked: not while this box can't tell its own from what's planted (no secret of its
         // own), and a client keeps what it last heard.
         if let Some((held, refused)) = self.held_lists(&view) {
-            let listed = elsewhere::bots_elsewhere(
+            let elsewhere = elsewhere::bots_elsewhere(
                 &view,
                 &self.inner.run,
                 &self.inner.bots,
                 self.inner.peers.now(),
-            )
-            .iter()
-            .map(elsewhere::Elsewhere::said)
-            .collect();
+            );
+            if primary_id.is_none() && let Some(setup) = setup_id.as_deref() {
+                if let Some(bot) = elsewhere.iter().find(|bot| !bot.unfinished &&
+                    bot.primary_setup.as_deref() == Some(setup) && primary::is_primary(&bot.id))
+                {
+                    primary_id = Some(bot.id.clone());
+                    onboarding_done = bot.primary_onboarding_done;
+                }
+            }
+            let listed = elsewhere.iter().map(elsewhere::Elsewhere::said).collect();
             let here = |id: &str| here::BotHere::read(&self.inner.bots, id).is_some();
             said["elsewhere"] = json!(held::elsewhere_said(listed, &held, &refused, here));
             said["held"] = json!(held);
             said["refused"] = json!(refused);
+        }
+        if let Some(id) = primary_id {
+            said["primaryBot"] = json!(id);
+            if let Some(done) = onboarding_done {
+                said["primaryOnboardingDone"] = json!(done);
+            }
         }
         (said, turns)
     }
@@ -381,6 +406,13 @@ impl Bots {
                     if let Some(value) = bot.get(field) {
                         activity.insert(field.into(), value.clone());
                     }
+                }
+                if primary::is_primary(&id)
+                    && let Some(bot) = here::BotHere::read(&self.inner.bots, &id)
+                    && let Some(setup) = bot.field("primarySetup")
+                {
+                    activity.insert("primarySetup".into(), json!(setup));
+                    activity.insert("primaryOnboardingDone".into(), json!(!primary::onboarding_active(&bot)));
                 }
                 if let Some(scope) = kuvo_services::marketplace::bots::marketplace_scope(
                     &self.inner.bots.join(&id).join("workspace"),

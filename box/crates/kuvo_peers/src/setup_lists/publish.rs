@@ -220,6 +220,8 @@ async fn publish_round(
     let ready = view.local.knows_its_own();
     let lists = view.local_lists.as_ref().filter(|_| ready);
     let mut older_lists = None;
+    // The frozen reference validates the entire old shape, including each session row.
+    let mut without_primary_facts = None;
     let activity = activity::local(&view.local);
     let activity_digest: [u8; 32] =
         Sha256::digest(serde_json::to_vec(&activity).expect("activity serializes")).into();
@@ -459,6 +461,18 @@ async fn publish_round(
             // (Not before this box has read its bots: one that takes them keeps the copy it has.)
             && (lists.bots.is_some() || !known.supports(lists::BOT_FEATURE))
         {
+            let lists: &Arc<Lists> = if known.supports("bots.primary") {
+                lists
+            } else {
+                without_primary_facts.get_or_insert_with(|| {
+                    let mut copy = lists.as_ref().clone();
+                    copy.agent_signed_in = None;
+                    for row in &mut copy.sessions {
+                        row.has_run = None;
+                    }
+                    Arc::new(copy)
+                })
+            };
             let state = deltas.entry(peer.key).or_default();
             if known.supports(delta::FEATURE) && known.supports(lists::BOT_FEATURE) && lists.bots.is_some() {
                 state.publish(relay, &host, lists.clone(), now, forced || refresh.disconnected).await;

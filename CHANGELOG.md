@@ -35,6 +35,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Settings › Keyboard groups the shortcuts into cards by where they work, with each key drawn as its own keycap, similar shortcuts shown together (such as “Choose model 1–9”), and search that hides groups with no match.
 - Ask any agent or bot how to use Kuvo; it can look up the app’s labels, bundled help and setup without the website.
 - Integrations show sign-in status on every computer, let you sign in for another computer, and remind you when an away computer returns without its sign-ins.
+- A new setup comes with Chief, your main bot for coordinating work and getting started with Kuvo. When joining another setup, an unused Chief is removed; one you have talked to stays as an ordinary bot.
 
 - Each computer can automatically archive inactive conversations or conversations whose pull request has merged, when enabled in settings.
 - The vault describes which computers hold its items, who can use them, SSH key fingerprints, and the progress and skipped sign-ins when bringing passwords over from Kuvo 0.7.

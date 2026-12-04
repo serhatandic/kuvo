@@ -113,6 +113,23 @@ fn extend_info(answers: &mut Answers, features: &[String]) -> Result<(), Box<dyn
     Ok(())
 }
 
+// The fresh setup's primary bot: optional on the frozen reference and older residents.
+fn extend_primary_bot(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
+    for name in ["GET kuvo/bots", "GET kuvo/bots/events"] {
+        let route = answers.routes.iter_mut().find(|route| route.route == name)
+            .ok_or("The exported bots route has changed")?;
+        let Some(Shape::Compound(Compound::Object(fields))) = route.answers.get_mut(&200)
+            else { return Err("The exported bots shape has changed".into()); };
+        fields.0.to_mut().push(shape::Field {
+            name: "primaryBot".into(), optional: true, shape: serde_json::from_str(r#""string""#)?,
+        });
+        fields.0.to_mut().push(shape::Field {
+            name: "primaryOnboardingDone".into(), optional: true, shape: serde_json::from_str(r#""bool""#)?,
+        });
+    }
+    Ok(())
+}
+
 // Counts describe the full matching selection before the cursor; absent if a
 // computer is away or an older computer cannot supply an exact count.
 fn extend_outputs(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
@@ -261,6 +278,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     extend_info(&mut answers, &native)?;
     extend_activity(&mut answers)?;
     extend_outputs(&mut answers)?;
+    extend_primary_bot(&mut answers)?;
     rehome_import::extend(&mut answers)?;
     extend_send_result(&mut answers)?;
     extend_session_actions(&mut answers)?;

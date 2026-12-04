@@ -88,6 +88,7 @@ pub async fn run(
     #[cfg(target_os = "macos")]
     let authenticated_helper = prepared.has_mac_identity();
     let bootstrap = Devices::load(home, name, kind).await?;
+    let primary_bot_origin = prepared.primary_bot_origin();
     let accepted_roster = prepared.peer_roster();
     let managed = accepted_roster.is_some() || prepared.is_set_aside();
     let roster = accepted_roster.unwrap_or(bootstrap.roster);
@@ -854,7 +855,14 @@ pub async fn run(
         None
     };
     kuvo_work::read_all::register(&mut routes, engine.clone(), sessions.clone(), bots.clone(), groups);
+    bots.finish_joined_primaries().await;
+    // Creation runs before the resident publishes its routes, so Delete cannot race its receipt.
+    if let Some((id, setup_id)) = primary_bot_origin {
+        // Once a complete guide exists, seal its receipt before allowing moves or deletion.
+        bots.ensure_primary(&id, &setup_id).await?;
+    }
     let bots_settled = bots.settle_at_start();
+    let primary_checklist = bots.follow_primary_checklist();
     // Bots are told again what their personality is when you change one, here or elsewhere.
     let bots_retold = {
         let (bots, mut changes) = (bots.clone(), setup.handle().personality_changes());
@@ -1232,12 +1240,17 @@ pub async fn run(
     }
     let queue_waiting_source = work_queue.follow_waiting(peers.clone());
     let list_kept = sessions.clone();
+    let (signed_in, sign_ins) = tokio::sync::watch::channel(None);
+    let sign_in_source = tokio::spawn(follow_agent_sign_ins(
+        bots.engine().clone(), agent_shutdown.clone(), signed_in,
+    ));
     let session_source = tokio::spawn(publish_local_sessions(
         home.join("run"),
         peers,
         sessions,
         bots,
         wakes.changes(),
+        sign_ins,
     ));
     let firing = wakes.start();
     let finishing = setup.handle();
@@ -1314,6 +1327,7 @@ pub async fn run(
     }
     firing.stop().await;
     bots_settled.abort();
+    primary_checklist.abort();
     bots_retold.abort();
     bots_held.inspect(tokio::task::JoinHandle::abort);
     approvals_kept.abort();
@@ -1356,6 +1370,7 @@ pub async fn run(
     let _ = peer_waiting_source.await;
     session_prs.abort();
     session_source.abort();
+    sign_in_source.abort();
     queue_waiting_source.abort();
     let _ = queue_waiting_source.await;
     auto_archive.abort();
@@ -1450,6 +1465,63 @@ fn bot_activity(
     (told, turns)
 }
 
+/// A readiness fact for the welcome bot, from the actual account status, not a
+/// model list that may not have been queried yet. OpenCode's sign-ins are its providers'.
+async fn has_signed_in_agent(
+    engine: &Engine,
+    accounts: Option<&kuvo_agents::resident::ResidentAgents>,
+) -> bool {
+    if let Some(accounts) = accounts {
+        let roster = accounts.roster();
+        let statuses = futures_util::future::join_all(roster.all().iter()
+            .filter(|entry| entry.account.kind.in_accounts())
+            .map(|entry| entry.status(false))).await;
+        if statuses.into_iter().any(|status| status.is_ok_and(|status| {
+            status.installed && status.signed_in && !status.unchecked && !status.ended
+        })) {
+            return true;
+        }
+    }
+    engine.has_signed_in_provider().await
+}
+
+/// Account probes run on their own task, never holding up the session and bot lists.
+async fn follow_agent_sign_ins(
+    engine: Engine,
+    accounts: Option<kuvo_agents::resident::ResidentAgents>,
+    signed_in: tokio::sync::watch::Sender<Option<bool>>,
+) {
+    let mut events = accounts.as_ref().map(|accounts| accounts.feed().subscribe());
+    let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+    files.set_files(engine.provider_sign_in_files());
+    loop {
+        let observed = Some(has_signed_in_agent(&engine, accounts.as_ref()).await);
+        signed_in.send_if_modified(|prior| {
+            if *prior == observed { false } else { *prior = observed; true }
+        });
+        loop {
+            tokio::select! {
+                () = signed_in.closed() => return,
+                event = async {
+                    match events.as_mut() {
+                        Some(events) => events.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    use tokio::sync::broadcast::error::RecvError;
+                    match event {
+                        Ok(event) if event.kind == "integration.updated" || event.kind == "kuvo.agent.account.changed" => break,
+                        Err(RecvError::Lagged(_)) => break,
+                        Err(RecvError::Closed) => events = None,
+                        _ => {}
+                    }
+                }
+                _ = files.changed() => break,
+            }
+        }
+    }
+}
+
 /// How long after the setup's view changes this computer's bots are read again: what arrives
 /// together is read once.
 const BOTS_TOLD_SETTLES: std::time::Duration = std::time::Duration::from_millis(250);
@@ -1465,6 +1537,7 @@ async fn publish_local_sessions(
     mut sessions: kuvo_engine::LocalSessions,
     bots: kuvo_work::bots::Bots,
     mut wakes: tokio::sync::watch::Receiver<u64>,
+    mut sign_ins: tokio::sync::watch::Receiver<Option<bool>>,
 ) {
     let mut views = peers.reader();
     let mut bot_changes = bots.changes();
@@ -1484,9 +1557,11 @@ async fn publish_local_sessions(
             if let Some(list) = kuvo_peers::lists::LocalList::follow(followed.as_ref(), &sessions.catalog()) {
                 followed = Some(list.clone());
                 let (run, listed) = (run.clone(), bots.clone());
+                let signed_in = *sign_ins.borrow_and_update();
                 if let Ok(local) = tokio::task::spawn_blocking(move || {
                     let mut local = Local::load_with_list(&run, Some(list));
                     local.bots = bot_activity(&listed).0;
+                    local.agent_signed_in = signed_in;
                     local
                 })
                 .await
@@ -1540,6 +1615,7 @@ async fn publish_local_sessions(
             changed = wakes.changed(), if wakes_open => {
                 if changed.is_ok() { list_changed = true } else { wakes_open = false }
             }
+            changed = sign_ins.changed() => if changed.is_ok() { list_changed = true } else { break },
             changed = views.changed(), if settle.is_none() => {
                 if changed.is_err() { break }
                 settle = Some(tokio::time::Instant::now() + BOTS_TOLD_SETTLES);

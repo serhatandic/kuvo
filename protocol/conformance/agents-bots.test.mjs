@@ -24,6 +24,7 @@ for (const [name, providerID, id, scripted] of agents) {
     const harness = await scripted({});
     try {
       write(path.join(harness.home, "bin", "bot-words.json"), fs.readFileSync(words));
+      if (!boxBinary().typescript) write(path.join(harness.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
       // (Codex's own cached catalog, which the picker reads without starting it.)
       if (providerID === codex) write(path.join(harness.root, ".codex", "models_cache.json"), JSON.stringify({ models: [{ slug: id, display_name: "GPT Test", visibility: "list", priority: 0 }] }));
       write(path.join(harness.home, "bin", "kuvo-wake"), fs.readFileSync(new URL("../../box/src/keeper/kuvo-wake", import.meta.url)), { mode: 0o755 });
@@ -171,6 +172,7 @@ test("New Bot saves the edited job and clears a suggestion's personality", {
   const harness = await scriptedClaude({});
   try {
     write(path.join(harness.home, "bin", "bot-words.json"), fs.readFileSync(words));
+    if (!boxBinary().typescript) write(path.join(harness.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
     const listener = await harness.start();
     const ask = (method, route, body) => request(listener, method, route, body, headers, 45000);
     const model = { providerID: claude, id: "opus" };
@@ -229,6 +231,7 @@ test("a bot saved in Plan runs normally without rewriting its saved mode", {skip
   try {
     const id = "gpt-test";
     write(path.join(harness.home,"bin","bot-words.json"), fs.readFileSync(words));
+    if (!boxBinary().typescript) write(path.join(harness.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
     write(path.join(harness.root,".codex","models_cache.json"),JSON.stringify({models:[{slug:id,display_name:"GPT Test",visibility:"list",priority:0}]}));
     const listener = await harness.start();
     const ask = (method,route,body) => request(listener,method,route,body,headers,45000);
