@@ -135,7 +135,8 @@ impl MarketplaceService {
                 "Enter an HTTPS MCP address without credentials or query parameters.",
             );
         }
-        let title = opt(body, "title")
+        let explicit_name = opt(body, "name").or_else(|| opt(body, "title")).filter(|s| !s.trim().is_empty());
+        let title = explicit_name
             .filter(|s| !s.trim().is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| {
@@ -148,7 +149,7 @@ impl MarketplaceService {
                     String::new()
                 }
             });
-        let id = opt(body, "id")
+        let mut id = opt(body, "id")
             .map(str::to_owned)
             .unwrap_or_else(|| skill_name(&title));
         let Some(headers) = string_map(body, "headers").filter(valid_headers) else {
@@ -175,6 +176,7 @@ impl MarketplaceService {
             auth: opt(body, "auth").unwrap_or("open").into(),
             url,
             origin: "custom".into(),
+            logo: None,
             headers,
             codemode: body["codemode"].as_bool().filter(|on| *on),
             installation: None,
@@ -184,6 +186,30 @@ impl MarketplaceService {
         }
         if !valid_installed_app(&app) {
             return no(400, "Enter a valid name and address.");
+        }
+        // The add sheet needs a suggested name before the user chooses one. A
+        // server demanding authentication may not expose its name until later.
+        let mut probed = false;
+        if new_flow && explicit_name.is_none() && !has_authorization(&app) && (!check || app.headers.is_empty()) {
+            match self.connections.probe_app(&app).await {
+                Ok((oauth, name, logo)) => {
+                    probed = true;
+                    if oauth { app.auth = "oauth".into(); }
+                    if let Some(name) = name {
+                        app.title = name;
+                        if opt(body, "id").is_none() {
+                            let suggested = skill_name(&app.title);
+                            if is_item_id(&suggested) && suggested.len() <= 52 {
+                                id = suggested;
+                                app.id = id.clone();
+                            }
+                        }
+                    }
+                    app.logo = logo;
+                }
+                Err(e) if !check => return conn_pair(e),
+                Err(_) => (),
+            }
         }
         let catalog_taken = self.catalog.catalog().apps.iter().any(|a| a.id == id);
         if let Err(answer) = self.refresh_installations().await { return answer; }
@@ -199,8 +225,12 @@ impl MarketplaceService {
             duplicates.sort_by(|a,b| a["id"].as_str().cmp(&b["id"].as_str()));
         }
         if check {
-            let mut value = json!({"kind":"web","ready":true,"title":title,"id":id,"url":app.url,
+            let mut value = json!({"kind":"web","ready":true,"title":app.title,"name":app.title,"id":id,"url":app.url,
                 "nameTaken":catalog_taken || installed_taken});
+            if let Some(address) = super::super::integrations::display_address(&app.url) { value["address"] = json!(address); }
+            if let Ok(url) = Url::parse(&app.url) {
+                if let Some(host) = url.host_str() { value["host"] = json!(host); }
+            }
             if !duplicates.is_empty() { value["duplicates"] = json!(duplicates); }
             if !unchecked.is_empty() { value["uncheckedComputers"] = json!(unchecked); }
             return (200,value);
@@ -228,10 +258,12 @@ impl MarketplaceService {
                 ),
             );
         }
-        if new_flow && !reuse && !has_authorization(&app) {
-            match self.connections.asks_sign_in(&app).await {
-                Ok(true) => app.auth = "oauth".into(),
-                Ok(false) => (),
+        if new_flow && !reuse && !probed && !has_authorization(&app) {
+            match self.connections.probe_app(&app).await {
+                Ok((oauth, _, logo)) => {
+                    if oauth { app.auth = "oauth".into(); }
+                    app.logo = logo;
+                },
                 Err(e) => return conn_pair(e),
             }
         }
@@ -241,6 +273,9 @@ impl MarketplaceService {
         }
         if status == 200 && new_flow {
             value["kind"] = json!("web");
+            if let Ok(kept) = self.require_app(&id) && kept.auth == "open" {
+                if let Err(e) = self.connections.enable_here(&kept) { return conn_pair(e); }
+            }
             if app.auth == "oauth" && body["signInAll"] != true && !reuse {
                 // Older clients expect a local OAuth attempt whose callback and status they
                 // send back here. Never silently start here for another selected computer.
@@ -267,6 +302,29 @@ impl MarketplaceService {
             }
         }
         (status, value)
+    }
+
+    pub(super) async fn rename_app(&self, id: &str, body: &Value) -> (u16, Value) {
+        if let Err(e) = self.refresh_installations().await { return e; }
+        let app = match self.require_app(id) { Ok(app) => app, Err(e) => return e };
+        if app.origin != "custom" { return no(400, "Only custom integrations can be renamed."); }
+        let Some(name) = opt(body, "name").or_else(|| opt(body, "title")) else { return no(400, "Enter a name for the integration."); };
+        self.save("rename-app", json!({"id": id, "name": name, "was": duplicates::app_revision(&app)}), &[]).await
+    }
+
+    pub(super) async fn remove_app_scope(&self, id: &str, scope: &str) -> (u16, Value) {
+        match scope {
+            "all" => self.save("remove-app", json!({"id": id}), &[]).await,
+            "here" => {
+                if let Err(e) = self.refresh_installations().await { return e; }
+                let app = match self.require_app(id) { Ok(app) => app, Err(e) => return e };
+                match self.connections.remove_here(&app) {
+                    Ok(problems) => (200, json!({"problems":problems})),
+                    Err(e) => conn_pair(e),
+                }
+            }
+            _ => no(400, "Choose whether to remove the integration here or on all computers."),
+        }
     }
 
     pub(super) async fn local_on(&self, computer: &str, action: &str, body: Value) -> (u16, Value) {

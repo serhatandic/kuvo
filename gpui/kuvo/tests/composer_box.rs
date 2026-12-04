@@ -299,9 +299,7 @@ fn a_quote_is_a_row_in_the_box_over_the_field(cx: &mut TestAppContext) {
 /// thinking level, permissions, and context ring when known all on the existing row.
 /// The notice's words must give way first; the +1 must remain clickable/hoverable and neither
 /// overlap nor squeeze the model to zero width. The row must not grow, move or cover the transcript.
-/// Turn this test back on once the layout preserves those controls together.
 #[gpui::test]
-#[ignore = "#5494: model control squeezed to zero width with two notices"]
 fn isnt_answering_and_a_warning_share_one_slot_and_neither_hides_the_other(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
@@ -388,7 +386,18 @@ fn a_subagents_composer_is_a_sessions(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let note = at(cx, "subagent-no-messages");
     assert!(!shown(cx, "composer-card"));
-    for each in ["model-chip", "mode-chip"] {
-        assert!(at(cx, each).top() >= note.bottom(), "{each} on the row under its note");
+    assert!(shown(cx, "open-parent"), "its note, with Open");
+    // #5462: the row under it offers nothing that sends or changes: no +, no attach, no mode, no
+    // picker; the model and its level are still said, as they are.
+    assert!(at(cx, "model-chip").top() >= note.bottom(), "the model on the row under its note");
+    for gone in ["attach", "composer-attach", "mode-chip"] {
+        assert!(!shown(cx, gone), "{gone} isn't offered where nothing can be sent");
     }
+    assert!(shown(cx, "model-chip-name-Haiku 4.5"), "its model's name");
+    assert!(shown(cx, "model-chip-effort-Default"), "its level");
+    click(cx, "model-chip");
+    assert!(!shown(cx, "model-picker"), "the model isn't picked here");
+    cx.simulate_keystrokes("cmd-shift-m");
+    cx.run_until_parked();
+    assert!(!shown(cx, "model-picker"), "nor with its key");
 }

@@ -14,7 +14,9 @@
 //! only the rows on screen. Each group of rows is one card.
 
 mod described;
+mod old_sign_ins;
 pub mod form;
+pub mod keyboard;
 pub mod layout;
 pub(crate) mod page;
 mod rows;
@@ -38,7 +40,8 @@ use serde_json::Value;
 use crate::areas::Reading;
 use crate::updates::Updates;
 
-pub use rows::{Act, At, Block, Control, Leading, Levels, Meter, Notice, Push, Row, Tone, UpdateAct, keyboard};
+pub use rows::{Act, At, Block, Control, Leading, Levels, Meter, Notice, Push, Row, Shared, Tone, UpdateAct};
+pub use old_sign_ins::OldSignIns;
 use form::{FormEvent, FormSheet};
 
 /// How soon a section the box says is waiting on its coding agents' restart is read again.
@@ -67,8 +70,12 @@ pub struct Pick {
     pub record: bool,
 }
 
-/// Add a Machine… was picked under your computers: the window goes to the Computers area's.
+/// Add a Computer… was picked under your computers: the window goes to the Computers area's.
 pub struct AddMachine;
+
+/// A place in Computers was asked for from Settings › Account: Plans (`plans`) or a sandbox's
+/// page (`computer:<key>`).
+pub struct ShowInComputers(pub String);
 
 /// Marketplace › Apps › Your Servers was asked for, for the computer shown (its key; none: the
 /// window's).
@@ -145,10 +152,15 @@ struct Confirm {
     body: String,
     button: String,
     act: Act,
+    /// What goes ahead destroys nothing (its button isn't red).
+    calm: bool,
 }
 
 /// The Settings area: its sidebars and its pages.
 pub struct SettingsView {
+    /// Settings › Account (#5112), drawn from the setup's account.
+    account: Option<Entity<crate::plans::account::AccountView>>,
+    _subscriptions_account: Option<gpui::Subscription>,
     /// A computer's settings, under Computers › that computer (the user's pick, 2026-11-23: each
     /// computer's settings live with it). Settings itself has your own alone.
     /// The window's box: your computers are its list, and other boxes are reached from it.
@@ -197,6 +209,9 @@ pub struct SettingsView {
     queue_preferences: Reading<kuvo_box::work_queue::QueuePreferences>,
     offered: Reading<Offered>,
     usage: Reading<UsageSettings>,
+    /// The sessions' archive choices (for all yours), as the window's computer has them: the
+    /// Agents topic's, not the Usage tab's.
+    archive: Reading<UsageSettings>,
     /// The coding agents' state, where the last read of the limits, or of the usage notices, was
     /// refused for it (PROTOCOL.md, "The coding agents' state"): what was read before is kept.
     agents_usage: Option<kuvo_box::Refusal>,
@@ -247,6 +262,12 @@ pub struct SettingsView {
     focus: FocusHandle,
     tasks: HashMap<String, Task<()>>,
     list_filters: HashMap<String, String>,
+    /// Described lists' rows as built, for their search; and which reading of the pages it is.
+    lists: std::cell::RefCell<described::ListCache>,
+    page_stamp: u64,
+    /// Kuvo 0.7's saved sign-ins on this Mac, as the box says they stand; and Why some stayed open.
+    old_sign_ins: Option<kuvo_box::vault::SignIns>,
+    why_skipped: bool,
     /// Where each page was scrolled to as it was left, by its place: it opens there again.
     scrolled: HashMap<String, gpui::ListOffset>,
     /// Where the page just opened goes back to, once it has the items to be scrolled there.
@@ -312,8 +333,8 @@ enum Item {
     Title(String),
     Group { label: String, words: String },
     Row { row: Box<Row>, first: bool, last: bool },
-    /// One of Keyboard's bindings, a line of the flat list.
-    Keys(rows::Shortcut),
+    /// One of Keyboard's shortcuts, a row of its group's card.
+    Keys { row: keyboard::KeyRow, first: bool, last: bool },
     Note { key: String, words: String, busy: bool, warning: bool },
     /// A section that isn't here yet, or a computer that isn't reached: its name, and why.
     Aside { key: &'static str, icon: IconName, title: String, words: String },
@@ -332,6 +353,7 @@ impl Item {
 
 impl EventEmitter<Pick> for SettingsView {}
 impl EventEmitter<AddMachine> for SettingsView {}
+impl EventEmitter<ShowInComputers> for SettingsView {}
 impl EventEmitter<OpenMarketplace> for SettingsView {}
 impl EventEmitter<Opened> for SettingsView {}
 
@@ -359,6 +381,8 @@ impl SettingsView {
             TextFieldEvent::Submit(_) => {}
         });
         let mut view = SettingsView {
+            account: None,
+            _subscriptions_account: None,
             client: Some(client.clone()),
             home: client,
             live,
@@ -388,6 +412,7 @@ impl SettingsView {
             queue_preferences: Reading::NotYet,
             offered: Reading::NotYet,
             usage: Reading::NotYet,
+            archive: Reading::NotYet,
             agents_usage: None,
             busy: Vec::new(),
             replacing: Vec::new(),
@@ -419,6 +444,10 @@ impl SettingsView {
             focus: cx.focus_handle(),
             tasks: HashMap::new(),
             list_filters: HashMap::new(),
+            lists: Default::default(),
+            page_stamp: 0,
+            old_sign_ins: None,
+            why_skipped: false,
             scrolled: HashMap::new(),
             scroll_back: None,
             left: HashMap::new(),
@@ -478,6 +507,22 @@ impl SettingsView {
             Side::Yours => &self.yours,
             Side::Computer => &self.section,
         }
+    }
+
+    /// The setup's account: Settings › Account draws it.
+    pub fn set_account(&mut self, account: Entity<crate::plans::Account>, cx: &mut Context<Self>) {
+        let view = cx.new(|cx| crate::plans::account::AccountView::new(account, cx));
+        self._subscriptions_account = Some(cx.subscribe(&view, |_: &mut SettingsView, _, event: &crate::plans::account::AccountEvent, cx| match event {
+            crate::plans::account::AccountEvent::SeePlans => cx.emit(ShowInComputers("plans".into())),
+            crate::plans::account::AccountEvent::Show(key) => cx.emit(ShowInComputers(format!("computer:{key}"))),
+        }));
+        self.account = Some(view);
+        cx.notify();
+    }
+
+    /// Settings › Account, where it's the page open.
+    pub fn account_page(&self) -> Option<&Entity<crate::plans::account::AccountView>> {
+        self.account.as_ref().filter(|_| self.side() == Side::Yours && self.section() == "account" && !self.is_searching())
     }
 
     /// The open page's name, for the window's title.
@@ -671,6 +716,7 @@ impl SettingsView {
         self.added_sign_in = None;
         self.sign_in_closed = None;
         self.form = None;
+        self.why_skipped = false;
         self.form_events = None;
         self.codes.clear();
     }
@@ -698,6 +744,7 @@ impl SettingsView {
         if let Some(left) = left {
             self.sections = left.sections;
             self.pages = left.pages;
+            self.page_stamp += 1;
             self.fields = left.fields;
             self.blurs = left.blurs;
             self.expanded = left.expanded;
@@ -765,6 +812,7 @@ impl SettingsView {
             self.confirm = None;
             self.rename_account = None;
             // (A form open for the page left goes with it, and what was typed in it.)
+            self.why_skipped = false;
             self.form = None;
             self.form_events = None;
             self.folder_picker = None;
@@ -897,11 +945,18 @@ impl SettingsView {
         match entry.drawn {
             Drawn::Yours => {
                 let (yours, problem) = &self.yours_now;
-                rows::yours(&entry.id, &rows::YoursFacts { yours, analytics: &self.analytics, queue_preferences: &self.queue_preferences, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notification_settings: &self.notification_settings, updates: self.updates.as_ref().map(|(_, facts)| facts), now: self.now.unwrap_or_else(crate::time::now_ms) })
+                rows::yours(&entry.id, &rows::YoursFacts { yours, analytics: &self.analytics, queue_preferences: &self.queue_preferences, archive: &self.archive, busy: &self.busy, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notification_settings: &self.notification_settings, updates: self.updates.as_ref().map(|(_, facts)| facts), now: self.now.unwrap_or_else(crate::time::now_ms) })
             }
             Drawn::Own => rows::page(&entry.id, &self.facts()),
             Drawn::Described => match self.pages.get(&entry.id) {
-                Some(Reading::Ready(page)) => described::blocks(page, &described::Drawing { section: &entry.id, busy: &self.busy, replacing: &self.replacing, here: self.client.as_ref().is_some_and(BoxClient::here), filters: &self.list_filters, expanded: &self.expanded, confirms: self.confirm_you.is_some() }),
+                Some(Reading::Ready(page)) if entry.id == "vault" && let Some(said) = self.old_sign_ins.as_ref().filter(|_| self.old_sign_ins_here()) => {
+                    let mut blocks = described::blocks(page, &described::Drawing { section: &entry.id, busy: &self.busy, replacing: &self.replacing, here: self.client.as_ref().is_some_and(BoxClient::here), filters: &self.list_filters, expanded: &self.expanded, confirms: self.confirm_you.is_some(), lists: Some(&self.lists), page_stamp: self.page_stamp });
+                    // (After what waits for you: the 0.7 card, then the shelves.)
+                    let at = blocks.iter().position(|block| !matches!(block, Block::Group(_, _, rows) if rows.iter().any(|row| row.key.starts_with("row-ask-")))).unwrap_or(blocks.len());
+                    blocks.insert(at, old_sign_ins::block(said));
+                    blocks
+                }
+                Some(Reading::Ready(page)) => described::blocks(page, &described::Drawing { section: &entry.id, busy: &self.busy, replacing: &self.replacing, here: self.client.as_ref().is_some_and(BoxClient::here), filters: &self.list_filters, expanded: &self.expanded, confirms: self.confirm_you.is_some(), lists: Some(&self.lists), page_stamp: self.page_stamp }),
                 Some(Reading::Failed(why)) => vec![Block::Note { key: format!("note-page-{}", entry.id), words: format!("{} couldn’t be read: {why}", entry.title), busy: false, warning: true }],
                 _ => vec![rows::note(&format!("note-page-{}", entry.id), format!("Reading {}…", entry.title), true)],
             },
@@ -974,6 +1029,19 @@ impl SettingsView {
         if let Some(to) = entries.iter().find(|entry| entry.id == layout::FIRST_TAB).or(entries.first()) {
             cx.emit(Pick { place: box_key(self.computer.as_deref().unwrap_or_default(), &to.id), record: false });
         }
+    }
+
+    /// A list's search, typed (for shots): it shows what it finds.
+    pub fn filter_list(&mut self, key: &str, text: &str, cx: &mut Context<Self>) {
+        self.list_filters.insert(key.to_owned(), text.to_owned());
+        self.rebuild(cx);
+        if let Some((field, _, _)) = self.fields.get(key) {
+            field.update(cx, |field, cx| field.set_text(text, cx));
+        }
+    }
+
+    pub fn row_title(&self, key: &str) -> Option<String> {
+        self.items.iter().flat_map(Item::rows).find(|row| row.key == key).map(|row| row.title.clone())
     }
 
     /// The line under a row on the page open, as drawn.
@@ -1091,7 +1159,13 @@ impl SettingsView {
                                 items.extend(rows.into_iter().enumerate().map(|(ix, row)| Item::Row { row: Box::new(row), first: ix == 0, last: ix + 1 == count }));
                             }
                             Block::Note { key, words, busy, warning } => items.push(Item::Note { key, words, busy, warning }),
-                            Block::Keys(keys) => items.extend(keys.into_iter().map(Item::Keys)),
+                            Block::Keys(groups) => {
+                                for group in groups {
+                                    items.push(Item::Group { label: group.title, words: group.words });
+                                    let count = group.rows.len();
+                                    items.extend(group.rows.into_iter().enumerate().map(|(ix, row)| Item::Keys { row, first: ix == 0, last: ix + 1 == count }));
+                                }
+                            }
                         }
                     }
                 }
@@ -1123,6 +1197,15 @@ impl SettingsView {
             self.list.scroll_to(back);
         }
         cx.notify();
+    }
+
+    /// Keyboard's search, typed as a person would (for the screenshots).
+    pub fn search_shortcuts(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.list_filters.insert("row-shortcut-search".into(), text.into());
+        if let Some((field, _, _)) = self.fields.get("row-shortcut-search") {
+            field.update(cx, |field, cx| field.set_text(text.to_owned(), cx));
+        }
+        self.rebuild(cx);
     }
 
     /// The fields of the rows that take typing: each made once and kept (typing never rebuilds
@@ -1205,6 +1288,12 @@ impl SettingsView {
             let subscription = cx.on_blur(&handle, window, move |this, _, cx| this.save_field(&left, true, cx));
             self.blurs.insert(key, subscription);
         }
+    }
+
+    /// How many list rows were ever built from what the box described (for tests: a search's
+    /// keystroke builds none).
+    pub fn list_rows_built(&self) -> usize {
+        self.lists.borrow().built
     }
 
     /// A field's row's value as it's drawn (for tests).
@@ -1376,7 +1465,17 @@ impl SettingsView {
         }
         if self.side == Side::Yours && self.yours == "agents" {
             let home = self.home.clone();
-            self.run_on(home, "read-queue-preferences", |client| client.work_queue_preferences(), |this, read, _| this.queue_preferences = reading(read, &this.queue_preferences), cx);
+            self.run_on(home.clone(), "read-queue-preferences", |client| client.work_queue_preferences(), |this, read, _| this.queue_preferences = reading(read, &this.queue_preferences), cx);
+            self.run_on(home, "read-archive", |client| client.usage_settings(), |this, read, _| {
+                // (A change under way answers with the newer one: an older read doesn't undo it.)
+                if !this.busy.iter().any(|(busy, _)| busy.starts_with("auto-archive-")) {
+                    this.archive = reading(read, &this.archive);
+                }
+            }, cx);
+        }
+        // Account: the setup's account, read again as it opens (a purchase made anywhere shows).
+        if let Some(account) = self.account_page().cloned() {
+            account.update(cx, |account, cx| account.shown(cx));
         }
         let shares = self.side == Side::Yours && layout::shared_on(&self.yours).next().is_some();
         if (self.side != Side::Computer && !shares) || self.held() {
@@ -1396,6 +1495,7 @@ impl SettingsView {
     fn read_shown(&mut self, cx: &mut Context<Self>) {
         self.stop_unshown_follows();
         let open = self.section().to_owned();
+
         if let Some(entry) = self.entries(self.side).into_iter().find(|entry| entry.id == open) {
             for section in entry.sections {
                 self.read_entry(&section, cx);
@@ -1433,7 +1533,12 @@ impl SettingsView {
 
     fn read_entry(&mut self, section: &Entry, cx: &mut Context<Self>) {
         match (section.drawn, section.id.as_str()) {
-            (Drawn::Described, id) => self.read_page(id, cx),
+            (Drawn::Described, id) => {
+                if id == "vault" {
+                    self.read_old_sign_ins(cx);
+                }
+                self.read_page(id, cx);
+            }
             (Drawn::Own, "accounts") => {
                 self.follow_account_changes(cx);
                 self.run("read-accounts", |client| client.sign_in_accounts(), |this, read, cx| this.take_accounts(read, cx), cx);
@@ -1550,9 +1655,15 @@ impl SettingsView {
         self.run(format!("page-{section}"), { let id = id.clone(); move |client| client.settings_page(&id) }, move |this, read, _| this.take_page(&id, read), cx);
     }
 
+    /// A page as it's read now (its lists are built again from it).
+    fn put_page(&mut self, section: String, page: Reading<Page>) {
+        self.page_stamp += 1;
+        self.pages.insert(section, page);
+    }
+
     fn take_page(&mut self, section: &str, read: kuvo_box::Result<Page>) {
         let before = self.pages.remove(section).unwrap_or(Reading::NotYet);
-        self.pages.insert(section.to_owned(), reading(read, &before));
+        self.put_page(section.to_owned(), reading(read, &before));
     }
 
     // MARK: Changes
@@ -1580,11 +1691,11 @@ impl SettingsView {
                 } else if let Some((_, shown, _)) = self.fields.get_mut(&key) {
                     *shown = None;
                 }
-                self.pages.insert(section.to_owned(), Reading::Ready(page));
+                self.put_page(section.to_owned(), Reading::Ready(page));
             }
             Ok(Changed::Stale { message, page }) => {
                 self.problem = Some(message);
-                self.pages.insert(section.to_owned(), Reading::Ready(page));
+                self.put_page(section.to_owned(), Reading::Ready(page));
             }
             Err(error) => {
                 self.problem = Some(said(&error));
@@ -1659,7 +1770,7 @@ impl SettingsView {
                     );
                 }
             }
-            Act::Form { at, action, form } => self.open_form(at, action, *form, cx),
+            Act::Form { at, action, form } => self.open_form(at, action, (*form).clone(), cx),
             Act::Code { at, action } => {
                 let key = described::key(&at.row);
                 let Some(code) = self.codes.get(&key).map(|(field, _)| field.read(cx).text().trim().to_owned()) else { return };
@@ -1756,6 +1867,7 @@ impl SettingsView {
                 }, cx);
             }
             Act::Section(id) => cx.emit(Pick { place: box_key(self.computer.as_deref().unwrap_or_default(), &id), record: true }),
+            Act::OldSignIns(act) => self.old_sign_ins_act(act, cx),
             Act::Go(place) => {
                 self.search.update(cx, |field, cx| field.set_text("", cx));
                 cx.emit(Pick { place, record: true });
@@ -1888,6 +2000,8 @@ impl SettingsView {
                 // A part changed on another computer meanwhile is turned away: the box's is shown.
                 self.change(key, move |client| client.set_usage_notices(notices, based.as_deref()), |this, usage| this.usage = Reading::Ready(usage), cx)
             }
+            Act::SetAutoArchiveDays(days) => self.change_archive("auto-archive-days", move |client| client.set_auto_archive_days(days), cx),
+            Act::SetAutoArchiveMerged(on) => self.change_archive("auto-archive-merged", move |client| client.set_auto_archive_merged(on), cx),
             Act::Update(asked) => {
                 let Some((updates, _)) = self.updates.clone() else { return };
                 updates.update(cx, |updates, cx| match asked {
@@ -1949,6 +2063,23 @@ impl SettingsView {
             },
             cx,
         );
+    }
+
+    /// A change to the archive choices, for all yours: asked of the window's computer, busy while
+    /// it goes (one at a time: a click while one's on its way is let go), then what it answered.
+    fn change_archive(&mut self, key: &str, work: impl FnOnce(&BoxClient) -> kuvo_box::Result<UsageSettings> + Send + 'static, cx: &mut Context<Self>) {
+        if self.busy.iter().any(|(busy, _)| busy.starts_with("auto-archive-")) {
+            return;
+        }
+        let (key, home) = (key.to_owned(), self.home.clone());
+        self.set_busy(&key, "Saving…");
+        self.run_on(home, key.clone(), work, move |this, done, _| {
+            this.done(&key);
+            match done {
+                Ok(archive) => this.archive = Reading::Ready(archive),
+                Err(error) => this.problem = Some(said(&error)),
+            }
+        }, cx);
     }
 
     /// A change to an account, then the accounts read again.
@@ -2026,7 +2157,7 @@ impl SettingsView {
     /// Opens the confirm the box asked for, with its words; `act` is what going ahead does.
     fn ask(&mut self, title: String, body: String, button: String, act: Act) {
         self.focus_confirm = true;
-        self.confirm = Some(Confirm { title, body, button, act });
+        self.confirm = Some(Confirm { title, body, button, act, calm: false });
     }
 
     fn confirmed(&mut self, cx: &mut Context<Self>) {
@@ -2085,7 +2216,7 @@ impl SettingsView {
                 // (What it shows changed meanwhile: the page under it is the box's now; the sheet
                 // stays with what was typed, and says so.)
                 FormEvent::Stale(page) => {
-                    this.pages.insert(at.section.clone(), Reading::Ready(page.clone()));
+                    this.put_page(at.section.clone(), Reading::Ready(page.clone()));
                 }
                 FormEvent::Cancelled => {
                     this.form = None;

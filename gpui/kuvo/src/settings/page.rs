@@ -54,13 +54,15 @@ impl SettingsView {
             rows.push(div().pt(space::S2).child(SectionHeader::new("settings-computers", "Computers")).into_any_element());
         }
         let here = self.this_box().to_owned();
-        for computer in computers {
+        // (A sandbox still being made isn't a computer yet: nothing of it to open here.)
+        for computer in computers.into_iter().filter(|computer| !computer.key.starts_with("sandbox:")) {
             let key = (!computer.here).then(|| computer.key.clone());
             let is_shown = shown.as_ref() == Some(&key);
             let open = is_shown && !searching;
             let row_bg = open.then(|| c.sidebar.blend(c.selected));
             let reached = computer.here || computer.reach == "connected" && !computer.is_older();
             let name = if computer.here { here.clone() } else { computer.name.clone() };
+            let getting_ready = computer.sandbox.as_ref().is_some_and(|sandbox| sandbox.getting_ready());
             let selector = format!("settings-computer-{}", if computer.here { "here" } else { computer.key.as_str() });
             let place = box_key(key.as_deref().unwrap_or_default(), "");
             // (What its dot means on hover, as the computer's own dot says it.)
@@ -76,16 +78,16 @@ impl SettingsView {
                 .bg(dot_color)
                 .when(!words.is_empty(), |dot| dot.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx)));
             let row = NavRow::new(SharedString::from(selector.clone()), name)
-                .icon(if computer.is_mac() { IconName::Computer } else { IconName::Terminal })
+                .icon(crate::computers::system_icon(&computer))
                 .muted(!reached)
-                .trailing(div().flex().items_center().gap(space::S2).when(!reached, |d| d.child(div().text_role(TextRole::Meta).text_color(away_color).child("away"))).child(dot))
+                .trailing(div().flex().items_center().gap(space::S2).when(!reached, |d| d.child(div().text_role(TextRole::Meta).text_color(away_color).child(if getting_ready { "getting ready" } else { "away" }))).child(dot))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.leave_search(cx);
                     cx.emit(Pick { place: place.clone(), record: true });
                 }));
             rows.push(nav(selector, row, open));
         }
-        let add = NavRow::new("settings-add-machine", "Add a Machine…").icon(IconName::Plus).muted(true).on_click(cx.listener(|_, _, _, cx| cx.emit(AddMachine)));
+        let add = NavRow::new("settings-add-machine", "Add a Computer…").icon(IconName::Plus).muted(true).on_click(cx.listener(|_, _, _, cx| cx.emit(AddMachine)));
         rows.push(div().debug_selector(|| "settings-add-machine".into()).child(add).into_any_element());
         let quiet = |words: String| div().px(space::S2).pt(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(words).into_any_element();
         if let Some(why) = self.sections_problem() {
@@ -138,7 +140,7 @@ impl SettingsView {
                 .when(!words.is_empty(), |d| d.child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words)))
                 .into_any_element(),
             Item::Row { row, first, last } => self.row(*row, first, last, cx),
-            Item::Keys(shortcut) => keys_line(shortcut, cx),
+            Item::Keys { row, first, last } => super::keyboard::line(row, first, last, cx),
             Item::Note { key, words, busy: true, .. } => {
                 let first = self.items.iter().find_map(|item| match item { Item::Note { key, busy: true, .. } => Some(key), _ => None });
                 if first == Some(&key) {
@@ -870,11 +872,14 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors.clone();
+        if let Some(account) = self.account_page().cloned() {
+            return div().id("settings-page").debug_selector(|| "settings-account".into()).size_full().bg(c.sidebar).child(account);
+        }
         // The window's own box held for its update: its settings wait under the window's notice.
         if self.side() == Side::Computer && self.computer_key().is_none() && self.home.gate().is_held() {
             return div().id("settings-page").debug_selector(|| "settings-held".into()).size_full().bg(c.sidebar);
         }
-        if std::mem::take(&mut self.focus_confirm) && (self.confirm.is_some() || self.folder_picker.is_some()) {
+        if std::mem::take(&mut self.focus_confirm) && (self.confirm.is_some() || self.folder_picker.is_some() || self.why_skipped) {
             window.focus(&self.confirm_focus, cx);
         }
         if self.theme != cx.theme().id {
@@ -924,7 +929,7 @@ impl Render for SettingsView {
         });
         let confirm = self.confirm.clone().map(|confirm| {
             let card = confirm_card(
-                ConfirmIds { card: "settings-confirm", cancel: "confirm-cancel", go: "confirm-go" },
+                ConfirmIds { card: "settings-confirm", cancel: "confirm-cancel", go: "confirm-go", calm: confirm.calm },
                 &self.confirm_focus,
                 (confirm.title, confirm.body, confirm.button),
                 cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
@@ -940,7 +945,10 @@ impl Render for SettingsView {
                 cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.confirmed(cx)),
                 cx,
             );
-            sheet_keyed(card, "settings-confirm", cx)
+            sheet_keyed(card, "settings-confirm", crate::overlay::closing(cx, |this: &mut Self, _, cx| {
+                this.confirm = None;
+                cx.notify();
+            }), cx)
         });
         let folder_picker = self.folder_picker.clone().map(|picker| {
             let up = picker.folder.as_ref().and_then(|folder| folder.parent.clone().filter(|parent| *parent != folder.path)).or_else(|| picker.back.clone());
@@ -1054,7 +1062,10 @@ impl Render for SettingsView {
                         }))),
                 )
                 .into_any_element();
-            sheet_keyed(card, "settings-folder-picker", cx)
+            sheet_keyed(card, "settings-folder-picker", crate::overlay::closing(cx, |this: &mut Self, _, cx| {
+                this.folder_picker = None;
+                cx.notify();
+            }), cx)
         });
         let rename = self.rename_account.as_mut().map(|rename| {
             if std::mem::take(&mut rename.focus) {
@@ -1077,10 +1088,67 @@ impl Render for SettingsView {
                     .child(Button::new("account-rename-save", "Save").primary().disabled(blank)
                         .on_click(cx.listener(|this, _, _, cx| this.save_account_name(cx)))))
                 .into_any_element();
-            sheet_keyed(card, "account-rename", cx)
+            sheet_keyed(card, "account-rename", crate::overlay::closing(cx, |this: &mut Self, _, cx| {
+                this.rename_account = None;
+                cx.notify();
+            }), cx)
         });
-        let sign_in = self.sign_in.clone().map(|sheet_view| sheet_keyed(sheet_view.clone().into_any_element(), ("sign-in", sheet_view.entity_id().as_u64()), cx));
-        let form = self.form().cloned().map(|form| sheet_keyed(form.clone().into_any_element(), ("form", form.entity_id().as_u64()), cx));
+        let sign_in = self.sign_in.clone().map(|sheet_view| {
+            let close = sheet_view.clone();
+            sheet_keyed(sheet_view.clone().into_any_element(), ("sign-in", sheet_view.entity_id().as_u64()), move |_, cx| close.update(cx, |this, cx| this.close(cx)), cx)
+        });
+        let form = self.form().cloned().map(|form| {
+            let cancel = form.clone();
+            sheet_keyed(form.clone().into_any_element(), ("form", form.entity_id().as_u64()), move |_, cx| cancel.update(cx, |this, cx| this.cancel(cx)), cx)
+        });
+        // Why some of Kuvo 0.7's sign-ins stayed in the Keychain: each, and the box's reason.
+        let why_skipped = self.why_skipped.then(|| self.old_sign_ins.clone()).flatten().map(|said| {
+            let close = |this: &mut SettingsView, cx: &mut Context<SettingsView>| {
+                this.why_skipped = false;
+                cx.notify();
+            };
+            let rows = said.skipped.iter().enumerate().map(|(ix, skipped)| {
+                let name = match &skipped.username {
+                    Some(username) => format!("{} · {username}", skipped.site),
+                    None => skipped.site.clone(),
+                };
+                div()
+                    .py(space::S2)
+                    .when(ix > 0, |d| d.border_t_1().border_color(c.border))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(name))
+                    .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(skipped.why.clone()))
+            });
+            let count = said.skipped.len();
+            let card = div()
+                .id("settings-why-skipped")
+                .debug_selector(|| "settings-why-skipped".into())
+                .track_focus(&self.confirm_focus)
+                .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        close(this, cx);
+                    }
+                }))
+                .w(px(480.))
+                .max_w_full()
+                .p(space::S6)
+                .flex()
+                .flex_col()
+                .gap(space::S3)
+                .rounded(radius::CARD)
+                .bg(c.elevated)
+                .border_1()
+                .border_color(c.border)
+                .shadow(cx.theme().elevated_shadow())
+                .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(if count == 1 { "1 Sign-in Stayed in the Keychain".to_owned() } else { format!("{count} Sign-ins Stayed in the Keychain") }))
+                .child(div().id("settings-why-skipped-list").max_h(px(320.)).overflow_y_scroll().flex().flex_col().children(rows))
+                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Nothing was taken out of the Keychain for these. Add them by hand if you need them."))
+                .child(div().flex().justify_end().pt(space::S2).child(Button::new("settings-why-skipped-done", "Done").primary().on_click(cx.listener(move |this, _, _, cx| close(this, cx)))))
+                .into_any_element();
+            sheet_keyed(card, "settings-why-skipped", crate::overlay::closing(cx, move |this: &mut Self, _, cx| close(this, cx)), cx)
+        });
         div()
             .id("settings-page")
             .debug_selector(|| "settings-page".into())
@@ -1094,6 +1162,7 @@ impl Render for SettingsView {
             .children(sign_in)
             .children(form)
             .children(folder_picker)
+            .children(why_skipped)
     }
 }
 
@@ -1102,6 +1171,8 @@ pub(crate) struct ConfirmIds {
     pub card: &'static str,
     pub cancel: &'static str,
     pub go: &'static str,
+    /// What goes ahead destroys nothing: its button is the primary one, not red.
+    pub calm: bool,
 }
 
 /// A confirm as a box words it (its question, what it comes to, the button that goes ahead), drawn
@@ -1168,18 +1239,21 @@ pub(crate) fn confirm_card_parts(
         .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
         .child(message)
         .children(choice)
-        .child(div().flex().justify_end().gap(space::S2).pt(space::S2).child(Button::new(ids.cancel, "Cancel").on_click(cancel)).child(Button::new(ids.go, label).destructive().on_click(go)))
+        .child(div().flex().justify_end().gap(space::S2).pt(space::S2).child(Button::new(ids.cancel, "Cancel").on_click(cancel)).child({
+            let go_button = Button::new(ids.go, label);
+            if ids.calm { go_button.primary() } else { go_button.destructive() }
+        }.on_click(go)))
         .into_any_element()
 }
 
 /// A sheet over the window, on a dimmed backdrop that takes the clicks.
-pub(crate) fn sheet(content: AnyElement, cx: &App) -> AnyElement {
-    sheet_keyed(content, "sheet-content", cx)
+pub(crate) fn sheet(content: AnyElement, dismiss: impl Fn(&mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
+    sheet_keyed(content, "sheet-content", dismiss, cx)
 }
 
-fn sheet_keyed(content: AnyElement, id: impl Into<gpui::ElementId>, cx: &App) -> AnyElement {
+fn sheet_keyed(content: AnyElement, id: impl Into<gpui::ElementId>, dismiss: impl Fn(&mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
     let card = div().id((id.into(), "settings-sheet-content")).debug_selector(|| "settings-sheet-content".into()).occlude().child(content).animate_in(Direction::FromTop, true);
-    crate::overlay::sheet("settings-sheet", card, cx)
+    crate::overlay::sheet("settings-sheet", card, dismiss, cx)
 }
 
 /// A computer's page head: its name and what it is, then its tabs along the top.
@@ -1216,26 +1290,6 @@ fn computer_head(head: super::Head, computer: Option<String>, cx: &mut Context<S
                 .when(!kind.is_empty(), |d| d.child(div().debug_selector(|| "settings-computer-kind".into()).text_ui(TypeSize::Body).text_color(c.text_faint).child(format!("· {kind}")))),
         )
         .child(div().debug_selector(|| "settings-tabs".into()).flex().flex_wrap().gap(space::S1).border_b_1().border_color(c.border).children(tabs))
-        .into_any_element()
-}
-
-/// One of Keyboard's bindings as a dense line of the flat list: what it does, where, and its
-/// keys, each keystroke a cap of glyphs.
-fn keys_line(shortcut: super::rows::Shortcut, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    let super::rows::Shortcut { key, title, place, keys } = shortcut;
-    let caps = keys.into_iter().map(|keys| kuvo_ui::button::keycap(keys.into(), c.border_strong, c.text_muted));
-    div()
-        .debug_selector(move || key)
-        .h(px(32.))
-        .flex()
-        .items_center()
-        .gap(space::S3)
-        .border_b_1()
-        .border_color(c.border)
-        .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).text_color(c.text).child(title))
-        .child(div().w(px(200.)).flex_none().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(place))
-        .child(div().w(px(140.)).flex_none().flex().justify_end().gap(space::S1).children(caps))
         .into_any_element()
 }
 

@@ -248,6 +248,12 @@ http.createServer((req, res) => {
       const agents = await box.ask("GET", "kuvo/sign-in/accounts?agents=1");
       assert.equal(agents.status, 200, agents.text);
       assert.ok(!opencodePid(box.home), "Reading only coding-agent accounts must not start OpenCode");
+      // How-to help uses the passive account read: no model-cache guesses or engine start.
+      const helpAccounts = await box.ask("GET", "kuvo/accounts/catalog?passive=1");
+      assert.equal(helpAccounts.status, 200, helpAccounts.text);
+      assert.equal(helpAccounts.json.engineDown?.reason, "notRunning", helpAccounts.text);
+      assert.deepEqual(helpAccounts.json.engine, []);
+      assert.ok(!opencodePid(box.home), "A help question must not start OpenCode");
     }
     const catalogOf = box => until(async () => {
       const reply = await box.ask("GET", "kuvo/accounts/catalog");

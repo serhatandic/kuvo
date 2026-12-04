@@ -254,7 +254,7 @@ prune() {
 }
 
 build() {
-    [ -d "$FEED_DIR" ] && has_key || die "no private feed here yet: scripts/private-feed.sh setup first."
+    [ -d "$FEED_DIR" ] || die "no private feed here yet: scripts/private-feed.sh setup first."
     lock="$ROOT/build.lock"
     /usr/bin/shlock -f "$lock" -p "$$" || die "another build of this private feed is running."
     work=""
@@ -305,6 +305,20 @@ process.stdout.write(version);
         die "$VERSION carries no Rust release: every computer taking it would go back to the TypeScript box. Put its programs in $RUST_RELEASES/$VERSION/programs (rust-program-<target>/…) and the TypeScript bridge in $RUST_RELEASES/$VERSION/bridge, or give RUST_PROGRAMS and TYPESCRIPT_BRIDGE. Nothing was built."
     fi
 
+    # The box sends the crash event, not the desktop. Check the stamps of the prebuilt boxes
+    # before signing or publishing. A staged release may have been built from an earlier commit.
+    app_commit=$(git rev-parse HEAD)
+    if [ -n "${RUST_PROGRAMS:-}" ]; then
+        box_commit="$app_commit"
+        built_from="$(dirname "$RUST_PROGRAMS")/built-from"
+        if [ -f "$built_from" ]; then
+            box_commit=$(sed -n '1s/^commit //p' "$built_from")
+        fi
+        ./scripts/rust-release.sh check-stamp "$RUST_PROGRAMS" "$box_commit" ||
+            die "the Rust release has missing or incorrect commit stamps: build it with scripts/rust-release.sh."
+    fi
+
+    has_key || die "no private feed here yet: scripts/private-feed.sh setup first."
     mkdir -p "$BUILD_HOME"
     work=$(mktemp -d "$BUILD_HOME/.private-feed.XXXXXXXX")
     mkdir "$work/tmp"
@@ -316,7 +330,7 @@ process.stdout.write(version);
     # the bridge, which is signed with it. (The dry run's, from its own keychain.)
     BOX_KEY="$(box_key)" || BOX_KEY=""
     case "$BOX_KEY" in *"PRIVATE KEY"*) ;; *) die "the box releases' key (\"$BOX_KEY_SERVICE\") isn't in the keychain, or couldn't be read." ;; esac
-    KUVO_BOX_SIGNING_KEY="$BOX_KEY" PRIVATE_FEED=1 KUVO_BOX_SPREADS=1 SIGN_IDENTITY="$IDENTITY" APP_ID="$APP_ID" VERSION="$VERSION" OUT="$work/build" FEED_URL="$url" \
+    GITHUB_SHA="$app_commit" KUVO_BOX_SIGNING_KEY="$BOX_KEY" PRIVATE_FEED=1 KUVO_BOX_SPREADS=1 SIGN_IDENTITY="$IDENTITY" APP_ID="$APP_ID" VERSION="$VERSION" OUT="$work/build" FEED_URL="$url" \
         UPDATE_PUBLIC_KEY="$PUBLIC" BOX_URL="$base/box-$VERSION.tar.gz" RUST_PROGRAMS="${RUST_PROGRAMS:-}" TYPESCRIPT_BRIDGE="${TYPESCRIPT_BRIDGE:-}" \
         ./scripts/build-desktop-app.sh
     BOX_KEY=""
@@ -449,7 +463,8 @@ dry_run() {
     # run never starts a box; the Mac's is an Apple silicon program, as the app's check asks), and
     # the TypeScript bridge, a release signed with the box releases' key and shared.
     mkdir "$test_dir/stand-in"
-    printf 'int main(void) { return 0; }\n' >"$test_dir/stand-in/main.c"
+    stamp=$(git rev-parse --short=12 HEAD)
+    printf 'static volatile char stamp[] = "%s"; int main(void) { return stamp[0] == 0; }\n' "$stamp" >"$test_dir/stand-in/main.c"
     cc -arch arm64 -o "$test_dir/stand-in/kuvo-box" "$test_dir/stand-in/main.c"
     BRIDGE=9.0.0-beta.0
     ./scripts/build-built.sh >/dev/null
@@ -460,7 +475,7 @@ dry_run() {
         for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm; do
             mkdir -p "$prepared/programs/rust-program-$target"
             case "$target" in
-                *-windows-*) for name in kuvo-box.exe kuvo-starter.exe libunwind.dll; do printf 'stand-in %s\n' "$name" >"$prepared/programs/rust-program-$target/$name"; done ;;
+                *-windows-*) for name in kuvo-box.exe kuvo-starter.exe libunwind.dll; do printf 'stand-in %s %s\n' "$name" "$stamp" >"$prepared/programs/rust-program-$target/$name"; done ;;
                 *) cp "$test_dir/stand-in/kuvo-box" "$prepared/programs/rust-program-$target/kuvo-box" ;;
             esac
         done

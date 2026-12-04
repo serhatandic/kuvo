@@ -411,7 +411,13 @@ impl TextField {
     /// Set as a title: the page's title size, in the medium weight (what names a thing being
     /// written, over the body under it).
     pub fn title(mut self) -> Self {
-        self.kind = FieldType { size: crate::theme::TypeSize::Title, weight: Some(crate::theme::MEDIUM) };
+        self.kind = FieldType { size: crate::theme::TypeSize::Title, weight: Some(crate::theme::MEDIUM), mono: false };
+        self
+    }
+
+    /// Set in the monospaced face, for what's read character by character (a key, a code).
+    pub fn mono(mut self) -> Self {
+        self.kind.mono = true;
         self
     }
 

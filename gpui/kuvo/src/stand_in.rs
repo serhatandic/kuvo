@@ -21,6 +21,7 @@ pub mod areas;
 mod bell;
 pub mod bots;
 pub mod browser;
+pub mod cloud;
 pub mod first_run;
 pub mod permissions;
 pub mod git;
@@ -1096,6 +1097,43 @@ impl StandIn {
         self.state().areas.computers_alone = true;
     }
 
+    /// The setup's account (#5112), as the box holds it.
+    pub fn cloud(&self, cloud: cloud::Cloud) {
+        self.state().areas.cloud = Some(cloud);
+    }
+
+    /// The setup's account as it is now (what a test asked of it).
+    pub fn cloud_now(&self) -> Option<cloud::Cloud> {
+        self.state().areas.cloud.clone()
+    }
+
+    /// The sandbox `name` joined: it's ready, listed under the key it joined as.
+    pub fn sandbox_joins(&self, name: &str) {
+        if let Some(sandbox) = self.state().areas.cloud.as_mut().and_then(|cloud| cloud.sandboxes.iter_mut().find(|sandbox| sandbox.name == name)) {
+            sandbox.state = "ready";
+            sandbox.key = Some(format!("key_sb_{name}"));
+        }
+    }
+
+    /// Signed in from another of your computers.
+    pub fn signed_in_elsewhere(&self) {
+        if let Some(cloud) = self.state().areas.cloud.as_mut() {
+            cloud.signed_in = true;
+        }
+    }
+
+    /// Every checkout reads as `state` from now on (`pending`, `paid`, `declined`…).
+    pub fn checkout_becomes(&self, state: &'static str) {
+        if let Some(cloud) = self.state().areas.cloud.as_mut() {
+            cloud.checkout = state;
+        }
+    }
+
+    /// The setup's one update, as the box says it with your computers.
+    pub fn setup_update(&self, update: Value) {
+        self.state().areas.setup_update = Some(update);
+    }
+
     /// `more` machines listed after the sample's (a long list).
     pub fn more_computers(&self, more: usize) {
         self.state().areas.more_computers = more;
@@ -1567,6 +1605,16 @@ impl StandIn {
     /// height, scrollX, scrollY}`) of `jpeg`.
     pub fn browser_frame(&self, params: Value, jpeg: &[u8]) {
         self.state().browser.say(browser::picture(&params, jpeg));
+    }
+
+    /// Its open browser socket says `method` with `params` (a password prompt, say).
+    pub fn browser_says(&self, method: &str, params: Value) {
+        self.state().browser.say(browser::fact(method, &params));
+    }
+
+    /// Its browser refuses a password prompt's answer with `why` (or answers it again).
+    pub fn browser_refuses_prompts(&self, why: Option<&str>) {
+        self.state().browser.refuses_prompts = why.map(str::to_owned);
     }
 
     /// Each command the app sent its browser, in order, as JSON.
@@ -2391,8 +2439,13 @@ impl State {
     /// A conversation's outputs, as `kuvo/setup/outputs` lists them.
     fn outputs_of(&self, session: &str, pictures: bool, before: Option<&str>) -> Value {
         let mut artifacts = self.outputs.get(session).cloned().unwrap_or_default();
+        let is_picture = |a: &Value| a["kind"] == "image" || a["name"].as_str().is_some_and(crate::image_viewer::is_image_path);
+        // (A box that pages says how many match in all, and how many are pictures, before it
+        // pages: `total`, `imageTotal`; one that doesn't says neither.)
+        let images = artifacts.iter().filter(|a| is_picture(a)).count();
+        let total = if pictures { images } else { artifacts.len() };
         if pictures {
-            artifacts.retain(|a| a["kind"] == "image" || a["name"].as_str().is_some_and(crate::image_viewer::is_image_path));
+            artifacts.retain(|a| is_picture(a));
         }
         let next = if self.output_kind_filter {
             let start = before.and_then(|offset| offset.parse::<usize>().ok()).unwrap_or(0).min(artifacts.len());
@@ -2403,6 +2456,10 @@ impl State {
             } else { None }
         } else { None };
         let mut page = json!({ "artifacts": artifacts, "next": next });
+        if self.output_kind_filter {
+            page["total"] = json!(total);
+            page["imageTotal"] = json!(images);
+        }
         if let Some(computers) = self.output_computers.get(session) {
             page["computers"] = computers.clone();
         }
@@ -2996,7 +3053,8 @@ impl StandIn {
         let added = areas::adding(&mut state.areas, method, route, &request.body.clone().unwrap_or(Value::Null));
         let body = request.body.clone().unwrap_or(Value::Null);
         let setup = areas::setup(&mut state.areas, method, route, &body);
-        if let Some(((status, value), changed)) = setup.or(added).or_else(|| areas::manage(&mut state.areas, method, route, &body)) {
+        let account = state.areas.cloud.as_mut().and_then(|cloud| cloud.answer(method, route, &body));
+        if let Some(((status, value), changed)) = setup.or(added).or(account).or_else(|| areas::manage(&mut state.areas, method, route, &body)) {
             // Those following your computers hear the list as it is now.
             if changed && let Some((_, now)) = state.area("GET", "kuvo/computers") {
                 let line = now.to_string();
@@ -3238,6 +3296,7 @@ impl StandIn {
                 if !state.before_update_here { features.push("computers.update.here"); }
                 if !state.before_previews { features.push(kuvo_box::attachments::PREVIEW_FEATURE); }
                 if state.areas.fleet.is_some() { features.push(crate::fleet::FEATURE); }
+                if state.areas.cloud.is_some() { features.push(kuvo_box::plans::FEATURE); }
                 // (A machine's box shows its browser live; a Mac's has none of its own.)
                 if state.elsewhere { features.push(kuvo_box::browser_view::FEATURE); }
                 if state.delivery_enabled { features.push(kuvo_box::queue::DELIVERY_FEATURE); }
@@ -3247,6 +3306,7 @@ impl StandIn {
                 if state.bell.rows.is_some() { features.push(kuvo_box::notices::RETAINED); }
                 features.push(crate::insights::SUMMARY);
                 features.push(kuvo_box::bots::MAKE_JOB);
+                if state.settings.vault.on { features.push(kuvo_box::vault::SSH_KEY_CHECK); }
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));
                 if state.older { features.clear(); }
                 // (As a box says it of itself, by the list the app draws.)

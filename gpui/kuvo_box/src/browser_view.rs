@@ -163,10 +163,45 @@ pub enum ViewMessage {
     PanelTabs(Vec<String>),
     /// A typed address names another app's scheme (`mailto:`): a client asks before opening it.
     External { target_id: String, url: String },
+    /// One of your own password prompts for the page you're viewing (`vault.browser-password-prompts`).
+    Prompt(PasswordPrompt),
+    /// That prompt is gone (answered, dismissed, expired, or its page changed).
+    PromptClosed { target_id: String, id: String },
     /// Anything else it says (its hello, agents' status, a dialog, the pointer), as it said it.
     Other { method: String, params: Value },
     /// The socket ended, and why where that was said.
     Ended(Option<String>),
+}
+
+/// A saved sign-in a use prompt offers: its name and username, never its value.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OfferedSignIn {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub username: Option<String>,
+    /// Its change stamp, sent back with the choice.
+    pub changed: Value,
+}
+
+/// What a password prompt asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptAsks {
+    /// "Use a saved password?": these sign-ins, saved for the site.
+    Use(Vec<OfferedSignIn>),
+    /// "Save this password?": the username typed (never the password), and the computer the
+    /// browser runs on, where the box names it.
+    Save { username: Option<String>, computer: Option<String> },
+}
+
+/// One of your own password prompts (`Kuvo.passwordOffer`, `Kuvo.passwordSaveOffer`): the page
+/// it's for, its one-time id, the site, and what it asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasswordPrompt {
+    pub target_id: String,
+    pub id: String,
+    pub site: String,
+    pub asks: PromptAsks,
 }
 
 /// A binary message's picture: four bytes of big-endian header length, that many bytes of
@@ -223,9 +258,28 @@ fn read_message(message: Value) -> Vec<ViewMessage> {
             (Some(target_id), Some(url)) => Some(ViewMessage::External { target_id: target_id.to_owned(), url: url.to_owned() }),
             _ => None,
         },
+        "Kuvo.passwordOffer" | "Kuvo.passwordSaveOffer" => prompt(method, &params).map(ViewMessage::Prompt),
+        "Kuvo.passwordPromptClosed" => match (params.get("targetId").and_then(Value::as_str), params.get("id").and_then(Value::as_str)) {
+            (Some(target_id), Some(id)) => Some(ViewMessage::PromptClosed { target_id: target_id.to_owned(), id: id.to_owned() }),
+            _ => None,
+        },
         _ => None,
     };
     vec![read.unwrap_or_else(|| ViewMessage::Other { method: method.to_owned(), params })]
+}
+
+fn prompt(method: &str, params: &Value) -> Option<PasswordPrompt> {
+    let word = |name: &str| params.get(name).and_then(Value::as_str).map(str::to_owned);
+    let asks = if method == "Kuvo.passwordOffer" {
+        let items: Vec<OfferedSignIn> = serde_json::from_value(params.get("items")?.clone()).ok()?;
+        if items.is_empty() {
+            return None;
+        }
+        PromptAsks::Use(items)
+    } else {
+        PromptAsks::Save { username: word("username").filter(|name| !name.is_empty()), computer: word("computer").filter(|name| !name.is_empty()) }
+    };
+    Some(PasswordPrompt { target_id: word("targetId")?, id: word("id")?, site: word("site")?, asks })
 }
 
 // MARK: What's sent
@@ -247,6 +301,13 @@ pub enum Command {
     FrameDropped { frame_id: u64, reason: Dropped },
     Go { target_id: String, go: Go },
     Input { target_id: String, input: Input },
+    /// Fills the offered sign-in into the still-current form (it isn't submitted).
+    PasswordUse { target_id: String, prompt_id: String, item_id: String, changed: Value },
+    /// Saves what was typed into the vault (sending this is consent): a name where one's given,
+    /// and kept only on the browser's computer with `only_here`.
+    PasswordSave { target_id: String, prompt_id: String, name: Option<String>, only_here: bool },
+    /// Closes the prompt, filling and saving nothing.
+    PasswordDismiss { target_id: String, prompt_id: String },
 }
 
 /// Why a picture wasn't drawn.
@@ -403,6 +464,18 @@ impl Command {
                 ("Kuvo.go", params)
             }
             Command::Input { target_id, input } => ("Kuvo.input", input_params(target_id, input)),
+            Command::PasswordUse { target_id, prompt_id, item_id, changed } => ("Kuvo.passwordUse", json!({ "targetId": target_id, "promptId": prompt_id, "itemId": item_id, "changed": changed })),
+            Command::PasswordSave { target_id, prompt_id, name, only_here } => {
+                let mut params = json!({ "targetId": target_id, "promptId": prompt_id });
+                if let Some(name) = name {
+                    params["name"] = json!(name);
+                }
+                if *only_here {
+                    params["onlyHere"] = json!(true);
+                }
+                ("Kuvo.passwordSave", params)
+            }
+            Command::PasswordDismiss { target_id, prompt_id } => ("Kuvo.passwordDismiss", json!({ "targetId": target_id, "promptId": prompt_id })),
         };
         let mut message = json!({ "method": method, "params": params });
         if let Some(id) = id {
@@ -649,5 +722,26 @@ mod tests {
         assert!(matches!(BrowserViewError::from(plain), BrowserViewError::Refused(_)));
         assert!(matches!(BrowserViewError::from(Error::BadAnswer("The answer came without its head.".into())), BrowserViewError::Refused(_)));
         assert!(matches!(BrowserViewError::from(Error::NeedsUpdating { missing: vec!["browser.view".into()] }), BrowserViewError::Refused(_)));
+    }
+
+    /// Your own password prompts are read for the page they're for, and answered with its id and
+    /// the sign-in's change stamp; no password goes either way.
+    #[test]
+    fn password_prompts_are_read_and_answered_without_a_password() {
+        let said = read_text(concat!(
+            r#"{"method":"Kuvo.passwordOffer","params":{"targetId":"P","id":"o1","site":"github.com","items":[{"id":"v_1","name":"GitHub","username":"octo","changed":"c7"}]}}"#, "\n",
+            r#"{"method":"Kuvo.passwordSaveOffer","params":{"targetId":"P","id":"s1","site":"linear.app","username":"sam@example.com","computer":"devbox"}}"#, "\n",
+            r#"{"method":"Kuvo.passwordPromptClosed","params":{"targetId":"P","id":"o1"}}"#
+        ).as_bytes());
+        let ViewMessage::Prompt(offer) = &said[0] else { panic!("{:?}", said[0]) };
+        let PromptAsks::Use(items) = &offer.asks else { panic!("not a use offer") };
+        assert_eq!((offer.site.as_str(), items[0].name.as_str(), items[0].username.as_deref()), ("github.com", "GitHub", Some("octo")));
+        assert!(matches!(&said[1], ViewMessage::Prompt(PasswordPrompt { asks: PromptAsks::Save { computer: Some(computer), .. }, .. }) if computer == "devbox"));
+        assert_eq!(said[2], ViewMessage::PromptClosed { target_id: "P".into(), id: "o1".into() });
+        let used = Command::PasswordUse { target_id: "P".into(), prompt_id: "o1".into(), item_id: "v_1".into(), changed: json!("c7") }.message(Some(3));
+        assert_eq!(used, json!({ "id": 3, "method": "Kuvo.passwordUse", "params": { "targetId": "P", "promptId": "o1", "itemId": "v_1", "changed": "c7" } }));
+        let saved = Command::PasswordSave { target_id: "P".into(), prompt_id: "s1".into(), name: None, only_here: true }.message(Some(4));
+        assert_eq!(saved["params"], json!({ "targetId": "P", "promptId": "s1", "onlyHere": true }));
+        assert_eq!(Command::PasswordDismiss { target_id: "P".into(), prompt_id: "s1".into() }.message(None)["method"], json!("Kuvo.passwordDismiss"));
     }
 }

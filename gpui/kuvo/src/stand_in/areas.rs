@@ -12,6 +12,10 @@ use super::{DAY, HOUR, MINUTE};
 pub struct Areas {
     /// A first run: no bots, chats, other computers or accounts.
     pub empty: bool,
+    /// The setup's account (#5112), where the box holds one (`account.plans`).
+    pub cloud: Option<super::cloud::Cloud>,
+    /// The setup's one update, as the box says it with your computers (`setupUpdate`).
+    pub setup_update: Option<Value>,
     pub usage: UsageSample,
     /// What Insights answers, where a test or shot chose.
     pub insights: Option<super::insights::Sample>,
@@ -243,7 +247,16 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
     }
     let answer = match route {
         "kuvo/computers" => {
-            let mut list = json!({ "computers": listed(areas) });
+            let mut list = json!({ "computers": said_more(listed(areas), areas, now) });
+            list["mainComputer"] = json!(areas.roles.as_ref().map_or("key_stand_in", |roles| roles.primary.as_str()));
+            if let Some(update) = &areas.setup_update {
+                list["setupUpdate"] = update.clone();
+            }
+            // (The offer, where nothing's rented and work waits on a computer that's away.)
+            let computers = list["computers"].as_array().cloned().unwrap_or_default();
+            let rented = computers.iter().any(|computer| computer.get("sandbox").is_some());
+            let waits = computers.iter().any(|computer| computer["reach"] == json!("away") && computer["atWork"].as_array().is_some_and(|work| !work.is_empty()));
+            list["offerSandbox"] = json!(areas.cloud.is_some() && !rented && waits);
             if let Some(summary) = &areas.fleet {
                 list["fleetUpdate"] = summary.clone();
             }
@@ -652,6 +665,57 @@ fn listed(areas: &Areas) -> Vec<Value> {
             computer
         })
         .collect()
+}
+
+/// What a box from #5368 says beside each computer: its system as a word, when an away one was last
+/// heard from, what's at work as rows that open (and what waits for one that's away), and the
+/// rented sandboxes among them.
+fn said_more(mut computers: Vec<Value>, areas: &Areas, now: f64) -> Vec<Value> {
+    let minute = 60_000.;
+    for computer in &mut computers {
+        let system = computer["system"].as_str().unwrap_or_default();
+        computer["systemType"] = json!(if computer["kind"] == json!("mac") || system.starts_with("macOS") { "mac" } else if system.starts_with("Windows") { "windows" } else if system.is_empty() { "unknown" } else { "linux" });
+        let away = computer["reach"] == json!("away");
+        if away {
+            computer["lastSeen"] = json!(now - 180. * minute);
+        }
+        let agents = ["Claude Code", "Codex"];
+        let rows: Vec<Value> = computer["atWork"].as_array().cloned().unwrap_or_default().into_iter().enumerate().map(|(ix, mut work)| {
+            if work.get("agent").is_none() {
+                work["agent"] = json!(agents[ix % agents.len()]);
+            }
+            if work.get("since").is_none() {
+                work["since"] = json!(now - (4. + 8. * ix as f64) * minute);
+            }
+            work
+        }).collect();
+        computer["atWork"] = json!(rows);
+        // A Mac that's away keeps the work that waits for it.
+        if away && computer["key"] == json!("key_studio") {
+            computer["atWork"] = json!([{ "id": "ses_scout", "title": "Watches CI", "bot": "Scout", "agent": "Claude Code", "since": now - 120. * minute, "waiting": true }]);
+        }
+    }
+    let Some(cloud) = &areas.cloud else { return computers };
+    for (key, rental) in cloud.computers() {
+        match key.as_ref().and_then(|key| computers.iter_mut().find(|computer| computer["key"] == json!(key))) {
+            Some(computer) => computer["sandbox"] = rental,
+            None => {
+                let name = rental["name"].as_str().unwrap_or("Sandbox").to_owned();
+                let joined = key.is_some();
+                let mut row = json!({ "key": key.unwrap_or_else(|| format!("sandbox:{}", rental["id"].as_str().unwrap_or_default())), "name": name, "kind": "machine", "systemType": "linux",
+                    "reach": if joined { "connected" } else { "connecting" }, "title": if joined { "Connected" } else { "Connecting" }, "via": "relay", "working": if joined { 2 } else { 0 }, "limits": [], "actions": [],
+                    "system": "Ubuntu 24.04.1 LTS", "features": kuvo_box::gate::REQUIRED, "reachTitles": reach_titles() });
+                if joined {
+                    row["atWork"] = json!([{ "id": "ses_sb_1", "title": "Nightly dependency updates", "agent": "Claude Code", "since": now - 35. * minute }, { "id": "ses_sb_2", "title": "Check the API against the new schema", "agent": "Codex", "since": now - 60. * minute }]);
+                } else {
+                    row["atWork"] = json!([]);
+                }
+                row["sandbox"] = rental;
+                computers.push(row);
+            }
+        }
+    }
+    computers
 }
 
 /// Your computers, the stand-in itself first: a machine at work, a Mac that's away, a Mac on an

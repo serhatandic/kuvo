@@ -749,6 +749,23 @@ fn activity_more_images_and_docs_filter_to_their_kind_and_images_open_stage_view
     assert!(!shown(cx, "picture-viewer"));
 }
 
+/// #5510: the Activity panel never headlines "Last known activity", live or when a read of what
+/// runs fails (the box away for a moment): its sections stay as they were, with no line over them.
+#[gpui::test]
+fn the_activity_panel_has_no_last_known_activity_line(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "bot-bot_mira");
+    click(cx, "conversation-activity-button");
+    assert!(!shown(cx, "activity-last-known"), "live");
+    stand_in.set_down(true);
+    let bars = workspace.read_with(cx, |workspace, cx| workspace.bot_chat().unwrap().1.read(cx).bars().clone());
+    bars.update(cx, |bars, cx| bars.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "activity-last-known"), "with its box away");
+}
+
 #[gpui::test]
 fn activity_wakes_renders_distinct_wakeups_and_watches_subgroups(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -768,6 +785,14 @@ fn activity_wakes_renders_distinct_wakeups_and_watches_subgroups(cx: &mut TestAp
     assert!(shown(cx, "activity-wake-ups"));
     assert!(shown(cx, "wake-group-wakeups") && shown(cx, "wake-wk_1"));
     assert!(shown(cx, "wake-group-watches") && shown(cx, "watch-ci"));
+    // #5504: no icon before a group's title, so a group's title and its rows' words start at the
+    // same left edge (the rows' own padding), not a column further in.
+    let (title, words) = (cx.debug_bounds("wake-group-wakeups-title").unwrap(), cx.debug_bounds("wake-wk_1-words").unwrap());
+    let (watches, watch_words) = (cx.debug_bounds("wake-group-watches-title").unwrap(), cx.debug_bounds("watch-ci-words").unwrap());
+    assert_eq!(title.left(), words.left(), "wake-ups: header and row on one edge");
+    assert_eq!(watches.left(), watch_words.left(), "watches: header and row on one edge");
+    let row = cx.debug_bounds("wake-wk_1").unwrap();
+    assert!(words.left() - row.left() <= px(12.), "the row's words start at its padding, no icon column: {row:?} / {words:?}");
 }
 
 #[gpui::test]
@@ -1340,4 +1365,55 @@ fn activity_fills_its_picture_row_when_the_mixed_page_has_no_pictures(cx: &mut T
     click(cx, "activity-see-all-outputs");
     click(cx, "activity-outputs-tab-images");
     assert!(shown(cx, "activity-output-pic_4"));
+}
+
+/// #5505: Outputs says how many there are in all, as its box counts them (not the page it read, which
+/// stops at 200), and the last of its pictures says how many more there are; View all follows its
+/// pages. An older box that gives no count gets no number, never the page's length.
+#[gpui::test]
+fn outputs_say_how_many_there_are_in_all_and_how_many_more_pictures(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.enable_output_kind_filter();
+    for i in 0..300 {
+        stand_in.add_output("ses_signup", json!({
+            "id": format!("doc_{i}"), "name": format!("doc-{i}.md"),
+            "path": format!("/tmp/doc-{i}.md"), "kind": "document", "type": "text/markdown", "latest": {"n":1}
+        }), b"notes");
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(4, 4, image::Rgb([10, 122, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    for i in 0..9 {
+        stand_in.add_output("ses_signup", json!({
+            "id": format!("pic_{i}"), "name": format!("pic-{i}.png"),
+            "path": format!("/tmp/pic-{i}.png"), "kind": "image", "type": "image/png", "latest": {"n":1}
+        }), png.get_ref());
+    }
+    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-outputs-count-309"), "the true total, not the 200 of a page");
+    let strip = bounds(cx, "activity-media-strip").expect("its pictures");
+    let tiles = (0..9).filter(|i| bounds(cx, &format!("activity-output-pic_{i}")).is_some_and(|tile| tile.right() <= strip.right() + px(0.5))).count();
+    assert!(tiles >= 3, "{tiles}");
+    assert!(shown(cx, &format!("activity-pictures-more-{}", 9 - tiles)), "the rest of the nine, on the last of the {tiles}");
+    // It opens all of them, and the next page is followed from there.
+    click(cx, &format!("activity-output-pic_{}", tiles - 1));
+    assert!(shown(cx, "activity-all-outputs") && shown(cx, "activity-outputs-tab-images"), "the last tile opens View all");
+}
+
+#[gpui::test]
+fn an_older_box_with_no_count_says_no_number_and_no_more(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(4, 4, image::Rgb([10, 122, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    for i in 0..9 {
+        stand_in.add_output("ses_signup", json!({
+            "id": format!("pic_{i}"), "name": format!("pic-{i}.png"),
+            "path": format!("/tmp/pic-{i}.png"), "kind": "image", "type": "image/png", "latest": {"n":1}
+        }), png.get_ref());
+    }
+    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-media-strip"));
+    assert!(!(0..400).any(|n| shown(cx, &format!("activity-outputs-count-{n}"))), "no number the box didn't say");
+    assert!(!(0..20).any(|n| shown(cx, &format!("activity-pictures-more-{n}"))), "no more it didn't count");
 }

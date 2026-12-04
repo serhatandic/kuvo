@@ -123,6 +123,7 @@ test("one CLI read covers several sessions, and a pushed branch's PR changes on 
   assert.equal(offShape("GET","kuvo/sessions/list",list),null);
   assert.deepEqual(draft.checks, {state:"pending",passed:1,failed:0,pending:2,pendingNames:["build","lint"]});
   assert.equal(draft.reviewDecision, "review_required");
+  assert.deepEqual(draft.display,{state:"draft",words:"Draft",also:["Checks running"]});
   assert.equal(draft.baseBranch,"main");
   assert.equal(draft.approvalCount,0);
   assert.equal(draft.reviewer,undefined);
@@ -140,6 +141,7 @@ test("one CLI read covers several sessions, and a pushed branch's PR changes on 
   push(here, first, "feature");
   const failing = await pull("open");
   assert.equal(failing.reviewDecision,"changes_requested");
+  assert.deepEqual(failing.display,{state:"conflicts",words:"Conflicts with main",also:["2 of 3 checks failing","Changes requested by bob"]});
   assert.equal(failing.mergeable,false);
   assert.equal(failing.reviewer,"bob");
   assert.equal(failing.approvalCount,1);
@@ -151,6 +153,7 @@ test("one CLI read covers several sessions, and a pushed branch's PR changes on 
     return fact?.reviewDecision === "approved" && fact;
   }, "Approval not refreshed",15000);
   assert.equal(approved.mergeable,true);
+  assert.deepEqual(approved.display,{state:"approved",words:"Ready to merge",also:[]});
   assert.equal(approved.reviewer,"bob");
   assert.equal(approved.approvalCount,3);
   assert.equal(approved.headSha,"new-head");
@@ -159,6 +162,7 @@ test("one CLI read covers several sessions, and a pushed branch's PR changes on 
   push(here, first, "feature");
   const merged = await pull("merged");
   assert.equal(merged.number,17);
+  assert.deepEqual(merged.display,{state:"merged",words:"Merged",also:[]});
   assert.equal(merged.baseBranch,"main");
   assert.equal(merged.reviewer,"bob");
   assert.equal(merged.approvalCount,3);

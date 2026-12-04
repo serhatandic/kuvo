@@ -13,18 +13,11 @@ use kuvo_box::setup::{SetupLeadershipReply, SetupOffer, SetupView};
 use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
     button::{Button, ButtonSize},
-    small::{Chip, ChipTone},
     text_field::{TextField, TextFieldEvent},
     theme::{radius, space},
 };
 
-use super::{ComputersEvent, ComputersView, Item, Tone, card_row, standing, tile};
-
-/// What a computer is in your setup, where it's more than a member.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Role {
-    Main,
-}
+use super::{ComputersEvent, ComputersView, Tone, standing, tile};
 
 /// A sheet over the page.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,9 +30,6 @@ pub enum Sheet {
     RemoveLast { key: String },
 }
 
-/// A row under Role in This Setup: its key, title, chip, words and its one way on.
-type RoleRow = (String, String, Option<Role>, String, Option<(String, Sheet)>);
-
 /// One computer a leadership sheet offers.
 struct Candidate {
     key: String,
@@ -50,16 +40,6 @@ struct Candidate {
 /// What a computer's Kuvo answers (`features`): none where it didn't say.
 fn has(computer: &Computer, feature: &str) -> bool {
     computer.features.as_ref().is_some_and(|features| features.iter().any(|has| has == feature))
-}
-
-/// A role's chip, as rows and heads draw it.
-pub fn chip(role: Role, id: &str) -> AnyElement {
-    let id = SharedString::from(format!("role-{id}"));
-    let selector = format!("role-chip-{}", match role { Role::Main => "main" });
-    let chip = match role {
-        Role::Main => Chip::new(id, "Main computer").tone(ChipTone::Accent).icon(IconName::StarFilled),
-    };
-    div().debug_selector(move || selector).flex_none().child(chip).into_any_element()
 }
 
 /// The words a removal comes to, as the box said how it stands: a title, more where there's more,
@@ -111,15 +91,6 @@ impl ComputersView {
         self.setup.as_ref().filter(|setup| setup.is_set_up() && setup.computers.len() > 1)
     }
 
-    /// What `key` is in your setup.
-    pub(super) fn role_of(&self, key: &str) -> Option<Role> {
-        let setup = self.led()?;
-        if key.is_empty() {
-            return None;
-        }
-        (setup.primary_key() == Some(key)).then_some(Role::Main)
-    }
-
     /// A computer of yours by key, as the list has it (the one this window shows, named as it is).
     fn listed(&self, key: &str) -> Option<Computer> {
         let this = self.this();
@@ -155,38 +126,15 @@ impl ComputersView {
         has(&self.this(), "setup.handover") && !self.candidates().is_empty()
     }
 
-    /// Who leads your setup, over all your computers.
-    pub(super) fn roles_item(&self, yours: &[Computer]) -> Option<Item> {
-        let setup = self.led()?;
-        let primary = setup.primary_key()?;
-        let name = |key: &str| yours.iter().find(|computer| computer.key == key).map(|computer| computer.name.clone()).unwrap_or_else(|| self.setup_name(key));
-        Some(Item::Roles { main: name(primary), warning: setup.leadership_warning.clone(), change_main: self.leads() })
+    /// What the box says where your main computer can't do its part now.
+    pub(super) fn leadership_warning(&self) -> Option<String> {
+        self.led()?.leadership_warning.clone()
     }
 
-    /// A computer's row under Role in This Setup: whether it's the main computer, or can be made it.
-    pub(super) fn role_items(&self, computer: &Computer) -> Vec<Item> {
-        let Some(setup) = self.led() else { return Vec::new() };
-        let Some(primary) = setup.primary_key() else { return Vec::new() };
-        if setup.member(&computer.key).is_none() {
-            return Vec::new();
-        }
-        let name = &computer.name;
-        let main = self.setup_name(primary);
-        let is_main = primary == computer.key;
-        let mut rows: Vec<RoleRow> = Vec::new();
-        let hands = self.leads();
-        if is_main {
-            rows.push(("role-main".into(), "Main computer".into(), None, format!("{name} approves devices, manages membership, and coordinates updates."), hands.then(|| ("Change…".to_owned(), Sheet::Lead { picked: None }))));
-        } else if hands && self.candidates().iter().any(|candidate| candidate.key == computer.key) {
-            rows.push(("role-main".into(), "Main computer".into(), None, format!("{main} is currently the main computer. Hand over to make {name} main."), Some(("Make Main Computer…".to_owned(), Sheet::Lead { picked: Some(computer.key.clone()) }))));
-        }
-        if rows.is_empty() {
-            return Vec::new();
-        }
-        let count = rows.len();
-        let mut items = vec![Item::Group("Role in this setup".into())];
-        items.extend(rows.into_iter().enumerate().map(|(ix, (key, title, chip, words, button))| Item::Role { key, title, chip, words, button, first: ix == 0, last: ix + 1 == count }));
-        items
+    /// Whether `key` can be made the main computer from here: the box this window shows hands the
+    /// role over (`setup.handover`), and it's one it can hand it to.
+    pub(super) fn can_be_main(&self, key: &str) -> bool {
+        self.leads() && self.candidates().iter().any(|candidate| candidate.key == key)
     }
 
     // MARK: Renaming
@@ -395,7 +343,12 @@ impl ComputersView {
                 }
             }))
             .into_any_element();
-        Some(crate::settings::page::sheet(card, cx))
+        let dismiss = crate::overlay::closing(cx, |this: &mut Self, _, cx| {
+            if this.sheet_busy.is_none() {
+                this.close_sheet(cx);
+            }
+        });
+        Some(crate::settings::page::sheet(card, dismiss, cx))
     }
 
     fn sheet_frame(&self, width: f32, cx: &Context<Self>) -> gpui::Div {
@@ -626,13 +579,10 @@ impl ComputersView {
 
     // MARK: Drawing on the page
 
-    /// A computer's page head: its tile, its name (or the field editing it) with its role, and how
-    /// it stands.
-    pub(super) fn head(&mut self, computer: &Computer, role: Option<Role>, renaming: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// A computer's page head: its tile, its name (or the field editing it), and its one line.
+    pub(super) fn head(&mut self, computer: &Computer, line: String, renaming: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let line = standing(computer);
         let field = self.renaming.as_ref().filter(|_| renaming).map(|(_, field)| field.clone());
-        let id = if computer.here { "this".to_owned() } else { computer.key.clone() };
         let top: AnyElement = match field {
             Some(field) => {
                 let busy = self.rename_busy.is_some();
@@ -646,14 +596,7 @@ impl ComputersView {
                     .child(div().debug_selector(|| "rename-cancel".into()).child(Button::new("rename-cancel", "Cancel").size(ButtonSize::Small).disabled(busy).on_click(cx.listener(|this, _, _, cx| this.cancel_rename(cx)))))
                     .into_any_element()
             }
-            None => div()
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .min_w_0()
-                .child(div().debug_selector(|| "computer-head-name".into()).truncate().text_ui(TypeSize::Title).medium().text_color(c.text).child(computer.name.clone()))
-                .children(role.filter(|role| *role == Role::Main).map(|role| chip(role, &format!("head-{id}"))))
-                .into_any_element(),
+            None => div().debug_selector(|| "computer-head-name".into()).truncate().text_ui(TypeSize::Title).medium().text_color(c.text).child(computer.name.clone()).into_any_element(),
         };
         let under: AnyElement = if renaming {
             div()
@@ -664,7 +607,7 @@ impl ComputersView {
                 .text_ui(TypeSize::Small)
                 .text_color(c.text_muted)
                 .child(Icon::new(IconName::Globe).size(IconSize::XSmall).color(c.text_faint))
-                .child(format!("Shown on every app in your setup · {line}"))
+                .child("Shown on every app in your setup")
                 .into_any_element()
         } else {
             div().debug_selector(|| "computer-head-line".into()).text_ui(TypeSize::Body).text_color(c.text_muted).child(line).into_any_element()
@@ -678,63 +621,6 @@ impl ComputersView {
             .gap(space::S4)
             .child(tile(computer, px(56.), cx))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(if renaming { space::S1_5 } else { space::S1 }).child(top).child(under))
-            .into_any_element()
-    }
-
-    /// Who leads your setup: its main computer, with its change.
-    pub(super) fn roles_card(&mut self, main: String, warning: Option<String>, change_main: bool, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let row = |key: &'static str, icon: IconName, accent: bool, title: &'static str, who: String, words: String, button: Option<(&'static str, Sheet)>, last: bool, cx: &mut Context<Self>| {
-            let button = button.map(|(label, sheet)| {
-                let selector = format!("{key}-button");
-                div().debug_selector(move || selector).flex_none().child(Button::new(SharedString::from(format!("{key}-button")), label).size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.open_lead(sheet.clone(), cx))))
-            });
-            card_row(key.into(), key == "roles-main", last, cx)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(space::S0_5)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(space::S2)
-                                .child(Icon::new(icon).size(IconSize::Nav).color(if accent { c.accent } else { c.icon_on }))
-                                .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
-                                .child(div().text_ui(TypeSize::Body).text_color(c.text_muted).child(format!("· {who}"))),
-                        )
-                        .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words)),
-                )
-                .children(button)
-        };
-        let main_row = row("roles-main", IconName::StarFilled, true, "Main computer", main, warning.unwrap_or_else(|| "Approves devices, manages membership, and coordinates updates.".into()), change_main.then_some(("Change…", Sheet::Lead { picked: None })), true, cx);
-        div().debug_selector(|| "setup-roles".into()).rounded(radius::POPOVER).shadow(cx.theme().card_shadow()).child(main_row).into_any_element()
-    }
-
-    /// One of a computer's rows under Role in This Setup.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn role_row(&mut self, key: String, title: String, role: Option<Role>, words: String, button: Option<(String, Sheet)>, first: bool, last: bool, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let button = button.map(|(label, sheet)| {
-            let selector = format!("{key}-button");
-            div().debug_selector(move || selector).flex_none().child(Button::new(SharedString::from(format!("{key}-button")), label).size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.open_lead(sheet.clone(), cx))))
-        });
-        let id = key.clone();
-        card_row(key, first, last, cx)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S0_5)
-                    .child(div().flex().items_center().gap(space::S2).child(div().text_ui(TypeSize::Body).text_color(c.text).child(title)).children(role.map(|role| chip(role, &id))))
-                    .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words)),
-            )
-            .children(button)
             .into_any_element()
     }
 }
@@ -783,6 +669,13 @@ impl ComputersView {
     #[cfg(feature = "stand-in")]
     pub fn show_lead(&mut self, picked: Option<&str>, cx: &mut Context<Self>) {
         self.open_lead(Sheet::Lead { picked: picked.map(str::to_owned) }, cx);
+    }
+
+    /// Opens Details on the page shown, as its row does (shots).
+    #[cfg(feature = "stand-in")]
+    pub fn open_details(&mut self, cx: &mut Context<Self>) {
+        self.details = true;
+        self.rebuild(cx);
     }
 
     /// Starts renaming `key` as its row does (shots).

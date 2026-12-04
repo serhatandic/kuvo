@@ -51,6 +51,7 @@ pub mod parts;
 pub mod paths;
 pub mod permissions;
 pub mod pictures;
+pub mod plans;
 pub mod place;
 pub mod printed;
 pub mod pty;
@@ -70,6 +71,7 @@ mod socket;
 pub mod ssh;
 pub mod transport;
 pub mod typed;
+pub mod vault;
 pub mod work_queue;
 
 pub use client::{BoxClient, Draft, Sent, WorkCounts};
