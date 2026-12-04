@@ -4,7 +4,7 @@ Proposed, unimplemented design for Work Queue #668, finding 12. “Also Apply to
 
 ## Current behavior
 
-[`POST kuvo/config/apply`](../box/src/link/areas/apply.ts) translates a list of changes against the destination’s settings. It preserves the destination’s shell, absolute worktrees directory and unrelated permission entries. It reports missing parent entries and Mac-only servers separately. Its dry run returns the key names the changed settings refer to. The retired phone client handled netting, key copying, retries and cleanup itself. On the desktop, “Also Apply to…” needs its own screen work. New-computer seeding and account sign-ins are separate work.
+[`POST kuvo/config/apply`](../box/crates/kuvo_protocol/schema/route-docs.json) translates a list of changes against the destination’s settings. It preserves the destination’s shell, absolute worktrees directory and unrelated permission entries. It reports missing parent entries and Mac-only servers separately. Its dry run returns the key names the changed settings refer to. The retired phone client handled netting, key copying, retries and cleanup itself. On the desktop, “Also Apply to…” needs its own screen work. New-computer seeding and account sign-ins are separate work.
 
 ## Request and preview
 

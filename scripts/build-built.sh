@@ -1,6 +1,5 @@
 #!/bin/sh
 # Generate the native box's route table and human-readable route catalogue.
-# There is no source build of the frozen box or its bridge.
 set -eu
 cd "$(dirname "$0")/.."
 case "${1:-}" in

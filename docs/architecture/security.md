@@ -69,7 +69,6 @@ offline key lets a newer release replace it without a reinstall.
 Both names reach the same relay process and data, so computers on either name keep reaching each
 other. When the user says go, these point at the new name: the Rust box's default
 (`box/crates/kuvo-box/src/serve.rs:65`), the move from the old Mac app
-(`box/crates/kuvo_move/src/mac/preferences.rs:72`), the TypeScript box's default
-(`box/src/link/mac/link.ts:103`), and each computer's saved relay URL, which join codes and pairing
+(`box/crates/kuvo_move/src/mac/preferences.rs:72`), and each computer's saved relay URL, which join codes and pairing
 links carry on to new computers. The old name stays served, rate-limited, until no released app uses
 it.

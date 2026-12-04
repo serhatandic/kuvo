@@ -10,9 +10,11 @@ The source binds prepared work to the setup, source identity, removal operation,
 
 Automatic disk configuration requires a separate filesystem, and the configured filesystem identity is checked before readback. A revoked Relay source requires a separate filesystem or an SSH export to an enrolled computer. The source keeps that requirement across revisions and changes to the local schedule. Other explicit one-time exports can use a folder outside the source's erase boundary on the same volume, which survives the Kuvo wipe and shares the volume's physical failure risk. The device check distinguishes filesystems. Whether those filesystems share physical media depends on the deployment. SSH destinations still require the chosen computer's identity for the deposit. The source-side lock cannot prevent independent deletion or physical loss of the target after readback. A plain removal when no backup is configured remains supported and provides no recovery point.
 
-## Headless owner operations
+## Historical headless owner operations
 
-Run `BUN_BE_BUN=1 opencode /path/to/kuvo-link.js box backups <action>` on the owning installation, with the same data environment as its Box. A shell on that installation, including an authenticated OS login over SSH, acts with the owner's existing filesystem authority. Paired clients get only the health projection from `GET kuvo/box/backups/status`. Configuration and recovery require the local app or the owner command. Ordinary `box route` does not grant owner authority.
+These commands apply only to the released TypeScript implementation. Use the current desktop's backup and recovery routes on the Rust box (see [route reference](../../protocol/ROUTES.md)).
+
+On an older installation, run `BUN_BE_BUN=1 opencode /path/to/kuvo-link.js box backups <action>` on the owning installation, with the same data environment as its Box. A shell on that installation, including an authenticated OS login over SSH, acts with the owner's existing filesystem authority. Paired clients get only the health projection from `GET kuvo/box/backups/status`. Configuration and recovery require the local app or the owner command. Ordinary `box route` does not grant owner authority.
 
 - `status` prints health. `report` prints local configuration details and the durable restore report.
 - `destination` reads JSON on stdin. Supply `destination` and optionally `projects`, a list of absolute folder paths, for a preview. Set `confirm: true` to enable the selected destination. The key stays in the source's private `backup/configuration.json` with mode 0600. Retain the key in a private recovery location before losing the source. The command, receiver and paired status do not print it.

@@ -24,5 +24,5 @@ release catalogs live in `resources/`; the release packager takes them directly.
 
 `scripts/rust-release.sh <version> <bridge-folder>` stages native target programs
 and a separately signed, stored transition release for older computers. Release
-packaging does not compile or bundle the frozen implementation. See
+packaging uses the stored bridge artifact, not a source build. See
 [releases](../docs/releases.md) and [compatibility fixtures](../protocol/conformance/compat/README.md).

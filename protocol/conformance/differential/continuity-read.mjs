@@ -1,6 +1,6 @@
 // An offline legacy parent, its child and two side questions, for the same six reads on both boxes.
 // node protocol/conformance/differential/continuity-read.mjs FOLDER
-// KUVO_CONFORMANCE_AREA=agents-claude KUVO_BOX_BIN_A=box/dist/kuvo-link.js \
+// KUVO_CONFORMANCE_AREA=agents-claude KUVO_BOX_BIN_A=/path/to/extracted/released/bin/kuvo-link.js \
 //   KUVO_BOX_BIN_B=box/target/debug/kuvo-box node protocol/conformance/differential FOLDER/seed FOLDER/requests.json
 import fs from 'node:fs';import path from 'node:path';
 import {write,readJSON} from '../adapter.mjs';
