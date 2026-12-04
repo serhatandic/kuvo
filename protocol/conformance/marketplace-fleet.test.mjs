@@ -38,7 +38,7 @@ test("an integration reaches every computer, away computers are offered again, a
     const r = await primary("GET", "kuvo/marketplace", undefined, app);
     return r.json?.computers?.length === 3 && r.json.computers.every(c => c.available);
   }, "Computers did not hear of each other.");
-  const checked = await primary("POST", base + "/custom", { input: "https://docs.example.test/mcp", check: true }, app);
+  const checked = await primary("POST", base + "/custom", { input: "https://docs.example.test/mcp", title: "Docs", check: true }, app);
   assert.equal(checked.status, 200, checked.text);
   assert.equal(checked.json.duplicates?.length, 1, checked.text);
   assert.equal(checked.json.duplicates[0].title, "Old-Docs");
@@ -88,10 +88,21 @@ test("an integration reaches every computer, away computers are offered again, a
   }, "The sign-in was not kept only on Desk.");
   assert.ok(readJSON(path.join(b.home, "box/marketplace/mcp-tools-v1.json"))["marketplace-token-example"]);
   assert.ok(!readJSON(path.join(a.home, "box/marketplace/mcp-tools-v1.json"))["marketplace-token-example"]);
+  const checkedDetail = await primary("GET", tokenApp, undefined, app);
+  assert.deepEqual(checkedDetail.json.signedIn, { count: 1, of: 3, words: "Signed in on 1 of 3 computers" });
+  assert.deepEqual(checkedDetail.json.signIns.map(r => [r.name, r.here, r.state]).sort((a,b) => a[0].localeCompare(b[0])), [
+    ["Desk", false, "signed-in"], ["Lab", false, "not-signed-in"], ["Studio", true, "not-signed-in"],
+  ]);
+  const deskSignIn = checkedDetail.json.signIns.find(r => r.name === "Desk");
+  assert.equal(typeof deskSignIn.at, "number");
+  assert.deepEqual(deskSignIn.actions.map(a => a.id), ["sign-out", "sign-in-again"]);
   await lab.proc.stop();
   await until(async () => row("Lab")(await primary("GET", connections, undefined, app))?.state === "away", "Lab stayed available.", 90000);
   const away = await primary("GET", connections, undefined, app);
   assert.ok(!away.json.offered.includes(row("Lab")(away).key));
+  const awayDetail = await primary("GET", tokenApp, undefined, app);
+  assert.equal(awayDetail.json.signIns.find(c => c.name === "Lab").state, "away");
+  assert.deepEqual(awayDetail.json.signIns.find(c => c.name === "Lab").actions, []);
   const addedAway = await primary("POST", base + "/custom", {
     title:"Other", url:"https://another.example.test/mcp", auth:"open",
   }, app);
@@ -103,6 +114,14 @@ test("an integration reaches every computer, away computers are offered again, a
     const r = await primary("GET", connections, undefined, app);
     return r.json?.offered?.includes(row("Lab")(r)?.key);
   }, "Lab wasn't offered again.", 30000);
+  const notice = await until(async () => {
+    const r = await primary("GET", "kuvo/marketplace", undefined, app);
+    return r.json?.reminders?.find(n => n.name === "Lab");
+  }, "No sign-in reminder when Lab returned.", 30000);
+  assert.equal(notice.words, "Lab is back. Token example isn’t signed in there yet.");
+  assert.deepEqual(notice.integrations, [{ id: "token-example", name: "Token example" }]);
+  assert.equal((await primary("POST", "kuvo/marketplace/reminders/later", { computer: notice.computer }, app)).status, 200);
+  assert.equal((await primary("GET", "kuvo/marketplace", undefined, app)).json.reminders, undefined);
   const returningDuplicate = await until(async () => {
     const r = await primary("GET", base + "/other/duplicates", undefined, app);
     return r.json?.duplicates?.find(d => d.title === "Old-Other") && r;
@@ -137,6 +156,9 @@ test("a removed custom integration has a clear answer and its name can be used a
   assert.equal((await call("POST", base + "/custom", body, header)).status, 200);
   await until(async () => (await remote("GET", base + "/example", undefined, header)).status === 200, "Lab did not receive the first integration.");
   await lab.stop();
+  const invalid = await call("DELETE", base + "/example", {scope:null}, header);
+  assert.equal(invalid.status, 400, invalid.text);
+  assert.equal((await call("GET", base + "/example", undefined, header)).status, 200);
   assert.equal((await call("DELETE", base + "/example", undefined, header)).status, 200);
   const detail = await call("GET", base + "/example", undefined, header);
   assert.equal(detail.status, 404);
