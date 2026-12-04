@@ -895,9 +895,9 @@ impl Actor {
         {
             if !instructions.is_empty() {
                 let prefix = if sent.is_some_and(|s| !s.is_empty()) {
-                    "Your instructions from Kuvo Code changed. They're now:\n\n"
+                    format!("{}\n\n", crate::told::CHANGED)
                 } else {
-                    ""
+                    String::new()
                 };
                 text = format!("{prefix}{instructions}\n\n{text}");
             }

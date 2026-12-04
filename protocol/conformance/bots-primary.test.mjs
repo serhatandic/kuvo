@@ -32,13 +32,13 @@ async function transcript(ask, session) {
   return result.json.data;
 }
 
-const welcome = "Hi, I'm Chief. I run things for you in Kuvo: I can start sessions, hand work to your other bots and agents, keep track of what they're doing, and tell you when something needs you. I'm also here to show you around. Want to start by connecting a coding agent?";
+const welcome = "Hi, I'm Chief. I run things for you in Kuvo: I can do quick things myself, hand bigger work to sessions and your other bots, keep track of it, and tell you when something needs you. What should we get done, or want a quick look around?";
 const job = "Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you, and shows new users around";
 function instructions(computer, bot) {
   return readJSON(path.join(computer.home, "agents/sessions", bot.session, "agent.json")).kuvoInstructions["kuvo.bot"];
 }
 function assertCoordinator(text) {
-  for (const word of ["start_session", "send_message", "list_agents", "read_conversation", "list_sessions", "Work Queue", "kuvo_help"]) {
+  for (const word of ["start_session", "send_message", "list_agents", "list_models", "Work Queue", "kuvo_help"]) {
     assert.ok(text.includes(word), word);
   }
 }
@@ -202,6 +202,9 @@ test("joining a second computer shares the existing welcome bot and advances its
   mainProcess = a.start();
   main = a.connect(await mainProcess.ready());
   await until(() => readJSON(checklist).firstSessionRun, "The guide never learned that a session ran.");
+  // A signed-in agent and a session that ran finish the setup: no other bot is waited on.
+  await until(() => readJSON(checklist).onboardingDone, "Chief's setup waited on a bot being made.");
+  assert.equal(readJSON(checklist).firstBotMade, false);
   const model = await until(async () => {
     const offered = await member("GET", "kuvo/models/offered?refresh=1");
     return offered.json?.models?.find(row => row.providerID === "grok-cli");

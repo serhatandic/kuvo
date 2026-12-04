@@ -1245,7 +1245,7 @@ test("its folder changed: the thread it goes on with is told what changed, once;
     assert.equal(codex.sent("thread/resume").length, 1);
     const told = said()[1];
     assert.ok(told.includes("You work in the worktree at /new/place/tree."), told);
-    assert.match(told, /Replaced or taken out:\s+You work in the worktree at \/old\/place\/tree\./);
+    assert.match(told, /These no longer hold:\s+You work in the worktree at \/old\/place\/tree\./);
     assert.ok(told.endsWith("\n\nsecond"), told);
     // Not its asking words, which didn't change.
     assert.ok(!told.includes("request_user_input_async"), told);

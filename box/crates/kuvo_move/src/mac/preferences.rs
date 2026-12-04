@@ -405,7 +405,7 @@ fn engine_settings(
             dropped.push("Your Git settings (the branch prefix, and what commits and pull requests are told) weren't brought along, because the engine's settings file couldn't be read. Set them again in Settings › Git.".into());
         }
         if String::from_utf8_lossy(&before).contains("KUVO_KEY_") {
-            dropped.push("Your integrations' keys are safe, but the engine's settings file couldn't be read to point at them: add each integration's key again in Settings › Integrations.".into());
+            dropped.push("Your integrations' keys are safe, but the engine's settings file couldn't be read to point at them: add each integration's key again in Marketplace › Integrations.".into());
         }
         return Ok(());
     };

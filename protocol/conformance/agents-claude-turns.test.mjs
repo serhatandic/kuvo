@@ -1094,7 +1094,7 @@ describe("Claude Code, instructions that changed as its conversation goes on", {
     const told = lastSent(id);
     assert.ok(told.includes("/new/place/tree"), told);
     assert.ok(told.includes("You moved to this computer from the Old Mac."), told);
-    assert.match(told, /Replaced or taken out:\s+You work in the worktree at \/old\/place\/tree\./);
+    assert.match(told, /These no longer hold:\s+You work in the worktree at \/old\/place\/tree\./);
     assert.ok(told.endsWith(`\n\nsecond ${id}`), told);
     // Unchanged since: nothing more.
     await answered(id, "third", 3);

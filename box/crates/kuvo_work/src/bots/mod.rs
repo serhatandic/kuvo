@@ -11,6 +11,7 @@ pub mod kit;
 pub mod list;
 mod make;
 mod primary;
+pub(crate) use primary::is_primary;
 pub mod move_port;
 pub mod now;
 pub mod own_keys;

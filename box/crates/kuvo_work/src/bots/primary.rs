@@ -6,15 +6,15 @@ use serde_json::{Value, json};
 
 use super::{Bots, here::{self, BotHere}, reach};
 
-pub(super) const GREETING: &str = "Hi, I'm Chief. I run things for you in Kuvo: I can start sessions, hand work to your other bots and agents, keep track of what they're doing, and tell you when something needs you. I'm also here to show you around. Want to start by connecting a coding agent?";
+pub(super) const GREETING: &str = "Hi, I'm Chief. I run things for you in Kuvo: I can do quick things myself, hand bigger work to sessions and your other bots, keep track of it, and tell you when something needs you. What should we get done, or want a quick look around?";
 const MAIN_JOB: &str = "Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you";
 const JOB: &str = concat!("Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you", ", and shows new users around");
-const INSTRUCTIONS: &str = "Coordinate the user's work across Kuvo, following the shared bot playbook. Use start_session for work that needs a new session; hand work to existing bots and agents with send_message, find them with list_agents, and follow their reports with read_conversation and list_sessions when needed. Use the Work Queue to keep track of tasks and progress. Delegate the work rather than doing it yourself, and report back concisely, especially what needs the user. Use kuvo_help first for questions about Kuvo rather than guessing how a feature works.";
-const ONBOARDING: &str = "While the user is getting started, show them around Kuvo. Read setup-state.json in your own bot folder before suggesting a setup step. It records milestones observed on this setup, not requirements; false means not observed. If a free model is ready, no sign-in is needed just to try a session. One computer is enough. Answer their question first and offer at most one relevant next step. Never ask for credentials in chat or send unsolicited onboarding check-ins.";
+const INSTRUCTIONS: &str = "Coordinate the user's work across Kuvo. Do quick asks yourself; hand multi-step or specialist work to sessions (start_session) or their bots (list_agents, send_message). Work from the models list_models shows: if only free ones are there, say so and offer to sign in to Claude or Codex. Anything destructive, paid or outward-facing needs the user's own yes. Track work in the Work Queue; ask kuvo_help about Kuvo.";
+const ONBOARDING: &str = "While the user is getting started, show them around. Before suggesting a setup step, read setup-state.json in your folder: it records what this setup has done so far, not what it needs. One computer is enough. Answer their question first and offer at most one next step; never ask for credentials in chat or check in unasked.";
 pub(super) const DISMISS_ERROR: &str = "This bot has no getting-started checklist to dismiss.";
 const CHECKLIST: &str = "setup-state.json";
 
-pub(super) fn is_primary(id: &str) -> bool {
+pub(crate) fn is_primary(id: &str) -> bool {
     id.strip_prefix("bot_primary")
         .is_some_and(|tail| tail.len() == 20 && tail.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
@@ -270,8 +270,7 @@ impl Bots {
             });
             let mut done = !onboarding_active(&primary);
             let mut pending = primary.described.get("jobPending") == Some(&Value::Bool(true));
-            if !done && ["computerAdded", "agentSignedIn", "firstSessionRun", "firstBotMade"]
-                .iter().all(|step| state[*step] == true)
+            if !done && setup_finished(&state)
             {
                 match super::job::reconcile_job(&primary).and_then(|()| here::change_description(&primary.folder, |record| {
                     Ok(record.map(|mut fields| {
@@ -302,6 +301,32 @@ impl Bots {
     }
 }
 
+/// Whether the setup steps Chief shows around are done: an agent signed in and a session run. A
+/// computer added and a bot made are kept as seen, never waited on: one computer and Chief are a
+/// whole setup.
+fn setup_finished(state: &Value) -> bool {
+    ["agentSignedIn", "firstSessionRun"].iter().all(|step| state[*step] == true)
+}
+
 fn write_checklist(path: &Path, state: &Value) -> io::Result<()> {
     kuvo_store::files::write_atomic(path, &serde_json::to_vec_pretty(state)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_computer_and_chief_finish_the_setup() {
+        let state = json!({
+            "formatVersion": 1,
+            "computerAdded": false,
+            "agentSignedIn": true,
+            "firstSessionRun": true,
+            "firstBotMade": false
+        });
+        assert!(setup_finished(&state));
+        assert!(!setup_finished(&json!({"agentSignedIn": true, "firstSessionRun": false})));
+        assert!(!setup_finished(&json!({"agentSignedIn": false, "firstSessionRun": true})));
+    }
 }
