@@ -248,8 +248,18 @@ Send normal view commands with an `id` for a reply:
 
 - `Kuvo.passwordUse` with `{targetId,promptId,itemId,changed}`. Send the offered item's exact identifier and change stamp. Fills the still-current form; does not submit it. Success is `{}`; an error is a plain reason. No bot/project grant is needed for your own choice, but an item-specific Pause still applies.
 - `Kuvo.passwordSave` with `{targetId,promptId,name?,onlyHere?}`. Sending this is consent to save. Defaults to the website's name and copies on all trusted computers; `onlyHere:true` keeps it on this computer. Success is `{item: <public vault item>}`; no password is supplied by the client or returned. Uses the same durable setup-wide vault add as Settings.
-- `Kuvo.passwordDismiss` with `{targetId,promptId}` closes the prompt without filling or saving. "Never for this site" also sets the existing browser never-save setting. Do not send a password in any password prompt action.
+- `Kuvo.passwordDismiss` with `{targetId,promptId}` closes the prompt without filling or saving. With `never:true` on a live save offer it also sets the existing browser never-save setting for the original site. Do not send a password in any password prompt action.
 
 All prompts expire after two minutes, and belong to the current authenticated view connection. Closing the view, switching tabs, explicit navigation, or restarting clears them. A save offer can survive the page navigation caused by the submitted sign-in on that same viewed tab. A use offer is bound to the precise document, the original site/origin and the form fields; if any have changed, the action is refused. A stale or replayed answer is refused. Choose a unique item name before saving; a refused save also consumes the one-time offer. If a connection closes during an explicitly approved durable save, the item may already be saved; check the vault before retrying.
 
 The first implementation supports a single visible current-password field in a top-level native same-origin POST sign-in form on HTTPS (or the local test site). It offers to save only text typed/pasted into an initially empty password by this viewer, after a trusted native submit; it does not inspect a password previously filled by a bot, browser, site or another viewer. Custom/iframe/ambiguous forms, cross-origin submits and edits whose exact manual input cannot be verified are not offered for save/use. The password candidate stays only in short-lived memory, never in a prompt or log.
+
+### Vault screen descriptions
+
+SSH rows have a `copy-public-key` action with `copies` containing the public key, including when the holding computer is away. The unavailable mutation actions carry the away explanation; the row line does not repeat it.
+
+The SSH `private_key` field alone has `checkSecret: true`: send its actual text to the settings form check on the same authenticated computer, not bullets or a separate key-check request. Never send other secret fields unmasked in a check. The result contains only field words, not the private key.
+
+The local app's `kuvo/box/rehome` replies optionally carry `signInsCard` with `state`, `group`, `title`, `line`, optional `busy`, `badge`, and `actions` (id, title, optional confirmation or details with title, line and button). Absence means no offer. The existing start and dismissal requests apply; the why action reads the skipped receipt.
+
+A password-save offer can include `neverTitle`. Answer with `Kuvo.passwordDismiss`, the same `targetId,promptId` as a save, and `never:true`. The resident consumes the offer and remembers its original site in browser settings, without saving the password. Other sites are unaffected.

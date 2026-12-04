@@ -1077,6 +1077,7 @@ async fn command(
                 "Kuvo.passwordSave" => {
                     return prompts.save(live, &p, &vault, &panel.request, params).await;
                 }
+                "Kuvo.passwordDismiss" if params["never"] == true => prompts.never_save(live, &p, params).await?,
                 _ => prompts.dismiss(params["promptId"].as_str().unwrap_or_default()),
             }
         }

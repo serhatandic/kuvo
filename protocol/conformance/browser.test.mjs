@@ -1737,6 +1737,30 @@ test("live-view user password offers are private, bound to the site, and save on
   assert.equal(newItem.name,"Panel saved by hand");
   assert.deepEqual((await ask("POST","kuvo/vault/items/"+newItem.id+"/same",{values:{password:manual}},header)).json,{same:true});
   assert.ok((await action("Kuvo.passwordSave",{promptId:save.id,name:"Duplicate replay"})).error);
+  if (!boxBinary().typescript) {
+    assert.equal(save.neverTitle,"Never for This Site");
+    assert.ok((await action("Kuvo.go",{input:url+"/panel-signin?never"})).result);
+    const use=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;
+    assert.ok((await action("Kuvo.passwordDismiss",{promptId:use.id,never:true})).error);
+    assert.ok((await action("Kuvo.passwordDismiss",{promptId:use.id})).result);
+    assert.ok((await action("Kuvo.input",{kind:"text",text:manual})).result);
+    assert.ok((await action("Kuvo.input",{kind:"key",type:"rawKeyDown",key:"Enter",text:"\r"})).result);
+    const never=(await view.until(m=>m.method==="Kuvo.passwordSaveOffer")).params;
+    const originalItems=(await ask("GET","kuvo/vault",undefined,header)).json.items.map(i=>i.id).sort();
+    assert.ok((await action("Kuvo.passwordDismiss",{promptId:never.id,never:true})).result);
+    assert.ok((await action("Kuvo.passwordDismiss",{promptId:never.id,never:true})).error);
+    const settings=await ask("GET","kuvo/browser/settings");
+    assert.ok(settings.json.never.includes("localhost"));
+    assert.equal(settings.json.offersToSave,true);
+    assert.ok((await action("Kuvo.go",{input:url+"/panel-disabled"})).result);
+    const suppressed=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;
+    assert.ok((await action("Kuvo.passwordDismiss",{promptId:suppressed.id})).result);
+    assert.ok((await action("Kuvo.input",{kind:"text",text:manual})).result);
+    assert.ok((await action("Kuvo.input",{kind:"key",type:"rawKeyDown",key:"Enter",text:"\r"})).result);
+    assert.ok(!view.has(m=>m.method==="Kuvo.passwordSaveOffer"));
+    assert.deepEqual((await ask("GET","kuvo/vault",undefined,header)).json.items.map(i=>i.id).sort(),originalItems);
+    assert.equal((await ask("DELETE","kuvo/browser/settings/never/localhost")).status,200);
+  }
   assert.equal((await ask("PATCH","kuvo/browser/settings",{offersToSave:false})).status,200);
   assert.ok((await action("Kuvo.go",{input:url+"/panel-disabled"})).result);
   const disabled=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;

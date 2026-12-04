@@ -118,7 +118,7 @@ this row. Installed Helper cases still need the released supervision path.
 | [A Helper launch job that was never loaded is installed](../../box/test/helper-running.test.ts#L45) | Partial | 7.2 U11 checks load and restart. Actual launchd rehearsal is in 9.3. |
 | [vault-phones.test.js](../../box/bridge-tests/vault-phones.test.js) | dropped: phone app (retired) | — |
 | [vault-waits.js](../../box/bridge-tests/vault-waits.js) | Open | 6.4 browser waiting helper |
-| [make-vault-fixture.ts](../../box/test/make-vault-fixture.ts) | Open | 6.1 settings fixture |
+| Old settings fixture generator | Retired | App sample page replaces it |
 
 ## Cases assigned here by other coverage maps
 

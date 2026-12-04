@@ -38,5 +38,27 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         let who = field(answer, "grants").and_then(list).and_then(|grant| field(grant, "who")).ok_or_else(mismatch)?;
         add(who, "computerName", "string")?;
     }
+    for route in answers.routes.iter_mut().filter(|r| r.route.contains("kuvo/settings/")) {
+        for answer in route.answers.values_mut() { extend_fields(answer)?; }
+    }
+    Ok(())
+}
+
+
+// Settings page shapes contain form fields nested in both rows and list items.
+fn extend_fields(shape: &mut Shape) -> Result<(), Box<dyn Error>> {
+    match shape {
+        Shape::Compound(Compound::Object(fields)) => {
+            if fields.0.iter().any(|f| f.name == "shows") && fields.0.iter().any(|f| f.name == "placeholder") {
+                fields.0.to_mut().push(Field { name: "checkSecret".into(), optional: true, shape: serde_json::from_value(serde_json::json!("bool"))? });
+            }
+            for f in fields.0.to_mut() { if let Child::Owned(child) = &mut f.shape { extend_fields(child)?; } }
+        }
+        Shape::Compound(Compound::List(Child::Owned(child)) | Compound::Map(Child::Owned(child))) => extend_fields(child)?,
+        Shape::Compound(Compound::OneOf(children)) => {
+            for child in children.to_mut() { if let Child::Owned(child) = child { extend_fields(child)?; } }
+        }
+        _ => {}
+    }
     Ok(())
 }
