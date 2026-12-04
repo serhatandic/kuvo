@@ -6,7 +6,7 @@
 //! over or rewritten here. An explicit deletion is sent to OpenCode's own API.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -185,12 +185,37 @@ impl OpenCodeHistory {
             let Some(db) = open(&database)? else {
                 return Ok(None);
             };
+            // A single read snapshot covers message envelopes and split parts.
+            let db = db.unchecked_transaction().map_err(io::Error::other)?;
             let known = db
                 .query_row("SELECT 1 FROM session_v2 WHERE id = ?1", [&id], |_| Ok(()))
                 .optional()
                 .map_err(io::Error::other)?;
             if known.is_none() {
                 return Ok(None);
+            }
+            // 2.4.4 writes assistant content to session_part. The upstream
+            // history reader joins it in ordinal order before inline content,
+            // which an older engine may have appended to a split message.
+            let split = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_part')",
+                [],
+                |row| row.get::<_, bool>(0),
+            ).map_err(io::Error::other)?;
+            let mut parts: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+            if split {
+                let mut query = db.prepare(
+                    "SELECT message_id, type, data FROM session_part WHERE session_id = ?1 ORDER BY message_id, ordinal",
+                ).map_err(io::Error::other)?;
+                let rows = query.query_map([&id], |row| Ok((
+                    row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
+                ))).map_err(io::Error::other)?;
+                for row in rows {
+                    let (message, kind, data) = row.map_err(io::Error::other)?;
+                    let mut part: Map<String, Value> = serde_json::from_str(&data)?;
+                    part.insert("type".into(), kind.into());
+                    parts.entry(message).or_default().push(Value::Object(part));
+                }
             }
             let mut query = db
                 .prepare(
@@ -212,6 +237,12 @@ impl OpenCodeHistory {
                     let Ok(Value::Object(mut row)) = serde_json::from_str::<Value>(&data) else {
                         return None;
                     };
+                    if kind == "assistant" && let Some(mut split) = parts.remove(&id) {
+                        if let Some(Value::Array(inline)) = row.remove("content") {
+                            split.extend(inline);
+                        }
+                        row.insert("content".into(), Value::Array(split));
+                    }
                     row.insert("id".into(), id.into());
                     row.insert("type".into(), kind.into());
                     Some(Value::Object(row))

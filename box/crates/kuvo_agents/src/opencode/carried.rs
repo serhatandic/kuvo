@@ -100,13 +100,15 @@ impl Carried {
         };
         let mut children: Vec<ChildNote> =
             serde_json::from_value(state["children"].clone()).unwrap_or_default();
-        if !children.iter().any(|child| child.native == native) {
+        if let Some(child) = children.iter_mut().find(|child| child.native == native) {
+            child.call = call.into();
+        } else {
             children.push(ChildNote {
                 native: native.into(),
                 call: call.into(),
             });
-            state["children"] = json!(children);
         }
+        state["children"] = json!(children);
     }
 
     /// Its turn ended here: nothing to carry.

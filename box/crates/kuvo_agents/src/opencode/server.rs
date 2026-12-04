@@ -118,7 +118,9 @@ impl Event {
 pub enum Kind {
     SessionCreated,
     Renamed,
+    InboxEnqueued,
     InboxDelivered,
+    ExecutionStarted,
     StepStarted,
     StepEnded,
     StepFailed,
@@ -157,7 +159,9 @@ impl Kind {
         match name {
             "session.created" => Self::SessionCreated,
             "session.renamed" => Self::Renamed,
+            "session.inbox.enqueued" => Self::InboxEnqueued,
             "session.inbox.delivered" => Self::InboxDelivered,
+            "session.execution.started" => Self::ExecutionStarted,
             "session.step.started" => Self::StepStarted,
             "session.step.ended" => Self::StepEnded,
             "session.step.failed" => Self::StepFailed,

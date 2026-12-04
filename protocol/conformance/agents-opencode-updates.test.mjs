@@ -63,7 +63,7 @@ for (const mode of ["tool", "ask", "older"]) test({
       : "echo began > began.txt && sleep 8 && echo made";
     script.push(
       { tools: [{ name: "shell", args: { command, description: "Make a file slowly" } }] },
-      { text: "After the switch." },
+      { wait: "after-switch", text: "After the switch." },
       { text: "On this box's OpenCode." },
     );
     const { old, next, control } = twoReleases(binary, home, env, relay);
@@ -119,6 +119,13 @@ for (const mode of ["tool", "ask", "older"]) test({
         const reply = await call(second, "POST", `kuvo/sessions/${id}/asks/${encodeURIComponent(before.id)}`, { answer: "once" });
         assert.ok(reply.status < 300, reply.text);
       }
+      // Check continuity while the resumed response is held. The old
+      // server can retire as soon as its last turn finishes, before idle
+      // has reached the client.
+      await until(() => model.requests.filter(asked => asked.tools?.length).length === 2,
+        "The resumed model request did not arrive.", 60000, 100);
+      assert.equal(readJSON(path.join(home, "run", "agents", "opencode", "server.json")).pid, server.pid);
+      model.open("after-switch");
       let rows = [];
       await until(async () => {
         rows = await messages(second);
@@ -138,8 +145,6 @@ for (const mode of ["tool", "ask", "older"]) test({
         assert.match(JSON.stringify(tools(rows)[0].state), /made/, "The command didn't finish.");
         assert.deepEqual(await asks(second), [], "Nothing was asked.");
       }
-      // The same server carried it, the one OpenCode process there is.
-      assert.equal(readJSON(path.join(home, "run", "agents", "opencode", "server.json")).pid, server.pid);
       if (older) {
         // Nothing uses the earlier one now: it goes, and the next turn starts this box's.
         await until(() => !alive(server.pid), () => `The earlier OpenCode kept running.\n${keeper.log().slice(-4000)}`, 30000, 200);
