@@ -53,6 +53,87 @@ change the private conversation server. The minimum-version and CLI capability
 checks run without a server; the full authenticated HTTP/event contract check and
 native-store isolation are required in slice 2 before cutover.
 
+### Transitional sign-ins (slice 2)
+
+The native sign-in service is prepared behind the same switch, but **not wired to
+Accounts or model selection yet**. A key added in Accounts must remain usable
+by conversations; until the migration can move both together, those routes
+keep their existing private-runtime behavior. `kuvo_engine::native_sign_in_environment`
+restores the user's native data and config roots (including saved XDG values and
+the database override), retains contained cache/state/temp paths and discards the
+old Kuvo launch overlay. `kuvo_agents::opencode::NativeSignIns` uses a leased
+checked executable, a separate authenticated loopback process, no Kuvo tools,
+no session routes, no global settings projection and no terminal-server adoption.
+Its own separate process record permits verified cleanup of an interrupted sign-in
+process on the next start; an unverified live process is not stopped. An
+exclusive per-home service lock prevents two instances replacing one another.
+It opens credentials only through OpenCode's own API. Credential values in API
+responses are removed before returning metadata; both stores can be read
+separately for migration without copying or changing either.
+
+Pre-cutover scenarios:
+
+- `opencode_shared_store` (Rust box integration test) uses two real archived
+  releases, fake keys and a local catalogue, and tests cross-process credential
+  reads, writes and disconnects, concurrent writes, database integrity and
+  preservation of the private store. The native API owns all writes. Both
+  same-version and mixed-version pairs are exercised.
+- `agents-opencode-shared-store` (conformance) starts two servers on one native
+  DB and config, one with Kuvo's permission overlay. The terminal runs a local
+  scripted tool without an ask; the other server asks, waits and executes only
+  after approval. Both get their HTTP and SSE conversation events and the native
+  config remains unchanged. Both actual 2.2.6 and 2.4.4 pass this scenario.
+
+The direct credential API accepted concurrent writes on both releases in the
+isolated proof, including two different credentials for one provider on 2.4.4.
+On 2.2.6 either this API or the higher-level `connect/key` operation can explicitly
+reject a contended request with HTTP 500 (2.4.4 accepted both in the probe);
+do not treat that response as success or blindly retry an ambiguous mutation.
+Safe concurrent OAuth token **renewal**, rather than storing fake credentials,
+still needs upstream evidence before switching on native conversation sign-ins.
+Slice 3 must also gate the supported API at executable selection and use the
+native credential change signal or fresh list reads across processes, not assume
+the local server's event stream observes terminal changes.
+Before migration, validate the private server's actual database location: old
+launches can also inherit an absolute `OPENCODE_DB` override. A private/native
+store that already resolves to the same file must never be imported into itself.
+The cutover must also supply the actual native login environment to the prepared
+path resolver; shell-only XDG or database overrides cannot be inferred from PATH.
+Prove executable lease/recovery through a resident crash and update before the
+service is activated; no sign-in attempts are currently carried across a restart.
+
+Use the maker's archived platform packages for both versions; on Mac ARM64
+these are `@opencode/cli-darwin-arm64@2.2.6` and
+`@opencode/cli-darwin-arm64@2.4.4`. Set `KUVO_TEST_OPENCODE_226` and
+`KUVO_TEST_OPENCODE_244` to the executable paths for the Rust test, or
+`KUVO_CONFORMANCE_OPENCODE` and `KUVO_CONFORMANCE_OPENCODE_NEWEST` for the
+shared-store conformance area. Neither scenario requires a provider account.
+
+The new credential and shared-database permission scenarios pass on both
+releases (including all four same/mixed-version combinations for credentials).
+The existing provider lifecycle, rewind, and bot scenarios also pass on both;
+the seven targeted usage/Go scenarios pass with fixture credentials. The real
+OpenCode Go turn is deliberately not run with a real credential.
+
+The broader conversation contract is **not yet fully proven**: the existing
+OpenCode conformance areas gave 53 pass / 3 fail / 1 skipped on 2.2.6 and
+43 pass / 13 fail / 1 skipped on 2.4.4. Both encounter the older-server
+record disappearing after the last turn, and message/letter steering at a
+turn boundary. 2.4.4 additionally differs in history search, provider naming
+and model availability, project model discovery, custom subagent projection,
+compaction and child-session behavior. These paths still use the private
+runtime; none calls the new sign-in service. They must be settled before the
+conversation cutover, rather than widening the supported range based only
+on the credential proof.
+
+The exact slice-1 merge was also rebuilt and the affected scenario areas
+rerun. On 2.2.6, 26/30 passed: all three slice-2 failures reproduced, plus one
+compaction timeout. On 2.4.4, 31/44 passed and all thirteen failures reproduced.
+No failing scenario was unique to slice 2. Keep these compatibility gaps a
+cutover gate; a fixture's provider label or removed model ID may be a
+legitimate upstream change, but search, project settings and turn behavior
+must be proved through the real adapter.
+
 ## 3. Move existing setups automatically
 
 After the keeper accepts the new release, prepare/check the PATH install; if missing,

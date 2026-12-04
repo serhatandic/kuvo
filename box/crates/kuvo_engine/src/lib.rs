@@ -86,7 +86,7 @@ pub use external_asks::{
     AskResult, ExternalAsk, ExternalAskKind, ExternalAsks, ExternalCard, ExternalDecision,
     ExternalReply, ExternalWaiting,
 };
-pub use launch::agent_program;
+pub use launch::{agent_program, native_sign_in_environment};
 pub use lifetime::{Engine, EngineEvent, State};
 pub use queue::{WorkStopped, WorkStops};
 pub use read::Read;
