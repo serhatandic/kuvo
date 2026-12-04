@@ -299,7 +299,19 @@ impl SignIn {
                     let (method, path, body) = action.request(&provider);
                     // (A coding agent's may download its program first.)
                     let wait = Duration::from_secs(if side.agents() { 120 } else { 60 });
-                    let answer = side.call(method, &path, body.as_ref(), wait).await?;
+                    let answer = side.call(method, &path, body.as_ref(), wait).await.map_err(|why| {
+                        // Never surface an upstream error that might echo the pasted key.
+                        if !side.agents() && added_key {
+                            let words = if why.status() == StatusCode::GATEWAY_TIMEOUT {
+                                "OpenCode didn’t answer in time. Try again."
+                            } else {
+                                "OpenCode couldn’t add the key. Try again."
+                            };
+                            Refusal::new(why.status(), words)
+                        } else {
+                            why
+                        }
+                    })?;
                     if let Some(attempt) = cancelled
                         && let Some(owner) = owner(&call.request.caller, &call.request.headers)
                     {
