@@ -27,6 +27,7 @@ mod ownership;
 mod parts;
 pub use parts::parts_metadata;
 mod proxy;
+mod provider_keys;
 mod queue;
 mod raw_prompts;
 mod read;

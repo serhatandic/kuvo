@@ -331,6 +331,10 @@ export async function standInEngine(root, env, { worktreeRoot = path.join(root, 
         return send({ data: catalog.integrations ?? [] });
       }
       if (engine.integrationAction && request.method === "POST" && url.pathname.startsWith("/api/integration/")) {
+        if (engine.integrationActionNotReady) {
+          engine.integrationActionNotReady = false;
+          return send({ message: "Integration not found" }, 404);
+        }
         return send(engine.integrationAction(url.pathname, given));
       }
       if (request.method === "GET" && url.pathname.startsWith("/api/integration/")) {

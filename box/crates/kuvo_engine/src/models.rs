@@ -807,6 +807,7 @@ async fn picker(
     list: &LocalSessions,
     path: &str,
 ) -> Result<RouteReply<offered::Spec>, Refusal> {
+    engine.discover_own_provider_keys(true).await;
     let (answer, providers) = offer(engine, list, path, Demand::Passive).await?;
     // Existing clients read the account detail carried beside a provider's base wire fields.
     RouteReply::json_with::<200>(sessions::typed(answer)?, [("providers", providers)]).map_err(

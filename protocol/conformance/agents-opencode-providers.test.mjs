@@ -168,5 +168,37 @@ ${worker?.log() ?? ""}`, 30000, 200);
     const kept = await offered();
     assert.equal(kept.known.engine, true, "The empty list must still be known when OpenCode stops.");
     assert.ok(!kept.models.some(row => row.providerID === model.providerID), "The disconnected model returned when OpenCode stopped.");
+    // OpenCode's terminal login writes a separate native SQLite credential store.
+    // An externally added key must become usable in Kuvo without pasting it again.
+    const ownData = path.join(root, "account", ".local", "share", "opencode");
+    fs.mkdirSync(ownData, { recursive: true });
+    const own = new DatabaseSync(path.join(ownData, "opencode.db"));
+    try {
+      own.exec("CREATE TABLE credential (id TEXT PRIMARY KEY, integration_id TEXT, value TEXT, active INTEGER, time_updated INTEGER)");
+      own.prepare("INSERT INTO credential VALUES (?, ?, ?, 1, 1)").run("cred_external", model.providerID, JSON.stringify({ type: "key", key: fakeKey }));
+    } finally { own.close(); }
+    // Discover directly from the picker, even before Accounts is opened again.
+    await until(pick, "The externally added key's model never reached the picker.", 30000, 200);
+    assert.equal((await account("signedIn")).section, "providers");
+    // An outside replacement must not silently replace a different local key.
+    // Disconnect suppresses even a revision that Accounts has not yet seen.
+    const replacement = new DatabaseSync(path.join(ownData, "opencode.db"));
+    try {
+      replacement.prepare("UPDATE credential SET value = ?, time_updated = 2 WHERE id = 'cred_external'")
+        .run(JSON.stringify({ type: "key", key: "fake-external-replacement" }));
+    } finally { replacement.close(); }
+    assert.equal((await account("signedIn")).section, "providers");
+    const local = new DatabaseSync(path.join(home, "data", "opencode", "opencode.db"), { readOnly: true });
+    try {
+      const current = local.prepare("SELECT value FROM credential WHERE integration_id = ? AND active = 1").get(model.providerID);
+      assert.ok(current?.value.includes(fakeKey));
+    } finally { local.close(); }
+    const unobserved = new DatabaseSync(path.join(ownData, "opencode.db"));
+    try {
+      unobserved.prepare("UPDATE credential SET value = ?, time_updated = 3 WHERE id = 'cred_external'")
+        .run(JSON.stringify({ type: "key", key: "fake-new-external-key" }));
+    } finally { unobserved.close(); }
+    assert.equal((await call("POST", `kuvo/accounts/${model.providerID}/forget`, {})).status, 200);
+    assert.equal((await account("signedOut")).section, "addProvider", "Disconnect must not import the same external key again.");
   }
 });

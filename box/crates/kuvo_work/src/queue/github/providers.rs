@@ -108,17 +108,27 @@ impl Way {
 
 /// `GET kuvo/sign-in/methods?integration=<id>[&agents=1]`.
 pub(super) async fn methods(side: &Side<'_>, integration: &str) -> Result<Value, Refusal> {
-    let listed = side.call(Method::GET, "api/integration", None, READ).await.map_err(|refusal| match refusal.status() {
-        StatusCode::GATEWAY_TIMEOUT => refusal,
-        status => refused(status, "The accounts couldn’t be read. Try again."),
-    })?;
-    let account = listed["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|account| account["id"] == integration)
-        .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, format!("There's no {integration} to sign in to here.")))?;
-    Ok(offered(account))
+    let read = async {
+        // OpenCode may accept requests before it has loaded all its provider plugins.
+        // Read again briefly if the account selected from Accounts isn't present yet.
+        let mut until = None;
+        loop {
+            let listed = side.call(Method::GET, "api/integration", None, READ).await.map_err(|refusal| match refusal.status() {
+                StatusCode::GATEWAY_TIMEOUT => refusal,
+                status => refused(status, "The accounts couldn’t be read. Try again."),
+            })?;
+            let accounts = listed["data"].as_array().ok_or_else(|| refused(StatusCode::BAD_GATEWAY, "The accounts couldn’t be read. Try again."))?;
+            if let Some(account) = accounts.iter().find(|account| account["id"] == integration) {
+                return Ok(offered(account));
+            }
+            let until = *until.get_or_insert_with(|| Instant::now() + Duration::from_secs(3));
+            if side.agents() || Instant::now() >= until {
+                return Err(Refusal::new(StatusCode::NOT_FOUND, format!("There's no {integration} to sign in to here.")));
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    tokio::time::timeout(READ, read).await.map_err(|_| refused(StatusCode::GATEWAY_TIMEOUT, LATE))?
 }
 
 /// `POST kuvo/sign-in/start?integration=<id>[&agents=1]` `{methodID, answer?, browserReturn?}`:
