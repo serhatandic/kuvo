@@ -1454,3 +1454,43 @@ fn a_golden_relay_reservation_is_resumed_and_committed() {
     assert!(!journal.exists());
     assert!(!staged.join(".upload.partial").exists());
 }
+
+#[test]
+fn a_split_queue_has_a_portable_backup_with_all_items_and_no_staged_rows() {
+    use serde_json::json;
+    let scratch = tempfile::tempdir().unwrap();
+    let home = directory(scratch.path(), "source");
+    let disk = directory(scratch.path(), "disk");
+    let replacement = directory(scratch.path(), "replacement");
+    let a = "wqi_aaaaaaaaaaaaaaaaaaaa";
+    let b = "wqi_bbbbbbbbbbbbbbbbbbbb";
+    let row = json!({"id":a,"title":"Done item","status":"done","notes":[{"text":"History"}]});
+    let other = json!({"id":b,"title":"Live item","status":"todo"});
+    let own = "run/work-queue/queues/usr_you.json";
+    write(&home, own, json!({"formatVersion":2,"owner":"usr_you"}).to_string().as_bytes());
+    write(&home, &format!("run/work-queue/queues/usr_you~{}.json", hex::encode(a)),
+        json!({"formatVersion":1,"owner":"usr_you","items":[row]}).to_string().as_bytes());
+    let legacy = "run/work-queue/queues/ses_other.json";
+    write(&home, legacy, json!({"formatVersion":1,"owner":"ses_other","items":[other]}).to_string().as_bytes());
+    // An unfinished conversion's staged file must not show up in the backup.
+    write(&home, &format!("run/work-queue/queues/ses_other~{}.json", hex::encode(b)),
+        json!({"formatVersion":1,"owner":"ses_other","items":[{"id":b,"title":"Stale"}]}).to_string().as_bytes());
+    write(&home, "run/work-queue/model.json", br#"{"formatVersion":1,"model":3}"#);
+    let source = Source::generate().unwrap();
+    let key = RecoveryKey::generate().unwrap();
+    let id = PointId::generate(Reason::Wipe, AT).unwrap();
+    let store = DiskStore::open(&disk, &home, &source).unwrap();
+    // An older or damaged header with embedded rows is not an empty split
+    // owner: refusing the backup is safer than silently losing its items.
+    write(&home, own, json!({"formatVersion":2,"owner":"usr_you","items":[row]}).to_string().as_bytes());
+    assert!(service(&home).export(&store, &source, &key, &id, AT, &authority()).is_err());
+    assert!(store.list().unwrap().is_empty());
+    write(&home, own, json!({"formatVersion":2,"owner":"usr_you"}).to_string().as_bytes());
+    service(&home).export(&store, &source, &key, &id, AT, &authority()).unwrap();
+    service(&replacement).restore(&store, &source, &key, &id, &authority()).unwrap();
+    let read = |relative: &str| serde_json::from_slice::<serde_json::Value>(&fs::read(replacement.join(relative)).unwrap()).unwrap();
+    assert_eq!(read(own), json!({"formatVersion":1,"owner":"usr_you","items":[row]}));
+    assert_eq!(read(legacy), json!({"formatVersion":1,"owner":"ses_other","items":[other]}));
+    assert_eq!(read("run/work-queue/model.json")["model"], 2);
+    assert_eq!(fs::read_dir(replacement.join("run/work-queue/queues")).unwrap().count(), 2);
+}

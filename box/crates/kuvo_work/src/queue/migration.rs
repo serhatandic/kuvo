@@ -27,7 +27,7 @@ fn current(root: &Path) -> Result<bool, Error> {
         .as_ref()
         .and_then(|fields| fields.get("model"))
         .and_then(Value::as_f64);
-    if let Some(version) = model.filter(|version| *version > 2.0) {
+    if let Some(version) = model.filter(|version| *version > 3.0) {
         return Err(format::Error::Unsupported {
             family: MODEL.family.into(),
             found: if version.fract() == 0.0 && version <= 9_007_199_254_740_991.0 {
@@ -35,11 +35,11 @@ fn current(root: &Path) -> Result<bool, Error> {
             } else {
                 "invalid".into()
             },
-            current: 2,
+            current: 3,
         }
         .into());
     }
-    Ok(model == Some(2.0))
+    Ok(matches!(model, Some(2.0 | 3.0)))
 }
 
 pub(super) fn migrate(root: &Path) -> Result<(), Error> {
@@ -80,6 +80,55 @@ fn migrate_once(root: &Path) -> Result<(), Error> {
         OnBusy::Refuse,
     )?;
     migrate_locked(root)
+}
+
+/// The keeper retains run/previous for the whole trial. It switches only the
+/// release selector on rollback, not data. Don't publish incompatible data
+/// until that marker is gone. Once converted, subsequent releases use v2 even
+/// during their trials (their predecessor already understands it).
+pub(super) fn split(root: &Path) -> Result<bool, Error> {
+    Ok(store::read(&root.join("model.json"), MODEL)?
+        .is_some_and(|fields| fields.get("model").and_then(Value::as_u64) == Some(3)))
+}
+
+/// Caller holds the writer lock and has replayed any old copy journal.
+pub(super) fn upgrade_storage_locked(root: &Path) -> Result<bool, Error> {
+    let path = root.join("model.json");
+    let mut model = store::read(&path, MODEL)?.unwrap_or_default();
+    if model.get("model").and_then(Value::as_u64) == Some(3) {
+        if model.get("itemFilesReady").and_then(Value::as_bool) == Some(true) {
+            return Ok(true);
+        }
+    } else {
+        let run = root.parent().expect("Work Queue under run");
+        if run.join("previous").try_exists()? || run.join("keeper-rollback").try_exists()? {
+            return Ok(false);
+        }
+        // Fence older readers before the first owner is converted. A crash
+        // leaves model 3 without itemFilesReady, so the next writer continues.
+        model.insert("model".into(), 3.into());
+        store::write(&path, MODEL, model.clone())?;
+    }
+    // The exact bytes of an already-transferred queue are its move receipt.
+    // Keep them as they were until that queue becomes live again.
+    if !root.join("moved.json").try_exists()? {
+        super::storage::upgrade_folder(&root.join("queues"))?;
+    }
+    super::storage::upgrade_folder(&root.join("copy/queues"))?;
+    model.insert("itemFilesReady".into(), true.into());
+    store::write(&path, MODEL, model)?;
+    Ok(true)
+}
+
+pub(super) fn clean_status_backup(root: &Path) -> Result<(), Error> {
+    if split(root)? {
+        for path in [root.join("before-statuses"), root.join("before-statuses.rust")] {
+            if path.try_exists()? {
+                files::remove_tree_synced(&path)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn migrate_locked(root: &Path) -> Result<(), Error> {

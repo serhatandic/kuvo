@@ -135,8 +135,7 @@ pub(super) fn kept(store: &Store, items: &[Item], operation: &str) -> Result<Opt
             } else {
                 store.root.join("queues")
             };
-            files::seal_file(&folder.join(format!("{}.json", item.owner)))
-                .map_err(Error::from).map_err(storage_refusal)?;
+            crate::queue::storage::seal_item(&folder, &item.owner, &item.id).map_err(storage_refusal)?;
             return Ok(Some((answer.clone(), item.id.clone())));
         }
     }

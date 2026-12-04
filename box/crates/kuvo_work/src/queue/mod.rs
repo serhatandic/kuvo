@@ -19,6 +19,7 @@ mod routes;
 mod sessions;
 mod status;
 mod store;
+mod storage;
 mod told;
 mod view;
 mod waiting;

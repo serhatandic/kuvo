@@ -75,8 +75,7 @@ impl Writer {
         if let Some(previous) = existing.and_then(|row| row.saved.get("restoreReview")) {
             if keep && previous == marker {
                 let owner = &existing.expect("existing review marker").owner;
-                files::seal_file(&self.store.root.join("queues").join(format!("{owner}.json")))
-                    .map_err(Error::from).map_err(storage_refusal)?;
+                storage::seal_item(&self.store.root.join("queues"), owner, &item.id).map_err(storage_refusal)?;
                 compaction.finish(self, now)?;
                 return Ok(());
             }
