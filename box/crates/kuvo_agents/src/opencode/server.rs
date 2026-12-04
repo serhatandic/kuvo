@@ -50,6 +50,11 @@ pub struct Record {
     /// The global Kuvo skills and their saved switches at launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     skills: Option<String>,
+    /// Only the native sign-in service records its leased launch path. A
+    /// successor may clean up this owned process after a crash, not adopt a
+    /// terminal process or continue an interrupted sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_executable: Option<PathBuf>,
 }
 
 impl Record {
@@ -218,11 +223,19 @@ struct Inner {
     folder: PathBuf,
     root: PathBuf,
     program: OpenCodeProgram,
+    /// A pre-cutover, credentials-only server. Its staged program stays leased
+    /// for the life of this service. A separate record enables crash cleanup.
+    native_sign_ins: Option<NativeOwnership>,
     /// Where Kuvo's tools are, given to it as one of its MCP servers when it starts.
     relay: Plain<Option<crate::tool_relay::ToolRelay>>,
     client: reqwest::Client,
     state: Mutex<State>,
     events: broadcast::Sender<Arc<Event>>,
+}
+
+struct NativeOwnership {
+    _program: crate::program_updates::store::Staged,
+    _lock: fs::File,
 }
 
 #[derive(Default)]
@@ -244,7 +257,7 @@ enum UserKind {
 struct Running {
     record: Record,
     process: Process,
-    feed: tokio::task::AbortHandle,
+    feed: Option<tokio::task::AbortHandle>,
     /// An earlier box's, of another OpenCode than this box's.
     older: bool,
 }
@@ -371,6 +384,7 @@ impl Use {
                 agents: None,
                 ssh_registration: None,
                 skills: None,
+                native_executable: None,
             },
         }
     }
@@ -448,15 +462,44 @@ impl Server {
 
     /// `root`: the box's home, where the program and its folders are.
     pub fn new(root: &Path, program: OpenCodeProgram) -> Self {
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .unwrap_or_default();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap_or_default();
+        Self::new_with_program(root, program, None, client)
+    }
+
+    pub(super) fn native_sign_ins(
+        root: &Path,
+        program: OpenCodeProgram,
+        staged: crate::program_updates::store::Staged,
+    ) -> io::Result<Self> {
+        let folder = root.join("run/agents/opencode-sign-ins");
+        kuvo_store::files::private_folder(&folder)?;
+        let lock = kuvo_store::locks::try_file_lock(&folder.join("service.lock"))?;
+        // Credential bodies must stay on this authenticated loopback port,
+        // even if an incompatible server responds with a redirect.
+        let client = reqwest::Client::builder().no_proxy()
+            .redirect(reqwest::redirect::Policy::none()).build().map_err(io::Error::other)?;
+        Ok(Self::new_with_program(root, program, Some(NativeOwnership {
+            _program: staged,
+            _lock: lock,
+        }), client))
+    }
+
+    fn new_with_program(
+        root: &Path,
+        program: OpenCodeProgram,
+        native_sign_ins: Option<NativeOwnership>,
+        client: reqwest::Client,
+    ) -> Self {
         let (events, _) = broadcast::channel(1024);
         Self(Arc::new(Inner {
-            folder: root.join("run/agents/opencode"),
+            folder: root.join(if native_sign_ins.is_some() {
+                "run/agents/opencode-sign-ins"
+            } else {
+                "run/agents/opencode"
+            }),
             root: root.to_owned(),
             program,
+            native_sign_ins,
             relay: Plain::new(None),
             client,
             state: Mutex::new(State::default()),
@@ -576,7 +619,7 @@ impl Server {
     pub async fn hand_over(&self) {
         let mut state = self.0.state.lock().await;
         if let Some(running) = state.running.as_mut() {
-            running.feed.abort();
+            if let Some(feed) = &running.feed { feed.abort(); }
             running.process.keep_running();
         }
         state.running = None;
@@ -655,6 +698,9 @@ impl Inner {
     }
 
     fn executable(&self) -> PathBuf {
+        if self.native_sign_ins.is_some() {
+            return self.program.executable.clone();
+        }
         kuvo_store::home::opencode_executable(&self.root)
             .unwrap_or_else(|| self.program.executable.clone())
     }
@@ -671,6 +717,9 @@ impl Inner {
                 return;
             }
             self.forget_exited(state);
+        }
+        if self.native_sign_ins.is_some() {
+            return;
         }
         let Ok(bytes) = fs::read(self.record_file()) else {
             return;
@@ -700,7 +749,7 @@ impl Inner {
                 state.running = Some(Running {
                     record,
                     process: Process::Adopted(process),
-                    feed,
+                    feed: Some(feed),
                     older: older.get(),
                 });
                 state.epoch += 1;
@@ -724,6 +773,9 @@ impl Inner {
     }
 
     async fn start(self: &Arc<Self>, agents: Option<Value>, skills: Option<String>) -> io::Result<Running> {
+        if self.native_sign_ins.is_some() {
+            self.retire_native_record().await?;
+        }
         let executable = self.executable();
         if !executable.is_file() {
             return Err(io::Error::new(
@@ -732,16 +784,20 @@ impl Inner {
             ));
         }
         let root = self.root.clone();
-        let agents = tokio::task::spawn_blocking(move || {
-            let projected = if agents.is_some() || !root.join(kuvo_store::subagents::FILE).is_file() { agents } else {
-                let location = if kuvo_store::settings::is_mac(&root) {
-                    crate::permissions::ConfigLocation::Desktop
-                } else { crate::permissions::ConfigLocation::Machine };
-                crate::custom_subagents::opencode_layer(&crate::custom_subagents::Source::new(root.clone(), location).settings()?).get("agents").cloned()
-            };
-            kuvo_store::settings::project_opencode(&root)?;
-            Ok::<_, io::Error>(projected)
-        }).await??;
+        let agents = if self.native_sign_ins.is_some() {
+            None
+        } else {
+            tokio::task::spawn_blocking(move || {
+                let projected = if agents.is_some() || !root.join(kuvo_store::subagents::FILE).is_file() { agents } else {
+                    let location = if kuvo_store::settings::is_mac(&root) {
+                        crate::permissions::ConfigLocation::Desktop
+                    } else { crate::permissions::ConfigLocation::Machine };
+                    crate::custom_subagents::opencode_layer(&crate::custom_subagents::Source::new(root.clone(), location).settings()?).get("agents").cloned()
+                };
+                kuvo_store::settings::project_opencode(&root)?;
+                Ok::<_, io::Error>(projected)
+            }).await??
+        };
         kuvo_store::files::private_folder(&self.folder)?;
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
             .local_addr()?
@@ -759,12 +815,17 @@ impl Inner {
         for key in ["OPENCODE_USERNAME", "OPENCODE_SERVER_USERNAME"] {
             env.insert(key.into(), "opencode".into());
         }
-        env.insert(
-            "OPENCODE_CONFIG_CONTENT".into(),
-            self.config(agents.as_ref()).await.to_string().into(),
-        );
+        let config = if self.native_sign_ins.is_some() {
+            // No conversations, Kuvo tools or skills on the sign-in service.
+            serde_json::json!({"permission": {"*": "deny"}})
+        } else {
+            self.config(agents.as_ref()).await
+        };
+        env.insert("OPENCODE_CONFIG_CONTENT".into(), config.to_string().into());
         #[cfg(unix)]
-        let mut ssh = {
+        let mut ssh = if self.native_sign_ins.is_some() {
+            None
+        } else {
             env.retain(|key, _| !key.eq_ignore_ascii_case("SSH_AUTH_SOCK"));
             let mut random = [0; 6];
             getrandom::fill(&mut random).map_err(io::Error::other)?;
@@ -790,11 +851,18 @@ impl Inner {
         ]
         .map(OsString::from)
         .into();
-        let log = self.folder.join("server.log");
-        kuvo_store::files::write_atomic(&log, b"")?;
-        let log = fs::OpenOptions::new().write(true).open(log)?;
-        spawn.stdout = Stdio::File(log.try_clone()?);
-        spawn.stderr = Stdio::File(log);
+        if self.native_sign_ins.is_none() {
+            let log = self.folder.join("server.log");
+            kuvo_store::files::write_atomic(&log, b"")?;
+            let log = fs::OpenOptions::new().write(true).open(log)?;
+            spawn.stdout = Stdio::File(log.try_clone()?);
+            spawn.stderr = Stdio::File(log);
+        } else {
+            // The upstream sign-in service may log credential errors.
+            spawn.stdout = Stdio::Null;
+            spawn.stderr = Stdio::Null;
+            spawn.args.extend(["--log-level".into(), "none".into()]);
+        }
         let record_name = format!("kuvo-opencode-{}", password.trim_start_matches("kuvo-"));
         let mut child = spawn.spawn_recoverable(&record_name)?;
         let identity = child.identity().clone();
@@ -817,8 +885,10 @@ impl Inner {
             #[cfg(not(unix))]
             ssh_registration: None,
             skills,
+            native_executable: self.native_sign_ins.as_ref().map(|_| executable.clone()),
         };
-        // (Kept at once: a box replaced while it starts takes it up.)
+        // Kept at once: a replacement box either takes up its conversation
+        // server or, for sign-ins, retires the interrupted owned process.
         kuvo_store::files::write_atomic(&self.record_file(), &serde_json::to_vec(&record)?)?;
         let deadline = tokio::time::Instant::now() + READY;
         loop {
@@ -826,13 +896,14 @@ impl Inner {
                 .call(
                     &record,
                     Method::GET,
-                    "api/session?limit=1",
+                    if self.native_sign_ins.is_some() { "api/integration" } else { "api/session?limit=1" },
                     None,
                     None,
                     Duration::from_secs(2),
                 )
                 .await
-                .is_ok();
+                .is_ok_and(|answer| self.native_sign_ins.is_none()
+                    || answer.get("data").and_then(Value::as_array).is_some_and(|providers| !providers.is_empty()));
             if answered {
                 break;
             }
@@ -847,13 +918,44 @@ impl Inner {
         #[cfg(unix)]
         if let Some(ssh) = &mut ssh { ssh.keep = true; }
         self.announce(&record);
-        let feed = self.clone().follow(record.clone());
+        // Only conversation servers need the session feed. The sign-in service
+        // reads provider state afresh and must not subscribe to terminal history.
+        let feed = self.native_sign_ins.is_none().then(|| self.clone().follow(record.clone()));
         Ok(Running {
             record,
             process: Process::Spawned(child),
             feed,
             older: false,
         })
+    }
+
+    /// A native sign-in process may have survived an abrupt resident exit.
+    /// Recover only the identity in our separate private record, never a
+    /// terminal server or a PID guessed from a port. Refuse uncertain cleanup.
+    async fn retire_native_record(&self) -> io::Result<()> {
+        let file = self.record_file();
+        let bytes = match fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let record: Record = serde_json::from_slice(&bytes)?;
+        let executable = record.native_executable.as_ref().filter(|path| {
+            path.starts_with(crate::program_updates::store::program_root(&self.root, "opencode"))
+        }).ok_or_else(|| io::Error::other("The previous OpenCode sign-in process couldn't be verified."))?;
+        if record.identity().state() != ProcessState::Stale {
+            let process = AdoptedProcess::open(
+                record.pid, Some(&record.start_identity),
+                |actual| actual == executable || same_file(actual, executable),
+                Some(&record.recovery_name()),
+            )?;
+            if let Some(mut process) = process {
+                tokio::task::spawn_blocking(move || process.stop(Duration::from_secs(5))).await??;
+            } else if record.identity().state() != ProcessState::Stale {
+                return Err(io::Error::other("The previous OpenCode sign-in process couldn't be verified."));
+            }
+        }
+        kuvo_store::files::remove_file_synced(&file)
     }
 
     /// Its settings for the box's conversations: it asks before the tools Ask First is about (the
@@ -918,6 +1020,10 @@ impl Inner {
     /// routes. No Rust thread holds those turns, and an event watcher is not a user.
     /// Ask OpenCode itself only at a stop boundary, never on a periodic list read.
     async fn native_busy(&self, running: &Running) -> Option<bool> {
+        if self.native_sign_ins.is_some() {
+            // It owns no sessions. A terminal turn using the same DB is not its turn.
+            return Some(false);
+        }
         let exited = match &running.process {
             Process::Spawned(child) => child.has_exited().is_ok_and(|exited| exited),
             Process::Adopted(child) => child.identity().state() == ProcessState::Stale,
@@ -956,6 +1062,9 @@ impl Inner {
 
     /// Whether it's an earlier box's, of another OpenCode than this box's.
     fn older(&self, running: &Running) -> bool {
+        if self.native_sign_ins.is_some() {
+            return false;
+        }
         running.older || kuvo_store::home::opencode_executable(&self.root).as_deref().and_then(Path::parent).and_then(|folder| folder.file_name()).is_some_and(|name| name != std::ffi::OsStr::new(&running.record.version))
     }
 
@@ -999,12 +1108,17 @@ impl Inner {
         };
         #[cfg(unix)]
         retire_ssh(&self.root, &running.record);
-        running.feed.abort();
+        if let Some(feed) = &running.feed { feed.abort(); }
         let stopped = tokio::task::spawn_blocking(move || running.process.stop()).await;
-        if matches!(stopped, Ok(Ok(()))) {
+        let stopped = matches!(stopped, Ok(Ok(())));
+        if self.native_sign_ins.is_none() && stopped {
             crate::program_updates::retire_opencode_releases(&self.root);
         }
-        let _ = fs::remove_file(self.record_file());
+        if self.native_sign_ins.is_none() {
+            let _ = fs::remove_file(self.record_file());
+        } else if stopped {
+            let _ = kuvo_store::files::remove_file_synced(&self.record_file());
+        }
         let mut event = Event::own(Kind::Exited);
         // This is an explicit server stop (normally only when idle). The active
         // listener, if one remains during shutdown, must not start it again.
@@ -1063,7 +1177,7 @@ impl Inner {
         if let Some(running) = state.running.take() {
             #[cfg(unix)]
             retire_ssh(&self.root, &running.record);
-            running.feed.abort();
+            if let Some(feed) = &running.feed { feed.abort(); }
         }
         let _ = self.events.send(Arc::new(Event::own(Kind::Exited)));
     }
