@@ -1288,6 +1288,16 @@ impl StandIn {
         self.state().marketplace.filtered_words = Some(words.to_owned());
     }
 
+    /// Holds a new skill's draft in its editor as `held` says (written, drafting, drafted...).
+    pub fn marketplace_skill_draft(&self, held: marketplace::SkillDraft) {
+        self.state().marketplace.hold_skill_draft(held);
+    }
+
+    /// The agent drafting a new skill writes its next step (`true`: it wrote one).
+    pub fn marketplace_skill_draft_step(&self) -> bool {
+        self.state().marketplace.skill_draft_step()
+    }
+
     /// From now on, Insights answers with `sample` (a month of work, a first week, nothing, or a failure).
     pub fn set_insights(&self, sample: insights::Sample) {
         self.state().areas.insights = Some(sample);
@@ -3337,7 +3347,7 @@ impl StandIn {
                     "queue", "asks", "groups", "file.info", "sign-in.return", "sign-in.forward", "sessions.move", kuvo_box::session_actions::REMOVE_PREVIEW, kuvo_box::session_actions::REMOVE_REMOTE, "sessions.read", kuvo_box::session_actions::READ_PROJECT, kuvo_box::accounts::ACCOUNT_CATALOG,
                     kuvo_box::accounts::SIGN_IN_ACTION, kuvo_box::folders::FOLDER_PATHS, kuvo_box::folders::FILE_TEXT_PATH,
                     kuvo_box::sessions::LIST_START, kuvo_box::models::MODEL_DEFAULTS, kuvo_box::models::MODEL_START_CHOICE,
-                    kuvo_box::marketplace::INTEGRATIONS,
+                    kuvo_box::marketplace::INTEGRATIONS, kuvo_box::marketplace::SKILL_EDITOR,
                 ]);
                 if state.marketplace.fleet_advertised() {
                     features.extend([kuvo_box::marketplace::REMOTE_SIGN_IN, kuvo_box::marketplace::SIGN_IN_ALL]);

@@ -4173,7 +4173,7 @@ impl Workspace {
             return (Some(title), beside);
         }
         if self.area == Area::Marketplace {
-            let (title, beside) = self.marketplace.read(cx).title();
+            let (title, beside) = self.marketplace.read(cx).title(cx);
             return (Some(title), beside);
         }
         // A bot's conversation, titled as Sessions titles one: the bot's name, and beside it what
