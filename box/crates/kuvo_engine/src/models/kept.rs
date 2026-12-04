@@ -70,6 +70,15 @@ fn database(home: &Path) -> PathBuf {
         .join("opencode.db")
 }
 
+/// Account names from a kept engine catalog for resolving otherwise unknown provider marks.
+pub(crate) fn account_names(home: &Path) -> BTreeMap<String, String> {
+    std::fs::read(file(home)).ok()
+        .and_then(|bytes| serde_json::from_slice::<Kept>(&bytes).ok())
+        .map(|kept| kept.raw.accounts.into_iter().filter_map(|account| {
+            Some((account["id"].as_str()?.to_owned(), account["name"].as_str()?.to_owned()))
+        }).collect()).unwrap_or_default()
+}
+
 /// Whether OpenCode has run on this computer, or a list of its is kept.
 pub(crate) fn known(home: &Path) -> bool {
     file(home).is_file() || database(home).is_file()

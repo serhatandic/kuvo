@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - OpenCode conversations keep their model lists, searchable past messages, steered replies and background subagents on newer OpenCode releases.
+- Activity shows the provider each computer reports, canceled wake-ups show their summary, and local-computer errors on Linux no longer call it a Mac.
 
 - An agent whose process stops unexpectedly resumes its interrupted turn on its own, before taking the next waiting message. Claude Code also carries on when a background subagent or command finishes, instead of reporting the conversation finished before handling the result.
 - New releases contain the native computer program; returning older computers still receive their signed transition release.

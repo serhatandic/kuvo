@@ -19,6 +19,7 @@ mod lifetime;
 mod model_preferences;
 mod model_refresh;
 pub mod model_name;
+pub mod session_provider;
 mod models;
 mod naming;
 mod notes;

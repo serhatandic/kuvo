@@ -42,7 +42,7 @@ impl Speaker {
 pub struct LocalServer {
     endpoint: Endpoint,
     speaker: Speaker,
-    label: String,
+    label: Mutex<String>,
     /// The server last found (its pid and port), and how many times it's been found somewhere new.
     found: Mutex<(Option<(i64, u16)>, u64)>,
 }
@@ -60,7 +60,7 @@ enum Endpoint {
 impl std::fmt::Debug for LocalServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Never its password.
-        f.debug_struct("LocalServer").field("speaker", &self.speaker).field("label", &self.label).finish_non_exhaustive()
+        f.debug_struct("LocalServer").field("speaker", &self.speaker).field("label", &self.label()).finish_non_exhaustive()
     }
 }
 
@@ -85,7 +85,11 @@ impl LocalServer {
     }
 
     fn with(endpoint: Endpoint, speaker: Speaker, label: impl Into<String>) -> LocalServer {
-        LocalServer { endpoint, speaker, label: label.into(), found: Mutex::new((None, 0)) }
+        LocalServer { endpoint, speaker, label: Mutex::new(label.into()), found: Mutex::new((None, 0)) }
+    }
+
+    fn label(&self) -> String {
+        self.label.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
     /// Where it answers now: its port and password.
@@ -111,7 +115,7 @@ impl LocalServer {
         let (port, password) = self.locate()?;
         let address = SocketAddr::from(([127, 0, 0, 1], port));
         let stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)
-            .map_err(|error| Error::NotRunning(format!("Kuvo Code on {} isn't answering ({}).", self.label, error.kind())))?;
+            .map_err(|error| Error::NotRunning(format!("Kuvo Code on {} isn't answering ({}).", self.label(), error.kind())))?;
         let _ = stream.set_nodelay(true);
         Ok((stream, port, password))
     }
@@ -153,7 +157,7 @@ impl LocalServer {
     }
 
     fn dropped(&self, error: io::Error) -> Error {
-        Error::Unreachable(format!("The connection to Kuvo Code on {} dropped ({}).", self.label, error.kind()))
+        Error::Unreachable(format!("The connection to Kuvo Code on {} dropped ({}).", self.label(), error.kind()))
     }
 
     /// Sends `request` and reads its answer's head, its body left to read. `hold` gets what closes
@@ -172,7 +176,7 @@ impl LocalServer {
         let head = read_head(&mut reader).map_err(|error| self.dropped(error))?;
         check_route_version(head.route_version.as_deref())?;
         if head.status == 401 {
-            return Err(Error::NotRunning(format!("Kuvo Code on {} didn't take this client's password: it may have started again.", self.label)));
+            return Err(Error::NotRunning(format!("Kuvo Code on {} didn't take this client's password: it may have started again.", self.label())));
         }
         let body = BodyReader::new(reader, &head);
         Ok((head, body))
@@ -184,6 +188,15 @@ impl Transport for LocalServer {
         let (head, mut body) = self.begin(request, Some(QUIET_TIMEOUT), &|_| true)?;
         let mut bytes = Vec::new();
         body.read_to_end(&mut bytes).map_err(|error| self.dropped(error))?;
+        // The box already answers with its computer name on the normal info read. Keep it
+        // for later connection errors; don't issue an extra request just to name the computer.
+        if matches!(self.endpoint, Endpoint::Recorded { .. }) && request.route() == "kuvo/info" && head.status == 200 {
+            if let Ok(info) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                if let Some(name) = info["name"].as_str().filter(|name| !name.trim().is_empty()) {
+                    *self.label.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = name.to_owned();
+                }
+            }
+        }
         Ok(Response { status: head.status, content_type: head.content_type, body: bytes })
     }
 
@@ -210,8 +223,8 @@ impl Transport for LocalServer {
         headers.extend(request.wire_headers().filter(|(name, _)| !name.eq_ignore_ascii_case("content-type")).map(|(name, value)| (name.to_owned(), value.to_owned())));
         match crate::socket::open(stream, port, &request.path, &headers).map_err(|error| self.dropped(error))? {
             crate::socket::Opened::Open(socket) => Ok(socket),
-            crate::socket::Opened::Declined { status: 401, .. } => Err(Error::NotRunning(format!("Kuvo Code on {} didn't take this client's password: it may have started again.", self.label))),
-            crate::socket::Opened::Declined { status: 403, .. } => Err(sockets_not_here(format!("Terminals aren’t available on {} yet.", self.label))),
+            crate::socket::Opened::Declined { status: 401, .. } => Err(Error::NotRunning(format!("Kuvo Code on {} didn't take this client's password: it may have started again.", self.label()))),
+            crate::socket::Opened::Declined { status: 403, .. } => Err(sockets_not_here(format!("Terminals aren’t available on {} yet.", self.label()))),
             crate::socket::Opened::Declined { status, body } => Err(Error::Refused(crate::error::Refusal::from_answer(status, &body))),
         }
     }
@@ -231,7 +244,7 @@ impl Transport for LocalServer {
     }
 
     fn describe(&self) -> String {
-        self.label.clone()
+        self.label()
     }
 }
 

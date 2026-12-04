@@ -311,13 +311,13 @@ fn subagents_show_in_one_row_with_their_marks_and_counts(cx: &mut TestAppContext
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_background("ses_signup", json!({
         "subagents": [
-            { "session": "ses_sub", "since": NOW, "title": "Check the forms", "model": "GPT-5.4" },
-            { "session": "ses_sub2", "since": NOW, "title": "Read the logs", "model": "Claude Sonnet 4.6" },
+            { "session": "ses_sub", "since": NOW, "title": "Check the forms", "provider": "codex", "model": "GPT-5.4" },
+            { "session": "ses_sub2", "since": NOW, "title": "Read the logs", "provider": "claude", "model": "Claude Sonnet 4.6" },
         ],
     }), &[]);
     stand_in.set_subagents_done("ses_signup", (0..6).map(|ix| json!({
         "session": format!("ses_done{ix}"), "title": format!("Done {ix}"), "started": NOW - 9_000., "ended": NOW - 1_000.,
-        "state": "finished", "model": if ix % 2 == 0 { "Claude Sonnet 4.6" } else { "GPT-5.4" },
+        "state": "finished", "provider": if ix % 2 == 0 { "claude" } else { "codex" }, "model": if ix % 2 == 0 { "Claude Sonnet 4.6" } else { "GPT-5.4" },
     })).collect());
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
@@ -401,38 +401,38 @@ fn bot_sessions_show_provider_icons_check_for_finished_and_fit_stop_all(cx: &mut
                 "session": "ses_signup", "title": "Fix the sign-up form",
                 "folder": WEBSITE, "project": WEBSITE, "startedBy": "bot_mira",
                 "depth": 1, "state": "working", "started": NOW - 60_000., "tokens": 12_000,
-                "model": { "providerID": "claude-code@work", "id": "claude-opus-4-6" }
+                "provider": "claude", "model": { "providerID": "auto", "id": "gpt-5.4" }
             }),
             json!({
                 "session": "ses_cms", "title": "Move the blog to the new CMS",
                 "folder": WEBSITE, "project": WEBSITE, "startedBy": "bot_mira",
                 "depth": 1, "state": "asking", "started": NOW - 120_000., "tokens": 18_000,
                 "asks": "Wants to run a command",
-                "model": { "providerID": "codex-cli", "id": "gpt-5.4" }
+                "provider": "codex", "model": { "providerID": "codex-cli", "id": "gpt-5.4" }
             }),
             json!({
                 "session": "ses_gem", "title": "Audit onboarding spacing",
                 "folder": WEBSITE, "project": WEBSITE, "startedBy": "bot_mira",
                 "depth": 1, "state": "working", "started": NOW - 30_000., "tokens": 9_000,
-                "model": { "providerID": "google", "id": "gemini-3-pro" }
+                "provider": "google", "model": { "providerID": "google", "id": "gemini-3-pro" }
             }),
             json!({
                 "session": "ses_ag", "title": "Verify antigravity flow",
                 "folder": WEBSITE, "project": WEBSITE, "startedBy": "bot_mira",
                 "depth": 1, "state": "working", "started": NOW - 20_000., "tokens": 6_000,
-                "model": { "providerID": "antigravity", "id": "gemini-3.1-pro" }
+                "provider": "antigravity", "model": { "providerID": "antigravity", "id": "gemini-3.1-pro" }
             }),
             json!({
                 "session": "ses_grok", "title": "Check rate limits",
                 "folder": WEBSITE, "project": WEBSITE, "startedBy": "bot_mira",
                 "depth": 1, "state": "working", "started": NOW - 10_000., "tokens": 4_000,
-                "model": { "providerID": "grok-cli", "id": "grok-4" }
+                "provider": "grok", "model": { "providerID": "grok-cli", "id": "grok-4" }
             }),
             json!({
                 "session": "ses_dark", "title": "Dark mode for settings",
                 "folder": WEBSITE, "project": WEBSITE, "startedBy": "bot_mira",
                 "depth": 1, "state": "finished", "started": NOW - 3_600_000., "tokens": 22_000,
-                "model": { "providerID": "codex-cli", "id": "gpt-5.4" }
+                "provider": "codex", "model": { "providerID": "codex-cli", "id": "gpt-5.4" }
             }),
         ],
     );
@@ -999,7 +999,7 @@ fn the_activity_card_is_a_quiet_list(cx: &mut TestAppContext) {
     let work = |session: &str, title: &str, state: &str| json!({
         "session": session, "title": title, "folder": WEBSITE, "project": WEBSITE, "startedBy": "bot_mira",
         "depth": 1, "state": state, "started": NOW - 60_000., "tokens": 1_000,
-        "model": { "providerID": "claude-code@work", "id": "claude-opus-4-6" }
+        "provider": "claude", "model": { "providerID": "claude-code@work", "id": "claude-opus-4-6" }
     });
     stand_in.set_bot_work("bot_mira", vec![
         work("ses_signup", "Fix the sign-up form", "working"),
@@ -1269,10 +1269,9 @@ fn activity_sessions_show_their_box_provider_marks_from_the_first_paint(cx: &mut
     assert!(!asked.iter().any(|seen| seen.path.contains("ses_w0") || seen.path.contains("ses_w1")), "no extra read for explicit provider fields: {:?}", asked.iter().map(|seen| &seen.path).collect::<Vec<_>>());
 }
 
-/// beta.56's Activity feed has no provider field. Its existing session-model list supplies
-/// the provider before that row is first drawn, including a row on another computer.
+/// An older Activity feed without a provider doesn't trigger model reads or guessed marks.
 #[gpui::test]
-fn activity_sessions_on_an_older_box_show_their_model_marks_at_first_paint(cx: &mut TestAppContext) {
+fn activity_sessions_on_an_older_box_show_no_provider_marks(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let peer = stand_in.peer_box("key_devbox").unwrap();
     stand_in.set_model_state("ses_w0", json!({"model":{"providerID":"claude-code","id":"opus"},"runs":true}));
@@ -1287,8 +1286,8 @@ fn activity_sessions_on_an_older_box_show_their_model_marks_at_first_paint(cx: &
     let before = stand_in.seen_at("GET", "kuvo/sessions/models").len();
     let peer_before = peer.seen_at("GET", "kuvo/sessions/models").len();
     click(cx, "conversation-activity-button");
-    assert!(shown(cx, "activity-row-avatar-ses_w0-claude"), "the local model's mark");
-    assert!(shown(cx, "activity-row-avatar-ses_w1-codex"), "the remote model's mark");
+    assert!(shown(cx, "activity-row-avatar-ses_w0-none"), "no local guessed mark");
+    assert!(shown(cx, "activity-row-avatar-ses_w1-none"), "no remote guessed mark");
     assert!(shown(cx, "activity-row-avatar-ses_w2-none"), "no guessed face");
     for id in ["ses_w0","ses_w1","ses_w2"] {
         assert!(!shown(cx, &format!("activity-working-{id}")), "no spinner on {id}");
@@ -1300,7 +1299,7 @@ fn activity_sessions_on_an_older_box_show_their_model_marks_at_first_paint(cx: &
     let bars = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).bars().clone());
     bars.update(cx, |bars, cx| bars.read_at_once(cx));
     cx.run_until_parked();
-    assert!(shown(cx, "activity-row-avatar-ses_w0-claude") && shown(cx, "activity-row-avatar-ses_w1-codex"));
+    assert!(shown(cx, "activity-row-avatar-ses_w0-none") && shown(cx, "activity-row-avatar-ses_w1-none"));
     assert_eq!(stand_in.seen_at("GET", "kuvo/sessions/models").len(), before);
     assert_eq!(peer.seen_at("GET", "kuvo/sessions/models").len(), peer_before);
 }

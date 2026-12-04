@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
-import { request, until, write, openLine } from "./adapter.mjs";
+import { boxBinary, request, until, write, openLine } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { seedAcpSession } from "./acp.mjs";
@@ -38,6 +38,11 @@ test("work names known accounts by the provider's short title and retains an unk
     return reply.status === 200 && reply.json.sessions?.length === 4 && reply.json.sessions?.every(row => row.account) && reply;
   }, () => "The fixture accounts did not arrive: " + JSON.stringify(here.engine.asked.filter(row => row.path.includes("integration"))), 15000, 250);
   assert.equal(offShape("GET", route, answer), null);
+  if (!boxBinary().typescript) {
+    assert.deepEqual(Object.fromEntries(answer.json.sessions.map(row => [row.session, row.provider])), {
+      ses_groknamed: "grok", ses_named0: "copilot", ses_named1: undefined, ses_named2: undefined,
+    });
+  }
   const accounts = Object.fromEntries(answer.json.sessions.map(row => [row.session, row.account]));
   assert.deepEqual(accounts, {
     ses_groknamed: { name:"Grok", title:"Grok" },

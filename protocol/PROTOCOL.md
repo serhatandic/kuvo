@@ -614,6 +614,9 @@ A completed `send_message` step from a release when it could wait for an answer 
 `sendReply: {from, text}`, who answered and what they wrote. A completed `schedule_wake_up` step
 carries `wakeAt`, when the wake-up is due in milliseconds since the epoch. Clients never read
 either from the step's text; from older boxes they show no answer and no time.
+Completed `cancel_wake_up` and `queue_add` steps optionally carry `cancelSummary` (the
+wake-up's summary) and `queueNumber` (the new item's number). Missing fields mean no summary
+or number is known; clients never extract them from reply text.
 
 ### Session lists
 

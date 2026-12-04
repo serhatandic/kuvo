@@ -953,8 +953,9 @@ mod checkpoint_tests {
     #[test]
     fn a_rows_provider_leaves_out_its_account() {
         let of = |id: Value| provider_of(&json!({ "providerID": id, "id": "opus" }));
-        assert_eq!(of(json!("claude-code@work")).as_deref(), Some("claude-code"));
-        assert_eq!(of(json!("openai")).as_deref(), Some("openai"));
+        assert_eq!(of(json!("claude-code@work")).as_deref(), Some("claude"));
+        assert_eq!(of(json!("openai")).as_deref(), Some("codex"));
+        assert_eq!(provider_of(&json!({"providerID":"auto","id":"gemini-3-pro"})).as_deref(), Some("google"));
         assert_eq!(of(json!(" ")), None);
         assert_eq!(provider_of(&json!({ "id": "opus" })), None);
     }
@@ -1324,7 +1325,7 @@ struct Facts {
     /// Kept beside the facts in the list (`Listed::work`), never among them.
     #[serde(skip)]
     work: Option<Value>,
-    /// The provider or coding agent its model is from (`claude-code`, `openai`…), kept beside the
+    /// The provider or coding agent its model is from (`claude`, `codex`…), kept beside the
     /// facts too (`Listed::provider`): Activity's rows show its mark from the list itself.
     #[serde(skip)]
     provider: Option<String>,
@@ -2197,9 +2198,7 @@ impl<'a> Filing<'a> {
 /// The provider or coding agent a session's `model` is from, without the account a coding agent's
 /// id names after `@` (`claude-code@work` is `claude-code`): what its mark is, never its account.
 fn provider_of(model: &Value) -> Option<String> {
-    let id = model.get("providerID")?.as_str()?;
-    let provider = id.split('@').next().unwrap_or(id).trim();
-    (!provider.is_empty()).then(|| provider.to_owned())
+    crate::session_provider::model_provider(model)
 }
 
 /// `turn`: its own turn runs; `left_running`: what it left running that goes on (it's at work).
@@ -2234,6 +2233,16 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
         }
     };
 
+    let work = work::listed_work(session);
+    let provider = if session.extra.get("model").is_some_and(|model| model["providerID"] == "auto") {
+        session.extra.get("activityProvider").and_then(Value::as_str).map(str::to_owned)
+            .or_else(|| work.as_ref().and_then(crate::session_provider::work_provider))
+            .or_else(|| session.extra.get("model").and_then(provider_of))
+    } else {
+        work.as_ref().and_then(crate::session_provider::work_provider)
+            .or_else(|| session.extra.get("model").and_then(provider_of))
+            .or_else(|| session.extra.get("activityProvider").and_then(Value::as_str).map(str::to_owned))
+    };
     let mut facts = Facts {
         kind,
         directory: directory.to_owned(),
@@ -2245,8 +2254,8 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
             .or(session.time.updated)
             .unwrap_or_default(),
         extra: BTreeMap::new(),
-        work: work::listed_work(session),
-        provider: session.extra.get("model").and_then(provider_of),
+        work,
+        provider,
         turn,
         has_run: matches!(kind, Kind::Chat | Kind::Project) && (turn || session.time.idle.is_some_and(|at| at > 0)),
         work_provider: session.extra.get("model").and_then(|model| model["providerID"].as_str()).map(str::to_owned),

@@ -84,7 +84,7 @@ impl Entry {
                 _ => None,
             }).collect(),
             Entry::Steps { items, .. } => items.iter().filter_map(|(step, n)| match step.content.get(*n) {
-                Some(Content::Tool { name, state, .. }) => crate::tool_step::queue_item(name, state).map(|number| Cow::Owned(format!("#{number}"))),
+                Some(content @ Content::Tool { name, state, .. }) => crate::tool_step::queue_item(name, state, crate::tool_step::Told::of(content)).map(|number| Cow::Owned(format!("#{number}"))),
                 _ => None,
             }).collect(),
             Entry::Sent { step, part, .. } => sent_letters(step, *part).into_iter().map(|letter| Cow::Owned(letter.said)).collect(),
@@ -1328,7 +1328,7 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             let file = looks.file_actions.preview_file.clone().and_then(|preview| step_file(name, state).map(|path| (path, preview)));
             let target = if file.is_some() { None } else { pres.target.clone() };
             // A Work Queue step's item, as its chip in its row ("Updated [○ #954 Remove slash…]").
-            let item = (failure.is_none()).then(|| crate::tool_step::queue_item(name, state)).flatten()
+            let item = (failure.is_none()).then(|| crate::tool_step::queue_item(name, state, crate::tool_step::Told::of(&step.content[n]))).flatten()
                 .and_then(|number| looks.items.as_ref().and_then(|items| Some((items.row_chip(number, &key, cx)?, number))));
             let mut row = match item {
                 Some((chip, number)) => {
