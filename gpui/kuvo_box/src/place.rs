@@ -31,9 +31,8 @@ pub fn recorded_kind(folder: &Path) -> Option<String> {
     fs::read_to_string(folder.join("box/kind")).ok().map(|kind| kind.trim().to_owned()).filter(|kind| !kind.is_empty())
 }
 
-/// This Mac's own box, under `home`: the one that moved into a home of its own when there is one,
-/// else the app's box in its folder. None on a computer with neither (Linux has no app's folder:
-/// a machine's box there isn't this client's own; see [`crate::BoxClient::machine`]).
+/// This computer's own box, under `home`: the one in a home of its own when there is one,
+/// else the app's earlier box in its folder. None on a computer with neither.
 pub fn this_mac(home: &Path) -> Option<HomeFolder> {
     this_mac_of(home, crate::install::REAL_ROOT, crate::install::REAL_APP)
 }

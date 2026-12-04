@@ -406,6 +406,9 @@ fn with_the_relay_down_nothing_is_asked_and_its_not_tried_again_before_its_wait(
     // Asked again at once (a follow that retries, a view that opens): no second try before the wait.
     assert_eq!(linked.send(&Request::get("kuvo/info")), Err(Error::Unreachable(words::RELAY.into())));
     assert_eq!(world.relay.dials(), before, "the relay wasn't dialed again");
+    // A user mutation (for example Try Again) dials immediately despite the hour-long backoff.
+    // It does not replay any request which may already have been delivered.
+    assert_eq!(linked.send(&Request::post("echo", json!({"retry":true}))).unwrap().status, 200);
 
     // One that tries at once finds it back.
     let (_, eager) = world.linked(at_once());
