@@ -32,6 +32,7 @@ use crate::ask_card::AskCard;
 use crate::composer::{AtBox, Composer, ComposerEvent};
 use crate::pictures::{self, Looks, Read};
 use kuvo_box::messages::{Content, Message};
+use kuvo_box::attachments::{Carried, How};
 use kuvo_box::pictures::Picture;
 use crate::entries::{self, COLUMN, Entry, Fold};
 use crate::work_bars::WorkBars;
@@ -170,6 +171,8 @@ pub struct ConversationView {
     _outgoing: Subscription,
     /// Its sessions asking, as its Activity hears them: their questions kept open.
     _asking: Option<Subscription>,
+    /// The tiles of the files its messages carry, which arrive after their rows.
+    _tiles: Option<Subscription>,
     /// Whether a run is under way, as its box last said: one of yours its box took waits for the
     /// agent's next step meanwhile.
     running: bool,
@@ -295,6 +298,7 @@ impl ConversationView {
             tasks: Vec::new(),
             _outgoing: outgoing,
             _asking: None,
+            _tiles: None,
             running: false,
             pictures: HashMap::new(),
             read_from: HashMap::new(),
@@ -316,6 +320,8 @@ impl ConversationView {
             edit_sent: None,
             edit_sent_keys: None,
         };
+        let previews = view.composer.read(cx).previews().clone();
+        view._tiles = Some(cx.observe(&previews, |this: &mut ConversationView, _, cx| this.sent_tiles_changed(cx)));
         view._asking = Some(cx.observe(&view.bars, |this: &mut ConversationView, _, cx| this.keep_asks_open(cx)));
         if live {
             // (Another computer's through this computer's box, which keeps its last copy for while
@@ -940,7 +946,11 @@ impl ConversationView {
                 // (Its pictures as pictures, where its box says where they are; the rest by name.)
                 let pictures = kuvo_box::pictures::of_queued(&item.id, &item.attached);
                 let shown: HashSet<&str> = pictures.iter().filter_map(|picture| picture.name.as_deref()).collect();
-                let files = item.files.iter().filter(|name| !shown.contains(name.as_str())).cloned().collect();
+                let files = pictures
+                    .iter()
+                    .map(|picture| Carried { name: picture.name.clone().unwrap_or_else(|| "Picture".into()), how: How::Picture(picture.id.clone()) })
+                    .chain(item.files.iter().filter(|name| !shown.contains(name.as_str())).map(|name| Carried { name: name.clone(), how: How::Bare { size: None } }))
+                    .collect();
                 (item, files, pictures)
             })
             .map(|(item, files, pictures)| (Entry::Outgoing {
@@ -1621,6 +1631,7 @@ impl ConversationView {
     /// Reads the pictures shown that aren't read yet, each once, off the UI thread: from the
     /// message, or from the computer the conversation runs on. Their rows are drawn again as they come.
     fn read_pictures(&mut self, cx: &mut Context<Self>) {
+        self.read_sent_files(cx);
         for picture in self.all_pictures() {
             let key = picture.id.clone();
             let moved = self.read_from.get(&key).is_some_and(|was| !pictures::same_place(was, &picture.source));
@@ -1650,6 +1661,47 @@ impl ConversationView {
                 .ok();
             }));
         }
+    }
+
+    /// Their rows drawn again with the tiles their boxes said.
+    fn sent_tiles_changed(&mut self, cx: &mut Context<Self>) {
+        for (ix, entry) in self.entries.iter().enumerate() {
+            let carries = match entry {
+                Entry::Message(message) => matches!(&**message, Message::User(user) if kuvo_box::attachments::of_message(user).carried.iter().any(|each| matches!(each.how, kuvo_box::attachments::How::Path(_)))),
+                Entry::Outgoing { files, .. } => files.iter().any(|each| matches!(each.how, kuvo_box::attachments::How::Here(_))),
+                _ => false,
+            };
+            if carries {
+                self.list.changed(ix);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The tiles of the files your messages carry that sit on this conversation's computer (not
+    /// pictures: those are read as pictures), asked of its box once each.
+    fn read_sent_files(&mut self, cx: &mut Context<Self>) {
+        let paths: Vec<PathBuf> = self
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Message(message) => match &**message {
+                    Message::User(user) => Some(kuvo_box::attachments::of_message(user).carried),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|each| match each.how {
+                kuvo_box::attachments::How::Path(path) => Some(PathBuf::from(path)),
+                _ => None,
+            })
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let (previews, client) = (self.composer.read(cx).previews().clone(), self.client.clone());
+        previews.update(cx, |previews, cx| previews.read_new(&client, paths, cx));
     }
 
     /// Reads a picture that couldn't be read again (Try Again), by its source's key.
@@ -1795,6 +1847,31 @@ impl ConversationView {
                 cx.notify();
             })
             .ok();
+        }));
+    }
+
+    /// Opens a file one of yours carried (its tile), by its full path on this conversation's
+    /// computer, as a file its agent showed opens: in its app here, a copy of it from another
+    /// computer, or shown in its folder where opening could run it.
+    pub fn open_sent_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_owned();
+        let shown = kuvo_box::shown_files::ShownFile {
+            id: format!("sent:{path}"),
+            uri: kuvo_box::pictures::file_uri(path),
+            path: path.to_owned(),
+            name,
+            caption: None,
+            kind: kuvo_box::shown_files::FileKind::Other,
+            computer: None,
+            session: None,
+        }
+        .in_conversation(&self.session, self.computer_key.as_deref());
+        let client = self.client.clone();
+        let task = cx.background_executor().spawn(async move { crate::open_shown::open_shown_file(&client, &shown) });
+        self.tasks.retain(|task| !task.is_ready());
+        // (A file that's gone, or a computer that doesn't answer, opens nothing.)
+        self.tasks.push(cx.spawn(async move |_, _| {
+            task.await.ok();
         }));
     }
 
@@ -1944,26 +2021,17 @@ impl ConversationView {
         cx.notify();
     }
 
-    /// Under your message whose box's copy came without the files you sent with it: their names,
-    /// until a copy with its own comes (never dropped from sight in between).
-    fn files_kept(&self, id: &str, cx: &App) -> AnyElement {
+    /// The files of yours whose box's copy came without them, until a copy with its own comes
+    /// (never dropped from sight in between), as tiles under it. Its pictures show as pictures,
+    /// from here.
+    fn files_kept(&self, id: &str, cx: &App) -> Vec<Carried> {
         let composer = self.composer.read(cx);
-        let Some(kept) = composer.outgoing().iter().find(|outgoing| outgoing.arrived && outgoing.id == id) else { return div().into_any_element() };
-        let c = &cx.theme().colors;
-        let selector = format!("kept-files-{id}");
-        div()
-            .debug_selector(move || selector)
-            .pt(space::S1_5)
-            .flex()
-            .flex_wrap()
-            .justify_end()
-            .gap(space::S1)
-            // (Its pictures show as pictures, from here.)
-            .children(kept.files.iter().filter(|path| !kuvo_box::pictures::is_picture_path(&path.to_string_lossy())).map(|path| {
-                let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                div().flex().items_center().gap(space::S1).px(space::S2).py(space::S0_5).rounded(radius::NAV).bg(c.sunken).text_ui(TypeSize::Caption).text_color(c.text_muted).child(Icon::new(IconName::File).size(IconSize::Nav).color(c.text_faint)).child(name)
-            }))
-            .into_any_element()
+        let Some(kept) = composer.outgoing().iter().find(|outgoing| outgoing.arrived && outgoing.id == id) else { return Vec::new() };
+        kept.files
+            .iter()
+            .filter(|path| !kuvo_box::pictures::is_picture_path(&path.to_string_lossy()))
+            .map(|path| Carried { name: path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(), how: How::Here(path.to_string_lossy().into_owned()) })
+            .collect()
     }
 
     /// Under one of yours waiting for the agent's next step (its box holds it): Edit takes it back to
@@ -2331,6 +2399,10 @@ impl Render for ConversationView {
             let open_file: std::rc::Rc<dyn Fn(&str, &mut Window, &mut App)> = std::rc::Rc::new(move |id: &str, _: &mut Window, cx: &mut App| {
                 file_opener.update(cx, |this, cx| this.open_shown_file(id, cx));
             });
+            let path_opener = view.clone();
+            let open_path: std::rc::Rc<dyn Fn(&str, &mut Window, &mut App)> = std::rc::Rc::new(move |path: &str, _: &mut Window, cx: &mut App| {
+                path_opener.update(cx, |this, cx| this.open_sent_file(path, cx));
+            });
             let file_retrier = view.clone();
             let retry_file: std::rc::Rc<dyn Fn(&str, &mut Window, &mut App)> = std::rc::Rc::new(move |id: &str, _: &mut Window, cx: &mut App| {
                 file_retrier.update(cx, |this, cx| this.retry_shown_file(id, cx));
@@ -2348,8 +2420,11 @@ impl Render for ConversationView {
                     Entry::Earlier => this.earlier_row(&list_view, cx),
                     Entry::Outgoing { id, failed: Some(_), .. } | Entry::Outgoing { id, held: true, .. } => this.unsent_actions(id),
                     Entry::Outgoing { id, waits: true, .. } => this.waiting_actions(id, &list_view),
-                    Entry::Message(message) => this.files_kept(message.id(), cx),
                     _ => div().into_any_element(),
+                };
+                let kept = match entry {
+                    Entry::Message(message) => this.files_kept(message.id(), cx),
+                    _ => Vec::new(),
                 };
                 let toggle_view = list_view.clone();
                 let toggle = move |fold: Fold, cx: &mut App| toggle_view.update(cx, |this, cx| this.toggle(fold, cx));
@@ -2382,11 +2457,12 @@ impl Render for ConversationView {
                 let file_actions = crate::shown_files::Actions {
                     open_picture: open.clone(),
                     open_file: open_file.clone(),
+                    open_path: open_path.clone(),
                     preview_file: this.preview_file.clone(),
                     retry: retry_file.clone(),
                     show_changes: this.show_changes.clone(),
                 };
-                let looks = Looks { read: &this.pictures, shown, open: open.clone(), again: again.clone(), files: &files, file_actions, items: items.clone() };
+                let looks = Looks { read: &this.pictures, shown, open: open.clone(), again: again.clone(), files: &files, file_actions, items: items.clone(), previews: Some(this.composer.read(cx).previews().read(cx)), kept: &kept };
                 let reply = ends.get(ix).copied().flatten();
                 let ends_reply = reply == Some(ix);
                 // Yours being edited: the card in its place, with nothing under it.

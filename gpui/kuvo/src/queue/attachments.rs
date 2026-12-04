@@ -208,6 +208,8 @@ impl Cards {
                 files: &[],
                 file_actions: crate::shown_files::Actions::none(),
                 items: None,
+                previews: None,
+                kept: &[],
             };
             let failed = matches!(self.read.get(&key), Some(Read::Failed { .. }));
             let file = file.clone();

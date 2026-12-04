@@ -95,31 +95,45 @@ fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned)
 }
 
+/// What a file part of a message says of itself: its address, its name (as it's called, else the
+/// last part of a `file://` address), its type, and whether it's a picture.
+pub(crate) struct Part<'a> {
+    pub uri: Option<&'a str>,
+    pub name: Option<String>,
+    pub mime: String,
+    pub is_picture: bool,
+}
+
+pub(crate) fn part_of(file: &Value) -> Part<'_> {
+    let uri = file.pointer("/source/uri").and_then(Value::as_str).or_else(|| file.get("url").and_then(Value::as_str));
+    let name = text(file, "name").or_else(|| text(file, "filename")).or_else(|| uri.filter(|uri| uri.starts_with("file://")).and_then(|uri| uri.rsplit('/').next()).map(percent_decoded));
+    let mime = text(file, "mime").unwrap_or_default().to_ascii_lowercase();
+    let is_picture = mime.starts_with("image/")
+        || uri.is_some_and(|uri| uri.get(..11).is_some_and(|start| start.eq_ignore_ascii_case("data:image/")))
+        || ((mime.is_empty() || mime == "application/octet-stream") && name.as_deref().is_some_and(is_picture_path));
+    Part { uri, name, mime, is_picture }
+}
+
 /// The pictures a message of yours carried, in order, then those it sent as paths (its parts name
 /// them), each once.
 pub fn of_user(user: &UserMessage) -> Vec<Picture> {
     let mut pictures = Vec::new();
     let mut own = Vec::new();
     for (n, file) in user.files.iter().enumerate() {
-        let uri = file.pointer("/source/uri").and_then(Value::as_str).or_else(|| file.get("url").and_then(Value::as_str)).map(str::to_owned);
-        if let Some(path) = uri.as_deref().and_then(|uri| uri.strip_prefix("file://")) {
+        let part = part_of(file);
+        if let Some(path) = part.uri.and_then(|uri| uri.strip_prefix("file://")) {
             own.push(percent_decoded(path));
         }
-        let name = text(file, "name").or_else(|| text(file, "filename")).or_else(|| uri.as_deref().filter(|uri| uri.starts_with("file://")).and_then(|uri| uri.rsplit('/').next()).map(percent_decoded));
-        let mime = text(file, "mime").unwrap_or_default().to_ascii_lowercase();
-        let is_picture = mime.starts_with("image/")
-            || uri.as_deref().is_some_and(|uri| uri.get(..11).is_some_and(|start| start.eq_ignore_ascii_case("data:image/")))
-            || ((mime.is_empty() || mime == "application/octet-stream") && name.as_deref().is_some_and(is_picture_path));
-        if !is_picture {
+        if !part.is_picture {
             continue;
         }
-        let source = match (text(file, "data"), uri) {
-            (Some(data), _) => Source::Inline(if mime.is_empty() { data.into() } else { format!("data:{mime};base64,{data}").into() }),
+        let source = match (text(file, "data"), part.uri) {
+            (Some(data), _) => Source::Inline(if part.mime.is_empty() { data.into() } else { format!("data:{};base64,{data}", part.mime).into() }),
             (None, Some(uri)) if uri.starts_with("data:") => Source::Inline(uri.into()),
-            (None, Some(uri)) if uri.starts_with("file://") => Source::File(uri),
+            (None, Some(uri)) if uri.starts_with("file://") => Source::File(uri.to_owned()),
             _ => continue,
         };
-        pictures.push(Picture { id: format!("{}#{n}", user.id), source, name, caption: None });
+        pictures.push(Picture { id: format!("{}#{n}", user.id), source, name: part.name, caption: None });
     }
     let mut seen: Vec<String> = Vec::new();
     for path in user.parts().paths {
@@ -223,7 +237,7 @@ pub fn inline_bytes(data: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(encoded.trim()).ok()
 }
 
-fn percent_decoded(path: &str) -> String {
+pub(crate) fn percent_decoded(path: &str) -> String {
     let bytes = path.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
