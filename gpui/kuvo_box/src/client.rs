@@ -11,6 +11,7 @@ use crate::gate::Gate;
 use crate::info::BoxInfo;
 use crate::messages::{self, Location, Message, Page, Runtime, Where};
 use crate::sessions::{self, Line};
+#[cfg(feature = "stand-in")]
 use crate::ssh::SshBox;
 use crate::transport::{Closer, Request, Response, Socket, Stream, Transport};
 use crate::parts::{self, Comment, Delivery, File, Notes, Parts, Sending};
@@ -246,7 +247,8 @@ impl BoxClient {
         Ok(BoxClient::new(place::server(&found, "this Mac")?))
     }
 
-    /// A machine's box over SSH.
+    /// Test-only compatibility client for the old SSH route.
+    #[cfg(feature = "stand-in")]
     pub fn machine(ssh: SshBox) -> BoxClient {
         BoxClient::new(ssh)
     }

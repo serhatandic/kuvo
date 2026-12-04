@@ -44,7 +44,7 @@ interrupted request from falling through to one-shot dispatch.
 A rollback to an older release restores split `run` and `serve --kept` on
 machines (including machine-kind Macs) or legacy Helper `serve` on an own-home
 Mac. The older demand markers and both SSH wire contracts remain readable.
-A launcher without keeper support can still take GPUI's older SSH fallback.
+Older clients can still use the SSH route; the current app uses the paired relay for other computers.
 
 ## Remaining
 

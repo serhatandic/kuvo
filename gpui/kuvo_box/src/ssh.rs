@@ -1,4 +1,4 @@
-//! A machine's box over SSH (PROTOCOL.md, "How a client connects"). `box route-to` verifies a
+//! Test-only compatibility client for the old SSH routes (PROTOCOL.md, "How a client connects"). `box route-to` verifies a
 //! paired device and the expected computer via Noise IK, then sends the same request as the relay.
 //! The legacy `box route` is used for standalone SSH aliases and polls for followed routes.
 //!
@@ -46,21 +46,6 @@ impl SshBox {
     /// Ask only the enrolled computer with this public key, even if its SSH address has changed.
     pub fn for_computer(mut self, key: impl Into<String>, device: Identity) -> SshBox {
         self.computer = Some((key.into(), device));
-        self
-    }
-
-    pub(crate) fn wsl_distro(mut self, distro: Option<String>) -> SshBox {
-        self.wsl_distro = distro;
-        self
-    }
-
-    pub(crate) fn known_hosts(mut self, from_add: Option<PathBuf>) -> SshBox {
-        self.known_hosts = from_add;
-        self
-    }
-
-    pub(crate) fn app_version(mut self, app: &str) -> SshBox {
-        self.app = app.to_owned();
         self
     }
 
@@ -113,13 +98,17 @@ impl SshBox {
     }
 
     /// The script that answers one request there: by its keeper (`kuvo-start route`/`route-to`),
-    /// which runs it on the engine it picks itself; a keeper from before that verb, by the newest
-    /// engine there, as Kuvo did before.
+    /// which runs it on the release it picks itself. A Rust release has a saved keeper even when
+    /// an older Mac app overwrote the ordinary launcher. For a legacy keeper from before this
+    /// verb, use the newest engine there, as Kuvo did before.
     fn script(&self) -> String {
         format!(
             r#"K="$HOME/{root}"
-[ -f "$K/bin/kuvo-link.js" ] || {{ echo "Kuvo Code isn't set up on this machine." >&2; exit 3; }}
+if [ -x "$K/bin/kuvo-box" ] && grep -q '^route|route-to)' "$K/bin/.kuvo-start-keeper" 2>/dev/null; then
+  exec sh "$K/bin/.kuvo-start-keeper" {verb}
+fi
 if grep -q '^route|route-to)' "$K/bin/kuvo-start" 2>/dev/null; then exec sh "$K/bin/kuvo-start" {verb}; fi
+[ -f "$K/bin/kuvo-link.js" ] || {{ echo "Kuvo Code isn't set up on this machine." >&2; exit 3; }}
 E=$(for d in "$K"/engine/*/; do [ -x "${{d}}opencode" ] && basename "$d"; done | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
 [ -n "$E" ] || {{ echo "Kuvo Code's engine isn't on this machine." >&2; exit 3; }}
 export XDG_DATA_HOME="$K/data" XDG_CONFIG_HOME="$K/config" XDG_STATE_HOME="$K/state" XDG_CACHE_HOME="$K/cache" KUVO_INTEGRATIONS="$K/integrations" TMPDIR="$K/tmp"
@@ -151,6 +140,17 @@ exec "$K/engine/$E/opencode" --config=/dev/null --no-env-file "$K/bin/kuvo-link.
     }
 
     fn start(&self, input: &[u8], keep_input: bool, hold: &dyn Fn(Closer) -> bool) -> Result<(Running, BufReader<ChildStdout>, Closer)> {
+        let mut retry = false;
+        let first = self.start_once(input, keep_input, hold, &mut retry);
+        if retry {
+            // No authenticated request was sent. Get a new SSH connection rather than reusing
+            // a control socket that may still point at an old address or login.
+            return self.clone().sharing_connections_in(None).start_once(input, keep_input, hold, &mut retry);
+        }
+        first
+    }
+
+    fn start_once(&self, input: &[u8], keep_input: bool, hold: &dyn Fn(Closer) -> bool, retry: &mut bool) -> Result<(Running, BufReader<ChildStdout>, Closer)> {
         let mut command = Command::new(&self.program);
         // (`--`: a machine's name is never read as an option.)
         command.args(self.options()).arg("--").arg(&self.destination).arg(self.entry()?);
@@ -174,7 +174,8 @@ exec "$K/engine/$E/opencode" --config=/dev/null --no-env-file "$K/bin/kuvo-link.
                 end(pid);
             }
         });
-        if !hold(closer.clone()) {
+        let kept = hold(closer.clone());
+        if !kept {
             closer.close();
         }
         // What it says, to its end (it closes them as it exits); then it's waited for and let go of
@@ -189,8 +190,23 @@ exec "$K/engine/$E/opencode" --config=/dev/null --no-env-file "$K/bin/kuvo-link.
         });
         let mut source = BufReader::new(child.stdout.take().expect("ssh stdout is piped"));
         let mut running = Running { child, pid, stderr: Some(stderr), destination: self.destination.clone() };
+        if !kept {
+            return Err(Error::Unreachable(format!("Couldn't reach {}.", self.destination)));
+        }
         if let Some((key, device)) = &self.computer {
-            self.start_paired(key, device, input, &mut running, &mut source)?;
+            let (finished, timeout) = mpsc::channel::<()>();
+            let ender = closer.clone();
+            let timer = std::thread::spawn(move || {
+                if timeout.recv_timeout(Duration::from_secs(10)) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    ender.close();
+                }
+            });
+            let sealed = self.start_paired(key, device, input, &mut running, &mut source);
+            drop(finished);
+            let _ = timer.join();
+            *retry = matches!(&sealed, Err(Error::Unreachable(_)));
+            // From this point on a lost answer cannot tell us if a request was delivered.
+            running.write_line(sealed?)?;
         } else {
             // The legacy command reads to EOF and reports an SSH failure with its exit status.
             let _ = running.write(input);
@@ -201,7 +217,7 @@ exec "$K/engine/$E/opencode" --config=/dev/null --no-env-file "$K/bin/kuvo-link.
         Ok((running, source, closer))
     }
 
-    fn start_paired(&self, key: &str, device: &Identity, input: &[u8], running: &mut Running, source: &mut BufReader<ChildStdout>) -> Result<()> {
+    fn start_paired(&self, key: &str, device: &Identity, input: &[u8], running: &mut Running, source: &mut BufReader<ChildStdout>) -> Result<serde_json::Value> {
         let Some(public) = keys::decode_exact(key) else { return Err(Error::BadAnswer("Invalid computer key.".into())) };
         let mut handshake = device.initiate(public, b"kuvo-ssh v1");
         let hello = serde_json::json!({"v": 1, "client": "desktop", "app": self.app});
@@ -214,7 +230,7 @@ exec "$K/engine/$E/opencode" --config=/dev/null --no-env-file "$K/bin/kuvo-link.
         let reply: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
         let opened = reply["hello"].as_str().and_then(keys::decode).and_then(|hello| handshake.read_message_2(&hello).ok());
         let Some((proof, mut secure)) = opened else {
-            return Err(Error::Unreachable(format!("{} didn't verify the selected computer over SSH.", self.destination)));
+            return Err(Error::Unreachable(format!("Couldn't reach {}. Try again in a moment.", self.destination)));
         };
         let allowed: serde_json::Value = serde_json::from_slice(&proof).unwrap_or_default();
         if allowed["allowed"] != true {
@@ -223,7 +239,7 @@ exec "$K/engine/$E/opencode" --config=/dev/null --no-env-file "$K/bin/kuvo-link.
             }
             return Err(crate::link::client::unpaired());
         }
-        running.write_line(serde_json::json!({"request": keys::encode(&secure.seal(input))}))
+        Ok(serde_json::json!({"request": keys::encode(&secure.seal(input))}))
     }
 
     fn run(&self, input: &[u8], hold: &dyn Fn(Closer) -> bool) -> Result<String> {
@@ -342,29 +358,33 @@ impl SshBox {
         check_route_version(routed.route_version.as_ref().map(|value| value.as_str().unwrap_or("")))?;
         if let Some((key, _)) = &self.computer {
             if routed.computer.as_ref() != Some(key) {
-                return Err(Error::Unreachable(format!("{} didn't verify the selected computer over SSH.", self.destination)));
+                return Err(Error::Unreachable(format!("Couldn't reach {}. Try again in a moment.", self.destination)));
             }
         }
         Ok(routed)
     }
 
     fn probe_ssh(&self, hold: &dyn Fn(Closer) -> bool) -> Result<()> {
-        let (finished, timeout) = mpsc::channel();
-        let timer = Mutex::new(Some(timeout));
+        let timers = Mutex::new(Vec::new());
         let reply = self.route(&Request::get("kuvo/info"), &|closer| {
             if !hold(closer.clone()) {
                 return false;
             }
-            if let Some(timeout) = timer.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() {
-                std::thread::spawn(move || {
-                    if timeout.recv_timeout(Duration::from_secs(5)) == Err(mpsc::RecvTimeoutError::Timeout) {
-                        closer.close();
-                    }
-                });
-            }
+            // Each attempt has its own child and deadline, including the fresh connection
+            // after an unsuccessful hello.
+            let (finished, timeout) = mpsc::channel::<()>();
+            let thread = std::thread::spawn(move || {
+                if timeout.recv_timeout(Duration::from_secs(5)) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    closer.close();
+                }
+            });
+            timers.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((finished, thread));
             true
         });
-        let _ = finished.send(());
+        for (finished, thread) in timers.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()) {
+            drop(finished);
+            let _ = thread.join();
+        }
         reply?.verified()
     }
 
