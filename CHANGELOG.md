@@ -34,6 +34,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - On the Mac that had Kuvo 0.7, Settings › Vault offers to bring its saved passwords over, explains the Keychain question first, shows progress and says why any stayed behind.
 - The browser panel asks "Save this password?" after you sign in by hand and offers your saved passwords on a sign-in form.
 - Session pull request information includes the target branch, names of failing and running checks, and review details.
+- Session pull request information includes the target branch, names of failing and running checks, review details, and one prioritized status with other active problems.
 
 - Signing in to an integration works on computers without a vault yet, reports the actual connection status, and retires old duplicate OAuth server entries once the shared connection is ready.
 - Claude usage uses the account’s own plan and current limits, including model-specific weekly limits.
