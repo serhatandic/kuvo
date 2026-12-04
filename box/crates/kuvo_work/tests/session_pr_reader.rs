@@ -269,7 +269,152 @@ async fn scenario(root: &Path) {
         json!({"state":"failing","failed":4,"pending":4,"passed":2,
         "failedNames":["build","test","lint"],"pendingNames":["mac","linux","windows"]})
     );
+    assert_eq!(
+        wire["display"],
+        json!({"state":"draft","words":"Draft","also":["4 of 10 checks failing","Checks running"]})
+    );
     assert_eq!(requests().lines().count(), 9);
+
+    // Each adjacent priority is exercised with competing facts, through the real reader.
+    for (index, (state, draft, review, mergeable, check, expected, words, also)) in [
+        (
+            "MERGED",
+            true,
+            "CHANGES_REQUESTED",
+            "CONFLICTING",
+            "FAILURE",
+            "merged",
+            "Merged",
+            json!([]),
+        ),
+        (
+            "CLOSED",
+            true,
+            "CHANGES_REQUESTED",
+            "CONFLICTING",
+            "FAILURE",
+            "closed",
+            "Closed",
+            json!([]),
+        ),
+        (
+            "OPEN",
+            true,
+            "CHANGES_REQUESTED",
+            "CONFLICTING",
+            "FAILURE",
+            "draft",
+            "Draft",
+            json!([
+                "Conflicts with main",
+                "2 of 3 checks failing",
+                "Changes requested by bob"
+            ]),
+        ),
+        (
+            "OPEN",
+            false,
+            "CHANGES_REQUESTED",
+            "CONFLICTING",
+            "FAILURE",
+            "conflicts",
+            "Conflicts with main",
+            json!(["2 of 3 checks failing", "Changes requested by bob"]),
+        ),
+        (
+            "OPEN",
+            false,
+            "CHANGES_REQUESTED",
+            "MERGEABLE",
+            "FAILURE",
+            "failing",
+            "2 of 3 checks failing",
+            json!(["Changes requested by bob"]),
+        ),
+        (
+            "OPEN",
+            false,
+            "CHANGES_REQUESTED",
+            "MERGEABLE",
+            "IN_PROGRESS",
+            "changes-requested",
+            "Changes requested by bob",
+            json!(["Checks running"]),
+        ),
+        (
+            "OPEN",
+            false,
+            "APPROVED",
+            "MERGEABLE",
+            "IN_PROGRESS",
+            "running",
+            "Checks running",
+            json!([]),
+        ),
+        (
+            "OPEN",
+            false,
+            "APPROVED",
+            "MERGEABLE",
+            "SUCCESS",
+            "approved",
+            "Ready to merge",
+            json!([]),
+        ),
+        (
+            "OPEN",
+            false,
+            "REVIEW_REQUIRED",
+            "MERGEABLE",
+            "SUCCESS",
+            "waiting-review",
+            "Waiting for review",
+            json!([]),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut reader = PullReader::default();
+        let mut candidate = node(state, draft, review, mergeable, "fourth", check);
+        candidate["createdAt"] = json!("2026-12-03T08:00:00Z");
+        response(candidate);
+        let got = reader.refresh(&branches, index as i64, "Studio").await;
+        let wire = serde_json::to_value(&got.pulls[&new_generation]).unwrap();
+        assert_eq!(
+            wire["display"],
+            json!({"state":expected,"words":words,"also":also}),
+            "{expected}"
+        );
+    }
+
+    // Missing optional facts still have useful words, not empty names.
+    let mut candidate = node(
+        "OPEN",
+        false,
+        "CHANGES_REQUESTED",
+        "CONFLICTING",
+        "fourth",
+        "SUCCESS",
+    );
+    candidate["createdAt"] = json!("2026-12-03T08:00:00Z");
+    candidate["baseRefName"] = Value::Null;
+    candidate["latestOpinionatedReviews"] = Value::Null;
+    response(candidate.clone());
+    let got = PullReader::default().refresh(&branches, 0, "Studio").await;
+    assert_eq!(
+        serde_json::to_value(&got.pulls[&new_generation]).unwrap()["display"],
+        json!({"state":"conflicts","words":"Merge conflicts","also":["Changes requested"]})
+    );
+    candidate["mergeable"] = Value::Null;
+    candidate["reviewDecision"] = Value::Null;
+    candidate["commits"] = Value::Null;
+    response(candidate);
+    let got = PullReader::default().refresh(&branches, 0, "Studio").await;
+    assert_eq!(
+        serde_json::to_value(&got.pulls[&new_generation]).unwrap()["display"],
+        json!({"state":"waiting-review","words":"Waiting for review","also":[]})
+    );
 
     // A local account change invalidates even a not-yet-due reading.
     fs::write(root.join("hosts.yml"), "changed account").unwrap();
