@@ -52,6 +52,7 @@ pub(super) struct Server {
     pub holder_process: Option<kuvo_os::process::ProcessIdentity>,
     pub rpc: Rpc,
     pub(super) resume_from: Option<u64>,
+    pub(super) settled_questions: super::replay_questions::SettledQuestions,
     skill_roots: Mutex<SkillRoots>,
     // Set before releasing the slot so a pending user cannot take up this server again.
     stopping: AtomicBool,
@@ -479,6 +480,7 @@ impl Shared {
             identity,
             1,
             Default::default(),
+            Default::default(),
         );
         let initialize = server.rpc.request(
             "initialize",
@@ -558,7 +560,23 @@ impl Shared {
             .cloned()
             .unwrap_or_default();
         let settings_changed = LaunchSettings::recorded(&meta) != self.program.launch_settings();
-        let server = self.serve(controller, compaction, identity, first, turns);
+        let settled_questions = if turns.is_empty() {
+            Default::default()
+        } else {
+            // A gap in another conversation's older replay range need
+            // not hide this turn's evidence: the scan requires each turn's
+            // own start, not the account-wide earliest cursor.
+            let notes = turns.clone();
+            Directory::for_home(&self.program.home)
+                .inspect_journal(&controller.holder_id, move |journal| {
+                    super::replay_questions::SettledQuestions::read(&notes, journal)
+                })
+                .await
+                .unwrap_or_default()
+        };
+        let server = self.serve(
+            controller, compaction, identity, first, turns, settled_questions,
+        );
         // Also releases the replay reservation on a predecessor that
         // could otherwise stop draining its app-server when the journal fills.
         server.rpc.unpin().await;
@@ -614,6 +632,7 @@ impl Shared {
         identity: Option<String>,
         first_id: u64,
         turns: serde_json::Map<String, Value>,
+        settled_questions: super::replay_questions::SettledQuestions,
     ) -> Arc<Server> {
         let background = controller
             .welcome
@@ -653,6 +672,7 @@ impl Shared {
             holder_process,
             rpc,
             resume_from,
+            settled_questions,
             skill_roots: Mutex::new(SkillRoots {
                 current: current_roots,
                 kept: kept_skills,

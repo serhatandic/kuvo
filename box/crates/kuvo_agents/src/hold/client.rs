@@ -14,7 +14,7 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs, io,
-    io::{BufRead, Write},
+    io::{BufRead, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -57,6 +57,42 @@ impl Directory {
     pub(crate) async fn retention_records(&self) -> io::Result<Vec<Record>> {
         let folder = self.folder.clone();
         tokio::task::spawn_blocking(move || records(&folder, true)).await?
+    }
+
+    /// Inspect a bounded snapshot of the native output already in a holder.
+    /// No controller is opened or changed. A rotating journal can leave an
+    /// older inode here; callers must use only positive evidence, not infer
+    /// anything from absent lines. A partial last line is never evidence.
+    pub(crate) async fn inspect_journal<T: Send + 'static>(
+        &self,
+        id: &str,
+        inspect: impl FnOnce(&mut dyn BufRead) -> T + Send + 'static,
+    ) -> io::Result<T> {
+        if !valid_id(id) {
+            return Err(invalid("Invalid holder ID"));
+        }
+        let path = self.folder.join(format!("{id}.journal"));
+        tokio::task::spawn_blocking(move || {
+            let mut file = fs::File::open(path)?;
+            let len = file.metadata()?.len();
+            if len > 64_000_000 {
+                return Err(invalid("Holder journal exceeds the snapshot limit"));
+            }
+            // Partial eviction replaces the file, so this descriptor keeps
+            // the original prefix. Full eviction can truncate in place.
+            let mut prefix = vec![0; len.min(4096) as usize];
+            file.read_exact(&mut prefix)?;
+            file.seek(SeekFrom::Start(0))?;
+            let result = inspect(&mut io::BufReader::new((&mut file).take(len)));
+            file.seek(SeekFrom::Start(0))?;
+            let mut check = vec![0; prefix.len()];
+            file.read_exact(&mut check)?;
+            if check != prefix || file.metadata()?.len() < len {
+                return Err(invalid("Holder journal changed while it was inspected"));
+            }
+            Ok(result)
+        })
+        .await?
     }
 
     /// Ask every agent held here to stop, as the box stops for good (no resident comes after it to
