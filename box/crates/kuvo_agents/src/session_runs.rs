@@ -1750,6 +1750,9 @@ impl Service {
         let entry = roster.find(&parsed).ok_or_else(|| {
             io::Error::new(ErrorKind::NotFound, "That coding-agent account isn't here.")
         })?;
+        if entry.account.pending_sign_in {
+            return Err(io::Error::new(ErrorKind::InvalidInput, "Finish signing in to this account first."));
+        }
         let context = self
             .store
             .context(session, provider)

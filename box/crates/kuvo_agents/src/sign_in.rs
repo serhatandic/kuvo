@@ -6,7 +6,7 @@ pub(crate) mod outside;
 use std::{collections::HashMap, io, sync::Arc, time::Duration};
 
 use serde::Serialize;
-use tokio::{sync::{Notify, OnceCell}, time::Instant};
+use tokio::{sync::{Notify, watch}, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 use crate::{accounts::Provider, runtime::AdapterCall};
@@ -90,6 +90,10 @@ pub trait Attempt: Send + Sync {
     }
     fn submit_code(&self, code: String) -> AdapterCall<'_, ()>;
     fn cancel(&self);
+    /// Stop writing the sign-in before an uncommitted folder may be discarded.
+    fn cancel_and_wait(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async { self.cancel(); Ok(()) })
+    }
 }
 
 /// Wait for a status stored under a lock, without missing a notification
@@ -107,18 +111,33 @@ pub(crate) async fn wait_for_terminal(changed: &Notify, status: impl Fn() -> Sta
     }
 }
 
-/// Status requests and the resident's completion watcher share one processing gate.
-#[derive(Clone, Default)]
+/// The resident's watcher settles a native completion even if the client leaves.
+#[derive(Clone)]
 pub(crate) struct Completion {
     pub(crate) stop: CancellationToken,
-    pub(crate) processed: Arc<OnceCell<()>>,
+    pub(crate) outcome: watch::Sender<Option<Status>>,
+}
+
+impl Default for Completion {
+    fn default() -> Self {
+        Self { stop: CancellationToken::new(), outcome: watch::channel(None).0 }
+    }
+}
+
+impl Completion {
+    pub(crate) async fn result(&self) -> Status {
+        let mut outcome = self.outcome.subscribe();
+        let settled = outcome.wait_for(Option::is_some).await.expect("watcher owns the result");
+        settled.clone().expect("settled")
+    }
 }
 
 struct Pending {
     provider: Provider,
     method: Method,
     deadline: Instant,
-    attempt: Arc<dyn Attempt>,
+    attempt: Option<Arc<dyn Attempt>>,
+    owned: bool,
     completion: Completion,
 }
 
@@ -151,20 +170,58 @@ impl SignIns {
                 provider,
                 method,
                 deadline: now + LIFETIME,
-                attempt,
+                attempt: Some(attempt),
+                owned: false,
                 completion: Completion::default(),
             },
         );
         Ok(id)
     }
 
+    pub(crate) fn own_cancellation(&mut self, id: &str) {
+        if let Some(entry) = self.attempts.get_mut(id) { entry.owned = true; }
+    }
+
+    pub(crate) fn cancel_provider(&mut self, provider: &Provider) {
+        self.attempts.retain(|_, entry| {
+            if entry.provider != *provider { return true; }
+            if !entry.owned && let Some(attempt) = &entry.attempt { attempt.cancel(); }
+            false
+        });
+    }
+
     pub(crate) fn completion(&self, provider: &Provider, id: &str) -> Option<Completion> {
         self.attempts.get(id).filter(|entry| entry.provider == *provider).map(|entry| entry.completion.clone())
     }
 
+    /// An unconsumed native status. The resident returns the watcher's settled
+    /// terminal result, including to a client that retries an interrupted poll.
+    pub(crate) fn observed(&mut self, provider: &Provider, id: &str, now: Instant) -> Option<Status> {
+        let entry = self.attempts.get(id).filter(|entry| entry.provider == *provider)?;
+        if now >= entry.deadline {
+            self.cancel(provider, id);
+            return Some(Status::Expired);
+        }
+        entry.completion.outcome.borrow().clone()
+            .or_else(|| entry.attempt.as_ref().map(|attempt| attempt.status()))
+    }
+
+    /// Keep just the settled reply, not a native process/adapter handle.
+    pub(crate) fn release_attempt(&mut self, provider: &Provider, id: &str) {
+        if let Some(entry) = self.attempts.get_mut(id).filter(|entry| entry.provider == *provider) {
+            entry.attempt = None;
+        }
+    }
+
+    pub(crate) fn consume_result(&mut self, provider: &Provider, id: &str) {
+        if self.attempts.get(id).is_some_and(|entry| entry.provider == *provider) {
+            self.attempts.remove(id);
+        }
+    }
+
     pub fn waiting(&self, now: Instant) -> bool {
         self.attempts.values().any(|entry| {
-            now < entry.deadline && matches!(entry.attempt.status(), Status::Pending { .. })
+            now < entry.deadline && entry.attempt.as_ref().is_some_and(|attempt| matches!(attempt.status(), Status::Pending { .. }))
         })
     }
 
@@ -179,7 +236,7 @@ impl SignIns {
             signed_in(provider, kuvo_telemetry::catalog::SignInStep::Failed, Some(method));
             return Some(Status::Expired);
         }
-        let status = entry.attempt.status();
+        let status = entry.completion.outcome.borrow().clone().or_else(|| entry.attempt.as_ref().map(|attempt| attempt.status()))?;
         if !matches!(status, Status::Pending { .. }) {
             self.attempts.remove(id);
             let step = match status {
@@ -209,10 +266,11 @@ impl SignIns {
                     "That sign-in is over. Start it again.",
                 )
             })?;
-        if let Status::Pending { page } = entry.attempt.status()
+        if let Some(attempt) = &entry.attempt
+            && let Status::Pending { page } = attempt.status()
             && (page.mode == Mode::Code || page.accepts_code)
         {
-            return Ok(entry.attempt.clone());
+            return Ok(attempt.clone());
         }
         Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -227,7 +285,7 @@ impl SignIns {
             .is_some_and(|entry| entry.provider == *provider)
             && let Some(entry) = self.attempts.remove(id)
         {
-            entry.attempt.cancel();
+            if !entry.owned && let Some(attempt) = &entry.attempt { attempt.cancel(); }
             return true;
         }
         false
@@ -238,7 +296,7 @@ impl SignIns {
             if now < entry.deadline + Duration::from_secs(60) {
                 return true;
             }
-            entry.attempt.cancel();
+            if !entry.owned && let Some(attempt) = &entry.attempt { attempt.cancel(); }
             false
         });
     }
@@ -251,7 +309,7 @@ impl SignIns {
 impl Drop for SignIns {
     fn drop(&mut self) {
         for entry in self.attempts.values() {
-            entry.attempt.cancel();
+            if !entry.owned && let Some(attempt) = &entry.attempt { attempt.cancel(); }
         }
     }
 }

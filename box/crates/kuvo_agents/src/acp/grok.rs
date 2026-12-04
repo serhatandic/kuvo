@@ -401,6 +401,23 @@ impl Flavour for Grok {
         })
     }
 
+    fn inherited_identity(&self) -> Option<String> {
+        match self.secret(&self.environment())? {
+            GrokSecret::ApiKey(key) => Some(format!("key:{}", local::fingerprint(&key))),
+            _ => None,
+        }
+    }
+
+    fn account_identity(&self) -> Option<String> {
+        let secret = self.secret(&self.environment())?;
+        match secret {
+            GrokSecret::ApiKey(key) => Some(format!("key:{}", local::fingerprint(&key))),
+            GrokSecret::SignedIn { key, id_token } => local::jwt_subject(&key)
+                .or_else(|| id_token.as_deref().and_then(local::jwt_subject))
+                .map(|id| format!("xai:{id}")),
+        }
+    }
+
     fn credential(&self) -> Option<String> {
         let env = self.environment();
         self.secret(&env).map(|secret| secret.credential())

@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Adding a coding-agent account already signed in on this computer is refused when the agent supplies a matching account identity; the original account stays.
+
 - Each computer checks for coding-agent updates in the background and shows available versions in Notifications without opening Accounts.
 - Computers do less repeated work when conversations, usage and shared files change.
 - Kuvo Code reaches your other computers through the relay, including coding agent updates. SSH is only for computer setup and recovery; Try Again reconnects when the relay comes back.

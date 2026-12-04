@@ -433,7 +433,10 @@ fn register_sign_in(agents: ResidentAgents, routes: &mut Registry) {
     routes.register::<oauth_status::Spec, _, _>(Access::Any, move |call| {
         let agents = status.clone();
         async move {
-            let (provider, name) = agent(&agents, call.param("provider"))?;
+            let raw = call.param("provider").unwrap_or_default();
+            let raw = percent_encoding::percent_decode_str(raw).decode_utf8_lossy();
+            let provider = Provider::parse(&raw).ok_or_else(|| Refusal::new(http::StatusCode::NOT_FOUND, "No such account."))?;
+            let name = provider.kind.display_name();
             let attempt = call.param("attempt").unwrap_or_default();
             let status = agents
                 .sign_in_status(&provider, attempt)
@@ -546,6 +549,7 @@ fn sign_in_refusal(name: &str, step: Step, error: io::Error) -> Refusal {
     }
     match (error.kind(), step) {
         (io::ErrorKind::NotFound, _) => Refusal::new(StatusCode::NOT_FOUND, error.to_string()),
+        (io::ErrorKind::AlreadyExists, _) => Refusal::new(StatusCode::CONFLICT, error.to_string()),
         (io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported, _) => {
             Refusal::new(StatusCode::BAD_REQUEST, error.to_string())
         }
@@ -570,6 +574,7 @@ fn refuse(error: io::Error) -> Refusal {
     use http::StatusCode;
     let status = match error.kind() {
         io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
+        io::ErrorKind::AlreadyExists => StatusCode::CONFLICT,
         io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported => StatusCode::BAD_REQUEST,
         _ => StatusCode::SERVICE_UNAVAILABLE,
     };

@@ -14,10 +14,7 @@ use kuvo_agents::{
     sign_in::{Attempt, Mode, Page, Status},
 };
 use kuvo_server::{Caller, DispatchRequest, Dispatcher, LineTiming, LocalOrigin, Transport};
-use std::{
-    path::PathBuf,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 
 struct FixtureFactory;
@@ -90,7 +87,7 @@ impl Agent for Fixture {
         Box::pin(async move {
             assert_eq!(request.method, "oauth");
             assert!(request.remote && request.browser_return);
-            Ok(Arc::new(FixtureAttempt(AtomicBool::new(false))) as Arc<dyn Attempt>)
+            Ok(Arc::new(FixtureAttempt(tokio::sync::watch::channel(false).0)) as Arc<dyn Attempt>)
         })
     }
 
@@ -99,11 +96,11 @@ impl Agent for Fixture {
     }
 }
 
-struct FixtureAttempt(AtomicBool);
+struct FixtureAttempt(tokio::sync::watch::Sender<bool>);
 
 impl Attempt for FixtureAttempt {
     fn status(&self) -> Status {
-        if self.0.load(Ordering::Acquire) {
+        if *self.0.borrow() {
             return Status::Complete;
         }
         Status::Pending {
@@ -117,10 +114,18 @@ impl Attempt for FixtureAttempt {
         }
     }
 
+    fn terminal(&self) -> AdapterCall<'_, Status> {
+        Box::pin(async {
+            let mut finished = self.0.subscribe();
+            finished.wait_for(|done| *done).await.map_err(io::Error::other)?;
+            Ok(Status::Complete)
+        })
+    }
+
     fn submit_code(&self, code: String) -> AdapterCall<'_, ()> {
         Box::pin(async move {
             assert_eq!(code, "fixture");
-            self.0.store(true, Ordering::Release);
+            self.0.send_replace(true);
             Ok(())
         })
     }

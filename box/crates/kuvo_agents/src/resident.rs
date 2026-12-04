@@ -15,12 +15,17 @@ use crate::{
     sign_in::{Request, SignIns, Started, Status, Time},
 };
 
+pub const ACCOUNT_ALREADY_ADDED: &str = "That account is already added on this computer.";
+
 type Answer<T> = oneshot::Sender<io::Result<T>>;
 
 enum Command {
     Add(AgentKind, Option<String>, Answer<Account>),
     Rename(Provider, Option<String>, Answer<()>),
     Remove(Provider, bool, Answer<()>),
+    SettleSignIn(Provider, Answer<()>),
+    CheckIdentity(Provider, String, Answer<()>),
+    AbandonStage(Provider, Answer<()>),
 }
 
 #[derive(Clone)]
@@ -111,10 +116,30 @@ impl ResidentAgents {
     pub async fn start_sign_in(
         &self,
         provider: &Provider,
+        request: Request,
+    ) -> io::Result<Started> {
+        let resident = self.clone();
+        let provider = provider.clone();
+        let (answer, reply) = oneshot::channel();
+        tokio::spawn(async move {
+            let started = resident.start_sign_in_owned(&provider, request).await;
+            if let Err(Ok(started)) = answer.send(started) {
+                let _ = resident.cancel_sign_in(&provider, &started.id).await;
+            }
+        });
+        reply.await.map_err(|_| io::Error::other("The coding agents are stopping."))?
+    }
+
+    async fn start_sign_in_owned(
+        &self,
+        provider: &Provider,
         mut request: Request,
     ) -> io::Result<Started> {
         let roster = self.roster();
         let entry = lookup(&roster, provider)?;
+        let gate = entry.admission()?;
+        let provisional = entry.account.pending_sign_in;
+        let agent = entry.agent.clone();
         if request.remote && !entry.agent.remote_sign_in() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -145,19 +170,50 @@ impl ResidentAgents {
             }
         };
         self.sign_in_changes.send_modify(|change| *change = change.wrapping_add(1));
+        if provisional { attempts.own_cancellation(&id); }
         let completion = attempts.completion(provider, &id).expect("just tracked sign-in");
         drop(attempts);
         // The native program reports completion even if the sign-in sheet closes or the
         // client goes away. Keep the status for a later poll, but process success now.
-        let entry = entry.clone();
+        let provider = provider.clone();
+        let commands = self.commands.clone();
         let feed = self.feed.clone();
+        let tracked = Arc::downgrade(&self.sign_ins);
+        let attempt_id = id.clone();
         tokio::spawn(async move {
+            let _gate = gate;
             let ended = tokio::select! {
-                ended = attempt.terminal() => ended.ok(),
-                _ = completion.stop.cancelled() => Some(attempt.status()),
+                ended = attempt.terminal() => ended.unwrap_or_else(|_| Status::Failed { message: "The sign-in ended before it finished. Try again.".into() }),
+                _ = completion.stop.cancelled() => {
+                    if provisional && attempt.cancel_and_wait().await.is_err() {
+                        // A staged adapter owns no user work. If native cancel
+                        // wasn't confirmed, stop its credential writer before
+                        // allowing the stage to be discarded or used again.
+                        if let Err(error) = agent.shutdown().await {
+                            eprintln!("Stopping an unfinished sign-in: {error}");
+                            // A writer we couldn't stop must not be reused or
+                            // have its directory deleted under it. It stays
+                            // unindexed and the next addition gets a new slot.
+                            let (answer, reply) = oneshot::channel();
+                            if commands.send(Command::AbandonStage(provider.clone(), answer)).await.is_ok() {
+                                let _ = reply.await;
+                            }
+                        }
+                    }
+                    return;
+                },
             };
-            if ended == Some(Status::Complete) {
-                completion.processed.get_or_init(|| complete_sign_in(&entry, &feed)).await;
+            let ended = match ended {
+                Status::Complete => complete_sign_in(&commands, &feed, &provider).await,
+                Status::Pending { .. } => return,
+                status => status,
+            };
+            let step = if ended == Status::Complete { kuvo_telemetry::catalog::SignInStep::Succeeded } else { kuvo_telemetry::catalog::SignInStep::Failed };
+            crate::sign_in::signed_in(&provider, step, Some(method));
+            drop(_gate);
+            completion.outcome.send_replace(Some(ended));
+            if let Some(tracked) = tracked.upgrade() {
+                tracked.lock().await.release_attempt(&provider, &attempt_id);
             }
         });
         Ok(Started {
@@ -168,19 +224,27 @@ impl ResidentAgents {
     }
 
     pub async fn sign_in_status(&self, provider: &Provider, id: &str) -> io::Result<Status> {
-        let roster = self.roster();
-        let entry = lookup(&roster, provider)?;
         let (status, completion) = {
             let mut attempts = self.sign_ins.lock().await;
             let completion = attempts.completion(provider, id).ok_or_else(over)?;
-            let status = attempts.status(provider, id, Instant::now()).ok_or_else(over)?;
+            let status = attempts.observed(provider, id, Instant::now()).ok_or_else(over)?;
             (status, completion)
         };
-        self.sign_in_changes.send_modify(|change| *change = change.wrapping_add(1));
-        if status == Status::Complete {
-            completion.processed.get_or_init(|| complete_sign_in(entry, &self.feed)).await;
+        if status == Status::Expired {
+            return Ok(status);
         }
-        Ok(status)
+        let settled = completion.outcome.borrow().clone();
+        let outcome = if let Some(settled) = settled {
+            settled
+        } else if matches!(status, Status::Pending { .. }) {
+            return Ok(status);
+        } else {
+            completion.result().await
+        };
+        if outcome == Status::Complete {
+            self.sign_ins.lock().await.consume_result(provider, id);
+        }
+        Ok(outcome)
     }
 
     pub async fn submit_code(&self, provider: &Provider, id: &str, code: String) -> io::Result<()> {
@@ -195,6 +259,9 @@ impl ResidentAgents {
     pub async fn cancel_sign_in(&self, provider: &Provider, id: &str) -> io::Result<()> {
         if self.sign_ins.lock().await.cancel(provider, id) {
             self.sign_in_changes.send_modify(|change| *change = change.wrapping_add(1));
+            if let Some(gate) = self.roster().find(provider).map(|entry| entry.sign_in_gate.clone()) {
+                let _finished = gate.lock_owned().await;
+            }
             Ok(())
         } else {
             Err(over())
@@ -204,20 +271,50 @@ impl ResidentAgents {
     pub async fn sign_in_with_key(&self, provider: &Provider, key: String) -> io::Result<()> {
         let roster = self.roster();
         let entry = lookup(&roster, provider)?;
-        let signed = entry.agent.sign_in_with_key(key.trim().into()).await;
-        let method = crate::sign_in::Method { kind: kuvo_telemetry::catalog::SignInMethod::ApiKey, plan: kuvo_telemetry::catalog::Plan::ApiKey };
-        let step = if signed.is_ok() { kuvo_telemetry::catalog::SignInStep::Succeeded } else { kuvo_telemetry::catalog::SignInStep::Failed };
-        crate::sign_in::signed_in(provider, step, Some(method));
-        signed?;
-        entry.credentials_changed().await;
-        self.account_changed(provider);
-        self.feed.tell_clients(provider, false);
-        Ok(())
+        let gate = entry.admission()?;
+        let provisional = entry.account.pending_sign_in;
+        let agent = entry.agent.clone();
+        let provider = provider.clone();
+        let commands = self.commands.clone();
+        let feed = self.feed.clone();
+        // The caller may close its sheet after the native key is saved. The
+        // resident still owns the operation through account settlement.
+        tokio::spawn(async move {
+            let _gate = gate;
+            let method = crate::sign_in::Method { kind: kuvo_telemetry::catalog::SignInMethod::ApiKey, plan: kuvo_telemetry::catalog::Plan::ApiKey };
+            let signed = async {
+                if provisional && let Some(identity) = agent.key_identity(key.trim()).await {
+                    let (answer, reply) = oneshot::channel();
+                    commands.send(Command::CheckIdentity(provider.clone(), identity, answer)).await
+                        .map_err(|_| io::Error::other("The coding agents are stopping."))?;
+                    let checked = reply.await.map_err(|_| io::Error::other("The coding agents are stopping."))?;
+                    if checked.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::AlreadyExists) {
+                        feed.account_changed(&provider);
+                        feed.tell_clients(&provider, true);
+                    }
+                    checked?;
+                }
+                agent.sign_in_with_key(key.trim().into()).await?;
+                settle_sign_in(&commands, &feed, &provider).await
+            }.await;
+            let step = if signed.is_ok() { kuvo_telemetry::catalog::SignInStep::Succeeded } else { kuvo_telemetry::catalog::SignInStep::Failed };
+            crate::sign_in::signed_in(&provider, step, Some(method));
+            signed?;
+            feed.tell_clients(&provider, false);
+            Ok(())
+        }).await?
     }
 
     pub async fn sign_out(&self, provider: &Provider) -> io::Result<()> {
         let roster = self.roster();
         let entry = lookup(&roster, provider)?;
+        let _gate = entry.admission()?;
+        if entry.account.pending_sign_in {
+            self.ask(|reply| Command::Remove(provider.clone(), false, reply)).await?;
+            self.account_changed(provider);
+            self.feed.tell_clients(provider, true);
+            return Ok(());
+        }
         entry.agent.sign_out().await?;
         entry.credentials_changed().await;
         self.account_changed(provider);
@@ -227,19 +324,37 @@ impl ResidentAgents {
     }
 
     pub async fn prepare_replacement(&self) -> Vec<(Provider, io::Error)> {
+        let mut failures = Vec::new();
+        for entry in self.roster().all().iter().filter(|entry| entry.account.pending_sign_in) {
+            let provider = entry.account.provider();
+            let _gate = self.quiesce_stage(entry).await;
+            if self.roster().find(&provider).is_some_and(|entry| entry.account.pending_sign_in)
+                && let Err(error) = self.ask(|reply| Command::Remove(provider.clone(), false, reply)).await
+            {
+                failures.push((provider, error));
+            }
+        }
         let roster = self.roster();
-        futures_util::future::join_all(roster.all().iter().map(|entry| async move {
-            entry
-                .agent
-                .prepare_replacement()
-                .await
-                .err()
-                .map(|error| (entry.account.provider(), error))
-        }))
-        .await
-        .into_iter()
-        .flatten()
-        .collect()
+        failures.extend(futures_util::future::join_all(roster.all().iter()
+            .filter(|entry| !entry.account.pending_sign_in).map(|entry| async move {
+                entry.agent.prepare_replacement().await.err()
+                    .map(|error| (entry.account.provider(), error))
+            })).await.into_iter().flatten());
+        failures
+    }
+
+    /// Cancellation can race the initial native start, before the attempt ID
+    /// is published. Follow its notifications until the actual writer is idle.
+    async fn quiesce_stage(&self, entry: &crate::roster::Entry) -> tokio::sync::OwnedMutexGuard<()> {
+        let provider = entry.account.provider();
+        let mut changes = self.sign_in_changes.subscribe();
+        loop {
+            self.sign_ins.lock().await.cancel_provider(&provider);
+            tokio::select! {
+                gate = entry.sign_in_gate.clone().lock_owned() => return gate,
+                _ = changes.changed() => {}
+            }
+        }
     }
 
     fn account_changed(&self, provider: &Provider) {
@@ -271,6 +386,18 @@ impl ResidentAgents {
     }
 
     pub async fn remove(&self, provider: Provider, only_unsigned: bool) -> io::Result<()> {
+        let roster = self.roster();
+        let Some(entry) = roster.find(&provider) else {
+            return if only_unsigned { Ok(()) } else { Err(io::Error::new(io::ErrorKind::NotFound, "No such account.")) };
+        };
+        let _gate = if only_unsigned && entry.account.pending_sign_in {
+            self.quiesce_stage(entry).await
+        } else {
+            entry.admission()?
+        };
+        if only_unsigned && self.roster().find(&provider).is_none() {
+            return Ok(());
+        }
         self.ask(|reply| Command::Remove(provider.clone(), only_unsigned, reply))
             .await?;
         self.account_changed(&provider);
@@ -291,10 +418,23 @@ impl ResidentAgents {
     }
 }
 
-async fn complete_sign_in(entry: &crate::roster::Entry, feed: &Feed) {
-    let provider = entry.account.provider();
-    entry.credentials_changed().await;
-    feed.account_changed(&provider);
+async fn settle_sign_in(commands: &mpsc::Sender<Command>, feed: &Feed, provider: &Provider) -> io::Result<()> {
+    let (answer, reply) = oneshot::channel();
+    let stopped = || io::Error::new(io::ErrorKind::BrokenPipe, "The coding agents are stopping.");
+    commands.send(Command::SettleSignIn(provider.clone(), answer)).await.map_err(|_| stopped())?;
+    let settled = reply.await.map_err(|_| stopped())?;
+    feed.account_changed(provider);
+    if settled.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::AlreadyExists) {
+        feed.tell_clients(provider, true);
+    }
+    settled
+}
+
+async fn complete_sign_in(commands: &mpsc::Sender<Command>, feed: &Feed, provider: &Provider) -> Status {
+    match settle_sign_in(commands, feed, provider).await {
+        Ok(()) => Status::Complete,
+        Err(error) => Status::Failed { message: error.to_string() },
+    }
 }
 
 async fn run(
@@ -305,6 +445,7 @@ async fn run(
     mut commands: mpsc::Receiver<Command>,
 ) {
     let accounts = runtime.accounts();
+    let mut staged = Vec::<Account>::new();
     while let Some(command) = commands.recv().await {
         match command {
             Command::Add(kind, label, reply) => {
@@ -315,31 +456,88 @@ async fn run(
                             "That coding agent isn't available on this computer.",
                         ));
                     }
-                    let account = accounts.add(kind, label).await?;
-                    let result = roster.reconcile(accounts, &factories).await;
-                    if let Err(error) = result {
-                        let _ = accounts.remove(account.provider()).await;
+                    // The new Grok slot would inherit the existing environment
+                    // key. This identity is already known without a sign-in.
+                    if let Some(identity) = roster.all().iter()
+                        .find(|entry| entry.account.kind == kind && entry.account.id == "default")
+                        .and_then(|entry| entry.agent.inherited_identity())
+                        && duplicate_identity(&roster, kind, None, &identity).await
+                    {
+                        return Err(already_added());
+                    }
+                    // These agents do not expose an identity that can safely
+                    // be compared, and keep their existing account flow.
+                    let provisional = !matches!(kind, AgentKind::Antigravity | AgentKind::OpenCode);
+                    let account = if provisional {
+                        let account = accounts.stage(kind, label).await?;
+                        staged.push(account.clone());
+                        account
+                    } else {
+                        accounts.add(kind, label).await?
+                    };
+                    if let Err(error) = roster.reconcile_staged(accounts, &factories, &staged).await {
+                        if provisional {
+                            staged.retain(|each| each.provider() != account.provider());
+                            let _ = accounts.discard_staged(account).await;
+                        } else {
+                            let _ = accounts.remove(account.provider()).await;
+                        }
                         return Err(error);
+                    }
+                    // If an adapter is already signed in when created, treat
+                    // that as its first sign-in, not an unfinished placeholder.
+                    if provisional && lookup(&roster, &account.provider())?.status(true).await
+                        .is_ok_and(|status| status.signed_in && !status.unchecked)
+                    {
+                        settle_stage(accounts, &factories, &mut roster, &published, &mut staged, &account.provider()).await?;
                     }
                     published.send_replace(Arc::new(roster.clone()));
                     Ok(account)
-                }
-                .await;
+                }.await;
                 let _ = reply.send(result);
             }
             Command::Rename(provider, label, reply) => {
                 let result = async {
                     added(&roster, &provider)?;
-                    accounts.rename(provider, label).await?;
-                    let result = roster.reconcile(accounts, &factories).await;
+                    if let Some(account) = staged.iter_mut().find(|account| account.provider() == provider) {
+                        account.label = label.map(|label| label.trim().to_owned()).filter(|label| !label.is_empty());
+                    } else {
+                        accounts.rename(provider, label).await?;
+                    }
+                    let result = roster.reconcile_staged(accounts, &factories, &staged).await;
                     published.send_replace(Arc::new(roster.clone()));
                     result
-                }
-                .await;
+                }.await;
+                let _ = reply.send(result);
+            }
+            Command::CheckIdentity(provider, identity, reply) => {
+                let result = async {
+                    if staged.iter().any(|account| account.provider() == provider)
+                        && duplicate_identity(&roster, provider.kind, Some(&provider), &identity).await
+                    {
+                        return Err(already_added());
+                    }
+                    Ok(())
+                }.await;
+                let _ = reply.send(result);
+            }
+            Command::AbandonStage(provider, reply) => {
+                staged.retain(|account| account.provider() != provider);
+                let result = roster.reconcile_staged(accounts, &factories, &staged).await;
+                published.send_replace(Arc::new(roster.clone()));
+                let _ = reply.send(result);
+            }
+            Command::SettleSignIn(provider, reply) => {
+                let result = settle_stage(accounts, &factories, &mut roster, &published, &mut staged, &provider).await;
                 let _ = reply.send(result);
             }
             Command::Remove(provider, only_unsigned, reply) => {
                 let result = async {
+                    if staged.iter().any(|account| account.provider() == provider) {
+                        // An uncommitted slot has no account record or usable
+                        // conversation yet. Discard only that local stage.
+                        return discard_stage(accounts, &factories, &mut roster, &published, &mut staged, &provider).await;
+                    }
                     // Refuse before disabling a native account or deleting its
                     // credentials if the authoritative index cannot be read.
                     accounts.all().await?;
@@ -358,17 +556,85 @@ async fn run(
                     let _ = entry.agent.remove_credentials().await;
                     entry.agent.shutdown().await?;
                     let removed = accounts.remove(provider).await;
-                    let result = roster.reconcile(accounts, &factories).await;
+                    let result = roster.reconcile_staged(accounts, &factories, &staged).await;
                     published.send_replace(Arc::new(roster.clone()));
                     removed.and(result)
-                }
-                .await;
+                }.await;
                 let _ = reply.send(result);
             }
         }
     }
-    // An ordinary resident replacement drops controller ownership. Vendor
-    // handles must leave their recorded holders available for adoption.
+    // Only uncommitted sign-in stages are disposable. An ordinary resident
+    // replacement leaves confirmed account holders available for adoption.
+    for account in staged {
+        if let Some(entry) = roster.find(&account.provider()) {
+            let _ = entry.agent.shutdown().await;
+        }
+        let _ = accounts.discard_staged(account).await;
+    }
+}
+
+fn already_added() -> io::Error {
+    io::Error::new(io::ErrorKind::AlreadyExists, ACCOUNT_ALREADY_ADDED)
+}
+
+async fn duplicate_identity(roster: &Roster, kind: AgentKind, except: Option<&Provider>, identity: &str) -> bool {
+    let others = roster.all().iter().filter(|other| {
+        other.account.kind == kind
+            && except != Some(&other.account.provider())
+            && !other.account.pending_sign_in
+    }).map(|other| other.agent.account_identity());
+    futures_util::future::join_all(others).await.iter().any(|other| other.as_deref() == Some(identity))
+}
+
+async fn settle_stage(
+    accounts: &crate::accounts::Accounts,
+    factories: &HashMap<AgentKind, Arc<dyn Factory>>,
+    roster: &mut Roster,
+    published: &watch::Sender<Arc<Roster>>,
+    staged: &mut Vec<Account>,
+    provider: &Provider,
+) -> io::Result<()> {
+    let entry = lookup(roster, provider)?;
+    entry.credentials_changed().await;
+    let Some(index) = staged.iter().position(|account| account.provider() == *provider) else {
+        return Ok(());
+    };
+    // Native browser sign-ins learn their identity only after signing in to
+    // their staged folder. Its account record has not yet been written.
+    if let Some(identity) = entry.agent.account_identity().await
+        && duplicate_identity(roster, provider.kind, Some(provider), &identity).await
+        && entry.agent.account_identity().await.as_ref() == Some(&identity)
+    {
+        discard_stage(accounts, factories, roster, published, staged, provider).await?;
+        return Err(already_added());
+    }
+    let committed = accounts.commit_staged(staged[index].clone()).await;
+    // A durable write may return an error after publishing its record. If it
+    // did, the saved account must not be mistaken for a disposable stage.
+    if committed.is_ok() || accounts.all().await.is_ok_and(|rows| rows.iter().any(|row| row.provider() == *provider)) {
+        staged.remove(index);
+    }
+    let reconciled = roster.reconcile_staged(accounts, factories, staged).await;
+    published.send_replace(Arc::new(roster.clone()));
+    committed.and(reconciled)
+}
+
+async fn discard_stage(
+    accounts: &crate::accounts::Accounts,
+    factories: &HashMap<AgentKind, Arc<dyn Factory>>,
+    roster: &mut Roster,
+    published: &watch::Sender<Arc<Roster>>,
+    staged: &mut Vec<Account>,
+    provider: &Provider,
+) -> io::Result<()> {
+    let index = staged.iter().position(|account| account.provider() == *provider)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "That sign-in is over."))?;
+    lookup(roster, provider)?.agent.shutdown().await?;
+    let discarded = accounts.discard_staged(staged.remove(index)).await;
+    let reconciled = roster.reconcile_staged(accounts, factories, staged).await;
+    published.send_replace(Arc::new(roster.clone()));
+    discarded.and(reconciled)
 }
 
 fn added<'a>(roster: &'a Roster, provider: &Provider) -> io::Result<&'a crate::roster::Entry> {
