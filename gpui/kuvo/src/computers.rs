@@ -45,9 +45,6 @@ use manage::Sheet;
 /// The widest the page's cards grow (Settings' width).
 const PAGE_WIDTH: f32 = 720.;
 
-/// Why an action no box offers yet can't be done here, as the title bar's switcher says it.
-const NOT_YET: &str = "Not in this app yet";
-
 /// What the page shows.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shown {
@@ -154,15 +151,14 @@ enum Item {
     End,
 }
 
-/// A notice's button: its words, what it does (none: it can't be done now), why not, and its
-/// words while it's under way.
+/// A notice's button: its words, what it does (or why it can't be done now, in the box's words),
+/// and its words while it's under way.
 #[derive(Clone, Debug, PartialEq)]
 struct NoticeAction {
     /// The Manage row it stands for (not drawn there too).
     row: &'static str,
     label: String,
-    act: Option<Manage>,
-    why: Option<String>,
+    act: Result<Manage, String>,
     busy: Option<String>,
 }
 
@@ -181,15 +177,23 @@ enum Status {
     Said(String),
 }
 
-/// A quiet button at the foot of a computer's page: its key, words, what it does (none: it can't
-/// be done now, `why`), and its words while it's under way.
+/// A quiet button at the foot of a computer's page: its key, words, what it does (or why it can't
+/// be done now, in the box's words), and its words while it's under way.
 #[derive(Clone, Debug, PartialEq)]
 struct Quiet {
     key: &'static str,
     label: String,
-    act: Option<Manage>,
-    why: Option<String>,
+    act: Result<Manage, String>,
     busy: Option<String>,
+}
+
+/// What a button the box offered does: `manage`, unless the box says why it can't be done now.
+/// (A button is only drawn as the box offers it, so a disabled one always says why.)
+fn as_offered(why: &Option<String>, manage: impl FnOnce() -> Manage) -> Result<Manage, String> {
+    match why {
+        Some(why) => Err(why.clone()),
+        None => Ok(manage()),
+    }
 }
 
 /// What the box is asked to do, off this thread.
@@ -705,7 +709,7 @@ impl ComputersView {
             Some(Pairing::Readd(said)) => {
                 let action = said.pair_again_label().map(|label| NoticeAction {
                     row: What::PairAgain.row(), label: label.into(),
-                    act: Some(Manage { what: What::PairAgain, key: String::new(), confirm: None, does: None }), why: None, busy: None,
+                    act: Ok(Manage { what: What::PairAgain, key: String::new(), confirm: None, does: None }), busy: None,
                 });
                 Some(notice(said.title.unwrap_or_default(), said.message, action))
             }
@@ -1178,8 +1182,7 @@ impl ComputersView {
         let action = standing.filter(|standing| standing.can_update).map(|_| NoticeAction {
             row: What::FleetRetry.row(),
             label: "Try Again".into(),
-            act: Some(Manage { what: What::FleetRetry, key: computer.key.clone(), confirm: None, does: None }),
-            why: None,
+            act: Ok(Manage { what: What::FleetRetry, key: computer.key.clone(), confirm: None, does: None }),
             busy: self.busy.get(&(computer.key.clone(), What::FleetRetry.row())).map(|(words, _)| words.clone()),
         });
         Item::Notice { key: "notice-behind".into(), tone: Tone::Info, title: format!("{name} is behind"), words, action }
@@ -1188,7 +1191,7 @@ impl ComputersView {
     /// A rented sandbox that needs something: its renewal unpaid, paused, or never made.
     fn sandbox_notice(&self, computer: &Computer) -> Option<Item> {
         let sandbox = computer.sandbox.as_ref()?;
-        let billing = |label: &str| Some(NoticeAction { row: What::Billing.row(), label: label.into(), act: Some(Manage { what: What::Billing, key: computer.key.clone(), confirm: None, does: None }), why: None, busy: self.busy.get(&(computer.key.clone(), What::Billing.row())).map(|(words, _)| words.clone()) });
+        let billing = |label: &str| Some(NoticeAction { row: What::Billing.row(), label: label.into(), act: Ok(Manage { what: What::Billing, key: computer.key.clone(), confirm: None, does: None }), busy: self.busy.get(&(computer.key.clone(), What::Billing.row())).map(|(words, _)| words.clone()) });
         let (title, words, action) = match sandbox.state.as_str() {
             "renewal_failed" => ("Its renewal didn’t go through", "Update your payment method before it’s paused.", billing("Open Billing")),
             "paused" => ("It’s paused", "Its renewal wasn’t paid. Pay it to start it again.", billing("Open Billing")),
@@ -1261,13 +1264,13 @@ impl ComputersView {
         let mut quiet: Vec<Quiet> = Vec::new();
         let busy = |row: &'static str| self.busy.get(&(computer.key.clone(), row)).map(|(words, _)| words.clone());
         if self.can_be_main(&computer.key) {
-            quiet.push(Quiet { key: What::MakeMain.row(), label: "Make Main".into(), act: Some(Manage { what: What::MakeMain, key: computer.key.clone(), confirm: None, does: None }), why: None, busy: None });
+            quiet.push(Quiet { key: What::MakeMain.row(), label: "Make Main".into(), act: Ok(Manage { what: What::MakeMain, key: computer.key.clone(), confirm: None, does: None }), busy: None });
         }
         let mut last = Vec::new();
         for action in &computer.actions {
             let label = if action.confirm.is_some() { format!("{}…", action.label) } else { action.label.clone() };
-            let act = |what| action.why.is_none().then(|| Manage { what, key: computer.key.clone(), confirm: action.confirm.clone(), does: None });
-            let opened = |what| action.why.is_none().then(|| Manage { what, key: computer.key.clone(), confirm: None, does: None });
+            let act = |what| as_offered(&action.why, || Manage { what, key: computer.key.clone(), confirm: action.confirm.clone(), does: None });
+            let opened = |what| as_offered(&action.why, || Manage { what, key: computer.key.clone(), confirm: None, does: None });
             let (what, label, act) = match action.id.as_str() {
                 "rename" => (What::Rename, format!("{}…", action.label), opened(What::Rename)),
                 "connect" => (What::Connect, label, act(What::Connect)),
@@ -1281,7 +1284,7 @@ impl ComputersView {
             if Some(what.row()) == card_row {
                 continue;
             }
-            let button = Quiet { key: what.row(), label, act, why: action.why.clone(), busy: busy(what.row()) };
+            let button = Quiet { key: what.row(), label, act, busy: busy(what.row()) };
             if what == What::Remove { last.push(button) } else { quiet.push(button) }
         }
         // A rented sandbox is cancelled, not removed.
@@ -1296,10 +1299,10 @@ impl ComputersView {
                 label: "Cancel Sandbox".into(),
             };
             let cancelling = self.busy.get(&(subscription.clone(), What::CancelSandbox.row())).map(|(words, _)| words.clone());
-            last.push(Quiet { key: What::CancelSandbox.row(), label: "Cancel Sandbox…".into(), act: Some(Manage { what: What::CancelSandbox, key: subscription, confirm: Some(confirm), does: None }), why: None, busy: cancelling });
+            last.push(Quiet { key: What::CancelSandbox.row(), label: "Cancel Sandbox…".into(), act: Ok(Manage { what: What::CancelSandbox, key: subscription, confirm: Some(confirm), does: None }), busy: cancelling });
         }
         quiet.extend(last);
-        let whys = quiet.iter().filter_map(|quiet| quiet.why.clone()).collect();
+        let whys = quiet.iter().filter_map(|quiet| quiet.act.as_ref().err().cloned()).collect();
         (quiet, whys)
     }
 
@@ -1450,8 +1453,7 @@ impl ComputersView {
                     Some(NoticeAction {
                         row: what.row(),
                         label: if action.confirm.is_some() { format!("{}…", action.label) } else { action.label.clone() },
-                        act: action.why.is_none().then(|| Manage { what, key: computer.key.clone(), confirm: action.confirm.clone(), does }),
-                        why: action.why.clone(),
+                        act: as_offered(&action.why, || Manage { what, key: computer.key.clone(), confirm: action.confirm.clone(), does }),
                         busy: busy(what.row()),
                     })
                 });
@@ -1469,8 +1471,7 @@ impl ComputersView {
             let action = offer.action.as_ref().map(|action| NoticeAction {
                 row,
                 label: if action.confirm.is_some() { format!("{}…", action.label) } else { action.label.clone() },
-                act: action.why.is_none().then(|| Manage { what: What::Offer, key: computer.key.clone(), confirm: action.confirm.clone(), does: offer.does.clone() }),
-                why: action.why.clone(),
+                act: as_offered(&action.why, || Manage { what: What::Offer, key: computer.key.clone(), confirm: action.confirm.clone(), does: offer.does.clone() }),
                 busy: busy(What::Offer.row()),
             });
             return Some(Item::Notice { key: "notice-update".into(), tone, title: offer.title.clone(), words: offer.detail.clone(), action });
@@ -1489,8 +1490,7 @@ impl ComputersView {
         let connect = computer.action("connect").map(|action| NoticeAction {
             row: What::Connect.row(),
             label: action.label.clone(),
-            act: action.why.is_none().then(|| Manage { what: What::Connect, key: computer.key.clone(), confirm: action.confirm.clone(), does: None }),
-            why: action.why.clone(),
+            act: as_offered(&action.why, || Manage { what: What::Connect, key: computer.key.clone(), confirm: action.confirm.clone(), does: None }),
             busy: busy(What::Connect.row()),
         });
         // (Away, its head says it can't be reached: the card says why, in the box's words, once.)
@@ -1586,9 +1586,9 @@ impl ComputersView {
                     let busy = action.busy.is_some();
                     let button = Button::new(id, action.busy.clone().unwrap_or(action.label)).size(ButtonSize::Small);
                     let button = match action.act {
-                        Some(act) if !busy => button.on_click(cx.listener(move |this, _, _, cx| this.manage(act.clone(), cx))),
-                        Some(_) => button.disabled(true).loading(true),
-                        None => button.disabled(true).tooltip(action.why.map(SharedString::from).unwrap_or(NOT_YET.into())),
+                        Ok(act) if !busy => button.on_click(cx.listener(move |this, _, _, cx| this.manage(act.clone(), cx))),
+                        Ok(_) => button.disabled(true).loading(true),
+                        Err(why) => button.disabled(true).tooltip(why),
                     };
                     let selector = format!("{key}-action");
                     div().debug_selector(move || selector).flex_none().child(button)
@@ -1686,9 +1686,9 @@ impl ComputersView {
                     let (key, button_key) = (quiet.key, format!("{}-button", quiet.key));
                     let button = Button::new(SharedString::from(button_key.clone()), quiet.busy.clone().unwrap_or(quiet.label)).ghost().size(ButtonSize::Small);
                     let button = match quiet.act {
-                        Some(_) if quiet.busy.is_some() => button.disabled(true).loading(true),
-                        Some(act) => button.on_click(cx.listener(move |this, _, _, cx| this.manage(act.clone(), cx))),
-                        None => button.disabled(true).tooltip(quiet.why.map(SharedString::from).unwrap_or(NOT_YET.into())),
+                        Ok(_) if quiet.busy.is_some() => button.disabled(true).loading(true),
+                        Ok(act) => button.on_click(cx.listener(move |this, _, _, cx| this.manage(act.clone(), cx))),
+                        Err(why) => button.disabled(true).tooltip(why),
                     };
                     div().debug_selector(move || key.into()).child(div().debug_selector(move || button_key).child(button))
                 }))
