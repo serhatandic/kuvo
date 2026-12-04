@@ -69,6 +69,19 @@ pub trait Agent: Adoption {
         Box::pin(async { None })
     }
 
+    /// The maker's stable account identity, never an email or a display label.
+    /// Where a maker doesn't expose one, don't guess.
+    fn account_identity(&self) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async { self.plan_sign_in().await.map(|sign_in| sign_in.identity) })
+    }
+
+    fn key_identity<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+
+    /// An added slot may inherit the default account's environment key.
+    fn inherited_identity(&self) -> Option<String> { None }
+
     /// A maker's current plan windows, on demand. Adapters without a direct reader
     /// can still report the readings heard by a turn.
     fn read_plan_limits(
@@ -287,9 +300,16 @@ pub struct Entry {
     pub agent: Arc<dyn Agent>,
     known: Arc<KnownAccount>,
     pub(crate) model_cache: Arc<Mutex<ModelCache>>,
+    pub(crate) sign_in_gate: Arc<Mutex<()>>,
 }
 
 impl Entry {
+    pub(crate) fn admission(&self) -> io::Result<tokio::sync::OwnedMutexGuard<()>> {
+        self.sign_in_gate.clone().try_lock_owned().map_err(|_| io::Error::new(
+            io::ErrorKind::InvalidInput, "Finish or cancel the sign-in for this account first."
+        ))
+    }
+
     pub async fn status(&self, refresh: bool) -> Result<AccountStatus, CheckFailure> {
         self.known
             .read(refresh, || {
@@ -349,6 +369,17 @@ impl Roster {
         self.reconcile_from(accounts, factories, records).await
     }
 
+    pub(crate) async fn reconcile_staged(
+        &mut self,
+        accounts: &Accounts,
+        factories: &HashMap<AgentKind, Arc<dyn Factory>>,
+        staged: &[Account],
+    ) -> io::Result<()> {
+        let mut records = accounts.all().await?;
+        records.extend_from_slice(staged);
+        self.reconcile_from(accounts, factories, records).await
+    }
+
     pub(crate) async fn reconcile_startup(
         &mut self,
         accounts: &Accounts,
@@ -381,6 +412,7 @@ impl Roster {
                     agent: existing.agent.clone(),
                     known: existing.known.clone(),
                     model_cache: existing.model_cache.clone(),
+                    sign_in_gate: existing.sign_in_gate.clone(),
                 });
                 continue;
             }
@@ -402,6 +434,7 @@ impl Roster {
                 known: Arc::new(KnownAccount::new(agent.keep_account())),
                 agent,
                 model_cache: Arc::new(Mutex::new(ModelCache::default())),
+                sign_in_gate: Arc::new(Mutex::new(())),
             });
         }
 

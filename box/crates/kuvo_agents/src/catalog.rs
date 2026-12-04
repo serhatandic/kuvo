@@ -89,7 +89,7 @@ impl Entry {
                 (cache.epoch, cache.next)
             };
             let status = self.status(refresh).await;
-            let runnable = status
+            let runnable = !self.account.pending_sign_in && status
                 .as_ref()
                 .is_ok_and(|status| status.installed && status.signed_in);
             let answer = if runnable {

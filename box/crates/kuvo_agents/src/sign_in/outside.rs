@@ -22,7 +22,7 @@ pub(crate) async fn follow(
 ) {
     loop {
         let mut accounts = JoinSet::new();
-        for entry in roster.borrow_and_update().all() {
+        for entry in roster.borrow_and_update().all().iter().filter(|entry| !entry.account.pending_sign_in) {
             let files = entry.agent.sign_in_files();
             if !files.is_empty() {
                 accounts.spawn(account(entry.clone(), files, feed.clone()));

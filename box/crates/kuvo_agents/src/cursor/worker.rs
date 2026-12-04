@@ -81,6 +81,10 @@ async function answer(method, params) {
   }
   if (method === "cancel") { await runs.get(params.run)?.cancel(); return {} }
   if (method === "close") { const a = agents.get(params.agent); agents.delete(params.agent); a?.close?.(); return {} }
+  if (method === "identity") {
+    const me = await sdk.Cursor.me({ apiKey: params.apiKey })
+    return { userId: me?.userId ?? null }
+  }
   if (method === "inspect") {
     if (!params.catalogOnly) return inspect(params.apiKey)
     const models = await sdk.Cursor.models.list({ apiKey: params.apiKey })
@@ -291,6 +295,7 @@ pub(crate) async fn call_oneshot(
 pub struct LoginAttempt {
     status: Arc<Plain<Status>>,
     finished: Arc<tokio::sync::Notify>,
+    quiesced: tokio::sync::watch::Receiver<bool>,
     cancel: Arc<Plain<Option<Box<dyn FnOnce() + Send>>>>,
 }
 
@@ -313,6 +318,15 @@ impl Attempt for LoginAttempt {
             ))
         })
     }
+    fn cancel_and_wait(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async {
+            self.cancel();
+            let mut quiesced = self.quiesced.clone();
+            quiesced.wait_for(|done| *done).await.map_err(io::Error::other)?;
+            Ok(())
+        })
+    }
+
     fn cancel(&self) {
         if let Some(stop) = self.cancel.lock().unwrap_or_else(|e| e.into_inner()).take() {
             stop();
@@ -365,6 +379,7 @@ pub(crate) async fn start_login(
     let (status_bg, child_bg, stdin_bg) = (status.clone(), child_slot.clone(), stdin_slot.clone());
     let finished = Arc::new(tokio::sync::Notify::new());
     let finished_bg = finished.clone();
+    let (quiescence, quiesced) = tokio::sync::watch::channel(false);
 
     std::thread::spawn(move || {
         std::thread::spawn(move || {
@@ -436,6 +451,7 @@ pub(crate) async fn start_login(
             let _ = c.stop(Duration::from_secs(1), |_| {});
             let _ = c.wait();
         }
+        quiescence.send_replace(true);
     });
 
     let url =
@@ -470,6 +486,7 @@ pub(crate) async fn start_login(
     Ok(Arc::new(LoginAttempt {
         status,
         finished,
+        quiesced,
         cancel: Arc::new(Plain::new(Some(cancel))),
     }))
 }
