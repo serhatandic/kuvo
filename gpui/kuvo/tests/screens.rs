@@ -1396,7 +1396,7 @@ fn files_sent_to_a_conversation_on_another_computer_go_with_their_bytes_and_pict
     view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(read_now(&client, "ses_recipes").unwrap()), cx));
     cx.run_until_parked();
     assert!(composer.read_with(cx, |composer, _| composer.outgoing().is_empty()));
-    assert!(bounds(cx, &format!("picture-{id}#1")).is_some(), "its picture, from its copy");
+    assert!(bounds(cx, &format!("sent-file-{id}#1")).is_some(), "its picture, from its copy");
 
     // A file that can't be read as it goes: not sent, saying which, with Retry.
     let gone = folder.path().join("gone.png");
@@ -1411,11 +1411,11 @@ fn files_sent_to_a_conversation_on_another_computer_go_with_their_bytes_and_pict
     assert!(bounds(cx, "not-sent").is_some());
 }
 
-/// A picture you send is a small thumbnail on your message in every state it's in (sending,
-/// waiting for the agent's next step, not sent, its copy come without it, its copy with it), never a
-/// file's name; a file that isn't a picture keeps its name. Each is among the conversation's pictures.
+/// A picture you send is a tile on your message, as the composer's was, in every state it's in
+/// (sending, waiting for the agent's next step, not sent, its copy come without it, its copy with
+/// it), as is a file that isn't a picture. Each picture is among the conversation's pictures.
 #[gpui::test]
-fn a_picture_you_send_is_a_thumbnail_on_your_message_in_every_state(cx: &mut TestAppContext) {
+fn a_picture_you_send_is_a_tile_on_your_message_in_every_state(cx: &mut TestAppContext) {
     let png = |width: u32, height: u32| {
         let mut out = std::io::Cursor::new(Vec::new());
         image::RgbaImage::new(width, height).write_to(&mut out, image::ImageFormat::Png).unwrap();
@@ -1440,24 +1440,25 @@ fn a_picture_you_send_is_a_thumbnail_on_your_message_in_every_state(cx: &mut Tes
         cx.run_until_parked();
         stand_in.seen_at("POST", "kuvo/sessions/ses_recipes/send").last().and_then(|seen| seen.body.clone()).unwrap()["id"].as_str().unwrap().to_owned()
     };
-    let size_of = |id: &str, cx: &mut VisualTestContext| bounds(cx, &format!("picture-{id}")).map(|b| (f32::from(b.size.width).round(), f32::from(b.size.height).round()));
+    // (Every tile is the composer's: 88 points wide, whatever the picture's shape.)
+    let size_of = |id: &str, cx: &mut VisualTestContext| bounds(cx, &format!("sent-file-{id}")).map(|b| f32::from(b.size.width).round());
 
     // (Its box's copies come without the files sent, as a box before files were kept.)
     stand_in.drop_files();
-    // Sending: one picture, at most 240 on its longest side, its shape kept; the note by its name.
+    // Sending: a tile each, the picture's and the note's.
     let id = send(vec![note.clone(), shot.clone()], "Which shelf?", cx);
     assert!(bounds(cx, "sending").is_some());
-    assert_eq!(size_of(&format!("{id}#1"), cx), Some((240., 150.)));
+    assert_eq!(size_of(&format!("{id}#1"), cx), Some(88.));
     let names = view.read_with(cx, |view, _| view.entries().iter().find_map(|entry| match entry {
-        Entry::Outgoing { files, .. } => Some(files.clone()),
+        Entry::Outgoing { files, .. } => Some(files.iter().map(|file| file.name.clone()).collect::<Vec<_>>()),
         _ => None,
     }));
-    assert_eq!(names, Some(vec!["list.txt".to_owned()]), "only what isn't a picture is a name");
+    assert_eq!(names, Some(vec!["list.txt".to_owned(), "Pasted Image.png".to_owned()]), "every file, in the order attached");
     // Its copy came without them: still shown, from here.
     view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(read_now(&client, "ses_recipes").unwrap()), cx));
     cx.run_until_parked();
     assert!(matches!(view.read_with(cx, |view, _| view.entries().iter().find(|entry| entry.key() == id).cloned()), Some(Entry::Message(_))));
-    assert_eq!(size_of(&format!("{id}#1"), cx), Some((240., 150.)), "its copy shows it as it went");
+    assert_eq!(size_of(&format!("{id}#1"), cx), Some(88.), "its copy shows it as it went");
 
     // Waiting for the agent's next step: several, smaller, a tall one as tall as it may be.
     let mut working = read_now(&client, "ses_recipes").unwrap();
@@ -1468,21 +1469,21 @@ fn a_picture_you_send_is_a_thumbnail_on_your_message_in_every_state(cx: &mut Tes
     view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(working.clone()), cx));
     cx.run_until_parked();
     assert!(bounds(cx, "at-next-step").is_some());
-    assert_eq!(size_of(&format!("{waiting}#0"), cx), Some((160., 100.)));
-    assert_eq!(size_of(&format!("{waiting}#1"), cx), Some((40., 160.)));
+    assert_eq!(size_of(&format!("{waiting}#0"), cx), Some(88.));
+    assert_eq!(size_of(&format!("{waiting}#1"), cx), Some(88.));
 
     // Not sent (its box turned it down): still there, as it was.
     stand_in.refuse_sends(REFUSED);
     let failed = send(vec![shot.clone()], "Once more", cx);
     assert!(bounds(cx, "not-sent").is_some());
-    assert_eq!(size_of(&format!("{failed}#0"), cx), Some((240., 150.)));
+    assert_eq!(size_of(&format!("{failed}#0"), cx), Some(88.));
 
     // Every one of them is among the conversation's pictures, for the viewer to go through.
     let all: Vec<String> = view.read_with(cx, |view, _| view.all_pictures().into_iter().map(|picture| picture.id).collect());
     for id in [format!("{id}#1"), format!("{waiting}#0"), format!("{waiting}#1"), format!("{failed}#0")] {
         assert!(all.contains(&id), "{id} in {all:?}");
     }
-    let shown = bounds(cx, &format!("picture-{failed}#0")).unwrap();
+    let shown = bounds(cx, &format!("sent-file-{failed}#0")).unwrap();
     cx.simulate_click(shown.center(), Modifiers::default());
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |view, _| view.viewing().map(str::to_owned)), Some(format!("{failed}#0")));
@@ -1512,15 +1513,15 @@ fn a_picture_you_sent_shows_from_its_box_copy_once_it_comes(cx: &mut TestAppCont
     cx.run_until_parked();
     let body = stand_in.seen_at("POST", "kuvo/sessions/ses_recipes/send").last().and_then(|seen| seen.body.clone()).unwrap();
     let id = body["id"].as_str().unwrap().to_owned();
-    let size = |cx: &mut VisualTestContext| bounds(cx, &format!("picture-{id}#1")).map(|b| (f32::from(b.size.width).round(), f32::from(b.size.height).round()));
-    assert_eq!(size(cx), Some((240., 150.)), "read here while it goes");
+    let size = |cx: &mut VisualTestContext| bounds(cx, &format!("sent-file-{id}#1")).map(|b| f32::from(b.size.width).round());
+    assert_eq!(size(cx), Some(88.), "read here while it goes");
     // Its copy has it, by its path on the box's computer (this Mac): read from there.
     stand_in.put_file(&shot.to_string_lossy(), png(480, 300));
     view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(read_now(&client, "ses_recipes").unwrap()), cx));
     cx.run_until_parked();
     assert!(matches!(view.read_with(cx, |view, _| view.entries().iter().find(|entry| entry.key() == id).cloned()), Some(Entry::Message(_))));
-    let copy = bounds(cx, &format!("picture-{id}@{}", shot.to_string_lossy())).expect("its copy's picture");
-    assert_eq!((f32::from(copy.size.width).round(), f32::from(copy.size.height).round()), (240., 150.));
+    let copy = bounds(cx, &format!("sent-file-{id}@{}", shot.to_string_lossy())).expect("its copy's picture");
+    assert_eq!(f32::from(copy.size.width).round(), 88.);
     assert!(!stand_in.seen_at("GET", "kuvo/file").is_empty(), "asked of its box");
 }
 
@@ -1545,7 +1546,7 @@ fn a_box_copy_without_the_files_sent_keeps_them_shown(cx: &mut TestAppContext) {
     // Its copy in its place, once, and the file sent with it still shown under it.
     assert_eq!(view.read_with(cx, |view, _| view.entries().iter().filter(|entry| entry.key() == id).count()), 1);
     assert!(matches!(view.read_with(cx, |view, _| view.entries().iter().find(|entry| entry.key() == id).cloned()), Some(Entry::Message(_))));
-    assert!(bounds(cx, &format!("kept-files-{id}")).is_some(), "the files sent stay in sight");
+    assert!(bounds(cx, &format!("sent-file-{}", note.to_string_lossy())).is_some(), "the files sent stay in sight, as tiles");
 }
 
 #[gpui::test]
@@ -1566,17 +1567,17 @@ fn a_message_of_only_pictures_from_the_phone_shows_them_and_one_that_fails_says_
     let (workspace, cx) = open(cx, stand_in.clone());
     open_session(&workspace, "ses_recipes", cx);
     cx.run_until_parked();
-    assert!(bounds(cx, "picture-msg_ph#0").is_some(), "the photo it carried");
-    // The one kept on its computer couldn't be read: said plainly, with Try Again.
-    let failed = bounds(cx, &format!("picture-msg_ph@{kept}")).expect("a tile in its place");
+    assert!(bounds(cx, "sent-file-msg_ph#0").is_some(), "the photo it carried");
+    // The one kept on its computer couldn't be read: its tile, with no preview, named by its file
+    // alone (never its folder); a click reads it again.
+    let failed = bounds(cx, &format!("sent-file-msg_ph@{kept}")).expect("a tile in its place");
     assert!(failed.size.width > px(0.));
-    let again = bounds(cx, &format!("picture-again-msg_ph@{kept}")).expect("Try Again");
+    assert!(bounds(cx, "attached-name-Photo 2.jpeg").is_some() && bounds(cx, "attached-name-b10bd6c5/Photo 2.jpeg").is_none());
     stand_in.put_file(kept, png(40));
-    cx.simulate_click(again.center(), Modifiers::default());
+    cx.simulate_click(failed.center(), Modifiers::default());
     cx.run_until_parked();
-    assert!(bounds(cx, &format!("picture-again-msg_ph@{kept}")).is_none());
-    let shown = bounds(cx, &format!("picture-msg_ph@{kept}")).unwrap();
-    assert_eq!((shown.size.width, shown.size.height), (px(40.), px(10.)), "shown once read");
+    let shown = bounds(cx, &format!("sent-file-msg_ph@{kept}")).unwrap();
+    assert_eq!(shown.size.width, px(88.), "shown once read");
 }
 
 #[gpui::test]
@@ -1607,10 +1608,10 @@ fn pictures_in_a_conversation_show_in_it_and_open_larger(cx: &mut TestAppContext
     let all: Vec<String> = view.read_with(cx, |view, _| view.all_pictures().into_iter().map(|picture| picture.id).collect());
     assert_eq!(all, ["msg_p1#0", "msg_p2:0-shown", "msg_p2:2~0"], "a step's own screenshot isn't among them while it's folded");
 
-    // Yours, under your words, at its own size; the one shown, from its computer, as wide as the
-    // conversation (720 in this window), its shape kept.
-    let mine = bounds(cx, "picture-msg_p1#0").expect("your picture is drawn");
-    assert_eq!((mine.size.width, mine.size.height), (px(40.), px(30.)));
+    // Yours, a tile over your words as the composer's was; the one shown, from its computer, as
+    // wide as the conversation (720 in this window), its shape kept.
+    let mine = bounds(cx, "sent-file-msg_p1#0").expect("your picture is drawn");
+    assert_eq!(mine.size.width, px(88.));
     let shown = bounds(cx, "picture-msg_p2:0-shown").expect("the picture shown is drawn");
     assert_eq!((shown.size.width, shown.size.height), (px(720.), px(360.)));
     let caption = bounds(cx, "shown-caption-msg_p2:0-shown").expect("its caption");

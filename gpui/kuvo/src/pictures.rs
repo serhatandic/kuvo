@@ -50,6 +50,10 @@ pub struct Looks<'a> {
     pub file_actions: crate::shown_files::Actions,
     /// The Work Queue items the conversation names, drawn as chips (none: as written).
     pub items: Option<Rc<crate::queue::chat_references::Items>>,
+    /// What the conversation's boxes said of the files its messages carry (their tiles).
+    pub previews: Option<&'a crate::composer::tiles::Previews>,
+    /// The files you sent from here that the row's message came without (still on this computer).
+    pub kept: &'a [kuvo_box::attachments::Carried],
 }
 
 impl Looks<'static> {
@@ -64,6 +68,8 @@ impl Looks<'static> {
             files: &[],
             file_actions: crate::shown_files::Actions::none(),
             items: None,
+            previews: None,
+            kept: &[],
         }
     }
 }
@@ -396,6 +402,8 @@ pub fn words_pictures(step: &str, n: usize, text: &str, most: (f32, f32), looks:
                 files: &[],
                 file_actions: crate::shown_files::Actions::none(),
                 items: None,
+                previews: None,
+                kept: &[],
             };
             return picture(&found, most.0, most.1, &looks, cx);
         }
