@@ -32,7 +32,7 @@ pub use versions::compare_versions;
 pub(crate) use versions::{homebrew_keg, npm_global_prefix, version_in};
 
 /// How often what you have is read again, unless asked anew.
-const CHECKED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+pub(crate) const CHECKED_FOR: Duration = Duration::from_secs(4 * 60 * 60);
 /// How long npm's newest is kept.
 const NEWEST_FOR: Duration = CHECKED_FOR;
 /// An installer's longest run.
@@ -176,7 +176,7 @@ pub fn kept_installed_version(executable: &Path, folder: &Path) -> Option<String
         .flatten()
 }
 /// What you have, the newest, and how to update. The installed version is read only when its
-/// file changes. Remote checks are daily, or when the agents page explicitly asks for fresh data.
+/// file changes. Remote checks are every four hours, or when the agents page explicitly asks for fresh data.
 pub async fn maintenance(definition: &Definition, fresh: bool, folder: &Path) -> Maintenance {
     let file = check_file(folder, &definition.executable);
     let gate = one_at_a_time(&format!("maintenance:{}", file.display()));
