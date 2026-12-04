@@ -629,7 +629,7 @@ test("the Mac resident keeps vault values and generations in Helper's disposable
         const result = await ask("GET", "kuvo/box/rehome", undefined, headers);
         assert.equal(result.status, 200);
         assert.deepEqual(result.json.owed, ["start"]);
-        for (const field of ["signIns", "signInsWaiting", "signInsDismissed"]) {
+        for (const field of ["signIns", "signInsWaiting", "signInsDismissed", "signInsCard"]) {
           assert.ok(!Object.hasOwn(result.json, field), field);
         }
       }

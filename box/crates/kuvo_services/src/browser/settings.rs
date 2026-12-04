@@ -189,6 +189,14 @@ fn change(folder: &Path, given: Value) -> Result<(), Refusal> {
     }
 }
 
+pub(super) async fn never_save(home: &Path, site: String) -> Result<(), Refusal> {
+    let folder = home.join("browser");
+    tokio::task::spawn_blocking(move || {
+        let _lock = OwnedLock::acquire(&folder.join(".settings.lock"), Duration::from_secs(3)).map_err(failed)?;
+        change_site(&folder, &site, true)
+    }).await.map_err(failed)?
+}
+
 fn change_site(folder: &Path, name: &str, add: bool) -> Result<(), Refusal> {
     let mut kept = kept(folder);
     let mut sites = never(&kept);

@@ -20,6 +20,14 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                     shape: serde_json::from_value(serde_json::json!(kind))?,
                 });
             }
+            fields.0.to_mut().push(shape::Field {
+                name: "signInsCard".into(), optional: true,
+                shape: serde_json::from_value(serde_json::json!({"object":{
+                    "state":"string","group":"string","title":"string","line":"string","busy?":"string",
+                    "badge?":{"object":{"words":"string","tone":"string"}},
+                    "actions?":{"list":{"object":{"id":"string","title":"string","confirm?":{"object":{"title":"string","body":"string","button":"string"}},"details?":{"object":{"title":"string","line":"string","button":"string"}}}}}
+                }}))?,
+            });
             let sign_ins = fields
                 .0
                 .to_mut()
