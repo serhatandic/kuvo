@@ -10,6 +10,14 @@ export class FakeBoat {
   readonly key = "boat_test_not_a_real_key";
   base = "";
   loseCreate = false;
+  hideMachines = false;
+  private resumeGate: { arrived:()=>void; release:Promise<void> } | null = null;
+  pauseNextResume() {
+    let arrived!:()=>void, release!:()=>void;
+    const received=new Promise<void>(resolve=>{arrived=resolve;});
+    this.resumeGate={arrived,release:new Promise<void>(resolve=>{release=resolve;})};
+    return {received,release};
+  }
   limits = { canStart: true, activeSandboxes: 0, maxActiveSandboxes: 100,
     wallet: { balanceDollars: 1000 }, planIncluded: { vmHoursRemaining: 0 },
     starts: { minute: { limit: 10, used: 0 }, hour: { limit: 50, used: 0 }, day: { limit: 150, used: 0 } } };
@@ -25,7 +33,7 @@ export class FakeBoat {
     if (url.pathname === "/limits" && method === "GET") return reply(200, this.limits);
     if (url.pathname === "/sandboxes" && method === "GET") {
       const label = url.searchParams.get("label")?.split("=")[1];
-      return reply(200, { sandboxes: [...this.machines.values()].filter(m => m.labels["kuvo-rental"] === label) });
+      return reply(200, { sandboxes: (this.hideMachines ? [] : [...this.machines.values()]).filter(m => m.labels["kuvo-rental"] === label) });
     }
     if (url.pathname === "/sandboxes" && method === "POST") {
       assert.equal(req.headers["idempotency-key"], body.labels["kuvo-rental"]);
@@ -52,7 +60,12 @@ export class FakeBoat {
     if (method === "DELETE") { this.machines.delete(id!); return reply(200, {}); }
     if (method === "PATCH") { machine.ttlSeconds = body.ttlSeconds; return reply(200, { sandbox: machine }); }
     if (method === "POST" && action === "stop") { machine.state = "archived"; return reply(202, {}); }
-    if (method === "POST" && action === "resume") { assert.equal(machine.state, "archived"); machine.state = "ready"; machine.ttlSeconds = body.ttlSeconds; return reply(202, { sandbox: machine }); }
+    if (method === "POST" && action === "resume") {
+      assert.equal(machine.state, "archived"); machine.state = "ready"; machine.ttlSeconds = body.ttlSeconds;
+      const gate=this.resumeGate; this.resumeGate=null;
+      if(gate){gate.arrived();await gate.release;}
+      return reply(202, { sandbox: machine });
+    }
     return reply(400, {});
   });
   async start() {
