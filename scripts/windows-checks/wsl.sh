@@ -74,8 +74,8 @@ install_tool() {
 }
 
 # Read the shared versions and hashes without using an unpinned JS runtime.
-mapfile -t pins < <(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["bun"]["linux-x64"], d["node"]["version"], d["node"]["linux-x64"], sep="\n")' "$repo/.windows-checks/pins.json")
-bun=$(cat "$repo/box/.bun-version")
+mapfile -t pins < <(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["bun"]["linux-x64"], d["node"]["version"], d["node"]["linux-x64"], d["bun"]["version"], sep="\n")' "$repo/.windows-checks/pins.json")
+bun=${pins[3]}
 node=${pins[1]}
 install_tool bun "$bun" zip "https://github.com/oven-sh/bun/releases/download/bun-v$bun/bun-linux-x64.zip" "${pins[0]}" bun
 install_tool node "$node" tar.xz "https://nodejs.org/dist/v$node/node-v$node-linux-x64.tar.xz" "${pins[2]}" bin/node

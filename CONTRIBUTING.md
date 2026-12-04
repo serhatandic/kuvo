@@ -95,7 +95,7 @@ The protocol document contains only rules that a route cannot express.
 
 | Path | What's there |
 | --- | --- |
-| `box/` | Native Rust box, its crates, tests, and shared release resources. The frozen predecessor is not built. |
+| `box/` | Native Rust box, its crates, tests, and shared release resources. |
 | `mac/helper/` | Kuvo Helper (Swift, macOS only): the signed program this Mac's box runs under, and `kuvo-keys`, the one-time hand-over of 0.7's Keychain items to it. Built on its own by `scripts/build-helper.sh`; its tests are `swift test` there |
 | `protocol/` | How boxes and clients talk (`PROTOCOL.md`: only what a route can't say), and the vectors every side is held to (`vectors/`) |
 | `gpui/` | The GPUI app, in Rust (its `README.md`) |

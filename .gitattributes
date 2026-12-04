@@ -6,6 +6,5 @@ CHANGELOG.md merge=union
 # Rust protocol build and `route-shapes.sh`. The update gate's lists: a name
 # twice, or one missing from another, fails gpui's (kuvo_box/tests/vectors.rs); two names side by
 # side in either order are fine.
-box/src/shared/features.ts merge=union
 box/crates/kuvo_protocol/FEATURES merge=union
 protocol/gate-required.txt merge=union

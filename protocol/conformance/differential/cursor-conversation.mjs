@@ -4,7 +4,7 @@
 //
 //   node protocol/conformance/differential/cursor-conversation.mjs FOLDER [IDENTITY_HOME]
 //   KUVO_CONFORMANCE_AREA=agents-cursor KUVO_DIFFERENTIAL_CURSOR=FOLDER/cursor.json \
-//     KUVO_BOX_BIN_A=box/dist/kuvo-link.js KUVO_BOX_BIN_B=box/target/debug/kuvo-box \
+//     KUVO_BOX_BIN_A=/path/to/extracted/released/bin/kuvo-link.js KUVO_BOX_BIN_B=box/target/debug/kuvo-box \
 //     node protocol/conformance/differential FOLDER/seed FOLDER/requests.json
 import assert from "node:assert/strict";
 import fs from "node:fs";

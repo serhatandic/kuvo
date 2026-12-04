@@ -35,7 +35,6 @@ set -eu
 SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
 cd "$(dirname "$SELF")/.."
 
-dry_run_mode=0
 TARGETS="aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm"
 BUILD_HOME="${BUILD_HOME:-$HOME/.kuvo-code-build}"
 OUT="${OUT:-$BUILD_HOME/rust-release}"
@@ -207,14 +206,8 @@ toolchain() {
     export MACOSX_DEPLOYMENT_TARGET=13.0
 }
 
-# The dry-run proof may temporarily move the retired tree aside. Only missing
-# frozen files are ignored, and only for the temporary proof's own output.
 clean_checkout() {
-    if [ "${dry_run_mode:-0}" = 1 ]; then
-        [ -z "$(git status --porcelain --untracked-files=no | grep -vE '^ D box/(src|bridge-tests)/' || true)" ]
-    else
-        [ -z "$(git status --porcelain --untracked-files=no)" ]
-    fi
+    [ -z "$(git status --porcelain --untracked-files=no)" ]
 }
 
 release() {
@@ -299,13 +292,13 @@ dry_run() {
     trap 'rm -rf "$test_dir"' EXIT
     trap 'exit 130' INT TERM HUP
     version=9.0.0-beta.1
-    (OUT="$test_dir/out"; dry_run_mode=1; release "$version" "$bridge")
+    (OUT="$test_dir/out"; release "$version" "$bridge")
     staged="$test_dir/out/$version"
     commit=$(git rev-parse HEAD)
     "$SELF" check "$staged/programs" "$commit"
     grep -qx "commit $commit" "$staged/built-from" || die "built-from doesn't name the commit."
     (cd "$staged" && sed 1d built-from | shasum -a 256 -c --quiet) || die "built-from doesn't match what's staged."
-    if (OUT="$test_dir/out"; dry_run_mode=1; release "$version" "$bridge") 2>"$test_dir/refused"; then die "a staged release was replaced."; fi
+    if (OUT="$test_dir/out"; release "$version" "$bridge") 2>"$test_dir/refused"; then die "a staged release was replaced."; fi
     grep -q "never replaced" "$test_dir/refused" || { cat "$test_dir/refused" >&2; die "a staged release wasn't refused as such."; }
 
     # A program from another commit: its commit's digits changed, as another build's would be.
@@ -315,12 +308,12 @@ dry_run() {
     other=$(printf '%s' "$short" | tr 0-9a-f 1-9a-f0)
     LC_ALL=C perl -pi -e "s/$short/$other/g" "$linux"
     if "$SELF" check "$test_dir/other-commit" "$commit" 2>"$test_dir/refused"; then die "a program from another commit was taken."; fi
-    grep -q "x86_64-unknown-linux-musl: its program wasn't built from $short" "$test_dir/refused" || { cat "$test_dir/refused" >&2; die "a program from another commit wasn't refused as such."; }
+    grep -q "x86_64-unknown-linux-musl: kuvo-box wasn't built from $short" "$test_dir/refused" || { cat "$test_dir/refused" >&2; die "a program from another commit wasn't refused as such."; }
     # One for another system: the Apple silicon program where the Intel Mac's goes.
     cp -Rp "$staged/programs" "$test_dir/other-system"
     cp "$staged/programs/rust-program-aarch64-apple-darwin/kuvo-box" "$test_dir/other-system/rust-program-x86_64-apple-darwin/kuvo-box"
     if "$SELF" check "$test_dir/other-system" "$commit" 2>"$test_dir/refused"; then die "a program for another system was taken."; fi
-    grep -q "x86_64-apple-darwin: its program is for another system" "$test_dir/refused" || { cat "$test_dir/refused" >&2; die "a program for another system wasn't refused as such."; }
+    grep -q "x86_64-apple-darwin: kuvo-box is for another system" "$test_dir/refused" || { cat "$test_dir/refused" >&2; die "a program for another system wasn't refused as such."; }
     say "Dry run: the five programs built from $short, checked and staged; a staged release isn't replaced; a program from another commit and one for another system are refused."
 }
 

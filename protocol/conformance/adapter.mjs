@@ -271,7 +271,7 @@ export function windowsRuntimeFiles(binary) {
 }
 
 export function boxBinary(value = process.env.KUVO_BOX_BIN) {
-  assert.ok(value, "Set KUVO_BOX_BIN to the built kuvo-link.js or kuvo-box executable.");
+  assert.ok(value, "Set KUVO_BOX_BIN to the native kuvo-box executable or a stored release’s kuvo-link.js.");
   const file = fs.realpathSync(value);
   return { file, typescript: /\.m?js$/.test(file) };
 }
