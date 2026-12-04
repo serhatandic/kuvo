@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Agents keep working even when a computer reconnects after a long stream of output: the saved replay buffer stays bounded, and a conversation shows a notice if some earlier output cannot be recovered. Older held agents are renewed when their work is done.
+
 - Write and review skills in a full-page editor, with supporting files and a held draft. An agent can draft directly into it; only you save the skill. Names are checked on your computers, and earlier Kuvo-owned skills join the shared library when opened.
 
 - Agents no longer suggest in-chat widgets or Mermaid diagrams until the desktop app can display them.

@@ -25,6 +25,8 @@ and the model and session projections share the resident routes.
 | H14 | A holder whose computer has asked it to stop refuses a successor while its old agent is still exiting. A rapid restart cannot adopt the agent with closed stdin. |
 | R1 | [Rust controller process test](../../box/crates/kuvo-box/tests/agent_holders.rs). Kill the original controller while the stand-in agent waits for a reply. A replacement controller launched from another release directory reads the record, replays the turn, answers the ask, and checks that both PIDs are unchanged. This tests the process and wire boundary used by a resident replacement. The test uses the same Rust build in both directories. |
 | R2 | The Rust controller scans a scratch recovery directory with a stale Rust record and a TypeScript record. It returns neither as adoptable and leaves the TypeScript record untouched. Unix removes the stale Rust files. Native Windows preserves files when it cannot match the recorded start identity. |
+| R3 | [Bounded journal scenarios](../../box/crates/kuvo-box/tests/codex_holder_pin.rs). A long acknowledged stream trims as it runs; a detached or stalled controller cannot stop the agent at the cap. The successor sees the missing range and still hears an outstanding request. Finishing the active turn releases the replay reservation. An acknowledged but retained terminal event still reaches the recovering resident. A predecessor without the bounded-journal policy retires after its saved turn is released. |
+| R4 | The keeper switches residents after an active turn has exceeded its replay budget: the same holder and child finish, the saved prefix stays, a gap notice separates it from the new output, and the turn completes once. |
 
 The holder uses the existing OS socket and process-group abstractions. Windows
 uses a same-SID named pipe derived from the computer's persisted socket key.
@@ -34,6 +36,27 @@ are adoption candidates. The Rust controller gets exclusive socket halves
 and the holder gives each direction bounded queues. Replay reads the disk
 journal through its index. The adapter supplies the rule for which
 outstanding request methods can survive a transfer.
+
+The journal is a byte-bounded replay buffer, not a permanent output log.
+Acknowledgements release the received prefix except for checkpoints still
+needed to reconstruct active turns and their children. A handover reservation
+does not enlarge the buffer or gate the agent's stdout. If a range no longer
+fits, the oldest lines go first, preferring acknowledged lines, and the
+holder records the missing sequence range. Outstanding JSON-RPC requests
+can still be replayed by ID. An unresponsive controller does not stop the
+agent's pipe; it receives a terminal gap marker if it loses unread output.
+
+On recovery the resident asks for the active range, accepting a gap and the
+actual restart cursor when the range has been evicted. The conversation
+keeps saved rows before appending a notice and the surviving output. Receipt
+acknowledgements are not durable projection checkpoints: the retained suffix
+is replayed even if it was acknowledged, so a retained turn completion is
+not skipped. The notice explains that the suffix may overlap saved rows.
+The optional
+hold/1 recovery fields leave intact-range replay compatible with older
+controllers. A holder record without the bounded-journal policy identifies a
+predecessor that must be unpinned and retired when its retained work ends;
+new work does not need to wait for it.
 
 For local delivery diagnosis, Rust keeps nonempty closed journals in
 `run/agents/hold/evidence/<holder-id>.journal`, separate from the live files.
@@ -93,8 +116,8 @@ a late-page code when the adapter says a code is needed.
 
 The Rust controller replacement scenario now calls `Runtime::activate`.
 It builds the stand-in adapter's roster, uses the recorded provider to find
-it, and starts complete replay at the oldest active turn's cursor. The
-controller API is unchanged. The saved session header reader supplies the
+it, and starts replay at the oldest active turn's cursor when it is retained,
+or resumes with an explicit gap when it has been evicted. The saved session header reader supplies the
 working directory without opening the transcript. The keeper switch case
 passed on macOS, Linux (lokum), WSL2 and native Windows. It replaced the
 resident during a running fixture turn and checked that the same holder

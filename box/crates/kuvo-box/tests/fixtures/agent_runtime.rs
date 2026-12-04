@@ -176,6 +176,7 @@ impl Fixture {
             }
         }
         let binary = std::env::current_exe()?;
+        let gap = self.home.run().join("agent-fixture-gap").exists();
         let runtime = Runtime::for_home(&self.home);
         // (The message that begins the turn, as a resident writes it.)
         runtime
@@ -212,11 +213,35 @@ impl Fixture {
                     .clone(),
                     portable_requests: None,
                     // Use the production orphan window, including a full keeper trial.
-                    limits: Limits::default(),
+                    limits: Limits { journal_bytes: gap.then_some(64_000), ..Limits::default() },
                 },
             )
             .await?;
         controller.input.write("begin").await?;
+        if gap {
+            let sequence = line(&mut controller, "before").await?;
+            controller.input.acknowledge(sequence).await?;
+            // What the previous resident already saved before the turn's replay range was lost.
+            runtime
+                .sessions()
+                .write_messages(
+                    "ses_keeper_fixture",
+                    vec![json!({
+                        "type":"assistant","id":"msg_keeper_fixture_1","agent":"build",
+                        "model":{"providerID":"codex-cli","id":"stand-in"},
+                        "content":[{"type":"text","text":"before"}],
+                        "time":{"created":2}
+                    })],
+                )
+                .await?;
+            let noise = "x".repeat(8_000);
+            for _ in 0..64 {
+                controller.input.write("noise").await?;
+                let n = line(&mut controller, &noise).await?;
+                controller.input.acknowledge(n).await?;
+            }
+            controller.input.write("ask").await?;
+        }
         let ask = line(&mut controller, ASK).await?;
         controller.input.acknowledge(ask).await?;
         controller.input.prepare(0).await?;
@@ -282,7 +307,10 @@ async fn replay(
         Ok::<_, io::Error>(())
     };
     let result: io::Result<()> = async {
-        line(&mut controller, "before").await?;
+        let gap = controller.welcome.gap;
+        if !gap {
+            line(&mut controller, "before").await?;
+        }
         report(
             Delivery::Replay,
             TurnEvent::StepStarted {
@@ -290,15 +318,17 @@ async fn replay(
             },
         )
         .await?;
-        report(
-            Delivery::Replay,
-            TurnEvent::TextDelta {
-                kind: TextKind::Text,
-                block: None,
-                delta: "before".into(),
-            },
-        )
-        .await?;
+        if !gap {
+            report(
+                Delivery::Replay,
+                TurnEvent::TextDelta {
+                    kind: TextKind::Text,
+                    block: None,
+                    delta: "before".into(),
+                },
+            )
+            .await?;
+        }
         line(&mut controller, ASK).await?;
         report(Delivery::Live, TurnEvent::ReplayCaughtUp).await?;
         controller.input.unpin().await?;

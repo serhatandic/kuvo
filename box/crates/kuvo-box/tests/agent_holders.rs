@@ -333,6 +333,18 @@ fn announce(controller: &Controller) {
 #[test]
 #[ignore = "agent process launched by the scenario"]
 fn agent_probe() {
+    if Path::new("run/agent-fixture-gap").exists() {
+        for line in std::io::stdin().lock().lines() {
+            match line.unwrap().as_str() {
+                "begin" => println!("\nbefore"),
+                "noise" => println!("{}", "x".repeat(8_000)),
+                "ask" => println!("{ASK}"),
+                REPLY => println!("after"),
+                other => panic!("Unexpected agent input: {other}"),
+            }
+        }
+        return;
+    }
     let lines = std::io::stdin().lock().lines();
     for (index, line) in lines.enumerate() {
         match index {
@@ -402,17 +414,23 @@ fn scans_only_live_rust_holders_and_leaves_typescript_records_alone() {
 #[cfg(feature = "agent-runtime-fixture")]
 #[test]
 fn keeper_release_switch_adopts_the_residents_running_holder() {
-    keeper_switch_holds_turn(false);
+    keeper_switch_holds_turn(false, false);
 }
 
 #[cfg(feature = "agent-runtime-fixture")]
 #[test]
 fn keeper_rollback_adopts_the_residents_running_holder() {
-    keeper_switch_holds_turn(true);
+    keeper_switch_holds_turn(true, false);
 }
 
 #[cfg(feature = "agent-runtime-fixture")]
-fn keeper_switch_holds_turn(resume_rollback: bool) {
+#[test]
+fn keeper_switch_keeps_saved_output_and_resumes_after_a_replay_gap() {
+    keeper_switch_holds_turn(false, true);
+}
+
+#[cfg(feature = "agent-runtime-fixture")]
+fn keeper_switch_holds_turn(resume_rollback: bool, gap: bool) {
     use kuvo_os::process::{ProcessIdentity, ProcessState};
 
     const OLD: &str = "versions/0.8.0-beta.1-123456789abc/bin";
@@ -456,6 +474,9 @@ fn keeper_switch_holds_turn(resume_rollback: bool) {
         }
     }
     fs::create_dir_all(root.join("run")).unwrap();
+    if gap {
+        fs::write(root.join("run/agent-fixture-gap"), b"").unwrap();
+    }
     fs::write(
         root.join("run/agent-fixture-program"),
         env::current_exe().unwrap().to_str().unwrap(),
@@ -536,13 +557,35 @@ fn keeper_switch_holds_turn(resume_rollback: bool) {
         )
         .unwrap();
     let assistant: serde_json::Value = serde_json::from_str(&assistant).unwrap();
-    assert_eq!(assistant["content"][0]["text"], "before after");
+    let end_id = if gap {
+        assert_eq!(assistant["content"][0]["text"], "before");
+        let read = |id: &str| -> serde_json::Value {
+            let body: String = db
+                .query_row("SELECT body FROM message WHERE id = ?", [id], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            serde_json::from_str(&body).unwrap()
+        };
+        let notice = read("msg_keeper_fixture_2");
+        assert_eq!(notice["type"], "synthetic");
+        assert!(
+            notice["text"]
+                .as_str()
+                .unwrap()
+                .contains("could not be replayed")
+        );
+        let suffix = read("msg_keeper_fixture_3");
+        assert_eq!(suffix["content"][0]["text"], " after");
+        "msg_keeper_fixture_4"
+    } else {
+        assert_eq!(assistant["content"][0]["text"], "before after");
+        "msg_keeper_fixture_2"
+    };
     let completed: String = db
-        .query_row(
-            "SELECT body FROM message WHERE id = 'msg_keeper_fixture_2'",
-            [],
-            |row| row.get(0),
-        )
+        .query_row("SELECT body FROM message WHERE id = ?", [end_id], |row| {
+            row.get(0)
+        })
         .unwrap();
     let completed: serde_json::Value = serde_json::from_str(&completed).unwrap();
     assert_eq!(completed["outcome"], "succeeded");

@@ -203,6 +203,7 @@ impl Rpc {
     pub fn over(controller: Controller, options: Options) -> (Self, mpsc::Receiver<Incoming>) {
         let Controller {
             welcome,
+            cursor,
             mut input,
             mut output,
             ..
@@ -233,7 +234,7 @@ impl Rpc {
             }
         });
         let early = welcome.stderr.clone();
-        Self::over_frames(read, writes, options, early)
+        Self::over_frames(read, writes, options, early, cursor)
     }
 
     pub(crate) fn over_frames(
@@ -241,11 +242,12 @@ impl Rpc {
         writes: mpsc::Sender<Write>,
         options: Options,
         early_stderr: String,
+        cursor: u64,
     ) -> (Self, mpsc::Receiver<Incoming>) {
         let (commands, requests) = mpsc::channel(32);
         let (incoming, received) = mpsc::channel(64);
         let (stderr, tail) = watch::channel(String::new());
-        let (seen, last) = watch::channel(0);
+        let (seen, last) = watch::channel(cursor);
         let (ended, gone) = watch::channel(false);
         let mut connection = Connection {
             options,
@@ -258,8 +260,8 @@ impl Rpc {
             pending: HashMap::new(),
             ordered: Default::default(),
             preparing: None,
-            seen: 0,
-            acked: 0,
+            seen: cursor,
+            acked: cursor,
             closed: false,
             fenced: false,
         };
@@ -525,10 +527,19 @@ impl Connection {
                 }
                 false
             }
-            Output::Refused { .. } => {
+            Output::Refused { refused } => {
                 if let Some(waiting) = self.preparing.take() {
                     let _ = waiting.send(false);
                 }
+                self.stderr_text(format!("\n{refused}\n"));
+                self.close(Some(1));
+                let _ = self
+                    .incoming
+                    .send(Incoming::Exited {
+                        code: 1,
+                        signal: Some("replay-gap".into()),
+                    })
+                    .await;
                 false
             }
         }

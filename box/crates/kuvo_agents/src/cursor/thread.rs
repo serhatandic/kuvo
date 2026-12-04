@@ -973,7 +973,6 @@ impl Actor {
                     }
                     "ended" => {
                         let mut live = self.live.take().expect("live");
-                        self.clear_holder_turns().await;
                         let aborted = live.aborted.load(Ordering::SeqCst);
                         let (mut events, took) = match params.get("error").filter(|v| !v.is_null()) {
                             Some(err) => live.projection.finish_error(
@@ -1007,7 +1006,6 @@ impl Actor {
                 .is_some_and(|l| l.request_id.is_some() && l.request_id == id.as_u64()) =>
             {
                 let mut live = self.live.take().expect("live");
-                self.clear_holder_turns().await;
                 let err_val = err
                     .data
                     .unwrap_or_else(|| json!({ "message": err.message }));
@@ -1090,6 +1088,7 @@ impl Actor {
     }
 
     async fn after_turn_ended(&mut self) {
+        self.clear_holder_turns().await;
         // The recovered result has now reached the sink. Release the holder's
         // replay journal before retiring an outdated worker.
         if let Some(w) = &self.worker {

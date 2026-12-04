@@ -622,10 +622,11 @@ impl Adoption for Cursor {
     ) -> AdapterCall<'a, ()> {
         Box::pin(async move {
             let session = holder_session(&record)
-                .ok_or_else(|| io::Error::other("Cursor holder has no saved session."))?;
+                .ok_or_else(|| io::Error::other("Cursor holder has no saved session."))?
+                .to_owned();
             let note = turns.pop_first().map(|(_, n)| n);
             let mut t = self.threads.lock().await;
-            if t.open.contains_key(session) || t.held.contains_key(session) {
+            if t.open.contains_key(&session) || t.held.contains_key(&session) {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     "This conversation already has a Cursor holder.",
@@ -633,13 +634,19 @@ impl Adoption for Cursor {
             }
             // The predecessor uses the same sidecar line protocol; finish
             // its current turn, then let a new worker load this release's sidecar and SDK.
-            let outdated = record.meta.get("sdk").and_then(Value::as_str) != Some(CURSOR_SDK)
+            let legacy_holder = !record.bounded_journal();
+            let outdated = legacy_holder
+                || record.meta.get("sdk").and_then(Value::as_str) != Some(CURSOR_SDK)
                 || record.meta.get("cursorAdapter").and_then(Value::as_u64) != Some(CURSOR_ADAPTER)
                 || store::is_outdated_executable(self.shared.home.root(), "bun", &record.program);
-            t.held.insert(
-                session.into(),
-                thread::Recovery::new(controller, note, record.meta, outdated),
-            );
+            let idle = note.is_none();
+            let recovery = thread::Recovery::new(controller, note, record.meta, outdated);
+            if legacy_holder && idle {
+                drop(t);
+                recovery.stop().await?;
+            } else {
+                t.held.insert(session, recovery);
+            }
             Ok(())
         })
     }
