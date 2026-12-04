@@ -217,6 +217,17 @@ pub struct Reply {
 }
 
 impl Reply {
+    /// Collect a whole reply in a route test, holding its actual bytes (including refusals)
+    /// to the same contract as the client stand-in.
+    pub async fn checked_body(self, method: &str, path: &str) -> Bytes {
+        let content_type = self.headers.get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()).unwrap_or_default();
+        let bytes = self.body.collect().await.expect("a whole route reply").to_bytes();
+        kuvo_protocol::check_answer(method, path, self.status.as_u16(), content_type, &bytes)
+            .unwrap_or_else(|error| panic!("{method} {path} {}: {error}", self.status));
+        bytes
+    }
+
     pub fn bytes(status: StatusCode, content_type: &'static str, bytes: impl Into<Bytes>) -> Self {
         let mut reply = Self {
             status,

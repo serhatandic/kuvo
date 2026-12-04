@@ -27,7 +27,6 @@ use serde_json::{Map, Value, json};
 
 async fn dispatch_json(disp: &Dispatcher, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
     let bytes = body.map(|v| Bytes::from(serde_json::to_vec(&v).unwrap())).unwrap_or_default();
-    let check_shape = matches!(path.split('?').next(), Some("kuvo/marketplace" | "kuvo/marketplace/apps/custom")) || path.starts_with("kuvo/marketplace/skill-editor") || path.starts_with("kuvo/marketplace/skill-name") || path.ends_with("/connections") || path.ends_with("/sign-in-all") || path.ends_with("/duplicates");
     let route_method = method.clone();
     let req = DispatchRequest {
         method,
@@ -37,27 +36,21 @@ async fn dispatch_json(disp: &Dispatcher, method: Method, path: &str, body: Opti
         caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
     };
     let reply = disp.dispatch(req, tokio_util::sync::CancellationToken::new()).await;
-    use http_body_util::BodyExt;
-    let raw = reply.body.collect().await.unwrap().to_bytes();
-    let val = serde_json::from_slice(&raw).unwrap_or(Value::Null);
-    if check_shape && reply.status.as_u16() == 200 {
-        let shape = kuvo_protocol::route(route_method.as_str(), path).unwrap().answer(200).unwrap();
-        kuvo_protocol::check_shape(shape, Some(&val)).unwrap();
-    }
-    (reply.status.as_u16(), val)
+    let status = reply.status.as_u16();
+    let raw = reply.checked_body(route_method.as_str(), path).await;
+    (status, serde_json::from_slice(&raw).unwrap_or(Value::Null))
 }
 
 async fn dispatch_bytes(disp: &Dispatcher, method: Method, path: &str) -> (u16, Vec<u8>) {
     let req = DispatchRequest {
-        method,
+        method: method.clone(),
         path: path.into(),
         headers: HeaderMap::new(),
         body: Bytes::new(),
         caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
     };
     let reply = disp.dispatch(req, tokio_util::sync::CancellationToken::new()).await;
-    use http_body_util::BodyExt;
-    (reply.status.as_u16(), reply.body.collect().await.unwrap().to_bytes().to_vec())
+    (reply.status.as_u16(), reply.checked_body(method.as_str(), path).await.to_vec())
 }
 
 fn put_skill(folder: &Path, name: &str) {

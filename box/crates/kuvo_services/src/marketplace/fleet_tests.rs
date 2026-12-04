@@ -428,14 +428,7 @@ async fn ask(
         .await;
     let status = reply.status.as_u16();
     let value: Value =
-        serde_json::from_slice(&reply.body.collect().await.unwrap().to_bytes()).unwrap();
-    if status == 200 {
-        let shape = kuvo_protocol::route(method.as_str(), &path)
-            .unwrap()
-            .answer(200)
-            .unwrap();
-        kuvo_protocol::check_shape(shape, Some(&value)).unwrap();
-    }
+        serde_json::from_slice(&reply.checked_body(method.as_str(), &path).await).unwrap();
     (status, value)
 }
 

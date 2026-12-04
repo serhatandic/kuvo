@@ -115,6 +115,7 @@ fn every_exported_route_and_status_has_a_rust_type() {
         );
     }
     let mut additions = BTreeSet::new();
+    let mut body_additions = BTreeSet::new();
     let mut shared_order = Vec::new();
     for route in routes::ROUTES {
         let name = format!("{} {}", route.method, route.path);
@@ -137,9 +138,11 @@ fn every_exported_route_and_status_has_a_rust_type() {
                 additions.insert((name.clone(), Some(*code)));
             }
         }
-        // The native rehome receipt is submitted as a typed request body.
-        let has_body = entry.get("body").is_some() || name == "POST kuvo/box/rehome";
-        assert_eq!(route.body.is_some(), has_body, "{name}");
+        if route.body.is_some() && entry.get("body").is_none() {
+            body_additions.insert(name.clone());
+        } else {
+            assert_eq!(route.body.is_some(), entry.get("body").is_some(), "{name}");
+        }
     }
     assert!(shared.is_empty(), "missing Rust routes: {:?}", shared.keys());
     // Route lookup takes the first matching pattern, so relative order matters.
@@ -153,6 +156,8 @@ fn every_exported_route_and_status_has_a_rust_type() {
         .collect::<BTreeSet<_>>();
     assert_eq!(allowed.len(), rust_only::ADDITIONS.len(), "duplicate allowance");
     assert_eq!(additions, allowed, "Rust-only additions to the frozen export");
+    assert_eq!(body_additions, rust_only::BODY_ADDITIONS.iter().map(|name| (*name).to_owned()).collect(),
+        "Rust-only request bodies on shared routes");
 
     // The newly published table must describe the exact effective Rust
     // shapes, including the overlays and every added status.
@@ -293,5 +298,36 @@ fn session_pr_facts_are_optional_and_typed_on_the_list_routes() {
         let mut unknown = pull.clone();
         unknown["checks"]["failedNames"] = Value::Null;
         assert!(check(unknown).is_err(), "{path}");
+    }
+}
+
+#[test]
+fn rust_box_fields_are_in_the_route_contract() {
+    let settings = json!({"id":"new-sessions","title":"New sessions","groups":[
+        {"id":"agent","rows":[{"id":"agent","title":"Agent","kind":"choice","revision":"1",
+            "choices":[{"id":"codex","title":"Codex","mark":"codex"}]}]}
+    ]});
+    let setup = json!({"setup":"setup_a","epoch":1,"primary":null,"you":{"key":null,"role":null},
+        "computers":[],"startsFromOthers":{"value":null,"default":"off"},"heldBy":[],"welcomed":true,
+        "standby":"key_a"});
+    let listing = json!({"at":"1","sessions":{},"projects":{"/repo":{"asking":0,"working":0,"folders":["/work"]}},
+        "archivedGroups":[],"needsYou":[]});
+    let group = json!({"messages":[],"discussing":true,"paused":false,"busy":true});
+    let queue = json!({"paused":false,"held":[],"items":[],"deliveryLine":"Waiting"});
+    let work = json!({"bot":"bot_a","sessions":[],"answered":[],"today":{"started":0,"working":0,"tokens":0},"limits":null,"activity":{"working":1,"asking":0,"sessions":[
+        {"session":"ses_a","title":"Work","state":"working","folder":"/repo"}]}});
+    for (method, path, status, body) in [
+        ("GET","kuvo/groups/group_a",200,group.clone()),
+        ("GET","kuvo/groups/group_a/events",200,group),
+        ("GET","kuvo/settings/new-sessions",200,settings.clone()),
+        ("PATCH","kuvo/settings/new-sessions",409,json!({"message":"Changed","page":settings})),
+        ("GET","kuvo/setup",200,setup),
+        ("GET","kuvo/sessions/list",200,listing),
+        ("GET","kuvo/sessions/ses_a/queue",200,queue),
+        ("GET","kuvo/work",200,work),
+        ("PATCH","kuvo/work-queue/items/1",409,json!({"message":"Changed","reason":"changed-meanwhile"})),
+    ] {
+        check_answer(method,path,status,"application/json",body.to_string().as_bytes())
+            .unwrap_or_else(|error| panic!("{method} {path}: {error}"));
     }
 }

@@ -372,7 +372,6 @@ mod tests {
 
     #[tokio::test]
     async fn ended_accounts_are_listed_with_opencode_stopped() {
-        use http_body_util::BodyExt;
         use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Transport};
         let home = tempfile::tempdir().unwrap();
         let env = [("HOME".into(), home.path().as_os_str().to_owned()),
@@ -396,7 +395,7 @@ mod tests {
                 caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
             }, tokio_util::sync::CancellationToken::new()).await;
             assert_eq!(answer.status, StatusCode::OK);
-            let bytes = answer.body.collect().await.unwrap().to_bytes();
+            let bytes = answer.checked_body("GET", "kuvo/accounts/ended").await;
             assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"providers":providers}));
         }
         // A provider that signed in again with a different credential must not
@@ -418,13 +417,12 @@ mod tests {
             caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
         }, tokio_util::sync::CancellationToken::new()).await;
         assert_eq!(answer.status, StatusCode::OK);
-        let bytes = answer.body.collect().await.unwrap().to_bytes();
+        let bytes = answer.checked_body("GET", "kuvo/accounts/ended").await;
         assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"providers":["openai"]}));
     }
 
     #[tokio::test]
     async fn ended_accounts_are_listed_with_opencode_stopped_and_the_model_picker_names_opencode() {
-        use http_body_util::BodyExt;
         use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Transport};
         let home = tempfile::tempdir().unwrap();
         let env = [("HOME".into(), home.path().as_os_str().to_owned()),
@@ -441,7 +439,7 @@ mod tests {
             caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
         }, tokio_util::sync::CancellationToken::new()).await;
         assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
-        let bytes = refused.body.collect().await.unwrap().to_bytes();
+        let bytes = refused.checked_body("GET", "kuvo/models/offered").await;
         assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["message"], "OpenCode isn't running.");
     }
 

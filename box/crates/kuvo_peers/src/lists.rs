@@ -1356,6 +1356,7 @@ fn peer_projects(
                 Nullable::Null(_) => None,
             };
             let facts = ProjectFacts {
+                folders: None,
                 name: names.remove(&project),
                 updated,
                 asking: asking.into(),

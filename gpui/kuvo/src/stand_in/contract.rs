@@ -8,12 +8,11 @@
 //! the stand-in (`--stand-in`) only say it, and so do tests with `STAND_IN_DRIFT=list` set, to list
 //! every drift at once. It can't see the other way round: the app reading a field no box sends.
 
-use std::collections::BTreeSet;
-use std::io::{BufRead, Read, Write};
-use std::sync::Mutex;
+use std::io::{BufRead, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use kuvo_box::transport::{Request, Response, Stream};
+use kuvo_box::stand_in_contract::{answered_wrong, named, sent_wrong};
 
 static SAID_ONLY: AtomicBool = AtomicBool::new(false);
 
@@ -32,13 +31,6 @@ pub(super) fn request(request: &Request, strict: bool) {
     if let Some(said) = sent_wrong(request) {
         drift(&named(request), said, strict);
     }
-}
-
-/// What's wrong with a request, as the box would take it.
-fn sent_wrong(request: &Request) -> Option<String> {
-    let route = kuvo_protocol::route(&request.method, &request.path)?;
-    let error = kuvo_protocol::check_shape(route.body?, request.body.as_ref()).err()?;
-    Some(format!("was sent a request the box wouldn't take: {error}"))
 }
 
 /// Checks a whole answer.
@@ -63,37 +55,13 @@ fn check(request: &Request, status: u16, content_type: Option<&str>, body: &[u8]
     }
 }
 
-/// What's wrong with an answer, as the box would give it.
-fn answered_wrong(request: &Request, status: u16, content_type: Option<&str>, body: &[u8]) -> Option<String> {
-    let error = kuvo_protocol::check_answer(&request.method, &request.path, status, content_type.unwrap_or_default(), body).err()?;
-    Some(format!("answered {status} as the box wouldn't: {error}"))
-}
-
-/// A request's route as the contract names it (`GET kuvo/bots/:id`), else as it was sent.
-fn named(request: &Request) -> String {
-    kuvo_protocol::route(&request.method, &request.path)
-        .map_or_else(|| format!("{} {}", request.method, request.route()), |route| format!("{} {}", route.method, route.path))
-}
-
 /// Says a drift once per run, and stops the run where it's strict; unless it's one of those known.
 fn drift(route: &str, said: String, strict: bool) {
     let plain = without_indices(&said);
     if KNOWN.iter().any(|(known, words, _)| *known == route && says(&plain, words)) {
         return;
     }
-    let said = format!("{route} {said}");
-    static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-    if !SAID.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(said.clone()) {
-        return;
-    }
-    // Straight to stderr, past a test's captured output, so it's seen from any thread; and the run
-    // stopped whole, since a panic on one of the client's own threads wouldn't fail the test.
-    let thread = std::thread::current();
-    let during = thread.name().map(|name| format!(" (in {name})")).unwrap_or_default();
-    let _ = writeln!(std::io::stderr(), "The stand-in has drifted from the box{during}: {said}");
-    if strict && std::env::var("STAND_IN_DRIFT").as_deref() != Ok("list") {
-        std::process::abort();
-    }
+    kuvo_box::stand_in_contract::report(route, said, strict);
 }
 
 /// What's said with a list's places left out (`rows[2].kind` as `rows[].kind`), as `KNOWN` says it.
@@ -123,20 +91,10 @@ fn says(said: &str, words: &str) -> bool {
 /// Drift known when the check came in (#5197): each a route, the words of what's wrong (from
 /// `body`; a `*` is any one key of a map), and why it's left. Only ever shorter: fix one and take
 /// it out. One hides the rest of its answer: whatever comes after it, and for a field the box
-/// doesn't send, everything else in the object it's in. "The box sends it" means the real box
-/// answers that beyond its contract: the contract (`kuvo_protocol`'s Rust additions) is behind.
+/// doesn't send, everything else in the object it's in.
 const KNOWN: &[(&str, &str, &str)] = &[
     ("GET kuvo/computers", "body.computers[].vouching is an unexpected field", "no box says it: the app's vouching notice is left over"),
-    ("GET kuvo/groups/:id", "body.busy is an unexpected field", "the box sends it (kuvo_work groups/view.rs)"),
-    ("GET kuvo/sessions/list", "body.projects.*.folders is an unexpected field", "the box sends it: a project's record, kept whole"),
-    ("GET kuvo/settings/:section", ".groups[].rows[].choices[].mark is an unexpected field", "the box sends it (kuvo_services settings/new_sessions.rs)"),
-    ("GET kuvo/settings/:section/events", ".groups[].rows[].choices[].mark is an unexpected field", "the box sends it (kuvo_services settings/new_sessions.rs)"),
-    ("GET kuvo/setup", "body.standby is an unexpected field", "the box sends it: the setup's document, kept whole"),
-    ("GET kuvo/work", "body.activity.sessions[].folder is an unexpected field", "the box sends it (kuvo-box serve/agents/background.rs)"),
-    ("PATCH kuvo/settings/:section", ".groups[].rows[].choices[].mark is an unexpected field", "the box sends it (kuvo_services settings/new_sessions.rs)"),
-    ("PATCH kuvo/work-queue/items/:item", "body matches none of its alternatives (body.reason is an unexpected field", "the box sends it (kuvo_work queue/items/edit.rs, changed-meanwhile)"),
     ("POST kuvo/computers/key_devbox/allow-devices", "POST kuvo/computers/key_devbox/allow-devices has no exported shape", "no box has this route: the app's Allow Devices action is left over"),
-    ("GET kuvo/sessions/:id/queue", "body.deliveryLine is an unexpected field", "the box sends it (kuvo_engine queue.rs, a delivery not confirmed)"),
     ("GET kuvo/accounts/catalog", "body.engine[].actions[].id matches none of its alternatives (body does not match String(\"signIn\")", "stand-in: an engine account's action the catalog doesn't name"),
     ("GET kuvo/agents/api/event", "body.reason is an unexpected field", "stand-in: the coding agents away, as the old box said it"),
     ("GET kuvo/agents/api/session/:id/message", "body.reason is an unexpected field", "stand-in: the coding agents away, as the old box said it"),
