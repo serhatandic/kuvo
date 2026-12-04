@@ -757,9 +757,10 @@ impl Handle {
             return Err(Error::Invalid);
         }
         if incoming.is_custody() {
-            // Only durable owner acceptance releases custody; transient refusals are retried.
-            let settled = (200..300).contains(&reply.status) ||
-                ((400..500).contains(&reply.status) && !matches!(reply.status, 408 | 429));
+            // Ownership can be frozen or not yet discovered after restart (409). Never turn
+            // an uncertain refusal into deletion of the only surviving copy of the send.
+            // 403 here is an explicit revoked submitter; all other refusals can expire.
+            let settled = (200..300).contains(&reply.status) || reply.status == 403;
             if settled && let Some(custody) = &self.custody {
                 custody.ack(incoming.peer, &incoming.request.operation).await;
             }
