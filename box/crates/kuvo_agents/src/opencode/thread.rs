@@ -52,7 +52,6 @@ struct Inner {
     server: Server,
     session: String,
     directory: PathBuf,
-    provider: String,
     state: Mutex<VendorState>,
     held: Mutex<Option<ThreadUse>>,
     active: Mutex<Weak<Live>>,
@@ -74,7 +73,6 @@ impl Conversation {
 
     pub fn new(
         server: Server,
-        provider: String,
         context: crate::session::SessionContext,
         after: AfterTurn,
         carried: Arc<Carried>,
@@ -83,7 +81,6 @@ impl Conversation {
             server,
             session: context.session_id,
             directory: context.directory,
-            provider,
             state: Mutex::new(context.state),
             held: Mutex::new(None),
             active: Mutex::new(Weak::new()),
@@ -252,7 +249,6 @@ impl Inner {
             after,
             sink: sink.clone(),
             native: native.clone(),
-            provider: self.provider.clone(),
             model: input.model.clone(),
             projection: Projection::default(),
             children: HashMap::new(),
@@ -391,7 +387,6 @@ impl Inner {
             after,
             sink,
             native: native.clone(),
-            provider: self.provider.clone(),
             model: input.model.clone(),
             projection,
             children: HashMap::new(),
@@ -865,7 +860,6 @@ struct Listener {
     after: futures_util::future::BoxFuture<'static, ()>,
     sink: Arc<dyn TurnSink>,
     native: String,
-    provider: String,
     model: ModelRef,
     projection: Projection,
     /// Its subagents' sessions, each its own conversation.
@@ -1119,7 +1113,7 @@ impl Listener {
             agent: input["agent"].as_str().map(str::to_owned),
             model: self.model.clone(),
             background: false,
-            messages: Messages::unavailable(&self.provider),
+            messages: Messages::unavailable(),
         };
         let turn = self.sink.subagent(task).await?;
         let id = turn.id().to_owned();
@@ -1631,7 +1625,6 @@ mod tests {
         let carried = Arc::new(Carried::load(home));
         let conversation = Conversation::new(
             server,
-            "opencode-agent".into(),
             context,
             Box::new(|_| Box::pin(async {})),
             carried.clone(),
@@ -1681,7 +1674,6 @@ mod tests {
             after: Box::pin(async {}),
             sink: sink.clone(),
             native: native.clone(),
-            provider: "opencode-agent".into(),
             model: model.clone(),
             projection: Projection::default(),
             children: HashMap::new(),

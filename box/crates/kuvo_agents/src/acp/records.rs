@@ -142,7 +142,7 @@ impl Requested {
                 .filter(|model| !model.trim().is_empty())
                 .map(|model| model.trim().to_owned()),
             background: false,
-            messages: Messages::unavailable(&model.provider),
+            messages: Messages::unavailable(),
         }
     }
 }

@@ -261,7 +261,6 @@ impl Agent for OpenCode {
                     };
                     thread::Conversation::new(
                         server,
-                        self.provider.clone(),
                         context,
                         Box::new(move |used| keep.from(used)),
                         self.carried.clone(),

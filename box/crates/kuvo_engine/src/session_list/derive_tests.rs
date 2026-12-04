@@ -238,3 +238,44 @@ async fn the_list_kept_from_changes_is_the_list_made_again_and_changes_only_what
     assert_eq!(moved(&later, &renamed), BTreeSet::new());
     assert_eq!(said(&renamed), fresh(&engine, "the project's new name", named).await);
 }
+
+#[tokio::test]
+async fn read_only_helpers_name_the_conversation_to_write_to() {
+    let home = tempfile::tempdir().unwrap();
+    let stand = Arc::new(Stand::new());
+    stand.write(header("ses_lead", "#5386: newer app vs older box", "/work/app", json!({})));
+    for (id, parent) in [("ses_help", "ses_lead"), ("ses_orphan", "ses_missing")] {
+        stand.write(header(id, "Helper", "/work/app", json!({
+            "parentID": parent, "metadata": {"kuvo": {"messages": {"via": "none", "note": "Old adapter note"}}}
+        })));
+    }
+    stand.write(header("ses_unlinked", "Helper", "/work/app", json!({
+        "metadata": {"kuvo": {"messages": {"via": "none", "note": "Old adapter note"}}}
+    })));
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap().with_agent_sessions(stand.clone());
+    let list = LocalSessions::start(engine);
+    let first = until(&list, "the helpers", |list| list.rows().count() == 4).await;
+    let answer = said(&first);
+    assert_eq!(answer["sessions"]["ses_help"]["messages"], json!({
+        "via": "none", "note": "This is a helper of “#5386: newer app vs older box”. Write to it there instead."
+    }));
+    assert_eq!(answer["sessions"]["ses_orphan"]["messages"], json!({
+        "via": "none", "note": "This helper doesn't take messages."
+    }));
+    assert_eq!(answer["sessions"]["ses_unlinked"]["messages"], json!({
+        "via": "none", "note": "This helper doesn't take messages."
+    }));
+    stand.write(header("ses_lead", "Renamed", "/work/app", json!({})));
+    list.refresh();
+    let renamed = until(&list, "the renamed parent", |list| list.title("ses_lead") == Some("Renamed")).await;
+    assert_eq!(said(&renamed)["sessions"]["ses_help"]["messages"]["note"],
+        "This is a helper of “Renamed”. Write to it there instead.");
+    stand.write(header("ses_help", "Helper", "/work/app", json!({
+        "parentID": "ses_lead", "metadata": {"kuvo": {"messages": {"via": "direct"}}}
+    })));
+    list.refresh();
+    let direct = until(&list, "direct messages", |list| list.row("ses_help")
+        .and_then(|row| row.fact("messages")).is_some_and(|messages| messages["via"] == "direct")).await;
+    assert_eq!(said(&direct)["sessions"]["ses_help"]["messages"], json!({"via": "direct"}));
+}
