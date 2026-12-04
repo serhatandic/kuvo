@@ -13,6 +13,133 @@ pub fn agent_program(home: &Path, env: Environment) -> io::Result<(PathBuf, Envi
     Ok((executable, env))
 }
 
+/// Prepared native sign-in environment for the cutover. The private conversation
+/// launch above is unchanged. OpenCode owns its database and writes it through
+/// its own API; Kuvo does not copy credentials or open that database for writing.
+pub fn native_sign_in_environment(home: &Path, inherited: Environment) -> io::Result<Environment> {
+    let platform = Platform::current();
+    let account = kuvo_os::platform::Account::current()?.home_folder(platform, &inherited)?;
+    let data = native_xdg(home, &account, &inherited, "DATA", ".local/share")?;
+    let config = native_xdg(home, &account, &inherited, "CONFIG", ".config")?;
+    let db = env_value(platform, &inherited, "OPENCODE_DB")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    // Both supported releases resolve a relative database name inside
+    // XDG_DATA_HOME/opencode, not the launching process's working directory.
+    let resolved = db
+        .as_ref()
+        .map_or_else(|| data.join("opencode.db"), |db| data.join(db));
+    if db.as_deref() == Some(Path::new(":memory:"))
+        || resolved
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+        || inside_private_home(&resolved, home)
+        || inside_private_home(&resolved, &account.join(".kuvo-code"))
+        || inside_private_home(&data, home)
+        || inside_private_home(&config, home)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "OpenCode needs a persistent native database.",
+        ));
+    }
+    let mut overrides = Vec::new();
+    for key in ["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR"] {
+        if let Some(path) = env_value(platform, &inherited, key)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+        {
+            if !path.is_absolute()
+                || inside_private_home(&path, home)
+                || inside_private_home(&path, &account.join(".kuvo-code"))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "OpenCode's configuration override must be absolute.",
+                ));
+            }
+            overrides.push((key, path));
+        }
+    }
+    let mut env = environment(home, inherited)?;
+    env.retain(|name, _| {
+        ![
+            "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME",
+            "OPENCODE_CONFIG_CONTENT",
+            "OPENCODE_DB",
+            "OPENCODE_CONFIG",
+            "OPENCODE_CONFIG_DIR",
+        ]
+        .iter()
+        .any(|key| name.eq_ignore_ascii_case(std::ffi::OsStr::new(key)))
+    });
+    env.insert(
+        "XDG_DATA_HOME".into(),
+        data.parent().expect("data root").into(),
+    );
+    env.insert(
+        "XDG_CONFIG_HOME".into(),
+        config.parent().expect("config root").into(),
+    );
+    if let Some(db) = db {
+        env.insert("OPENCODE_DB".into(), db.into_os_string());
+    }
+    for (key, path) in overrides {
+        env.insert(key.into(), path.into_os_string());
+    }
+    Ok(env)
+}
+
+fn native_xdg(
+    home: &Path,
+    account: &Path,
+    env: &Environment,
+    kind: &str,
+    fallback: &str,
+) -> io::Result<PathBuf> {
+    let platform = Platform::current();
+    let saved = env_value(platform, env, &format!("KUVO_OWN_XDG_{kind}_HOME"));
+    let inherited = env_value(platform, env, &format!("XDG_{kind}_HOME"));
+    let contained = |path: &Path| {
+        inside_private_home(path, home) || inside_private_home(path, &account.join(".kuvo-code"))
+    };
+    let candidate = match saved {
+        Some(value) => (!value.is_empty()).then(|| PathBuf::from(value)),
+        // Older keepers didn't save the original XDG values. Their contained
+        // inherited paths aren't the user's intended native store.
+        None => inherited
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .filter(|path| !contained(path)),
+    };
+    let root = candidate.unwrap_or_else(|| account.join(fallback));
+    if !root.is_absolute()
+        || contained(&root)
+        || root
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "OpenCode's native data or configuration path is invalid.",
+        ));
+    }
+    Ok(root.join("opencode"))
+}
+
+/// Check existing ancestors too, so a native data override pointing through a
+/// symlink into Kuvo doesn't silently turn the sign-in service into a second
+/// writer of the private database.
+fn inside_private_home(path: &Path, home: &Path) -> bool {
+    let canonical_home = fs::canonicalize(home).unwrap_or_else(|_| home.to_owned());
+    path.starts_with(home)
+        || path
+            .ancestors()
+            .find_map(|part| fs::canonicalize(part).ok())
+            .is_some_and(|part| part.starts_with(canonical_home))
+}
+
 fn environment(home: &Path, mut env: Environment) -> io::Result<Environment> {
     let platform = Platform::current();
     if cfg!(windows) {
