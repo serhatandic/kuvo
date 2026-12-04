@@ -7,7 +7,7 @@ fn vectors(name: &str) -> Value {
     let source = match name {
         "link.json" => include_str!("../../../../protocol/vectors/link.json"),
         "noise.json" => include_str!("../../../../protocol/vectors/noise.json"),
-        "wire.json" => include_str!("../../../../protocol/vectors/wire.json"),
+        "wire.json" => include_str!("../../../resources/wire/legacy-fixtures.json"),
         "docs.json" => include_str!("../../../test/fixtures/docs.json"),
         _ => panic!("unknown vector file {name}"),
     };

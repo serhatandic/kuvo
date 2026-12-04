@@ -181,7 +181,7 @@ test("the tool server lists browser and show tools and answers an attributed sho
 
 // The same pinned source fixture as the TypeScript browser-install scenarios.
 async function installation(t, answer = null) {
-  const {makeZip,makeRpm,served,startSource}=await import("../../box/bridge-tests/browser-source-stand-in.js");
+  const {makeZip,makeRpm,served,startSource}=await import("./stand-ins/browser-source-stand-in.mjs");
   const fs=await import("node:fs");
   const {boxBinary,write,until}=await import("./adapter.mjs");
   const arch=process.arch==="arm64"?"aarch64":"x86_64";
@@ -252,7 +252,7 @@ test("the pinned browser is checked and prepared without running Chrome, only on
 });
 
 test("a different checksum is refused before the browser is unpacked",{timeout:60000},async t=>{
-  const {startSource}=await import("../../box/bridge-tests/browser-source-stand-in.js");
+  const {startSource}=await import("./stand-ins/browser-source-stand-in.mjs");
   const {box,state,fs,until}=await installation(t,files=>startSource(files,address=>{
     if(!address.endsWith(".zip"))return null;
     const corrupted=Buffer.from(files.get(address));corrupted[0]^=1;
@@ -309,7 +309,7 @@ test("an interrupted download can be asked for again and is published once",{tim
 });
 
 test("a failed first browser download reports why and observes its retry time",{timeout:60000},async t=>{
-  const {startSource}=await import("../../box/bridge-tests/browser-source-stand-in.js");
+  const {startSource}=await import("./stand-ins/browser-source-stand-in.mjs");
   const {ask,state,source,until}=await installation(t,files=>startSource(files,address=>address.endsWith(".zip")?{status:503,body:Buffer.from("fixture offline")}:null));
   const failed=await until(async()=>{const status=await state();return status.state==="failed"&&status.retryAt>Date.now()&&status;},"The download failure was not reported",30000);
   assert.match(failed.message,/download|reach|503/i);
@@ -880,7 +880,7 @@ test("a Mac reports browser availability through the relay without starting Chro
 });
 
 test("the shared capture clock backs off still images and keeps the input wake-up floor", async()=>{
-  const {framePolicy}=await import("../../box/src/browser/frame-policy.js");
+  const {framePolicy}=await import("../../box/resources/browser/frame-policy.js");
   const policy=framePolicy();
   assert.equal(policy.due(0),true);
   assert.equal(policy.captured("first",0,10),true);
@@ -993,7 +993,7 @@ input.on("end",()=>process.exit(0));
 
 async function macBrowserDownload(t, {older=false, corrupt=false, stale=false, kind="mac", hold=false, lowDisk=false, offline=false, retryMs}={}) {
   const fs=await import("node:fs"),{write}=await import("./adapter.mjs");
-  const {makeZip,served,startSource}=await import("../../box/bridge-tests/browser-source-stand-in.js");
+  const {makeZip,served,startSource}=await import("./stand-ins/browser-source-stand-in.mjs");
   const executable="Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
   const platform=process.arch==="arm64"?"mac-arm64":"mac-x64";
   const zip=makeZip([{name:"chrome-"+platform+"/"+executable,data:chromeScript("158.0.8127.91"),mode:0o755}]);
@@ -1249,7 +1249,7 @@ int main(int argc, char **argv) {
 async function stableBrowser(t,{outcome="success",older=false,holdList=false,legacy=false,vaultMachine=false}={}) {
   const fs=await import("node:fs"),{write,until}=await import("./adapter.mjs");
   const {createHash}=await import("node:crypto");
-  const {makeZip,makeRpm,served,startSource}=await import("../../box/bridge-tests/browser-source-stand-in.js");
+  const {makeZip,makeRpm,served,startSource}=await import("./stand-ins/browser-source-stand-in.mjs");
   const mac=process.platform==="darwin",system=mac?"darwin":"linux",arch=process.arch==="arm64"?"aarch64":"x86_64";
   const platform=mac?(arch==="aarch64"?"mac-arm64":"mac-x64"):(arch==="aarch64"?"linux-arm64":"linux64");
   const executable=mac?"Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing":"chrome";

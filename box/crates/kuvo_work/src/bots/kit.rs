@@ -424,7 +424,7 @@ mod tests {
         // Built in, so the test runs on a computer without this checkout.
         std::fs::write(
             home.path().join("bin/bot-words.json"),
-            include_str!("../../../../src/shared/bot-words.json"),
+            include_str!("../../../../resources/shared/bot-words.json"),
         )
         .unwrap();
         Kit::read(
@@ -446,7 +446,7 @@ mod tests {
         let folder = home.path().join("bin");
         std::fs::create_dir_all(&folder).unwrap();
         let mut words: Value =
-            serde_json::from_str(include_str!("../../../../src/shared/bot-words.json")).unwrap();
+            serde_json::from_str(include_str!("../../../../resources/shared/bot-words.json")).unwrap();
         words.as_object_mut().unwrap().remove("here");
         std::fs::write(
             folder.join("bot-words.json"),

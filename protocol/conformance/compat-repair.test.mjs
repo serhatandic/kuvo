@@ -31,9 +31,9 @@ function fixture(t, { feed = "http://127.0.0.1:1", live = false, wsl = false, wi
     ["bin/" + program]: "the release program\n", ...(withoutRuntime ? {} : windowsRuntimeFiles(binary)) };
   if (live) {
     data["bin/" + program] = fs.readFileSync(binary.file);
-    data["bin/kuvo-start"] = fs.readFileSync(new URL("../../box/src/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", engine);
+    data["bin/kuvo-start"] = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", engine);
     data["bin/.kuvo-start-keeper"] = data["bin/kuvo-start"];
-    data["bin/kuvo-setsid"] = fs.readFileSync(new URL("../../box/src/keeper/kuvo-setsid", import.meta.url));
+    data["bin/kuvo-setsid"] = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-setsid", import.meta.url));
   }
   if (wsl) {
     // Each keeper says which one Windows started.
@@ -325,7 +325,7 @@ test("a 0.7 Mac's phone link can't put its bridge over the installed release or 
     (boxBinary().typescript && "The TypeScript box is frozen: only Rust keeps the place of an earlier Mac's bridge"),
 }, async t => {
   const { home, bin, folder, repair, launchEnv } = fixture(t);
-  const delegate = fs.readFileSync(new URL("../../box/src/keeper/legacy-link.js", import.meta.url));
+  const delegate = fs.readFileSync(new URL("../../box/resources/keeper/legacy-link.js", import.meta.url));
   write(path.join(bin, "kuvo-link.js"), delegate);
   // The computer's link as Rust keeps it, for a machine a 0.7 Mac set up with a phone.
   const linkFile = path.join(home, "run/link.json");

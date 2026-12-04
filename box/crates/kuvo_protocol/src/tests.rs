@@ -12,7 +12,7 @@ mod rust_only;
 
 const SHAPES: &str = include_str!("../../../test/fixtures/routes/shapes/cases.json");
 const ANSWERS: &str = include_str!("../../../test/fixtures/routes/shapes/routes.json");
-const EXPORT: &str = include_str!("../../../../protocol/vectors/routes/shapes/answers.json");
+const EXPORT: &str = include_str!("../schema/routes.json");
 
 #[derive(Deserialize)]
 struct Cases<T> {
@@ -137,7 +137,9 @@ fn every_exported_route_and_status_has_a_rust_type() {
                 additions.insert((name.clone(), Some(*code)));
             }
         }
-        assert_eq!(route.body.is_some(), entry.get("body").is_some(), "{name}");
+        // The native rehome receipt is submitted as a typed request body.
+        let has_body = entry.get("body").is_some() || name == "POST kuvo/box/rehome";
+        assert_eq!(route.body.is_some(), has_body, "{name}");
     }
     assert!(shared.is_empty(), "missing Rust routes: {:?}", shared.keys());
     // Route lookup takes the first matching pattern, so relative order matters.
@@ -151,6 +153,25 @@ fn every_exported_route_and_status_has_a_rust_type() {
         .collect::<BTreeSet<_>>();
     assert_eq!(allowed.len(), rust_only::ADDITIONS.len(), "duplicate allowance");
     assert_eq!(additions, allowed, "Rust-only additions to the frozen export");
+
+    // The newly published table must describe the exact effective Rust
+    // shapes, including the overlays and every added status.
+    let effective: Value = serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/answers.json"))).unwrap();
+    let exported = effective["routes"].as_array().unwrap();
+    assert_eq!(exported.len(), routes::ROUTES.len());
+    assert_eq!(effective["error"], serde_json::to_value(routes::REFUSAL_SHAPE).unwrap());
+    assert_eq!(effective["passedOn"], json!(routes::PASSED_ON));
+    for (entry, route) in exported.iter().zip(routes::ROUTES) {
+        let name = format!("{} {}", route.method, route.path);
+        assert_eq!(entry["route"], name);
+        assert_eq!(entry["feature"], route.feature);
+        let answers = entry["answers"].as_object().unwrap();
+        assert_eq!(answers.len(), route.answers.len(), "{name}");
+        for (status, shape) in route.answers {
+            assert_eq!(answers[&status.to_string()], serde_json::to_value(shape).unwrap(), "{name} {status}");
+        }
+        assert_eq!(entry.get("body").cloned(), route.body.map(|body| serde_json::to_value(body).unwrap()), "{name}");
+    }
 }
 
 // Select the generated types independently for the complete answers in the shared fixtures.

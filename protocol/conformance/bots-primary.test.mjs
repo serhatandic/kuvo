@@ -9,7 +9,7 @@ import { bench, setEngineCredentials } from "./bench.mjs";
 import { seedGrokAuth } from "./acp.mjs";
 
 const skip = boxBinary().typescript && "The frozen reference predates the welcome bot.";
-const kit = fs.readFileSync(new URL("../../box/src/shared/bot-words.json", import.meta.url));
+const kit = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
 const headers = { "x-kuvo-from": "app" };
 
 function installKit(computer, fresh = false) {

@@ -1,7 +1,7 @@
 //! Per-computer Marketplace sign-in. Rust-only until the old box is retired.
 use super::{
     Answers, Route,
-    shape::{Child, Compound, Field, Shape},
+    shape::{Compound, Field, Shape},
 };
 use serde_json::json;
 use std::error::Error;
@@ -23,10 +23,10 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             json!({"route":route,"feature":"marketplace.sign-in-all","answers":{"200":shape}});
         if route.ends_with("/sign-in-all") {
             contract["body"] = json!({"oneOf":[
-                {"object":{"action":{"literal":"start"}}},
-                {"object":{"action":{"literal":"next"},"attempt":"string","computer?":"string"}},
-                {"object":{"action":{"literal":"skip"},"attempt":"string","computer":"string"}},
-                {"object":{"action":{"literal":"cancel"},"attempt":"string"}}
+                {"label":"Object","shape":{"object":{"action":{"literal":"start"}}}},
+                {"label":"Object2","shape":{"object":{"action":{"literal":"next"},"attempt":"string","computer?":"string"}}},
+                {"label":"Object3","shape":{"object":{"action":{"literal":"skip"},"attempt":"string","computer":"string"}}},
+                {"label":"Object4","shape":{"object":{"action":{"literal":"cancel"},"attempt":"string"}}}
             ]});
         }
         answers
@@ -57,8 +57,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             else { json!({"object":{"computer":"string","token?":"string"}}) };
         let answer = match action {
             "sign-in" | "sign-in-again" | "try-again" =>
-                json!({"oneOf":[{"object":{"attempt":"string","opens":"string","title":"string","callbackLabel":"string","submit":"string"}},
-                    {"object":{"connection":"string","problems":{"list":"string"}}}]}),
+                json!({"oneOf":[{"label":"Object","shape":{"object":{"attempt":"string","opens":"string","title":"string","callbackLabel":"string","submit":"string"}}},
+                    {"label":"Object2","shape":{"object":{"connection":"string","problems":{"list":"string"}}}}]}),
             "sign-out" => json!({"object":{"connection":"string","problems":{"list":"string"}}}),
             _ => json!({"map":"any"}),
         };
@@ -85,10 +85,10 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         return Err("Changed custom integration shape".into());
     };
     for variant in variants.to_mut() {
-        let Child::Owned(variant) = variant else {
+        let Some(variant) = variant.owned_mut() else {
             return Err("Changed custom integration variant".into());
         };
-        let Shape::Compound(Compound::Object(fields)) = variant.as_mut() else {
+        let Shape::Compound(Compound::Object(fields)) = variant else {
             return Err("Changed custom integration fields".into());
         };
         fields.0.to_mut().extend([
@@ -108,7 +108,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         ]);
     }
     variants.to_mut().push(serde_json::from_value(
-        json!({"object":{"id":"string","kind":"string","installed":"bool","usedExisting":"bool"}}),
+        json!({"label":"Object2","shape":{"object":{"id":"string","kind":"string","installed":"bool","usedExisting":"bool"}}}),
     )?);
     // An add can be refused with the exact reviewed rows. The shared add path
     // also carries the existing generic error fields when forwarding fails.

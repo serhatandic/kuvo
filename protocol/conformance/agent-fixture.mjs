@@ -1,3 +1,4 @@
+import { releasedFixture } from "./released-pack.mjs";
 import { existsSync, rmSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -33,7 +34,8 @@ export async function withAgentFixture(t, seed, run, { env: extra = {}, kept = f
     write(path.join(home, "folder-version.json"), '{"version":23}\n');
     await seed(home);
     if (binary.typescript) {
-      const bundle = fileURLToPath(new URL("../../box/dist/kuvo-agents.js", import.meta.url));
+      const bundle = releasedFixture("kuvo-agents.js");
+      if (!bundle) throw new Error("Set KUVO_CONFORMANCE_BRIDGE to the stored release.");
       const port = await freePort();
       bridge = launch(typescriptRuntime(), ["--no-env-file", bundle], {
         ...env, KUVO_HOME: home, KUVO_AGENTS_REMOTE: "1", KUVO_AGENTS_PORT: String(port),

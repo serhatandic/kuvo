@@ -29,5 +29,7 @@ sha2 = "0.10"
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+flate2 = "1"
+tar = "0.4"
 base64 = "0.22"
 sha2 = "0.10"

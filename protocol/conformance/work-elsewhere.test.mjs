@@ -1,6 +1,6 @@
 // A lead on one computer runs its sessions on another (PROTOCOL.md, "Peers", `call`): it lists them,
 // stops one and has one summarized, and the computer they're on tells it their rows. The box under
-// test (KUVO_BOX_BIN) holds the sessions; the lead's computer runs KUVO_LEAD_BIN, the TypeScript
+// test (KUVO_BOX_BIN) holds the sessions; the lead's computer runs KUVO_LEAD_BIN, the current
 // box by default, whose agents' tools make the calls.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -11,7 +11,7 @@ import { bench } from "./bench.mjs";
 import { askFirst } from "./claude.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
 
-const leadFile = process.env.KUVO_LEAD_BIN || new URL("../../box/dist/kuvo-link.js", import.meta.url).pathname;
+const leadFile = process.env.KUVO_LEAD_BIN || process.env.KUVO_BOX_BIN;
 const lead = fs.existsSync(leadFile) ? boxBinary(leadFile) : null;
 // (The TypeScript box doesn't run on native Windows: a lead there is the Rust box's, once it has
 // its tools.)

@@ -13,10 +13,10 @@ use kuvo_peers::{lists::LocalList, setup_lists::Reader};
 use kuvo_protocol::routes::{
     get_kuvo_box_at_work as read, get_kuvo_box_at_work_events as events,
     types::{
-        GetKuvoBotsStatus200ElsewhereItemKind3 as Kind,
+        GetKuvoBotsStatus200ElsewhereItemKind as Kind,
         GetKuvoBoxAtWorkStatus200ComputersItem as Computer,
         GetKuvoBoxAtWorkStatus200Waiting as Waiting,
-        GetKuvoComputersStatus200ComputersItemReach4 as Reach,
+        GetKuvoComputersStatus200ComputersItemReach as Reach,
     },
 };
 use kuvo_server::{Access, JsonLine, Registry, RouteReply};

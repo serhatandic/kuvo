@@ -12,7 +12,7 @@ import {
   boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome,
   readJSON, request, scratch, until, write,
 } from "../protocol/conformance/adapter.mjs";
-import { relayLeaseStandIn } from "../box/bridge-tests/relay-lease-stand-in.js";
+import { relayLeaseStandIn } from "../protocol/conformance/stand-ins/relay-lease-stand-in.mjs";
 
 assert.equal(process.platform, "darwin", "The comparable RSS and wake-up samples are Mac measurements");
 const duration = Number(process.env.KUVO_IDLE_SAMPLE_SECONDS ?? 65);

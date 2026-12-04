@@ -3,6 +3,7 @@
 // switch stops it and saves the home, and the Rust box's first start takes the home over as it
 // lies. What the app sees is the same, the running turn ends once, and a cut-short first start
 // recovers. The keeper's cases run the real `kuvo-start stop --switch`.
+import { releasedFixture } from "./released-pack.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -17,10 +18,10 @@ import { generateCurrent } from "./compat/generate.mjs";
 import { standInEngine } from "./engine.mjs";
 
 const rust = boxBinary();
-const referenceFile = process.env.KUVO_CONFORMANCE_TS_BIN ?? fileURLToPath(new URL("../../box/dist/kuvo-link.js", import.meta.url));
+const referenceFile = process.env.KUVO_CONFORMANCE_TS_BIN ?? releasedFixture("kuvo-link.js");
 const skip = (rust.typescript && "The switch is the Rust box's first start; the reference is what it replaces.")
   || (process.platform === "win32" && "No computer runs the TypeScript beta on native Windows.")
-  || (!fs.existsSync(referenceFile) && "Build the reference (scripts/build-built.sh): it runs the beta home.");
+  || (!fs.existsSync(referenceFile) && "Set KUVO_CONFORMANCE_BRIDGE to the stored release: it runs the beta home.");
 const app = { "x-kuvo-from": "app" };
 const turnID = "ses_switchturn";
 
@@ -175,7 +176,7 @@ test("a beta home switches to Rust with everything kept and its running turn end
 
 // ---- The keeper's switch: `kuvo-start stop --switch <Rust target>` in a scratch account. ----
 
-const keeperSource = fileURLToPath(new URL("../../box/src/keeper/kuvo-start", import.meta.url));
+const keeperSource = fileURLToPath(new URL("../../box/resources/keeper/kuvo-start", import.meta.url));
 const betaBin = "versions/0.8.0-beta.48-000000000048/bin";
 const rustBin = "versions/0.8.0-123456789abc/bin";
 

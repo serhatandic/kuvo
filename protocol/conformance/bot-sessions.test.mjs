@@ -12,7 +12,7 @@ import { offShape } from "./match.mjs";
 import { canUse, provider, result, scriptedClaude } from "./claude.mjs";
 
 const headers = { "x-kuvo-from": "app" };
-const words = new URL("../../box/src/shared/bot-words.json", import.meta.url);
+const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
 const skip = boxBinary().typescript ? "The TypeScript box is frozen: this is the Rust box's channel." : false;
 
 const say = text => ({ type: "assistant", parent_tool_use_id: null, session_id: "$SESSION", message: { id: `say_${Math.random().toString(36).slice(2)}`, role: "assistant", model: "opus", content: [{ type: "text", text }] } });

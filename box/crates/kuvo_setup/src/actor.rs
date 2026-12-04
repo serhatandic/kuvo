@@ -1305,8 +1305,8 @@ fn joining(
 ) -> Vec<(String, kuvo_protocol::routes::types::GetKuvoComputersStatus200ComputersItemJoining)> {
     use kuvo_protocol::routes::types::{
         GetKuvoComputersStatus200ComputersItemJoining as Joining,
-        GetKuvoComputersStatus200ComputersItemJoiningReason2 as Reason,
-        GetKuvoComputersStatus200ComputersItemJoiningState3 as State,
+        GetKuvoComputersStatus200ComputersItemJoiningReason as Reason,
+        GetKuvoComputersStatus200ComputersItemJoiningState as State,
     };
     let Ok(Some(record)) = files.read::<serde_json::Map<String, Value>>("run/released-machines.json") else {
         return Vec::new();

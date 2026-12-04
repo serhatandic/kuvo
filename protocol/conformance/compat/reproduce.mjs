@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, lstatSync, readdirSync, readFileSync, realpat
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { readJSON, scratch } from "../adapter.mjs";
-import { generateCurrent, generateHoldTranscript, generateRelease } from "./generate.mjs";
+import { generateCurrent, generateRelease } from "./generate.mjs";
 import { tags } from "./tagged.mjs";
 
 function sqlite(file, normalize) {
@@ -128,7 +128,6 @@ try {
   for (const root of roots) {
     if (!process.argv.includes("--current")) {
       for (const tag of tags) await generateRelease(tag, path.join(root, tag));
-      generateHoldTranscript(root);
     }
     generateCurrent(path.join(root, "current"));
   }

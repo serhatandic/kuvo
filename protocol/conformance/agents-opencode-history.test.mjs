@@ -3,6 +3,7 @@
 // test on a copy of that home. The Rust box lists it from OpenCode's database without starting
 // OpenCode, reads it from OpenCode's export the first time it's opened, and continues it on the
 // OpenCode agent; the reference does all three on its engine. The app must see the same.
+import { releasedFixture } from "./released-pack.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -14,11 +15,11 @@ import { boxBinary, isolatedEnv, launch, localRelay, privateHome, request, scrat
 import { STAND_IN, standInModel, standInSettings } from "./opencode-model.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
-const reference = process.env.KUVO_CONFORMANCE_REFERENCE ?? new URL("../../box/dist/kuvo-link.js", import.meta.url).pathname;
+const reference = process.env.KUVO_CONFORMANCE_REFERENCE ?? releasedFixture("kuvo-link.js");
 const version = "2.2.6";
 const headers = { "x-kuvo-from": "app" };
 const skip = (!pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode (used in place).")
-  || (!fs.existsSync(reference) && "Build the reference (scripts/build-built.sh): it makes the home.")
+  || (!fs.existsSync(reference) && "Set KUVO_CONFORMANCE_BRIDGE to a stored release: it makes the home.")
   || (process.platform === "win32" && "The reference makes the home, and it doesn't run on Windows.");
 
 // (The engine's rows are `{ info, parts }`, the agents' `{ type, content }`: the app reads both.)

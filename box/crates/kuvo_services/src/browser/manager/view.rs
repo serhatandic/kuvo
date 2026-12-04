@@ -25,7 +25,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-const FRAME_POLICY: &str = include_str!("../../../../../src/browser/frame-policy.js");
+const FRAME_POLICY: &str = include_str!("../../../../../resources/browser/frame-policy.js");
 fn bad(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
 }

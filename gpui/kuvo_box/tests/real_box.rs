@@ -1,16 +1,11 @@
-//! The Rust link against a REAL box: the box's own link (`kuvo-link.js run`, as a machine runs it,
-//! on Bun where there's one) in a scratch home, on the bridge tests' relay stand-in
-//! (`box/bridge-tests/real-box-for-clients.js` starts both). Everything else here is held to the
-//! shared vectors and a Rust stand-in; this is where a drift between the two implementations (the
-//! hello's fields, a frame, a message's head, `kuvo/info`, the list of computers) fails.
-//!
-//! Needs `node` on the PATH (as the bridge tests do). Nothing real is reached: the box's home is a
-//! folder of its own, removed as the test ends, and its process is stopped by its pid.
+//! The desktop's real link against a native resident and a local relay in scratch space.
+//! The fixture pairs the app through the device route before the desktop opens its session.
 
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc::channel};
+use std::time::{Duration, Instant};
 
 use kuvo_box::areas::Computers;
 use kuvo_box::link::{Host, Identity, LinkBox, LinkClient, Timing, WebSocketDial, keys};
@@ -25,21 +20,39 @@ struct RealBox {
 }
 
 impl RealBox {
-    fn start() -> RealBox {
-        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../box/bridge-tests/real-box-for-clients.js");
+    fn start(identity: &Identity) -> RealBox {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let script = manifest.join("../../protocol/conformance/real-box-for-client.mjs");
+        let binary = std::env::var_os("KUVO_TEST_BOX_BIN").map(PathBuf::from)
+            .unwrap_or_else(|| manifest.join("../../box/target/debug/kuvo-box"));
+        assert!(binary.exists(), "Build the native box first: {}", binary.display());
         let mut command = Command::new("node");
-        command.arg(&script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+        command.arg(&script).arg(keys::encode(&identity.public())).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
         // (No `KUVO_*` of whoever runs the tests reaches the box; the fixture drops them too.)
         for (name, _) in std::env::vars_os() {
             if name.to_string_lossy().starts_with("KUVO_") {
                 command.env_remove(name);
             }
         }
-        command.env("KUVO_TEST_WRAPPER_PID", std::process::id().to_string());
-        let mut child = command.spawn().expect("node runs the box's fixture (it must be on the PATH, as for the bridge tests)");
-        let mut line = String::new();
-        BufReader::new(child.stdout.take().expect("its output")).read_line(&mut line).expect("its first line");
-        let said: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("the box didn't start: {line:?}"));
+        command.env("KUVO_BOX_BIN", binary);
+        let mut child = command.spawn().expect("node runs the box's fixture (it must be on the PATH, as for conformance)");
+        let output = child.stdout.take().expect("its output");
+        let (ready, line) = channel();
+        std::thread::spawn(move || {
+            let mut first = String::new();
+            let result = BufReader::new(output).read_line(&mut first).map(|_| first);
+            let _ = ready.send(result);
+        });
+        let said = match line.recv_timeout(Duration::from_secs(60)) {
+            Ok(Ok(line)) => serde_json::from_str(&line).unwrap_or_else(|_| {
+                stop_fixture(&mut child);
+                panic!("the box didn't start: {line:?}")
+            }),
+            other => {
+                stop_fixture(&mut child);
+                panic!("the fixture did not start within its deadline: {other:?}")
+            }
+        };
         RealBox { child, said }
     }
 
@@ -51,20 +64,32 @@ impl RealBox {
 impl Drop for RealBox {
     fn drop(&mut self) {
         // Its input ends: it stops the box it started and removes its folder.
-        drop(self.child.stdin.take());
-        let _ = self.child.wait();
+        stop_fixture(&mut self.child);
     }
+}
+
+fn stop_fixture(child: &mut Child) {
+    drop(child.stdin.take());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() >= deadline {
+            let _ = child.kill(); // Only the fixture process we started.
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.wait();
 }
 
 #[test]
 fn the_rust_link_pairs_with_a_real_box_asks_it_and_follows_it() {
-    let real = RealBox::start();
+    let identity = Identity::new();
+    let real = RealBox::start(&identity);
     let relay = real.text("relay").to_owned();
     let host = Host::from_text(real.text("key"), real.text("host")).expect("its key and address");
-    let identity = Identity::new();
     let client = LinkClient::new(relay.clone(), identity.clone(), "Rust desktop", "0.8.0", Arc::new(WebSocketDial), Timing::default());
 
-    // The handshake, with the pairing token in its hello: the box takes it and says what it is.
+    // The native resident accepted the grant; the paired handshake reads its identity.
     let hello = client.pair(&host, real.text("token")).expect("the real box pairs this device by its token");
     assert_eq!((hello.v, hello.kind.as_str(), hello.name.as_str()), (1, "machine", "real-box"));
 

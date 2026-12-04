@@ -1,4 +1,5 @@
 // Both residents read the same move journals and outcomes through the client routes.
+import { releasedFixture } from "./released-pack.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -407,7 +408,7 @@ test("a moving or moved conversation fences session actions and live ask replies
 });
 
 const binary = boxBinary();
-const wireFixture = fileURLToPath(new URL("../../box/dist/kuvo-link.js", import.meta.url));
+const wireFixture = releasedFixture("kuvo-link.js");
 
 function receiptPeer(t, relay, observer, seed, { sealOneWay, openOneWay, readFrame, frame, Frame }) {
   const wire = relay.device(Buffer.alloc(32, 50 + seed));
@@ -449,7 +450,7 @@ test("a signed replacement without a removal record leaves the setup available",
 });
 
 test("receipt pages keep the same cursor while the setup assigns a replacement issuer", {
-  timeout: 55000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 55000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, leases, relay } = await bench(t);
   const reader = await computer("receipt-replacement-reader");
@@ -532,7 +533,7 @@ test("receipt pages keep the same cursor while the setup assigns a replacement i
 });
 
 test("a moved conversation's authoritative absence retires cached pages in reply order", {
-  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await bench(t);
   const observer = await computer("owner-read-observer");
@@ -711,7 +712,7 @@ test("Stop settles a running conversation so its move preserves the paused queue
 });
 
 test("unlinking a destination with an unheard switch receipt leaves the source held", {
-  timeout: 90000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 90000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, leases, relay } = await agentBench(t);
   const source = await computer("move-removal-source"), destination = await computer("move-removal-destination");
@@ -1211,7 +1212,7 @@ test("a resident keeps the saved draft pending while a recovered move holds its 
 });
 
 test("a source resumes the original only after the destination proves it dropped its copy", {
-  timeout: 60000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 60000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("drop-proof-source"), there = await computer("drop-proof-target");
@@ -1304,7 +1305,7 @@ test("a source resumes the original only after the destination proves it dropped
   assert.deepEqual((await request(source, "GET", queue)).json.waiting.map(item => item.id), [waiting[1]]);
 });
 
-test("a destination rolls back the import that stopped before recording arrival during restart", { timeout: 105000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture" }, async t => {
+test("a destination rolls back the import that stopped before recording arrival during restart", { timeout: 105000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture" }, async t => {
   const { computer, relay } = await agentBench(t);
   const source = await computer("aborted-source"), destination = await computer("aborted-destination");
   const { main, member } = seedPeerSetup(source.home, relay.url);
@@ -1381,7 +1382,7 @@ test("a restarted source drives a request saved before its first check", { timeo
 });
 
 test("a failed old offer sends only its drop and waits for the destination's receipt", {
-  timeout: 95000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 95000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await bench(t);
   const here = await computer("failed-offer");
@@ -1430,7 +1431,7 @@ test("a failed old offer sends only its drop and waits for the destination's rec
 });
 
 test("a switched move keeps the original until its backup can be written", {
-  timeout: 130000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 130000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("cleanup-source"), there = await computer("cleanup-target");
@@ -1602,7 +1603,7 @@ test("a switched move keeps the original until its backup can be written", {
 });
 
 test("retiring a source after a failed deletion keeps its complete backup", {
-  timeout: 65000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 65000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("partly-retired-source"), there = await computer("partly-retired-destination");
@@ -1682,7 +1683,7 @@ async function moveMail(t, relay, main, remote = 2) {
 }
 
 test("a destination reports the same held copy and refuses an unknown arrival", {
-  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await bench(t);
   const here = await computer("arrival-query");
@@ -1725,7 +1726,7 @@ test("a destination reports the same held copy and refuses an unknown arrival", 
 });
 
 test("a drop receipt cannot release an older switch in a managed setup", {
-  timeout: 35000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 35000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await bench(t);
   const here = await computer("legacy-switch-fence");
@@ -1751,7 +1752,7 @@ test("a drop receipt cannot release an older switch in a managed setup", {
 });
 
 test("a dropped copy stays held through a storage failure and a late switch", {
-  timeout: 65000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 65000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("held-drop");
@@ -1810,7 +1811,7 @@ test("a dropped copy stays held through a storage failure and a late switch", {
 });
 
 test("a drop waits for a destination import that has already started", {
-  timeout: 50000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 50000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("drop-during-import"), source = await computer("drop-import-source");
@@ -1878,7 +1879,7 @@ test("a drop waits for a destination import that has already started", {
 });
 
 test("a second computer cannot take over a held incoming move", {
-  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("contended-copy");
@@ -1951,7 +1952,7 @@ function portableMoveBundle(folder, thing, tree, { name = "Notes", wake = false,
 }
 
 test("incoming bundles keep independent conversations and import a repeated part only once", {
-  timeout: 50000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 50000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("owned-import");
@@ -2060,7 +2061,7 @@ test("incoming bundles keep independent conversations and import a repeated part
 });
 
 test("a source can replace its partial offer but must explicitly drop a complete copy", {
-  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("replaced-offer");
@@ -2099,7 +2100,7 @@ test("a source can replace its partial offer but must explicitly drop a complete
 });
 
 test("incoming archive links cannot touch files outside the move", {
-  timeout: 55000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 55000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("archive-links");
@@ -2160,7 +2161,7 @@ test("incoming archive links cannot touch files outside the move", {
 });
 
 test("the week-long cleanup warning dates from the drop and keeps the copy held", {
-  timeout: 40000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 40000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("expired-drop");
@@ -2202,7 +2203,7 @@ test("the week-long cleanup warning dates from the drop and keeps the copy held"
 });
 
 test("a retired backup waits for its new owner's first run and any move back", {
-  timeout: 50000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 50000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("retired-backup");
@@ -2256,7 +2257,7 @@ test("a retired backup waits for its new owner's first run and any move back", {
 });
 
 test("a destination reports its first local reply after the carried transcript", {
-  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("first-run");
@@ -2303,7 +2304,7 @@ test("a destination reports its first local reply after the carried transcript",
 });
 
 test("a partial copy that never reached the engine can be dropped with the engine down", {
-  timeout: 35000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 35000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await bench(t);
   const here = await computer("bare-copy");
@@ -2329,7 +2330,7 @@ test("a partial copy that never reached the engine can be dropped with the engin
 });
 
 test("an expired partial copy is discarded without making a conversation", {
-  timeout: 35000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 35000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await bench(t);
   const here = await computer("expired-copy");
@@ -2361,7 +2362,7 @@ test("an expired partial copy is discarded without making a conversation", {
 });
 
 test("a destination refuses an oversized offer before creating a copy", {
-  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await bench(t);
   const here = await computer("oversized-offer");
@@ -2416,7 +2417,7 @@ test("the source keeps a conversation whose wake-up folder is too large to move"
 });
 
 test("a move recovers when every part in its first window is lost", {
-  timeout: 75000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 75000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("lost-window-source"), there = await computer("lost-window-target");
@@ -2457,7 +2458,7 @@ test("a move recovers when every part in its first window is lost", {
 });
 
 test("a one-part move waits for the acknowledgement of part zero", {
-  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("one-part-source"), there = await computer("one-part-target");
@@ -2517,7 +2518,7 @@ test("a one-part move waits for the acknowledgement of part zero", {
 });
 
 test("a brief relay drop during a move neither marks the peer away nor sends a duplicate offer", {
-  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("brief-drop-source"), there = await computer("brief-drop-target");
@@ -2587,7 +2588,7 @@ test("a brief relay drop during a move neither marks the peer away nor sends a d
 });
 
 test("a destination resumes a partial move after restarting", {
-  timeout: 50000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 50000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("partial-source"), there = await computer("partial-target");
@@ -2658,7 +2659,7 @@ test("a destination resumes a partial move after restarting", {
 });
 
 test("a move carries replay evidence saved after the first offer", {
-  timeout: 75000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 75000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("evidence-source"), there = await computer("evidence-target");
@@ -2868,7 +2869,7 @@ test("handoff preserves a settled forwarding decision and rejects a conflicting 
 });
 
 test("a conversation that keeps changing stays with its source after three offers", {
-  timeout: 110000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 110000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("changing-source"), there = await computer("changing-target");
@@ -2916,7 +2917,7 @@ test("a conversation that keeps changing stays with its source after three offer
 });
 
 test("an older incoming copy without import proof stays held after a drop", {
-  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await bench(t);
   const here = await computer("unproven-import");
@@ -3202,7 +3203,7 @@ test("move choices say which delegated work and unanswered questions stay home",
 });
 
 test("a waiting move reports an unanswered destination as unavailable", {
-  timeout: 110000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 110000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("unanswered-move-source"), there = await computer("unanswered-move-target");
@@ -3286,7 +3287,7 @@ test("a conversation stays home while its background work is running", { timeout
 });
 
 test("an unavailable destination or missing sign-in refuses before work is held", {
-  timeout: 180000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 180000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("account-source"), there = await computer("account-target");
@@ -3396,7 +3397,7 @@ test("a restart restores legacy wake-up holds without releasing another move", {
 });
 
 test("a chat's wake-up folder stays held until its new computer owns it", {
-  timeout: 90000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 90000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("wake-source"), there = await computer("wake-target");
@@ -3621,7 +3622,7 @@ test("a transcript read returns to its tool without prompting the conversation",
   assert.deepEqual(await agentUsers(here, sender), []);
 });
 
-test("a tool that gives up leaves its letter on the way without waiting", { timeout: 35000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture" }, async t => {
+test("a tool that gives up leaves its letter on the way without waiting", { timeout: 35000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture" }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("gave-up-source"), there = await computer("gave-up-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
@@ -3677,7 +3678,7 @@ test("a tool that gives up leaves its letter on the way without waiting", { time
 });
 
 test("a letter that waits hears the authenticated answer after the sender restarts", {
-  timeout: 65000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 65000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("waiting-letter-source"), there = await computer("waiting-letter-target");
@@ -3828,7 +3829,7 @@ test("pending letters reach a peer in creation order", { timeout: 40000 }, async
 });
 
 test("a letter waits until the recipient is told of its fresh sender", {
-  timeout: 75000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 75000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("fresh-letter-source"), there = await computer("fresh-letter-destination");
@@ -3890,7 +3891,7 @@ test("a letter waits until the recipient is told of its fresh sender", {
 });
 
 test("only its lead can address an old conversation that is no longer listed", {
-  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 45000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("older-letter-target");
@@ -3954,7 +3955,7 @@ test("only its lead can address an old conversation that is no longer listed", {
 });
 
 test("an authenticated note's address survives restart and routes later notes", {
-  timeout: 50000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 50000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("noted-owner");
@@ -4023,7 +4024,7 @@ test("an authenticated note's address survives restart and routes later notes", 
 });
 
 test("a letter survives a failed lookup and a restart after agent acceptance", {
-  timeout: 60000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 60000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("unconfirmed-letter-source"), there = await computer("unconfirmed-letter-target");
@@ -4105,7 +4106,7 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
 });
 
 test("temporary refusals leave a peer's letter allowance intact", {
-  timeout: 65000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 65000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("letter-budget");
@@ -4156,7 +4157,7 @@ test("temporary refusals leave a peer's letter allowance intact", {
 });
 
 test("a refused letter becomes one queued note to the conversation that sent it", {
-  timeout: 65000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 65000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("refused-letter-source"), there = await computer("refused-letter-target");
@@ -4233,7 +4234,7 @@ test("a refused letter becomes one queued note to the conversation that sent it"
 });
 
 test("an answer left by a tool reaches the new owner once", {
-  timeout: 80000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 80000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("late-answer-source"), there = await computer("late-answer-target");
@@ -4358,7 +4359,7 @@ test("an answer left by a tool reaches the new owner once", {
 });
 
 test("a paused queue moves with its messages in order and resumes the first one", {
-  timeout: 65000, skip: (!boxBinary().typescript && process.platform === "win32" && "The native write gate uses a Unix FIFO") || (!fs.existsSync(wireFixture) && "Build the reference peer mail fixture"),
+  timeout: 65000, skip: (!boxBinary().typescript && process.platform === "win32" && "The native write gate uses a Unix FIFO") || (!fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture"),
 }, async t => {
   const typescript = boxBinary().typescript;
   const { computer, relay } = await (typescript ? bench(t) : agentBench(t));
@@ -4551,7 +4552,7 @@ test("a paused agent inbox moves in delivery order with its file", { timeout: 65
 });
 
 test("a missing or unreadable queued payload leaves the conversation on its source", {
-  timeout: 125000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 125000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("queue-payload-source"), there = await computer("queue-payload-target");
@@ -5110,7 +5111,7 @@ test("queue and wake-up changes reach the owner after a conversation moves", { t
   const { member, save } = seedPeerSetup(source.home, relay.url);
   seedPeerSetup(destination.home, relay.url, 2);
   if (boxBinary().typescript) {
-    write(path.join(destination.home, "bin", "kuvo-wake"), fs.readFileSync(new URL("../../box/src/keeper/kuvo-wake", import.meta.url)), { mode: 0o755 });
+    write(path.join(destination.home, "bin", "kuvo-wake"), fs.readFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url)), { mode: 0o755 });
   }
   const id = "ses_forwardChanges";
   save("run/moves/moved.json", [{ session: id, key: member.key, at: Date.now(), formatVersion: 0 }]);

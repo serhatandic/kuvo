@@ -1417,7 +1417,7 @@ pub struct BrowserTask {
 impl BrowserTask {
     pub(super) fn start(home: PathBuf, engine: Engine, installer: Installer) -> io::Result<Self> {
         let config: Config =
-            serde_json::from_str(include_str!("../../../../dist/browser-config.json"))
+            serde_json::from_str(include_str!("../../../../resources/browser/config.json"))
                 .map_err(io::Error::other)?;
         let (commands, inbox) = mpsc::unbounded_channel();
         let (events, _) = broadcast::channel(128);

@@ -342,11 +342,11 @@ fn the_shell_keeper_confirms_a_rust_switch_and_rolls_back_without_ending_a_holde
         std::fs::create_dir(bin.join("opencode-plugins")).unwrap();
         std::fs::write(
             bin.join("kuvo-start"),
-            include_str!("../../../src/keeper/kuvo-start").replace("@ENGINE@", "2.2.6"),
+            include_str!("../../../resources/keeper/kuvo-start").replace("@ENGINE@", "2.2.6"),
         )
         .unwrap();
         let launch = bin.join("kuvo-setsid");
-        std::fs::write(&launch, include_str!("../../../src/keeper/kuvo-setsid")).unwrap();
+        std::fs::write(&launch, include_str!("../../../resources/keeper/kuvo-setsid")).unwrap();
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(launch, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::write(bin.join("kuvo-agents.js"), "// old bridge").unwrap();
@@ -505,7 +505,7 @@ fn a_legacy_manifest_starts_the_split_link_when_the_marker_asks_for_it() {
     let keeper = bin.join("kuvo-start");
     fs::write(
         &keeper,
-        include_str!("../../../src/keeper/kuvo-start").replace("@ENGINE@", "2.2.6"),
+        include_str!("../../../resources/keeper/kuvo-start").replace("@ENGINE@", "2.2.6"),
     )
     .unwrap();
     fs::write(
@@ -523,7 +523,7 @@ fn a_legacy_manifest_starts_the_split_link_when_the_marker_asks_for_it() {
     let say = engine.join("opencode");
     fs::write(&say, "#!/bin/sh\nfor last do :; done\nif [ \"$last\" = run ]; then printf '%s' \"$*\" > \"$KUVO_HOME/run/link-started\"; fi\n").unwrap();
     let setsid = bin.join("kuvo-setsid");
-    fs::write(&setsid, include_str!("../../../src/keeper/kuvo-setsid")).unwrap();
+    fs::write(&setsid, include_str!("../../../resources/keeper/kuvo-setsid")).unwrap();
     for executable in [say, setsid] {
         fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
     }

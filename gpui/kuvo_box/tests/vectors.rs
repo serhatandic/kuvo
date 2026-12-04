@@ -141,20 +141,9 @@ fn a_list_taken_line_by_line_ends_as_the_box_says() {
 #[test]
 fn a_box_of_this_version_passes_the_gate() {
     let vectors = vectors("routes/features.json");
-    let expect = &vectors["scenarios"][0]["steps"][0]["expect"];
-    for kind in ["mac", "machine"] {
-        // A Mac's names what it includes at least; a machine's, its whole list.
-        let said = &expect[kind]["json"]["features"];
-        let names: Vec<String> = serde_json::from_value(said.get("<includes>").unwrap_or(said).clone()).unwrap();
-        if kind == "machine" {
-            // The vector is the TypeScript box's list. The Rust box names all of it, and its own
-            // besides (box/crates/kuvo_protocol/FEATURES), so this list is never equal to it.
-            let unnamed: Vec<&String> = names.iter().filter(|name| !kuvo_box::FEATURES.contains(&name.as_str())).collect();
-            assert_eq!(unnamed, Vec::<&String>::new(), "machine features the Rust box doesn't name");
-        }
-        let missing: Vec<&str> = gate::REQUIRED.iter().copied().filter(|name| !names.iter().any(|has| has == name)).collect();
-        assert_eq!(missing, Vec::<&str>::new(), "{kind}");
-    }
+    let names: Vec<String> = serde_json::from_value(vectors["scenarios"][0]["steps"][0]["expect"]["machine"]["json"]["features"].clone()).unwrap();
+    assert_eq!(names, kuvo_box::FEATURES);
+
     // And the list the Rust box advertises passes the gate itself.
     let missing: Vec<&str> = gate::REQUIRED.iter().copied().filter(|name| !kuvo_box::FEATURES.contains(name)).collect();
     assert_eq!(missing, Vec::<&str>::new(), "the Rust box");

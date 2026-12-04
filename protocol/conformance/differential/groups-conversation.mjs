@@ -15,7 +15,7 @@ const seed=path.join(folder,"seed"),at="2026-10-22T08:00:00Z";
 fs.mkdirSync(seed,{recursive:true,mode:0o700});
 write(path.join(seed,"folder-version.json"),'{"version":23}\n');
 write(path.join(seed,"box/opencode.json"),"{}\n");
-write(path.join(seed,"bin/bot-words.json"),fs.readFileSync(new URL("../../../box/src/shared/bot-words.json",import.meta.url)));
+write(path.join(seed,"bin/bot-words.json"),fs.readFileSync(new URL("../../../box/resources/shared/bot-words.json",import.meta.url)));
 const sessions={};
 for(const [bot,name] of [["bot_ada","Ada"],["bot_ben","Ben"]]){
   const root=path.join(seed,"bots",bot),session="ses_"+bot;

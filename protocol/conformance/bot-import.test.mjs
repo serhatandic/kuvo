@@ -10,7 +10,7 @@ import { bench } from "./bench.mjs";
 import { boxBinary, request, write } from "./adapter.mjs";
 
 const fixtures = fileURLToPath(new URL("./fixtures/bot-import/", import.meta.url));
-const words = new URL("../../box/src/shared/bot-words.json", import.meta.url);
+const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
 const reference = boxBinary().typescript;
 const secret = "fixture-only-secret-92";
 function options(preview, decision = "import", allow = true) {

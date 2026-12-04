@@ -6,6 +6,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- New releases contain the native computer program; returning older computers still receive their signed transition release.
+
+- Open conversations and their side panels keep their connection to the right computer when its connection changes, without needing to open the conversation again.
 - Rented computers can wake when opened, wait for active work before sleeping, and catch up on updates after waking. The account retains the export window after a plan ends.
 - Claude Code keeps background output while changing its settings, gives late steering replies time to arrive, and delivers answers already in progress before an update. An older Claude Code’s previous turn ending no longer ends the next prompt.
 - Accounts finds, installs and updates the OpenCode you use in your terminal, including version notices and a minimum supported version. Conversations keep their existing OpenCode until the move is ready.

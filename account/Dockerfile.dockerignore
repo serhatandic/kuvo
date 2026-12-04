@@ -5,6 +5,6 @@
 !account/migrations/**
 !account/src/**
 !docs/telemetry.md
-!box/src/usage/pricing/pricing_litellm_snapshot.json
-!box/src/usage/pricing/pricing_models_dev_snapshot.json
-!box/src/usage/pricing/pricing_supplement.json
+!box/resources/usage/pricing/pricing_litellm_snapshot.json
+!box/resources/usage/pricing/pricing_models_dev_snapshot.json
+!box/resources/usage/pricing/pricing_supplement.json

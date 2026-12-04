@@ -27,7 +27,7 @@ fn media(pack: &VerifiedPack) -> Result<Vec<u8>, String> {
         ("boxes.json", pack.envelope.as_bytes()),
         (
             "kuvo-install",
-            include_bytes!("../../../../../src/install/kuvo-install").as_slice(),
+            include_bytes!("../../../../../resources/install/kuvo-install").as_slice(),
         ),
         (pack.name.as_str(), pack.bytes.as_slice()),
     ] {
