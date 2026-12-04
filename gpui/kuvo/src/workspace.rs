@@ -367,6 +367,8 @@ pub struct Workspace {
     list_focus: FocusHandle,
     list_scroll: ScrollHandle,
     session_menu: SessionMenu,
+    /// The card the row under the pointer shows (#5481).
+    card: crate::session_card::Card,
     /// The side panel beside the conversation, whether it's open, its width (kept while it's
     /// closed), and where a drag of its edge started (the pointer's x and the width then).
     panel: Entity<SidePanel>,
@@ -700,6 +702,7 @@ impl Workspace {
             list_focus: cx.focus_handle(),
             list_scroll: ScrollHandle::new(),
             session_menu: SessionMenu::default(),
+            card: Default::default(),
             panel: side_panel,
             panel_open: false,
             panel_shown_later: HashMap::new(),
@@ -4260,12 +4263,21 @@ impl Workspace {
         &mut self.session_menu
     }
 
+    pub fn card(&self) -> &crate::session_card::Card {
+        &self.card
+    }
+
+    pub fn card_mut(&mut self) -> &mut crate::session_card::Card {
+        &mut self.card
+    }
+
     pub fn set_hovered_row(&mut self, key: Option<String>, cx: &mut Context<Self>) {
         if self.session_menu.hovered_row != key {
             self.session_menu.hovered_row = key.clone();
             if let Some(id) = key.as_deref().and_then(session_menu::session_from_row_key) {
                 self.ensure_row_actions(id, true, cx);
             }
+            crate::session_card::rest_on_row(self, key.as_deref(), cx);
             cx.notify();
         }
     }

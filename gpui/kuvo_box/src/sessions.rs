@@ -104,9 +104,89 @@ pub struct Facts {
     pub retrying: Option<bool>,
     /// It ended a turn you haven't read: when (ms, its `time.idle`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unread: Option<f64>,    /// Another of your computers' session, as the setup's list says (none: this computer's own).
+    pub unread: Option<f64>,
+    /// The branch its folder has checked out, where its computer says (`sessions.pull`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Its pull request on GitHub, as its computer read it (`sessions.pull`); none where it has
+    /// none, or its computer doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull: Option<Pull>,
+    /// Another of your computers' session, as the setup's list says (none: this computer's own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<OnComputer>,
+}
+
+/// A session's pull request, as its computer reads it (`docs/architecture/session-prs.md`). The
+/// computer picks the one state and its words (`display`); a client draws them and works out
+/// nothing of its own.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Pull {
+    pub number: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// GitHub's head branch (it can differ from the local one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, rename = "baseBranch", skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub additions: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletions: Option<u64>,
+    /// Its one state and words; none from a computer before it said them (nothing is drawn then).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<Display>,
+}
+
+/// The one state of a pull request to draw, in the words to draw beside it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Display {
+    pub state: PullState,
+    /// What the state says (`2 of 7 checks failing`, `Ready to merge`).
+    pub words: String,
+    /// Other problems under it, in the computer's order (`Changes requested by dana`).
+    #[serde(default)]
+    pub also: Vec<String>,
+}
+
+/// Where a pull request stands, by the computer's precedence: merged or closed, draft, conflicts,
+/// failing, changes requested, running, approved, waiting for review. One a newer computer names
+/// that this doesn't know draws nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PullState {
+    Draft,
+    Running,
+    WaitingReview,
+    ChangesRequested,
+    Approved,
+    Failing,
+    Conflicts,
+    Merged,
+    Closed,
+    #[serde(other)]
+    Unknown,
+}
+
+impl PullState {
+    /// The word the computer says it by (and tests name it by).
+    pub fn wire(self) -> &'static str {
+        match self {
+            PullState::Draft => "draft",
+            PullState::Running => "running",
+            PullState::WaitingReview => "waiting-review",
+            PullState::ChangesRequested => "changes-requested",
+            PullState::Approved => "approved",
+            PullState::Failing => "failing",
+            PullState::Conflicts => "conflicts",
+            PullState::Merged => "merged",
+            PullState::Closed => "closed",
+            PullState::Unknown => "unknown",
+        }
+    }
 }
 
 /// Where a session or project from the setup's list runs, when it isn't this computer, and how
