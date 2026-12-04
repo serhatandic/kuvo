@@ -155,6 +155,51 @@ impl Drop for OwnedLock {
     }
 }
 
+/// Remove the unfinished claims a killed claimer left beside an owned lock (`<name>.pending-*`):
+/// only those whose every owner marker names a process that's gone. Returns how many went.
+pub fn sweep_abandoned_claims(path: &Path) -> io::Result<usize> {
+    let parent = files::parent(path)?;
+    let mut prefix = path
+        .file_name()
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .to_os_string();
+    prefix.push(".pending-");
+    let prefix = prefix.to_string_lossy().into_owned();
+    let mut removed = 0;
+    for name in files::list_checked(parent)? {
+        if !name.to_str().is_some_and(|name| name.starts_with(&prefix)) {
+            continue;
+        }
+        let claim = parent.join(&name);
+        if !fs::symlink_metadata(&claim).is_ok_and(|meta| meta.is_dir()) {
+            continue;
+        }
+        // (A claim its live claimer has just finished or dropped is gone by now: nothing to do.)
+        let markers = match fs::read_dir(&claim) {
+            Ok(entries) => entries
+                .filter_map(|entry| entry.ok().map(|entry| entry.file_name()))
+                .collect::<Vec<_>>(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let owners: Vec<_> = markers
+            .iter()
+            .filter_map(|marker| marker.to_str().and_then(owner_pid))
+            .collect();
+        // (A claim still being written has no marker yet: it isn't one to judge.)
+        if owners.is_empty()
+            || owners
+                .iter()
+                .any(|pid| !matches!(ProcessIdentity::read(*pid), Ok(None)))
+        {
+            continue;
+        }
+        files::remove_tree_synced(&claim)?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
 /// Kernel-held lock for Rust-only writers. The lock file remains after release.
 pub fn try_file_lock(path: &Path) -> io::Result<File> {
     let file = open_lock(path)?;

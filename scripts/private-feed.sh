@@ -356,7 +356,6 @@ process.stdout.write(version);
 
     # Publish the files before the two feed manifests that name them.
     release="$APP/Contents/Resources/box-release"
-    cp "$release/boxes.json" "$FEED_DIR/boxes.json.new"
     cp "$work/$DMG" "$FEED_DIR/$DMG.partial" && mv "$FEED_DIR/$DMG.partial" "$FEED_DIR/$DMG"
     # (Every pack the release carries: a Rust release's targets' and its TypeScript bridge's too,
     # at the addresses its boxes.json names, beside it.)
@@ -364,10 +363,13 @@ process.stdout.write(version);
         name=$(basename "$pack")
         cp "$pack" "$FEED_DIR/$name.partial" && mv "$FEED_DIR/$name.partial" "$FEED_DIR/$name"
     done
+    BOX_KEY="$(box_key)" || die "the box release signing key couldn't be read."
+    KUVO_BOX_SIGNING_KEY="$BOX_KEY" "$NODE" scripts/sign-box.mjs --schedule "$release/boxes.json" >"$FEED_DIR/boxes.json.new"
+    BOX_KEY=""
     mv "$FEED_DIR/boxes.json.new" "$FEED_DIR/boxes.json"
     # (Its manifest, kept beside the feed while the build is in it: every pack it names stays.)
     mkdir -p "$ROOT/builds"
-    cp "$release/boxes.json" "$ROOT/builds/$VERSION.json"
+    cp "$FEED_DIR/boxes.json" "$ROOT/builds/$VERSION.json"
     mv "$work/appcast.xml" "$FEED_DIR/appcast.xml.new" && mv "$FEED_DIR/appcast.xml.new" "$FEED_DIR/appcast.xml"
 
     prune
@@ -485,8 +487,8 @@ EOF
         for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm; do
             mkdir -p "$prepared/programs/rust-program-$target"
             case "$target" in
-                *-windows-*) for name in kuvo-box.exe kuvo-starter.exe libunwind.dll; do printf 'stand-in %s %s\n' "$name" "$stamp" >"$prepared/programs/rust-program-$target/$name"; done ;;
-                *) cp "$test_dir/stand-in/kuvo-box" "$prepared/programs/rust-program-$target/kuvo-box" ;;
+                *-windows-*) for name in kuvo-box.exe kuvo-keeper.exe kuvo-starter.exe libunwind.dll; do printf 'stand-in %s %s\n' "$name" "$stamp" >"$prepared/programs/rust-program-$target/$name"; done ;;
+                *) for name in kuvo-box kuvo-keeper; do cp "$test_dir/stand-in/kuvo-box" "$prepared/programs/rust-program-$target/$name"; done ;;
             esac
         done
         mkdir "$prepared/bridge"
@@ -515,6 +517,7 @@ const key = crypto.createPublicKey({ key: Buffer.concat([
 assert.ok(crypto.verify(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), key, Buffer.from(envelope.signature, "base64")));
 assert.equal(manifest.version, version);
 assert.equal(manifest.spreads, true);
+assert.equal(Date.parse(manifest.switchAt) - Date.parse(manifest.released), 15 * 60_000);
 assert.equal(manifest.pack.url, `${base}/box-${version}.tar.gz`);
 assert.equal(manifest.pack.sha256, crypto.createHash("sha256").update(fs.readFileSync(packFile)).digest("hex"));
 // The Rust release built from the version's folders: every target's pack and the bridge's, served

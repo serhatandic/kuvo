@@ -138,39 +138,46 @@ impl Worker {
 
     /// Stop the resident: to make way for the next one (`next`: a release switch or a rollback; it
     /// hands its coding agents over) or for good (turned off or paused; they stop with it).
+    ///
+    /// It is asked first, then after `STOP_GRACE` killed with its process group (on Windows, its
+    /// job), however hung it is. Holders and recoverable workers run in sessions of their own and
+    /// keep running for the next resident.
     pub async fn stop(mut self, run: &Path, next: bool) -> io::Result<()> {
-        const GRACE: Duration = Duration::from_secs(5);
         let request = run.join("keeper-stop");
-        if next {
-            announce_next(run, self.identity())?;
+        // Asking is best-effort: a full disk or a damaged run folder must not keep a hung
+        // resident running. A kept resident still hands its agents over when stopped from outside.
+        if next && let Err(error) = announce_next(run, self.identity()) {
+            eprintln!("Naming the resident that makes way: {error}");
         }
         // (Read on every system as the resident stops; a Windows one also waits for it.)
-        files::write_secret(
+        if let Err(error) = files::write_secret(
             &request,
             &serde_json::to_vec(&StopRequest {
                 identity: self.identity().clone(),
                 // COMPAT(0.8.0 residents): they read whether another comes after them here.
                 next: Some(next),
             })?,
-        )?;
+        ) {
+            eprintln!("Asking the resident to stop: {error}");
+        }
         #[cfg(windows)]
         if let Ok(endpoint) = stop_endpoint(run) {
             // A connection is only a wake-up; the resident still verifies the durable identity.
             let _ = endpoint.connect().await;
         }
         let result = tokio::task::spawn_blocking(move || match &mut self.process {
-            Process::Child(child) => child.stop(GRACE, |_| {}).map(|_| ()),
+            Process::Child(child) => child.stop(STOP_GRACE, |_| {}).map(|_| ()),
             Process::Adopted(process) => {
                 #[cfg(windows)]
                 {
-                    let until = std::time::Instant::now() + GRACE;
+                    let until = std::time::Instant::now() + STOP_GRACE;
                     while process.identity().state() == ProcessState::Live
                         && std::time::Instant::now() < until
                     {
                         std::thread::sleep(Duration::from_millis(100));
                     }
                 }
-                process.stop(GRACE)
+                process.stop_group(STOP_GRACE)
             }
         })
         .await
@@ -178,6 +185,12 @@ impl Worker {
         result.and_then(|()| files::remove_file_synced(&request))
     }
 }
+
+/// How long a resident has to stop by itself before it's killed. A healthy one stops within a few
+/// seconds: it gives open connections 1.5 s and lets go of its holders without waiting on them.
+/// Ten seconds leaves a busy disk room for its last writes, while a hung one delays the switch by
+/// at most this, well inside the two-minute trial that follows.
+pub(crate) const STOP_GRACE: Duration = Duration::from_secs(10);
 
 /// What a keeper asks of the resident it stops: the resident it names, and whether another comes
 /// after it. (A keeper from before this said only the first, and only on Windows.)
@@ -231,6 +244,30 @@ pub fn next_resident_coming(home: &Path) -> bool {
         && ["off", "paused", "stopped"]
             .iter()
             .all(|marker| !run.join(marker).exists())
+}
+
+/// Settle what a resident killed mid-stop, or a keeper killed mid-switch, left in `run`. The next
+/// resident calls this as it starts, holding the resident lock and the home's epoch:
+/// - a stop request or a handover naming a process that's gone is dropped;
+/// - an unfinished claim of the resident lock, by a process that's gone, is removed;
+/// - store drafts no write has finished for a minute are removed (never published: nothing is
+///   lost).
+///
+/// Journals need nothing more: each keeps only complete lines, and its next append or read drops
+/// a last line cut short. Release selection and trials are the keeper's own to finish.
+pub fn recover_abandoned(home: &Path) -> io::Result<()> {
+    let run = home.join("run");
+    for name in ["keeper-stop", NEXT_RESIDENT] {
+        let path = run.join(name);
+        let named = files::read(&path)?
+            .and_then(|bytes| serde_json::from_slice::<ProcessIdentity>(&bytes).ok());
+        if named.is_some_and(|named| named.state() == ProcessState::Stale) {
+            files::remove_file_synced(&path)?;
+        }
+    }
+    kuvo_store::locks::sweep_abandoned_claims(&run.join(".client-owner"))?;
+    files::sweep_drafts(&run, Duration::from_secs(60))?;
+    Ok(())
 }
 
 /// Forget a signal naming this resident once it has stopped by it.
@@ -388,6 +425,62 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), waiting)
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn a_new_resident_settles_what_a_killed_one_left_and_nothing_live() {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        fs::create_dir_all(&run).unwrap();
+        let this = ProcessIdentity::read(std::process::id()).unwrap().unwrap();
+        let killed = ProcessIdentity {
+            start_identity: "killed".into(),
+            ..this.clone()
+        };
+        // The stop request to a resident killed through it; a handover naming a live one.
+        let mut request = serde_json::to_value(&killed).unwrap();
+        request["next"] = true.into();
+        fs::write(run.join("keeper-stop"), request.to_string()).unwrap();
+        announce_next(&run, &this).unwrap();
+        // A resident-lock claim its killed claimer never finished, and one under way here.
+        let mut gone = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let gone_pid = gone.id();
+        gone.wait().unwrap();
+        let abandoned = run.join(".client-owner.pending-killed");
+        fs::create_dir(&abandoned).unwrap();
+        fs::write(abandoned.join(format!("owner-{gone_pid}-0123456789abcdef")), "").unwrap();
+        let under_way = run.join(".client-owner.pending-live");
+        fs::create_dir(&under_way).unwrap();
+        fs::write(
+            under_way.join(format!("owner-{}-0123456789abcdef", std::process::id())),
+            "",
+        )
+        .unwrap();
+        // A draft a killed write left two minutes ago, and one being written now.
+        let old = run.join(".kuvo-write-killed");
+        fs::write(&old, "half").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+            .unwrap();
+        fs::write(run.join(".kuvo-write-now"), "being written").unwrap();
+
+        recover_abandoned(home.path()).unwrap();
+        assert!(!run.join("keeper-stop").exists());
+        assert!(run.join(NEXT_RESIDENT).exists(), "a live resident's handover stays");
+        assert!(!abandoned.exists());
+        assert!(under_way.exists(), "a live claimer's claim stays");
+        assert!(!old.exists());
+        assert!(run.join(".kuvo-write-now").exists());
+        // Nothing left to settle: a second pass changes nothing.
+        recover_abandoned(home.path()).unwrap();
+        assert!(under_way.exists());
     }
 
     #[test]

@@ -34,7 +34,7 @@ pub struct Resident {
     http: TcpListener,
     ssh: ssh::Listener,
     run: PathBuf,
-    _owner: OwnedLock,
+    owner: Option<OwnedLock>,
 }
 
 impl Resident {
@@ -94,7 +94,7 @@ impl Resident {
             http,
             ssh,
             run,
-            _owner: owner,
+            owner: Some(owner),
         };
         // The publishing task owns the guard even if the async caller cancels.
         tokio::task::spawn_blocking(move || {
@@ -106,6 +106,8 @@ impl Resident {
     }
 
     fn publish(&self) -> io::Result<()> {
+        // Holding the resident lock, fence any earlier resident before clients can reach this one.
+        kuvo_store::fence::claim(&self.run, &self.record.generation.to_string())?;
         let record = serde_json::to_vec(&self.record)?;
         let pid = self.record.pid.to_string();
         files::write_atomic(&self.run.join("link.pid"), pid.as_bytes())?;
@@ -114,6 +116,13 @@ impl Resident {
 
     pub fn record(&self) -> &ServeRecord {
         &self.record
+    }
+
+    /// Hold the home's resident lock past `serve`, until this resident's stop is written (its
+    /// agents handed over, its lists kept): no next resident starts, and fences it, before then.
+    /// Its discovery record still goes as soon as `serve` ends.
+    pub fn keep_lock(&mut self) -> Option<OwnedLock> {
+        self.owner.take()
     }
 
     pub async fn serve(

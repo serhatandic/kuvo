@@ -322,7 +322,10 @@ impl<'a> Command<'a> {
             )),
             [Some("keep"), Some("pause")] => home(H::Keep(kuvo_keeper::Command::Pause)),
             [Some("keep"), Some("off")] => home(H::Keep(kuvo_keeper::Command::Off)),
+            [Some("keep"), Some("rescue")] => home(H::Keep(kuvo_keeper::Command::Rescue)),
+            [Some("keep"), Some("updates")] => home(H::Keep(kuvo_keeper::Command::Updates)),
             [Some("keep"), Some("handover")] => home(H::Keep(kuvo_keeper::Command::Handover)),
+            [Some("keep"), Some("probe")] => home(H::Keep(kuvo_keeper::Command::Probe)),
             [Some("resident-info"), Some(pid)] => {
                 home(H::ResidentInfo(pid.parse().map_err(plain)?))
             }
@@ -513,6 +516,8 @@ mod tests {
             ),
             ("keep", "AtHome(Keep(Run))"),
             ("keep handover", "AtHome(Keep(Handover))"),
+            ("keep probe", "AtHome(Keep(Probe))"),
+            ("keep updates", "AtHome(Keep(Updates))"),
             ("keep pause", "AtHome(Keep(Pause))"),
             ("keep off", "AtHome(Keep(Off))"),
             ("hold --a b", r#"Hold(["--a", "b"])"#),

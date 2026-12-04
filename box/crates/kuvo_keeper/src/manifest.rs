@@ -79,7 +79,8 @@ struct Manifest {
     #[serde(default)]
     engine: String,
     spreads: Option<Value>,
-    released: Option<Value>,
+    #[serde(rename = "switchAt")]
+    switch_at: Option<String>,
     launch: Option<Value>,
     bridge: Option<String>,
     pack: Pack,
@@ -167,7 +168,18 @@ impl SignedRelease {
             return Err(invalid());
         }
         let manifest: Manifest = serde_json::from_value(value).map_err(|_| invalid())?;
-        if manifest.kuvo != "box/1" || (manifest.launch.as_ref().and_then(Value::as_str) != Some("rust") && !valid_engine(&manifest.engine)) || (!manifest.engine.is_empty() && !valid_engine(&manifest.engine)) {
+        if manifest.kuvo != "box/1"
+            || (manifest.launch.as_ref().and_then(Value::as_str) != Some("rust")
+                && !valid_engine(&manifest.engine))
+            || (!manifest.engine.is_empty() && !valid_engine(&manifest.engine))
+        {
+            return Err(invalid());
+        }
+        if manifest
+            .switch_at
+            .as_ref()
+            .is_some_and(|at| at.parse::<jiff::Timestamp>().is_err())
+        {
             return Err(invalid());
         }
         manifest.pack.validate()?;
@@ -202,8 +214,15 @@ impl SignedRelease {
         self.manifest.bridge.as_deref()
     }
 
-    pub(crate) fn released(&self) -> Option<jiff::Timestamp> {
-        self.manifest.released.as_ref()?.as_str()?.parse().ok()
+    /// Legacy signed media can still be verified for repair and installed identity,
+    /// but only a scheduled release is eligible for automatic activation.
+    pub fn switch_at(&self) -> Option<i64> {
+        self.manifest
+            .switch_at
+            .as_ref()?
+            .parse::<jiff::Timestamp>()
+            .ok()
+            .map(|at| at.as_millisecond())
     }
 
     pub fn pack_for(&self, target: &str) -> io::Result<&Pack> {

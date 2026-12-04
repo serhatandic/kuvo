@@ -48,10 +48,23 @@ pub async fn run(
         .then(|| kuvo_keeper::mac_helper::Renewal::observe(home))
         .flatten();
     let began = std::time::Instant::now();
-    let Some(resident) = Resident::bind_with_password(home, vault_launch.take_password()).await?
+    let Some(mut resident) =
+        Resident::bind_with_password(home, vault_launch.take_password()).await?
     else {
         return Ok(());
     };
+    // (Released as this returns, after every stop write below.)
+    let _home_lock = resident.keep_lock();
+    stop_when_replaced();
+    // The resident it replaced may have been killed mid-stop: what that one left is settled now,
+    // before anything here reads it.
+    let home_for_recovery = home.to_owned();
+    if let Err(error) =
+        tokio::task::spawn_blocking(move || kuvo_keeper::recover_abandoned(&home_for_recovery))
+            .await?
+    {
+        eprintln!("Settling what an earlier box left: {error}");
+    }
     let analytics = analytics::start(home);
     let mut steps = vec![("home", std::time::Instant::now())];
     let generation = resident.record().generation;
@@ -1419,6 +1432,30 @@ pub async fn run(
     drop(setup);
     result?;
     Ok(())
+}
+
+/// A resident another has replaced (one still running after its lock was lost) stops at once,
+/// without the writes of an ordinary stop. Its store writes are already refused; this ends the
+/// rest of it too.
+fn stop_when_replaced() {
+    let Some(epoch) = kuvo_store::fence::claimed_path() else {
+        return;
+    };
+    tokio::spawn(async move {
+        let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+        files.set_files(vec![epoch]);
+        loop {
+            if kuvo_store::fence::superseded() {
+                eprintln!("kuvo-box: a newer box took over this computer; this one stops.");
+                std::process::exit(0);
+            }
+            // (The watch is the prompt way; the poll covers a file system that can't be watched.)
+            tokio::select! {
+                () = files.changed() => {},
+                () = tokio::time::sleep(std::time::Duration::from_secs(5)) => {},
+            }
+        }
+    });
 }
 
 /// Once on a computer, before anything lists projects: the projects sessions' starts once added
