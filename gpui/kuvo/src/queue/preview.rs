@@ -6,6 +6,7 @@ use kuvo_box::{BoxClient, work_queue::{Item, QueueSaid, Whole}};
 use kuvo_ui::{
     ActiveTheme, StyledType, TextRow, TypeSize,
     menu::{HoverPopover, card_frame},
+    selection::ItemPart,
     theme::{MEDIUM, radius, space},
 };
 
@@ -77,30 +78,41 @@ impl Reference {
         self.hover_popover((id, "hover"), chip, false)
     }
 
-    /// Its chip where it's named in a message's text, `size` as its label was laid out there: the
-    /// label's glyphs are the text's (its number, its title), drawn over this; this is the chip's
-    /// face (its fill, edge and status mark), its hover card and its click.
-    pub fn inline_chip(&self, size: gpui::Size<Pixels>, open: Rc<dyn Fn(&mut Window, &mut App)>, cx: &App) -> AnyElement {
+    /// Its chip where it's named in a message's text, `size` as its label's `part` was laid out
+    /// there: the label's glyphs are the text's (its number, its title), drawn over this; this is
+    /// the chip's face (its fill, edge and, on its first line, status mark), its hover card and its
+    /// click. A label that wraps is a box on each line, open where the line broke.
+    pub fn inline_chip(&self, size: gpui::Size<Pixels>, part: ItemPart, open: Rc<dyn Fn(&mut Window, &mut App)>, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
         let number = self.item.number;
         let id = ElementId::from(("inline-item", number.unwrap_or_default() as usize));
-        let mark = div().flex_none().child(status_mark(&self.item.status, cx));
-        #[cfg(feature = "shots")]
-        let mark = match number {
-            Some(number) => ShotHoverPoint::capture(ShotHoverTarget::Reference(number), mark),
-            None => mark,
-        };
+        let mark = part.first.then(|| {
+            let mark = div().flex_none().child(status_mark(&self.item.status, cx));
+            #[cfg(feature = "shots")]
+            let mark = match number {
+                Some(number) => ShotHoverPoint::capture(ShotHoverTarget::Reference(number), mark),
+                None => mark,
+            };
+            mark
+        });
+        let index = part.index;
         let face = div()
             .id(id.clone())
-            .debug_selector(move || number.map_or_else(|| "item-chip".into(), |number| format!("item-chip-{number}")))
+            .debug_selector(move || match (number, index) {
+                (None, _) => "item-chip".into(),
+                (Some(number), 0) => format!("item-chip-{number}"),
+                (Some(number), index) => format!("item-chip-{number}-line-{index}"),
+            })
             .w(size.width)
             .h(size.height)
             .flex()
             .items_center()
             .pl(px(2.))
-            .rounded(radius::SMALL)
             .bg(c.sunken)
-            .border_1()
+            .border_t_1()
+            .border_b_1()
+            .when(part.first, |d| d.border_l_1().rounded_l(radius::SMALL))
+            .when(part.last, |d| d.border_r_1().rounded_r(radius::SMALL))
             .border_color(c.border)
             .cursor_pointer()
             .hover(|d| d.bg(c.hover))
@@ -108,7 +120,7 @@ impl Reference {
                 cx.stop_propagation();
                 open(window, cx);
             })
-            .child(mark);
+            .children(mark);
         self.hover_popover((id, "hover"), face, false)
     }
 

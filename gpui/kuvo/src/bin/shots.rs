@@ -518,6 +518,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "text-overflow", width: 1080., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(text_overflow_open) },
     Screen { slug: "work-item-hover", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "reply-items", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(hover_reply) },
+    // (#5528) A window so narrow an item's chip is wider than the line: a box on each line it's on.
+    Screen { slug: "reply-items-narrow", width: 400., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // The same, the pointer on the chip in its words: the item's hover card.
     Screen { slug: "reply-items-hover", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "agent-letters", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(agent_letters) },
@@ -5151,7 +5153,7 @@ fn main() -> anyhow::Result<()> {
                 ] }));
                 stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "msg_q_end", "time": { "created": NOW - 44_000. }, "outcome": "succeeded" }));
             }
-            if screen.slug == "reply-items" || screen.slug == "reply-items-hover" {
+            if matches!(screen.slug, "reply-items" | "reply-items-hover" | "reply-items-narrow") {
                 stage_reply_items(&stand_in);
             }
             // A send the agent got wrong (refused, nothing sent), then its retry that went (#5050).
