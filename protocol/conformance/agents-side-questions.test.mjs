@@ -85,13 +85,11 @@ test("a side question and its follow-up use the transcript and attachments, apar
   } finally { await codex.close(); }
 });
 
-test("a pending side answer resumes once, and Custom Auto uses the first available listed model", {skip,timeout:120000},async()=>{
-  const codex=await scriptedCodex();const session="ses_sideAuto", old="btw_waiting";
+test("a pending side answer resumes once and refuses an unrelated maker", {skip,timeout:120000},async()=>{
+  const codex=await scriptedCodex();const session="ses_sidePending", old="btw_waiting";
   const ask=(method, suffix, body)=>request(codex.listener,method,`kuvo/agents/api/kuvo/btw/${session}${suffix}`,body,headers,45000);
   try{
-    codex.seed(session);const header=path.join(codex.home,"agents/sessions",session,"session.json");
-    write(header,JSON.stringify({...readJSON(header),model:{providerID:"auto",id:"myList"}}));
-    write(path.join(codex.home,"agents/auto.json"),JSON.stringify({lists:[{id:"myList",name:"Answers",entries:[{providerID:provider,modelID:"gpt-held"},{providerID:provider,modelID:"gpt-test"}]}],limits:[{key:provider+"/gpt-held",until:Date.now()+3600000,scope:"model",known:true}]}));
+    codex.seed(session);
     write(path.join(codex.home,"agents/sessions",session,"messages.json"),JSON.stringify([{type:"user",id:"msg_saved",time:{created:1},text:"Tell me about the lexer."},{type:"idle",id:"msg_idle",time:{created:2},outcome:"succeeded"}]));
     write(path.join(codex.home,"agents/side-questions.json"),JSON.stringify([{id:old,session,thread:old,question:"Waiting before restart?",state:"answering",asked:1},{id:"btw_orphan",session:"ses_missing",question:"Orphan",state:"answered",answer:"Gone",asked:1,answered:2}]));
     codex.script("<question>\nWaiting before restart?\n</question>",[{until:"answer-waiting"},["item/completed",{item:{type:"agentMessage",id:"resumed",text:"Resumed answer."}}]]);

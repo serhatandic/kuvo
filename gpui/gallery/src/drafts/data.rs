@@ -250,7 +250,7 @@ pub const WORK_NEAR_LIMIT: Account = Account {
 /// Settings' sections, in their groups, as the Mac's.
 pub const SETTINGS: &[(&str, &[&str])] = &[
     ("Application", &["General", "Appearance", "Notifications", "Keyboard Shortcuts", "Phone"]),
-    ("Models & Providers", &["Accounts", "Custom Auto", "Usage"]),
+    ("Models & Providers", &["Accounts", "Usage"]),
     ("Agents & Tools", &["Agents", "Permissions", "Commands", "Skills", "Integrations", "Vault", "MCP Servers", "Engine"]),
     ("Projects", &["Git", "Worktrees", "Machines"]),
     ("Side Panel", &["Panel", "Browser"]),

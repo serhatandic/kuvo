@@ -25,7 +25,7 @@ struct Rewind {
     selected: Option<String>,
 }
 
-/// A prompt's native ID normally equals its Kuvo ID. Custom Auto attempts
+/// A prompt's native ID normally equals its Kuvo ID. Older automatic selections
 /// need distinct native IDs, so keep their mapping before sending them.
 pub(super) fn remember_attempt(state: &mut VendorState, prompt: &str, native: &str) {
     let attempts = state.entry(ATTEMPTS).or_insert_with(|| json!({}));
@@ -47,7 +47,7 @@ pub(super) fn planned(mut state: VendorState, removed: &[Value]) -> Option<Vendo
         return None;
     }
     // Only the first removed user message is an exact boundary. A later
-    // match could leave an earlier (legacy Auto or model-switch) turn behind.
+    // match could leave an earlier (older automatic or model-switch) turn behind.
     let row = removed.first()?;
     if !matches!(row["type"].as_str(), Some("user" | "synthetic")) {
         return None;
@@ -119,7 +119,7 @@ pub(super) async fn apply(
             }
         }
         if plan.selected.is_none() {
-            // A missing boundary (e.g. a legacy Auto turn that didn't save its
+            // A missing boundary (e.g. a older automatic turn that didn't save its
             // native prompt ID) cannot safely be resumed. Use portable history.
             // Also clear the resident's handover cursor now, before the new
             // session can be saved. A crash before its first prompt must not

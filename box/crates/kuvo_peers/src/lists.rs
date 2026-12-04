@@ -711,7 +711,7 @@ impl View {
     }
 
     /// The confirmed sign-in fact from every accepted computer. Older peers may only
-    /// have a model catalog; a Custom Auto list or a free model alone is not a sign-in.
+    /// have a model catalog; a free model alone is not a sign-in.
     pub fn agent_signed_in(&self, now: Millis) -> bool {
         self.all_origins(now, &self.local_lists).any(|(lists, _)| {
             lists.agent_signed_in.unwrap_or_else(|| {

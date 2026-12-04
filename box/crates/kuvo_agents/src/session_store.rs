@@ -470,13 +470,13 @@ impl SessionStore {
 
     /// What a turn of `provider`'s agent opens the conversation with: its
     /// own slot of the saved state, beside the inbox and the other agents'.
-    /// On Custom Auto, the actual maker that wrote the last step holds the conversation.
+    /// Older automatic selections used the last actual maker.
     pub async fn holding_model(
         &self,
         id: &str,
         selected: Option<&Value>,
     ) -> io::Result<Option<Value>> {
-        if !selected.is_some_and(|model| model["providerID"] == crate::custom_auto::PROVIDER) {
+        if !selected.is_some_and(|model| model["providerID"] == "auto") {
             return Ok(selected.cloned());
         }
         let folder = self.folder(id).ok_or(ErrorKind::NotFound)?;
@@ -1021,10 +1021,8 @@ fn validate_agent(agent: &Map<String, Value>) -> Result<(), String> {
                 .map_err(|error| format!("inbox[{index}]: {error}"))?;
         }
     }
-    for field in ["inboxHeld", "autoHeld"] {
-        if agent.get(field).is_some_and(|value| !strings(value)) {
-            return Err(format!("{field} must be a list of IDs"));
-        }
+    if agent.get("inboxHeld").is_some_and(|value| !strings(value)) {
+        return Err("inboxHeld must be a list of IDs".into());
     }
     if agent
         .get("inboxInTurn")

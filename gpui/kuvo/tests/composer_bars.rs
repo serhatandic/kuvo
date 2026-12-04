@@ -426,7 +426,7 @@ fn bot_sessions_show_provider_icons_check_for_finished_and_fit_stop_all(cx: &mut
                 "session": "ses_grok", "title": "Check rate limits",
                 "folder": WEBSITE, "project": WEBSITE, "startedBy": "bot_mira",
                 "depth": 1, "state": "working", "started": NOW - 10_000., "tokens": 4_000,
-                "model": { "providerID": "auto", "id": "grok-4" }
+                "model": { "providerID": "grok-cli", "id": "grok-4" }
             }),
             json!({
                 "session": "ses_dark", "title": "Dark mode for settings",

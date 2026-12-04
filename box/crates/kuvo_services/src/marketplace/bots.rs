@@ -160,7 +160,7 @@ pub(crate) fn missing_apps(agent: &CatalogAgent, catalog: &CatalogStore, install
 }
 
 /// What adding `agent` offers here: the models the picker offers that a bot can start on (not a
-/// Custom Auto list, nor one retiring or kept out of its agent's picker), starting on its
+/// model retiring or kept out of its agent's picker), starting on its
 /// suggested one where it runs; the apps still to connect; and its routines, each off.
 pub(crate) async fn bot_options(agent: &CatalogAgent, bots: Option<&dyn AgentBots>, missing: Vec<Value>) -> Value {
     let wanted = json!({ "providerID": agent.suggested_model.provider_id, "id": agent.suggested_model.id });
@@ -170,7 +170,7 @@ pub(crate) async fn bot_options(agent: &CatalogAgent, bots: Option<&dyn AgentBot
     };
     let mut answer = offered.unwrap_or_else(|| json!({ "models": [], "providers": [], "starred": [], "known": { "engine": false, "agents": false } }));
     if let Some(models) = answer["models"].as_array_mut() {
-        models.retain(|model| model["providerID"] != "auto" && model["retiring"] != true && model["hidden"] != true);
+        models.retain(|model| model["retiring"] != true && model["hidden"] != true);
     }
     let routines: Vec<Value> = agent.routines.iter().map(|r| {
         let mut obj = serde_json::to_value(r).unwrap_or_default();

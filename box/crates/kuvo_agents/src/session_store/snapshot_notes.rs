@@ -779,7 +779,6 @@ mod tests {
             instructions: String::new(),
             permissions: PermissionMode::AskFirst,
             plan: false,
-            auto: false,
             start_cancel: Default::default(),
         };
         assert!(store.snapshot_start(id, &input.id, &project).await.unwrap());

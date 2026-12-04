@@ -564,14 +564,14 @@ test("settings lists sections and keeps the conversation threshold with its own 
   const record = await box.start().ready();
   const ask = box.connect(record);
   const features=(await ask("GET","kuvo/info")).json.features;
-  for (const feature of ["settings","settings.vault","auto.lists"]) assert.ok(features.includes(feature));
+  for (const feature of ["settings","settings.vault",...(rust?[]:["auto.lists"])]) assert.ok(features.includes(feature));
   const index = await ask("GET","kuvo/settings");
   assert.equal(index.status,200,index.text);
   // (Rust: the Activity Card its own section, MCP drawn in Marketplace rather than listed.)
-  assert.deepEqual(index.json.sections.map(s => s.id),["clock",...(rust?["instructions","activity"]:[]),"conversations","permissions","browser","computer","git","worktrees","storage","archived",...(rust?["new-sessions"]:[]),"agents","vault",...(rust?[]:["mcp"]),"custom-auto",...(rust?["advanced"]:[])]);
+  assert.deepEqual(index.json.sections.map(s => s.id),["clock",...(rust?["instructions","activity"]:[]),"conversations","permissions","browser","computer","git","worktrees","storage","archived",...(rust?["new-sessions"]:[]),"agents","vault",...(rust?[]:["mcp","custom-auto"]),...(rust?["advanced"]:[])]);
   if (rust) {
     // Each says the computer's tab it's drawn on; none for the setup's or what's drawn elsewhere.
-    assert.deepEqual(Object.fromEntries(index.json.sections.map(s=>[s.id,s.tab??null])),{clock:null,instructions:null,activity:null,conversations:"agents",permissions:"permissions",browser:"browser",computer:"overview",git:"projects",worktrees:"projects",storage:"storage",archived:null,"new-sessions":"agents",agents:"agents",vault:"vault","custom-auto":"agents",advanced:"advanced"});
+    assert.deepEqual(Object.fromEntries(index.json.sections.map(s=>[s.id,s.tab??null])),{clock:null,instructions:null,activity:null,conversations:"agents",permissions:"permissions",browser:"browser",computer:"overview",git:"projects",worktrees:"projects",storage:"storage",archived:null,"new-sessions":"agents",agents:"agents",vault:"vault",advanced:"advanced"});
   }
   const shown = await ask("GET","kuvo/settings/conversations");
   assert.equal(shown.status,200,shown.text);
@@ -984,70 +984,6 @@ test("Agents keeps independent custom records and refuses invalid or stale forms
   assert.equal(item(gone.json,original.id),undefined);
 });
 
-test("Custom Auto keeps list revisions, form checks, order and limits in its own file", async t => {
-  const {computer} = await bench(t);
-  const box=await computer("Model Lists");
-  box.engine.providers=[{id:"opencode"}];
-  box.engine.models=[{providerID:"opencode",id:"fast",name:"Fast",variants:[{id:"high"}]},
-    {providerID:"opencode",id:"small",name:"Small",variants:[]}];
-  box.engine.integrations=[{id:"opencode",name:"OpenCode Zen",connections:[]},{id:"lab",name:"Lab",connections:[],methods:[{type:"oauth",id:"login"}]}];
-  const {startClaudeBridge}=await import("./claude.mjs");
-  const bridge=await startClaudeBridge(boxBinary(),box.home,box.env,{engine:box.engine});
-  t.after(async()=>{await bridge?.stop()});
-  const ask=box.connect(await box.start().ready());
-  const root="kuvo/agents/api/kuvo/auto";
-  const answer=await ask("GET",root);
-  assert.equal(answer.status,200,answer.text);
-  const page=await ask("GET","kuvo/settings/custom-auto");
-  assert.equal(page.status,200,page.text);
-  // (Rust: one card, each list's row followed by its models' and its Add Model; TypeScript: lists of items.)
-  const listRows=page=>rust?allRows(page).filter(r=>r.id.startsWith("list-")):row(page,"lists").items;
-  const entryModels=(page,id)=>(rust?allRows(page).filter(r=>r.id.startsWith(`entry-${id}-`)):row(page,"models-"+id).items).map(r=>r.value.entry.modelID);
-  const lists=row(page.json,"lists");
-  const invalid=await perform(ask,"custom-auto",lists,"add",{name:42},undefined,true);
-  assert.equal(invalid.status,200,invalid.text);
-  assert.equal(invalid.json.ready,false);
-  const added=await perform(ask,"custom-auto",lists,"add",{name:"Features"});
-  assert.equal(added.status,200,added.text);
-  const list=listRows(added.json).find(r=>r.title==="Features");
-  assert.ok(list);
-  const edited=await perform(ask,"custom-auto",list,"edit",{name:"Build"});
-  assert.equal(edited.status,200,edited.text);
-  const stale=await perform(ask,"custom-auto",list,"edit",{name:"Old"});
-  assert.equal(stale.status,409,stale.text);
-  const moved=await perform(ask,"custom-auto",item(edited.json,list.id),"up");
-  assert.equal(moved.status,200,moved.text);
-  assert.equal(listRows(moved.json)[0].title,"Build");
-  const id=list.id.slice("list-".length);
-  const modelRow=row(moved.json,"models-"+id);
-  const wrong={model:JSON.stringify(["opencode","small"]),variant:"high"};
-  const checked=await perform(ask,"custom-auto",modelRow,"add-model",wrong,undefined,true);
-  assert.equal(checked.status,200,checked.text);
-  assert.equal(checked.json.ready,false);
-  const badModel=await perform(ask,"custom-auto",modelRow,"add-model",wrong);
-  assert.equal(badModel.status,400,badModel.text);
-  assert.deepEqual(badModel.json.fields,checked.json.fields);
-  const one=await perform(ask,"custom-auto",modelRow,"add-model",{model:JSON.stringify(["opencode","fast"]),variant:"high"});
-  assert.equal(one.status,200,one.text);
-  const two=await perform(ask,"custom-auto",row(one.json,"models-"+id),"add-model",{model:JSON.stringify(["opencode","small"]),variant:""});
-  assert.equal(two.status,200,two.text);
-  const reordered=await perform(ask,"custom-auto",item(two.json,"entry-"+id+"-1"),"up");
-  assert.equal(reordered.status,200,reordered.text);
-  assert.deepEqual(entryModels(reordered.json,id),["small","fast"]);
-  if (!boxBinary().typescript) {
-    const picker=await ask("GET","kuvo/models/offered");
-    assert.ok(!picker.json.models.some(model=>model.providerID==="auto"));
-  }
-  const direct=await ask("GET",root);
-  const revision=direct.json.data.lists.find(l=>l.id===id).revision;
-  assert.equal((await ask("PUT",root+"/"+id,{revision,entries:[{providerID:"lab",modelID:"private"}]})).status,200);
-  const unavailable=await ask("GET","kuvo/settings/custom-auto");
-  assert.equal(item(unavailable.json,"entry-"+id+"-0").notice.words,"Not signed in: Custom Auto passes it by");
-  const persisted=JSON.parse(readFileSync(path.join(box.home,"agents/auto.json"),"utf8"));
-  assert.equal(persisted.lists[0].name,"Build");
-  assert.equal((await ask("DELETE",root+"/limits")).status,200);
-});
-
 test("Vault Settings forms never return values and edits keep the empty secret unchanged", async t => {
   const {computer}=await bench(t);
   const box=await computer("Vault Settings");
@@ -1353,7 +1289,6 @@ test("Agents and MCP read the running engine's catalog rather than inventing una
     const catalogReads=()=>box.engine.asked.filter(r=>r.method==="GET"&&r.path==="/api/model").length;
     const initial=catalogReads();
     await ask("GET","kuvo/settings/agents");
-    await ask("GET","kuvo/settings/custom-auto");
     assert.equal(catalogReads(),initial,"the pages share the existing model catalog cache");
   }
 });
@@ -1468,7 +1403,7 @@ test("reading catalog-backed Settings pages does not start an absent OpenCode", 
   const engineRecord=path.join(box.home,"run/engine.json");
   rmSync(engineRecord);
   const ask=box.connect(await box.start().ready());
-  for (const section of ["agents","mcp","skills","custom-auto","computer"]) {
+  for (const section of ["agents","mcp","skills","computer"]) {
     const answer=await ask("GET","kuvo/settings/"+section);
     assert.equal(answer.status,200,answer.text);
   }
@@ -2798,69 +2733,6 @@ test("This Computer and the engine's pages read quickly while the engine doesn't
     assert.equal(answer.status,200,answer.text);
     assert.ok(Date.now()-started<3000,`${section} took ${Date.now()-started} ms`);
   }
-});
-
-test("Custom Auto's words, list moves only where they go, its last list kept, edits to a model's effort, and the page followed", async t => {
-  const {computer} = await bench(t);
-  const box=await computer("Model Words");
-  box.engine.providers=[{id:"opencode"}];
-  box.engine.models=[{providerID:"opencode",id:"fast",name:"Fast",variants:[{id:"high"}]},{providerID:"opencode",id:"other",name:"Other",variants:[{id:"low"}]}];
-  box.engine.integrations=[{id:"opencode",name:"OpenCode Zen",connections:[{}]}];
-  const {startClaudeBridge}=await import("./claude.mjs");
-  const bridge=await startClaudeBridge(boxBinary(),box.home,box.env,{engine:box.engine});
-  t.after(async()=>{await bridge?.stop()});
-  const record=await box.start().ready();
-  const ask=box.connect(record);
-  assert.equal((await ask("GET","kuvo/agents/api/kuvo/auto")).status,200);
-  const page=async()=>{const r=await ask("GET","kuvo/settings/custom-auto");assert.equal(r.status,200,r.text);return r.json;};
-  // (Rust: one card, each list's row followed by its models and its Add Model; TypeScript: lists of items.)
-  const listRows=page=>rust?allRows(page).filter(r=>r.id.startsWith("list-")):row(page,"lists").items;
-  let lists=row(await page(),"lists");
-  assert.equal((await perform(ask,"custom-auto",lists,"add",{name:"Features"})).status,200);
-  // (The list a computer starts with goes; the last one left stays.)
-  for (const each of listRows(await page()).filter(i=>i.title!=="Features"))
-    assert.equal((await perform(ask,"custom-auto",item(await page(),each.id),"remove")).status,200);
-  const only=listRows(await page())[0];
-  assert.equal(only.title,"Features");
-  if (rust) assert.equal(action(only,"remove"),undefined,"The last list has no Delete.");
-  else assert.equal((await perform(ask,"custom-auto",only,"remove")).status,403);
-  assert.equal(listRows(await page()).length,1);
-  lists=row(await page(),"lists");
-  const events=await openLine(record,"","kuvo/settings/custom-auto/events");
-  try {
-    const frames=events.frames();
-    await frames.next();
-    assert.equal((await perform(ask,"custom-auto",lists,"add",{name:"Bugs"})).status,200);
-    let next;
-    do { next=(await frames.next()).value; } while(!listRows(next).some(i=>i.title==="Bugs"));
-  } finally { events.close(); }
-  const shown=await page();
-  assert.equal(shown.title,"Custom Auto");
-  assert.equal(shown.groups[0].note,"A model at its limit is skipped until the limit resets; an account at its limit skips all its models.");
-  const [first,second]=listRows(shown);
-  assert.deepEqual(listRows(shown).map(i=>i.title),["Features","Bugs"]);
-  const firstId=first.id.slice("list-".length),secondId=second.id.slice("list-".length);
-  assert.equal(rust?second.line:row(shown,"models-"+secondId).empty,"Add the models to go through, in the order you want them. Pick this list in a session's model picker to use it.");
-  const name=action(row(shown,"lists"),"add").form.fields[0];
-  assert.deepEqual([name.title,name.line],["Name","Its name, as the model picker shows it"]);
-  assert.deepEqual(first.actions.map(a=>a.title),rust?["Rename…","Move Down","Delete List…"]:["Edit…","Move Down","Delete List"]);
-  assert.equal(second.actions.some(a=>a.id==="down"),false);
-  assert.equal(first.actions.some(a=>a.id==="up"),false);
-  const one=await perform(ask,"custom-auto",row(shown,"models-"+firstId),"add-model",{model:JSON.stringify(["opencode","fast"]),variant:"high"});
-  assert.equal(one.status,200,one.text);
-  const entry=item(one.json,`entry-${firstId}-0`);
-  assert.equal(entry.actions.some(a=>["up","down"].includes(a.id)),false);
-  assert.ok(!JSON.stringify(one.json).includes("Already first.")&&!JSON.stringify(one.json).includes("Already last."));
-  const form=action(entry,"edit-model").form;
-  const variant=form.fields.find(f=>f.id==="variant");
-  assert.deepEqual([form.fields.length,variant.kind,variant.value],[2,"text","high"]);
-  const values={model:JSON.stringify(["opencode","other"]),variant:"low"};
-  const checked=await ask("POST",`kuvo/settings/custom-auto/entry-${firstId}-0/edit-model/check`,{values});
-  assert.equal(checked.json.ready,true,checked.text);
-  assert.equal(checked.json.fields.find(f=>f.id==="variant").words,"Supported efforts: low. Leave empty for the default.");
-  assert.equal((await perform(ask,"custom-auto",entry,"edit-model",values)).status,200);
-  const kept=(await ask("GET","kuvo/agents/api/kuvo/auto")).json.data.lists.find(l=>l.id===firstId);
-  assert.deepEqual(kept.entries.map(e=>[e.providerID,e.modelID,e.variant]),[["opencode","other","low"]]);
 });
 
 test("a Settings change body is checked before anything is read or written", async t => {

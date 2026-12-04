@@ -824,7 +824,7 @@ pub(crate) fn session_mark(provider: &str) -> Option<(&'static str, &'static str
 }
 
 /// Infers a session mark's provider key from a model identifier when no explicit provider is known
-/// (for instance Auto-routed sessions or sessions whose model omits `providerID`).
+/// (for instance sessions with an unknown provider or whose model omits `providerID`).
 pub(crate) fn infer_provider_from_model_id(model_id: &str) -> Option<&'static str> {
     let trimmed = model_id.trim();
     if let Some((prefix, rest)) = trimmed.split_once('/') {
@@ -3855,13 +3855,13 @@ mod tests {
             Some(("grok", "marks/grok.svg")),
         );
 
-        // Model ID fallback covers Auto-routed or provider-less sessions.
+        // Model ID fallback covers unknown providers or provider-less sessions.
         assert_eq!(
-            resolve_session_provider(Some("auto"), Some("claude-opus-4-6"), None).as_deref(),
+            resolve_session_provider(Some("unknown"), Some("claude-opus-4-6"), None).as_deref(),
             Some("claude"),
         );
         assert_eq!(
-            resolve_session_provider(Some("auto"), Some("gpt-5.4"), None).as_deref(),
+            resolve_session_provider(Some("unknown"), Some("gpt-5.4"), None).as_deref(),
             Some("codex"),
         );
         assert_eq!(

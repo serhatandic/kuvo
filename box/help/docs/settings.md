@@ -19,7 +19,7 @@ This app's own, on this Mac:
 
 Each computer keeps its own. Pick the computer at the top of the sidebar.
 
-- **Models**: **Accounts**, **Models**, **Usage** and **Custom Auto**, your lists of models to go through in order when one reaches a usage limit.
+- **Models**: **Accounts**, **Models** and **Usage**.
 - **Agents & Tools**: **Permissions** (what agents may do without asking), **Conversations**, **Agents**, **Vault**, **MCP Servers** and **Skills**.
 - **Projects**: **Git** (branch names, commit and pull request instructions) and **Worktrees**.
 - **System**: **This Computer**, **Browser**, **Storage**, **Archived Sessions** and **Clock** (the time zone wake-ups go by).

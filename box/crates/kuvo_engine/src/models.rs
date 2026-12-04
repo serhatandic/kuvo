@@ -549,11 +549,10 @@ pub(crate) fn action(do_what: &str, label: &str, help: impl AsRef<str>) -> Value
 }
 
 pub(crate) fn agent_provider(provider: &str) -> bool {
-    provider == "auto"
-        || matches!(
-            provider.split('@').next(),
-            Some("claude-code" | "codex-cli" | "cursor" | "grok-cli" | "antigravity")
-        )
+    matches!(
+        provider.split('@').next(),
+        Some("claude-code" | "codex-cli" | "cursor" | "grok-cli" | "antigravity")
+    )
 }
 
 fn absolute_folder(text: &str) -> Option<PathBuf> {
@@ -728,7 +727,7 @@ impl Engine {
         if let Some(agents) = agents {
             models.extend(agents.models().filter_map(|model| {
                 let provider = model["providerID"].as_str()?;
-                if matches!(provider, "auto" | "opencode-agent") || model["hidden"] == true || model["retiring"] == true { return None; }
+                if provider == "opencode-agent" || model["hidden"] == true || model["retiring"] == true { return None; }
                 Some(SettingsModel {
                     provider: provider.to_owned(),
                     id: model["id"].as_str()?.to_owned(),
@@ -927,7 +926,7 @@ async fn offer(
             Some(row)
         })
         .collect::<Vec<_>>();
-    let wanted = query("provider")
+    let wanted = query("provider").filter(|provider| provider != "auto")
         .zip(query("model"))
         .map(|(provider, id)| ModelRef {
             provider,
@@ -1067,10 +1066,14 @@ pub(crate) async fn starting_here(
 
 pub(crate) async fn readiness(engine: &Engine, lease: Option<&Lease>, session: &Session) -> Option<Value> {
     let catalog = catalog_for(engine, lease, session.directory(), false).await?;
-    let model = session
+    let selected = session
         .extra
         .get("model")
-        .and_then(|model| serde_json::from_value(model.clone()).ok())
+        .and_then(|model| serde_json::from_value::<ModelRef>(model.clone()).ok());
+    // OpenCode's own default (also used by migrated model-list conversations) is
+    // an implicit selection, not a model id in the provider catalog.
+    let model = selected
+        .filter(|model| model.provider != "opencode-agent" || model.id != "default")
         .map(Some)
         .or(catalog.fallback.clone())?;
     named(engine, model.as_ref(), |names| catalog.readiness(model.clone(), names)).await

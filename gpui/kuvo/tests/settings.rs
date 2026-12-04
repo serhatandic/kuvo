@@ -1924,65 +1924,6 @@ mod live {
         }
     }
 
-    #[cfg(unix)]
-    #[gpui::test]
-    fn custom_auto_is_followed_alongside_the_first_section_of_the_agents_tab(cx: &mut TestAppContext) {
-        use live_events::Events;
-        use std::{io::Write, sync::mpsc, time::{Duration, Instant}};
-
-        cx.update(|cx| {
-            Theme::init(Appearance::Light, cx);
-            kuvo::bind_keys(cx);
-        });
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        let before = json!({ "id": "custom-auto", "title": "Custom Auto", "groups": [
-            { "id": "auto", "rows": [
-                { "id": "model", "title": "Fast", "kind": "actions", "revision": "a", "line": "At a usage limit" }
-            ]}
-        ]});
-        stand_in.add_settings_section(kuvo::stand_in::settings::custom_auto::section(), before.clone());
-        // New Sessions comes first on this tab, so Custom Auto must be followed as well.
-        let first = json!({ "id": "new-sessions", "title": "New Sessions", "groups": [] });
-        stand_in.add_settings_section(json!({"id":"new-sessions","title":"New Sessions","group":"Agents","icon":"bot","line":"","keywords":[]}), first.clone());
-        let (writers, streams) = mpsc::channel();
-        let client = BoxClient::new(Events { requests: RequestBox(stand_in.clone()), writers });
-        let (host, cx) = cx.add_window_view(|_, cx| {
-            let settings = cx.new(|cx| SettingsView::new(client, true, cx));
-            Host { settings }
-        });
-        cx.simulate_resize(size(px(1280.), px(1400.)));
-        host.update(cx, |host, cx| host.settings.update(cx, |settings, cx| {
-            settings.set_place("Agents", cx);
-            settings.shown(cx);
-        }));
-        cx.run_until_parked();
-        cx.executor().allow_parking();
-        let mut streams: std::collections::HashMap<_, _> = (0..2)
-            .map(|_| streams.recv_timeout(Duration::from_secs(5)).expect("both settings streams")).collect();
-        streams.get_mut("kuvo/settings/new-sessions/events").expect("the first section")
-            .write_all(format!("{}\n", first).as_bytes()).unwrap();
-        let auto = streams.get_mut("kuvo/settings/custom-auto/events").expect("Custom Auto is also followed");
-        auto.write_all(format!("{}\n", before).as_bytes()).unwrap();
-        let words = |cx: &mut VisualTestContext| host.read_with(cx, |host, cx| host.settings.read(cx).page_words());
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !words(cx).contains("At a usage limit") {
-            assert!(Instant::now() < deadline, "the first Custom Auto page should be drawn");
-            std::thread::yield_now();
-            cx.run_until_parked();
-        }
-        let mut after = before;
-        after["groups"][0]["rows"][0]["line"] = json!("Available now");
-        after["groups"][0]["rows"][0]["revision"] = json!("b");
-        auto.write_all(format!("{}\n", after).as_bytes()).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !words(cx).contains("Available now") {
-            assert!(Instant::now() < deadline, "the followed Auto page should refresh without leaving the Agents tab");
-            std::thread::yield_now();
-            cx.run_until_parked();
-        }
-        assert!(!words(cx).contains("At a usage limit"));
-    }
-
     /// Install in the app's own way, its answers coming in later: installed, the sign-in opens,
     /// from what the box says of the account after the install (before it, only Install was offered).
     #[gpui::test]
@@ -2794,22 +2735,6 @@ fn a_locked_vault_says_so_and_lists_nothing(cx: &mut TestAppContext) {
     assert!(view.read_with(cx, |view, _| view.page_rows()).is_empty());
 }
 
-
-#[gpui::test]
-fn custom_auto_descriptions_draw_ordered_lists_and_new_list_form(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.add_settings_section(kuvo::stand_in::settings::custom_auto::section(), kuvo::stand_in::settings::custom_auto::page());
-    let (workspace, cx) = open(cx, stand_in);
-    section(&workspace, cx, "custom-auto");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Agents"));
-    // One card (#5210): each list's name, its models, its Add Model; then New List.
-    for row in ["row-list-first", "row-entry-first-0", "row-models-first-add-model", "row-list-second", "row-models-second-add-model"] {
-        assert!(shown(cx, row), "{row}");
-    }
-    click(cx, "row-lists-new-list");
-    assert!(shown(cx, "settings-form"));
-    assert!(shown(cx, "settings-form-name-field"));
-}
 
 /// What the Activity Card shows is the same on all your computers: it's on Appearance, once, and
 /// not on a computer's Agents tab (#5210); a switch goes to the box.

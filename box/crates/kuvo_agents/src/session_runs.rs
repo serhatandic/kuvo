@@ -32,10 +32,7 @@ use tokio::{
     time::Instant,
 };
 
-mod auto;
-pub use auto::Checkpoint as AutoCheckpoint;
 mod line;
-pub(crate) use auto::{AutoRun, Next as AutoNext};
 mod update;
 
 pub use update::{HandedTurn, Handover, NoticeRequests, Update};
@@ -204,7 +201,6 @@ struct Conversation {
     step_seen_while_starting: bool,
     /// The turn an earlier resident left under way, being taken up here.
     recovered: Option<AdoptedTurn>,
-    auto_resume: Option<AutoCheckpoint>,
     /// A turn its agent began on its own, taken: it starts before what waits in line.
     own: Option<line::OwnStart>,
 }
@@ -229,7 +225,6 @@ const STOP_GRACE: Duration = Duration::from_secs(8);
 #[derive(Clone)]
 pub struct SessionRuns {
     agents: ResidentAgents,
-    home: PathBuf,
     stop_grace: Duration,
     asks: LiveAsks,
     store: SessionStore,
@@ -351,7 +346,6 @@ impl SessionRuns {
         tokio::spawn(service.run(requests, update));
         Self {
             agents,
-            home,
             stop_grace: STOP_GRACE,
             asks,
             store,
@@ -717,6 +711,11 @@ impl SessionRuns {
         header.directory().map(str::to_owned)
     }
 
+    /// Resolves an older automatic model selection without reading its obsolete settings.
+    pub async fn resolve_legacy_model(&self, session: &str) -> io::Result<Option<Value>> {
+        resolve_legacy_model(&self.store, &self.agents, session).await
+    }
+
     /// Puts the conversation on `model` from its next turn: one of an agent connected here.
     /// `None` when the conversation isn't here; otherwise the model it was on, when it changed.
     pub async fn select_model(
@@ -725,23 +724,10 @@ impl SessionRuns {
         model: Value,
         agents: &ResidentAgents,
     ) -> io::Result<Option<Option<Value>>> {
-        let connected = if model["providerID"] == crate::custom_auto::PROVIDER {
-            if !crate::custom_auto::Store::new(&self.home)
-                .has_models(model["id"].as_str().unwrap_or_default())
-                .await?
-            {
-                return Err(io::Error::new(
-                    ErrorKind::InvalidInput,
-                    crate::custom_auto::EMPTY,
-                ));
-            }
-            true
-        } else {
-            model["providerID"]
-                .as_str()
-                .and_then(Provider::of_model)
-                .is_some_and(|provider| agents.roster().find(&provider).is_some())
-        };
+        let connected = model["providerID"]
+            .as_str()
+            .and_then(Provider::of_model)
+            .is_some_and(|provider| agents.roster().find(&provider).is_some());
         self.store.select_model(session, model, connected).await
     }
 
@@ -1082,7 +1068,7 @@ impl Service {
                 let conversation = state.conversation(&session);
                 if closing || conversation.retired || !matches!(conversation.doing, Doing::Idle)
                     || conversation.checking || !conversation.handing.is_empty()
-                    || conversation.own.is_some() || conversation.auto_resume.is_some()
+                    || conversation.own.is_some()
                     || self.store.background().keeps_working(&session)
                 {
                     let _ = reply.send(Err(io::Error::new(ErrorKind::WouldBlock,
@@ -1246,11 +1232,8 @@ impl Service {
                     self.store
                         .check_edit_content(&session, &message, &input)
                         .await?;
-                    let header = self
-                        .store
-                        .read(&session)
-                        .await?
-                        .ok_or(ErrorKind::NotFound)?;
+                    let header = resolve_legacy_header(&self.store, &self.agents, &session)
+                        .await?.ok_or(ErrorKind::NotFound)?;
                     let directory = PathBuf::from(header.directory().ok_or(ErrorKind::NotFound)?);
                     let (turn, _) = crate::turn_setup::turn_setup(
                         &self.settings.home,
@@ -1259,27 +1242,15 @@ impl Service {
                         &input.id,
                         TurnKind::Prompt(input.prompt()),
                     )?;
-                    if turn.model.provider == "auto" {
-                        if !crate::custom_auto::Store::new(&self.settings.home)
-                            .has_models(&turn.model.id)
-                            .await?
-                        {
-                            return Err(io::Error::new(
-                                ErrorKind::InvalidInput,
-                                crate::custom_auto::EMPTY,
-                            ));
-                        }
-                    } else {
-                        let provider =
-                            Provider::of_model(&turn.model.provider).ok_or(ErrorKind::NotFound)?;
-                        if self.agents.roster().find(&provider).is_none()
-                            || self.signed_out(&turn.model.provider).await.is_some()
-                        {
-                            return Err(io::Error::new(
-                                ErrorKind::PermissionDenied,
-                                "The selected agent is not available.",
-                            ));
-                        }
+                    let provider =
+                        Provider::of_model(&turn.model.provider).ok_or(ErrorKind::NotFound)?;
+                    if self.agents.roster().find(&provider).is_none()
+                        || self.signed_out(&turn.model.provider).await.is_some()
+                    {
+                        return Err(io::Error::new(
+                            ErrorKind::PermissionDenied,
+                            "The selected agent is not available.",
+                        ));
                     }
                     Ok(Some(directory))
                 }
@@ -1427,6 +1398,7 @@ impl Service {
         policy: Policy,
         note: Option<crate::inbox::RowDetails>,
         shown: Option<Prompt>,
+        replay_from: u64,
     ) {
         state.disarm_idle(&session);
         let conversation = state.conversation(&session);
@@ -1437,7 +1409,6 @@ impl Service {
             id: input.id.clone(),
         };
         let remembered = self.asks.remembered(&session);
-        let auto_resume = state.conversation(&session).auto_resume.take();
         let service = self.clone();
         state.preparations.spawn(async move {
             let outcome = service
@@ -1448,7 +1419,7 @@ impl Service {
                     remembered,
                     note,
                     shown,
-                    auto_resume,
+                    replay_from,
                 )
                 .await;
             (session, outcome)
@@ -1573,7 +1544,6 @@ impl Service {
                     let conversation = state.conversation(&session);
                     conversation.continue_after_exit = false;
                     conversation.own = None;
-                    conversation.auto_resume = None;
                     self.agents.feed().emit_from(
                         "session.revert.committed",
                         serde_json::json!({"sessionID":session,"to":message}),
@@ -1632,23 +1602,6 @@ impl Service {
         session: &str,
         result: io::Result<Option<Outcome>>,
     ) {
-        // Custom Auto may have tried OpenCode and then another maker. A real open OpenCode
-        // thread, not merely the selection of Custom Auto, gets its shorter idle deadline.
-        let auto = state.conversation(session).doing.live()
-            .is_some_and(|live| live.turn.control().auto.is_some());
-        if auto && !state.conversation(session).opencode {
-            let roster = self.agents.roster();
-            for entry in roster.all().iter()
-                .filter(|entry| entry.account.kind == crate::accounts::AgentKind::OpenCode)
-            {
-                if entry.agent.open_sessions().await
-                    .is_ok_and(|sessions| sessions.iter().any(|id| id == session))
-                {
-                    state.conversation(session).opencode = true;
-                    break;
-                }
-            }
-        }
         let conversation = state.conversation(session);
         let live = conversation.doing.live().cloned();
         let stopped = matches!(conversation.doing, Doing::Stopping(_));
@@ -1884,12 +1837,12 @@ impl Service {
     async fn begin(
         &self,
         session: &str,
-        mut input: TurnInput,
+        input: TurnInput,
         mut policy: Policy,
         remembered: watch::Sender<Vec<Allowance>>,
         note: Option<crate::inbox::RowDetails>,
         shown: Option<Prompt>,
-        auto_resume: Option<AutoCheckpoint>,
+        replay_from: u64,
     ) -> io::Result<Live> {
         let _step = kuvo_telemetry::steps::step("kuvo_agents::session_runs::begin");
         let agent = if input.plan { "plan" } else { "build" };
@@ -1937,8 +1890,6 @@ impl Service {
                     directory.display()
                 ),
             ))
-        } else if input.model.provider == "auto" {
-            None
         } else if let Some(name) = self.signed_out(&input.model.provider).await {
             // (Each computer signs in on its own: the one it runs on is named.)
             let computer = std::env::var("KUVO_MACHINE_NAME")
@@ -1982,10 +1933,6 @@ impl Service {
             self.settings.home.join("agents"),
             self.settings.home.join("tmp"),
         ]);
-        let recovering_auto = auto_resume.is_some();
-        if recovering_auto {
-            kuvo_telemetry::origins::mark(session, kuvo_telemetry::catalog::StartedBy::Continuation);
-        }
         // (Its row as written: what's said delivered carries it.)
         let row = shown.as_ref().map_or(Value::Null, |shown| {
             let mut row = crate::turn_projection::user(shown);
@@ -1994,98 +1941,42 @@ impl Service {
             }
             row
         });
-        let (attempt, auto, notices) = if let Some(saved) = auto_resume {
-            input.auto = true;
-            let auto = AutoRun::resume(
-                self.clone(),
-                session.into(),
-                input.clone(),
-                policy.clone(),
-                remembered.clone(),
-                saved,
-            )
-            .await?;
-            let attempt = self
-                .make_attempt(session, input.clone(), policy, remembered)
-                .await?;
-            (attempt, Some(auto), vec![])
-        } else if input.model.provider == "auto" && matches!(input.kind, TurnKind::Prompt(_)) {
-            let mut auto = AutoRun::open(
-                self.clone(),
-                session.into(),
-                input.clone(),
-                policy,
-                remembered,
-            )
-            .await?;
-            match auto.first(&input.start_cancel).await {
-                AutoNext::Run(attempt, notices) => (attempt, Some(auto), notices),
-                AutoNext::End(result, notices) => {
-                    auto.complete().await;
-                    let mut writer = Projection::start(
+        let attempt = match self
+            .make_attempt(session, input.clone(), policy, remembered)
+            .await
+        {
+            Ok(attempt) => attempt,
+            Err(error) => {
+                if shown.is_some() || matches!(input.kind, TurnKind::Recover { .. }) {
+                    let recorded = record_failed_start(
                         self.store.clone(),
                         session.into(),
                         agent.into(),
                         &input,
                         shown.as_ref(),
                         note,
+                        &error,
+                        replay_from,
                     )
-                    .await?
-                    .telling(self.tell(session));
-                    writer = writer
-                        .with_snapshots(self.capture_snapshot(session, &input, &directory).await);
-                    for notice in notices {
-                        writer.notice(notice).await?;
+                    .await;
+                    // (One its agent began is in no line to leave as its start fails: it's
+                    // in its conversation now, and said so.)
+                    if recorded.is_ok() && matches!(input.kind, TurnKind::AgentStarted) {
+                        self.delivered(session, &input.id, row).await;
                     }
-                    writer.finish(result).await?;
-                    return Err(io::Error::other(
-                        "No model in the Custom Auto list can run now.",
-                    ));
                 }
+                return Err(error);
             }
-        } else {
-            if !matches!(input.kind, TurnKind::Recover { .. })
-                && input.model.provider != "auto"
-                && matches!(input.kind, TurnKind::Prompt(_))
-            {
-                self.store.keep_auto_held(session, None).await?;
-            }
-            let attempt = match self
-                .make_attempt(session, input.clone(), policy, remembered)
-                .await
-            {
-                Ok(attempt) => attempt,
-                Err(error) => {
-                    if shown.is_some() || matches!(input.kind, TurnKind::Recover { .. }) {
-                        let recorded = record_failed_start(
-                            self.store.clone(),
-                            session.into(),
-                            agent.into(),
-                            &input,
-                            shown.as_ref(),
-                            note,
-                            &error,
-                        )
-                        .await;
-                        // (One its agent began is in no line to leave as its start fails: it's
-                        // in its conversation now, and said so.)
-                        if recorded.is_ok() && matches!(input.kind, TurnKind::AgentStarted) {
-                            self.delivered(session, &input.id, row).await;
-                        }
-                    }
-                    return Err(error);
-                }
-            };
-            (attempt, None, vec![])
         };
         let input = &attempt.input;
-        let mut writer = Projection::start(
+        let writer = Projection::start_at(
             self.store.clone(),
             session.into(),
             agent.into(),
             &input,
             shown.as_ref(),
             note,
+            replay_from,
         )
         .await?
         .with_limits(self.limits.clone())
@@ -2108,16 +1999,6 @@ impl Service {
             }
             TurnKind::AgentStarted => self.delivered(session, &input.id, row.clone()).await,
             _ => {}
-        }
-        if auto.is_some() {
-            if recovering_auto {
-                writer.auto_recovered();
-            } else {
-                writer.auto();
-            }
-        }
-        for notice in notices {
-            writer.notice(notice).await?;
         }
         let mut writer = writer.with_snapshots(snapshots.clone());
         let id = input.id.clone();
@@ -2187,7 +2068,7 @@ impl Service {
             foreground,
             crate::turn_runtime::Moments::new(session),
             boundary,
-            auto,
+            replay_from,
         );
         Ok(Live {
             turn,
@@ -2197,6 +2078,114 @@ impl Service {
             compacting,
         })
     }
+}
+
+pub(crate) async fn resolve_legacy_model(
+    store: &SessionStore,
+    agents: &ResidentAgents,
+    session: &str,
+) -> io::Result<Option<Value>> {
+    Ok(resolve_legacy_header(store, agents, session)
+        .await?
+        .and_then(|header| header.shared_fields().get("model").cloned()))
+}
+
+/// Replace the old automatic selection with an ordinary model. Prefer the last maker
+/// that actually held the conversation, then another connected maker's default.
+async fn resolve_legacy_header(
+    store: &SessionStore,
+    agents: &ResidentAgents,
+    session: &str,
+) -> io::Result<Option<crate::session_store::SessionHeader>> {
+    let Some(header) = store.read(session).await? else {
+        return Ok(None);
+    };
+    let current = header.shared_fields().get("model").cloned();
+    if !current
+        .as_ref()
+        .is_some_and(|model| model["providerID"] == "auto")
+    {
+        return Ok(Some(header));
+    }
+    let last = store.holding_model(session, current.as_ref()).await?;
+    let previous = last
+        .as_ref()
+        .and_then(|m| m["providerID"].as_str())
+        .and_then(Provider::of_model);
+    let roster = agents.roster();
+    let catalog = roster.catalog(false).await;
+    let pick = |entry: &crate::catalog::CatalogEntry| {
+        let provider = entry.account.provider();
+        if !entry
+            .status
+            .as_ref()
+            .is_ok_and(|s| s.installed && s.signed_in)
+        {
+            return None;
+        }
+        if provider.kind == crate::accounts::AgentKind::OpenCode {
+            // Its models are kept by the engine, not in this catalog.
+            return None;
+        }
+        let models = &entry.models.as_ref()?.models;
+        let available = |m: &&crate::catalog::Model| !m.hidden && !m.retiring;
+        let id = models
+            .iter()
+            .filter(available)
+            .find(|m| m.id == "default" || m.aliases.iter().any(|a| a == "default"))
+            .or_else(|| models.iter().find(available))?
+            .id
+            .clone();
+        Some(serde_json::json!({"providerID":provider.to_string(),"id":id}))
+    };
+    let last_entry = catalog.iter().find(|entry| Some(entry.account.provider()) == previous);
+    let previous_engine = last_entry
+        .filter(|entry| entry.account.provider().kind == crate::accounts::AgentKind::OpenCode
+            && entry.status.as_ref().is_ok_and(|s| s.installed && s.signed_in))
+        .map(|_| {
+            last.as_ref().filter(|model| model["id"].as_str().is_some_and(|id| !id.is_empty()))
+                .cloned().unwrap_or_else(|| serde_json::json!({"providerID":"opencode-agent","id":"default"}))
+        });
+    let chosen = last_entry.and_then(pick)
+        .or(previous_engine)
+        .or_else(|| catalog.iter().find_map(pick))
+        // A temporarily unavailable catalog must not discard the actual model that
+        // already ran this conversation. It is still an ordinary model selection.
+        .or_else(|| {
+            last.filter(|model| {
+                model["providerID"]
+                    .as_str()
+                    .and_then(Provider::of_model)
+                    .is_some()
+                    && model["id"].as_str().is_some_and(|id| !id.is_empty())
+            })
+        })
+        .unwrap_or_else(|| serde_json::json!({"providerID":"opencode-agent","id":"default"}));
+    store
+        .change_header(session, move |fields| {
+            if !fields
+                .get("model")
+                .is_some_and(|m| m["providerID"] == "auto")
+            {
+                return;
+            }
+            let kind = chosen["providerID"].as_str().and_then(Provider::model_kind);
+            fields.insert("model".into(), chosen);
+            for key in ["context", "contextWindow", "contextModel"] {
+                fields.remove(key);
+            }
+            if let Some(kind) = kind {
+                if let Some(metadata) = fields
+                    .entry("metadata")
+                    .or_insert_with(|| serde_json::json!({}))
+                    .as_object_mut()
+                {
+                    metadata.insert("kuvoAgent".into(), kind.into());
+                }
+            }
+        })
+        .await?;
+    store.read(session).await
 }
 
 fn stopped() -> io::Error {

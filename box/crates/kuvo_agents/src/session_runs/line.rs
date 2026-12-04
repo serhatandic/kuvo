@@ -203,7 +203,7 @@ impl Service {
                     // walking their current stored ancestry rather than scanning every chat.
                     held.extend(state.conversations.iter().filter(|(_, c)|
                         !matches!(c.doing, Doing::Idle) || c.editing || c.recovered.is_some()
-                        || c.own.is_some() || c.checking || c.auto_resume.is_some()
+                        || c.own.is_some() || c.checking
                         || !c.handing.is_empty() || !c.child_inputs.is_empty())
                         .map(|(id, _)| id.clone()));
                     held.extend(self.store.background().work(false).into_keys());
@@ -447,6 +447,7 @@ impl Service {
             policy,
             Some(note),
             Some(shown),
+            0,
         );
         Some(())
     }
@@ -971,7 +972,7 @@ impl Service {
             let mut receipt = None;
             let mut handed = !cancelled.load(Ordering::SeqCst);
             if handed {
-                let native = live.turn.steer_receipt(&prompt, control.number).await;
+                let native = live.turn.steer_receipt(&prompt).await;
                 let unconfirmed = native.as_ref().is_none_or(|receipt| receipt.turn.is_empty());
                 let saved = SavedReceipt {
                     provider: control.model.provider.clone(),
@@ -1002,7 +1003,7 @@ impl Service {
             }
             let answer = if handed {
                 live.turn
-                    .steer(prompt, control.number)
+                    .steer(prompt)
                     .await
                     .unwrap_or_else(|_| {
                         // A transport error after handing off is not a refusal.
@@ -2027,9 +2028,13 @@ impl Service {
     }
 
     async fn start_from_line(&self, state: &mut State, session: &str, input: Input) {
-        let header = match self.store.read(session).await {
+        let header = match super::resolve_legacy_header(&self.store, &self.agents, session).await {
             Ok(Some(header)) => header,
-            _ => return,
+            Ok(None) => return,
+            Err(error) => {
+                eprintln!("Kuvo could not resolve the model for {session}: {error}");
+                return;
+            }
         };
         let Some(folder) = header.directory().map(PathBuf::from) else {
             return;
@@ -2073,6 +2078,7 @@ impl Service {
             policy,
             note,
             Some(shown),
+            0,
         );
     }
 
@@ -2124,6 +2130,7 @@ impl Service {
                 None,
                 None,
                 &error,
+                0,
             )
             .await
             .is_ok();
@@ -2132,7 +2139,7 @@ impl Service {
             }
             return;
         }
-        self.spawn_start(state, session.to_owned(), turn, policy, None, None);
+        self.spawn_start(state, session.to_owned(), turn, policy, None, None, 0);
     }
 
     /// As the resident starts: a turn an earlier one left unfinished (and

@@ -1802,7 +1802,7 @@ limits service's change notification rather than adding a poll. No client
 infers ChatGPT/SuperGrok from provider IDs. The work route asks only the catalog
 that owns a shown session, once per catalog and within the reference's five
 seconds, without starting an offline engine. Unknown providers keep the name
-supplied by that catalog; Custom Auto or unavailable catalogs add no account.
+supplied by that catalog; Unavailable catalogs add no account.
 
 The old reference's rich work handler supplies these account titles to its
 unmarked callers, although its desktop summary omitted them. Rust gives the
