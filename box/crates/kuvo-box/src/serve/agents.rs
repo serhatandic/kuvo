@@ -248,7 +248,6 @@ impl AgentModelSource for Models {
             let mut catalog = AgentCatalog {
                 accounts: Vec::new(),
                 models: Vec::new(),
-                auto: None,
                 unavailable: Vec::new(),
                 generations: BTreeMap::new(),
             };

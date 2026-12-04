@@ -85,7 +85,6 @@ impl CatalogCache {
                 | "provider.updated"
                 | "config.updated"
                 | "global.disposed"
-                | "kuvo.auto.updated"
                 | "kuvo.agent.account.changed"
         ) {
             self.invalidate(kind == "model.updated" && data["pickerRefresh"] == true);

@@ -536,8 +536,6 @@ impl AccountRows {
     async fn row(&self, entry: &Entry, fresh: bool) -> Value {
         let (account, maintained) =
             tokio::join!(entry.status(fresh), self.maintained_soon(entry, fresh));
-        let store = crate::custom_auto::Store::new(&self.0.home);
-        store.observe_sign_in(&entry.account.provider(), account.as_ref().ok().cloned(), false, self.feed()).await;
         let account = Account::from(account);
         let kind = entry.account.kind;
         let provider = entry.account.provider().to_string();

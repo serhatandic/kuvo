@@ -24,8 +24,6 @@ pub trait AgentModelSource: Send + Sync {
 pub struct AgentCatalog {
     pub accounts: Vec<ModelAccount>,
     pub models: Vec<AgentModel>,
-    /// Unknown while the runtime has not read the user's lists.
-    pub auto: Option<Vec<AutoModel>>,
     pub unavailable: Vec<String>,
     pub generations: BTreeMap<String, String>,
 }
@@ -54,12 +52,6 @@ pub struct AgentModel {
     pub hidden: bool,
     pub retiring: bool,
     pub provisional: bool,
-}
-
-pub struct AutoModel {
-    pub id: String,
-    pub name: String,
-    pub entry_count: usize,
 }
 
 #[derive(Serialize)]
@@ -102,20 +94,6 @@ impl AgentCatalog {
     }
 
     pub(crate) fn starting(&self, mut wanted: ModelRef) -> Option<ModelRef> {
-        if wanted.provider == "auto" {
-            let Some(auto) = &self.auto else {
-                return Some(wanted);
-            };
-            let list = auto
-                .iter()
-                .find(|list| list.id == wanted.id)
-                .or_else(|| auto.first())?;
-            return (list.entry_count > 0).then(|| ModelRef {
-                id: list.id.clone(),
-                variant: None,
-                ..wanted
-            });
-        }
         let account = self
             .account(&wanted.provider)
             .filter(|account| account.installed && account.signed_in)?;
@@ -137,40 +115,29 @@ impl AgentCatalog {
         (!self.complete(account) || self.unavailable.contains(&wanted.provider)).then_some(wanted)
     }
 
-    /// What a conversation on `model`, one of the coding agents' own (or a Custom Auto list), can
+    /// What a conversation on `model`, one of the coding agents' own, can
     /// do now, as `kuvo/sessions/models` says it: its name and whether it runs, and where it can't,
     /// why and what fixes it (`refusal`, `action`, in the engine's catalog's words). None where it
     /// isn't one of theirs, or can't be said yet (its agent's models still being listed). `known`:
     /// the name it was last listed by, for one no longer listed.
     pub(crate) fn readiness(&self, model: &ModelRef, known: Option<&str>) -> Option<Value> {
-        let mut default_effort = None;
-        let (name, missing) = if model.provider == "auto" {
-            // A list deleted runs on the first, as the agents run it.
-            let lists = self.auto.as_ref()?;
-            match lists.iter().find(|list| list.id == model.id).or_else(|| lists.first()) {
-                Some(list) if list.entry_count > 0 => (Some(list.name.as_str()), None),
-                Some(list) => (Some(list.name.as_str()), Some(Missing::Gone(None))),
-                None => (None, Some(Missing::Gone(None))),
-            }
-        } else {
-            let listed = self
-                .models
-                .iter()
-                .filter(|entry| entry.provider == model.provider)
-                .find(|entry| entry.id == model.id || entry.aliases.contains(&model.id));
-            let name = listed.map(|entry| entry.name.as_str());
-            default_effort = listed.and_then(|entry| entry.default_effort.as_deref());
-            match self.account(&model.provider) {
-                // An account you removed: its models went with it.
-                None => (name, Some(Missing::Gone(None))),
-                Some(account) if !account.installed => (name, Some(Missing::Install(account))),
-                Some(account) if !account.signed_in => (name, Some(Missing::SignIn(account))),
-                Some(_) if listed.is_some() => (name, None),
-                // Signed in with none listed, or only its agent's usual ones, or from an agent
-                // that can't say its list is all it runs: one missing may still run.
-                Some(account) if self.unavailable.contains(&model.provider) || !self.complete(account) => return None,
-                Some(account) => (name, Some(Missing::Gone(Some(account)))),
-            }
+        let listed = self
+            .models
+            .iter()
+            .filter(|entry| entry.provider == model.provider)
+            .find(|entry| entry.id == model.id || entry.aliases.contains(&model.id));
+        let name = listed.map(|entry| entry.name.as_str());
+        let default_effort = listed.and_then(|entry| entry.default_effort.as_deref());
+        let (name, missing) = match self.account(&model.provider) {
+            // An account you removed: its models went with it.
+            None => (name, Some(Missing::Gone(None))),
+            Some(account) if !account.installed => (name, Some(Missing::Install(account))),
+            Some(account) if !account.signed_in => (name, Some(Missing::SignIn(account))),
+            Some(_) if listed.is_some() => (name, None),
+            // Signed in with none listed, or only its agent's usual ones, or from an agent
+            // that can't say its list is all it runs: one missing may still run.
+            Some(account) if self.unavailable.contains(&model.provider) || !self.complete(account) => return None,
+            Some(account) => (name, Some(Missing::Gone(Some(account)))),
         };
         let mut answer = json!({ "model": model });
         if let Some(name) = name {
@@ -246,7 +213,7 @@ impl AgentCatalog {
     }
 
     pub(crate) fn models(&self) -> impl Iterator<Item = Value> + '_ {
-        let models = self
+        self
             .models
             .iter()
             .filter(|model| self.runs(&model.provider))
@@ -265,17 +232,10 @@ impl AgentCatalog {
                     shown["speeds"] = json!(model.speeds);
                 }
                 shown
-            });
-        let auto = self.auto.iter().flatten().filter(|list| list.entry_count > 0).map(|list| {
-            json!({"providerID": "auto", "id": list.id, "name": list.name, "side": "agents", "aliases": [], "efforts": []})
-        });
-        models.chain(auto)
+            })
     }
 
     pub(crate) fn provider(&self, id: &str) -> Value {
-        if id == "auto" {
-            return json!({"id": id, "name": "Custom Auto"});
-        }
         let Some(account) = self.account(id) else {
             return json!({"id": id, "name": id});
         };

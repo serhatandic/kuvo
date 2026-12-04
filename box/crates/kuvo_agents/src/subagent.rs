@@ -384,7 +384,6 @@ impl ChildTurn {
             instructions: String::new(),
             permissions: PermissionMode::AskFirst,
             plan: false,
-            auto: false,
             start_cancel: Default::default(),
         };
         Self::writer(
@@ -600,7 +599,6 @@ impl ResumeChild {
             instructions: String::new(),
             permissions: PermissionMode::AskFirst,
             plan: false,
-            auto: false,
             start_cancel: Default::default(),
         };
         ChildTurn::writer(

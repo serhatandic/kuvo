@@ -61,11 +61,6 @@
       "about": "gone with its account (one you removed), never listed since the box started",
       "state": { "model": { "providerID": "claude-code@old", "id": "claude-opus-5-5" }, "runs": false, "missing": "gone" },
       "readiness": { "refusal": "claude-opus-5-5 is no longer available: choose another model.", "choose": true, "action": { "do": "choose", "label": "Choose a Model", "help": "Choose another model" } }
-    },
-    {
-      "about": "a Custom Auto list emptied, by its name",
-      "state": { "model": { "providerID": "auto", "id": "list_empty" }, "name": "Bugfixes", "runs": false, "missing": "gone" },
-      "readiness": { "refusal": "Bugfixes is no longer available: choose another model.", "choose": true, "action": { "do": "choose", "label": "Choose a Model", "help": "Choose another model" } }
     }
   ]
 }

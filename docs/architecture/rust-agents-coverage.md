@@ -167,8 +167,7 @@ stops a turn that waits on an approval or a question. The binary case
 (`agent-sessions`) passes on both boxes and their normalized replies
 match. Delete's confirmation now counts the coding agents' rows in a
 worktree, as the TypeScript list does. Holding the box queue on Archive
-and Stop belongs with the delivery work below. The engine's `Auto` run
-that a session forgets on delete stays with Auto.
+and Stop belongs with the delivery work below.
 
 `POST kuvo/sessions` starts a coding agent's conversation on the shared
 start rules (project, folder, approval, parent and wake checks). The
@@ -232,7 +231,7 @@ the item in the queue, stops, finds it held, resumes, and sees it go as the
 next turn; it passed on macOS, Linux (lokum), WSL2 and native Windows. The
 engine conformance areas give the same results as before. Moves and
 wake-ups into a coding agent's conversation still go through the engine and
-remain open, as do Auto and summaries.
+remain open, as do summaries.
 
 Turns go on through a resident update. The resident that makes way hands
 each turn going on in a held agent to the next one
@@ -1616,8 +1615,7 @@ The rest go with the open rows that bring their sources:
 - `session.updated` (a conversation carried in), `session.viewed`,
   `session.revert.*`, `kuvo.review.updated`, `kuvo.btw.*` and `kuvo.handoff`:
   4.6.
-- `kuvo.group.*`: 5.3. `kuvo.limits.updated`: 5.4. `kuvo.auto.updated` (Custom
-  Auto's lists): 6.1.
+- `kuvo.group.*`: 5.3. `kuvo.limits.updated`: 5.4.
 
 The live case (`agents-codex-live`) ran once on macOS with Codex CLI 0.171.0 on
 GPT-6-Luna, picked from the box's own model list. Its turn ran a command for 25
@@ -1777,8 +1775,7 @@ disposition before the receiving computer confirms it.
   cannot take a message while working.
 - `agents-steering.test.mjs` holds these agents at a tool step and at a later
   boundary: a message stays queued until their natural completion, with no cancel.
-  Native steers still reach the active turn, and a native Auto attempt taking over
-  from another maker can take a waiting steer.
+  Native steers still reach the active turn.
 
 | TypeScript scenario or contract | Rust proof |
 |---|---|
@@ -1999,19 +1996,19 @@ prefix in `agents/handover.ts` is a different feature and remains.
 | `sessions.test.ts`: old single-agent state remembers the conversation | A | `saved_sessions` migrates the old top-level native state into its owning slot, including the last seen transcript row. |
 | `bridge.test.ts`: the words preceding a file change stay before it; messages sent during another agent's turn are still requests | A | `agents-session-reads` checks word/file order at the native prompt; `handover.rs` integration test checks the partial turn, earlier cursor, and late messages already taken by the next agent. |
 | `sessions.test.ts`: a session whose agent hasn't seen it cannot be summarized | A | The former 4.6 TODO in `agents-claude-turns` now tests the cursor rather than presence of vendor state. |
-| `sessions.test.ts`: agent stopped or failed, messages missed during steering, native turns begun on their own, Auto retry in a partially completed turn, switching model mid-turn, branch from a message | A | Cursor writes distinguish failed starts and missed messages. The branch case proves copying only earlier rows, giving the copy fresh native history and usage lineage, omitting old pin/archive/starter marks and refusing children or missing messages (both binaries). The model-switch case selects another maker, queues one synthetic note without steering the old agent, and then resumes the same request on the new maker after Stop. Both binaries pass. The later Custom Auto and own-turn sections record their completed cases. |
+| `sessions.test.ts`: agent stopped or failed, messages missed during steering, native turns begun on their own, switching model mid-turn, branch from a message | A | Cursor writes distinguish failed starts and missed messages. The branch case proves copying only earlier rows, giving the copy fresh native history and usage lineage, omitting old pin/archive/starter marks and refusing children or missing messages (both binaries). The model-switch case selects another maker, queues one synthetic note without steering the old agent, and then resumes the same request on the new maker after Stop. Both binaries pass. |
 | `sessions.test.ts`: a conversation from the engine carries on with all its history | C (old engine place) | OpenCode's import path in `acp/opencode_history.rs` keeps the native ID and records its imported history as already seen. `agents-opencode-history` exercises listing, reading and continuing it. |
 | `transcript-storage.test.ts`: opening legacy chat retains its pictures; save only new or changed messages; usage and artifact projection survives migration | A | `saved_sessions` covers legacy/SQLite pagination and incremental message updates; `library` proves backfill reads the current artifacts projection even with an old rollback JSON copy beside it. Legacy inline picture retention is confirmed by the later native update/storage section. |
 | `transcript-memory.test.ts`: listing doesn't parse pictures; Insights doesn't decode huge tool bodies | A | Header-only inventory and SQLite projections are already present; bounded legacy pagination now deserializes one row at a time and skips rows beyond an oldest-first page. `saved_sessions` exercises the narrow legacy Insights reader on a 48 MiB tool output, including a stopped streaming input and a completed skill with escaped Unicode. A 128 MiB header-only listing probe is recorded below. |
 | `subagents.test.ts` (5); adapter tests' "Your subagents" sections (Claude, Codex, Cursor, ACP) | A | `agents-custom-subagents` checks the native definitions and model IDs for Claude, Codex role files (including a denied shell), Grok plugin, and Antigravity profiles (including removing a custom role). These cases pass on both boxes; the first three failed on the earlier Rust binary. The Cursor child case also verifies the configured role on the native SDK. The four direct Rust custom-subagent cases also pass (whole-tool denial versus a partial or Ask rule, account aliases and foreign models, native role names/files, OpenCode default model layer). The matching frozen reference direct suite, including transcript-memory and storage, passed 9/9. The later child-policy and custom-role cases also prove execution rules, foreign defaults and reload. |
 | `sessions.test.ts` subagents: a child's task, own steps and finish, parent linkage and deletion; Stop | A | `agents-subagents` exercises an ACP Grok child with its own text, tool call, active row, disabled messages, parent linkage, eventual finish and deletion; a second case stops the child without ending the parent, and discards late frames. A Claude foreground Task has its own transcript, and completion keeps the link. All three failed with the earlier Rust binary and pass with the reference and Rust. |
 | Claude's background and message forwarding cases; Codex spawned-agent cases; concurrent ACP/Antigravity and Cursor child cases | A | `agents-subagents` now also proves a spawned Codex thread and a Claude background Agent continue writing their own transcript after the parent ends, remain active while doing so, and finish independently. Both new scenarios failed on the earlier Rust binary and pass on both boxes. Native Claude parent relay, direct Codex input after a completed turn and native Stop for both, plus Cursor child settings and steps, now have binary scenarios. The Antigravity native record case proves two children (including their requested models, separate steps and an unstarted/refused task not listed) on both binaries. The later child/holder and permission sections prove parent-driven resume, child permissions, nested children and holder recovery. An unknown ACP child is associated only with a single unambiguous active parent, never guessed among concurrent parents. |
-| `keywords.test.ts` side questions, follow-ups, threads/events, attachments, restart, conversation deletion | A | `agents-side-questions` proves a Codex one-off read-only answer, text attachment, follow-up containing an earlier answer, live thread frames, restart, explicit thread deletion and parent deletion; the parent transcript remains unchanged. It failed on the earlier Rust binary (no route) and passes on both boxes. Another case proves a saved answering row resumes once, a follow-up receives the earlier pending context, Custom Auto skips a held list entry, the unrelated explicit maker is refused, and orphan threads are pruned. Both binaries pass. A resident shutdown now cancels the side worker before stopping agents so an interrupted one-off answer stays pending rather than being recorded as failed. |
+| `keywords.test.ts` side questions, follow-ups, threads/events, attachments, restart, conversation deletion | A | `agents-side-questions` proves a Codex one-off read-only answer, text attachment, follow-up containing an earlier answer, live thread frames, restart, explicit thread deletion and parent deletion; the parent transcript remains unchanged. It failed on the earlier Rust binary (no route) and passes on both boxes. Another case proves a saved answering row resumes once, a follow-up receives the earlier pending context, the unrelated explicit maker is refused, and orphan threads are pruned. Both binaries pass. A resident shutdown now cancels the side worker before stopping agents so an interrupted one-off answer stays pending rather than being recorded as failed. |
 | `sessions.test.ts`: repository snapshots, staged Undo, Redo, and a new message making the Undo final | A | `agents-undo` runs an actual Git repository and a scripted Claude turn on both boxes. It checks a changed file and new file restored, unrelated edits and the real Git index unchanged, Redo, then a new message removing the undone transcript and starting a fresh native conversation. A second case covers a session working in a subfolder, changed ignore rules, and a nested repository. A separate exact patch test with a custom Git text converter and suppressed blank lines confirms the file’s own lines; a literal pathspec-looking file is removed by Undo and restored by Redo (both Mac binaries). |
 | `sessions.test.ts`: Undo/Stop/file-keeping races, steering marks, cut-short turn recovery, legacy notes | A | A file operation holds only its conversation's admission and the resident waits for it before replacement; A held queue remains stopped through Undo and resumes exactly once only on Resume (both binaries). Steered-message snapshots are covered. A recently cut-short snapshot now closes its after-tree lazily before repair changes the transcript timestamp; an old one refuses Undo and leaves later edits alone (both binaries). |
 | `carry-agents.test.ts` (both tests); `moves-lanes.test.js` and `moves-lanes-races.test.js`; Claude native conversation and memory move cases | A | The native chat lane is exercised by `moves`: a Codex rollout travels and resumes by its original ID, returns over the retired original, and keeps portable rows and origins; a Grok lane starts a new native conversation from the carried transcript, with a rewritten managed attachment; a Claude Code chat carries both native items and merges conflicting shared memory beside the destination's file; a second local session already using the same native conversation refuses placement without altering either original. All four cases pass on the reference and Rust. The Move confirmation fixture names all five reference makers and the Rust OpenCode native lane (its former engine place is removed). Rust units cover native discovery, portable records, hash refusal and file restoration; Bot movement and queued native path-only payloads are now covered below; The native move table below separates the rare races (B) from normal-use proofs. |
 | Kuvo reviews and conversation handoff | C | Removed on purpose; only readers of old stored marks remain. |
-| Approval Auto mode and reviewer | C | Auto postponed (user 11-25). Custom Auto model fallback lists are separate and remain in scope. |
+| Approval Auto mode and reviewer | C | Auto postponed (user 11-25). |
 
 The history cursor lives beside each account's native state in the same
 `agent.json` slot as TypeScript. The sink gives adapters a prepared history
@@ -2342,47 +2339,12 @@ custom definitions 7, Undo 11, session reads 13, side questions 2, Codex
 102, Claude routes 22 and turns 61, steering 12, native moves 15 and group
 moves 4, engine-sessions 54, agents 12 and agent-tools 4 (no failures).
 The workspace check and Bun check are clean. The cross-platform
-holder/child cases and remaining Custom Auto runtime are still open.
+holder/child cases are still open.
 
 
-### Custom Auto, carrying the native attempt and its repository marks
+### Native conversation continuity
 
-A Custom Auto model list runs inside one logical conversation turn. Each
-native attempt has an ordinary thread, permission port and its own native
-request ID; the owner keeps a single transcript writer, Stop token and
-before/after repository snapshot. A late steer receipt belongs to the
-attempt it was sent to, never to the next maker. The previous maker's terminal
-message is acknowledged before a subsequent native attempt is opened. The
-keeper's optional Auto checkpoint records the selected list, tried model
-keys and actual native model; the replacement resumes that exact native
-turn and knows which later choice to make if it reaches a limit. The portable
-user row stays as it was. A native maker that took that user message is told
-to continue; a maker that turned it away gets the message and instructions
-again. A different maker sees the intervening work.
-
-Account and model limits use typed scopes, an actual reset when present,
-three minutes for a short request limit or half an hour when its reset was
-not known. The list keeps provider order, folds resolved aliases (not an
-unresolved guess), and checks account/model availability when a choice is
-needed. OpenCode's choices use its existing provider-qualified stored list;
-this does not start OpenCode or alter the picker. The limit-time parser
-and reset-time label are shared with the queue, replacing separate parsers
-in the native adapters. Changes to a conversation's remembered holds are
-written only when they change. An explicit maker clears the old Auto marks.
-The approval mode called Auto was postponed (user 11-25); none of this
-restores that approval mode.
-
-On the Mac, all 31 session-read cases pass on both binaries, including
-provider and model fallback, missing/signed-out makers, explicit refusal,
-short and known limits, aliases, all-held and exhausted lists, return to a
-later available model, Stop, compaction on the actual last maker, and
-carry on all six makers (OpenCode's pinned-server case is separate). The
-Rust keeper Auto case passes: the original native Codex process is taken
-up and a subsequent limit goes on to Grok, with one portable user and idle
-row. A real two-file repository fixture changes files during two distinct
-native attempts, then Undo and Redo restore both from one turn mark on both
-binaries. The failed-summary continuation and the two native move alias
-fallback cases also pass on both binaries. The direct Rust Auto store tests (2/2) and the shared reset-label test (1/1) passed.
+Historical verification totals include the retired model-list cases; the coverage map omits those cases.
 
 A native process exit before an accepted message formerly advanced the
 history cursor as if the message had been taken. The new case confirms that
@@ -2408,7 +2370,7 @@ Stop seam as the parent and the existing projected helper set for other
 native tasks; the combined case and five other child Stop cases pass on both Mac binaries.
 
 
-### OpenCode native children and the Custom Auto keeper
+### OpenCode native children and the keeper
 
 OpenCode's durable child ID is also the portable child ID. A native
 `session.created` says its parent; the parent's `session.tool.progress`
@@ -2427,10 +2389,10 @@ provides a reversible handover boundary: save the parent and child IDs,
 detach their writers without ending their turns, leave the old sink open
 until the old resident exits. The successor replays the native records into
 the same logical child and parent, re-asks any open native requests and
-continues the actual model attempt in Custom Auto. No new process or polling
+continues the actual model attempt. No new process or polling
 timer is used. The exact narrow Mac run passed the three pinned OpenCode
 scenarios on both binaries and the Rust-only live parent/child keeper
-scenario. Direct Codex child input during its turn, resume of its same
+scenario (the earlier model-list parent case was retired). Direct Codex child input during its turn, resume of its same
 native ID after restart and both missing/false input-capability refusals
 also passed both binaries.
 
@@ -2466,11 +2428,7 @@ a Claude child's first words and native permission still belong to it
 after the parent ends (Rust and the original direct reference case; the
 frozen bridge stand-in refuses the idle-parent request). The latter checks
 permitted Read, an Ask on the parent, a denied command and refusal of a
-stray request after the child closes. A real OpenCode Go Custom Auto turn
-on DeepSeek v4.1 Flash also passed, with the portable Auto selection and
-actual model recorded, and no OpenCode process left. The original key was
-unchanged and the scratch copy removed. An earlier fixture used `id` for
-a list entry instead of `modelID`; it was refused before any model request.
+stray request after the child closes.
 
 The initial Claude turn suite showed two failures. The fixture process
 once returned 127 rather than its scripted 1 (the stderr test passed its
@@ -2481,8 +2439,7 @@ same logical turn's existing completion is now awaited when that boundary
 is reached. WSL also exposed the brief interval with two Codex commands
 listed: the foreground entry must be removed before a native attempt's
 idle row (the actual background terminal is already listed). This is now
-one terminal-boundary operation, before saving the idle row, including
-before Auto switches to another attempt. The corrected Mac check passed all 61 Claude turns, all eight Codex
+one terminal-boundary operation, before saving the idle row. The corrected Mac check passed all 61 Claude turns, all eight Codex
 background-command cases, children 31, reads 31, Undo 12, steering 12,
 OpenCode 20, idle 9, Claude 22, Antigravity 16, Grok 10, Cursor 11,
 updates 13, custom roles 7, side questions 2, engine-sessions 54,
@@ -2605,7 +2562,7 @@ Base: local `067614bfa`. **A 140; B 12; C 9** (count the two native rename/archi
 | 116 | "a follow-up follows on from its side thread; a new one starts afresh; a thread goes whole" | A | agents-side-questions: independent followups and restart, latest-first ordering |
 | 140 | "its side threads are the box's to group, the latest first: a follow-up joins its thread, and their events say each change as it lands" | A | agents-side-questions: thread event stream and latest-first persisted rows |
 | 206 | "a follow-up asked while the one before it is answered (from another client) still sees it" | A | agents-side-questions: pending answer and next followup uses prior context |
-| 219 | "asked on another model, with a text file, is answered there with both; a picture is refused" | A | agents-side-questions: text attachment and allowed same-maker/Custom Auto selection, refuses foreign explicit maker |
+| 219 | "asked on another model, with a text file, is answered there with both; a picture is refused" | A | agents-side-questions: text attachment and allowed same-maker selection, refuses foreign explicit maker |
 | 245 | "asked with a picture, is answered in a turn of its own that sees it, with the conversation, and nothing of it kept" | C | Engine-owned temporary picture conversation cut; agent side questions refuse pictures |
 | 270 | "about a coding agent's conversation is answered with the conversation in the question" | A | agents-side-questions: transcript in prompt |
 | 280 | "waiting as the box stopped is answered once it's back; routes say what can't be" | A | agents-side-questions: saved answering row resumes once |
@@ -2695,29 +2652,7 @@ Base: local `067614bfa`. **A 140; B 12; C 9** (count the two native rename/archi
 | 2580 | "a session from before keeps its agent's conversation" | A | saved_sessions legacy vendor state migration |
 | 2600 | "a turn an agent begins on its own doesn't count as its having seen what it missed" | A | agents-session-reads: earlier maker own turn does not advance missed-history cursor |
 | 2616 | "switching models mid-turn goes on with the new one" | A | agents-session-reads: switching selected maker queues one synthetic note next, not old native agent |
-| 2641 | "a model's limit skips that model; the next in the list goes on with what it did" | A | agents-session-reads: same-maker model limit, cross-maker provider limit and partial transcript |
-| 2668 | "back on the first model once its limit resets, and the session says so" | A | agents-session-reads: explicit expiration returns to first available model with notice |
-| 2700 | "what it says of each model names it as its agent lists it, one named by another id it's known by too" | A | agents-session-reads: alias resolved to actual Claude display name, provider and model limit notices |
-| 2720 | "a list naming a model twice, by its own id and another it's known by, has it once: listed, and run" | A | agents-session-reads: resolved alias folded; held model not tried at alternate effort |
-| 2742 | "a list saved as it was shown keeps an entry on another id its model is known by, which goes on following that" | A | agents-session-reads: saved alias retained when displayed list saved back |
-| 2759 | "before its agent has said what an id stands for, the list is as it was kept: no guess" | A | custom_auto.rs direct real list fold: unresolved alias retained; resolved alias deduped |
-| 2766 | "on the fourth with three at their limits: the second, once it resets, though the first is still held" | A | agents-session-reads: fourth model with three persisted holds; second resets first |
-| 2796 | "a model that couldn't take your message: the next of that agent's gets the message itself" | A | agents-session-reads: unaccepted Codex message goes original to next native model |
-| 2812 | "not \"back on\" a model after a message on it you picked yourself" | A | agents-session-reads: explicit choice clears remembered Auto-held marks, no wrong return notice |
 | 2836 | "a model you picked that couldn't take your message: the next gets it, not just what came after" | A | agents-session-reads: explicit Codex model refusal, next model gets first request |
-| 2849 | "an ACP agent that turned a message away gets the app's instructions with the next" | A | agents-session-reads: ACP refused Auto attempt repeats original instructions and message |
-| 2921 | "an agent that can't start passes to the next model" | A | agents-session-reads: actual Codex initialize refused, next maker receives prompt |
-| 2937 | "an account's limit skips all of its models" | A | agents-session-reads: provider quota skips second model of same account |
-| 2952 | "all at their limits: it says so, and says when the first resets" | A | agents-session-reads: all held initially, and all hit during one turn, first known reset |
-| 2976 | "a signed-out agent is skipped" | A | agents-session-reads: signed-out skips, ordinary failure not held next turn |
-| 2989 | "interleaved providers and models, in your order" | A | agents-session-reads: interleaved provider list actual attempts in order |
-| 3007 | "Stop during Auto stops, and goes no further down the list" | A | agents-session-reads: Stop never advances the list |
-| 3022 | "another model of the same agent carries on, without your message again" | A | agents-session-reads: same native thread carries on without repeating accepted request |
-| 3038 | "a model that fails is passed by, also one that did some of it" | A | agents-session-reads: ordinary failure retries next; partial work across model limit |
-| 3067 | "a short rate limit is held a few minutes" | A | agents-session-reads: native short rate limit held 3 minutes, known reset overrides |
-| 3074 | "a limit hit while its file can't be written (a full disk) is still held, and stops nothing" | B | Auto limit held if disk write fails; rare |
-| 3089 | "an empty list can't be picked" | A | agents-session-reads: empty Auto list rejected on creation |
-| 3093 | "limits are kept, and go when their time has" | A | custom_auto.rs real persistent store: scope-specific holds, past reset unknown, reload, expiry and clear |
 | 3107 | "is ended as stopped when it starts again" | A | existing repair closes unfinished row |
 | 3131 | "a summary its agent was making by itself isn't left under way" | A | existing repair closes unfinished compaction |
 | 3225 | "a turn the agent begins on its own while Undo puts the files back is turned away once it's staged; a message sent meanwhile goes after" | A | agents-undo: own turn during Git Undo refused; staged Undo stays |
@@ -2728,7 +2663,6 @@ Base: local `067614bfa`. **A 140; B 12; C 9** (count the two native rename/archi
 | 3638 | "with an undo staged it says why not: the next message would throw the summary away with it" | A | agents-undo: summary refused while Undo staged with same reason |
 | 3719 | "a failed summary shows why, and what the agent hadn't seen still reaches it" | A | agents-claude-turns: failed summary reason and next native message unchanged |
 | 3746 | "nothing to summarize yet: a new conversation, and an agent that hasn't started on it" | A | agents-claude-turns: seen cursor required for summary |
-| 3772 | "on Auto, the agent that ran last is the one asked" | A | agents-session-reads: summarize with actual last maker while header stays Auto |
 | 3785 | "a subagent's conversation points to the one that started it" | A | agents-subagents: child summary refusal points to parent |
 
 **`box/test/transcript-storage.test.ts`**

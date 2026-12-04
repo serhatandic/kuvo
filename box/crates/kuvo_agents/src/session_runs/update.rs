@@ -62,8 +62,21 @@ pub struct HandedTurn {
     pub asks: Vec<String>,
     #[serde(default)]
     pub always: Vec<Allowance>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto: Option<super::AutoCheckpoint>,
+    /// The row numbering before this native replay begins (zero for ordinary turns).
+    #[serde(default, rename = "replayFrom", skip_serializing_if = "is_zero")]
+    pub replay_from: u64,
+    /// Older checkpoints included the whole automatic model-selection state. Only its
+    /// presence matters now; none of its contents are read or written.
+    #[serde(default, rename = "auto", skip_serializing, deserialize_with = "legacy_checkpoint")]
+    pub legacy_checkpoint: bool,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+fn legacy_checkpoint<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<bool, D::Error> {
+    Ok(Option::<serde::de::IgnoredAny>::deserialize(reader)?.is_some())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -245,7 +258,6 @@ impl Service {
     /// sending nothing new. One whose conversation is gone or has moved on
     /// is let go of. The conversations taken up.
     pub(super) async fn take_up(&self, state: &mut State, update: Update) -> BTreeSet<String> {
-        let handover = update.handover.unwrap_or_default();
         // Subscribe before any resumed turn can replay and answer an ask.
         let ended = self.asks.ended();
         let roster = self.agents.roster();
@@ -255,15 +267,16 @@ impl Service {
             let resumed_turn = if state.conversation(&session).retired {
                 None
             } else {
-                self.resumable(&session, &adopted.note, &adopted.provider)
-                    .await
+                let handed = update.handover.as_ref().and_then(|handover| handover.sessions.get(&session));
+                self.resumable(&session, &adopted.note, &adopted.provider, handed).await
             };
             let turn = resumed_turn
                 .as_ref()
-                .map(|(_, _, turn)| turn.clone())
+                .map(|(_, _, turn, _)| turn.clone())
                 .unwrap_or_default();
+            let replay_from = resumed_turn.as_ref().map_or(0, |(_, _, _, from)| *from);
             let setup = match resumed_turn {
-                Some((folder, header, _)) if !resumed.contains(&session) => turn_setup(
+                Some((folder, header, _, _)) if !resumed.contains(&session) => turn_setup(
                     &self.settings.home,
                     folder,
                     &header,
@@ -287,13 +300,8 @@ impl Service {
             };
             input.model.provider = adopted.provider.to_string();
             let conversation = state.conversation(&session);
-            conversation.auto_resume = handover
-                .sessions
-                .get(&session)
-                .filter(|handed| handed.turn == turn)
-                .and_then(|handed| handed.auto.clone());
             conversation.recovered = Some(adopted);
-            self.spawn_start(state, session.clone(), input, policy, None, None);
+            self.spawn_start(state, session.clone(), input, policy, None, None, replay_from);
             resumed.insert(session);
         }
         if !self.restoring.borrow().is_empty() {
@@ -313,10 +321,12 @@ impl Service {
         session: &str,
         note: &crate::hold::TurnNote,
         provider: &Provider,
-    ) -> Option<(PathBuf, Map<String, Value>, String)> {
+        handed: Option<&HandedTurn>,
+    ) -> Option<(PathBuf, Map<String, Value>, String, u64)> {
         let header = self.store.read(session).await.ok()??;
         let folder = header.directory().map(PathBuf::from)?;
         let mut fields = header.into_fields();
+        let selected_legacy = fields.get("model").is_some_and(|model| model["providerID"] == "auto");
         if fields
             .get("parentID")
             .is_some_and(|parent| !parent.is_null())
@@ -369,7 +379,17 @@ impl Service {
             .or_else(|| fields.get("model").filter(|model| fits(model)))?
             .clone();
         fields.insert("model".into(), model);
-        Some((folder, fields, turn))
+        let handed = handed.filter(|handed| handed.turn == turn);
+        let replay_from = if let Some(saved) = handed.filter(|handed| handed.replay_from != 0)
+            && open.rows.iter().any(|row| row["id"] == format!("msg_{turn}_{}", saved.replay_from))
+        {
+            saved.replay_from
+        } else if selected_legacy || handed.is_some_and(|handed| handed.legacy_checkpoint) {
+            // An unclean exit needn't have written a handover, but the old selected model
+            // also identifies a legacy turn. Never infer this boundary on ordinary turns.
+            legacy_replay_boundary(&turn, provider, &open.rows)
+        } else { 0 };
+        Some((folder, fields, turn, replay_from))
     }
 
     /// A recovered turn that didn't go on after all: its agent is let go of.
@@ -416,15 +436,12 @@ impl Service {
                 (
                     session.clone(),
                     conversation.doing.live().map(|live| live.id.clone()),
-                    conversation
-                        .doing
-                        .live()
-                        .and_then(|live| live.turn.control().auto.clone()),
+                    conversation.doing.live().map_or(0, |live| live.turn.control().replay_from),
                     handing,
                 )
             })
             .collect::<Vec<_>>();
-        for (session, turn, auto, handing) in busy {
+        for (session, turn, replay_from, handing) in busy {
             if let Some(turn) = turn.filter(|_| held.contains(&session)) {
                 let asks = pending
                     .keys()
@@ -438,7 +455,8 @@ impl Service {
                         turn,
                         asks,
                         always,
-                        auto,
+                        replay_from,
+                        legacy_checkpoint: false,
                     },
                 );
                 continue;
@@ -670,4 +688,25 @@ mod notice_requests_tests {
         );
         replays.await.unwrap();
     }
+}
+
+/// A legacy automatic turn may have had several native attempts. Its switch notice
+/// and earlier makers' rows were written before the held attempt began. Only the held
+/// attempt replays; the previous transcript is already complete.
+fn legacy_replay_boundary(turn: &str, provider: &Provider, rows: &[Value]) -> u64 {
+    let prefix = format!("msg_{turn}_");
+    rows.iter().filter_map(|row| {
+        let switch = row["type"] == "synthetic"
+            && row["metadata"]["kuvo"]["notice"] == true
+            && row["text"].as_str().is_some_and(|text| {
+                (text.contains(". Going on with ") && text.ends_with('.'))
+                    || (text.starts_with("Back on ") && text.ends_with(": its limit has reset."))
+            });
+        let earlier_maker = row["type"] == "assistant"
+            && row["model"]["providerID"].as_str().is_some_and(|name| {
+                Provider::of_model(name).as_ref() != Some(provider)
+            });
+        if !switch && !earlier_maker { return None; }
+        row["id"].as_str()?.strip_prefix(&prefix)?.parse::<u64>().ok()
+    }).max().unwrap_or(0)
 }

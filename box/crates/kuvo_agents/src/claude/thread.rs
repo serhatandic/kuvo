@@ -728,7 +728,6 @@ struct Running {
     explicit_compaction: bool,
     took_prompt: bool,
     stop: StopRequest,
-    auto: bool,
     /// The instructions said ahead of its message, kept as told once it took it.
     told: Option<String>,
     /// Its message's UUID, as Claude Code acknowledges it.
@@ -741,7 +740,6 @@ struct Running {
 enum StopRequest {
     Running,
     User,
-    Limit(TurnError),
 }
 impl StopRequest {
     fn stopping(&self) -> bool {
@@ -751,7 +749,6 @@ impl StopRequest {
         match self {
             Self::Running => None,
             Self::User => Some(Outcome::Interrupted),
-            Self::Limit(error) => Some(Outcome::Failed(error.clone())),
         }
     }
 }
@@ -1154,7 +1151,6 @@ impl Actor {
                 explicit_compaction,
                 took_prompt: false,
                 stop: StopRequest::Running,
-                auto: input.auto,
                 told: None,
                 prompt: None,
                 after_own: false,
@@ -1330,7 +1326,6 @@ impl Actor {
             explicit_compaction,
             took_prompt: false,
             stop: StopRequest::Running,
-            auto: input.auto,
             told,
             prompt,
             after_own,
@@ -1393,7 +1388,6 @@ impl Actor {
             explicit_compaction: false,
             took_prompt: false,
             stop: StopRequest::Running,
-            auto: input.auto,
             told: None,
             prompt: None,
             after_own: false,
@@ -2310,13 +2304,6 @@ impl Actor {
             turn.took_prompt = true;
         }
         if message["type"] != "result" {
-            if turn.auto
-                && !turn.stop.stopping()
-                && let Some(error) = turn.projection.auto_limit(message)
-            {
-                let id = turn.id.clone();
-                return self.request_stop(&id, StopRequest::Limit(error)).await;
-            }
             if self.deadline.is_some() && !turn.stop.stopping() {
                 self.deadline = Some(Instant::now() + MISSED_TIMEOUT);
             }

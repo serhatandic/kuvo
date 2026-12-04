@@ -31,7 +31,6 @@ pub struct ResidentAgents {
     sign_in_changes: watch::Sender<u64>,
     adopted: Arc<[AdoptedTurn]>,
     feed: Feed,
-    auto: crate::custom_auto::Store,
     subagents: Option<crate::custom_subagents::Source>,
 }
 
@@ -66,7 +65,6 @@ impl ResidentAgents {
                 }
             }
         });
-        let auto = runtime.auto().clone();
         tokio::spawn(run(runtime, factories, roster, published, requests));
         Ok((
             Self {
@@ -76,7 +74,6 @@ impl ResidentAgents {
                 sign_in_changes,
                 adopted: adopted.into(),
                 feed: Feed::default(),
-                auto,
                 subagents: None,
             },
             failures,
@@ -153,7 +150,6 @@ impl ResidentAgents {
         // The native program reports completion even if the sign-in sheet closes or the
         // client goes away. Keep the status for a later poll, but process success now.
         let entry = entry.clone();
-        let auto = self.auto.clone();
         let feed = self.feed.clone();
         tokio::spawn(async move {
             let ended = tokio::select! {
@@ -161,7 +157,7 @@ impl ResidentAgents {
                 _ = completion.stop.cancelled() => Some(attempt.status()),
             };
             if ended == Some(Status::Complete) {
-                completion.processed.get_or_init(|| complete_sign_in(&entry, &auto, &feed)).await;
+                completion.processed.get_or_init(|| complete_sign_in(&entry, &feed)).await;
             }
         });
         Ok(Started {
@@ -182,7 +178,7 @@ impl ResidentAgents {
         };
         self.sign_in_changes.send_modify(|change| *change = change.wrapping_add(1));
         if status == Status::Complete {
-            completion.processed.get_or_init(|| complete_sign_in(entry, &self.auto, &self.feed)).await;
+            completion.processed.get_or_init(|| complete_sign_in(entry, &self.feed)).await;
         }
         Ok(status)
     }
@@ -214,7 +210,6 @@ impl ResidentAgents {
         crate::sign_in::signed_in(provider, step, Some(method));
         signed?;
         entry.credentials_changed().await;
-        self.auto.observe_sign_in(provider, entry.status(true).await.ok(), true, &self.feed).await;
         self.account_changed(provider);
         self.feed.tell_clients(provider, false);
         Ok(())
@@ -225,7 +220,6 @@ impl ResidentAgents {
         let entry = lookup(&roster, provider)?;
         entry.agent.sign_out().await?;
         entry.credentials_changed().await;
-        self.auto.observe_sign_in(provider, entry.status(true).await.ok(), false, &self.feed).await;
         self.account_changed(provider);
         self.feed.tell_clients(provider, true);
         crate::sign_in::signed_in(provider, kuvo_telemetry::catalog::SignInStep::SignedOut, None);
@@ -257,7 +251,6 @@ impl ResidentAgents {
         tokio::spawn(crate::sign_in::outside::follow(
             self.roster.clone(),
             self.feed.clone(),
-            self.auto.clone(),
         ));
     }
 
@@ -298,10 +291,9 @@ impl ResidentAgents {
     }
 }
 
-async fn complete_sign_in(entry: &crate::roster::Entry, auto: &crate::custom_auto::Store, feed: &Feed) {
+async fn complete_sign_in(entry: &crate::roster::Entry, feed: &Feed) {
     let provider = entry.account.provider();
     entry.credentials_changed().await;
-    auto.observe_sign_in(&provider, entry.status(true).await.ok(), true, feed).await;
     feed.account_changed(&provider);
 }
 

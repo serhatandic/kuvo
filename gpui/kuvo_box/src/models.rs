@@ -105,8 +105,7 @@ impl ModelState {
     }
 }
 
-/// Where a conversation on a model runs: the box's engine, or its coding agents' bridge (Custom
-/// Auto's lists too).
+/// Where a conversation on a model runs: the box's engine, or its coding agents' bridge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {

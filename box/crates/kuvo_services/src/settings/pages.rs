@@ -212,13 +212,6 @@ fn description(
                 "url",
             ],
         ),
-        Section::CustomAuto => (
-            "Custom Auto",
-            "Models",
-            "sliders",
-            "Your lists of models to go through in order when one reaches a usage limit.",
-            &["auto", "models", "fallback", "limits", "effort"],
-        ),
         Section::Skills => (
             "Skills",
             "Agents & Tools",
@@ -454,7 +447,6 @@ pub async fn read(ctx: &Context, section: Section) -> Value {
         Section::NewSessions => new_sessions::read(ctx).await,
         Section::Advanced => advanced::read(ctx).await,
         Section::Vault => vault::read(ctx).await,
-        Section::CustomAuto => custom_auto::read(ctx).await,
         Section::Mcp => mcp::read(ctx).await,
         Section::Computer => computer::read(ctx).await,
     }
@@ -570,9 +562,6 @@ pub async fn act(
     action: &Value,
     _values: &Value,
 ) -> Result<(), Refusal> {
-    if section == Section::CustomAuto {
-        return custom_auto::act(ctx, row, action, _values).await;
-    }
     if section == Section::Vault {
         return vault::act(ctx, row, action, _values).await;
     }
@@ -620,9 +609,6 @@ pub async fn check(
     action: &Value,
     values: &Value,
 ) -> Value {
-    if section == Section::CustomAuto {
-        return custom_auto::check(ctx, row, action, values).await;
-    }
     if section == Section::Vault {
         return vault::check(ctx, row, action, values).await;
     }

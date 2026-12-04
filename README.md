@@ -91,8 +91,7 @@ side panel and the usage menu.
   the box home. The legacy Application Support box is a 0.7 import source.
 - **Claude Code, Codex, Cursor, Grok and Antigravity** run beside opencode
   through the box's agents bridge. Sign in on the computer where they run.
-  A conversation can hand over to another agent, and Custom Auto can use
-  your model lists.
+  A conversation can hand over to another agent.
 - **Remote access** uses paired relay or addressed SSH. Boxes exchange
   end-to-end encrypted peer messages without the desktop. Their sessions,
   scheduled wake-ups and group chats keep running with the desktop closed.

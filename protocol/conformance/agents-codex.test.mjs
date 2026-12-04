@@ -142,33 +142,6 @@ describe("Codex's account and models", { skip }, () => {
     }, seedModelSession);
   });
 
-  test("Custom Auto's model choice, asked to look again, lists a Codex model that came since the last read", { timeout: 60000 }, async () => {
-    await withCodex({}, async (codex) => {
-      await startForModels(codex);
-      assert.deepEqual((await offered(codex.listener)).map((model) => model.id), ["gpt-test", "gpt-mini"]);
-      const ask = (method, route, body) => request(codex.listener, method, route, body, headers, 45000);
-      // A list to add models to, from Settings' Custom Auto.
-      const rows = (page) => page.groups.flatMap((group) => group.rows.flatMap((row) => [row, ...(row.items ?? [])]));
-      const page = await ask("GET", "kuvo/settings/custom-auto");
-      assert.equal(page.status, 200, page.text);
-      const lists = rows(page.json).find((row) => row.id === "lists");
-      const add = lists.actions.find((action) => action.id === "add");
-      const added = await ask("POST", "kuvo/settings/custom-auto/lists/add", { was: add.form?.revision ?? lists.revision, values: { name: "Features" } });
-      assert.equal(added.status, 200, added.text);
-      const id = rows(added.json).find((row) => row.title === "Features").id.replace(/^(list|models)-/, "");
-      const choices = (page) => rows(page).find((row) => row.id === `models-${id}`).actions.find((action) => action.id === "add-model")
-        .form.fields.find((field) => field.id === "model").choices.filter((choice) => choice.model.providerID === provider).map((choice) => choice.model.id).sort();
-      // Codex lists another model now: the form, asked to look again, has it.
-      write(path.join(codex.root, "codex-models.json"), JSON.stringify([[
-        { id: "gpt-test", model: "gpt-test", displayName: "GPT Test", isDefault: true, hidden: false, supportedReasoningEfforts: [] },
-        { id: "gpt-new", model: "gpt-new", displayName: "GPT New", hidden: false, supportedReasoningEfforts: [] },
-      ]]));
-      const again = await ask("GET", "kuvo/settings/custom-auto?refresh-models=1");
-      assert.equal(again.status, 200, again.text);
-      assert.deepEqual(choices(again.json), ["gpt-new", "gpt-test"]);
-    }, seedModelSession);
-  });
-
   test("the definitive catalog survives a restart without starting another app-server", { timeout:60000, skip:boxBinary().typescript }, async () => {
     await withCodex({}, async codex => {
       await startForModels(codex);
@@ -300,74 +273,6 @@ describe("Codex's account and models", { skip }, () => {
       for (const file of ["auth.json", "fixture-auth.json"]) fs.rmSync(path.join(codex.root, ".codex", file));
       await seen(async () => await account(codex.listener) === undefined, "The sign-out made outside Kuvo wasn't seen.");
       await seen(async () => ids(await listed(codex.listener, passive)).length === 0, "It still offered models once signed out.");
-    });
-  });
-
-  test("signed in again as another account: Custom Auto lets go of its holds on it, and keeps the others", { timeout: 60000, skip: outside }, async () => {
-    await withCodex({}, async (codex) => {
-      assert.equal(await account(codex.listener), "you@example.test · ChatGPT Pro");
-      const limits = seedHolds(codex);
-      seedCodexAuth(path.join(codex.root, ".codex"), { type: "chatgpt", email: "other@example.test", planType: "plus" });
-      await seen(() => JSON.stringify(limits()) === '["cursor"]', "The outside sign-in did not release the holds.");
-    });
-  });
-
-  const seedHolds = (codex) => {
-    const file = path.join(codex.home, "agents/auto.json"), later = Date.now() + 3_600_000;
-    const held = (key) => ({ key, until: later, scope: key.includes("/") ? "model" : "provider", known: true });
-    write(file, JSON.stringify({ ...JSON.parse(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : '{"lists":[]}'), limits: [held(provider), held(`${provider}/gpt-test`), held("cursor")] }));
-    return () => (JSON.parse(fs.readFileSync(file, "utf8")).limits ?? []).map((limit) => limit.key);
-  };
-
-  test("a key sign-in releases Custom Auto's holds without asking for the accounts", { timeout: 60000, skip: outside }, async () => {
-    await withCodex({ signedIn: false }, async (codex) => {
-      await account(codex.listener); // Record the signed-out account before its new sign-in.
-      const limits = seedHolds(codex);
-      const answer = await request(codex.listener, "POST", `kuvo/agents/api/integration/${provider}/connect/key`, { key: "sk-fixture" }, headers, 20000);
-      assert.equal(answer.status, 200, answer.text);
-      assert.deepEqual(limits(), ["cursor"]);
-    });
-  });
-
-  test("a completed browser sign-in releases Custom Auto's holds without asking for the accounts", { timeout: 60000, skip: outside }, async () => {
-    await withCodex({ signedIn: false }, async (codex) => {
-      await account(codex.listener);
-      const limits = seedHolds(codex);
-      const started = await request(codex.listener, "POST", oauth, { methodID: "chatgpt" }, headers, 20000);
-      assert.equal(started.status, 200, started.text);
-      codex.go("codex-login-complete");
-      await until(async () => (await request(codex.listener, "GET", `${oauth}/${started.json.data.attemptID}`, undefined, headers)).json?.data?.status === "complete",
-        "The Codex sign-in never finished.");
-      assert.deepEqual(limits(), ["cursor"]);
-    });
-  });
-
-  test("signing into the same account in the browser releases holds even without a client polling the sign-in", { timeout: 60000, skip: outside }, async () => {
-    await withCodex({}, async (codex) => {
-      assert.equal(await account(codex.listener), "you@example.test · ChatGPT Plus");
-      const limits = seedHolds(codex);
-      const started = await request(codex.listener, "POST", oauth, { methodID: "chatgpt" }, headers, 20000);
-      assert.equal(started.status, 200, started.text);
-      codex.go("codex-login-complete");
-      // Nobody asks for the account or the sign-in status: the box hears completion itself.
-      await seen(() => JSON.stringify(limits()) === '["cursor"]', "The completed sign-in did not release the holds.");
-      const checked = await request(codex.listener, "GET", `${oauth}/${started.json.data.attemptID}`, undefined, headers);
-      assert.equal(checked.json?.data?.status, "complete");
-    }, codex => seedCodexAuth(path.join(codex.root, ".codex"), { type: "chatgpt", email: "you@example.test", planType: "plus" }));
-  });
-
-  test("a sign-in outside Kuvo while it is off releases Custom Auto's holds after restart", { timeout: 60000, skip: outside }, async () => {
-    await withCodex({}, async (codex) => {
-      assert.equal(await account(codex.listener), "you@example.test · ChatGPT Pro");
-      const limits = seedHolds(codex);
-      await codex.stop();
-      await codex.start();
-      assert.equal(await account(codex.listener), "you@example.test · ChatGPT Pro");
-      assert.deepEqual(limits(), [provider, `${provider}/gpt-test`, "cursor"], "Restart with the same sign-in must keep the limits");
-      await codex.stop();
-      seedCodexAuth(path.join(codex.root, ".codex"), { type: "chatgpt", email: "other@example.test", planType: "plus" });
-      await codex.start();
-      await seen(() => JSON.stringify(limits()) === '["cursor"]', "The new sign-in did not release the holds after restart.");
     });
   });
 
@@ -2410,43 +2315,6 @@ test("a Codex background child keeps its pending ask and remembered permission t
     await keeper?.stop();await stopPids(residents);await stopFixtureHolders(home);await relay.close();
     fs.rmSync(root,{recursive:true,force:true,maxRetries:5});
   }
-});
-
-test("a Custom Auto turn held through a resident replacement continues down its original list at a later limit",{timeout:120000},async t=>{
-  const binary=boxBinary();if(binary.typescript){t.skip("Rust-to-Rust holder recovery; the one TypeScript migration may end running turns.");return;}
-  const {agentsOn,providers}=await import("./acp.mjs");
-  const root=scratch(),home=path.join(root,"box"),relay=await localRelay(),session="ses_autoHeldTurn",route="kuvo/agents/api/session/"+session;
-  let keeper;const residents=[];
-  try{
-    privateHome(home);const base=isolatedEnv(root),bin=standInCodex(base.HOME);
-    const system=process.platform==="win32"?[path.join(base.SystemRoot,"System32"),path.dirname(binary.file)]:["/usr/bin:/bin"];
-    const env={...base,KUVO_TEST_PATH_ONLY:"1",KUVO_SANDBOX:"off",KUVO_CODEX_ROOT:base.HOME,PATH:[bin,...system].join(path.delimiter)};
-    const grok=agentsOn(home,env);Object.assign(env,grok.env);env.PATH=[bin,...system].join(path.delimiter);
-    write(path.join(home,"folder-version.json"),'{"version":23}\n');seedCodexSession(home,session);
-    const header=path.join(home,"agents/sessions",session,"session.json");write(header,JSON.stringify({...JSON.parse(fs.readFileSync(header)),model:{providerID:"auto",id:"work"}}));
-    write(path.join(home,"agents/auto.json"),JSON.stringify({lists:[{id:"work",name:"Work",entries:[{providerID:provider,modelID:"gpt-test"},{providerID:provider,modelID:"gpt-other"},{providerID:providers.grok,modelID:"acp-test"}]}],limits:[]}));
-    const limited={message:"You've hit your usage limit.",codexErrorInfo:"usageLimitExceeded"};
-    write(path.join(base.HOME,"codex-script.json"),JSON.stringify({"Continue the parser":[["item/completed",{item:{type:"agentMessage",id:"partial",text:"I prepared the lexer before the update."}}],{until:"limit-after-update"},["error",{error:limited,willRetry:false}],{end:{status:"failed",error:limited}}]}));
-    grok.script("Continue the parser",[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"I finished the parser."}}}]);
-    const {old,next,control}=twoReleases(binary,home,env,relay);
-    try{
-      await control(["select",old]);keeper=boxCommand(binary,home,env,relay,["keep"]);
-      const first=await keptListener(home,keeper);residents.push(first.pid);
-      const started=await request(first,"POST",route+"/prompt",{id:"msg_autoHeldTurn",text:"Continue the parser"},headers);assert.equal(started.status,200,started.text);
-      await until(async()=>texts(await transcript(first,route)).includes("I prepared the lexer before the update."),()=>keeper.log(),30000);
-      const initial=heldCodex(home);assert.ok(initial);
-      await control(["select",next]);const second=await keptListener(home,keeper,first.pid);residents.push(second.pid);
-      await until(async()=>{const active=await request(second,"GET","kuvo/agents/api/session/active",undefined,headers);return active.json?.data?.[session];},()=>keeper.log(),30000);
-      const after=heldCodex(home);assert.deepEqual([initial.pid,initial.child],[after.pid,after.child]);
-      write(path.join(base.HOME,"limit-after-update"),"");
-      const rows=await until(async()=>{const rows=await transcript(second,route);return rows.at(-1)?.type==="idle"&&rows;},()=>keeper.log(),30000);
-      assert.equal(rows.at(-1).outcome,"succeeded",JSON.stringify(rows));assert.deepEqual(texts(rows),["I prepared the lexer before the update.","I finished the parser."]);
-      assert.equal(rows.filter(row=>row.type==="user").length,1);assert.equal(rows.filter(row=>row.type==="idle").length,1);
-      assert.equal(grok.prompts().length,1);assert.match(grok.prompts()[0],/I prepared the lexer before the update/);
-      const heard=fs.readFileSync(path.join(base.HOME,"codex-heard.jsonl"),"utf8").trim().split("\n").map(JSON.parse);assert.equal(heard.filter(row=>row.message?.method==="turn/start").length,1);
-      assert.equal(JSON.parse(fs.readFileSync(header)).model.providerID,"auto");
-    }finally{await control(["off"]);}
-  }finally{await keeper?.stop();await stopPids(residents);await stopFixtureHolders(home);await relay.close();fs.rmSync(root,{recursive:true,force:true,maxRetries:5});}
 });
 
 // Corrupt data must not be replaced with a new conversation and an empty queue.

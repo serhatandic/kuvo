@@ -7,8 +7,7 @@ use crate::{
         ActiveTurn, EventEnvelope, ModelRef, Outcome, Prompt, Steer, SteerReceipt,
         Thread, TurnEvent, TurnInput, TurnResult,
     },
-    session_runs::{AutoNext, AutoRun},
-    turn_projection::{Projection, failed_result},
+    turn_projection::Projection,
     turn_sink::{EventWrite, ResidentSink},
 };
 use std::{
@@ -55,8 +54,7 @@ pub trait TurnWriter: Send {
     }
 }
 
-/// One actual agent attempt. The logical turn has one transcript writer and
-/// one repository snapshot, even when its Custom Auto list tries several.
+/// One turn with its agent.
 pub(crate) struct Attempt {
     pub thread: Arc<dyn Thread>,
     pub input: TurnInput,
@@ -65,20 +63,18 @@ pub(crate) struct Attempt {
 }
 
 pub(crate) struct Controls {
-    pub number: u64,
+    pub replay_from: u64,
     pub model: ModelRef,
     pub thread: Arc<dyn Thread>,
     pub asks: Arc<dyn crate::session::AskSink>,
-    pub auto: Option<crate::session_runs::AutoCheckpoint>,
 }
 impl Attempt {
-    fn controls(&self, number: u64, auto: Option<&AutoRun>) -> Arc<Controls> {
+    fn controls(&self, replay_from: u64) -> Arc<Controls> {
         Arc::new(Controls {
-            number,
+            replay_from,
             model: self.input.model.clone(),
             thread: self.thread.clone(),
             asks: self.sink.ask_port(),
-            auto: auto.and_then(AutoRun::checkpoint),
         })
     }
 }
@@ -88,8 +84,6 @@ type Completion = Result<Option<Outcome>, Arc<io::Error>>;
 enum State {
     Starting(Arc<Controls>),
     Active(Arc<Controls>, Arc<dyn ActiveTurn>),
-    /// The prior attempt is over, but Auto has not yet started the next.
-    Between(Arc<Controls>),
     /// The agent ended; its transcript and repository files are being finalized.
     Finishing(Arc<Controls>),
     Done(Arc<Controls>, Completion),
@@ -99,7 +93,6 @@ impl State {
         match self {
             Self::Starting(controls)
             | Self::Active(controls, _)
-            | Self::Between(controls)
             | Self::Finishing(controls)
             | Self::Done(controls, _) => controls,
         }
@@ -109,7 +102,7 @@ impl State {
 #[derive(Clone)]
 pub struct RunningTurn {
     state: watch::Receiver<State>,
-    /// Stop belongs to the whole logical turn, including time between makers.
+    /// Stop belongs to the turn, including its native startup.
     stop: CancellationToken,
 }
 
@@ -120,13 +113,13 @@ impl RunningTurn {
         foreground: Foreground,
         moments: Moments,
         boundary: F,
-        auto: Option<AutoRun>,
+        replay_from: u64,
     ) -> Self
     where
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = ()> + Send + 'static,
     {
-        let control = attempt.controls(0, auto.as_ref());
+        let control = attempt.controls(replay_from);
         let mut moments = moments;
         moments.facts = Some(crate::turn_facts::TurnFacts::new(&moments.session, &attempt.input));
         let (publish, state) = watch::channel(State::Starting(control.clone()));
@@ -140,7 +133,6 @@ impl RunningTurn {
             publish,
             stop.clone(),
             boundary,
-            auto,
         ));
         Self { state, stop }
     }
@@ -159,17 +151,14 @@ impl RunningTurn {
         }
     }
 
-    // A steer belongs to the native attempt last shown to its sender. Don't
-    // pass an old receipt or prompt into the next maker after an Auto retry.
-    async fn active(&self, number: u64) -> io::Result<Arc<dyn ActiveTurn>> {
+    // A steer belongs to the native turn last shown to its sender.
+    async fn active(&self) -> io::Result<Arc<dyn ActiveTurn>> {
         let mut state = self.state.clone();
         let latest = state
-            .wait_for(|state| {
-                state.controls().number != number || !matches!(state, State::Starting(_))
-            })
+            .wait_for(|state| !matches!(state, State::Starting(_)))
             .await;
         match latest.as_deref() {
-            Ok(State::Active(control, turn)) if control.number == number => Ok(turn.clone()),
+            Ok(State::Active(_, turn)) => Ok(turn.clone()),
             Ok(State::Done(_, Err(error))) => Err(io::Error::new(error.kind(), error.to_string())),
             _ => Err(io::Error::new(ErrorKind::NotFound, "That turn has ended.")),
         }
@@ -181,9 +170,7 @@ impl RunningTurn {
             .wait_for(|state| !matches!(state, State::Starting(_)))
             .await;
         match latest.as_deref() {
-            Ok(
-                State::Active(..) | State::Between(_) | State::Finishing(_) | State::Done(_, Ok(_)),
-            ) => Ok(()),
+            Ok(State::Active(..) | State::Finishing(_) | State::Done(_, Ok(_))) => Ok(()),
             Ok(State::Done(_, Err(error))) => Err(io::Error::new(error.kind(), error.to_string())),
             _ => Err(io::Error::new(
                 ErrorKind::BrokenPipe,
@@ -192,18 +179,17 @@ impl RunningTurn {
         }
     }
 
-    pub async fn steer(&self, prompt: Prompt, number: u64) -> io::Result<Steer> {
-        self.active(number).await?.steer(prompt).await
+    pub async fn steer(&self, prompt: Prompt) -> io::Result<Steer> {
+        self.active().await?.steer(prompt).await
     }
 
-    pub async fn steer_receipt(&self, prompt: &Prompt, number: u64) -> Option<SteerReceipt> {
-        self.active(number).await.ok()?.steer_receipt(prompt)
+    pub async fn steer_receipt(&self, prompt: &Prompt) -> Option<SteerReceipt> {
+        self.active().await.ok()?.steer_receipt(prompt)
     }
 
     pub async fn interrupt(&self) -> io::Result<()> {
         self.stop.cancel();
-        let number = self.control().number;
-        let result = match self.active(number).await {
+        let result = match self.active().await {
             Ok(turn) => turn.interrupt().await,
             Err(error) => Err(error),
         };
@@ -211,10 +197,8 @@ impl RunningTurn {
             // Cancellation can already be closing the very turn we selected.
             // Wait for its existing completion, rather than refusing a Stop
             // which has successfully interrupted a native start or attempt.
-            let between = matches!(&*self.state.borrow(), State::Between(_));
-            if between
-                || (self.is_finishing()
-                    && matches!(self.finished().await, Ok(Some(Outcome::Interrupted))))
+            if self.is_finishing()
+                && matches!(self.finished().await, Ok(Some(Outcome::Interrupted)))
             {
                 return Ok(());
             }
@@ -255,13 +239,6 @@ enum End {
     Unwritable(Arc<io::Error>),
 }
 impl End {
-    fn result(&self) -> Option<TurnResult> {
-        match self {
-            Self::Reported(_, result) => Some(result.clone()),
-            Self::Unreported(error) => Some(failed_result(error)),
-            Self::Unwritable(_) => None,
-        }
-    }
     async fn final_write(self, writer: &mut Projection, stop: &CancellationToken) -> Completion {
         match self {
             Self::Reported(update, result) => {
@@ -277,20 +254,6 @@ impl End {
             Self::Unwritable(error) => Err(error),
         }
     }
-    async fn partial_write(self, writer: &mut Projection, result: &TurnResult) -> io::Result<()> {
-        let saved = writer.finish_attempt(result).await;
-        match self {
-            Self::Reported(update, _) => {
-                let acknowledged = saved
-                    .as_ref()
-                    .map(|_| ())
-                    .map_err(|error| io::Error::new(error.kind(), error.to_string()));
-                update.finish(acknowledged);
-            }
-            Self::Unreported(_) | Self::Unwritable(_) => {}
-        }
-        saved
-    }
 }
 fn shared_error(error: &io::Error) -> Arc<io::Error> {
     Arc::new(io::Error::new(error.kind(), error.to_string()))
@@ -298,127 +261,37 @@ fn shared_error(error: &io::Error) -> Arc<io::Error> {
 
 #[allow(clippy::too_many_arguments)]
 async fn run<F, Fut>(
-    mut attempt: Attempt,
-    mut controls: Arc<Controls>,
+    attempt: Attempt,
+    controls: Arc<Controls>,
     mut writer: Projection,
     mut foreground: Foreground,
     mut moments: Moments,
     publish: watch::Sender<State>,
     stop: CancellationToken,
     boundary: F,
-    mut auto: Option<AutoRun>,
 ) where
     F: Fn() -> Fut + Send + Sync,
     Fut: std::future::Future<Output = ()> + Send,
 {
-    let completion = 'attempts: loop {
-        let retirement = attempt.sink.retirement();
-        let earlier = auto.as_ref().map(AutoRun::children);
-        let end = drive_attempt(
-            attempt,
-            &controls,
-            &mut writer,
-            &mut foreground,
-            &mut moments,
-            &publish,
-            &boundary,
-        )
-        .await;
-        // A native background terminal may already be listed. Remove the
-        // temporary foreground entry before the portable idle row can be read.
-        foreground.end_all();
-        let result = end.result();
-        if let (Some(auto), Some(result)) = (&mut auto, result)
-            && matches!(result.outcome, Outcome::Failed(_))
-            && !stop.is_cancelled()
-        {
-            publish.send_replace(State::Between(controls.clone()));
-            // Ack the old native terminal event before asking another agent to
-            // start. Otherwise a shared app server can wait on its own old sink.
-            let saved = end.partial_write(&mut writer, &result).await;
-            let _ = retirement.end().await;
-            if let Err(error) = saved {
-                break Err(Arc::new(error));
-            }
-            match auto.retry(result, &stop).await {
-                AutoNext::Run(next, notes) => {
-                    if let Some(earlier) = &earlier {
-                        auto.stop_new_children(earlier, controls.thread.as_ref())
-                            .await;
-                    }
-                    writer.next_model(next.input.model.clone());
-                    for note in notes {
-                        if let Err(error) = writer.notice(note).await {
-                            break 'attempts Err(Arc::new(error));
-                        }
-                    }
-                    // Stop may have arrived after selection, while closing the prior
-                    // children. Its token is still the same and the next never starts.
-                    if stop.is_cancelled() {
-                        publish.send_replace(State::Finishing(controls.clone()));
-                        break writer
-                            .stopped()
-                            .await
-                            .map(|_| Some(Outcome::Interrupted))
-                            .map_err(Arc::new);
-                    }
-                    controls = next.controls(controls.number + 1, Some(auto));
-                    publish.send_replace(State::Starting(controls.clone()));
-                    attempt = next;
-                }
-                AutoNext::End(result, notes) => {
-                    publish.send_replace(State::Finishing(controls.clone()));
-                    for note in notes {
-                        if let Err(error) = writer.notice(note).await {
-                            break 'attempts Err(Arc::new(error));
-                        }
-                    }
-                    let outcome = result.outcome.clone();
-                    break writer
-                        .finish(result)
-                        .await
-                        .map(|_| Some(outcome))
-                        .map_err(Arc::new);
-                }
-            }
-        } else {
-            publish.send_replace(State::Finishing(controls.clone()));
-            let completion = if auto.is_some()
-                && stop.is_cancelled()
-                && end
-                    .result()
-                    .is_some_and(|result| matches!(result.outcome, Outcome::Failed(_)))
-            {
-                let result = TurnResult {
-                    outcome: Outcome::Interrupted,
-                    took_prompt: false,
-                    missed: vec![],
-                };
-                let saved = writer.finish(result).await;
-                if let End::Reported(update, _) = end {
-                    update.finish(
-                        saved
-                            .as_ref()
-                            .map(|_| ())
-                            .map_err(|error| io::Error::new(error.kind(), error.to_string())),
-                    );
-                }
-                saved.map(|_| Some(Outcome::Interrupted)).map_err(Arc::new)
-            } else {
-                end.final_write(&mut writer, &stop).await
-            };
-            let _ = retirement.end().await;
-            break completion;
-        }
-    };
-    let retried = auto.is_some();
-    if let Some(mut auto) = auto {
-        auto.complete().await;
-    }
-    if let Some(mut facts) = moments.facts.take() {
-        facts.ran_on(&controls.model);
+    let retirement = attempt.sink.retirement();
+    let end = drive_attempt(
+        attempt,
+        &controls,
+        &mut writer,
+        &mut foreground,
+        &mut moments,
+        &publish,
+        &boundary,
+    )
+    .await;
+    // Native background work remains listed; temporary foreground work ends now.
+    foreground.end_all();
+    publish.send_replace(State::Finishing(controls.clone()));
+    let completion = end.final_write(&mut writer, &stop).await;
+    let _ = retirement.end().await;
+    if let Some(facts) = moments.facts.take() {
         let outcome = completion.as_ref().ok().and_then(Option::as_ref);
-        facts.finish(outcome, stop.is_cancelled(), retried);
+        facts.finish(outcome, stop.is_cancelled());
     }
     publish.send_replace(State::Done(controls, completion));
 }
@@ -465,7 +338,6 @@ where
                             facts.agent_started();
                         }
                         publish.send_replace(State::Active(controls.clone(), turn));
-                        if native_steer && controls.number>0 {boundary().await;}
                     }
                     Err(error) => return End::Unreported(error),
                 }

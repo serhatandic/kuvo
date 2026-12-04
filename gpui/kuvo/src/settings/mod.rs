@@ -1503,12 +1503,10 @@ impl SettingsView {
         }
     }
 
-    /// Follow the first described section, and Custom Auto when it shares a tab with others:
-    /// its holds can change while an agent works or signs in.
+    /// Follow the first described section.
     fn followed(&self) -> Vec<String> {
         let Some(entry) = self.entries(self.side).into_iter().find(|entry| entry.id == self.section()) else { return Vec::new() };
-        let mut described = entry.sections.into_iter().filter(|section| section.drawn == Drawn::Described);
-        described.next().into_iter().chain(described.filter(|section| section.id == "custom-auto")).map(|section| section.id).collect()
+        entry.sections.into_iter().filter(|section| section.drawn == Drawn::Described).take(1).map(|section| section.id).collect()
     }
 
     /// Don't keep a follow whose section is no longer shown, including after its box relists

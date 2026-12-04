@@ -38,7 +38,7 @@ pub fn runs_with_agents(model: Option<&Value>) -> bool {
             other => other.to_string(),
         })
         .unwrap_or_default();
-    provider == "auto" || AGENT_PROVIDERS.contains(&provider.split('@').next().unwrap_or_default())
+    AGENT_PROVIDERS.contains(&provider.split('@').next().unwrap_or_default())
 }
 
 /// A personality a bot made here can have: one of the kit's, or one you made (`custom`), with
@@ -520,7 +520,6 @@ mod tests {
         assert!(runs_with_agents(Some(
             &json!({"providerID": "claude-code@2"})
         )));
-        assert!(runs_with_agents(Some(&json!({"providerID": "auto"}))));
         assert!(!runs_with_agents(Some(&json!({"providerID": "opencode"}))));
         // A bot on one of OpenCode's models runs on the OpenCode agent.
         assert!(runs_on_agents(Some(&json!({"providerID": "opencode", "id": "big-pickle"}))));

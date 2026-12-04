@@ -618,11 +618,7 @@ impl View {
                 let mut row = list.work_session(id, facts, self.work_bot(id, facts));
                 if let Some(work) = list.sessions.get(id) {
                     row.agent = work.work_provider.as_deref().and_then(|provider| {
-                        if provider == kuvo_agents::custom_auto::PROVIDER {
-                            Some("Custom Auto".into())
-                        } else {
-                            kuvo_agents::accounts::Provider::of_model(provider).map(|provider| provider.kind.display_name().into())
-                        }
+                        kuvo_agents::accounts::Provider::of_model(provider).map(|provider| provider.kind.display_name().into())
                     });
                     row.since.clone_from(&work.work_since);
                 }

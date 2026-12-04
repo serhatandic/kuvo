@@ -824,7 +824,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings1129-this-mac-storage", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
     Screen { slug: "settings1129-this-mac-advanced", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_advanced) },
     Screen { slug: "settings1129-devbox-overview", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_devbox_overview) },
-    Screen { slug: "settings1130-custom-auto", width: 1280., height: 2600., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1130_custom_auto) },
     Screen { slug: "settings1130-agent-menu", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     Screen { slug: "settings1130-bell", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1130_bell) },
     Screen { slug: "settings1201-search-all", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1201_search_all) },
@@ -881,8 +880,6 @@ const SCREENS: &[Screen] = &[
     // each stands, Add Server's form as it's typed, a sign-in the box leads, and what's wrong said.
     Screen { slug: "settings-skills", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(skills_list) },
     Screen { slug: "settings-skills-add", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(skills_add) },
-    Screen { slug: "settings-custom-auto", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(custom_auto_list) },
-    Screen { slug: "settings-custom-auto-add", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(custom_auto_add) },
     Screen { slug: "market-servers", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_list) },
     Screen { slug: "market-servers-add", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_add) },
     // Opened in a small window, then the window made large: the sheet still dims all of it, its
@@ -2018,7 +2015,6 @@ settings_shot!(settings1129_this_mac_storage, "box//storage", "");
 settings_shot!(settings1129_this_mac_advanced, "box//advanced", "");
 settings_shot!(settings1129_devbox_overview, "box/key_devbox/overview", "");
 settings_shot!(settings1129_search_sleep, "box//overview", "sleep");
-settings_shot!(settings1130_custom_auto, "box//agents", "");
 
 /// The title bar's bell, with news set to show in Kuvo (#5210).
 fn settings1130_bell(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
@@ -2186,8 +2182,6 @@ fn flow_add(w: &mut Workspace, section: &str, window: &mut Window, cx: &mut Cont
 }
 fn skills_list(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "skills", window, cx); }
 fn skills_add(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { flow_add(w, "skills", window, cx); }
-fn custom_auto_list(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "custom-auto", window, cx); }
-fn custom_auto_add(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { flow_add(w, "custom-auto", window, cx); }
 /// Marketplace › Apps › Your Servers: the window's computer's own servers.
 fn market_servers(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> gpui::Entity<SettingsView> {
     w.marketplace().update(cx, |view, cx| view.show_servers(cx));
@@ -4238,9 +4232,6 @@ fn main() -> anyhow::Result<()> {
                 slug if slug.starts_with("rail-card-") => stand_in.set_usage_sample(UsageSample::Cards),
                 _ => {}
             }
-            if screen.slug.starts_with("settings-custom-auto") {
-                stand_in.add_settings_section(kuvo::stand_in::settings::custom_auto::section(), kuvo::stand_in::settings::custom_auto::page());
-            }
             if screen.slug.starts_with("settings-skills") {
                 stand_in.add_settings_section(kuvo::stand_in::settings::skills::section(), kuvo::stand_in::settings::skills::page());
             }
@@ -4269,9 +4260,6 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug == "market-servers-sign-in-failed" {
                 stand_in.with_mcp(|settings| settings.mcp_sign_in_failed("linear", "The sign-in was turned down on its page. Try again to sign in."));
-            }
-            if screen.slug == "settings1130-custom-auto" {
-                stand_in.add_settings_section(kuvo::stand_in::settings::custom_auto::section(), kuvo::stand_in::settings::custom_auto::page());
             }
             if screen.slug.starts_with("settings-agents") {
                 stand_in.show_agents();
@@ -4515,12 +4503,11 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             if screen.slug.starts_with("settings1129-") {
-                // Every tab filled: Git, Worktrees and Storage as the box describes them, Custom
-                // Auto, MCP servers, agents and the vault.
+                // Every tab filled: Git, Worktrees and Storage as the box describes them,
+                // MCP servers, agents and the vault.
                 for (section, page) in kuvo::stand_in::settings::described_pages(false) {
                     stand_in.add_settings_section(section, page);
                 }
-                stand_in.add_settings_section(kuvo::stand_in::settings::custom_auto::section(), kuvo::stand_in::settings::custom_auto::page());
                 stand_in.show_mcp();
                 stand_in.show_agents();
                 stand_in.show_vault();
