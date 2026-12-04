@@ -70,7 +70,7 @@ for binary in "$SPARKLE/Versions/B/Sparkle" "$SPARKLE/Versions/B/Autoupdate" "$S
     [ "$(lipo -archs "$binary")" = arm64 ] || fail "Sparkle's ${binary#"$SPARKLE"/} isn't for Apple silicon alone."
 done
 test ! -e "$SPARKLE/Versions/B/XPCServices" || fail "Sparkle still has its XPC services, which only a sandboxed app uses."
-# A feed only where the build named one (the release's: FEED=1; a test copy's own): then its key
+# A feed only where the build named one (a private feed or a test copy's own): then its key
 # too, updates checked before they're unpacked, and Kuvo Code's own for Kuvo Code, never for a copy.
 REAL_FEED=$(sed -n 's/^REAL_FEED_URL="\(.*\)"$/\1/p' scripts/build-desktop-app.sh)
 REAL_KEY=$(sed -n 's/^REAL_UPDATE_PUBLIC_KEY="\(.*\)"$/\1/p' scripts/build-desktop-app.sh)

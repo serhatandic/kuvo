@@ -30,12 +30,6 @@
 #               the same (the installer doesn't check it: a Mac's app seals the folder), but a box
 #               that's there already won't take it as an update.
 #   BOX_URL     where the pack is published (default: this version's GitHub release)
-#   BOX_RELEASE a box release packed already (boxes.json, box-<version>.tar.gz and kuvo-install in a
-#               folder: with Kuvo Helper signed in it), carried
-#               as it is, so the app carries the very files published beside it (the helper built
-#               here goes in none). A Rust release's target packs and the TypeScript bridge's pack,
-#               where its boxes.json names them, come with it: every one named must be there; and
-#               its kuvo-install-bin, the Mac's program kuvo-install hands making and moving to.
 #   RUST_PROGRAMS  a folder of the Rust box's programs, one folder per target as scripts/rust-release.sh
 #               stages them (rust-program-<target>/kuvo-box; Windows's kuvo-box.exe with
 #               kuvo-starter.exe and libunwind.dll), for all five targets: the release built here is
@@ -49,11 +43,6 @@
 #   TYPESCRIPT_BRIDGE  with RUST_PROGRAMS: a folder with the signed TypeScript bridge release
 #               (its boxes.json and its pack), named in boxes.json and carried beside it, which a
 #               TypeScript beta takes first.
-#   FEED        1: the app reads Kuvo Code's own update feed, with its own key (which 0.7 reads
-#               too), and updates itself from the releases. Only for run.kuvo.code, and only the
-#               public release would ask for it. Without it the app carries Sparkle all the same
-#               but names no feed, so it never updates itself and says so: a local build, a demo
-#               copy or a test's is never offered a real release (0.7's own builds had none either).
 #   FEED_URL, UPDATE_PUBLIC_KEY   a feed of its own and the EdDSA key its updates are signed with,
 #               both, for a copy of its own (APP_ID not run.kuvo.code): a test's
 #               (scripts/try-desktop-update.sh), never the real app's.
@@ -68,14 +57,14 @@
 # heavy build: run it through scripts/heavy.sh mac-build. When it's built it's checked
 # (scripts/check-desktop-app.sh), without being run.
 set -eu
-# (A release given as a path from where this was run, before going to the checkout.)
-if [ -n "${BOX_RELEASE:-}" ]; then
-    BOX_RELEASE=$(cd "$BOX_RELEASE" && pwd -P)
-fi
 cd "$(dirname "$0")/.."
 
 if [ $# -ne 0 ]; then
     awk 'NR > 1 && /^set -eu/ { exit } NR > 1' "$0" >&2
+    exit 2
+fi
+if [ -n "${BOX_RELEASE:-}" ] || [ "${FEED:-}" = 1 ]; then
+    echo "Prepacked and public-feed builds are retired; use scripts/private-feed.sh for releases." >&2
     exit 2
 fi
 # The box releases' key, out of the environment at once: only scripts/box-release.sh is given it,
@@ -89,7 +78,7 @@ if [ "${PRIVATE_FEED:-}" = 1 ]; then
         exit 2
     fi
 elif [ "$IDENTITY" != "-" ]; then
-    echo "scripts/build-desktop-app.sh signs ad hoc only: signing with an identity is the release's step." >&2
+    echo "Signing with a real identity is only for the private feed (scripts/private-feed.sh)." >&2
     exit 2
 fi
 [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || { echo "The desktop app's bundle is built on a Mac with Apple silicon." >&2; exit 1; }
@@ -107,7 +96,6 @@ REAL_UPDATE_PUBLIC_KEY="uG/YbzL4kf+DAYCiTTfK8ztEOBo96hkEAuKk9rw9BE4="
 if [ "${PRIVATE_FEED:-}" = 1 ]; then
     # (The user's own copy, before the first release with a feed: its own feed and key, both.)
     # (A copy of its own takes this path too: scripts/private-feed.sh dry-run's, over http on 127.0.0.1.)
-    [ "${FEED:-}" != 1 ] || { echo "PRIVATE_FEED and FEED are one or the other." >&2; exit 2; }
     if [ "$APP_ID" = run.kuvo.code ]; then
         case "${FEED_URL:-}" in https://?*) ;; *) echo "A private feed is read over https: FEED_URL." >&2; exit 2 ;; esac
     else
@@ -115,20 +103,15 @@ if [ "${PRIVATE_FEED:-}" = 1 ]; then
     fi
     [ -n "${UPDATE_PUBLIC_KEY:-}" ] || { echo "A private feed takes the key its updates are signed with: UPDATE_PUBLIC_KEY." >&2; exit 2; }
     if [ "$UPDATE_PUBLIC_KEY" = "$REAL_UPDATE_PUBLIC_KEY" ] || [ "$FEED_URL" = "$REAL_FEED_URL" ]; then
-        echo "A private feed is never Kuvo Code's own feed or key: that's FEED=1." >&2
+        echo "A private feed is never Kuvo Code's own feed or key." >&2
         exit 2
     fi
 elif [ "$APP_ID" = run.kuvo.code ]; then
     if [ -n "${FEED_URL:-}" ] || [ -n "${UPDATE_PUBLIC_KEY:-}" ]; then
-        echo "Kuvo Code itself reads only its own feed, with its own key: FEED_URL and UPDATE_PUBLIC_KEY are for a copy of its own (APP_ID)." >&2
+        echo "For Kuvo Code itself, use the private feed; FEED_URL and UPDATE_PUBLIC_KEY otherwise belong to a copy (APP_ID)." >&2
         exit 2
     fi
-    if [ "${FEED:-}" = 1 ]; then FEED_URL=$REAL_FEED_URL UPDATE_PUBLIC_KEY=$REAL_UPDATE_PUBLIC_KEY; fi
 else
-    if [ "${FEED:-}" = 1 ]; then
-        echo "Only Kuvo Code itself reads its own feed: a copy of its own (APP_ID) names one of its own, with FEED_URL and UPDATE_PUBLIC_KEY." >&2
-        exit 2
-    fi
     if { [ -n "${FEED_URL:-}" ] && [ -z "${UPDATE_PUBLIC_KEY:-}" ]; } || { [ -z "${FEED_URL:-}" ] && [ -n "${UPDATE_PUBLIC_KEY:-}" ]; }; then
         echo "A copy's feed takes both FEED_URL and UPDATE_PUBLIC_KEY." >&2
         exit 2
@@ -140,14 +123,8 @@ else
 fi
 FEED_URL="${FEED_URL:-}"
 UPDATE_PUBLIC_KEY="${UPDATE_PUBLIC_KEY:-}"
-if [ -n "${BOX_RELEASE:-}" ]; then
-    for name in boxes.json kuvo-install "box-$VERSION.tar.gz"; do
-        test -f "$BOX_RELEASE/$name" || { echo "BOX_RELEASE has no $name for $VERSION: $BOX_RELEASE" >&2; exit 2; }
-    done
-fi
 RUST_TARGETS="aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm"
 if [ -n "${RUST_PROGRAMS:-}" ]; then
-    [ -z "${BOX_RELEASE:-}" ] || { echo "RUST_PROGRAMS builds the release here: not with BOX_RELEASE." >&2; exit 2; }
     RUST_PROGRAMS=$(cd "$RUST_PROGRAMS" && pwd -P)
     for target in $RUST_TARGETS; do
         case "$target" in *-windows-*) names="kuvo-box.exe kuvo-starter.exe libunwind.dll" ;; *) names=kuvo-box ;; esac
@@ -275,45 +252,35 @@ process.stdout.write([...new Set(names)].join("\n"));
 ' "$1"
 }
 RELEASE_DIR="$NEW/Contents/Resources/box-release"
-if [ -n "${BOX_RELEASE:-}" ]; then
-    mkdir "$RELEASE_DIR"
-    cp -p "$BOX_RELEASE/boxes.json" "$BOX_RELEASE/kuvo-install" "$BOX_RELEASE/box-$VERSION.tar.gz" "$RELEASE_DIR/"
-    for name in $(named_packs "$BOX_RELEASE/boxes.json"); do
-        test -f "$BOX_RELEASE/$name" || { echo "BOX_RELEASE's boxes.json names $name, which isn't beside it: $BOX_RELEASE" >&2; exit 2; }
-        cp -p "$BOX_RELEASE/$name" "$RELEASE_DIR/"
+if [ -z "$BOX_SIGNING_KEY" ]; then
+    BOX_SIGNING_KEY=$("$NODE" -e 'process.stdout.write(require("node:crypto").generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }))')
+    echo "No KUVO_BOX_SIGNING_KEY: the box's release is signed with a key made for this build, which no box trusts for an update."
+fi
+env -u BOX_SOURCES KUVO_BOX_SIGNING_KEY="$BOX_SIGNING_KEY" NODE="$NODE" ./scripts/box-release.sh "$VERSION" "$BOX_URL" "$RELEASE_DIR" "$work/helper/Kuvo Helper.app"
+if [ -n "${RUST_PROGRAMS:-}" ]; then
+    # The Rust release, as scripts/rust-release.sh prepares it: each target's pack beside the
+    # compatibility pack, at the same folder's address, and boxes.json signed again naming them.
+    set --
+    for target in $RUST_TARGETS; do
+        case "$target" in *-windows-*) program=kuvo-box.exe ;; *) program=kuvo-box ;; esac
+        case "$target" in *-apple-darwin) bundle="$work/helper/Kuvo Helper.app" ;; *) bundle="" ;; esac
+        env -u BOX_SOURCES NODE="$NODE" ./scripts/box-release.sh --rust-pack "$target" \
+            "$RUST_PROGRAMS/rust-program-$target/$program" "$VERSION" "$work/rust-$target" ${bundle:+"$bundle"}
+        cp "$work/rust-$target/box-$VERSION-$target.tar.gz" "$RELEASE_DIR/"
+        [ "$target" != aarch64-apple-darwin ] || cp "$work/rust-$target/kuvo-install-bin" "$RELEASE_DIR/"
+        set -- "$@" --target "$target" "$RELEASE_DIR/box-$VERSION-$target.tar.gz" "${BOX_URL%/*}/box-$VERSION-$target.tar.gz"
     done
-    [ ! -f "$BOX_RELEASE/kuvo-install-bin" ] || cp -p "$BOX_RELEASE/kuvo-install-bin" "$RELEASE_DIR/"
-else
-    if [ -z "$BOX_SIGNING_KEY" ]; then
-        BOX_SIGNING_KEY=$("$NODE" -e 'process.stdout.write(require("node:crypto").generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }))')
-        echo "No KUVO_BOX_SIGNING_KEY: the box's release is signed with a key made for this build, which no box trusts for an update."
+    if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
+        set -- "$@" --bridge "$TYPESCRIPT_BRIDGE/boxes.json"
     fi
-    env -u BOX_SOURCES KUVO_BOX_SIGNING_KEY="$BOX_SIGNING_KEY" NODE="$NODE" ./scripts/box-release.sh "$VERSION" "$BOX_URL" "$RELEASE_DIR" "$work/helper/Kuvo Helper.app"
-    if [ -n "${RUST_PROGRAMS:-}" ]; then
-        # The Rust release, as scripts/rust-release.sh prepares it: each target's pack beside the
-        # compatibility pack, at the same folder's address, and boxes.json signed again naming them.
-        set --
-        for target in $RUST_TARGETS; do
-            case "$target" in *-windows-*) program=kuvo-box.exe ;; *) program=kuvo-box ;; esac
-            case "$target" in *-apple-darwin) bundle="$work/helper/Kuvo Helper.app" ;; *) bundle="" ;; esac
-            env -u BOX_SOURCES NODE="$NODE" ./scripts/box-release.sh --rust-pack "$target" \
-                "$RUST_PROGRAMS/rust-program-$target/$program" "$VERSION" "$work/rust-$target" ${bundle:+"$bundle"}
-            cp "$work/rust-$target/box-$VERSION-$target.tar.gz" "$RELEASE_DIR/"
-            [ "$target" != aarch64-apple-darwin ] || cp "$work/rust-$target/kuvo-install-bin" "$RELEASE_DIR/"
-            set -- "$@" --target "$target" "$RELEASE_DIR/box-$VERSION-$target.tar.gz" "${BOX_URL%/*}/box-$VERSION-$target.tar.gz"
+    KUVO_BOX_SIGNING_KEY="$BOX_SIGNING_KEY" "$NODE" scripts/sign-box.mjs "$VERSION" "$RELEASE_DIR/box-$VERSION.tar.gz" "$BOX_URL" \
+        "$work/rust-aarch64-apple-darwin/box.json" "$@" >"$work/boxes.json"
+    mv "$work/boxes.json" "$RELEASE_DIR/boxes.json"
+    if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
+        for name in $(named_packs "$RELEASE_DIR/boxes.json"); do
+            [ -f "$RELEASE_DIR/$name" ] || cp -p "$TYPESCRIPT_BRIDGE/$name" "$RELEASE_DIR/" ||
+                { echo "TYPESCRIPT_BRIDGE has no $name, its pack." >&2; exit 2; }
         done
-        if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
-            set -- "$@" --bridge "$TYPESCRIPT_BRIDGE/boxes.json"
-        fi
-        KUVO_BOX_SIGNING_KEY="$BOX_SIGNING_KEY" "$NODE" scripts/sign-box.mjs "$VERSION" "$RELEASE_DIR/box-$VERSION.tar.gz" "$BOX_URL" \
-            "$work/rust-aarch64-apple-darwin/box.json" "$@" >"$work/boxes.json"
-        mv "$work/boxes.json" "$RELEASE_DIR/boxes.json"
-        if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
-            for name in $(named_packs "$RELEASE_DIR/boxes.json"); do
-                [ -f "$RELEASE_DIR/$name" ] || cp -p "$TYPESCRIPT_BRIDGE/$name" "$RELEASE_DIR/" ||
-                    { echo "TYPESCRIPT_BRIDGE has no $name, its pack." >&2; exit 2; }
-            done
-        fi
     fi
 fi
 

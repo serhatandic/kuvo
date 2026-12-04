@@ -20,5 +20,5 @@ CLAUDE.md points here. See `CONTRIBUTING.md` for build and changelog instruction
   Rust boxes install OpenCode separately in Accounts. The historical Mac import migrates its
   known database schema without starting OpenCode.
 - Kuvo Code 1.0 is the desktop app in `gpui/`. The planned first public release lets installed 0.7 copies update into it after publication is enabled.
-- **The user tries every update first**, the way people will get it, before any public release or beta tag: `PROMPT=1 scripts/try-desktop-update.sh` rehearses the Sparkle update with dedicated test bundles and a local feed.
+- **The user tries every update first**, the way people will get it, before any release or beta tag: `PROMPT=1 scripts/try-desktop-update.sh` rehearses the Sparkle update with dedicated test bundles and a local feed.
 - Keep the changelog's Unreleased heading until a public release is prepared. Sparkle's build version is `X.Y.ZbN` for betas; the private feed retains its recent builds without a separate beta channel.
