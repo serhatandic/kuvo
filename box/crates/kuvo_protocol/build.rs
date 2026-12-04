@@ -121,6 +121,9 @@ fn extend_primary_bot(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         fields.0.to_mut().push(shape::Field {
             name: "primaryBot".into(), optional: true, shape: serde_json::from_str(r#""string""#)?,
         });
+        fields.0.to_mut().push(shape::Field {
+            name: "primaryOnboardingDone".into(), optional: true, shape: serde_json::from_str(r#""bool""#)?,
+        });
     }
     Ok(())
 }

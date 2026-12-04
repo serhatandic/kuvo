@@ -833,6 +833,7 @@ pub async fn run(
         None
     };
     kuvo_work::read_all::register(&mut routes, engine.clone(), sessions.clone(), bots.clone(), groups);
+    bots.finish_joined_primaries().await;
     // Creation runs before the resident publishes its routes, so Delete cannot race its receipt.
     if let Some((id, setup_id)) = primary_bot_origin {
         // Once a complete guide exists, seal its receipt before allowing moves or deletion.

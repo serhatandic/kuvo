@@ -132,6 +132,8 @@ pub struct BotActivity {
     /// The setup that originally made this guide. Announced, but not sent with activity.
     #[serde(default, rename = "primarySetup", skip_serializing)]
     pub primary_setup: Option<String>,
+    #[serde(default, rename = "primaryOnboardingDone", skip_serializing)]
+    pub primary_onboarding_done: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
