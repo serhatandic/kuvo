@@ -436,6 +436,13 @@ impl ImageViewer {
         cx.notify();
     }
 
+    fn end_pan(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.session.as_mut().filter(|session| session.pan.is_some()) {
+            session.pan = None;
+            cx.notify();
+        }
+    }
+
     /// A drag on a picture zoomed past the stage pans it.
     fn pan_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(session) = &mut self.session else {
@@ -768,6 +775,9 @@ impl Render for ImageViewer {
                         .border_color(v.ink.opacity(if scrollable { 0.18 } else { 0.14 }))
                         .when(scrollable, |d| d.cursor(if panning { CursorStyle::ClosedHand } else { CursorStyle::OpenHand }))
                         .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            // (A pan's press is the picture's: let go over the backdrop, it doesn't
+                            // close the viewer.)
+                            cx.stop_propagation();
                             if let Some(session) = this.session.as_mut().filter(|_| scrollable) {
                                 session.pan = Some((event.position, session.scroll.offset()));
                                 cx.notify();
@@ -778,12 +788,8 @@ impl Render for ImageViewer {
                                 this.pan_to(event.position, cx);
                             }
                         }))
-                        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                            if let Some(session) = this.session.as_mut().filter(|session| session.pan.is_some()) {
-                                session.pan = None;
-                                cx.notify();
-                            }
-                        }))
+                        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_pan(cx)))
+                        .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_pan(cx)))
                         .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
                             cx.stop_propagation();
                             if event.click_count() == 2 {
