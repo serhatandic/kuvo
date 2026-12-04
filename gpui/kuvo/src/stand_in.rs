@@ -24,6 +24,7 @@ pub mod browser;
 pub mod cloud;
 pub mod first_run;
 pub mod permissions;
+pub mod pulls;
 pub mod git;
 pub mod groups;
 pub mod moves;
@@ -2076,6 +2077,25 @@ impl StandIn {
         }
     }
 
+    /// Adds the sessions whose pull requests are in the states the usual ones aren't (changes
+    /// requested, waiting for review, closed, conflicts): with them every one of the nine shows.
+    pub fn with_every_pull_state(&self) {
+        let mut state = self.state();
+        let now = state.made.unwrap_or_else(now_ms);
+        let (api, mobile) = (format!("{HOME}/Projects/api"), format!("{HOME}/Projects/mobile"));
+        for (id, folder, title, ago, branch, pull) in [
+            ("ses_cors", &api, "Allow the dashboard origin in CORS", 3.0 * HOUR, "cors-dashboard-origin", pulls::changes_requested()),
+            ("ses_keys", &api, "Rotate the session signing keys", DAY, "rotate-signing-keys", pulls::waiting_review()),
+            ("ses_cache", &api, "Cache the pricing endpoint", 6.0 * DAY, "cache-pricing", pulls::closed()),
+            ("ses_deeplinks", &mobile, "Deep links for invite emails", 2.0 * DAY, "invite-deep-links", pulls::conflicts()),
+        ] {
+            let facts = json!({ "kind": "project", "project": folder, "directory": folder, "title": title, "created": now - ago - HOUR, "updated": now - ago, "branch": branch, "pull": pull });
+            state.sessions.insert(id.to_owned(), facts);
+            state.models.insert(id.to_owned(), json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" }));
+        }
+        state.list_changed();
+    }
+
     fn fill(&self, now: f64) {
         let mut state = self.state();
         state.made = Some(now);
@@ -2102,12 +2122,14 @@ impl StandIn {
             state.sessions.insert(id.to_owned(), facts);
             state.models.insert(id.to_owned(), json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" }));
         };
-        add(&mut state, "ses_signup", &website, "Fix the sign-up form wiping on a taken email", 2.0 * MINUTE, json!({ "running": true }));
-        add(&mut state, "ses_dark", &website, "Dark mode for the settings page", 2.0 * HOUR, json!({}));
+        // Each session with a pull request has the state its computer picks (`with_every_pull_state`
+        // adds the sessions for the rest of the nine).
+        add(&mut state, "ses_signup", &website, "Fix the sign-up form wiping on a taken email", 2.0 * MINUTE, json!({ "running": true, "branch": "fix/signup-taken-email", "pull": pulls::running() }));
+        add(&mut state, "ses_dark", &website, "Dark mode for the settings page", 2.0 * HOUR, json!({ "branch": "dark-mode-settings", "pull": pulls::draft() }));
         add(&mut state, "ses_cms", &website, "Move the blog to the new CMS", DAY, json!({ "asked": now - 3.0 * HOUR }));
-        add(&mut state, "ses_lighthouse", &website, "Get the Lighthouse score above 90", 3.0 * DAY, json!({}));
-        add(&mut state, "ses_limits", &api, "Rate limits per API key", 20.0 * MINUTE, json!({ "asked": now - 15.0 * MINUTE }));
-        add(&mut state, "ses_webhook", &api, "Flaky webhook retry test", 5.0 * HOUR, json!({}));
+        add(&mut state, "ses_lighthouse", &website, "Get the Lighthouse score above 90", 3.0 * DAY, json!({ "branch": "lighthouse-90", "pull": pulls::merged() }));
+        add(&mut state, "ses_limits", &api, "Rate limits per API key", 20.0 * MINUTE, json!({ "asked": now - 15.0 * MINUTE, "branch": "rate-limits-per-key", "pull": pulls::failing() }));
+        add(&mut state, "ses_webhook", &api, "Flaky webhook retry test", 5.0 * HOUR, json!({ "branch": "webhook-retry-test", "pull": pulls::approved() }));
         add(&mut state, "ses_push", &mobile, "Push notifications on Android 15", 2.0 * DAY, json!({}));
         add(&mut state, "ses_recipes", &chats, "Recipe ideas for the weekend", 4.0 * HOUR, json!({}));
         add(&mut state, "ses_lifetimes", &chats, "Explain Rust lifetimes with an example", 8.0 * DAY, json!({}));

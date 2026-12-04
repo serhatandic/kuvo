@@ -366,6 +366,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "thinking-replies", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("b", 1)], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "chat-folder-changes", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(changes) },
     Screen { slug: "chat-plain-panel", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(changes) },
+    // #5481: a session's pull request in the sidebar, in each of the nine states, and the row's card.
+    Screen { slug: "pull-icons", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "pull-card-running", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pull_card_running) },
+    Screen { slug: "pull-card-failing", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pull_card_failing) },
+    Screen { slug: "pull-card-conflicts", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pull_card_conflicts) },
+    Screen { slug: "pull-card-approved", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pull_card_approved) },
+    Screen { slug: "pull-card-merged", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pull_card_merged) },
     Screen { slug: "help-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(help_menu) },
     Screen { slug: "whats-new", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(whats_new) },
     Screen { slug: "help-shortcuts", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts) },
@@ -1531,6 +1538,15 @@ fn bot_elsewhere_delete(workspace: &mut Workspace, window: &mut Window, cx: &mut
     bot_elsewhere(workspace, window, cx);
     bots_page(workspace, cx).update(cx, |page, cx| page.act(BotAct::Delete, cx));
 }
+/// The pointer rests on a session's row, so its card shows.
+fn rest_on(workspace: &mut Workspace, session: &str, cx: &mut Context<Workspace>) {
+    workspace.set_hovered_row(Some(format!("session-project:{session}")), cx);
+}
+fn pull_card_running(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { rest_on(w, "ses_signup", cx) }
+fn pull_card_failing(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { rest_on(w, "ses_limits", cx) }
+fn pull_card_conflicts(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { rest_on(w, "ses_deeplinks", cx) }
+fn pull_card_approved(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { rest_on(w, "ses_webhook", cx) }
+fn pull_card_merged(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { rest_on(w, "ses_lighthouse", cx) }
 /// Nothing picked.
 fn bot_none(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_area(Area::Bots, window, cx);
@@ -3978,6 +3994,9 @@ fn main() -> anyhow::Result<()> {
             // (Folds are the user's, kept for the app's life: each screen starts as a fresh app.)
             cx.update(kuvo::work_bars::forget_folds);
             let stand_in = if screen.slug.starts_with("held-box") { StandIn::held_older(Replies::Never) } else if screen.empty { StandIn::empty(Replies::Never) } else { StandIn::at(Replies::Never, NOW) };
+            if screen.slug.starts_with("pull-") {
+                stand_in.with_every_pull_state();
+            }
             if screen.slug.starts_with("panel-file-") {
                 stage_panel_previews(&stand_in);
             }

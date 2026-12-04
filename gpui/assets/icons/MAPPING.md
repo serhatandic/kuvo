@@ -74,3 +74,5 @@ All icons use Lucide; none were kept/redrawn. SidebarLeft aliases sidebar.svg. S
 Star is drawn by hand on the 16-unit grid (a five-pointed star, Lucide's stroke and joins), not converted; StarFilled is its filled variant, as Stop is square's.
 
 Bots (the Bots area's icon, a rounded face) is drawn by hand on the 16-unit grid; BotsFilled is its filled variant. The rail draws the area open with a filled icon: message-filled, queue-filled, computer-filled, settings-filled, chart-filled, library-filled and grid-filled are filled variants of message, queue, computer, settings, chart, library and grid.
+
+The pull request marks (pull-request, pull-request-draft, pull-request-closed, merge, changes-requested, checks-failed, checks-running, conflicts) are drawn by hand on the 16-unit grid, in Lucide's stroke and joins (#5481).
