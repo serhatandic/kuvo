@@ -278,7 +278,12 @@ impl AskSink for AskPort {
                 .asks
                 .permission_with_policy(ask, self.policy.clone())
                 .await;
-            crate::turn_facts::asked(self.asks.session(), kuvo_telemetry::catalog::AskKind::Permission, asked, decision.is_ok());
+            crate::turn_facts::asked(
+                self.asks.session(),
+                kuvo_telemetry::catalog::AskKind::Permission,
+                asked,
+                decision.is_ok(),
+            );
             if let Ok(decision) = decision {
                 crate::turn_facts::decided(self.asks.session(), decision, true);
             }
@@ -290,11 +295,19 @@ impl AskSink for AskPort {
         Box::pin(async move {
             let asked = std::time::Instant::now();
             let answer = self.asks.question(ask).await;
-            crate::turn_facts::asked(self.asks.session(), kuvo_telemetry::catalog::AskKind::Question, asked, answer.is_ok());
+            crate::turn_facts::asked(
+                self.asks.session(),
+                kuvo_telemetry::catalog::AskKind::Question,
+                asked,
+                answer.is_ok(),
+            );
             answer
         })
     }
 
+    fn wait_for_pending_ask<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()> {
+        Box::pin(self.asks.wait_for_pending(id))
+    }
     fn cancel_ask<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()> {
         Box::pin(self.asks.cancel(id))
     }
@@ -333,6 +346,10 @@ impl AskSink for AfterTurn {
     fn question(&self, _: QuestionAsk) -> AdapterCall<'_, Answer> {
         Box::pin(async { Ok(Answer::Dismissed { reason: None }) })
     }
+    fn wait_for_pending_ask<'a>(&'a self, _: &'a str) -> AdapterCall<'a, ()> {
+        // No interactive requests are shown between turns.
+        Box::pin(std::future::pending())
+    }
     fn cancel_ask<'a>(&'a self, _: &'a str) -> AdapterCall<'a, ()> {
         Box::pin(async { Ok(()) })
     }
@@ -353,6 +370,9 @@ impl AskSink for ResidentSink {
     }
     fn question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer> {
         self.port.question(ask)
+    }
+    fn wait_for_pending_ask<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()> {
+        self.port.wait_for_pending_ask(id)
     }
     fn cancel_ask<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()> {
         self.port.cancel_ask(id)

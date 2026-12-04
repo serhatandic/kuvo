@@ -126,10 +126,20 @@ fn fill(value: &str, folder: &Path) -> String {
         } else {
             let path = &reference[6..reference.len() - 1];
             let path = match path.strip_prefix("~/") {
-                Some(rest) => std::env::home_dir().unwrap_or_default().join(rest),
-                None => folder.join(path),
+                Some(rest) => kuvo_os::platform::Account::current()
+                    .and_then(|account| {
+                        account.home_folder(
+                            kuvo_os::platform::Platform::current(),
+                            &std::env::vars_os().collect(),
+                        )
+                    })
+                    .ok()
+                    .map(|home| home.join(rest)),
+                None => Some(folder.join(path)),
             };
-            out.push_str(std::fs::read_to_string(path).unwrap_or_default().trim());
+            if let Some(path) = path {
+                out.push_str(std::fs::read_to_string(path).unwrap_or_default().trim());
+            }
         }
         rest = &rest[at + length + 1..];
     }

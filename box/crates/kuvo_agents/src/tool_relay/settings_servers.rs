@@ -230,11 +230,23 @@ fn substitute(text: &str, folder: &Path) -> Result<String, String> {
         } else {
             let path = &reference[6..reference.len() - 1];
             let path = match path.strip_prefix("~/") {
-                Some(rest) => std::env::home_dir().unwrap_or_default().join(rest),
+                Some(rest) => kuvo_os::platform::Account::current()
+                    .and_then(|account| {
+                        account.home_folder(
+                            kuvo_os::platform::Platform::current(),
+                            &std::env::vars_os().collect(),
+                        )
+                    })
+                    .map_err(|error| error.to_string())?
+                    .join(rest),
                 None => folder.join(path),
             };
-            let contents = std::fs::read_to_string(&path)
-                .map_err(|error| format!("Couldn't read a settings file reference {}: {error}", path.display()))?;
+            let contents = std::fs::read_to_string(&path).map_err(|error| {
+                format!(
+                    "Couldn't read a settings file reference {}: {error}",
+                    path.display()
+                )
+            })?;
             out.push_str(&quoted(contents.trim()));
         }
         rest = &rest[at + length + 1..];

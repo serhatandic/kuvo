@@ -51,7 +51,10 @@ use super::{
 };
 
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
-const MISSED_TIMEOUT: Duration = Duration::from_secs(5);
+// A result can arrive before Claude takes a steered message. Allow the same minute
+// as the reference adapter before handing that message over again.
+const MISSED_TIMEOUT: Duration = Duration::from_secs(60);
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// A turn it began on its own that was turned away and then says nothing this long is over.
 const OWN_QUIET: Duration = Duration::from_secs(20);
 /// One the conversation said it takes but no turn took this long after is stopped.
@@ -63,6 +66,7 @@ struct Pipe {
     reader: JoinHandle<()>,
     sequence: u64,
     replay_through: Option<u64>,
+    replay_cursor: u64,
     reconnect: Option<String>,
     can_reconnect: bool,
     needs_initialize: bool,
@@ -80,6 +84,8 @@ struct Pipe {
     tools: Option<String>,
     /// What it asked while the box waited on a control call of its own, for the turn after it.
     deferred: Vec<(String, Value)>,
+    /// Answers written to the holder, so a handover can fence the last one.
+    reply_generation: u64,
 }
 
 impl Pipe {
@@ -101,6 +107,7 @@ impl Pipe {
             reader,
             sequence: controller.welcome.seq,
             replay_through: replay.then_some(controller.welcome.seq),
+            replay_cursor: controller.cursor,
             reconnect: None,
             can_reconnect: controller.welcome.meta.get("claudeReconnect")
                 == Some(&Value::Bool(true)),
@@ -149,6 +156,7 @@ impl Pipe {
                 .map(PathBuf::from),
             tools: None,
             deferred: Vec::new(),
+            reply_generation: 0,
         }
     }
 
@@ -165,42 +173,10 @@ impl Pipe {
         Ok(id)
     }
 
-    async fn call(&mut self, request: Value) -> io::Result<wire::ReplyBody> {
-        let id = self.send(request).await?;
-        timeout(CONTROL_TIMEOUT, async {
-            loop {
-                match self.next().await? {
-                    Output::Line { sequence, line, .. } => {
-                        self.sequence = sequence;
-                        self.input.acknowledge(sequence).await?;
-                        match serde_json::from_str(&line) {
-                            Ok(wire::Frame::ControlResponse { response })
-                                if response.request_id == id =>
-                            {
-                                return Ok(response.body);
-                            }
-                            // (What it asks goes to the turn it's for once this is answered: a
-                            // tool it runs meanwhile isn't refused for the wait.)
-                            Ok(wire::Frame::ControlRequest {
-                                request_id,
-                                request,
-                            }) => self.deferred.push((request_id, request)),
-                            Ok(wire::Frame::ControlCancelRequest { request_id }) => {
-                                self.deferred.retain(|(id, _)| *id != request_id);
-                            }
-                            _ => {}
-                        }
-                    }
-                    Output::Stderr { text } => self.said.add(&text),
-                    Output::Exited { exit } => {
-                        self.exited = true;
-                        return Err(io::Error::other(self.stopped(&exit)));
-                    }
-                    _ => return Err(io::Error::other("Claude Code stopped before answering.")),
-                }
-            }
-        })
-        .await?
+    async fn reply(&mut self, id: &str, body: Result<Value, &str>) -> io::Result<()> {
+        wire::reply(&mut self.input, id, body).await?;
+        self.reply_generation += 1;
+        Ok(())
     }
 
     /// How it stopped before answering, as Claude's SDK says it, with the last thing it said.
@@ -653,7 +629,7 @@ struct Actor {
     asks: HashMap<String, Ask>,
     answered: HashSet<String>,
     replies: JoinSet<(String, io::Result<Value>)>,
-    prepare: Option<Reply<()>>,
+    prepare: Option<Preparing>,
     deadline: Option<Instant>,
     instructions: Option<String>,
     configured: Option<(ModelRef, bool)>,
@@ -675,6 +651,12 @@ struct Actor {
     last_ended: Option<String>,
     /// The last turn's rules, for its hooks between turns.
     last_rules: Option<Arc<dyn crate::session::AskSink>>,
+}
+
+struct Preparing {
+    reply: Reply<()>,
+    from: u64,
+    reply_generation: u64,
 }
 
 /// A turn Claude Code began on its own between turns here (a command it left running ended, and
@@ -794,6 +776,63 @@ struct Steered {
 }
 
 impl Actor {
+    /// Control replies and conversation output share the native pipe. Even while
+    /// configuring it, project every intervening frame in holder order before
+    /// acknowledging it. No raw output is kept in another unbounded buffer.
+    async fn control(&mut self, request: Value) -> io::Result<wire::ReplyBody> {
+        let id = self
+            .pipe
+            .as_mut()
+            .ok_or_else(stopped)?
+            .send(request)
+            .await?;
+        let deadline = Instant::now() + CONTROL_TIMEOUT;
+        loop {
+            if Instant::now() >= deadline {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let output = tokio::select! {
+                output = tokio::time::timeout_at(deadline, self.pipe.as_mut().ok_or_else(stopped)?.next()) => output??,
+                Some(reply) = self.replies.join_next() => {
+                    if let Ok((id, body)) = reply {
+                        self.answer(id, body).await?;
+                    }
+                    continue;
+                }
+            };
+            match output {
+                Output::Line { sequence, line, .. } => {
+                    let answer = match serde_json::from_str::<wire::Frame>(&line) {
+                        Ok(wire::Frame::ControlResponse { response })
+                            if response.request_id == id =>
+                        {
+                            Some(response.body)
+                        }
+                        _ => None,
+                    };
+                    self.line(sequence, &line, true).await?;
+                    if let Some(answer) = answer {
+                        return Ok(answer);
+                    }
+                }
+                Output::Stderr { text } => {
+                    self.output(Output::Stderr { text }).await?;
+                }
+                Output::Exited { exit } => {
+                    let pipe = self.pipe.as_mut().ok_or_else(stopped)?;
+                    pipe.exited = true;
+                    let reason = pipe.stopped(&exit);
+                    self.output(Output::Exited { exit }).await?;
+                    return Err(io::Error::other(reason));
+                }
+                other => {
+                    self.output(other).await?;
+                    return Err(io::Error::other("Claude Code stopped before answering."));
+                }
+            }
+        }
+    }
+
     /// Kuvo Code's tools and the computer's MCP servers, told to its Claude Code over its pipe
     /// (never on its command line, where any process could read their keys): once for each
     /// Claude Code, and again when they change.
@@ -810,11 +849,11 @@ impl Actor {
             return Ok(());
         }
         let request = json!({ "subtype":"mcp_set_servers", "servers":servers });
-        if matches!(pipe.call(request).await?, wire::ReplyBody::Error) {
+        if matches!(self.control(request).await?, wire::ReplyBody::Error) {
             // (An older Claude Code goes on without them, and is asked again next turn.)
             eprintln!("Claude Code didn't take Kuvo Code's tools.");
         } else {
-            pipe.tools = Some(key);
+            self.pipe.as_mut().ok_or_else(stopped)?.tools = Some(key);
         }
         Ok(())
     }
@@ -995,6 +1034,10 @@ impl Actor {
                 for (id, request) in self.stop_own().await? {
                     self.answer_now(id, request).await?;
                 }
+                if let Err(error) = self.drain_answers().await {
+                    let _ = reply.send(Err(error));
+                    return Ok(());
+                }
                 let children = self.saved_children();
                 let from = self
                     .running
@@ -1012,7 +1055,11 @@ impl Actor {
                         .await?;
                 }
                 if let Some(pipe) = &mut self.pipe
-                    && let Some(from) = from
+                    && let Some(from) = from.or_else(|| {
+                        // An idle conversation can still have answered a hook. Fence
+                        // its writes too, without retaining an earlier turn's range.
+                        (pipe.can_reconnect && pipe.reply_generation != 0).then_some(pipe.sequence)
+                    })
                 {
                     if !pipe.can_reconnect {
                         let _ = reply.send(Err(io::Error::other(
@@ -1021,7 +1068,11 @@ impl Actor {
                     } else if let Err(error) = pipe.input.prepare(from).await {
                         let _ = reply.send(Err(error));
                     } else {
-                        self.prepare = Some(reply);
+                        self.prepare = Some(Preparing {
+                            reply,
+                            from,
+                            reply_generation: pipe.reply_generation,
+                        });
                     }
                 } else {
                     if let Some(pipe) = self.pipe.take()
@@ -1126,6 +1177,19 @@ impl Actor {
                 return Err(error);
             }
             self.replay_sink = pipe.replay_through.map(|_| sink.clone());
+            // Replay starts from the saved turn boundary. The old native result must
+            // be ignored again unless its recorded end is already before the replay.
+            let after_own = note.state.as_ref().is_some_and(|state| {
+                state["afterOwn"] == true
+                    && state["afterOwnThrough"]
+                        .as_u64()
+                        .is_none_or(|through| through > pipe.replay_cursor)
+            });
+            let prompt = note
+                .state
+                .as_ref()
+                .and_then(|state| state["promptUuid"].as_str())
+                .map(str::to_owned);
             self.running = Some(Running {
                 id,
                 model,
@@ -1138,8 +1202,8 @@ impl Actor {
                 took_prompt: false,
                 stop: StopRequest::Running,
                 told: None,
-                prompt: None,
-                after_own: false,
+                prompt,
+                after_own,
             });
             return Ok(());
         }
@@ -1202,37 +1266,34 @@ impl Actor {
             self.own = None;
         }
         if self.pipe.is_none() {
-            self.pipe = Some(
-                self.launch(
-                    &input.instructions,
-                    compact_at,
-                    plan,
-                    subagents,
-                    skills,
-                    &input.start_cancel,
-                    &mut stop,
-                )
-                .await?,
-            );
+            self.launch(
+                &input.instructions,
+                compact_at,
+                plan,
+                subagents,
+                skills,
+                &input.start_cancel,
+                &mut stop,
+            )
+            .await?;
             self.instructions = Some(input.instructions.clone());
             self.configured = None;
         }
-        let pipe = self.pipe.as_mut().expect("Claude process created above");
+        let pipe = self.pipe.as_ref().expect("Claude process created above");
         if pipe.needs_initialize {
-            let answer = pipe
-                .call(initialize(&input.instructions, &pipe.subagents))
-                .await?;
+            let request = initialize(&input.instructions, &pipe.subagents);
+            let answer = self.control(request).await?;
             if !matches!(answer, wire::ReplyBody::Success { .. }) {
                 return Err(io::Error::other("Claude Code didn't reconnect."));
             }
-            pipe.needs_initialize = false;
+            self.pipe.as_mut().ok_or_else(stopped)?.needs_initialize = false;
         }
         if self
             .configured
             .as_ref()
             .is_none_or(|config| config.0 != model || config.1 != plan)
         {
-            if let Err(error) = configure(pipe, &model, plan).await {
+            if let Err(error) = configure(self, &model, plan).await {
                 if let Some(pipe) = self.pipe.take() {
                     let _ = pipe.stop().await;
                     self.tasks.gone();
@@ -1273,6 +1334,10 @@ impl Actor {
             sink.save_state(self.state.clone()).await?;
         }
         let prompt = message["uuid"].as_str().map(str::to_owned);
+        let after_own = self
+            .own
+            .as_ref()
+            .is_some_and(|own| own.turned_away || own.unfinished());
         let pipe = self.pipe.as_mut().expect("Claude process created above");
         let note = TurnNote {
             session: self.session.clone(),
@@ -1286,21 +1351,23 @@ impl Actor {
                 if explicit_compaction {
                     state["compact"] = json!(true);
                 }
+                if after_own {
+                    state["afterOwn"] = json!(true);
+                    state["promptUuid"] = json!(prompt);
+                }
                 state
             }),
         };
         pipe.input.note(turn_note(Some(&note))?).await?;
         // One it began on its own that nobody took: what it asked is asked in this turn, and its
         // end, if it's still to come, isn't this turn's.
-        let after_own = self.own.take().is_some_and(|own| {
-            let unfinished = own.turned_away || own.unfinished();
+        if let Some(own) = self.own.take() {
             pipe.deferred
                 .extend(own.said.into_iter().filter_map(|said| match said {
                     OwnFrame::Ask(id, request) => Some((id, request)),
                     OwnFrame::Message(..) => None,
                 }));
-            unfinished
-        });
+        }
         self.answered.clear();
         self.running = Some(Running {
             id,
@@ -1515,7 +1582,7 @@ impl Actor {
         skills: Option<PathBuf>,
         cancel: &CancellationToken,
         stop: &mut watch::Receiver<()>,
-    ) -> io::Result<Pipe> {
+    ) -> io::Result<()> {
         let updates = self.program.updates();
         let program = self.program.clone();
         let session = self.session.clone();
@@ -1564,11 +1631,14 @@ impl Actor {
         let mut pipe = Pipe::new(controller, false);
         pipe.sign_in = sign_in;
         pipe.program = Some(updates);
-        match pipe.call(initialize(instructions, &pipe.subagents)).await {
+        let request = initialize(instructions, &pipe.subagents);
+        self.pipe = Some(pipe);
+        match self.control(request).await {
             Ok(wire::ReplyBody::Success {
                 pending_permission_requests,
                 ..
             }) => {
+                let pipe = self.pipe.as_mut().ok_or_else(stopped)?;
                 pipe.can_reconnect = pending_permission_requests.is_some();
                 pipe.input
                     .note(Metadata::from_iter([
@@ -1583,10 +1653,12 @@ impl Actor {
                         ),
                     ]))
                     .await?;
-                Ok(pipe)
+                Ok(())
             }
             other => {
-                let _ = pipe.stop().await;
+                if let Some(pipe) = self.pipe.take() {
+                    let _ = pipe.stop().await;
+                }
                 other.and(Err(io::Error::other("Claude Code didn't initialize.")))
             }
         }
@@ -1610,8 +1682,9 @@ impl Actor {
             native: native.into(),
             kuvo: id.clone(),
         });
-        active.note.state =
-            Some(json!({ "steered":active.steered, "compact":active.explicit_compaction }));
+        let state = active.note.state.get_or_insert_with(|| json!({}));
+        state["steered"] = json!(active.steered);
+        state["compact"] = json!(active.explicit_compaction);
         pipe.input.note(turn_note(Some(&active.note))?).await?;
         if pipe.input.write(frame.to_string()).await.is_err() {
             return Ok(Steer::InDoubt(SteerReceipt {
@@ -1679,7 +1752,7 @@ impl Actor {
                 return Ok(());
             }
             active.stop = reason;
-            self.deadline = Some(Instant::now() + MISSED_TIMEOUT);
+            self.deadline = Some(Instant::now() + STOP_TIMEOUT);
             if let Some(pipe) = &mut self.pipe {
                 pipe.send(json!({ "subtype":"interrupt" })).await?;
             }
@@ -1691,7 +1764,7 @@ impl Actor {
                     sink.cancel_ask(&ask.stable).await?;
                 }
                 if let (Some(body), Some(pipe)) = (ask.stopped, &mut self.pipe) {
-                    wire::reply(&mut pipe.input, &id, Ok::<_, &str>(body)).await?;
+                    pipe.reply(&id, Ok(body)).await?;
                 }
             }
         }
@@ -1700,7 +1773,7 @@ impl Actor {
 
     async fn output(&mut self, output: Output) -> io::Result<()> {
         match output {
-            Output::Line { sequence, line, .. } => self.line(sequence, &line).await,
+            Output::Line { sequence, line, .. } => self.line(sequence, &line, false).await,
             Output::Stderr { text } => {
                 if let Some(pipe) = &mut self.pipe {
                     pipe.said.add(&text);
@@ -1715,8 +1788,37 @@ impl Actor {
                 self.ended().await
             }
             Output::Prepared { prepared } => {
-                if let Some(reply) = self.prepare.take() {
+                if let Some(preparing) = self.prepare.take() {
+                    let Preparing {
+                        reply,
+                        from,
+                        reply_generation,
+                    } = preparing;
                     if prepared {
+                        // The holder delivered all frames through the prepare boundary, including
+                        // requests that arrived as we prepared. Settle those answers too.
+                        if let Err(error) = self.drain_answers().await {
+                            let _ = reply.send(Err(error));
+                            return Ok(());
+                        }
+                        // A reply sent after the last Prepare may still be in the
+                        // holder's controller socket. A new Prepared confirms the
+                        // holder forwarded it before we disconnect, including ones
+                        // sent by the actor's normal reply branch.
+                        if let Some(pipe) = &mut self.pipe
+                            && pipe.reply_generation != reply_generation
+                        {
+                            if let Err(error) = pipe.input.prepare(from).await {
+                                let _ = reply.send(Err(error));
+                            } else {
+                                self.prepare = Some(Preparing {
+                                    reply,
+                                    from,
+                                    reply_generation: pipe.reply_generation,
+                                });
+                            }
+                            return Ok(());
+                        }
                         self.pipe.take();
                         let mut result = Ok(());
                         for (_, child) in self.children.drain() {
@@ -1750,7 +1852,7 @@ impl Actor {
         }
     }
 
-    async fn line(&mut self, sequence: u64, line: &str) -> io::Result<()> {
+    async fn line(&mut self, sequence: u64, line: &str, starting: bool) -> io::Result<()> {
         let pipe = self.pipe.as_mut().ok_or_else(stopped)?;
         pipe.sequence = pipe.sequence.max(sequence);
         let replay = pipe
@@ -1765,8 +1867,33 @@ impl Actor {
             Ok(wire::Frame::ControlRequest {
                 request_id,
                 request,
-            }) => self.ask(request_id, request).await?,
+            }) => {
+                let child = serde_json::from_value::<Request>(request.clone())
+                    .ok()
+                    .and_then(|request| {
+                        request
+                            .agent_id()
+                            .and_then(|agent| self.child_tasks.get(agent))
+                            .map(|(call, _)| self.children.contains_key(call))
+                    })
+                    .unwrap_or(false);
+                if starting && self.own.is_none() && !child {
+                    // A main-conversation request during configuration belongs to the
+                    // turn being started. Its policy will be ready when the prompt is sent.
+                    // An existing child has its own policy and can be answered right now.
+                    self.pipe
+                        .as_mut()
+                        .ok_or_else(stopped)?
+                        .deferred
+                        .push((request_id, request));
+                } else {
+                    self.ask(request_id, request).await?;
+                }
+            }
             Ok(wire::Frame::ControlCancelRequest { request_id }) => {
+                if let Some(pipe) = &mut self.pipe {
+                    pipe.deferred.retain(|(id, _)| *id != request_id);
+                }
                 self.cancel(&request_id).await?
             }
             Ok(wire::Frame::ControlResponse { response }) => {
@@ -1809,7 +1936,9 @@ impl Actor {
         if let Some(pipe) = &mut self.pipe {
             pipe.input.acknowledge(sequence).await?;
         }
-        self.retire_if_quiet().await;
+        if !starting {
+            self.retire_if_quiet().await;
+        }
         Ok(())
     }
 
@@ -2151,21 +2280,27 @@ impl Actor {
             return Ok(());
         }
         if turn.after_own && !message["parent_tool_use_id"].is_string() {
-            // (Only a result that says which messages it answered, and not this one, is the
-            // other turn's: one that doesn't say may be this one's.)
+            // Claude is serial: if an older CLI doesn't identify the messages in a result,
+            // the first result while the preceding turn is still ending belongs to that turn.
             let ours = message["user_message_uuids"].as_array().map(|uuids| {
                 turn.prompt
                     .as_deref()
                     .is_some_and(|prompt| uuids.iter().any(|uuid| uuid == prompt))
             });
-            match ours {
-                Some(true) => turn.after_own = false,
-                Some(false) if message["type"] == "result" => {
-                    turn.after_own = false;
+            let prior_result = ours != Some(true) && message["type"] == "result";
+            if ours == Some(true) || prior_result {
+                turn.after_own = false;
+                // Keep the original overlap for a replay which starts before this frame.
+                // Remember its end too, for a replay whose beginning was evicted.
+                if let Some(state) = turn.note.state.as_mut() {
+                    state["afterOwnThrough"] = json!(sequence);
+                }
+                if let Some(pipe) = &mut self.pipe {
+                    pipe.input.note(turn_note(Some(&turn.note))?).await?;
+                }
+                if prior_result {
                     return Ok(());
                 }
-                None if message["type"] == "result" => turn.after_own = false,
-                _ => {}
             }
         }
         let delivery = if replay {
@@ -2462,8 +2597,7 @@ impl Actor {
         let rules = self.between_turns(&request);
         let body = request.answer(rules, id.clone(), false).await;
         if let Some(pipe) = &mut self.pipe {
-            wire::reply(
-                &mut pipe.input,
+            pipe.reply(
                 &id,
                 body.map_err(|_| "Kuvo could not complete this tool request."),
             )
@@ -2501,12 +2635,51 @@ impl Actor {
         Ok(())
     }
 
+    /// The resident has stopped taking new user answers. Finish requests already being
+    /// answered, but leave requests still awaiting the user open for the next resident.
+    async fn drain_answers(&mut self) -> io::Result<()> {
+        loop {
+            while let Some(reply) = self.replies.try_join_next() {
+                match reply {
+                    Ok((id, body)) => self.answer(id, body).await?,
+                    Err(error) if error.is_cancelled() => {}
+                    Err(error) => return Err(io::Error::other(error)),
+                }
+            }
+            if self.asks.is_empty() {
+                return Ok(());
+            }
+            let reply = {
+                let waiting =
+                    futures_util::future::try_join_all(self.asks.values().map(|ask| async {
+                        match &ask.sink {
+                            Some(sink) => sink.wait_for_pending_ask(&ask.stable).await,
+                            None => pending().await,
+                        }
+                    }));
+                tokio::select! {
+                    biased;
+                    reply = self.replies.join_next() => reply,
+                    result = waiting => {
+                        result?;
+                        return Ok(());
+                    }
+                }
+            };
+            match reply {
+                Some(Ok((id, body))) => self.answer(id, body).await?,
+                Some(Err(error)) if error.is_cancelled() => {}
+                Some(Err(error)) => return Err(io::Error::other(error)),
+                None => return Ok(()),
+            }
+        }
+    }
+
     async fn answer(&mut self, id: String, body: io::Result<Value>) -> io::Result<()> {
         if self.asks.remove(&id).is_some()
             && let Some(pipe) = &mut self.pipe
         {
-            wire::reply(
-                &mut pipe.input,
+            pipe.reply(
                 &id,
                 body.map_err(|_| "Kuvo could not complete this tool request."),
             )
@@ -2594,6 +2767,7 @@ impl Actor {
             .as_ref()
             .is_some_and(|pipe| pipe.program != Some(self.program.updates()));
         if outdated
+            && self.prepare.is_none()
             && self.running.is_none()
             && self.own.is_none()
             && self.recovery.is_none()
@@ -2628,8 +2802,8 @@ impl Actor {
                     limit: None,
                 }))
             });
-        if let Some(reply) = self.prepare.take() {
-            let _ = reply.send(Err(stopped()));
+        if let Some(preparing) = self.prepare.take() {
+            let _ = preparing.reply.send(Err(stopped()));
         }
         self.finish(outcome, None, Delivery::Live).await
     }
@@ -2939,7 +3113,7 @@ async fn reinitialize(pipe: &mut Pipe, instructions: &str) -> io::Result<()> {
     Ok(())
 }
 
-async fn configure(pipe: &mut Pipe, model: &ModelRef, plan: bool) -> io::Result<()> {
+async fn configure(actor: &mut Actor, model: &ModelRef, plan: bool) -> io::Result<()> {
     let selected = if model.id == "default" {
         json!({ "subtype":"set_model" })
     } else {
@@ -2949,14 +3123,16 @@ async fn configure(pipe: &mut Pipe, model: &ModelRef, plan: bool) -> io::Result<
         selected,
         json!({ "subtype":"set_permission_mode", "mode":if plan { "plan" } else { "default" } }),
     ] {
-        if matches!(pipe.call(request).await?, wire::ReplyBody::Error) {
+        if matches!(actor.control(request).await?, wire::ReplyBody::Error) {
             return Err(io::Error::other(
                 "Claude Code refused its model or permission mode.",
             ));
         }
     }
-    let _ = pipe
-        .call(json!({ "subtype":"apply_flag_settings", "settings":{"effortLevel":model.variant} }))
+    let _ = actor
+        .control(
+            json!({ "subtype":"apply_flag_settings", "settings":{"effortLevel":model.variant} }),
+        )
         .await?;
     Ok(())
 }

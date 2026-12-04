@@ -172,6 +172,95 @@ async fn opencodes_variables_in_the_settings_are_filled_in() {
     );
 }
 
+// Both readers resolve ~/ against the same user folder as the rest of the box.
+// Run in a child so every test has a private HOME/USERPROFILE and no inherited Kuvo variables.
+#[test]
+fn tilde_server_settings_use_the_boxes_user_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child.env_clear().current_dir(root.path());
+    for name in ["SystemRoot", "WINDIR"] {
+        if let Some(value) = std::env::var_os(name) {
+            child.env(name, value);
+        }
+    }
+    for name in ["HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP"] {
+        child.env(name, root.path());
+    }
+    child.env("TEST_ROOT", root.path());
+    let output = child
+        .args(["--exact", "read_tilde_settings", "--ignored", "--nocapture"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // The shared Windows resolver rejects a non-absolute profile instead of reading
+    // a file relative to the process's current directory.
+    #[cfg(windows)]
+    {
+        let output = child
+            .env("USERPROFILE", "invalid-profile")
+            .env("TEST_INVALID_PROFILE", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "Private fixture child only"]
+async fn read_tilde_settings() {
+    let root = PathBuf::from(std::env::var_os("TEST_ROOT").unwrap());
+    let folder = root.join("project");
+    std::fs::create_dir_all(folder.join(".git")).unwrap();
+    let invalid = std::env::var_os("TEST_INVALID_PROFILE").is_some();
+    let personal = if invalid {
+        root.join("invalid-profile")
+    } else {
+        root.clone()
+    };
+    std::fs::create_dir_all(&personal).unwrap();
+    std::fs::write(personal.join("fictional-token"), "fixture-token").unwrap();
+    let entry = json!({"type":"remote","url":"https://example.invalid/mcp","headers":{"X-Test":"{file:~/fictional-token}"},"oauth":false});
+    std::fs::write(
+        folder.join("opencode.json"),
+        json!({"mcp":{"servers":{"fixture":entry}}}).to_string(),
+    )
+    .unwrap();
+    let host = SettingsServers::new(root.join("box-home"), Arc::new(Engine::default()));
+    let found = host.servers(&folder, true).await;
+    let oauth = kuvo_agents::mcp_oauth::Settings::of(
+        &json!({"oauth":{"clientId":"{file:~/fictional-token}"}}),
+        &folder,
+    );
+    if invalid {
+        assert!(
+            found.servers.is_empty(),
+            "an invalid profile read a relative file"
+        );
+        assert_eq!(oauth.client_id, None);
+    } else {
+        let [server] = found.servers.as_slice() else {
+            panic!("the server wasn't found")
+        };
+        let ServerKind::Remote { headers, .. } = &server.kind else {
+            panic!()
+        };
+        assert_eq!(headers, &[("X-Test".to_owned(), "fixture-token".to_owned())]);
+        assert_eq!(oauth.client_id.as_deref(), Some("fixture-token"));
+    }
+}
+
 #[tokio::test]
 async fn a_server_that_turns_down_its_sign_in_is_connected_again_for_the_folder_and_the_engine() {
     let engine = Arc::new(Engine::default());

@@ -7,6 +7,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Rented computers can wake when opened, wait for active work before sleeping, and catch up on updates after waking. The account retains the export window after a plan ends.
+- Claude Code keeps background output while changing its settings, gives late steering replies time to arrive, and delivers answers already in progress before an update. An older Claude Code’s previous turn ending no longer ends the next prompt.
+
 - Each computer checks for coding-agent updates in the background and shows available versions in Notifications without opening Accounts.
 - Computers do less repeated work when conversations, usage and shared files change.
 - Kuvo Code reaches your other computers through the relay, including coding agent updates. SSH is only for computer setup and recovery; Try Again reconnects when the relay comes back.
