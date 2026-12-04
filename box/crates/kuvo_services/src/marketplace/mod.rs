@@ -60,6 +60,7 @@ impl ResidentMarketplace {
             installations.clone(),
             vault,
             config.clone(),
+            computer_name.clone(),
         ));
         let relay = match connections.start_relay().await {
             Ok(server) => Some(server),

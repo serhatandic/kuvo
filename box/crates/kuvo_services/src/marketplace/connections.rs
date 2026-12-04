@@ -3,7 +3,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    fs, net::SocketAddr, path::PathBuf, sync::{Arc, Mutex, Weak}, time::Duration,
+    fs, net::{Ipv6Addr, SocketAddr, UdpSocket}, path::PathBuf, sync::{Arc, Mutex, Weak}, time::{Duration, Instant},
 };
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -143,10 +143,26 @@ struct OAuthTokens {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct OAuthMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issuer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resource: Option<String>,
     authorization_endpoint: String,
     token_endpoint: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     registration_endpoint: Option<String>,
+}
+
+/// Authentication parameters from the MCP endpoint's initialize challenge.
+#[derive(Clone)]
+pub(super) struct OAuthChallenge {
+    resource_metadata: Option<String>,
+    scope: Option<String>,
+}
+
+pub(super) struct OAuthDiscovery {
+    metadata: OAuthMetadata,
+    scope: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -215,15 +231,55 @@ impl Drop for Finishing<'_> {
 
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
-pub struct ConnectionError { pub status: u16, pub message: String }
+pub struct ConnectionError { pub status: u16, pub message: String, transport: bool }
 impl ConnectionError {
-    pub fn new(status: u16, message: impl Into<String>) -> Self { Self { status, message: message.into() } }
+    pub fn new(status: u16, message: impl Into<String>) -> Self { Self { status, message: message.into(), transport: false } }
+    fn transport(message: impl Into<String>) -> Self { Self { status: 502, message: message.into(), transport: true } }
+}
+
+/// Keep the OS's address order when IPv6 has a route. On an IPv4-only
+/// computer the DNS response can still list IPv6 first; make IPv4 the
+/// preferred family without removing IPv6. Hyper's Happy Eyeballs connector
+/// races the alternate family after its short fallback delay, not after the
+/// preferred family's connection timeout. UDP connect below only asks the
+/// OS for a local route; it sends no data.
+struct ReachableFamily;
+impl reqwest::dns::Resolve for ReachableFamily {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let mut addresses = tokio::net::lookup_host((name.as_str(), 0)).await?.collect::<Vec<_>>();
+            if addresses.iter().any(SocketAddr::is_ipv4)
+                && !addresses.iter().filter(|a| a.is_ipv6()).any(|a| {
+                    let mut target = *a;
+                    target.set_port(443);
+                    UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).and_then(|socket| socket.connect(target)).is_ok()
+                })
+            {
+                addresses.sort_by_key(SocketAddr::is_ipv6);
+            }
+            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+fn tls_failure(error: &reqwest::Error) -> bool {
+    let mut cause: &(dyn std::error::Error + 'static) = error;
+    loop {
+        if cause.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::InvalidData) {
+            return true;
+        }
+        match cause.source() {
+            Some(source) => cause = source,
+            None => return false,
+        }
+    }
 }
 
 pub struct Connections {
     installations: Arc<InstallationsStore>,
     vault: Arc<VaultResident>,
     config: ConfigPaths,
+    computer_name: String,
     endpoint_file: PathBuf,
     app_index: PathBuf,
     projection_lock: PathBuf,
@@ -232,36 +288,46 @@ pub struct Connections {
     remote_flows: Mutex<HashMap<String, RemoteFlow>>,
     refreshes: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     client: reqwest::Client,
+    relay_client: reqwest::Client,
 }
 
 impl Connections {
-    pub fn new(installations: Arc<InstallationsStore>, vault: Arc<VaultResident>, config: ConfigPaths) -> Self {
+    pub fn new(installations: Arc<InstallationsStore>, vault: Arc<VaultResident>, config: ConfigPaths, computer_name: String) -> Self {
         let dir = &installations.marketplace_dir;
-        let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(15));
-        // A feature build used by disposable process conformance tests can trust
-        // the public localhost fixture CA; normal release builds never load it.
-        #[cfg(feature = "agent-runtime-fixture")]
-        let builder = if std::env::var("KUVO_TEST_MARKETPLACE_TLS").as_deref() == Ok("1")
-            && std::env::var("KUVO_TEST_VAULT_STORE").as_deref() == Ok("1")
-            && crate::vault::isolated_fixture_home(&config.home.join("box/vault"))
-        {
-            builder.no_proxy().add_root_certificate(reqwest::Certificate::from_pem(include_bytes!("test-tls/ca.pem")).expect("fixture CA"))
-        } else { builder };
+        let client = |discovery: bool| {
+            let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(15));
+            let builder = if discovery {
+                builder.dns_resolver(Arc::new(ReachableFamily)).connect_timeout(Duration::from_secs(3))
+            } else { builder };
+            // The fixture CA is only for an isolated test home. The relay must
+            // retain its ordinary connection budget for long-running MCP calls.
+            #[cfg(feature = "agent-runtime-fixture")]
+            let builder = if std::env::var("KUVO_TEST_MARKETPLACE_TLS").as_deref() == Ok("1")
+                && std::env::var("KUVO_TEST_VAULT_STORE").as_deref() == Ok("1")
+                && crate::vault::isolated_fixture_home(&config.home.join("box/vault"))
+            {
+                builder.no_proxy().add_root_certificate(reqwest::Certificate::from_pem(include_bytes!("test-tls/ca.pem")).expect("fixture CA"))
+            } else { builder };
+            builder.build().unwrap_or_default()
+        };
+        let discovery_client = client(true);
+        let relay_client = client(false);
         Self {
             endpoint_file: dir.join("mcp-relay-v1.json"),
             app_index: dir.join("mcp-projection-v1.json"),
             projection_lock: dir.join("mcp-projection.lock"),
-            installations, vault, config,
+            installations, vault, config, computer_name,
             relay: Mutex::new(None),
             flows: Mutex::new(HashMap::new()),
             remote_flows: Mutex::new(HashMap::new()),
             refreshes: Mutex::default(),
-            client: builder.build().unwrap_or_default(),
+            client: discovery_client,
+            relay_client,
         }
     }
 
     #[cfg(test)]
-    pub(super) fn fixture_client(&mut self, client: reqwest::Client) { self.client = client; }
+    pub(super) fn fixture_client(&mut self, client: reqwest::Client) { self.relay_client = client.clone(); self.client = client; }
 
     fn stored_relay(&self) -> Option<RelayRecord> {
         let rec: RelayRecord = serde_json::from_str(&fs::read_to_string(&self.endpoint_file).ok()?).ok()?;
@@ -516,38 +582,153 @@ impl Connections {
         if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() || blocked_ip {
             return Err(ConnectionError::new(502, "The service must use HTTPS for sign-in."));
         }
-        req.send().await.map_err(|_| ConnectionError::new(502, "The service couldn’t be reached. Try again."))
+        // A connection error occurs before the HTTP request is sent. A transient
+        // connection failure must not hide an OAuth challenge. Never retry an
+        // ambiguous response/body error or an HTTP refusal, including registration.
+        // Keep the original per-request time budget.
+        let host = u.host_str().unwrap_or("the service");
+        let unavailable = || ConnectionError::transport(format!(
+            "Couldn't connect to {host} from {}. Check this computer's internet connection, then try again.", self.computer_name
+        ));
+        let timed_out = || ConnectionError::transport(format!(
+            "The request to {host} from {} didn't finish. Try again.", self.computer_name
+        ));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut request = req;
+        for attempt in 0..6 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            // Do not begin another connection if there is not time for its
+            // connect budget. We know all preceding attempts failed to connect.
+            if attempt > 0 && remaining < Duration::from_secs(3) {
+                return Err(unavailable());
+            }
+            let next = request.try_clone();
+            match request.timeout(remaining).send().await {
+                Ok(response) => return Ok(response),
+                Err(error) if error.is_connect() && !tls_failure(&error) && attempt < 5 && next.is_some() => {
+                    eprintln!("Marketplace HTTPS connection retry: {:?}", error.without_url());
+                    tokio::time::sleep(Duration::from_millis((250 * (attempt + 1)).min(750))).await;
+                    request = next.expect("checked request clone");
+                }
+                Err(error) => {
+                    let problem = if tls_failure(&error) {
+                        ConnectionError::transport(format!("Couldn't establish a secure connection to {host} from {}. Try again.", self.computer_name))
+                    } else if error.is_connect() { unavailable() }
+                    else if error.is_timeout() { timed_out() }
+                    else { ConnectionError::transport(format!("Couldn't complete the request to {host} from {}. Try again.", self.computer_name)) };
+                    eprintln!("Marketplace HTTPS request failed: {:?}", error.without_url());
+                    return Err(problem);
+                }
+            }
+        }
+        Err(unavailable())
     }
 
-    async fn discover_oauth(&self, app_url: &str, prm: Option<&str>) -> Result<OAuthMetadata, ConnectionError> {
-        let origin = Url::parse(app_url).map_err(|_| ConnectionError::new(502, "Invalid MCP server URL."))?.origin().ascii_serialization();
-        let prm_url = prm.map(str::to_owned).unwrap_or_else(|| format!("{origin}/.well-known/oauth-protected-resource"));
-        let auth_srv = if let Ok(r) = self.https_fetch(self.client.get(&prm_url), &prm_url).await && r.status().is_success()
-            && let Ok(v) = r.json::<Value>().await
-        {
-            v.get("authorization_servers").and_then(Value::as_array).and_then(|a| a.first()?.as_str().map(str::to_owned)).unwrap_or_else(|| origin.clone())
-        } else { origin.clone() };
-        let as_origin = Url::parse(&auth_srv).map(|u| u.origin().ascii_serialization()).unwrap_or(origin);
-        for url in [format!("{}/.well-known/oauth-authorization-server", auth_srv.trim_end_matches('/')), format!("{as_origin}/.well-known/oauth-authorization-server"), format!("{as_origin}/.well-known/openid-configuration")] {
-            if let Ok(r) = self.https_fetch(self.client.get(&url), &url).await && r.status().is_success()
-                && let Ok(m) = r.json::<OAuthMetadata>().await && !m.authorization_endpoint.is_empty() && !m.token_endpoint.is_empty()
-            { return Ok(m); }
+    /// Retrieve the metadata named by a challenge first, then the RFC 9728
+    /// well-known paths. Issuers with a path use RFC 8414's path insertion.
+    pub(super) async fn discover_oauth(&self, app: &InstalledApp, challenge: OAuthChallenge) -> Result<OAuthDiscovery, ConnectionError> {
+        let mut transport = None;
+        match tokio::time::timeout(Duration::from_secs(45), self.discover_metadata(app, challenge, &mut transport)).await {
+            Ok(result) => result,
+            Err(_) => Err(transport.unwrap_or_else(|| ConnectionError::new(502, "The service didn’t provide a sign-in page."))),
         }
-        Err(ConnectionError::new(502, "The service didn’t provide a sign-in page."))
+    }
+
+    async fn discover_metadata(&self, app: &InstalledApp, challenge: OAuthChallenge, transport: &mut Option<ConnectionError>) -> Result<OAuthDiscovery, ConnectionError> {
+        let endpoint = Url::parse(&app.url).map_err(|_| ConnectionError::new(502, "Invalid MCP server URL."))?;
+        let origin = endpoint.origin().ascii_serialization();
+        let path = endpoint.path().trim_end_matches('/');
+        let mut resources = challenge.resource_metadata.into_iter().collect::<Vec<_>>();
+        if !path.is_empty() {
+            resources.push(format!("{origin}/.well-known/oauth-protected-resource{path}"));
+        }
+        resources.push(format!("{origin}/.well-known/oauth-protected-resource"));
+        let mut seen = HashSet::new();
+        let mut issuer = None;
+        let mut protected_resource = None;
+        for url in resources.into_iter().filter(|url| seen.insert(url.clone())) {
+            let response = self.https_fetch(self.client.get(&url).header("accept", "application/json"), &url).await;
+            if let Err(e) = &response && e.transport { *transport = Some(e.clone()); }
+            if let Ok(r) = response
+                && r.status().is_success()
+                && let Ok(v) = r.json::<Value>().await
+                && let Some(server) = v["authorization_servers"].as_array().and_then(|a| a.first()?.as_str())
+            {
+                if let Some(resource) = v["resource"].as_str() {
+                    let resource = Url::parse(resource).map_err(|_| ConnectionError::new(502, "Its sign-in names another server."))?;
+                    let path = resource.path().trim_end_matches('/');
+                    if resource.origin() != endpoint.origin()
+                        || !(endpoint.path().trim_end_matches('/') == path || endpoint.path().starts_with(&format!("{path}/")))
+                    {
+                        return Err(ConnectionError::new(502, "Its sign-in names another server."));
+                    }
+                    protected_resource = v["resource"].as_str().map(str::to_owned);
+                }
+                issuer = Some(server.to_owned());
+                *transport = None;
+                break;
+            }
+        }
+        let issuer = issuer.unwrap_or(origin);
+        let issuer_url = Url::parse(&issuer).map_err(|_| ConnectionError::new(502, "Invalid sign-in address."))?;
+        if issuer_url.scheme() != "https" || !issuer_url.username().is_empty() || issuer_url.password().is_some()
+            || issuer_url.query().is_some() || issuer_url.fragment().is_some()
+        {
+            return Err(ConnectionError::new(502, "Invalid sign-in address."));
+        }
+        let as_origin = issuer_url.origin().ascii_serialization();
+        let path = issuer_url.path().trim_end_matches('/');
+        let mut addresses = Vec::new();
+        if !path.is_empty() {
+            addresses.push(format!("{as_origin}/.well-known/oauth-authorization-server{path}"));
+            addresses.push(format!("{}/.well-known/oauth-authorization-server", issuer.trim_end_matches('/')));
+            addresses.push(format!("{}/.well-known/openid-configuration", issuer.trim_end_matches('/')));
+            addresses.push(format!("{as_origin}/.well-known/openid-configuration{path}"));
+        }
+        addresses.push(format!("{as_origin}/.well-known/oauth-authorization-server"));
+        addresses.push(format!("{as_origin}/.well-known/openid-configuration"));
+        for url in addresses {
+            let response = self.https_fetch(self.client.get(&url).header("accept", "application/json"), &url).await;
+            if let Err(e) = &response && e.transport { *transport = Some(e.clone()); }
+            if let Ok(r) = response
+                && r.status().is_success()
+                && let Ok(mut m) = r.json::<OAuthMetadata>().await
+                && !m.authorization_endpoint.is_empty() && !m.token_endpoint.is_empty()
+                && m.issuer.as_deref().is_none_or(|said| said.trim_end_matches('/') == issuer.trim_end_matches('/'))
+            {
+                if m.registration_endpoint.as_deref().is_none_or(str::is_empty) {
+                    return Err(ConnectionError::new(400, format!(
+                        "{} needs a key instead of a sign-in. Add a personal access token as an Authorization header under Advanced (for example, Bearer {{env:NAME}}).",
+                        app.title
+                    )));
+                }
+                m.resource = protected_resource;
+                let scope = if app.origin == "catalog" && app.id == "notion" { Some("default".into()) } else { challenge.scope };
+                return Ok(OAuthDiscovery { metadata: m, scope });
+            }
+        }
+        Err(transport.take().unwrap_or_else(|| ConnectionError::new(502, "The service didn’t provide a sign-in page.")))
+    }
+
+    fn initialize(&self, app: &InstalledApp) -> Result<reqwest::RequestBuilder, ConnectionError> {
+        let init = json!({ "jsonrpc":"2.0", "method":"initialize", "id":1, "params": {
+            "protocolVersion":"2025-06-18", "capabilities":{}, "clientInfo":{"name":kuvo_agents::mcp_oauth::CLIENT_NAME,"version":"1"}
+        }});
+        Ok(self.client.post(&app.url).headers(app_headers(app, &self.config.home)?)
+            .header("accept", "application/json, text/event-stream").json(&init))
     }
 
     /// Probe only MCP initialize. The preview caller skips probes with configured headers;
     /// on explicit add, those headers can be used against the entered endpoint.
     /// A protected endpoint may not reveal metadata until it's signed in.
-    pub async fn probe_app(&self, app: &InstalledApp) -> Result<(bool, Option<String>, Option<String>), ConnectionError> {
-        if has_authorization(app) { return Ok((false, None, None)); }
-        let init = json!({ "jsonrpc":"2.0", "method":"initialize", "id":1, "params": {
-            "protocolVersion":"2025-06-18", "capabilities":{}, "clientInfo":{"name":kuvo_agents::mcp_oauth::CLIENT_NAME,"version":"1"}
-        }});
-        let response = self.https_fetch(self.client.post(&app.url).headers(app_headers(app, &self.config.home)?).header("accept", "application/json, text/event-stream")
-            .json(&init), &app.url).await.map_err(|_| ConnectionError::new(502, "The integration couldn't be reached. Try again."))?;
+    pub(super) async fn probe_app(&self, app: &InstalledApp) -> Result<(Option<OAuthChallenge>, Option<String>, Option<String>), ConnectionError> {
+        if has_authorization(app) { return Ok((None, None, None)); }
+        let response = self.https_fetch(self.initialize(app)?, &app.url).await?;
         match response.status() {
-            StatusCode::UNAUTHORIZED => Ok((true, None, None)),
+            StatusCode::UNAUTHORIZED => Ok((Some(oauth_challenge(&response)), None, None)),
+            StatusCode::FORBIDDEN if response.headers().get("www-authenticate").and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("bearer")) =>
+                Ok((Some(oauth_challenge(&response)), None, None)),
             status if status.is_success() => {
                 let mut response = response;
                 let mut bytes = Vec::new();
@@ -574,7 +755,7 @@ impl Connections {
                     .filter_map(|icon| icon["src"].as_str())
                     .find(|src| kuvo_setup::marketplace_data::valid_custom_logo(&app.url, src))
                     .map(str::to_owned);
-                Ok((false, name, logo))
+                Ok((None, name, logo))
             },
             _ => Err(ConnectionError::new(502, "The integration couldn't be checked. Try again.")),
         }
@@ -610,6 +791,21 @@ impl Connections {
     pub(super) async fn start_sign_in_at(&self, app: &InstalledApp, port: u16) -> Result<Value, ConnectionError> {
         if port == 0 { return Err(ConnectionError::new(400, "Choose a browser on a computer in your setup.")); }
         self.prepare_sign_in()?;
+        let response = self.https_fetch(self.initialize(app)?, &app.url).await?;
+        let challenge = oauth_challenge(&response);
+        drop(response);
+        let discovery = self.discover_oauth(app, challenge).await?;
+        self.start_discovered_at(app, port, discovery).await
+    }
+
+    pub(super) async fn start_discovered(&self, app: &InstalledApp, discovery: OAuthDiscovery) -> Result<Value, ConnectionError> {
+        let port = self.relay_port().ok_or_else(|| ConnectionError::new(503, "The Marketplace connection service is starting. Try again in a moment."))?;
+        self.start_discovered_at(app, port, discovery).await
+    }
+
+    async fn start_discovered_at(&self, app: &InstalledApp, port: u16, discovery: OAuthDiscovery) -> Result<Value, ConnectionError> {
+        if port == 0 { return Err(ConnectionError::new(400, "Choose a browser on a computer in your setup.")); }
+        self.prepare_sign_in()?;
         let now = now_ms();
         let (state, verifier) = (new_key(), format!("{}{}", new_key(), new_key()));
         let redirect = format!("http://127.0.0.1:{port}{CALLBACK_PATH}");
@@ -629,18 +825,16 @@ impl Connections {
             });
         }
         let mut preparing = Preparing { flows: &self.flows, attempt: &state, ready: false };
-        let init = json!({ "jsonrpc": "2.0", "method": "initialize", "id": 1, "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": kuvo_agents::mcp_oauth::CLIENT_NAME, "version": "1" } } });
-        let challenge = self.https_fetch(self.client.post(&app.url).headers(app_headers(app, &self.config.home)?).header("accept", "application/json, text/event-stream").header("content-type", "application/json").json(&init), &app.url).await?;
-        let (prm, offered) = parse_www_auth(challenge.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).unwrap_or(""));
-        let scope = if app.origin == "catalog" && app.id == "notion" { Some("default".into()) } else { offered };
-        drop(challenge);
-
-        let meta = self.discover_oauth(&app.url, prm.as_deref()).await?;
-        let mut ci = OAuthClient { client_id: "kuvo-code".into(), client_secret: None };
-        if let Some(reg) = &meta.registration_endpoint {
-            let r = self.https_fetch(self.client.post(reg).json(&kuvo_agents::mcp_oauth::registration_body(&redirect)), reg).await?;
-            if r.status().is_success() && let Ok(c) = r.json::<OAuthClient>().await && !c.client_id.is_empty() { ci = c; }
+        let OAuthDiscovery { metadata: meta, scope } = discovery;
+        let reg = meta.registration_endpoint.as_deref().expect("discovered registration endpoint");
+        let mut registration = kuvo_agents::mcp_oauth::registration_body(&redirect);
+        if let Some(scope) = &scope { registration["scope"] = json!(scope); }
+        let r = self.https_fetch(self.client.post(reg).json(&registration), reg).await?;
+        if !r.status().is_success() {
+            return Err(ConnectionError::new(502, format!("The service did not accept Kuvo as a sign-in client ({}).", r.status().as_u16())));
         }
+        let ci = r.json::<OAuthClient>().await.ok().filter(|c| !c.client_id.is_empty())
+            .ok_or_else(|| ConnectionError::new(502, "The service did not provide a sign-in client."))?;
         let mut auth_url = Url::parse(&meta.authorization_endpoint).map_err(|_| ConnectionError::new(502, "The sign-in page must use HTTPS."))?;
         if auth_url.scheme() != "https" || !auth_url.username().is_empty() || auth_url.password().is_some() {
             return Err(ConnectionError::new(502, "The sign-in page must use HTTPS."));
@@ -650,6 +844,7 @@ impl Connections {
             p.append_pair("response_type", "code").append_pair("client_id", &ci.client_id).append_pair("redirect_uri", &redirect)
                 .append_pair("state", &state).append_pair("code_challenge", &URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))).append_pair("code_challenge_method", "S256");
             if let Some(sc) = &scope { p.append_pair("scope", sc); }
+            if let Some(resource) = &meta.resource { p.append_pair("resource", resource); }
         }
         {
             let mut map = self.flows.lock().map_err(|_| ConnectionError::new(500, "The sign-in state couldn’t be read."))?;
@@ -740,6 +935,7 @@ impl Connections {
         let (meta, ci) = (flow.discovery.as_ref().ok_or_else(|| ConnectionError::new(502, "Start sign-in again."))?, flow.client.as_ref().ok_or_else(|| ConnectionError::new(502, "Start sign-in again."))?);
         let mut form = vec![("grant_type", "authorization_code".into()), ("code", code.into()), ("redirect_uri", flow.redirect.clone()), ("client_id", ci.client_id.clone()), ("code_verifier", flow.verifier.clone())];
         if let Some(sec) = &ci.client_secret { form.push(("client_secret", sec.clone())); }
+        if let Some(resource) = &meta.resource { form.push(("resource", resource.clone())); }
         let tok: Option<OAuthTokens> = match self.https_fetch(self.client.post(&meta.token_endpoint).form(&form), &meta.token_endpoint).await {
             Ok(r) if r.status().is_success() => r.json().await.ok(),
             _ => None,
@@ -848,6 +1044,7 @@ impl Connections {
         let (refresh, meta, ci) = (st.tokens.as_ref().and_then(|t| t.refresh_token.clone()).ok_or_else(err)?, st.discovery.as_ref().ok_or_else(err)?, st.client.as_ref().ok_or_else(err)?);
         let mut form = vec![("grant_type", "refresh_token".into()), ("refresh_token", refresh), ("client_id", ci.client_id.clone())];
         if let Some(sec) = &ci.client_secret { form.push(("client_secret", sec.clone())); }
+        if let Some(resource) = &meta.resource { form.push(("resource", resource.clone())); }
         let r = self.https_fetch(self.client.post(&meta.token_endpoint).form(&form), &meta.token_endpoint).await?;
         if !r.status().is_success() {
             if matches!(r.status(), StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
@@ -1081,7 +1278,7 @@ impl Connections {
             Some(token)
         };
         let Ok(body) = Limited::new(req.into_body(), MAX_RELAY_BODY).collect().await.map(|c| c.to_bytes()) else { return empty_status(StatusCode::PAYLOAD_TOO_LARGE); };
-        let mut up = self.client.request(method.clone(), &app.url).headers(fwd).timeout(Duration::from_secs(300));
+        let mut up = self.relay_client.request(method.clone(), &app.url).headers(fwd).timeout(Duration::from_secs(300));
         if method == Method::POST { up = up.body(body); }
         let Ok(upstream) = up.send().await else { return plain(StatusCode::BAD_GATEWAY, "The app could not be reached."); };
         let status = upstream.status();
@@ -1120,6 +1317,11 @@ pub(crate) fn is_cred_name(name: &str) -> bool {
             && h.len() == 16 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     })
 }
+fn oauth_challenge(response: &reqwest::Response) -> OAuthChallenge {
+    let (resource_metadata, scope) = parse_www_auth(response.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).unwrap_or(""));
+    OAuthChallenge { resource_metadata, scope }
+}
+
 fn parse_www_auth(h: &str) -> (Option<String>, Option<String>) {
     let get = |k: &str| {
         let p = format!("{k}=\"");
