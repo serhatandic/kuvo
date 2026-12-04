@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Write and review skills in a full-page editor, with supporting files and a held draft. An agent can draft directly into it; only you save the skill. Names are checked on your computers, and earlier Kuvo-owned skills join the shared library when opened.
+
 - Agents’ help follows the current Computers buttons for adding, handing over the main role and unlinking computers.
 
 - The new-session view no longer has a dotted background, so Settings › Appearance has no Dotted background switch either.
@@ -85,6 +87,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - If an update has to go back to the previous version, Kuvo keeps the failed start’s health-check reason and startup progress for troubleshooting.
 - The new-chat screen stays responsive when working through the sidebar, even in large windows and at the brightest time of day.
 - OpenCode 2.4.4 updates correctly, and coding agent update notices keep one current row per agent on each computer, with the result preserved after reconnecting.
+- Skills you add in Kuvo now work in every coding agent, and turning one off turns it off everywhere. Skills belonging to other tools stay in those tools.
 
 - Kuvo uses less memory when starting and catching up on older conversations, the Library and Outputs, especially on computers with a long history.
 

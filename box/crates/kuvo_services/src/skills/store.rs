@@ -27,7 +27,7 @@ use super::names::{
 };
 
 pub const MARKETPLACE_SKILL: &str = ".kuvo-marketplace.json";
-pub(crate) const SKILL_SOURCE_FILE: &str = ".kuvo-source.json";
+pub const SKILL_SOURCE_FILE: &str = ".kuvo-source.json";
 pub const SKILL_TRASH_DAYS: i64 = 30;
 pub use kuvo_setup::marketplace_data::{SkillFile, SkillSource, SKILL_FILE_LIMIT, SKILL_MAX_FILES};
 
@@ -50,7 +50,7 @@ impl SkillFailure {
 }
 
 pub use kuvo_setup::marketplace_data::{sha256_hex, pack_file, is_commit_id, is_repo_id, valid_skill_source};
-pub(crate) fn valid_skill_files(files: &[SkillFile]) -> bool {
+pub fn valid_skill_files(files: &[SkillFile]) -> bool {
     if files.is_empty() || files.len() > SKILL_MAX_FILES { return false; }
     let (mut seen, mut total, mut has_md) = (HashSet::new(), 0usize, false);
     for f in files {
@@ -74,27 +74,34 @@ pub fn named_package(fallback: &str, files: Vec<SkillFile>) -> Result<SkillPacka
     Ok(SkillPackage { name, files, source: None })
 }
 
-pub(crate) fn local_skill(folder: &Path) -> Result<SkillPackage, SkillFailure> {
+pub fn local_skill(folder: &Path) -> Result<SkillPackage, SkillFailure> {
     if !folder.is_absolute() || !fs::symlink_metadata(folder).is_ok_and(|m| m.file_type().is_dir()) {
         return Err(SkillFailure::new(400, "Choose a folder on this computer that contains SKILL.md."));
     }
     let (mut files, mut size) = (Vec::new(), 0usize);
-    read_local_dir(folder, "", &mut files, &mut size)?;
+    read_local_dir(folder, "", &mut files, &mut size, false)?;
     let fb = folder.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     named_package(&fb, files)
 }
 
-fn read_local_dir(root: &Path, prefix: &str, files: &mut Vec<SkillFile>, size: &mut usize) -> Result<(), SkillFailure> {
+fn read_local_dir(root: &Path, prefix: &str, files: &mut Vec<SkillFile>, size: &mut usize, strict: bool) -> Result<(), SkillFailure> {
     let dir = if prefix.is_empty() { root.to_path_buf() } else { root.join(prefix) };
-    for entry in fs::read_dir(&dir).map_err(|e| SkillFailure::new(400, format!("Could not read skill folder: {e}")))?.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') { continue; }
+    for entry in fs::read_dir(&dir).map_err(|e| SkillFailure::new(400, format!("Could not read skill folder: {e}")))? {
+        let entry = entry.map_err(|e| SkillFailure::new(422, e.to_string()))?;
+        let name = entry.file_name().into_string().map_err(|_| SkillFailure::new(422, "A skill file has an unsupported name."))?;
+        if name.starts_with('.') {
+            if strict { return Err(SkillFailure::new(422, "This old skill has hidden files. Kuvo cannot share it without losing files.")); }
+            continue;
+        }
         let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
         let ft = entry.file_type().map_err(|e| SkillFailure::new(422, e.to_string()))?;
         if !is_relative_file(&rel) || rel.split('/').count() > 12 || (!ft.is_dir() && !ft.is_file()) {
             return Err(SkillFailure::new(422, "Skill folders can contain regular files and folders only."));
         }
-        if ft.is_dir() { read_local_dir(root, &rel, files, size)?; continue; }
+        if ft.is_dir() {
+            if !fs::symlink_metadata(entry.path()).is_ok_and(|m| kuvo_store::skills::real_directory(&m)) { return Err(SkillFailure::new(422, "Skill folders cannot contain links.")); }
+            read_local_dir(root, &rel, files, size, strict)?; continue;
+        }
         let bytes = read_regular_nofollow(&root.join(&rel), files.len(), *size)?;
         *size += bytes.len();
         files.push(pack_file(&rel, &bytes));
@@ -114,6 +121,9 @@ fn read_regular_nofollow(path: &Path, count: usize, size: usize) -> Result<Vec<u
     }
     let mut buf = vec![0u8; len];
     file.read_exact(&mut buf).map_err(|_| SkillFailure::new(409, "A skill file changed while it was read."))?;
+    if file.read(&mut [0u8;1]).map_err(|_| SkillFailure::new(409,"A skill file changed while it was read."))? != 0 {
+        return Err(SkillFailure::new(409,"A skill file changed while it was read."));
+    }
     Ok(buf)
 }
 
@@ -127,8 +137,8 @@ pub struct SkillStore {
 
 impl SkillStore {
     pub fn for_home(home: &Path, account_home: &Path) -> Self {
-        let cfg = crate::config::box_env(home, "KUVO_ENGINE_CONFIG").map(PathBuf::from).unwrap_or_else(|| home.join("config"));
-        Self { home: home.to_owned(), account_home: account_home.to_owned(), skills_dir: cfg.join("opencode").join("skills"), trash_dir: home.join("trash").join("skills"), engine: EngineClient::new(None) }
+        let skills_dir = kuvo_store::skills::store(home);
+        Self { home: home.to_owned(), account_home: account_home.to_owned(), skills_dir, trash_dir: home.join("trash").join("skills"), engine: EngineClient::new(None) }
     }
     /// The skills OpenCode found, read from its one server while it runs.
     pub fn with_engine(mut self, engine: kuvo_engine::Engine) -> Self {
@@ -142,20 +152,23 @@ impl SkillStore {
     pub(crate) fn mutation_lock(&self) -> io::Result<kuvo_store::locks::OwnedLock> {
         let guard = kuvo_store::locks::OwnedLock::acquire(&self.projection_lock(), Duration::from_secs(15))?;
         self.recover_swaps()?;
-        crate::marketplace::skill_sources::recover_archives(&self.trash_dir)?;
+        crate::marketplace::skill_sources::recover_archives(&self.home, &self.skills_dir, &self.trash_dir)?;
         Ok(guard)
     }
 
-    pub(crate) fn skill_folders(&self) -> Vec<String> {
+    pub fn skill_folders(&self) -> Vec<String> {
+        if !crate::marketplace::skill_sources::plain_store_root(&self.home, &self.skills_dir) { return Vec::new(); }
         let mut list: Vec<String> = kuvo_store::files::list_of(&self.skills_dir).into_iter().filter_map(|o| o.into_string().ok())
-            .filter(|n| !n.starts_with('.') && fs::metadata(self.skills_dir.join(n)).is_ok_and(|m| m.is_dir())).collect();
+            .filter(|n| !n.starts_with('.') && crate::marketplace::skill_sources::owned_skill_path(&self.home, &self.skills_dir, &self.skills_dir.join(n)) && fs::symlink_metadata(self.skills_dir.join(n)).is_ok_and(|m| m.is_dir())).collect();
         list.sort();
         list
     }
 
-    pub(crate) fn skill_sources(&self) -> BTreeMap<String, Value> {
+    pub fn skill_sources(&self) -> BTreeMap<String, Value> {
         let mut out = BTreeMap::new();
+        if !crate::marketplace::skill_sources::plain_store_root(&self.home, &self.skills_dir) { return out; }
         for name in kuvo_store::files::list_of(&self.skills_dir).into_iter().filter_map(|o| o.into_string().ok()) {
+            if !crate::marketplace::skill_sources::owned_skill_path(&self.home, &self.skills_dir, &self.skills_dir.join(&name)) { continue; }
             let Some(Value::Object(obj)) = fs::read_to_string(self.skills_dir.join(&name).join(SKILL_SOURCE_FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()) else { continue };
             let Some(repo) = obj.get("repository").and_then(Value::as_str) else { continue };
             let mut m = Map::from_iter([("repository".into(), json!(repo)), ("path".into(), json!(obj.get("path").and_then(Value::as_str).unwrap_or("")))]);
@@ -165,11 +178,12 @@ impl SkillStore {
         out
     }
 
-    pub(crate) fn clear_skill_trash(&self, now: i64) {
+    pub fn clear_skill_trash(&self, now: i64) {
         self.sweep_skill_trash(now);
     }
 
     fn sweep_skill_trash(&self, now: i64) -> Option<i64> {
+        if !crate::marketplace::skill_sources::plain_store_root(&self.home, &self.trash_dir) { return None; }
         let mut next = None;
         for id in kuvo_store::files::list_of(&self.trash_dir).into_iter().filter_map(|o| o.into_string().ok()) {
             let Some(entry) = skill_trash_entry(&id) else { continue; };
@@ -189,7 +203,8 @@ impl SkillStore {
         next
     }
 
-    pub(crate) fn skill_trash_entries(&self) -> Vec<Value> {
+    pub fn skill_trash_entries(&self) -> Vec<Value> {
+        if !crate::marketplace::skill_sources::plain_store_root(&self.home, &self.trash_dir) { return Vec::new(); }
         let mut entries: Vec<(i64, String, Value)> = Vec::new();
         for id in kuvo_store::files::list_of(&self.trash_dir).into_iter().filter_map(|o| o.into_string().ok()) {
             let Some(e) = skill_trash_entry(&id) else { continue };
@@ -213,6 +228,7 @@ impl SkillStore {
     /// atomic directory exchange. Only the marketplace projection lock runs
     /// managed swaps and recovery.
     pub(crate) fn recover_swaps(&self) -> io::Result<()> {
+        if !crate::marketplace::skill_sources::plain_store_root(&self.home, &self.skills_dir) { return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Kuvo’s skills folder points outside its own directory.")); }
         for entry in files::list_checked(&self.skills_dir)? {
             let Some(name) = entry.to_str().and_then(|n| n.strip_prefix('.')) else { continue };
             if let Some(skill) = name.strip_suffix(".kuvo-retiring").filter(|name| is_item_id(name)) {
@@ -274,6 +290,43 @@ impl SkillStore {
         files::remove_file_synced(marker)
     }
 
+    /// A pre-library, Kuvo-owned package. Never guess at external folders,
+    /// silently omit hidden files or flatten links when adopting old work.
+    pub(crate) fn legacy_package(&self, name: &str) -> Result<Option<SkillPackage>, SkillFailure> {
+        if !is_item_id(name) { return Err(SkillFailure::new(422, "This old skill has an unsupported folder name.")); }
+        let folder = self.skills_dir.join(name);
+        if !crate::marketplace::skill_sources::owned_skill_path(&self.home, &self.skills_dir, &folder) {
+            return Err(SkillFailure::new(409, "Kuvo’s skills folder points outside its own directory."));
+        }
+        match fs::symlink_metadata(&folder) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Ok(meta) if kuvo_store::skills::real_directory(&meta) => {},
+            _ => return Err(SkillFailure::new(409, "This old skill is not a regular folder.")),
+        }
+        if fs::symlink_metadata(folder.join(MARKETPLACE_SKILL)).is_ok() { return Ok(None); }
+        let mut list = Vec::new();
+        let mut size = 0;
+        read_local_dir(&folder, "", &mut list, &mut size, true)?;
+        list.sort_by(|a,b| a.path.cmp(&b.path));
+        if !kuvo_setup::marketplace_data::valid_catalog_skill_files(&list) {
+            return Err(SkillFailure::new(422, "This old skill cannot be shared without losing files."));
+        }
+        let text = list.iter().find(|f| f.path == "SKILL.md").and_then(|f| STANDARD.decode(&f.data).ok())
+            .and_then(|b| String::from_utf8(b).ok()).filter(|t| !t.contains('\0'))
+            .ok_or_else(|| SkillFailure::new(422, "This old skill’s SKILL.md is not text."))?;
+        if skill_about(&text).name.as_deref() != Some(name) {
+            return Err(SkillFailure::new(422, "This old skill’s name and folder name disagree. Kuvo cannot share it safely."));
+        }
+        Ok(Some(SkillPackage {name:name.into(), files:list, source:None}))
+    }
+
+    pub(crate) fn matching_legacy(&self, skill: &SkillPackage) -> bool {
+        let Ok(Some(legacy)) = self.legacy_package(&skill.name) else { return false; };
+        let mut files = skill.files.clone();
+        files.sort_by(|a,b| a.path.cmp(&b.path));
+        legacy.files == files && legacy.source == skill.source
+    }
+
     pub fn write_skill_package(&self, skill: &SkillPackage, managed: Option<&str>) -> Result<(), SkillFailure> {
         let ok = if managed.is_some() { is_item_id(&skill.name) && valid_skill_files(&skill.files) }
             else { is_skill_folder(&skill.name) && skill.files.iter().any(|f| f.path == "SKILL.md") };
@@ -291,6 +344,12 @@ impl SkillStore {
             Err(e) => return Err(SkillFailure::new(502, e.to_string())),
         };
         if replacing && (managed.is_none() || files::read(&target.join(MARKETPLACE_SKILL)).map_err(|e| SkillFailure::new(502, e.to_string()))?.is_none()) {
+            // Once the signed library contains exactly these bytes, adopt the
+            // folder in place by marking it. No local file is rewritten.
+            if let Some(rev) = managed && self.matching_legacy(skill) {
+                files::write_atomic(&target.join(MARKETPLACE_SKILL), rev.as_bytes()).map_err(|e| SkillFailure::new(502, e.to_string()))?;
+                return Ok(());
+            }
             return Err(SkillFailure::new(409, format!("A skill named {} is already installed on this computer.", skill.name)));
         }
         let mut nonce = [0u8; 8];
@@ -332,7 +391,7 @@ impl SkillStore {
         res.map_err(|e| SkillFailure::new(502, e.to_string()))
     }
 
-    pub(crate) async fn engine_skills(&self) -> Vec<EngineSkill> {
+    pub async fn engine_skills(&self) -> Vec<EngineSkill> {
         let Some(t) = self.engine.target().await else { return Vec::new() };
         let _ = self.engine.call(&t, reqwest::Method::GET, "/api/provider", None).await;
         let Some(Value::Array(items)) = self.engine.call(&t, reqwest::Method::GET, "/api/skill", None).await else { return Vec::new() };
@@ -346,7 +405,7 @@ impl SkillStore {
     /// one by that name now, nor beside one found elsewhere by it, which it would hide: one the
     /// engine lists (the one put away, which it can list a moment longer, doesn't count), or one
     /// in a folder every agent reads skills from, which is how they're found while it's stopped.
-    pub(crate) async fn restore_trashed(self: &Arc<Self>, id: &str) -> Result<String, (StatusCode, Value)> {
+    pub async fn restore_trashed(self: &Arc<Self>, id: &str) -> Result<String, (StatusCode, Value)> {
         let Some(parsed) = skill_trash_entry(id) else { return Err(refused(StatusCode::BAD_REQUEST, "That isn’t an entry in Recently Deleted.")); };
         let away = self.trash_dir.join(id);
         if !fs::metadata(&away).is_ok_and(|m| m.is_dir()) { return Err((StatusCode::NOT_FOUND, json!({}))); }
@@ -357,7 +416,7 @@ impl SkillStore {
         if let Some(other) = self.engine_skills().await.into_iter().find(|e| e.id == name && !e.path.as_deref().is_some_and(|p| p.starts_with(&prefix))) {
             return Err(refused(StatusCode::CONFLICT, format!("There’s a skill called {name} {}, so this one can’t be restored under that name.", self.skill_place(other.path.as_deref()))));
         }
-        let found = crate::marketplace::skill_sources::global_skill_roots(&self.home, &self.account_home).into_iter()
+        let found = crate::marketplace::skill_sources::global_skill_roots(&self.home, &self.account_home).await.into_iter()
             .filter(|root| !root.starts_with(&self.skills_dir))
             .map(|root| root.join(&name).join("SKILL.md"))
             .find(|file| file.is_file());
@@ -374,7 +433,7 @@ impl SkillStore {
     }
 
     /// Where a skill's file is, in words: "built in", "in ~/.claude/skills", or elsewhere.
-    pub(crate) fn skill_place(&self, file: Option<&str>) -> String {
+    pub fn skill_place(&self, file: Option<&str>) -> String {
         let Some(f) = file.filter(|s| !s.is_empty()) else { return "elsewhere".into() };
         if f.starts_with("/builtin/") { return "built in".into(); }
         let dir = Path::new(f).parent().and_then(Path::parent).unwrap_or_else(|| Path::new(f));
@@ -385,7 +444,7 @@ impl SkillStore {
         }
     }
 
-    pub(crate) fn start_trash_sweeper(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+    pub fn start_trash_sweeper(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let s = self.clone();
         tokio::spawn(async move {
             let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
@@ -436,6 +495,9 @@ fn decode_param(raw: Option<&str>) -> Result<String, Refusal> {
     decode_uri_component(raw.unwrap_or("")).ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "That isn’t a path."))
 }
 fn check_guards(folder: &Path, file: &Path, body: &Value) -> Result<(), Refusal> {
+    if fs::symlink_metadata(folder).is_ok_and(|m| !m.is_dir()) || fs::symlink_metadata(file).is_ok_and(|m| !m.is_file()) {
+        return Err(Refusal::new(StatusCode::CONFLICT, "That skill is not a regular folder in Kuvo’s skills."));
+    }
     if kuvo_store::files::text_of(&folder.join(MARKETPLACE_SKILL)).is_some() {
         return Err(Refusal::new(StatusCode::CONFLICT, "Change this setup-wide skill in Marketplace."));
     }
@@ -457,7 +519,9 @@ pub fn register(routes: &mut Registry, store: Arc<SkillStore>) {
         async move {
             let name = decode_param(raw.as_deref())?;
             if !is_skill_folder(&name) { return Err(Refusal::new(StatusCode::BAD_REQUEST, "That isn’t a skill’s name.")); }
-            kuvo_store::files::text_of(&s.skills_dir.join(&name).join("SKILL.md"))
+            let folder = s.skills_dir.join(&name);
+            if !crate::marketplace::skill_sources::owned_skill_path(&s.home, &s.skills_dir, &folder) { return Err(Refusal::json(StatusCode::NOT_FOUND, json!({}))); }
+            kuvo_store::files::text_of(&folder.join("SKILL.md"))
                 .map(|text| RouteReply::json::<200>(get_kuvo_skills_name::Status200 { text }))
                 .ok_or_else(|| Refusal::json(StatusCode::NOT_FOUND, json!({})))
         }
@@ -476,6 +540,7 @@ pub fn register(routes: &mut Registry, store: Arc<SkillStore>) {
             let engine_conflict = is_new && s.engine_skills().await.iter().any(|e| e.id == name);
             tokio::task::spawn_blocking(move || {
                 let _guard = s.mutation_lock().map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
+                if !crate::marketplace::skill_sources::owned_skill_path(&s.home, &s.skills_dir, &folder) { return Err(Refusal::new(StatusCode::CONFLICT, "That skill is not a regular folder in Kuvo’s skills.")); }
                 check_guards(&folder, &file, &body)?;
                 if is_new {
                     if skill_name(&name) != name { return Err(Refusal::new(StatusCode::BAD_REQUEST, "Names use lowercase letters a to z, digits and hyphens.")); }
@@ -497,6 +562,7 @@ pub fn register(routes: &mut Registry, store: Arc<SkillStore>) {
             let (folder, body) = (s.skills_dir.join(&name), serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null));
             tokio::task::spawn_blocking(move || {
                 let guard = s.mutation_lock().map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
+                if !crate::marketplace::skill_sources::owned_skill_path(&s.home, &s.skills_dir, &folder) { return Err(Refusal::new(StatusCode::CONFLICT, "That skill is not a regular folder in Kuvo’s skills.")); }
                 check_guards(&folder, &folder.join("SKILL.md"), &body)?;
                 if !folder.exists() { return Err(Refusal::json(StatusCode::NOT_FOUND, json!({}))); }
                 fs::create_dir_all(&s.trash_dir).map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;

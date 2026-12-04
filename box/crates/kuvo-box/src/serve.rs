@@ -710,8 +710,13 @@ pub async fn run(
     .await;
     let _ = marketplace_reader.set(resident_marketplace.service.clone());
     resident_marketplace.service.give_tool_relay(tools.clone());
-    if let Some(tools) = browser_tools.as_ref() {
-        tools.set_marketplace(&resident_marketplace.service);
+    if let Some(native) = browser_tools.as_ref() {
+        native.set_marketplace(&resident_marketplace.service);
+        if let Some(agents) = engine.agent_source() {
+            let editor = resident_marketplace.service.editor.clone();
+            editor.set_agents(agents);
+            native.set_skill_editor(editor);
+        }
     }
     let wakes = kuvo_work::wakes::Wakes::new(home, engine.clone());
     wakes.register(&mut routes);
@@ -1291,6 +1296,7 @@ pub async fn run(
     browser_downloads.abort();
     let _ = browser_downloads.await;
     browser_install.stop().await;
+    resident_marketplace.service.editor.stop_all();
     if let Some(agents) = agent_shutdown {
         match tokio::time::timeout(
             std::time::Duration::from_secs(2),

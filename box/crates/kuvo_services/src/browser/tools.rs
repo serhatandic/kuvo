@@ -6,7 +6,7 @@ use kuvo_agents::tool_relay::NativeTools;
 use kuvo_server::{Caller, DispatchRequest, Dispatcher, LocalOrigin, Transport, WeakDispatcher};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{future::Future, io, path::PathBuf, pin::Pin, sync::OnceLock, time::Duration};
+use std::{future::Future, io, path::PathBuf, pin::Pin, sync::{Arc, OnceLock}, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Deserialize)]
@@ -27,6 +27,7 @@ pub struct ToolServer {
     definitions: Definitions,
     dispatcher: OnceLock<WeakDispatcher>,
     browser: OnceLock<super::manager::Browser>,
+    skill_editor: OnceLock<Arc<crate::marketplace::routes::skill_editor::Editor>>,
     marketplace: OnceLock<std::sync::Weak<crate::marketplace::routes::MarketplaceService>>,
     home: PathBuf,
     mac: bool,
@@ -95,12 +96,16 @@ impl ToolServer {
             definitions,
             dispatcher: OnceLock::new(),
             browser: OnceLock::new(),
+            skill_editor: OnceLock::new(),
             marketplace: OnceLock::new(),
             home,
             mac,
             version,
             client,
         })
+    }
+    pub fn set_skill_editor(&self, editor: Arc<crate::marketplace::routes::skill_editor::Editor>) {
+        let _ = self.skill_editor.set(editor);
     }
     pub fn set_browser(&self, browser: super::manager::Browser) {
         let _ = self.browser.set(browser);
@@ -209,6 +214,7 @@ Use vault_items to see your website sign-ins and SSH keys. Use browser_sign_in w
         note.push_str(&queue_note);
         tools.extend(vault);
         tools.extend(queue);
+        if self.skill_editor.get().is_some() { tools.push(crate::marketplace::routes::skill_editor::Editor::tool_definition()); }
         (tools, note)
     }
     // Check the same schemas that tools/list publishes, before a handler can
@@ -294,6 +300,18 @@ Use vault_items to see your website sign-ins and SSH keys. Use browser_sign_in w
         progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
     ) -> Value {
         let name = params["name"].as_str().unwrap_or_default();
+        if name == "skill_draft" {
+            return match self.skill_editor.get() {
+                Some(editor) => match editor.tool(session, session_bound, &params["arguments"]).await {
+                    Ok(()) => text("Updated the unsaved skill draft.", false),
+                    Err(why) => text(why, true),
+                },
+                None => text("There’s no active skill draft here.", true),
+            };
+        }
+        if self.skill_editor.get().is_some_and(|editor| editor.has_run(session)) {
+            return text("This turn only writes the unsaved skill through skill_draft.", true);
+        }
         let warning = match self.check_fields(name, &params["arguments"], cancel.clone()).await {
             Ok(warning) => warning,
             Err(why) => return text(why, true),
@@ -546,6 +564,10 @@ pub(super) fn text(words: impl Into<String>, error: bool) -> Value {
     json!({"content":[{"type":"text","text":words.into()}],"isError":error})
 }
 impl NativeTools for ToolServer {
+    fn exclusive(&self, session: Option<&str>) -> bool {
+        self.skill_editor.get().is_some_and(|editor| editor.has_run(session))
+    }
+
     fn request<'a>(
         &'a self,
         session: Option<&'a str>,
@@ -559,7 +581,7 @@ impl NativeTools for ToolServer {
             let params = &message["params"];
             let result = match message["method"].as_str().unwrap_or_default() {
                 "initialize" => {
-                    let (_, note) = self.tool_list(cancel).await;
+                    let note = if self.exclusive(session) { "Write the unsaved skill with skill_draft.".into() } else { self.tool_list(cancel).await.1 };
                     let wanted = params["protocolVersion"].as_str().unwrap_or_default();
                     let version = if ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
                         .contains(&wanted)
@@ -571,6 +593,7 @@ impl NativeTools for ToolServer {
                     json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"kuvo-browser","title":"Kuvo Code browser","version":self.version},"instructions":note})
                 }
                 "ping" => json!({}),
+                "tools/list" if self.exclusive(session) => json!({"tools":[crate::marketplace::routes::skill_editor::Editor::tool_definition()]}),
                 "tools/list" => json!({"tools":self.tool_list(cancel).await.0}),
                 "tools/call" => {
                     self.call(session, session_bound, params, cancel, progress)

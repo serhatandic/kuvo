@@ -2,7 +2,7 @@
 // Both boxes (TS and Rust) answer the same routes, bytes, diffs, streams, and format refusals.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -750,6 +750,116 @@ test("marketplace, programs and mcp catalog routes match across boxes", async t 
     assert.deepEqual(withPlace.json.areas[2].here.places.items.map(i => i.title), ["/tmp/extra-skills"]);
     assert.equal((await appAsk("DELETE", "kuvo/marketplace/skills/places", { index: 0 })).status, 200);
   });
+});
+
+test("Marketplace lists only Kuvo skills, and explicitly adding an agent's skill leaves its original untouched", { skip: boxBinary().typescript && "The frozen reference lists other tools' skills." }, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("SkillImport");
+  mkdirSync(path.join(box.home, "box"), { recursive: true });
+  writeFileSync(path.join(box.home, "box", "kuvo-settings-v1.json"), "{}");
+  const account = box.env.HOME ?? box.env.USERPROFILE;
+  const name = "external-test";
+  const source = path.join(account, ".claude", "skills", "synced", name);
+  mkdirSync(source, {recursive:true});
+  const text = "---\nname: external-test\ndescription: Test skill\n---\nInstructions.\n";
+  writeFileSync(path.join(source, "SKILL.md"), text);
+  writeFileSync(path.join(source, "guide.txt"), "Keep these bytes.");
+  const ready = await box.start().ready();
+  const ask = (method, route, body) => request(ready, method, route, body, { "x-kuvo-from":"app" });
+  const skill = "kuvo/marketplace/skills/" + name;
+  const list = await ask("GET", "kuvo/marketplace");
+  assert.equal(list.status, 200, list.text);
+  assert.ok(!list.json.areas[2].items.some(item => item.id === name), "the synced skill must not be listed");
+  const info = await ask("GET","kuvo/info");
+  assert.ok(info.json.features.includes("marketplace.skills.add-to-kuvo"));
+  assert.equal((await ask("GET", skill)).status, 404);
+  assert.equal((await ask("DELETE", skill)).status, 404);
+  const copied = await ask("POST", "kuvo/marketplace/skills/add-to-kuvo", {folder:source});
+  assert.equal(copied.status, 200, copied.text);
+  assert.equal(copied.json.id, name);
+  assert.deepEqual(copied.json.problems, []);
+  const target = path.join(box.home, "config", "opencode", "skills", name);
+  assert.equal(readFileSync(path.join(target, "SKILL.md"), "utf8"), text);
+  assert.equal(readFileSync(path.join(target, "guide.txt"), "utf8"), "Keep these bytes.");
+  assert.equal((await ask("POST", "kuvo/marketplace/skills/add-to-kuvo", {folder:source})).status, 409);
+  const detail = await ask("GET", skill);
+  assert.equal(detail.status, 200, detail.text);
+  assert.equal((await ask("DELETE", skill, {was:detail.json.revision})).status, 200);
+  assert.equal(existsSync(target), false);
+  assert.equal(readFileSync(path.join(source, "SKILL.md"), "utf8"), text);
+  assert.equal(readFileSync(path.join(source, "guide.txt"), "utf8"), "Keep these bytes.");
+});
+
+test("Marketplace refuses to change skills through a linked store parent", { skip: boxBinary().typescript && "Rust protects skill store ancestors." }, async t => {
+  const {computer}=await bench(t);
+  const box=await computer("SkillStoreAlias");
+  const account=box.env.HOME ?? box.env.USERPROFILE;
+  const source=path.join(account,".claude","skills","alias-test");
+  mkdirSync(source,{recursive:true});
+  const text="---\nname: alias-test\ndescription: Keep it\n---\nInstructions.\n";
+  writeFileSync(path.join(source,"SKILL.md"),text);
+  mkdirSync(path.join(box.home,"config"),{recursive:true});
+  symlinkSync(path.join(account,".claude"),path.join(box.home,"config","opencode"),"junction");
+  mkdirSync(path.join(box.home,"box"),{recursive:true});
+  writeFileSync(path.join(box.home,"box","kuvo-settings-v1.json"),"{}");
+  const ready=await box.start().ready();
+  const ask=(method,route,body)=>request(ready,method,route,body,{"x-kuvo-from":"app"});
+  const listed=await ask("GET","kuvo/marketplace");
+  assert.equal(listed.status,200,listed.text);
+  assert.ok(!listed.json.areas[2].items.some(item=>item.id==="alias-test"));
+  assert.equal((await ask("DELETE","kuvo/marketplace/skills/alias-test")).status,404);
+  assert.notEqual((await ask("DELETE","kuvo/skills/alias-test")).status,200);
+  assert.notEqual((await ask("PUT","kuvo/skills/alias-test",{text:"Changed",was:text})).status,200);
+  assert.notEqual((await ask("POST","kuvo/marketplace/skills/add-to-kuvo",{folder:source})).status,200);
+  assert.equal(readFileSync(path.join(source,"SKILL.md"),"utf8"),text);
+});
+
+test("Add to Kuvo reads from the current added-agent account layout", { skip: boxBinary().typescript && "Rust-only explicit import." }, async t => {
+  const {computer}=await bench(t);
+  const box=await computer("ManagedSkillImport");
+  const account=path.join(box.home,"agents","codex","accounts","work");
+  const folder=path.join(account,"skills","managed-test");
+  mkdirSync(folder,{recursive:true});
+  const text="---\nname: managed-test\ndescription: Keep it\n---\nInstructions.\n";
+  writeFileSync(path.join(folder,"SKILL.md"),text);
+  writeFileSync(path.join(box.home,"agents","accounts.json"),JSON.stringify([{formatVersion:1},{kind:"codex",id:"work"}]));
+  mkdirSync(path.join(box.home,"box"),{recursive:true});
+  writeFileSync(path.join(box.home,"box","kuvo-settings-v1.json"),"{}");
+  const ready=await box.start().ready();
+  const ask=(method,route,body)=>request(ready,method,route,body,{"x-kuvo-from":"app"});
+  assert.ok(!(await ask("GET","kuvo/marketplace")).json.areas[2].items.some(s=>s.id==="managed-test"));
+  const result=await ask("POST","kuvo/marketplace/skills/add-to-kuvo",{folder});
+  assert.equal(result.status,200,result.text);
+  assert.equal(readFileSync(path.join(box.home,"config","opencode","skills","managed-test","SKILL.md"),"utf8"),text);
+  assert.equal(readFileSync(path.join(folder,"SKILL.md"),"utf8"),text);
+});
+
+test("Marketplace neither lists nor changes another tool’s project skills", { skip: boxBinary().typescript && "The reference allowed removing external folders." }, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("ProjectSkill");
+  const account = box.env.HOME ?? box.env.USERPROFILE;
+  const project = path.join(account,"project");
+  const folder = path.join(project,".opencode","skills","project-test");
+  mkdirSync(folder,{recursive:true});
+  const text = "---\nname: project-test\ndescription: Test skill\n---\nInstructions.\n";
+  writeFileSync(path.join(folder,"SKILL.md"),text);
+  mkdirSync(path.join(box.home,"box"),{recursive:true});
+  writeFileSync(path.join(box.home,"box","kuvo-settings-v1.json"),"{}");
+  writeFileSync(path.join(box.home,"box","projects.json"),JSON.stringify({version:1,projects:[{directory:project,folders:[]}]}));
+  const ready = await box.start().ready();
+  const ask = (method, route, body) => request(ready,method,route,body,{"x-kuvo-from":"app"});
+  const card = (await ask("GET","kuvo/marketplace")).json.areas[2].items.find(s=>s.id==="project-test");
+  assert.equal(card,undefined);
+  const route = "kuvo/marketplace/skills/project-test";
+  const detail = await ask("GET",route);
+  assert.equal(detail.status,404,detail.text);
+  assert.equal((await ask("DELETE",route)).status,404);
+  assert.equal((await ask("POST",route+"/enabled",{on:false})).status,404);
+  assert.equal(readFileSync(path.join(folder,"SKILL.md"),"utf8"),text);
+  const imported=await ask("POST","kuvo/marketplace/skills/add-to-kuvo",{folder});
+  assert.equal(imported.status,200,imported.text);
+  assert.equal(readFileSync(path.join(folder,"SKILL.md"),"utf8"),text);
+  assert.equal(readFileSync(path.join(box.home,"config/opencode/skills/project-test/SKILL.md"),"utf8"),text);
 });
 
 test("Marketplace's Restore never brings a skill back beside another tool's skill of its name", { skip: boxBinary().typescript && "The reference asks only a running OpenCode, which this bench doesn't run." }, async t => {
