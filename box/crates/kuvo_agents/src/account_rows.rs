@@ -20,7 +20,7 @@ use crate::{
     feed::Feed,
     program_updates::{
         Accounts, CHECKED_FOR, Changed, Definition, FileStamp, InstallResult, Maintenance, Program, ProgramUpdates, UpdateResult,
-        file_stamp,
+        COMPUTER_OPENCODE_MAINTENANCE, OPENCODE_INSTALL, file_stamp,
         install,
         notices::{ProgramNow, Served, UpdateNotices, agents_update_themselves},
         store,
@@ -137,7 +137,7 @@ pub fn facts(kind: AgentKind, own: bool) -> Facts {
             true,
         ),
         // Its sign-ins are its providers', in their own rows.
-        AgentKind::OpenCode => facts(Vec::new(), Some("Install OpenCode"), false, false, false, false),
+        AgentKind::OpenCode => facts(Vec::new(), Some(if COMPUTER_OPENCODE_MAINTENANCE { OPENCODE_INSTALL } else { "Install OpenCode" }), false, false, false, false),
     }
 }
 
@@ -221,7 +221,17 @@ struct Inner {
     maintained: Plain<HashMap<String, Maintenance>>,
     // Automatic attempts are at most once per observed version per day (including failures).
     automatic_attempts: Plain<HashMap<String, (String, std::time::Instant)>>,
+    opencode_staged: Plain<Option<FileStamp>>,
+    private_opencode: Plain<PrivatePreparation>,
     seen: Plain<HashMap<String, Seen>>,
+}
+
+#[derive(Default)]
+enum PrivatePreparation {
+    #[default]
+    Idle,
+    Preparing,
+    Retry(std::time::Instant),
 }
 
 #[derive(Clone)]
@@ -277,10 +287,13 @@ impl AccountRows {
             home,
             maintained: Plain::default(),
             automatic_attempts: Plain::default(),
+            opencode_staged: Plain::default(),
+            private_opencode: Plain::default(),
             seen: Plain::default(),
         }));
         let _ = cell.set(Arc::downgrade(&rows.0));
-        if rows.0.notices.recover_interrupted() {
+        let migrated = COMPUTER_OPENCODE_MAINTENANCE && rows.0.notices.computer_opencode();
+        if rows.0.notices.recover_interrupted() || migrated {
             rows.feed().emit("kuvo.updates.notices.updated", json!({}));
         }
         rows.check_programs();
@@ -305,6 +318,7 @@ impl AccountRows {
                 }
                 let Some(inner) = rows.upgrade() else { return };
                 let rows = AccountRows(inner);
+                if !first { crate::login_path::refresh(&rows.0.home).await; }
                 first = false;
                 let mut programs: Vec<Entry> = Vec::new();
                 for entry in rows.0.agents.roster().all() {
@@ -316,7 +330,7 @@ impl AccountRows {
                     }
                 }
                 for entry in programs {
-                    if rows.read_program(&entry, false, false).await.is_some_and(|(_, changed)| changed) {
+                    if rows.read_program(&entry, false, COMPUTER_OPENCODE_MAINTENANCE && entry.account.kind == AgentKind::OpenCode).await.is_some_and(|(_, changed)| changed) {
                         for each in rows.0.agents.roster().all() {
                             if each.account.kind == entry.account.kind {
                                 rows.feed().emit(
@@ -349,7 +363,7 @@ impl AccountRows {
             .unwrap_or(entry);
         // Native releases managed here follow the same setting; their updater is the box's.
         let automatic = agents_update_themselves(&self.0.home);
-        if allow_automatic_update && automatic && value.is_outdated() && own.agent.program().is_some_and(|definition| definition.release_root.is_some())
+        if allow_automatic_update && automatic && value.is_outdated() && (kind == AgentKind::OpenCode) && value.command.is_some()
             && let Some(latest) = &value.latest
         {
             let mut attempts = lock(&self.0.automatic_attempts);
@@ -399,7 +413,7 @@ impl AccountRows {
                 .cloned()
                 .collect();
             tokio::spawn(async move {
-                if let Some(definition) = definition.filter(|definition| definition.release_root.is_none()) {
+                if let Some(definition) = definition.filter(|definition| definition.release_root.is_none() && kind != AgentKind::OpenCode) {
                     let _ = tokio::task::spawn_blocking(move || {
                         store::stage_current(
                             &home,
@@ -421,11 +435,83 @@ impl AccountRows {
     }
 
     async fn read_program(&self, entry: &Entry, fresh: bool, allow_automatic_update: bool) -> Option<(Maintenance, bool)> {
-        let definition = entry.agent.program()?;
+        let Some(definition) = entry.agent.program() else {
+            if COMPUTER_OPENCODE_MAINTENANCE && entry.account.kind == AgentKind::OpenCode {
+                let (value, removed, notices) = self.0.updates.with_running("opencode", |running| {
+                    if running || entry.agent.program().is_some() {
+                        let before = lock(&self.0.maintained).get("opencode").cloned();
+                        return (before.unwrap_or_default(), false, false);
+                    }
+                    *lock(&self.0.opencode_staged) = None;
+                    let notices = self.0.notices.absent("opencode");
+                    let removed = lock(&self.0.maintained).remove("opencode").is_some();
+                    (Maintenance::default(), removed, notices)
+                });
+                if notices {
+                    self.feed().emit("kuvo.updates.notices.updated", json!({}));
+                }
+                return Some((value, removed));
+            }
+            return None;
+        };
         let stamp = file_stamp(&definition.executable);
-        let value = self.0.updates.maintenance(&definition, fresh).await;
+        let mut value = self.0.updates.maintenance(&definition, fresh).await;
+        if COMPUTER_OPENCODE_MAINTENANCE && entry.account.kind == AgentKind::OpenCode
+            && value.compatibility.is_none() && value.installed.is_some()
+            && *lock(&self.0.opencode_staged) != stamp
+            && entry.agent.program().is_some_and(|now| now.executable == definition.executable)
+        {
+            let home = self.0.home.clone();
+            let found = definition.clone();
+            let expected = stamp.clone()?;
+            let staged = tokio::task::spawn_blocking(move || store::stage_checked(&home, "opencode", &found.executable, found.npm_package.as_deref(), &expected)).await;
+            if matches!(staged, Ok(Ok(_))) && file_stamp(&definition.executable) == stamp {
+                *lock(&self.0.opencode_staged) = stamp.clone();
+            } else {
+                value.compatibility = Some("OpenCode couldn't be prepared just now. The computer will try again.".into());
+            }
+        }
         let changed = self.noted(entry, &definition, stamp, value.clone(), allow_automatic_update)?;
+        if COMPUTER_OPENCODE_MAINTENANCE && entry.account.kind == AgentKind::OpenCode
+            && value.installed.is_some()
+        {
+            self.prepare_private_opencode();
+        }
         Some((value, changed))
+    }
+
+    /// A fresh computer that already has OpenCode on PATH still needs the old
+    /// conversation distribution. Nothing is installed on a computer without
+    /// OpenCode until requested. Retry in the ordinary maintenance interval.
+    fn prepare_private_opencode(&self) {
+        if kuvo_store::home::opencode_executable(&self.0.home).is_some() { return; }
+        let mut preparation = lock(&self.0.private_opencode);
+        match *preparation {
+            PrivatePreparation::Preparing => return,
+            PrivatePreparation::Retry(at) if at.elapsed() < Duration::from_secs(60) => return,
+            _ => {}
+        }
+        *preparation = PrivatePreparation::Preparing;
+        let rows = self.clone();
+        tokio::spawn(async move {
+            let installed = crate::program_updates::install_opencode(&rows.0.home).await;
+            if installed.installed {
+                *lock(&rows.0.private_opencode) = PrivatePreparation::Idle;
+                for entry in rows.0.agents.roster().all() {
+                    if entry.account.kind == AgentKind::OpenCode {
+                        entry.credentials_changed().await;
+                    }
+                }
+                tell(rows.feed(), &rows.0.agents, "opencode");
+                rows.feed().emit("model.updated", json!({ "program": "opencode" }));
+            } else {
+                *lock(&rows.0.private_opencode) = PrivatePreparation::Retry(std::time::Instant::now());
+                if let Some(message) = installed.message {
+                    eprintln!("Kuvo couldn't prepare its private OpenCode: {message}");
+                }
+                tell(rows.feed(), &rows.0.agents, "opencode");
+            }
+        });
     }
 
     /// An update of `program` ended: what it is now is noted (its accounts run it anew if its
@@ -454,7 +540,9 @@ impl AccountRows {
     /// Its version and the newest, if they come soon (checking may ask Homebrew or npm): what was
     /// known before otherwise, and its row is said again once they come.
     async fn maintained_soon(&self, entry: &Entry, fresh: bool) -> Option<Maintenance> {
-        entry.agent.program()?;
+        if !(COMPUTER_OPENCODE_MAINTENANCE && entry.account.kind == AgentKind::OpenCode) {
+            entry.agent.program()?;
+        }
         let (rows, account) = (self.clone(), entry.clone());
         let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let late = answered.clone();
@@ -510,7 +598,9 @@ impl AccountRows {
                     "source":"agent", "agent":kind.name(),
                     "accountID":entry.account.id,
                     "programOnly":kind == AgentKind::OpenCode,
-                    "installed":status.as_ref().map(|status|status.installed),
+                    "installed":if COMPUTER_OPENCODE_MAINTENANCE && kind == AgentKind::OpenCode {
+                        Some(entry.agent.program().is_some())
+                    } else { status.as_ref().map(|status|status.installed) },
                     "install":facts.install,
                     "signInEnded":status.as_ref().is_some_and(|status|status.ended),
                     "unchecked":status.is_none(),
@@ -530,11 +620,24 @@ impl AccountRows {
     async fn row(&self, entry: &Entry, fresh: bool) -> Value {
         let (account, maintained) =
             tokio::join!(entry.status(fresh), self.maintained_soon(entry, fresh));
-        let account = Account::from(account);
+        let mut account = Account::from(account);
         let kind = entry.account.kind;
         let provider = entry.account.provider().to_string();
         let own = entry.account.id == "default";
         let facts = facts(kind, own);
+        // The terminal program's status is independent of the private server's runtime
+        // status. Do not use this observation to change what models can run.
+        if COMPUTER_OPENCODE_MAINTENANCE && kind == AgentKind::OpenCode {
+            account.installed = entry.agent.program().is_some() || self.0.updates.is_updating("opencode");
+            account.message = maintained.as_ref().and_then(|value| value.compatibility.clone());
+            if account.installed && account.message.is_none() && kuvo_store::home::opencode_executable(&self.0.home).is_none() {
+                account.message = Some(match *lock(&self.0.private_opencode) {
+                    PrivatePreparation::Retry(_) => "OpenCode isn't ready for conversations yet. The computer will try again.",
+                    _ => "Getting OpenCode ready for conversations.",
+                }.into());
+            }
+            account.unchecked = account.installed && maintained.is_none();
+        }
         // Who's signed in, as last said (one not said yet, or not now, is no other account).
         let label = {
             let mut seen = lock(&self.0.seen);
@@ -551,7 +654,7 @@ impl AccountRows {
         };
         let program = kind.name();
         let updates = own && facts.program;
-        let outdated = own && maintained.as_ref().is_some_and(Maintenance::is_outdated);
+        let outdated = own && maintained.as_ref().is_some_and(Maintenance::needs_update);
         let command = maintained
             .as_ref()
             .and_then(|value| value.command.as_ref())
@@ -593,6 +696,7 @@ impl AccountRows {
                 "version": maintained.as_ref().and_then(|value| value.installed.clone()),
                 "latestVersion": own.then(|| maintained.as_ref().and_then(|value| value.latest.clone())).flatten(),
                 "outdated": outdated,
+                "compatibility": maintained.as_ref().and_then(|value| value.compatibility.clone()),
                 "updateCommand": own.then(|| maintained.as_ref().and_then(|value| value.shown.clone())).flatten(),
                 "updates": updates && command,
                 "programUpdate": own.then(|| self.0.updates.update_of(program, maintained.as_ref().and_then(|value| value.installed.as_deref()))).flatten(),
@@ -679,9 +783,13 @@ impl AccountRows {
         };
         let agent = entry.agent.clone();
         let result = if kind == AgentKind::OpenCode {
-            crate::program_updates::install_opencode(&self.0.home).await
+            if COMPUTER_OPENCODE_MAINTENANCE {
+                crate::program_updates::install_computer_opencode(&self.0.home).await
+            } else {
+                crate::program_updates::install_opencode(&self.0.home).await
+            }
         } else {
-            install(kind.display_name(), command, &self.0.temporary, || {
+            install(kind.display_name(), command, &self.0.temporary, &self.0.home, || {
                 agent.program().map(|definition| definition.executable)
             }).await
         };

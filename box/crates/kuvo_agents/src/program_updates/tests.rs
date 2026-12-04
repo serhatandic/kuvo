@@ -749,3 +749,26 @@ fn a_newer_program_that_cant_be_staged_leaves_the_one_serving() {
     assert_ne!(third.executable, serving);
     assert_eq!(std::fs::read_to_string(&third.executable).unwrap(), "codex 2");
 }
+
+#[test]
+fn open_code_only_stages_the_checked_program_and_retires_it_after_its_lease() {
+    let home = tempfile::tempdir().unwrap();
+    let source = home.path().join("opencode");
+    std::fs::write(&source, b"OpenCode 2.2.6").unwrap();
+    let checked = file_stamp(&source).unwrap();
+    let first = store::stage_checked(home.path(), "opencode", &source, None, &checked).unwrap();
+    let holder = store::Lease::acquire_for_executable(&first.join("opencode")).unwrap();
+    std::fs::write(&source, b"OpenCode 2.4.4 new binary").unwrap();
+
+    // A terminal update between inspection and staging cannot publish a binary
+    // that hasn't been checked; the existing version remains current.
+    assert!(store::stage_checked(home.path(), "opencode", &source, None, &checked).is_err());
+    assert!(!store::is_outdated_executable(home.path(), "opencode", &first.join("opencode")));
+    let next = store::stage_checked(home.path(), "opencode", &source, None, &file_stamp(&source).unwrap()).unwrap();
+    assert_ne!(first, next);
+    assert_eq!(std::fs::read(first.join("opencode")).unwrap(), b"OpenCode 2.2.6");
+    assert_eq!(std::fs::read(next.join("opencode")).unwrap(), b"OpenCode 2.4.4 new binary");
+    drop(holder);
+    assert!(!first.exists());
+    assert!(next.is_dir());
+}
