@@ -18,8 +18,10 @@ const header = { "x-kuvo-from": "app" };
 const base = "kuvo/marketplace/apps";
 const fixture = { KUVO_TEST_MARKETPLACE_TLS: "1" };
 
+const tokenFixture = "token-mcp-fixture-5571-only-for-this-test";
+
 async function oauth(t, {cloudflareRecording = false} = {}) {
-  const codes = new Map(), issued = [];
+  const codes = new Map(), issued = [], tokenCalls = [];
   let refuse = false;
   let origin;
   let initializers = 0;
@@ -33,6 +35,21 @@ async function oauth(t, {cloudflareRecording = false} = {}) {
       res.end(JSON.stringify(value));
     };
     switch (u.pathname) {
+      case "/token-mcp": {
+        // A token integration's service: only its fixture token is taken (#5571).
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        if (req.headers.authorization !== "Bearer " + tokenFixture) return json(401, {error:"bad token"});
+        const message = JSON.parse(Buffer.concat(chunks).toString() || "{}");
+        tokenCalls.push(message.method);
+        if (message.method === "initialize") {
+          res.writeHead(200, {"content-type":"application/json", "mcp-session-id":"fixture-session"});
+          return res.end(JSON.stringify({jsonrpc:"2.0", id:message.id, result:{protocolVersion:"2025-06-18", capabilities:{tools:{}}, serverInfo:{name:"Token fixture",version:"1"}}}));
+        }
+        if (message.method === "notifications/initialized") { res.writeHead(202); return res.end(); }
+        if (req.headers["mcp-session-id"] !== "fixture-session") return json(404, {error:"no such session"});
+        return json(200, {jsonrpc:"2.0", id:message.id, result:{tools:[]}});
+      }
       case "/github-mcp/":
         req.resume();
         if (req.headers.authorization === "Bearer fixture-personal-access-token") {
@@ -137,13 +154,13 @@ async function oauth(t, {cloudflareRecording = false} = {}) {
     }).on("error", reject);
   });
   return {
-    url: origin + "/mcp", issued, browser, get initializers() { return initializers; },
+    url: origin + "/mcp", tokenUrl: origin + "/token-mcp", tokenCalls, issued, browser, get initializers() { return initializers; },
     refuse(on) { refuse = on; },
   };
 }
 
 async function joined(t, names) {
-  const {computer, leases} = await bench(t, {presenceEvents:true});
+  const {computer, leases, relay} = await bench(t, {presenceEvents:true});
   const boxes = [];
   for (const name of names) {
     const box = await computer(name, undefined, () => fixture);
@@ -170,7 +187,9 @@ async function joined(t, names) {
     const answer = await main.call("GET","kuvo/marketplace",undefined,header);
     return answer.json?.computers?.length === names.length && answer.json.computers.every(c => c.available);
   }, "Computers didn't see each other.");
-  return [main,...members];
+  const all = [main,...members];
+  all.relay = relay;
+  return all;
 }
 
 async function add(main, provider) {
@@ -296,6 +315,62 @@ test("sign in on all walks one at a time and skips a computer that is away", {
   assert.equal(flow.json.computers.find(c => c.key === key("Lab")).state,"away");
   assert.equal(provider.issued.length,2);
   assert.equal((await b.call("GET",route,undefined,header)).json.connection,"ready");
+});
+
+// A token pasted once (#5571): checked with the service first, so a refused one is kept and sent
+// nowhere; a good one is kept on the two other computers, each checking it for itself, over the
+// vault's sealed copy lane, never in plain text in the relay's mail, any output or any file.
+test("a token entered once is checked, then kept on two other computers, never in plain text", {
+  skip: !enabled, timeout: 170000,
+}, async t => {
+  const provider = await oauth(t);
+  const boxes = await joined(t, ["Studio","Desk","Lab"]);
+  const [a,b,c] = boxes;
+  const added = await a.call("POST",base+"/custom",{title:"Token example",url:provider.tokenUrl,auth:"token"},header);
+  assert.equal(added.status,200,added.text);
+  const route = base+"/token-example";
+  const ready = await until(async () => {
+    const r = await a.call("GET",route,undefined,header);
+    return r.status === 200 && r.json.signIns?.length === 3 && r.json.signIns.every(s => s.pick?.enabled) && r;
+  }, "The token integration didn't reach the other computers.", 30000);
+  const others = ready.json.signIns.filter(s => !s.here).map(s => s.computer);
+  const connection = async box => (await box.call("GET",route,undefined,header)).json.connection;
+  // Refused by the service: said, and kept on no computer.
+  const wrong = "wrong-token-fixture-5571-only-for-this-test";
+  const refused = await a.call("POST",route+"/save-token",{token:wrong,computers:others},header);
+  assert.equal(refused.status,422,refused.text);
+  assert.equal(refused.json.message,"Token example refused this token.");
+  for (const box of [a,b,c]) assert.equal(await connection(box),"sign-in");
+  // Taken: checked here (initialize, then tools/list), then on Desk and on Lab, each for itself.
+  const delivered = boxes.relay.delivered.length;
+  const saved = await a.call("POST",route+"/save-token",{token:tokenFixture,computers:others},header);
+  assert.equal(saved.status,200,saved.text);
+  assert.deepEqual(saved.json.computers.map(r => [r.name,r.state]).sort(),[["Desk","signed-in"],["Lab","signed-in"]]);
+  assert.equal(provider.tokenCalls.filter(method => method === "tools/list").length,3);
+  assert.equal(await connection(b),"ready");
+  assert.equal(await connection(c),"ready");
+  assert.equal(await connection(a),"sign-in","Studio's own isn't touched");
+  const forms = secret => [Buffer.from(secret),Buffer.from(Buffer.from(secret).toString("base64url")),Buffer.from(Buffer.from(secret).toString("base64"))];
+  const plain = [...forms(tokenFixture),...forms(wrong)];
+  assert.ok(boxes.relay.delivered.length > delivered,"the copies went through the relay");
+  for (const {payload} of boxes.relay.delivered) {
+    assert.ok(!plain.some(form => payload.includes(form)),"the relay carried a token in plain text");
+  }
+  for (const {box,proc} of boxes) {
+    assert.ok(!plain.some(form => Buffer.from(proc.log()).includes(form)),`${box.home}: its output has a token`);
+  }
+  const files = folder => fs.readdirSync(folder,{withFileTypes:true}).flatMap(entry => {
+    const full = path.join(folder,entry.name);
+    return entry.isDirectory() ? files(full) : entry.isFile() ? [full] : [];
+  });
+  // (The boxes are running: a short-lived lock file may be gone by the time it's read.)
+  const read = file => { try { return fs.readFileSync(file); } catch (error) { if (error.code === "ENOENT") return Buffer.alloc(0); throw error; } };
+  for (const {box} of boxes) {
+    for (const file of files(box.home)) {
+      const bytes = read(file);
+      assert.ok(!plain.some(form => bytes.includes(form)),`${file} has a token in plain text`);
+    }
+  }
 });
 
 // GitHub's recorded challenge and metadata have no dynamic registration (2026-12-04).

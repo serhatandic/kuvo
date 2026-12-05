@@ -173,6 +173,7 @@ marketplace.sign-in-all
 marketplace.skills.add-to-kuvo
 marketplace.skills.editor
 marketplace.skills.remove
+marketplace.token-copies
 mcp.catalog
 messages.compaction-words
 messages.send

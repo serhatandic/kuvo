@@ -71,6 +71,8 @@ pub struct MarketplaceComputer {
     pub supports_fleet: bool,
     pub supports_remote_sign_in: bool,
     pub supports_app_snapshot: bool,
+    /// It takes an integration's token from another computer over the vault lane (#5571).
+    pub supports_token_copy: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -85,16 +87,19 @@ pub type PeerActFuture<'a> = Pin<Box<dyn Future<Output = (u16, Value)> + Send + 
 pub trait MarketplacePeers: Send + Sync {
     fn computers(&self, here_name: &str) -> Vec<MarketplaceComputer>;
     fn peer_bots(&self) -> HashMap<String, Vec<AgentBotRef>>;
-    fn presence_known(&self) -> bool { true }
-    fn watch_presence(&self, observe: Box<dyn Fn() + Send + Sync>) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> { observe(); Box::pin(std::future::pending()) }
     fn forward<'a>(&'a self, peer_key: &'a str, act: PeerAct) -> PeerActFuture<'a>;
+    /// Hands integration `app`'s token (its credential `name`) to computer `peer_key`, sealed to
+    /// it over the vault's encrypted copy lane; that computer's answer once it has kept it.
+    fn send_token<'a>(&'a self, _peer_key: &'a str, _app: &'a str, _name: &'a str, _token: &'a str) -> PeerActFuture<'a> {
+        Box::pin(async { no(501, "This computer can’t send a token to your other computers.") })
+    }
 }
 
 pub struct StandalonePeers;
 
 impl MarketplacePeers for StandalonePeers {
     fn computers(&self, here_name: &str) -> Vec<MarketplaceComputer> {
-        vec![MarketplaceComputer { key: "here".into(), name: here_name.into(), here: true, available: true, present: true, supports_skill_removal: true, supports_integrations: true, supports_fleet: true, supports_remote_sign_in: true, supports_app_snapshot: true }]
+        vec![MarketplaceComputer { key: "here".into(), name: here_name.into(), here: true, available: true, present: true, supports_skill_removal: true, supports_integrations: true, supports_fleet: true, supports_remote_sign_in: true, supports_app_snapshot: true, supports_token_copy: true }]
     }
     fn peer_bots(&self) -> HashMap<String, Vec<AgentBotRef>> { HashMap::new() }
     fn forward<'a>(&'a self, _: &'a str, _: PeerAct) -> PeerActFuture<'a> {
@@ -121,7 +126,6 @@ pub struct MarketplaceService {
     previews: Mutex<HashMap<String, PreviewEntry>>,
     pub editor: Arc<skill_editor::Editor>,
     fleet_flows: fleet::FleetFlows,
-    reminders: Mutex<checklist::ReminderBook>,
     /// This computer's bots, for Add Agent: given once its box has them.
     agent_bots: std::sync::OnceLock<Arc<dyn AgentBots>>,
     pub(super) tool_relay: std::sync::OnceLock<kuvo_agents::tool_relay::ToolRelay>,
@@ -138,7 +142,7 @@ impl MarketplaceService {
         Self {
             home: home.to_owned(), account_home: account_home.to_owned(), is_mac, computer_name,
             bots_dir: bots_dir_for(home), catalog, installations, connections, skills, skill_library,
-            config, peers, previews: Mutex::new(HashMap::new()), editor: Arc::new(skill_editor::Editor::new(home)), fleet_flows: Default::default(), reminders: Default::default(), agent_bots: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
+            config, peers, previews: Mutex::new(HashMap::new()), editor: Arc::new(skill_editor::Editor::new(home)), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
         }
     }
 
@@ -374,7 +378,6 @@ impl MarketplaceService {
                 card
             }
         })).buffered(4).collect().await;
-        let reminders = self.reminder_notices(&apps, fresh);
         apps.extend(self.integration_cards().await);
 
         let cat = self.catalog.catalog();
@@ -474,7 +477,7 @@ impl MarketplaceService {
         ]));
         skills_area["here"] = here_json;
 
-        let mut answer = json!({
+        let answer = json!({
             "title": "Marketplace", "computers": self.computers_json(), "searchPlaceholder": "Search, or paste a GitHub link",
             "areas": [
                 build_area("apps", "Integrations", apps, query, json!([{
@@ -487,7 +490,6 @@ impl MarketplaceService {
                 skills_area,
             ],
         });
-        if !reminders.is_empty() { answer["reminders"] = json!(reminders); }
         (200, answer)
     }
 
@@ -1132,33 +1134,44 @@ fn build_area(id: &str, title: &str, items: Vec<Value>, query: &HashMap<String, 
         titles.insert(0, m);
     }
     let added_filter = id == "apps" && query.get("added").is_some_and(|v| matches!(v.as_str(), "true" | "1"));
-    let categories: Vec<Value> = titles.iter().map(|t| json!({ "title": t, "count": items.iter().filter(|i| opt(i, "category") == Some(t.as_str()) && (!added_filter || i["added"] == true)).count() })).collect();
+    // Not Signed In (#5571): an integration still to sign in on some computer, as its row offers.
+    let missing_filter = id == "apps" && query.get("missing").is_some_and(|v| matches!(v.as_str(), "true" | "1"));
+    let missing = |i: &Value| i["signedIn"]["missing"].as_u64().is_some_and(|n| n > 0);
+    let shown = |i: &Value| (!added_filter || i["added"] == true) && (!missing_filter || missing(i));
+    let categories: Vec<Value> = titles.iter().map(|t| json!({ "title": t, "count": items.iter().filter(|i| opt(i, "category") == Some(t.as_str()) && shown(i)).count() })).collect();
     let search = query.get("q").map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
     let (cat_f, orig_f, total) = (query.get("category").filter(|s| !s.is_empty()), query.get("origin").filter(|s| !s.is_empty()), items.len());
     let added_count = items.iter().filter(|i| i["added"] == true).count();
+    let missing_count = items.iter().filter(|i| missing(i)).count();
     let results: Vec<Value> = items.into_iter().filter(|i| {
         cat_f.is_none_or(|c| opt(i, "category") == Some(c.as_str()))
-            && (!added_filter || i["added"] == true)
+            && shown(i)
             && (id == "agents" || orig_f.is_none_or(|o| {
                 if id == "apps" && o == "added" { i["added"] == true } else { (o == "kuvo") == (opt(i, "origin") == Some("catalog")) }
             }))
             && (search.is_empty() || format!("{}\n{}", str_at(i, "title"), str_at(i, "summary")).to_ascii_lowercase().contains(&search))
     }).collect();
-    let line = match id { "apps" => "Connect services once for all your computers.", "agents" => "Ready-made bots, with their instructions, skills and the apps they need.", "skills" => "Instructions that teach an agent a task.", _ => "" };
+    let line = match id { "apps" => "Tools your agents can use across your computers.", "agents" => "Ready-made bots, with their instructions, skills and the apps they need.", "skills" => "Instructions that teach an agent a task.", _ => "" };
     let mut out = json!({
         "id": id, "title": title, "line": line, "count": total, "categories": categories, "items": results,
         "actions": actions, "empty": if search.is_empty() { "There’s nothing here yet." } else { "No items match your search." },
     });
-    if cat_f.is_some() || added_filter {
+    if cat_f.is_some() || added_filter || missing_filter {
         let count = results.len();
         let noun = match id { "apps" => "integration", "agents" => "agent", _ => "skill" };
         let added = if added_filter { "added " } else { "" };
         let mut words = format!("{count} {added}{noun}{}", if count == 1 { "" } else { "s" });
+        if missing_filter { words.push_str(" not signed in everywhere"); }
         if let Some(category) = cat_f { words.push_str(&format!(" in {category}")); }
         out["filteredCount"] = json!(count);
         out["filteredLine"] = json!(words);
     }
-    if id == "apps" { out["filters"] = json!([{ "id": "added", "title": "Added", "count": added_count }]); }
+    if id == "apps" {
+        let mut filters = vec![json!({ "id": "added", "title": "Added", "count": added_count })];
+        // (Gone once nothing's missing, unless it's on: it stays to be turned off.)
+        if missing_count > 0 || missing_filter { filters.push(json!({ "id": "not-signed-in", "title": "Not Signed In", "count": missing_count })); }
+        out["filters"] = json!(filters);
+    }
     else if id != "agents" { out["filters"] = json!([{ "id": "kuvo", "title": "Kuvo" }, { "id": "yours", "title": "Yours" }]); }
     out
 }
@@ -1333,7 +1346,9 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
     reg!(routes, svc, post_kuvo_marketplace_apps_id_sign_in_again::Spec, app, |s, app, _q, b| s.checklist_sign_in(&app, &b).await);
     reg!(routes, svc, post_kuvo_marketplace_apps_id_try_again::Spec, app, |s, app, _q, b| s.checklist_sign_in(&app, &b).await);
     reg!(routes, svc, post_kuvo_marketplace_apps_id_sign_out::Spec, app, |s, app, _q, b| s.sign_out_on(&app, str_at(&b, "computer")).await);
-    reg!(routes, svc, post_kuvo_marketplace_reminders_later::Spec, |s, _q, b| s.dismiss_reminder(str_at(&b,"computer")));
+    reg!(routes, svc, post_kuvo_marketplace_apps_id_save_token::Spec, app, |s, app, _q, b| s.save_token(&app, &b).await);
+    // (Reminders are gone (#5571); an app from before may still dismiss one: there's nothing to.)
+    reg!(routes, svc, post_kuvo_marketplace_reminders_later::Spec, |_s, _q, _b| (200, json!({"dismissed":true})));
     reg!(routes, svc, get_kuvo_marketplace_apps_id_duplicates::Spec, app, |s, app, _q, _b| s.duplicate_view(&app).await);
     reg!(routes, svc, get_kuvo_marketplace_apps_id_connections::Spec, app, |s, app, _q, _b| s.fleet_connections(&app).await);
     reg!(routes, svc, post_kuvo_marketplace_apps_id_sign_in_all::Spec, app, |s, app, _q, b| s.sign_in_all(&app, &b).await);

@@ -32,7 +32,8 @@ For installed web apps whose `auth` is `oauth` or `token` (the existing app
   a `problem` with that computer's reason. If running without a current computer, poll with `{action:"next",attempt}` until the installation reaches the remaining computers. `current:{computer, signIn?}`
   names one computer only. `signIn` is the existing OAuth connect response
   (`attempt, opens, title, callbackLabel, submit`) from that computer. For
-  a token integration, `signIn` is omitted: ask for its token on that computer.
+  a token integration, `signIn` is omitted: the token is pasted once here and saved with
+  `save-token` (below).
 - With the new remote sign-in capability open `current.signIn.opens` on the
   initiating computer. Send status, cancel, and a pasted callback address to
   `current.callbackComputer` (the initiating computer for the new path).
@@ -134,7 +135,8 @@ refused, away, cant-keep, and vault-locked. The row summary is
 `signedIn: {count, of, words}`; it counts confirmed sign-ins, including every computer
 in the denominator. Older clients can continue to use `connection`, `actions` and the previous routes.
 New integration-wide actions are in `checklistActions`; row actions may contain a token
-form or be disabled with an explanatory line. Token entry is only accepted on its owning computer.
+form or be disabled with an explanatory line. A token for another computer is accepted with
+`marketplace.token-copies` on both (below); without it, only on its owning computer.
 
 POST to `kuvo/marketplace/apps/:id/sign-in`, `sign-in-again`, `try-again`,
 or `sign-out` with `{computer}`. OAuth actions return a single browser page and attempt;
@@ -149,10 +151,69 @@ keeps that result across a resident restart until retry or removal.
 `sign-in-all` retains its start/next/skip/cancel contract and offers one sign-in at a time,
 skipping computers that cannot currently sign in.
 
-The browse result's optional `reminders` (omitted when empty) contains returning computers with missing sign-ins:
-`{computer,name,words,integrations:[{id,name}],actions:[{id,title}]}`. POST
-`kuvo/marketplace/reminders/later` with `{computer}` dismisses that return's reminder.
-A notice disappears when all the listed integrations have been signed in there.
+### What's missing, on the integration's row (#5571)
+
+Rows list this computer first, then the setup's order, everywhere (`signIns`, `dots`, the walk).
+`signedIn.words` is "Signed in" once every computer is (one computer: "Signed in" or "Not signed
+in"), else "Signed in on 1 of 4 computers". Where some computer isn't signed in, `signedIn` adds:
+
+- `dots` (two to five computers): `{computer,name,state,label}` in row order, `state` one of
+  `signed-in`, `not-yet`, `refused`, `away` (also removed there) or `problem` (locked vault, an
+  older Kuvo, still arriving); `label` names it on hover ("hetzner · Refused"), and is its
+  accessible name where a client has one.
+  Past five, `short` says the count instead ("1 of 8 computers"). A single computer has neither.
+- `missing`: how many computers aren't signed in yet (the Not Signed In filter counts these).
+- `action` `{id:"sign-in-all",title,count}` while one of them can be started from here: "Sign In on
+  hetzner", "Sign In on 3 More", "Sign In on 2 Computers" (none yet), or "Reconnect on hetzner" /
+  "Reconnect 2" when any was refused. It opens the integration's sheet.
+
+The card's `pick` (two or more computers, something missing) has the sheet's words: `line`,
+`go` and `goOne` (the primary button for several or one computer ticked; `{count}` and `{name}`
+are filled in), and `later` ("2 more when hetzner is back"). A token integration's `pick` also has
+`field` (one masked token field) and `saving` (what each computer ticked says while it's saved);
+its `go` is "Save on {count} Computers". Each `signIns` row has `pick:{ticked, enabled}`: missing
+computers that can be signed in from here are ticked; signed-in ones ticked
+and fixed; the rest unticked and fixed. `start` takes `computers:[key]` (those ticked); the others
+are `leftOut` and passed by. The walk's answer says `step` ("Signing in for mini · 1 of 3"),
+`next` ("Next: lokum"), and once finished `done` ("All signed in", "2 left: refused on hetzner")
+with `doneTone` (`good` or `warning`). A `start` naming other computers than a walk already
+under way is refused (409).
+
+### A token pasted once (`marketplace.token-copies`)
+
+POST `kuvo/marketplace/apps/:id/save-token` with `{token, computers:[key]}` saves a token
+integration's token on each computer named (once each). First the token is checked with the
+service from this computer: MCP `initialize`, then `tools/list`, with it, at the integration's
+address, within 15 seconds. A refusal (401 or 403) answers 422 ("GitHub refused this token."); a
+service that can't be reached or answers otherwise answers 502 ("Couldn't reach GitHub to check
+the token. Try again."). Either way the token is kept and sent nowhere. With `check: true` it's
+only checked (`{checked:true}`); the save that follows within two minutes isn't checked again
+here (the box remembers a digest of the token, never the token). The pick's `checking`,
+`savingMany` and `savingOne` words say each step as the client goes.
+
+A checked token is kept here as `connect` keeps one. Another computer's goes over the vault's
+encrypted copy lane (`vault.copies` mail, sealed to that computer, in parts wiped once sent): a
+`token` message with the integration's id and credential name, which only that computer reads.
+That computer checks it with the service itself (a network or address rule there may differ),
+and keeps it in its own vault as if it had been entered there, if the integration still matches
+and takes a token, and answers. Nothing is written on the way, nor logged; the catalogue never
+holds it.
+
+The answer is `{computers:[{computer, name, state, words, line?, actions?, pasteAgain?}]}`:
+`signed-in`, or `failed` with that computer's reason in `line`, in words naming it (away, its
+vault locked, the integration not there yet, the service refusing the token there or not
+reachable from there, an older Kuvo Code, no answer), a `try-again` action and `pasteAgain`. The
+client keeps the pasted token only in the open sheet's masked field, until every computer ticked
+has saved it or the sheet closes: Try Again sends it again; with the field empty, the row shows
+`pasteAgain` in its place. The client never writes it anywhere. No line asks for anything to be
+done on that computer: it may have no app. A computer without the capability is offered nothing
+(its row says it can be signed in from here once its Kuvo Code updates). The per-row `sign-in`
+with `{computer, token}` is checked and takes the same path. (`connect`, which apps from before
+use for this computer's own token, isn't checked.)
+
+Browse no longer has `reminders`: a computer that comes back or joins raises no prompt; its rows
+say what's missing. `kuvo/marketplace/reminders/later` still answers `{dismissed:true}` for apps
+from before.
 
 Custom integrations use the remote MCP server's public initialize metadata name when
 available, with `host` separately (the legacy `address` still includes the scheme and port). A server requiring authentication before it
@@ -162,8 +223,4 @@ server-provided icons. POST `kuvo/marketplace/apps/:id/remove` accepts `{scope:"
 Legacy DELETE `kuvo/marketplace/apps/:id` retains its previous all-computers
 meaning without a body; it also accepts an explicit scope. A local removal never
 deletes another computer's grant or the shared installation. Its row carries optional
-`removedHere: true` and is excluded from reminders and sign-in-all until explicitly re-added.
-The resident observes both authenticated presence changes and the next
-clock-derived standing change, including while no client is connected. Reminders
-are retained in the observing resident for that return; a later return after
-another absence can raise a new notice.
+`removedHere: true` and is excluded from what's missing and from sign-in-all until explicitly re-added.
