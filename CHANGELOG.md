@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A computer with many projects, wake-ups and Work Queue items does less work in the background: a changed file is checked only against the folders it is in, wake-ups stop looking at every file again when nothing changed, the waiting count reuses what the Work Queue already read, and mail from your other computers no longer re-reads saved files each time. A computer whose Work Queue items moved to the main computer no longer counts them as waiting there too.
 - An OpenCode command's output shows as it prints, as Codex's does, instead of only once it's done. With an older OpenCode it still shows when the command ends. Claude Code doesn't say what a command prints until it ends, so its commands still show their output then.
 - Activity holds up with hundreds of sessions, side chats, commands and outputs: each section shows its first five and "Show all", which opens all of them in a list of their own; headings say what waits on you first and keep it whole; commands keep their ends; finished subagents are counted; and in a small window the card narrows so the chat stays readable.
 - Adding a computer with sign-ins copied to it saves them in that computer's own OpenCode, through OpenCode's own sign-in service, started just for the copy. It no longer stops at "Its engine isn't answering yet.": where OpenCode isn't installed, the installer says so and keeps the copied keys; install OpenCode and run the installer again with the same code to copy the sign-ins.

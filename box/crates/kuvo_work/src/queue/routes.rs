@@ -73,6 +73,7 @@ pub async fn register(
     })
     .await??;
 
+    engine.attach_queue_items(Arc::new(super::waiting::Kept(store.clone())));
     let references = Arc::new(References::new());
     let github = github::Reader::new(&store);
     let sign_in_directory = if std::env::var_os("KUVO_BOX").is_some_and(|kind| kind == "mac") {

@@ -114,7 +114,7 @@ impl WatchHub {
         assert!(!poll_interval.is_zero(), "poll interval must be positive");
         let (commands, inbox) = mpsc::unbounded_channel();
         let worker = Worker {
-            entries: HashMap::new(),
+            entries: BTreeMap::new(),
             next_id: 0,
             commands: commands.downgrade(),
             grace,
@@ -178,7 +178,8 @@ fn worker_stopped() -> io::Error {
 }
 
 struct Worker {
-    entries: HashMap<PathBuf, Entry>,
+    /// Sorted by their components: the folders under a path follow it (`Worker::under`).
+    entries: BTreeMap<PathBuf, Entry>,
     next_id: u64,
     commands: mpsc::WeakUnboundedSender<Command>,
     grace: Duration,
@@ -494,99 +495,134 @@ impl Worker {
         true
     }
 
+    /// Tells an event to the folders it concerns. The folders are sorted by their components, so
+    /// an event looks up only the folders above each of its paths and, for a removal or a rescan,
+    /// the run of folders under it: never every folder watched (#5260).
     fn report(&mut self, backend: Backend, event: notify::Result<Event>) -> bool {
+        let ours = |entry: &Entry| *entry.backend.borrow() == backend;
         let mut lost = Vec::new();
-        for (folder, entry) in &self.entries {
-            if *entry.backend.borrow() != backend {
-                continue;
-            }
-            match &event {
-                // (Events the system dropped, from any folder of the stream: all look again.)
-                Ok(event)
-                    if event.paths.is_empty()
-                        || event.need_rescan() && event.info().is_some_and(|info| info.contains("dropped")) =>
-                {
+        match &event {
+            // (Events the system dropped, from any folder of the stream: all look again.)
+            Ok(event)
+                if event.paths.is_empty()
+                    || event.need_rescan()
+                        && event.info().is_some_and(|info| info.contains("dropped")) =>
+            {
+                for entry in self.entries.values().filter(|entry| ours(entry)) {
                     let _ = entry.notices.send(Notice::Rescan);
                 }
-                // What a folder's own events can't say is under that folder: only the folders it
-                // overlaps look again. A burst of builds in one project once had every folder
-                // watched anywhere look at everything again (#5165).
-                Ok(event) if event.need_rescan() => {
-                    if event
-                        .paths
-                        .iter()
-                        .any(|path| path.starts_with(folder) || folder.starts_with(path))
-                    {
+            }
+            // What a folder's own events can't say is under that folder: only the folders it
+            // overlaps look again. A burst of builds in one project once had every folder
+            // watched anywhere look at everything again (#5165).
+            Ok(event) if event.need_rescan() => {
+                for folder in self.overlapping(&event.paths) {
+                    let entry = &self.entries[folder];
+                    if ours(entry) {
                         let _ = entry.notices.send(Notice::Rescan);
                     }
                 }
-                Ok(event) => {
-                    // A root or ancestor can disappear or be atomically
-                    // replaced. Discard the stale registration so a retry
-                    // really watches the new directory, not the old inode.
-                    if (event.kind.is_remove()
-                        || event.kind.is_modify()
-                            && matches!(
-                                event.kind,
-                                notify::EventKind::Modify(notify::event::ModifyKind::Name(
-                                    notify::event::RenameMode::From
-                                        | notify::event::RenameMode::Both
-                                        | notify::event::RenameMode::Any
-                                        | notify::event::RenameMode::Other
-                                ))
-                            ))
-                        && event.paths.iter().any(|path| folder.starts_with(path))
-                    {
-                        lost.push(folder.clone());
-                        let _ = entry
-                            .notices
-                            .send(Notice::Failed("watched folder moved or removed".into()));
-                        continue;
-                    }
-                    let paths: Vec<_> = event
+            }
+            Ok(event) => {
+                // A root or ancestor can disappear or be atomically
+                // replaced. Discard the stale registration so a retry
+                // really watches the new directory, not the old inode.
+                if event.kind.is_remove()
+                    || matches!(
+                        event.kind,
+                        notify::EventKind::Modify(notify::event::ModifyKind::Name(
+                            notify::event::RenameMode::From
+                                | notify::event::RenameMode::Both
+                                | notify::event::RenameMode::Any
+                                | notify::event::RenameMode::Other
+                        ))
+                    )
+                {
+                    let gone: BTreeSet<&Path> = event
                         .paths
                         .iter()
-                        .filter_map(|path| {
-                            let relative = path.strip_prefix(folder).ok()?;
-                            // ReadDirectoryChangesW watches a directory's contents,
-                            // not its own metadata. A recursively watched ancestor
-                            // also reports metadata changes to the logical root:
-                            // writing a child can change that directory's stamp.
-                            // Do not turn those into a change of every named file.
-                            if cfg!(windows)
-                                && relative.as_os_str().is_empty()
-                                && event.kind.is_modify()
-                                && !matches!(
-                                    event.kind,
-                                    notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
-                                )
-                            {
-                                return None;
-                            }
-                            Some(relative.to_owned())
-                        })
+                        .flat_map(|path| self.under(path))
+                        .filter(|folder| ours(&self.entries[*folder]))
                         .collect();
-                    if !paths.is_empty() {
-                        let _ = entry.notices.send(Notice::Changed { paths });
+                    for folder in gone {
+                        let _ = self.entries[folder]
+                            .notices
+                            .send(Notice::Failed("watched folder moved or removed".into()));
+                        lost.push(folder.to_owned());
                     }
                 }
-                Err(error)
-                    if error.paths.is_empty()
-                        || error
-                            .paths
-                            .iter()
-                            .any(|path| path.starts_with(folder) || folder.starts_with(path)) =>
-                {
-                    let _ = entry.notices.send(Notice::Failed(error.to_string()));
-                    lost.push(folder.clone());
+                // Each folder above a path, with the paths under it in the event's order.
+                let mut changed = BTreeMap::<&Path, Vec<PathBuf>>::new();
+                for path in &event.paths {
+                    for (folder, entry) in self.above(path) {
+                        if !ours(entry) || lost.iter().any(|gone| gone == folder) {
+                            continue;
+                        }
+                        let relative = path.strip_prefix(folder).expect("a folder above the path");
+                        // ReadDirectoryChangesW watches a directory's contents,
+                        // not its own metadata. A recursively watched ancestor
+                        // also reports metadata changes to the logical root:
+                        // writing a child can change that directory's stamp.
+                        // Do not turn those into a change of every named file.
+                        if cfg!(windows)
+                            && relative.as_os_str().is_empty()
+                            && event.kind.is_modify()
+                            && !matches!(
+                                event.kind,
+                                notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                            )
+                        {
+                            continue;
+                        }
+                        changed.entry(folder).or_default().push(relative.to_owned());
+                    }
                 }
-                Err(_) => {}
+                for (folder, paths) in changed {
+                    let _ = self.entries[folder].notices.send(Notice::Changed { paths });
+                }
+            }
+            Err(error) => {
+                let folders: Vec<&Path> = if error.paths.is_empty() {
+                    self.entries.keys().map(PathBuf::as_path).collect()
+                } else {
+                    self.overlapping(&error.paths).into_iter().collect()
+                };
+                for folder in folders {
+                    let entry = &self.entries[folder];
+                    if ours(entry) {
+                        let _ = entry.notices.send(Notice::Failed(error.to_string()));
+                        lost.push(folder.to_owned());
+                    }
+                }
             }
         }
         for path in &lost {
             self.entries.remove(path);
         }
         !lost.is_empty()
+    }
+
+    /// The watched folders at or above `path`: one lookup for each of its ancestors.
+    fn above<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = (&'a Path, &'a Entry)> + 'a {
+        path.ancestors()
+            .filter_map(|folder| self.entries.get_key_value(folder))
+            .map(|(folder, entry)| (folder.as_path(), entry))
+    }
+
+    /// The watched folders at or under `path`: sorted by their components, they follow it.
+    fn under<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = &'a Path> + 'a {
+        self.entries
+            .range::<Path, _>((std::ops::Bound::Included(path), std::ops::Bound::Unbounded))
+            .map(|(folder, _)| folder.as_path())
+            .take_while(move |folder| folder.starts_with(path))
+    }
+
+    /// The watched folders above or under any of `paths`, each once.
+    fn overlapping<'a>(&'a self, paths: &'a [PathBuf]) -> BTreeSet<&'a Path> {
+        paths
+            .iter()
+            .flat_map(|path| self.above(path).map(|(folder, _)| folder).chain(self.under(path)))
+            .collect()
     }
 
     fn close(&mut self, folder: PathBuf, id: u64, at: Instant) {
@@ -829,6 +865,22 @@ impl FileSet {
         self.child_files = None;
         self.bind();
     }
+    /// `set_targets`, unless these are the targets set already: they're bound as they are, and
+    /// `changed` binds them again after each change it tells, so nothing is looked at again.
+    /// Whether they were bound. (A wake-up round asked for the same 800 files each time, and
+    /// looked at each twice: #5260.) Only for targets that aren't symbolic links: a link's target
+    /// appearing where nothing was watched tells nothing, so those want `set_targets` each time.
+    pub fn retarget(&mut self, paths: Vec<PathBuf>, folders: Vec<(PathBuf, bool)>) -> bool {
+        if self.paths == paths
+            && self.folders == folders
+            && self.stable_roots.is_empty()
+            && self.child_files.is_none()
+        {
+            return false;
+        }
+        self.set_targets(paths, folders);
+        true
+    }
     /// Keep a removable folder's named files on its stable parent, rather than
     /// holding a native watch handle inside the folder itself.
     pub fn set_files_at_roots(&mut self, paths: Vec<PathBuf>, roots: Vec<PathBuf>) {
@@ -986,6 +1038,222 @@ impl Drop for FileSet {
     }
 }
 
+/// Which watched folders an event reaches: those above (or at) its paths, as their own paths
+/// relative to each; a removal also ends those under it. Driven through the registry's own
+/// event handling, with no native stream.
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+    use notify::event::{CreateKind, EventKind, Flag, ModifyKind, RemoveKind, RenameMode};
+
+    struct Registry {
+        worker: Worker,
+        _commands: mpsc::UnboundedSender<Command>,
+    }
+
+    impl Registry {
+        fn new() -> Self {
+            let (commands, _inbox) = mpsc::unbounded_channel();
+            let worker = Worker {
+                entries: Default::default(),
+                next_id: 0,
+                commands: commands.downgrade(),
+                grace: Duration::from_millis(500),
+                poll_interval: Duration::from_secs(1),
+                force_poll: false,
+                native: None,
+                poll: None,
+                native_roots: BTreeMap::new(),
+                poll_roots: BTreeMap::new(),
+                retiring: BTreeMap::new(),
+                handovers: 0,
+            };
+            Self { worker, _commands: commands }
+        }
+
+        fn watch(&mut self, folder: &str, backend: Backend) -> broadcast::Receiver<Notice> {
+            let (notices, rx) = broadcast::channel(128);
+            self.worker.next_id += 1;
+            self.worker.entries.insert(
+                PathBuf::from(folder),
+                Entry {
+                    id: self.worker.next_id,
+                    prefer_native: true,
+                    notices,
+                    backend: state_watch::channel(backend).0,
+                    recursive: true,
+                    subscribers: 1,
+                    expiry: 0,
+                },
+            );
+            rx
+        }
+
+        fn event(&mut self, kind: EventKind, paths: &[&str]) -> bool {
+            let event = paths
+                .iter()
+                .fold(Event::new(kind), |event, path| event.add_path(PathBuf::from(path)));
+            self.worker.report(Backend::Native, Ok(event))
+        }
+
+        fn watched(&self) -> Vec<&Path> {
+            let mut all: Vec<_> = self.worker.entries.keys().map(PathBuf::as_path).collect();
+            all.sort();
+            all
+        }
+    }
+
+    /// What's been told, as text: `changed a, b`, `rescan`, `failed`.
+    fn told(rx: &mut broadcast::Receiver<Notice>) -> Vec<String> {
+        let mut all = Vec::new();
+        while let Ok(notice) = rx.try_recv() {
+            all.push(match notice {
+                Notice::Changed { paths } => format!(
+                    "changed {}",
+                    paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ")
+                ),
+                Notice::Rescan => "rescan".into(),
+                Notice::Failed(_) => "failed".into(),
+            });
+        }
+        all
+    }
+
+    const CREATED: EventKind = EventKind::Create(CreateKind::File);
+
+    #[test]
+    fn a_change_reaches_every_folder_above_it_with_its_own_relative_path() {
+        let mut registry = Registry::new();
+        let mut project = registry.watch("/home/ada/project", Backend::Native);
+        let mut nested = registry.watch("/home/ada/project/src", Backend::Native);
+        let mut sibling = registry.watch("/home/ada/project-two", Backend::Native);
+        let mut prefix = registry.watch("/home/ada/project/sr", Backend::Native);
+        let mut below = registry.watch("/home/ada/project/src/lib/deep", Backend::Native);
+        let mut polled = registry.watch("/home/ada", Backend::Poll);
+        registry.event(CREATED, &["/home/ada/project/src/lib/a.rs", "/home/ada/project/README"]);
+        assert_eq!(told(&mut project), ["changed src/lib/a.rs, README"]);
+        assert_eq!(told(&mut nested), ["changed lib/a.rs"]);
+        assert!(told(&mut sibling).is_empty(), "a name sharing the folder's first letters");
+        assert!(told(&mut prefix).is_empty(), "a folder whose name the change's begins with");
+        assert!(told(&mut below).is_empty(), "a folder under the change");
+        assert!(told(&mut polled).is_empty(), "another stream's folder");
+        // A change to the watched folder itself is told to it as its own (empty) path.
+        registry.event(CREATED, &["/home/ada/project/src"]);
+        assert_eq!(told(&mut nested), ["changed "]);
+        assert_eq!(told(&mut project), ["changed src"]);
+    }
+
+    #[test]
+    fn paths_are_matched_as_they_are_spelled() {
+        let mut registry = Registry::new();
+        let mut lower = registry.watch("/home/ada/project", Backend::Native);
+        let mut upper = registry.watch("/home/ada/Project", Backend::Native);
+        registry.event(CREATED, &["/home/ada/Project/a.txt"]);
+        assert!(told(&mut lower).is_empty());
+        assert_eq!(told(&mut upper), ["changed a.txt"]);
+    }
+
+    #[test]
+    fn a_removal_ends_the_folders_under_it_and_is_a_change_above() {
+        let mut registry = Registry::new();
+        let mut home = registry.watch("/home/ada", Backend::Native);
+        let mut project = registry.watch("/home/ada/project", Backend::Native);
+        let mut nested = registry.watch("/home/ada/project/src", Backend::Native);
+        let mut sibling = registry.watch("/home/ada/project-two", Backend::Native);
+        let mut polled = registry.watch("/home/ada/project/docs", Backend::Poll);
+        let lost = registry.event(EventKind::Remove(RemoveKind::Folder), &["/home/ada/project"]);
+        assert!(lost, "the registry is configured again");
+        assert_eq!(told(&mut project), ["failed"]);
+        assert_eq!(told(&mut nested), ["failed"]);
+        assert_eq!(told(&mut home), ["changed project"]);
+        assert!(told(&mut sibling).is_empty());
+        assert!(told(&mut polled).is_empty(), "another stream's folder hears its own removal");
+        assert_eq!(
+            registry.watched(),
+            [Path::new("/home/ada"), Path::new("/home/ada/project/docs"), Path::new("/home/ada/project-two")]
+        );
+        // A rename away ends them too; one into place is only a change.
+        let mut moved = registry.watch("/home/ada/old", Backend::Native);
+        registry.event(EventKind::Modify(ModifyKind::Name(RenameMode::To)), &["/home/ada/old"]);
+        assert_eq!(told(&mut moved), ["changed "]);
+        registry.event(EventKind::Modify(ModifyKind::Name(RenameMode::From)), &["/home/ada/old"]);
+        assert_eq!(told(&mut moved), ["failed"]);
+        assert_eq!(told(&mut home), ["changed old", "changed old"]);
+        // A folder no longer watched is told nothing more.
+        registry.event(CREATED, &["/home/ada/old/a.txt", "/home/ada/project/a.txt"]);
+        assert!(told(&mut moved).is_empty());
+        assert!(told(&mut project).is_empty());
+        assert_eq!(told(&mut home), ["changed old/a.txt, project/a.txt"]);
+    }
+
+    #[test]
+    fn a_rescan_reaches_the_folders_above_and_under_its_path() {
+        let mut registry = Registry::new();
+        let mut home = registry.watch("/home/ada", Backend::Native);
+        let mut project = registry.watch("/home/ada/project", Backend::Native);
+        let mut nested = registry.watch("/home/ada/project/src", Backend::Native);
+        let mut sibling = registry.watch("/home/ada/project-two", Backend::Native);
+        let mut polled = registry.watch("/home/ada/project/docs", Backend::Poll);
+        let rescan = Event::new(EventKind::Other)
+            .set_flag(Flag::Rescan)
+            .add_path(PathBuf::from("/home/ada/project"));
+        assert!(!registry.worker.report(Backend::Native, Ok(rescan)));
+        assert_eq!(told(&mut home), ["rescan"]);
+        assert_eq!(told(&mut project), ["rescan"]);
+        assert_eq!(told(&mut nested), ["rescan"]);
+        assert!(told(&mut sibling).is_empty());
+        // An error about a path fails the same folders, and they're watched no more.
+        let error = notify::Error::generic("lost").add_path(PathBuf::from("/home/ada/project"));
+        assert!(registry.worker.report(Backend::Native, Err(error)));
+        assert_eq!(told(&mut home), ["failed"]);
+        assert_eq!(told(&mut nested), ["failed"]);
+        assert!(told(&mut sibling).is_empty());
+        assert!(told(&mut polled).is_empty(), "another stream's folder");
+        assert_eq!(registry.watched(), [Path::new("/home/ada/project/docs"), Path::new("/home/ada/project-two")]);
+        // Events the system dropped: every folder of the stream looks again.
+        let dropped = Event::new(EventKind::Other);
+        registry.worker.report(Backend::Native, Ok(dropped));
+        assert_eq!(told(&mut sibling), ["rescan"]);
+        assert!(told(&mut polled).is_empty());
+        // An error that names no path ends every folder of its stream, and only those.
+        assert!(registry.worker.report(Backend::Native, Err(notify::Error::generic("stopped"))));
+        assert_eq!(told(&mut sibling), ["failed"]);
+        assert!(told(&mut polled).is_empty());
+        assert_eq!(registry.watched(), [Path::new("/home/ada/project/docs")]);
+    }
+
+    /// The cost of telling one change to ~200 watched folders, as on a busy Mac mini (#5260).
+    /// `cargo test -p kuvo_os --lib watch::report_tests::cost -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement"]
+    fn cost_of_a_change_among_200_watched_folders() {
+        let mut registry = Registry::new();
+        let mut kept = Vec::new();
+        for project in 0..40 {
+            let root = format!("/Users/ada/Projects/project-{project:02}");
+            for folder in ["", "/.git", "/src", "/box/crates", "/docs"] {
+                kept.push(registry.watch(&format!("{root}{folder}"), Backend::Native));
+            }
+        }
+        assert_eq!(registry.worker.entries.len(), 200);
+        let paths: Vec<String> = (0..1000)
+            .map(|n| format!("/Users/ada/Projects/project-{:02}/box/crates/kuvo_os/src/file{n}.rs", n % 40))
+            .collect();
+        let rounds = 20_000;
+        let started = std::time::Instant::now();
+        for round in 0..rounds {
+            registry.event(CREATED, &[&paths[round % paths.len()]]);
+            if round % 100 == 0 {
+                for rx in &mut kept {
+                    while rx.try_recv().is_ok() {}
+                }
+            }
+        }
+        let each = started.elapsed() / rounds as u32;
+        println!("watch report: {each:?} per change among 200 watched folders");
+    }
+}
+
 #[cfg(test)]
 mod file_set_tests {
     use super::*;
@@ -1002,6 +1270,47 @@ mod file_set_tests {
         assert!(target.matches(Path::new("bot_ada/session")));
         assert!(!target.matches(Path::new("bot_ada/memory.json")));
         assert!(!target.matches(Path::new("bot_ada/files/bot.json")));
+    }
+
+    /// What a change tells within a while; false if it tells nothing.
+    async fn told(files: &mut FileSet) -> bool {
+        tokio::time::timeout(Duration::from_secs(10), files.changed()).await.is_ok()
+    }
+
+    #[tokio::test]
+    async fn the_same_targets_are_not_bound_again_and_new_ones_are_watched() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let note = dir.path().join("note");
+        let mut files = FileSet::new(WatchHub::new(
+            Duration::from_millis(100),
+            Duration::from_secs(1),
+            false,
+        ));
+        assert!(files.retarget(vec![note.clone()], vec![(first.clone(), false)]));
+        assert!(told(&mut files).await, "the first watches are armed");
+        while told_soon(&mut files).await {}
+        assert!(!files.retarget(vec![note.clone()], vec![(first.clone(), false)]));
+        // Another folder: bound, and a change in it is told.
+        assert!(files.retarget(vec![note.clone()], vec![(first.clone(), false), (second.clone(), false)]));
+        assert!(told(&mut files).await, "the second watch is armed");
+        while told_soon(&mut files).await {}
+        std::fs::write(second.join("wake.json"), b"{}").unwrap();
+        assert!(told(&mut files).await, "a change in the new folder");
+        // A folder taken away is no longer watched.
+        assert!(files.retarget(vec![note.clone()], vec![(first.clone(), false)]));
+        while told_soon(&mut files).await {}
+        std::fs::write(second.join("later.json"), b"{}").unwrap();
+        assert!(!told_soon(&mut files).await, "a change in the folder no longer watched");
+        std::fs::write(&note, b"on").unwrap();
+        assert!(told(&mut files).await, "a change to a named file still watched");
+    }
+
+    /// Whether a change is told within a short while.
+    async fn told_soon(files: &mut FileSet) -> bool {
+        tokio::time::timeout(Duration::from_secs(2), files.changed()).await.is_ok()
     }
 
     #[test]

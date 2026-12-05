@@ -90,34 +90,9 @@ impl Wakes {
         let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
         loop {
             let roots = self.inner.roots.clone();
-            let mut paths = vec![
-                roots.run.join("off"),
-                roots.run.join("paused"),
-                roots.run.join("stopped"),
-            ];
-            // A Windows directory watch keeps a handle to the directory. Holding
-            // one inside a bot's folder prevents moving that bot to Trash. Watch
-            // the two stable roots recursively there, not the removable children.
-            let mut folders = vec![
-                (roots.bots.clone(), cfg!(windows)),
-                (roots.sessions.clone(), cfg!(windows)),
-            ];
-            let mut has_watches = false;
-            for (_, folder) in roots.folders() {
-                if !cfg!(windows) {
-                    paths.extend(
-                        ["session", "paused", "via", ".retry"].map(|name| folder.join(name)),
-                    );
-                    folders.push((folder.join("wakes"), false));
-                    folders.push((folder.join("inbox"), true));
-                    paths.extend([".taking", ".took"].map(|name| folder.join(name)));
-                    folders.push((folder.join("watches"), true));
-                }
-                has_watches |= folder.join("session").exists()
-                    && !folder.join("paused").exists()
-                    && !folder::names(&folder.join("watches")).is_empty();
-            }
-            files.set_targets(paths, folders);
+            let Watched { paths, folders, has_watches } = watched(&roots);
+            // (The same list is bound already: `changed` binds again after each change it tells.)
+            files.retarget(paths, folders);
             let now = fire::now();
             let due = tokio::task::spawn_blocking(move || next_wake(&roots))
                 .await
@@ -187,6 +162,44 @@ impl Wakes {
     }
 }
 
+/// The files and folders whose change can change when the next round is due.
+struct Watched {
+    paths: Vec<std::path::PathBuf>,
+    /// Each with whether its subfolders are watched too.
+    folders: Vec<(std::path::PathBuf, bool)>,
+    /// Whether any watch is active.
+    has_watches: bool,
+}
+
+fn watched(roots: &Roots) -> Watched {
+    let mut paths = vec![
+        roots.run.join("off"),
+        roots.run.join("paused"),
+        roots.run.join("stopped"),
+    ];
+    // A Windows directory watch keeps a handle to the directory. Holding
+    // one inside a bot's folder prevents moving that bot to Trash. Watch
+    // the two stable roots recursively there, not the removable children.
+    let mut folders = vec![
+        (roots.bots.clone(), cfg!(windows)),
+        (roots.sessions.clone(), cfg!(windows)),
+    ];
+    let mut has_watches = false;
+    for (_, folder) in roots.folders() {
+        if !cfg!(windows) {
+            paths.extend(["session", "paused", "via", ".retry"].map(|name| folder.join(name)));
+            folders.push((folder.join("wakes"), false));
+            folders.push((folder.join("inbox"), true));
+            paths.extend([".taking", ".took"].map(|name| folder.join(name)));
+            folders.push((folder.join("watches"), true));
+        }
+        has_watches |= folder.join("session").exists()
+            && !folder.join("paused").exists()
+            && !folder::names(&folder.join("watches")).is_empty();
+    }
+    Watched { paths, folders, has_watches }
+}
+
 /// When the resident's next round is due: at the soonest wake-up's time (one overdue goes at
 /// once, unless it was already due at the last round, when it couldn't go: then a minute after
 /// it), and while there are watches, a minute after the last round, or after the resident
@@ -247,6 +260,82 @@ mod tests {
     use super::*;
 
     const NOW: i64 = 1_800_000_000;
+
+    /// What a wake-up round costs in its folders, at 192 of them (#5260): listing what to watch,
+    /// binding it (each file and folder looked at), and asking for the same list again.
+    /// `cargo test -p kuvo_work --lib wakes::tests::cost -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "a measurement"]
+    async fn cost_of_a_round_among_192_wake_folders() {
+        let home = tempfile::tempdir().unwrap();
+        let roots = Roots::of(home.path());
+        for n in 0..192 {
+            let folder = roots.sessions.join(format!("ses_{n:026}"));
+            std::fs::create_dir_all(folder.join("wakes")).unwrap();
+            std::fs::create_dir_all(folder.join("watches")).unwrap();
+            std::fs::write(folder.join("session"), format!("ses_{n:026}")).unwrap();
+            std::fs::write(folder.join("wakes/1800000000-a.json"), b"{}").unwrap();
+        }
+        let Watched { paths, folders, .. } = watched(&roots);
+        println!("{} files and {} folders watched", paths.len(), folders.len());
+        let rounds = 50;
+        let started = Instant::now();
+        for _ in 0..rounds {
+            std::hint::black_box(watched(&roots));
+        }
+        let listing = started.elapsed() / rounds;
+        let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::new(
+            Duration::from_millis(500),
+            Duration::from_secs(1),
+            false,
+        ));
+        files.set_targets(paths.clone(), folders.clone());
+        let started = Instant::now();
+        for _ in 0..rounds {
+            files.set_targets(paths.clone(), folders.clone());
+        }
+        let binding = started.elapsed() / rounds;
+        let started = Instant::now();
+        for _ in 0..rounds {
+            assert!(!files.retarget(paths.clone(), folders.clone()));
+        }
+        let same = started.elapsed() / rounds;
+        println!("listing {listing:?}, binding {binding:?}, the same list again {same:?}");
+        println!(
+            "a round woken by a change: before {:?} (listing and two bindings), after {:?} (listing, the same list, one binding)",
+            listing + binding * 2,
+            listing + same + binding
+        );
+    }
+
+    // (On Windows the two stable roots are watched whole, whatever folders they hold.)
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn a_new_wake_folder_is_watched_and_an_unchanged_list_is_not_bound_again() {
+        let home = tempfile::tempdir().unwrap();
+        let roots = Roots::of(home.path());
+        let folder = roots.sessions.join("ses_first");
+        std::fs::create_dir_all(folder.join("wakes")).unwrap();
+        std::fs::write(folder.join("session"), "ses_first").unwrap();
+        let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::new(
+            Duration::from_millis(100),
+            Duration::from_secs(1),
+            false,
+        ));
+        let Watched { paths, folders, .. } = watched(&roots);
+        assert!(files.retarget(paths, folders));
+        let Watched { paths, folders, .. } = watched(&roots);
+        assert!(!files.retarget(paths, folders), "the same folders");
+        // Another conversation's wake-ups: its folder is in the list, which is bound again.
+        let later = roots.sessions.join("ses_later");
+        std::fs::create_dir_all(later.join("wakes")).unwrap();
+        std::fs::write(later.join("session"), "ses_later").unwrap();
+        let Watched { paths, folders, .. } = watched(&roots);
+        assert!(folders.contains(&(later.join("wakes"), false)));
+        assert!(files.retarget(paths, folders));
+        let Watched { paths, folders, .. } = watched(&roots);
+        assert!(!files.retarget(paths, folders));
+    }
 
     #[test]
     fn a_box_just_started_checks_its_watches_a_minute_on() {
