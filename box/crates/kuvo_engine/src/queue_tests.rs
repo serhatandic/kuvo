@@ -6,7 +6,6 @@
 use std::{sync::Arc, time::Duration};
 
 use http::{HeaderMap, Method, StatusCode};
-use http_body_util::BodyExt;
 use kuvo_server::{Caller, DispatchRequest, Dispatcher, LineTiming, LocalOrigin, Registry, Transport};
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
@@ -34,9 +33,9 @@ fn routes(engine: &Engine) -> Dispatcher {
     routes.build(LineTiming::default())
 }
 
-async fn post(dispatcher: &Dispatcher, path: &str, body: Value) -> (StatusCode, Value) {
+async fn call(dispatcher: &Dispatcher, method: Method, path: &str, body: Value) -> (StatusCode, Value) {
     let request = DispatchRequest {
-        method: Method::POST,
+        method: method.clone(),
         path: path.into(),
         headers: HeaderMap::new(),
         body: body.to_string().into(),
@@ -46,18 +45,23 @@ async fn post(dispatcher: &Dispatcher, path: &str, body: Value) -> (StatusCode, 
     let answer = tokio::time::timeout(Duration::from_secs(60), dispatcher.dispatch(request, CancellationToken::new()))
         .await
         .unwrap_or_else(|_| panic!("{path}: no answer"));
-    let bytes = answer.body.collect().await.unwrap().to_bytes();
-    (answer.status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    let status = answer.status;
+    let bytes = answer.checked_body(method.as_str(), path).await;
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
 }
 
 /// Each queue button, as the app presses it.
-fn buttons() -> [(String, Value); 4] {
+fn buttons() -> [(Method, String, Value); 8] {
     let queue = format!("kuvo/sessions/{SESSION}/queue");
     [
-        (format!("{queue}/resume"), json!({})),
-        (format!("{queue}/msg_waiting/now"), json!({})),
-        (format!("{queue}/msg_waiting/steer"), json!({})),
-        (format!("{queue}/reorder"), json!({ "item": "msg_waiting", "anchor": "msg_first", "before": true })),
+        (Method::POST, format!("{queue}/resume"), json!({})),
+        (Method::POST, format!("{queue}/msg_waiting/now"), json!({})),
+        (Method::POST, format!("{queue}/msg_waiting/steer"), json!({})),
+        (Method::POST, format!("{queue}/reorder"), json!({ "item": "msg_waiting", "anchor": "msg_first", "before": true })),
+        (Method::POST, format!("{queue}/hold"), json!({})),
+        (Method::POST, format!("kuvo/sessions/{SESSION}/stop"), json!({})),
+        (Method::GET, format!("{queue}/msg_waiting/edit"), json!({})),
+        (Method::POST, format!("{queue}/msg_waiting/edit"), json!({"words":"Changed","revision":0})),
     ]
 }
 
@@ -67,8 +71,8 @@ async fn a_queue_button_pressed_while_the_coding_agents_are_too_busy_to_answer_s
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(Arc::new(NeverAnswering));
     let dispatcher = routes(&engine);
     let busy = json!({ "message": "This computer is busy: its coding agents didn't answer in time. Try again in a moment.", "busy": true });
-    for (path, body) in buttons() {
-        assert_eq!(post(&dispatcher, &path, body).await, (StatusCode::GATEWAY_TIMEOUT, busy.clone()), "{path}");
+    for (method, path, body) in buttons() {
+        assert_eq!(call(&dispatcher, method, &path, body).await, (StatusCode::GATEWAY_TIMEOUT, busy.clone()), "{path}");
     }
 }
 
@@ -78,8 +82,8 @@ async fn a_queue_button_pressed_before_the_coding_agents_have_started_says_so() 
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
     let dispatcher = routes(&engine);
     let starting = json!({ "message": "The coding agents on this computer are still starting. Try again in a moment.", "busy": true });
-    for (path, body) in buttons() {
-        assert_eq!(post(&dispatcher, &path, body).await, (StatusCode::SERVICE_UNAVAILABLE, starting.clone()), "{path}");
+    for (method, path, body) in buttons() {
+        assert_eq!(call(&dispatcher, method, &path, body).await, (StatusCode::SERVICE_UNAVAILABLE, starting.clone()), "{path}");
     }
 }
 

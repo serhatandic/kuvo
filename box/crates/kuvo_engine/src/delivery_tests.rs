@@ -99,7 +99,7 @@ async fn request(dispatcher: &Dispatcher, method: Method, path: &str, body: Valu
     let answer = dispatcher
         .dispatch(
             DispatchRequest {
-                method,
+                method: method.clone(),
                 path: path.into(),
                 headers: HeaderMap::new(),
                 body: body.to_string().into(),
@@ -108,8 +108,9 @@ async fn request(dispatcher: &Dispatcher, method: Method, path: &str, body: Valu
             CancellationToken::new(),
         )
         .await;
-    let bytes = answer.body.collect().await.unwrap().to_bytes();
-    (answer.status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    let status = answer.status;
+    let bytes = answer.checked_body(method.as_str(), path).await;
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
 }
 
 /// A draft sent through this box, taken by its conversation's line, its answer lost: the outbox
@@ -547,6 +548,7 @@ fn owner_says(routes: &mut Registry) -> tokio::sync::mpsc::UnboundedSender<Value
 
 /// A followed line, read a JSON line at a time.
 struct Followed {
+    path: String,
     body: kuvo_server::Body,
     pending: Vec<u8>,
 }
@@ -562,7 +564,7 @@ impl Followed {
         };
         let answer = dispatcher.dispatch(request, CancellationToken::new()).await;
         assert_eq!(answer.status, StatusCode::OK);
-        Self { body: answer.body, pending: Vec::new() }
+        Self { path: path.to_owned(), body: answer.body, pending: Vec::new() }
     }
 
     /// The first line that's `wanted`, waiting a few seconds at most.
@@ -571,6 +573,8 @@ impl Followed {
             loop {
                 while let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
                     let line: Vec<u8> = self.pending.drain(..=end).collect();
+                    kuvo_protocol::check_answer("GET", &self.path, 200, "application/json", &line)
+                        .unwrap_or_else(|error| panic!("GET {}: {error}", self.path));
                     let line: Value = serde_json::from_slice(&line).unwrap();
                     if wanted(&line) {
                         return line;
