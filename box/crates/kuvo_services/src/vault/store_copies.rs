@@ -91,7 +91,7 @@ impl Vault {
 
     pub(in crate::vault) fn check_fleet_health(&mut self) -> Result<()> {
         if self.locked() {
-            return Err(Error::refused(423, super::super::LOCKED));
+            return Err(self.locked_error());
         }
         if !self.made() {
             return Ok(());
@@ -151,7 +151,7 @@ impl Vault {
             self.make()?;
         }
         if self.locked() {
-            return Err(Error::refused(423, super::super::LOCKED));
+            return Err(self.locked_error());
         }
         Ok(())
     }

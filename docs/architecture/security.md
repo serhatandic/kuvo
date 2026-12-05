@@ -41,6 +41,7 @@ container caps, backups) live in `relay/nginx/`, `account/nginx/` and the compos
 | 25 | Account: sessions never expire; Turnstile is optional | Low | An idle expiry; require `TURNSTILE_SECRET` in production | User's decision |
 | 26 | Box: junk mail from an unknown address was tried against every roster key | Low | Address-indexed lookup in `kuvo_peers/src/relay.rs`: no roster key trials for unknown addresses, one for known addresses. A released beta.1 direct enroller may have no address yet; only those keys get a shared probe at most once a second, until their address is learned. Learned addresses are removed with the enrollment. | Done |
 | 27 | Account: single opt-in (user 12-01): anyone can put a stranger's address on a list, which then gets that list's one mail (with an unsubscribe link), or the sandbox waitlist's room mail. The unsubscribe link holds the address (encoded) and is signed with `SIGNIN_SECRET` | Low | Turnstile and 10 joins per IP every 15 minutes; one mail per list; nginx keeps no log of `/v1/unsubscribe` | Accepted |
+| 28 | Box: on Linux and a Mac without Kuvo Helper the vault's key is a file the box's account can read (`box/vault/unlock.key`, #5573), so an agent running as that account could read it and every value. Before, the same held for an unlocked Secret Service on a Linux desktop; a Mac's Keychain asks per program | Medium | Keep `box/vault` out of what agents' sandboxes may read; the file is refused if its owner or permissions change | Open |
 
 ## A second update key (gap 15)
 
