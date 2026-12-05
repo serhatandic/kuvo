@@ -780,3 +780,40 @@ fn a_model_that_cant_run_here_says_so_on_its_chip_and_in_the_picker(cx: &mut Tes
     });
     assert_eq!((text.as_str(), error.as_deref()), ("Check the build", Some(refusal)));
 }
+
+/// Sign In for a bot on another of your computers, before the session list says where its
+/// conversation is (#5545): it opens that computer's accounts, never this one's; and the chip
+/// names that computer instead of saying "here".
+#[gpui::test]
+fn sign_in_for_a_bot_on_another_computer_opens_that_computers_accounts(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let refusal = "opus needs a sign-in to Claude Code: sign in, or choose another model.";
+    let state = json!({
+        "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": "signIn",
+        "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": refusal,
+        "action": { "do": "signIn", "label": "Sign In", "help": "Sign in to Claude Code" },
+    });
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    devbox.set_model_state("ses_mira", state.clone());
+    stand_in.set_model_state("ses_mira", state);
+    stand_in.move_bot("bot_mira", "devbox");
+    let (workspace, cx) = conversation(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(kuvo::area::Area::Bots, window, cx));
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |workspace, _| workspace.listing().computer_of("ses_mira").is_none()), "the session list doesn't say it's on devbox");
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx));
+    cx.run_until_parked();
+    let composer = workspace.read_with(cx, |workspace, cx| workspace.bot_chat().unwrap().1.read(cx).composer().clone());
+    composer.update(cx, |composer, cx| composer.read_at_once(cx));
+    cx.run_until_parked();
+    let words = composer.read_with(cx, |composer, _| composer.chip_words(composer.chip_label().unwrap()));
+    assert_eq!(words.unavailable.map(|(said, _)| said).as_deref(), Some("not signed in on devbox"), "names its computer");
+    // Sign In, as the picker's offers it (the stand-in draws no chips in another computer's chat).
+    composer.update(cx, |composer, cx| composer.take_model_action(cx));
+    cx.run_until_parked();
+    let place = workspace.read_with(cx, |workspace, cx| {
+        let area = if workspace.area() == kuvo::area::Area::Computers { kuvo::area::Area::Computers } else { kuvo::area::Area::Settings };
+        workspace.area_view(area).and_then(|view| view.read(cx).settings().map(|settings| settings.read(cx).place()))
+    });
+    assert_eq!(place.as_deref(), Some("box/key_devbox/accounts"), "devbox's accounts, not this computer's");
+}

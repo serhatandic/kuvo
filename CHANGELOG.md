@@ -10,6 +10,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Stop cancels Codex's pending retries of a question's answer instead of starting another turn on its own.
 - OpenCode conversations keep their model lists, searchable past messages, steered replies and background subagents on newer OpenCode releases.
 - Activity shows the provider each computer reports, canceled wake-ups show their summary, and local-computer errors on Linux no longer call it a Mac.
+- An agent's update in Notifications ends "Updating…" as soon as its computer says it failed, and goes back to Update once its computer is back or offers it again. A model that can't run says which computer it can't run on, in a side chat too, and its Sign In opens that computer's Accounts.
 
 - Sent messages show their files the way the composer did: a tile each with its preview, name, kind and size, over the message, for pictures, PDFs and every other file, without the folder a file is kept in and without its name written in the words.
 - An agent whose process stops unexpectedly resumes its interrupted turn on its own, before taking the next waiting message. Claude Code also carries on when a background subagent or command finishes, instead of reporting the conversation finished before handling the result.

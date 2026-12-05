@@ -1080,6 +1080,66 @@ fn an_update_row_says_where_its_computer_has_got_to_and_is_never_blank(cx: &mut 
     assert!(shown(cx, "notice-update-ntc_claude"), "Try Again");
 }
 
+/// An update row holds only what this app said of its own (#5545): a failure its computer
+/// reported, or its computer being away, gives way to whatever that computer says next; a quick
+/// failure ends Updating… the moment its computer says so, not seconds later; and a failure this
+/// app caused (Update that never reached the computer) stays until that computer says more.
+#[gpui::test]
+fn an_update_row_holds_only_what_this_app_said_and_ends_as_its_computer_says(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let available = || update_row("available", "Claude Code 2.1.336 is available", "You have 2.1.335.");
+    let updating = || update_row("updating", "Claude Code 2.1.336 is available", "You have 2.1.335.");
+    let failed = || update_row("failed", "Claude Code 2.1.336 is available", "You have 2.1.335.");
+    stand_in.keep_bell(vec![available()]);
+    let (notifier, cx) = home_over(cx, stand_in.clone());
+    cx.update(|window, _| window.activate_window());
+    let keeper = BoxClient::new(stand_in.clone());
+    let take = |row: serde_json::Value, notifier: &Entity<Notifier>, cx: &mut VisualTestContext| {
+        stand_in.keep_bell(vec![row]);
+        let frame = serde_json::from_value::<kuvo_box::notices::SetupTold>(stand_in.bell_frame()).unwrap();
+        notifier.update(cx, |notifier, cx| notifier.take_setup(frame, Some(keeper.clone()), cx));
+        cx.run_until_parked();
+    };
+    let act = |notifier: &Entity<Notifier>, cx: &mut VisualTestContext| notifier.read_with(cx, |notifier, _| notifier.in_kuvo().iter().find(|each| each.id == "ntc_claude").map(|each| each.act.clone()).expect("the row"));
+    let why = "The update could not be installed. See Accounts for details.";
+    take(failed(), &notifier, cx);
+    click(cx, "notifications");
+    assert_eq!(act(&notifier, cx), Act::Update(Updating::Failed(why.into())));
+    // Its computer says it's available again: Update, its failure gone.
+    take(available(), &notifier, cx);
+    assert_eq!(act(&notifier, cx), Act::Update(Updating::Offered), "the box's failure doesn't stick");
+    // Away, then back: Try Again while away, Update once it's back.
+    let mut away = available();
+    away["notice"]["data"]["awayReason"] = json!("mini-local can’t be reached now.");
+    take(away, &notifier, cx);
+    assert_eq!(act(&notifier, cx), Act::Update(Updating::Failed("mini-local can’t be reached now.".into())));
+    take(available(), &notifier, cx);
+    assert_eq!(act(&notifier, cx), Act::Update(Updating::Offered), "away doesn't stick");
+    // A quick failure: Updating… ends as its computer says it failed, with no time passing.
+    click(cx, "notice-update-ntc_claude");
+    assert_eq!(act(&notifier, cx), Act::Update(Updating::Started));
+    take(failed(), &notifier, cx);
+    assert_eq!(act(&notifier, cx), Act::Update(Updating::Failed(why.into())), "ended at once");
+    assert!(shown(cx, "notice-update-ntc_claude") && !shown(cx, "notice-updating-ntc_claude"), "Try Again");
+    // Try Again on it: its computer's old failure, said again before it starts, is still Updating….
+    click(cx, "notice-update-ntc_claude");
+    take(failed(), &notifier, cx);
+    assert_eq!(act(&notifier, cx), Act::Update(Updating::Started), "Updating… while the box catches up");
+    take(updating(), &notifier, cx);
+    take(available(), &notifier, cx);
+    assert_eq!(act(&notifier, cx), Act::Update(Updating::Offered));
+    // This app's own failure (its computer not reached) stays while its computer says the same,
+    // and gives way to its next word.
+    notifier.update(cx, |notifier, _| notifier.reach_with(|_| None));
+    click(cx, "notice-update-ntc_claude");
+    let unreached = Act::Update(Updating::Failed("Its computer can’t be reached now.".into()));
+    assert_eq!(act(&notifier, cx), unreached);
+    take(available(), &notifier, cx);
+    assert_eq!(act(&notifier, cx), unreached, "held while its computer says the same");
+    take(updating(), &notifier, cx);
+    assert_eq!(act(&notifier, cx), Act::Update(Updating::Started), "its computer's next word");
+}
+
 /// An older app's one switch, off, still means none of a session's news, for each kind not set
 /// since; set, a kind follows its own setting. An older app's "always" is notifications in front
 /// too.
