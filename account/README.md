@@ -83,7 +83,7 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
 
 | Route | Who | What |
 |---|---|---|
-| `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sales are paused |
+| `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sales are paused, and which prices are launch prices (`launchPrice`, from `src/plans.ts`: kept by whoever subscribes at it while they stay subscribed) |
 | `POST /signin/start` | anyone | `{email}` + `Idempotency-Key` header: mails a code; the same answer for every email |
 | `POST /signin/verify` | anyone | `{challengeId, code, label?}`: a session token, making the account if new |
 | `POST /waitlist` | anyone | `{plan, email, turnstileToken}` from the website (the sandbox waitlist), or `{list, email, turnstileToken}` with `list` one of `launch`, `windows`, `linux` (a release list): joined at once, nothing mailed, the same answer whether or not the address was on the list. Signed in: `{plan}` or `{list}`. The one route the website's pages call (CORS for `WEBSITE_ORIGINS`) |
@@ -94,6 +94,7 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
 | `GET /me` | signed in | The account |
 | `GET /sessions`, `DELETE /sessions/:id` | signed in | The account's sessions; ending one (the current one signs out) |
 | `POST /holds` | signed in | `{plan, billing}`: holds the plan's units for 60 minutes and opens its Creem checkout (`checkoutUrl`) |
+| `GET /holds/:id` | signed in | `{id, state}`: how the account's own checkout stands (a hold's id, or a licence's `requestId`): `pending`, `paid`, `cancelled` or `expired` |
 | `DELETE /holds/:id` | signed in | Releases a hold |
 | `DELETE /waitlist` | signed in | Leaves it |
 | `GET /subscriptions` | signed in | The account's subscriptions and their sandboxes |
@@ -101,7 +102,7 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
 | `POST /subscriptions/:id/change` | signed in | `{plan, billing}` (a licence: `{billing}`): an upgrade now, anything else at the next renewal |
 | `POST /billing/portal` | signed in | `{url}`: Creem's portal (card, invoices, cancel, renew) |
 | `GET /licence` | signed in | Whether the account has the work licence, and through what |
-| `POST /licence/checkout` | signed in | `{billing}`: opens the licence's Creem checkout |
+| `POST /licence/checkout` | signed in | `{billing}`: opens the licence's Creem checkout; refused with `sales_paused` while a pause is open |
 | `GET /admin/overview` | admin | Capacity, used, held and free units, sales by plan, licences, chargebacks, waitlist, release lists, pauses, flags, alerts |
 | `PUT /admin/capacity` | admin | `{units}`: the units for sale |
 | `POST /admin/pauses`, `POST /admin/pauses/:id/end` | admin | Stops new sales with `{reason}`; ends a pause (automatic ones too) |

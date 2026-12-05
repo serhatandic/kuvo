@@ -137,6 +137,11 @@ impl Account {
         matches!(&self.availability, Reading::Ready(availability) if availability.plan(plan).is_some_and(|offer| offer.includes_licence))
     }
 
+    /// Whether the box says sales are open (paused: nothing on sale yet).
+    pub fn on_sale(&self) -> bool {
+        matches!(&self.availability, Reading::Ready(availability) if availability.open())
+    }
+
     /// The lowest monthly price on sale: "$19 a month".
     pub fn from_price(&self) -> Option<String> {
         let Reading::Ready(availability) = &self.availability else { return None };

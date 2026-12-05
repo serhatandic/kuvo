@@ -15,7 +15,7 @@ import { ApiError } from "./errors.ts";
 import { paymentFailedMail, planEndedMail } from "./mail.ts";
 import { PLANS, type Billing, type PlanId, type Product } from "./plans.ts";
 import { spend } from "./rate-limits.ts";
-import { buyerRefusal, createHold, endSandbox, recordSale, type HoldView } from "./sales.ts";
+import { buyerRefusal, createHold, endSandbox, recordSale, salesState, type HoldView } from "./sales.ts";
 import type { Signedin } from "./sessions.ts";
 import { afterCheckout, afterDispute } from "./spikes.ts";
 import { notifyWaitlist } from "./waitlist.ts";
@@ -97,6 +97,8 @@ export async function startSandboxCheckout(deps: Deps, who: Signedin, plan: Plan
 export async function startLicenceCheckout(deps: Deps, who: Signedin, billing: Billing, ip: string): Promise<{ requestId: string; checkoutUrl: string }> {
   const ipHash = ipHashOf(deps, ip);
   buyerRefusal(deps, who.accountId, ipHash);
+  // The licence takes no capacity, but a pause stops every sale, as it does a plan's.
+  if (salesState(deps).paused) throw new ApiError("sales_paused");
   if (licenceStatus(deps, who.accountId).active) throw new ApiError("licence_active");
   spend(deps, "licence_checkout_account", who.accountId);
   const requestId = randomId("lco");
@@ -116,6 +118,37 @@ export async function startLicenceCheckout(deps: Deps, who: Signedin, billing: B
   recordCheckout(deps, { requestId, creemCheckoutId: checkout.id, accountId: who.accountId, kind: "licence", holdId: null, plan: null, billing, ipHash });
   await afterCheckout(deps, ipHash);
   return { requestId, checkoutUrl: checkout.url };
+}
+
+export type CheckoutState = "pending" | "paid" | "declined" | "cancelled" | "expired";
+
+/**
+ * How one of the buyer's checkouts stands, by a sandbox's hold id or a licence's request id. Only
+ * its owner reads it; anyone else's (or none) is not_found.
+ */
+export function checkoutState(deps: Deps, who: Signedin, id: string): { id: string; state: CheckoutState } {
+  const now = deps.clock.now();
+  const held = deps.db.get<{ state: string; expires_at: number }>(
+    "SELECT state, expires_at FROM holds WHERE id = ?1 AND account_id = ?2",
+    id,
+    who.accountId,
+  );
+  if (held) {
+    const state: CheckoutState =
+      held.state === "sold" ? "paid"
+      : held.state === "released" ? "cancelled"
+      : held.state === "expired" || held.expires_at <= now ? "expired"
+      : "pending";
+    return { id, state };
+  }
+  const licence = deps.db.get<{ paid: number }>(
+    `SELECT EXISTS (SELECT 1 FROM subscriptions s WHERE s.request_id = c.request_id) AS paid
+     FROM checkouts c WHERE c.request_id = ?1 AND c.account_id = ?2 AND c.kind = 'licence'`,
+    id,
+    who.accountId,
+  );
+  if (licence) return { id, state: licence.paid === 1 ? "paid" : "pending" };
+  throw new ApiError("not_found");
 }
 
 // ---------------------------------------------------------------------------------------------
