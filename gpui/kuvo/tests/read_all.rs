@@ -387,3 +387,49 @@ fn a_folded_project_and_show_all_mark_an_unread_conversation_out_of_sight(cx: &m
     cx.run_until_parked();
     assert!(bounds(cx, "project-unread-Mobile").is_none());
 }
+
+/// The Projects header's ••• (#5347) is there only while the header is under the pointer (or its
+/// menu is open), as a session row's actions are: a press where it shows, with the pointer gone
+/// from it, opens nothing.
+#[gpui::test]
+fn the_projects_menu_is_pressed_only_where_its_seen(cx: &mut TestAppContext) {
+    let (stand_in, _) = two_unread();
+    let (_, cx) = open(cx, stand_in);
+    assert!(bounds(cx, "projects-more").is_none(), "not there at rest");
+    let header = bounds(cx, "header-Projects").unwrap().center();
+    cx.simulate_mouse_move(header, None, Modifiers::default());
+    cx.run_until_parked();
+    let more = bounds(cx, "projects-more").expect("under the pointer").center();
+    // The pointer goes elsewhere: it's gone, and a press where it was opens nothing.
+    let away = bounds(cx, "project-Website").unwrap().center();
+    cx.simulate_mouse_move(away, None, Modifiers::default());
+    cx.run_until_parked();
+    assert!(bounds(cx, "projects-more").is_none(), "gone with the pointer");
+    cx.simulate_mouse_down(more, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(more, gpui::MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert!(bounds(cx, "menu-item-Mark All as Read").is_none(), "nothing opened unseen");
+    // Back under the pointer: it opens its menu, and stays while the menu's open.
+    cx.simulate_mouse_move(header, None, Modifiers::default());
+    cx.run_until_parked();
+    click(cx, "projects-more");
+    assert!(bounds(cx, "menu-item-Mark All as Read").is_some());
+    assert!(bounds(cx, "projects-more").is_some(), "while its menu is open");
+}
+
+/// A computer the lists show nothing of (only group chats there, say, or its rows still to come)
+/// is asked all the same: its own box knows what it has unread (#5347). One that's away, with
+/// nothing of it in the lists, isn't asked or named.
+#[gpui::test]
+fn mark_all_as_read_asks_a_computer_the_lists_show_nothing_of(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    devbox.unread("ses_invoices", NOW - MINUTE);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    assert!(bounds(cx, "project-Billing").is_none(), "nothing of devbox in the lists");
+    from_menu(cx, "header-Projects", "projects-more", "Mark All as Read");
+    assert_eq!(reads(&devbox), ["kuvo/sessions/read"], "devbox, by its own box");
+    assert_eq!(reads(&stand_in), ["kuvo/sessions/read"], "this computer");
+    assert!(!devbox.is_unread("ses_invoices"));
+    assert_eq!(said(&workspace, cx), None, "studio-mini is away and nothing of it is listed");
+}

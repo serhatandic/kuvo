@@ -747,7 +747,7 @@ mod send_result_tests {
         assert!(!step.to_string().contains("Schema:"));
         let uncertain = &rows[0]["content"][1];
         assert_eq!(uncertain["sendResult"], json!({
-            "outcome":"sent","target":"Planning","words":"Its delivery couldn't be confirmed."
+            "outcome":"sent","target":"Planning","words":"Its delivery couldn't be confirmed.","unconfirmed":true
         }));
         assert!(uncertain["failure"].is_null());
         assert!(!uncertain.to_string().contains("Schema:"));

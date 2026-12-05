@@ -485,6 +485,9 @@ fn more_words(shown: u64, count: u64, total: Option<u64>) -> String {
     }
 }
 
+/// The Projects header, as the row under the pointer and its menu's key.
+const PROJECTS_ROW: &str = "header-projects";
+
 fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Context<Workspace>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let row: AnyElement = match line {
@@ -514,28 +517,38 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
                 .disabled(!can)
                 .on_click(cx.listener(|this, _, window, cx| this.add_project(window, cx)));
             // Its menu, from a ••• under the pointer and from a right-click: Mark All as Read, on
-            // every computer.
+            // every computer. (The ••• is there only under the pointer or while its menu is open,
+            // as a session row's actions are: never pressed unseen.)
             let build = projects_menu(cx);
+            let handle = workspace.session_menu_mut().row_menu_handle(PROJECTS_ROW);
+            let hovered = workspace.session_menu().hovered_row.as_deref() == Some(PROJECTS_ROW);
             let hover = c.pressed;
-            let more = div()
-                .id("projects-more")
-                .debug_selector(|| "projects-more".into())
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(22.))
-                .rounded(radius::SMALL)
-                .opacity(0.)
-                .group_hover("header-projects", |s| s.opacity(1.))
-                .hover(move |s| s.bg(hover))
-                .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("More actions").build(cx))
-                .child(Icon::new(IconName::More).color(c.icon));
-            let more = kuvo_ui::menu::PopoverMenu::new("projects-menu", more, build.clone()).align_right();
-            let actions = div().flex().items_center().gap(space::S0_5).child(more).child(div().debug_selector(|| "add-project".into()).child(add));
+            let more = (hovered || handle.is_open()).then(|| {
+                let more = div()
+                    .id("projects-more")
+                    .debug_selector(|| "projects-more".into())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(22.))
+                    .rounded(radius::SMALL)
+                    .hover(move |s| s.bg(hover))
+                    .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("More actions").build(cx))
+                    .child(Icon::new(IconName::More).color(c.icon));
+                kuvo_ui::menu::PopoverMenu::new("projects-menu", more, build.clone()).with_handle(handle).align_right()
+            });
+            let actions = div().flex().items_center().gap(space::S0_5).children(more).child(div().debug_selector(|| "add-project".into()).child(add));
             let header = div()
                 .id("header-projects")
                 .group("header-projects")
                 .debug_selector(|| "header-Projects".into())
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        this.set_hovered_row(Some(PROJECTS_ROW.to_owned()), cx);
+                    } else if this.session_menu().hovered_row.as_deref() == Some(PROJECTS_ROW) {
+                        this.set_hovered_row(None, cx);
+                    }
+                }))
                 .child(SectionHeader::new("header-Projects", "Projects").action(actions));
             crate::shot_points::capture("header-projects".into(), div().child(ContextMenuArea::new("ctx-projects", header, build))).into_any_element()
         }

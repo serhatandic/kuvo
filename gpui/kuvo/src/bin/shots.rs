@@ -950,6 +950,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "project-menu-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "send-refused-summary", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "send-refused-full", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_send_a", 2)], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "send-unconfirmed-full", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(open_unconfirmed_send) },
+    Screen { slug: "projects-header-hover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "remove-project-elsewhere-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "settings1129-search-sleep", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_search_sleep) },
     Screen { slug: "settings-row-storage", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage) },
     Screen { slug: "settings-row-storage-confirm", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage_confirm) },
@@ -1336,6 +1339,13 @@ const LONG_FOLDER: &str = "/private/var/folders/x7/k2m9q4h81n_5d0rlw3c6tj8g0000g
 /// Remove Project's confirm for a project in [`LONG_FOLDER`].
 fn remove_project_long_path(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.ask_remove_project(LONG_FOLDER, window, cx);
+}
+
+/// The message sent whose delivery its box couldn't confirm, shown whole (#5347).
+fn open_unconfirmed_send(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(view) = workspace.conversation() {
+        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Card("msg_unsure_a".into(), 0), cx));
+    }
 }
 
 /// Remove Project's confirm for devbox's Billing, asked from this computer.
@@ -5425,6 +5435,19 @@ fn main() -> anyhow::Result<()> {
             if matches!(screen.slug, "reply-items" | "reply-items-hover" | "reply-items-narrow") {
                 stage_reply_items(&stand_in);
             }
+            // A message sent whose delivery its box couldn't confirm (#5347).
+            if screen.slug == "send-unconfirmed-full" {
+                use serde_json::json;
+                stand_in.add_message("ses_dark", json!({ "type": "user", "id": "msg_unsure_u", "time": { "created": NOW - 50_000. }, "text": "Tell Mira the release notes are ready for review." }));
+                stand_in.add_message("ses_dark", json!({ "type": "assistant", "id": "msg_unsure_a", "time": { "created": NOW - 49_000., "completed": NOW - 45_000. }, "agent": "build", "finish": "stop", "content": [
+                    { "type": "tool", "id": "s_unsure", "name": "kuvo-browser_send_message", "title": "Sent a message", "sendResult": { "outcome": "sent", "target": "Mira", "words": "Its delivery couldn't be confirmed.", "unconfirmed": true },
+                      "state": { "status": "completed", "input": { "to": "ses_mira", "text": "The 4.8 release notes are ready for your review: RELEASE.md, under What's new." }, "content": [{ "type": "text", "text": "Saved the message to Mira, but its delivery couldn't be confirmed. Don't send it again." }] } },
+                ] }));
+                stand_in.add_message("ses_dark", json!({ "type": "assistant", "id": "msg_unsure_b", "time": { "created": NOW - 44_500., "completed": NOW - 44_200. }, "agent": "build", "finish": "stop", "content": [
+                    { "type": "text", "text": "Told Mira the release notes are ready." }
+                ] }));
+                stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "msg_unsure_end", "time": { "created": NOW - 44_000. }, "outcome": "succeeded" }));
+            }
             // A send the agent got wrong (refused, nothing sent), then its retry that went (#5050).
             if screen.slug.starts_with("send-refused") {
                 use serde_json::json;
@@ -5634,13 +5657,13 @@ fn main() -> anyhow::Result<()> {
             // The pointer resting on a row or mark, where the batch's screens say.
             // The pointer on a mark, where the shots kept where it's drawn (batch 2's tooltips), or a
             // right-click on the rail's Work Queue.
-            if matches!(screen.slug, "tooltip-rail-dot" | "tooltip-bot-mark" | "tooltip-computer-dot" | "rail-menu-hide" | "projects-menu-read-all" | "project-menu-read" | "project-menu-elsewhere") {
+            if matches!(screen.slug, "tooltip-rail-dot" | "tooltip-bot-mark" | "tooltip-computer-dot" | "rail-menu-hide" | "projects-menu-read-all" | "projects-header-hover" | "project-menu-read" | "project-menu-elsewhere") {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
                 let name = match screen.slug {
                     "tooltip-rail-dot" => "rail-bots",
                     "tooltip-bot-mark" => "bot-bot_mira-mark",
                     "tooltip-computer-dot" => "computer-dot-key_studio",
-                    "projects-menu-read-all" => "header-projects",
+                    "projects-menu-read-all" | "projects-header-hover" => "header-projects",
                     "project-menu-read" => "project-Website",
                     "project-menu-elsewhere" => "project-Billing",
                     _ => "rail-queue",
@@ -5972,6 +5995,14 @@ fn main() -> anyhow::Result<()> {
                     window.bounds_changed(cx);
                 })?;
                 cx.run_until_parked();
+            }
+            if screen.slug == "remove-project-elsewhere-waiting" {
+                // (Asked last and drawn before devbox's words come: they'd fill it in.)
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    workspace.update(cx, |workspace, cx| workspace.ask_remove_project("key_devbox:/home/sam/billing", window, cx));
+                    window.refresh();
+                })?;
             }
             let image = cx.capture_screenshot(any)?;
             let name = format!("screens-{}-{}.png", screen.slug, theme.unwrap_or(appearance.slug()));
