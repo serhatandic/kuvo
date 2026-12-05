@@ -159,6 +159,7 @@ line.merged-library
 line.merged-notices
 line.merged-outputs
 line.merged-sessions
+line.merged-sessions.changes
 line.merged-waiting
 line.peer-conversation
 line.pending-computers

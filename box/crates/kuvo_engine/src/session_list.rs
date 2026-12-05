@@ -5,7 +5,10 @@ mod derive;
 #[cfg(test)]
 mod derive_tests;
 mod engine_facts;
+pub mod rows;
 mod work;
+
+use rows::Rows;
 
 use engine_facts::EngineFacts;
 
@@ -116,6 +119,14 @@ impl SessionCatalog {
         Some(ListedRow(self.0.as_ref()?.sessions.get(id)?))
     }
 
+    /// The rows that ask, or under which something asks (`asked` or `ownAsk`), by id: not every
+    /// row looked at for them (#5346).
+    pub fn asking(&self) -> impl Iterator<Item = (&str, ListedRow<'_>)> {
+        self.0.iter().flat_map(|snapshot| {
+            snapshot.sessions.asking.keys().filter_map(|id| Some((id.as_str(), ListedRow(snapshot.sessions.get(id)?))))
+        })
+    }
+
     /// Every row, by id.
     pub fn rows(&self) -> impl Iterator<Item = (&str, ListedRow<'_>)> {
         self.0
@@ -134,7 +145,14 @@ impl SessionCatalog {
     /// The rows changed since revision `since` (all of them for `None`). A revision is only
     /// good in its list's epoch, from its floor on (`revision`): from an older one, read them all.
     pub fn rows_since(&self, since: Option<u64>) -> impl Iterator<Item = (&str, ListedRow<'_>)> {
-        self.rows().filter(move |(_, row)| since.is_none_or(|since| row.0.seq > since))
+        let snapshot = self.0.as_deref();
+        // (Only those changed, by the revision they changed at: not every row looked at, #5346.)
+        let all = since.is_none().then(|| snapshot.into_iter().flat_map(|list| list.sessions.iter()));
+        let changed = since.map(|since| snapshot.into_iter().flat_map(move |list| list.sessions.since(since)));
+        all.into_iter()
+            .flatten()
+            .chain(changed.into_iter().flatten())
+            .map(|(id, row)| (id.as_str(), ListedRow(row)))
     }
 
     /// The rows gone since revision `since`: each with the revision it went at, and when (ms).
@@ -174,6 +192,26 @@ impl SessionCatalog {
             .and_then(|snapshot| snapshot.work_by_bot.get(bot))
             .map_or(&[][..], Vec::as_slice)
     }
+}
+
+/// The folders of this computer's conversations that PR facts are read for, by conversation
+/// (`LocalSessions::pull_folders`), and where the list was when they were read.
+#[derive(Clone, Default, PartialEq)]
+pub struct PullFolders {
+    pub folders: BTreeMap<String, String>,
+    at: Option<(String, u64)>,
+    excluded: BTreeSet<String>,
+}
+
+/// A conversation's folder, where PR facts are read for it: a project's or chat's here, not
+/// archived, away or moving (`excluded`).
+fn pull_folder<'a>(id: &str, row: &ListedRow<'a>, excluded: &BTreeSet<String>) -> Option<&'a str> {
+    (matches!(row.kind(), "project" | "chat")
+        && !row.flag("away")
+        && !row.flag("archived")
+        && !excluded.contains(id)
+        && Path::new(row.directory()).is_absolute())
+    .then(|| row.directory())
 }
 
 /// Where a list is (`SessionCatalog::revision`).
@@ -401,13 +439,39 @@ impl LocalSessions {
     }
 
     /// Only folders on this computer; a departed or moving session isn't a polling target.
-    pub fn pull_folders(&self) -> BTreeMap<String, String> {
+    pub fn pull_folders(&self) -> PullFolders {
         let excluded = self.read_excluded();
-        self.catalog().rows().filter(|(id, row)| {
-            matches!(row.kind(), "project" | "chat")
-                && !row.flag("away") && !row.flag("archived") && !excluded.contains(*id)
-                && Path::new(row.directory()).is_absolute()
-        }).map(|(id, row)| (id.to_owned(), row.directory().to_owned())).collect()
+        let catalog = self.catalog();
+        let folders = catalog
+            .rows()
+            .filter_map(|(id, row)| Some((id.to_owned(), pull_folder(id, &row, &excluded)?.to_owned())))
+            .collect();
+        PullFolders {
+            folders,
+            at: catalog.revision().map(|at| (at.epoch.to_owned(), at.seq)),
+            excluded,
+        }
+    }
+
+    /// Whether `pull_folders` says other than `before` now: only the rows changed since it was
+    /// read are looked at, not every one (#5346).
+    pub fn pull_folders_changed(&self, before: &PullFolders) -> bool {
+        let excluded = self.read_excluded();
+        let catalog = self.catalog();
+        let (Some(at), Some((epoch, seq))) = (catalog.revision(), before.at.as_ref()) else {
+            // (Not listed then or now: read again, unless neither.)
+            return catalog.is_listed() || before.at.is_some();
+        };
+        if at.epoch != epoch || !(at.floor..=at.seq).contains(seq) {
+            return true;
+        }
+        let differs = |id: &str, row: Option<ListedRow<'_>>| {
+            row.and_then(|row| pull_folder(id, &row, &excluded)) != before.folders.get(id).map(String::as_str)
+        };
+        // (Those changed since, and those moving away or back since: no other's folder changed.)
+        catalog.rows_since(Some(*seq)).any(|(id, row)| differs(id, Some(row)))
+            || catalog.gone_since(Some(*seq)).any(|(id, _, _)| before.folders.contains_key(id))
+            || excluded.symmetric_difference(&before.excluded).any(|id| differs(id, catalog.row(id)))
     }
 
     pub fn pull_ownership_changes(&self) -> Option<crate::ownership::OwnershipChanges> {
@@ -909,12 +973,11 @@ impl Checkpoint {
                     writer.reset(&run, writing.as_ref(), &facts)?;
                 } else if let Some(old) = old {
                     let mut rows = Vec::new();
-                    for (id, row) in &writing.sessions {
-                        if !old.sessions.get(id).is_some_and(|previous| Arc::ptr_eq(previous, row)) {
-                            rows.push((id.clone(), Some(serde_json::to_string(row)?)));
-                        }
+                    let (changed, gone) = writing.sessions.rows.changed_since(&old.sessions.rows, Arc::ptr_eq);
+                    for (id, row) in changed {
+                        rows.push((id.clone(), Some(serde_json::to_string(row)?)));
                     }
-                    rows.extend(old.sessions.keys().filter(|id| !writing.sessions.contains_key(*id)).map(|id| (id.clone(), None)));
+                    rows.extend(gone.into_iter().map(|id| (id.clone(), None)));
                     writer.update(&facts, rows)?;
                 }
                 Ok(())
@@ -1072,12 +1135,14 @@ mod checkpoint_tests {
                 list.pending.clear();
             }
             let id = format!("ses_{:04}", tick % 8);
-            let row = Arc::make_mut(list.sessions.get_mut(&id).unwrap());
-            row.seq = list.seq;
-            row.facts.extra.insert("title".into(), json!(format!("At work {tick}")));
-            if tick % 20 == 1 {
-                row.facts.extra.insert("blocked".into(), json!("error"));
-            }
+            let seq = list.seq;
+            assert!(list.sessions.update(&id, |row| {
+                row.seq = seq;
+                row.facts.extra.insert("title".into(), json!(format!("At work {tick}")));
+                if tick % 20 == 1 {
+                    row.facts.extra.insert("blocked".into(), json!("error"));
+                }
+            }));
             time::advance(time::Duration::from_secs(1)).await;
             checkpoint.offer(home.path(), Arc::new(list.clone())).await;
             count();
@@ -1125,7 +1190,7 @@ mod checkpoint_tests {
         drop(checkpoint);
         let kept = load(home.path()).await.unwrap();
         assert_eq!(kept.seq, 3);
-        assert_eq!(kept.sessions.len(), 2);
+        assert_eq!(kept.sessions.iter().count(), 2);
 
         // Even an overlay row whose JSON is valid but doesn't describe a
         // session falls back to the intact old-shaped record.
@@ -1150,7 +1215,7 @@ mod checkpoint_tests {
         list.seq = 1;
         list.sessions.clear();
         crate::disk::write(&run.join("lists/sessions.json"), &list).unwrap();
-        assert!(load(home.path()).await.unwrap().sessions.is_empty());
+        assert!(load(home.path()).await.unwrap().sessions.iter().next().is_none());
 
         // A planned shutdown also keeps the old-format reader current.
         let mut checkpoint = Checkpoint::new(&list);
@@ -1197,7 +1262,7 @@ mod checkpoint_tests {
         let mut baseline = 0;
         for revision in 1..=20 {
             list.seq = revision;
-            Arc::make_mut(list.sessions.get_mut("ses_0001").unwrap()).facts.extra.insert("title".into(), json!(format!("At work {revision}")));
+            list.sessions.update("ses_0001", |row| { row.facts.extra.insert("title".into(), json!(format!("At work {revision}"))); });
             baseline += serde_json::to_vec(&list).unwrap().len();
             checkpoint.offer(home.path(), Arc::new(list.clone())).await;
         }
@@ -1213,13 +1278,13 @@ mod checkpoint_tests {
         eprintln!("20 header changes in 2,000 conversations: full-write bytes {baseline}, checkpoint bytes {}", first.len()+wal);
         assert!(first.len()+wal < baseline / 5);
         assert_eq!(std::fs::read(&file).unwrap(), first);
-        Arc::make_mut(list.sessions.get_mut("ses_0001").unwrap()).facts.extra.insert("blocked".into(), json!("error"));
+        list.sessions.update("ses_0001", |row| { row.facts.extra.insert("blocked".into(), json!("error")); });
         list.seq = 21;
         checkpoint.offer(home.path(), Arc::new(list.clone())).await;
         let kept = load(home.path()).await.unwrap();
         assert_eq!(kept.seq, 21);
         assert_eq!(kept.kept_stops().get("ses_0001"), Some(&Blocked::Error));
-        Arc::make_mut(list.sessions.get_mut("ses_0001").unwrap()).facts.extra.remove("blocked");
+        list.sessions.update("ses_0001", |row| { row.facts.extra.remove("blocked"); });
         list.seq = 22;
         checkpoint.offer(home.path(), Arc::new(list)).await;
         assert!(load(home.path()).await.unwrap().kept_stops().is_empty());
@@ -1241,7 +1306,8 @@ pub(crate) struct Snapshot {
     epoch: String,
     seq: u64,
     floor: u64,
-    sessions: BTreeMap<String, Arc<Listed>>,
+    /// (Shared with the revisions before it but for the rows changed since, #5346.)
+    sessions: Sessions,
     /// (Shared: copied only as a row goes or comes back, not each time the list is published.)
     gone: Arc<BTreeMap<String, Gone>>,
     projects: Projects,
@@ -1260,10 +1326,6 @@ pub(crate) struct Snapshot {
     owner: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     started: Option<String>,
-    /// The rows whose facts carry a moment (`Facts::carries_moments`): with those the moments
-    /// name, all a change of moments can change (#5263).
-    #[serde(skip)]
-    marked: BTreeSet<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -1295,6 +1357,139 @@ struct Listed {
     /// A direct ask that the work watcher is to tell its starter, before the news has an id.
     #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "waitingForAskNews")]
     waiting_for_ask_news: bool,
+}
+
+/// The list's rows by id, and by the revision each last changed at: what changed since a revision
+/// is read without looking at every row (#5346).
+#[derive(Clone, Default)]
+struct Sessions {
+    rows: Rows<String, Arc<Listed>>,
+    by_seq: Rows<(u64, String), ()>,
+    /// The rows whose facts carry a moment (`Facts::carries_moments`): with those the moments
+    /// name, all a change of moments can change (#5263).
+    /// (Each of these kept in shared runs too: a revision doesn't copy them.)
+    marked: Rows<String, ()>,
+    /// The rows with an unread turn: all that can be a read target (`answer`'s `unreadSessions`).
+    unread: Rows<String, ()>,
+    /// The rows that ask, or under which something asks (`asked` or `ownAsk`).
+    asking: Rows<String, ()>,
+}
+
+impl Sessions {
+    fn get(&self, id: &str) -> Option<&Arc<Listed>> {
+        self.rows.get(id)
+    }
+
+    fn iter(&self) -> impl DoubleEndedIterator<Item = (&String, &Arc<Listed>)> + Clone {
+        self.rows.iter()
+    }
+
+    fn keys(&self) -> impl DoubleEndedIterator<Item = &String> + Clone {
+        self.rows.keys()
+    }
+
+    fn values(&self) -> impl DoubleEndedIterator<Item = &Arc<Listed>> + Clone {
+        self.rows.values()
+    }
+
+    /// Note whether a row carries a moment, and whether it's unread, as it's changed.
+    fn mark(&mut self, id: &str, facts: &Facts) {
+        for (set, on) in [
+            (&mut self.marked, facts.carries_moments()),
+            (&mut self.unread, facts.extra.contains_key("unread")),
+            (&mut self.asking, facts.extra.contains_key("asked") || facts.flag("ownAsk")),
+        ] {
+            if !on {
+                set.remove(id);
+            } else if !set.contains_key(id) {
+                set.insert(id.to_owned(), ());
+            }
+        }
+    }
+
+    fn insert(&mut self, id: String, row: Arc<Listed>) -> Option<Arc<Listed>> {
+        let seq = row.seq;
+        self.mark(&id, &row.facts);
+        let before = self.rows.insert(id.clone(), row);
+        if let Some(before) = &before {
+            self.by_seq.remove(&(before.seq, id.clone()));
+        }
+        self.by_seq.insert((seq, id), ());
+        before
+    }
+
+    fn remove(&mut self, id: &str) -> Option<Arc<Listed>> {
+        let row = self.rows.remove(id)?;
+        self.by_seq.remove(&(row.seq, id.to_owned()));
+        self.marked.remove(id);
+        self.unread.remove(id);
+        self.asking.remove(id);
+        Some(row)
+    }
+
+    /// Change a row in place (only its run is copied). Whether it's there.
+    fn update(&mut self, id: &str, change: impl FnOnce(&mut Listed)) -> bool {
+        let Some(row) = self.rows.get_mut(id) else { return false };
+        let was = row.seq;
+        let row = Arc::make_mut(row);
+        change(row);
+        let now = row.seq;
+        let row = Arc::clone(self.rows.get(id).expect("just changed"));
+        self.mark(id, &row.facts);
+        if was != now {
+            self.by_seq.remove(&(was, id.to_owned()));
+            self.by_seq.insert((now, id.to_owned()), ());
+        }
+        true
+    }
+
+    fn clear(&mut self) {
+        self.rows.clear();
+        self.by_seq.clear();
+        self.marked.clear();
+        self.unread.clear();
+        self.asking.clear();
+    }
+
+    /// The rows changed after revision `since`, oldest change first.
+    fn since(&self, since: u64) -> impl Iterator<Item = (&String, &Arc<Listed>)> {
+        self.by_seq
+            .range_from((since.saturating_add(1), String::new()))
+            .filter_map(|((_, id), ())| Some((id, self.rows.get(id.as_str())?)))
+    }
+}
+
+impl FromIterator<(String, Arc<Listed>)> for Sessions {
+    fn from_iter<I: IntoIterator<Item = (String, Arc<Listed>)>>(rows: I) -> Self {
+        let rows: Rows<String, Arc<Listed>> = rows.into_iter().collect();
+        let by_seq = rows.iter().map(|(id, row)| ((row.seq, id.clone()), ())).collect();
+        let mut sessions = Self { rows, by_seq, ..Self::default() };
+        let rows = sessions.rows.clone();
+        for (id, row) in rows.iter() {
+            sessions.mark(id, &row.facts);
+        }
+        sessions
+    }
+}
+
+impl std::ops::Index<&str> for Sessions {
+    type Output = Arc<Listed>;
+
+    fn index(&self, id: &str) -> &Arc<Listed> {
+        &self.rows[id]
+    }
+}
+
+impl Serialize for Sessions {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.rows.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Sessions {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(BTreeMap::<String, Arc<Listed>>::deserialize(deserializer)?.into_iter().collect())
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -1450,24 +1645,12 @@ impl Snapshot {
     /// Stopped-on-error/limit facts are the one non-inventory restart seed.
     /// Persist a transition immediately, including clearing a kept stop.
     fn kept_stops(&self) -> BTreeMap<String, Blocked> {
+        // (A stop is a moment: only the rows carrying one are looked at.)
         self.sessions
-            .iter()
-            .filter(|(_, row)| row.facts.extra.contains_key("blocked"))
-            .filter_map(|(id, row)| Some((id.clone(), row.facts.kept_stop()?)))
+            .marked
+            .keys()
+            .filter_map(|id| Some((id.clone(), self.sessions.get(id)?.facts.kept_stop()?)))
             .collect()
-    }
-
-    /// Note whether a row carries a moment, as it's changed.
-    fn mark(&mut self, id: &str) {
-        match self.sessions.get(id).is_some_and(|row| row.facts.carries_moments()) {
-            true if !self.marked.contains(id) => {
-                self.marked.insert(id.to_owned());
-            }
-            false => {
-                self.marked.remove(id);
-            }
-            true => {}
-        }
     }
 
     fn apply_moments(&mut self, moments: &Moments) -> bool {
@@ -1475,8 +1658,9 @@ impl Snapshot {
         let mut changed = false;
         // (Only rows that carry a moment, or that one names: no other can change.)
         let named = self
+            .sessions
             .marked
-            .iter()
+            .keys()
             .chain(&moments.thinking)
             .chain(&moments.waking)
             .chain(moments.retrying.keys())
@@ -1484,14 +1668,14 @@ impl Snapshot {
             .cloned()
             .collect::<BTreeSet<_>>();
         for session in named {
-            let Some(row) = self.sessions.get_mut(&session) else { continue };
+            let Some(row) = self.sessions.get(&session) else { continue };
             let fields = row.facts.moment_fields(&session, moments);
             if fields.differs(&row.facts) {
-                let row = Arc::make_mut(row);
-                fields.apply(&mut row.facts);
-                row.seq = next;
+                self.sessions.update(&session, |row| {
+                    fields.apply(&mut row.facts);
+                    row.seq = next;
+                });
                 changed = true;
-                self.mark(&session);
             }
         }
         if changed {
@@ -1507,8 +1691,11 @@ impl Snapshot {
     }
 
     pub(crate) fn waiting_sessions(&self) -> usize {
+        // (Only those asking can be waiting, #5346.)
         self.sessions
-            .values()
+            .asking
+            .keys()
+            .filter_map(|id| self.sessions.get(id))
             .filter(|row| row.facts.waiting())
             .count()
     }
@@ -1522,7 +1709,9 @@ impl Snapshot {
     }
 
     pub(crate) fn bot_waits(&self, root: &str, bot: &str) -> bool {
-        self.sessions.iter().any(|(id, row)| {
+        // (Only those asking can wait, #5346.)
+        let asking = self.sessions.asking.keys().filter_map(|id| Some((id, self.sessions.get(id)?)));
+        asking.into_iter().any(|(id, row)| {
             let facts = &row.facts;
             if facts.flag("archived")
                 || facts.flag("away")
@@ -1584,7 +1773,7 @@ impl Snapshot {
             epoch: format!("{:x}-{:x}", crate::disk::now(), std::process::id()),
             seq: 0,
             floor: 0,
-            sessions: BTreeMap::new(),
+            sessions: Sessions::default(),
             gone: Arc::default(),
             projects: BTreeMap::new(),
             pending: Vec::new(),
@@ -1594,7 +1783,6 @@ impl Snapshot {
             work_by_bot: Arc::default(),
             owner: None,
             started: None,
-            marked: BTreeSet::new(),
         }
     }
 
@@ -1637,7 +1825,6 @@ impl Snapshot {
         }
         for id in removed {
             let Some(row) = self.sessions.remove(&id) else { continue };
-            self.marked.remove(&id);
             note(&row.facts);
             Arc::make_mut(&mut self.gone).insert(
                 id,
@@ -1667,11 +1854,6 @@ impl Snapshot {
             if self.gone.contains_key(&id) {
                 Arc::make_mut(&mut self.gone).remove(&id);
             }
-            if facts.carries_moments() {
-                self.marked.insert(id.clone());
-            } else {
-                self.marked.remove(&id);
-            }
             let work_since = facts.flag("running").then(|| {
                 self.sessions.get(&id).and_then(|row| row.work_since).unwrap_or_else(crate::disk::now)
             });
@@ -1695,9 +1877,10 @@ impl Snapshot {
         }
         let listed = derive.projects(&self.sessions, &self.projects, (!all).then_some(touched), projects);
         changed |= listed != self.projects;
+        // (From the rows archived and those with a bot, not every row, #5346.)
         let archived = archived_touched.then(|| {
             archived_groups(
-                self.sessions.iter().map(|(id, row)| (id.as_str(), &row.facts)),
+                derive.archived.iter().filter_map(|id| Some((id.as_str(), &self.sessions.get(id)?.facts))),
                 &listed,
                 projects,
             )
@@ -1710,7 +1893,9 @@ impl Snapshot {
                 self.archived = Arc::new(archived);
             }
             if bots_touched {
-                self.work_by_bot = Arc::new(work_by_bot(&self.sessions));
+                self.work_by_bot = Arc::new(work_by_bot(
+                    derive.with_bot.iter().filter_map(|id| Some((id, self.sessions.get(id)?))),
+                ));
             }
             let now = crate::disk::now();
             let old = |gone: &Gone| now.saturating_sub(gone.at) >= 24 * 3_600_000;
@@ -1737,22 +1922,27 @@ impl Snapshot {
         let mut changed = self.pull_reason != update.reason;
         self.pull_reason.clone_from(&update.reason);
         let next = self.seq + 1;
-        for (id, row) in &mut self.sessions {
+        let mut changes = Vec::new();
+        for (id, row) in self.sessions.iter() {
             let wanted = update.rows.get(id).filter(|(directory, _, _)| *directory == row.facts.directory);
             let branch = wanted.map(|(_, branch, _)| json!(branch));
-            let pull = wanted.and_then(|(_, _, pull)| pull.as_ref());
-            if row.facts.extra.get("branch") == branch.as_ref() && row.facts.extra.get("pull") == pull {
+            let pull = wanted.and_then(|(_, _, pull)| pull.clone());
+            if row.facts.extra.get("branch") == branch.as_ref() && row.facts.extra.get("pull") == pull.as_ref() {
                 continue;
             }
-            let row = Arc::make_mut(row);
-            for (field, value) in [("branch", branch.as_ref()), ("pull", pull)] {
-                if let Some(value) = value {
-                    row.facts.extra.insert(field.into(), value.clone());
-                } else {
-                    row.facts.extra.remove(field);
+            changes.push((id.clone(), branch, pull));
+        }
+        for (id, branch, pull) in changes {
+            self.sessions.update(&id, |row| {
+                for (field, value) in [("branch", branch), ("pull", pull)] {
+                    if let Some(value) = value {
+                        row.facts.extra.insert(field.into(), value);
+                    } else {
+                        row.facts.extra.remove(field);
+                    }
                 }
-            }
-            row.seq = next;
+                row.seq = next;
+            });
             changed = true;
         }
         if changed { self.seq = next; }
@@ -1769,12 +1959,10 @@ impl Snapshot {
             .filter(|(epoch, _)| *epoch == self.epoch)
             .and_then(|(_, seq)| seq.parse::<u64>().ok())
             .filter(|seq| (self.floor..=self.seq).contains(seq));
-        let sessions = self
-            .sessions
-            .iter()
-            .filter(|(_, row)| since.is_none_or(|since| row.seq > since))
-            .map(|(id, row)| (id, &row.facts))
-            .collect::<BTreeMap<_, _>>();
+        let sessions = match since {
+            Some(since) => self.sessions.since(since).map(|(id, row)| (id, &row.facts)).collect::<BTreeMap<_, _>>(),
+            None => self.sessions.iter().map(|(id, row)| (id, &row.facts)).collect(),
+        };
         let mut projects = self.projects.iter().collect::<Vec<_>>();
         projects.sort_by(|(left_id, left), (right_id, right)| {
             let updated = |row: &Value| row["updated"].as_u64().unwrap_or_default();
@@ -1786,8 +1974,9 @@ impl Snapshot {
                 .then_with(|| left_id.cmp(right_id))
         });
         let order = projects.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        // (Only the rows with an unread turn can be one, #5346.)
         let unread = kuvo_protocol::session_unread::targets(
-            self.sessions.iter().map(|(id, row)| (id.as_str(), row.facts.unread_row())),
+            self.sessions.unread.keys().filter_map(|id| Some((id.as_str(), self.sessions.get(id)?.facts.unread_row()))),
             |id| self.sessions.get(id).map(|row| row.facts.unread_row()),
             reachable,
         );
@@ -1862,7 +2051,7 @@ fn by_project_name(left: &str, right: &str) -> std::cmp::Ordering {
     }
 }
 
-fn work_by_bot(sessions: &BTreeMap<String, Arc<Listed>>) -> BTreeMap<String, Vec<String>> {
+fn work_by_bot<'a>(sessions: impl Iterator<Item = (&'a String, &'a Arc<Listed>)>) -> BTreeMap<String, Vec<String>> {
     let mut work = BTreeMap::<String, Vec<String>>::new();
     for (id, row) in sessions {
         let facts = &row.facts;
@@ -1913,20 +2102,19 @@ async fn load(home: &Path) -> Option<Snapshot> {
             }
         }
     };
-    saved.marked = saved
+    saved.sessions = saved
         .sessions
         .iter()
-        .filter(|(_, row)| row.facts.carries_moments())
-        .map(|(id, _)| id.clone())
+        .map(|(id, row)| {
+            let mut row = Listed::clone(row);
+            row.facts.work.clone_from(&row.work);
+            row.facts.provider.clone_from(&row.provider);
+            row.facts.turn = row.turn.unwrap_or_else(|| row.facts.flag("running"));
+            row.facts.asking_message.clone_from(&row.asking_message);
+            row.facts.waiting_for_ask_news = row.waiting_for_ask_news;
+            (id.clone(), Arc::new(row))
+        })
         .collect();
-    for row in saved.sessions.values_mut() {
-        let row = Arc::make_mut(row);
-        row.facts.work.clone_from(&row.work);
-        row.facts.provider.clone_from(&row.provider);
-        row.facts.turn = row.turn.unwrap_or_else(|| row.facts.flag("running"));
-        row.facts.asking_message.clone_from(&row.asking_message);
-        row.facts.waiting_for_ask_news = row.waiting_for_ask_news;
-    }
     for project in saved.projects.values_mut().filter_map(Value::as_object_mut) {
         for field in ["asking", "working"] {
             project.entry(field).or_insert_with(|| json!(0));

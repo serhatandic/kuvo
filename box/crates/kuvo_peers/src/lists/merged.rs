@@ -1,0 +1,359 @@
+//! The merged session list (`View::sidebar`) as one follower of it keeps it (#5346). It's made
+//! whole first, and again whenever more than this computer's own rows changed: another computer's
+//! copy or standing, a move, the roster, what's moving away. A change of this computer's rows alone
+//! is applied row by row, with what the other computers add kept from the last whole make, so a
+//! header written costs the same with 2,000 conversations as with 200. It always says what
+//! `View::sidebar` says.
+
+use std::sync::Arc;
+
+use super::*;
+use crate::setup_lists::Copy as ListCopy;
+
+type ArchivedGroup = GetKuvoSessionsListStatus200ArchivedGroupsItem;
+
+/// The merged list made whole, with what it was made from beside this computer's rows.
+pub(super) struct Made {
+    pub(super) line: SidebarLine,
+    pub(super) peers: PeerParts,
+    /// This computer's archived groups.
+    pub(super) local_archived: Vec<ArchivedGroup>,
+}
+
+/// What your other computers add to the merged list beside their rows, in the order it's added.
+#[derive(Default)]
+pub(super) struct PeerParts {
+    pub(super) projects: BTreeMap<String, ProjectFacts>,
+    pub(super) archived: Vec<ArchivedGroup>,
+    pub(super) needs: Vec<NeedsYou>,
+    pub(super) pull_reasons: BTreeMap<String, String>,
+}
+
+/// The merged list as one follower keeps it.
+#[derive(Default)]
+pub struct MergedList {
+    kept: Option<Kept>,
+    /// How many times it was made whole.
+    #[cfg(test)]
+    wholes: usize,
+}
+
+struct Kept {
+    made: Made,
+    /// The rows of `made.line` with an unread turn, and those that ask: the only ones that can be a
+    /// read target or wait on you.
+    unread: BTreeSet<String>,
+    asked: BTreeSet<String>,
+    from: MadeFrom,
+}
+
+/// What a whole make was made from, besides this computer's rows: while it's all the same, a
+/// change of those rows changes no other computer's part. (What your other computers announce
+/// counts only as it's read here: the moves they tell of, and how each stands. Their agents at
+/// work, told again and again, don't make the list whole again.)
+struct MadeFrom {
+    list: Option<LocalList>,
+    local: Computer,
+    roster: Arc<crate::directory::Roster>,
+    move_notices: Arc<crate::moves::Notices>,
+    ownership: Ownership,
+    copies: Vec<(ComputerKey, Arc<ListCopy<Lists>>)>,
+    /// The rows those copies list, by id (looked up once a copy is new, not on every change).
+    listed_elsewhere: BTreeSet<String>,
+    origins: Vec<(String, String, Standing, bool)>,
+    hints: Vec<(String, String, Millis)>,
+    excluded: BTreeSet<String>,
+    pending_computers: Vec<Computer>,
+}
+
+impl MadeFrom {
+    fn of(view: &View, now: Millis) -> Self {
+        let copies = copies(view);
+        let listed_elsewhere = copies.iter().flat_map(|(_, copy)| &copy.value.sessions).map(|row| row.id.clone()).collect();
+        Self {
+            list: view.local.list.clone(),
+            local: view.roster.local(),
+            roster: Arc::clone(&view.roster),
+            move_notices: Arc::clone(&view.move_notices),
+            ownership: view.local.ownership.clone(),
+            copies,
+            listed_elsewhere,
+            origins: origins(view, now),
+            hints: hints(view, now),
+            excluded: view.read_excluded(),
+            pending_computers: view.pending_lists(),
+        }
+    }
+
+    /// Whether everything but this computer's rows is as it was made from.
+    fn same_besides_rows(&self, view: &View, now: Millis) -> bool {
+        let list = view.local.list.as_ref();
+        Arc::ptr_eq(&self.roster, &view.roster)
+            && Arc::ptr_eq(&self.move_notices, &view.move_notices)
+            && self.list.as_ref().map(|list| &list.epoch) == list.map(|list| &list.epoch)
+            && self.local == view.roster.local()
+            && self.ownership == view.local.ownership
+            && {
+                let copies = copies(view);
+                copies.len() == self.copies.len()
+                    && copies.iter().zip(&self.copies).all(|((key, copy), (was, then))| key == was && Arc::ptr_eq(copy, then))
+            }
+            && self.origins == origins(view, now)
+            && self.hints == hints(view, now)
+            && self.excluded == view.read_excluded()
+            && self.pending_computers == view.pending_lists()
+    }
+}
+
+/// Your other computers' copies of their lists, in the roster's order.
+fn copies(view: &View) -> Vec<(ComputerKey, Arc<ListCopy<Lists>>)> {
+    view.roster
+        .members
+        .iter()
+        .filter_map(|peer| Some((peer.key, Arc::clone(view.lists.get(&peer.key)?))))
+        .collect()
+}
+
+/// How each of them stands now, as its rows say it.
+fn origins(view: &View, now: Millis) -> Vec<(String, String, Standing, bool)> {
+    view.list_origins(now)
+        .map(|(_, origin)| (origin.computer.id, origin.computer.name, origin.standing, origin.rental))
+        .collect()
+}
+
+/// The moves your other computers are still telling of (`View::move_address`).
+fn hints(view: &View, now: Millis) -> Vec<(String, String, Millis)> {
+    view.roster
+        .members
+        .iter()
+        .filter_map(|peer| view.announced.get(&kuvo_wire::keys::encode(&peer.key)))
+        .flat_map(|entry| &entry.moved)
+        .filter(|hint| now.saturating_sub(hint.at) < crate::moves::ROUTING_FOR)
+        .map(|hint| (hint.session.clone(), hint.key.clone(), hint.at))
+        .collect()
+}
+
+/// What a follower is told next.
+pub enum Next {
+    /// Nothing to list yet.
+    Unlisted,
+    /// The list is as it was.
+    Same,
+    /// The list, made whole (the first time).
+    Whole,
+    /// The sessions changed since (`gone`: those that left); the rest of the list whole.
+    Changed { sessions: BTreeMap<String, Facts>, gone: Vec<String> },
+}
+
+impl MergedList {
+    /// The list as it is now.
+    pub fn line(&self) -> Option<&SidebarLine> {
+        self.kept.as_ref().map(|kept| &kept.made.line)
+    }
+
+    /// The list now, from `view`: what changed since it was last read.
+    pub fn next(&mut self, view: &View, now: Millis) -> Next {
+        if let Some(kept) = &mut self.kept
+            && let Some(next) = kept.rows_alone(view, now)
+        {
+            return next;
+        }
+        #[cfg(test)]
+        {
+            self.wholes += 1;
+        }
+        let Some(made) = view.sidebar_made(now) else {
+            self.kept = None;
+            return Next::Unlisted;
+        };
+        let kept = Kept::new(made, MadeFrom::of(view, now));
+        let next = match self.kept.take() {
+            None => Next::Whole,
+            Some(before) => match sidebar_changes(&before.made.line, &kept.made.line) {
+                None => Next::Same,
+                Some(line) => Next::Changed { sessions: line.sessions, gone: line.gone.unwrap_or_default() },
+            },
+        };
+        self.kept = Some(kept);
+        next
+    }
+
+    /// The line for a follower that asked for only what changed: those sessions, every other field
+    /// whole.
+    pub fn changed_line(&self, sessions: BTreeMap<String, Facts>, gone: Vec<String>) -> Option<SidebarLine> {
+        let line = self.line()?;
+        Some(SidebarLine {
+            full: None,
+            sessions,
+            gone: (!gone.is_empty()).then_some(gone),
+            pending_computers: line.pending_computers.clone(),
+            at: line.at.clone(),
+            projects: line.projects.clone(),
+            project_order: line.project_order.clone(),
+            start_project: line.start_project.clone(),
+            archived_groups: line.archived_groups.clone(),
+            needs_you: line.needs_you.clone(),
+            pending: line.pending.clone(),
+            pull_reasons: line.pull_reasons.clone(),
+            unread_sessions: line.unread_sessions.clone(),
+        })
+    }
+
+    /// What waits on you (`View::waiting_counts`), from the list as it is now.
+    pub fn waiting_counts(&self, view: &View, now: Millis) -> Option<routes::get_kuvo_setup_waiting_counts::Status200> {
+        let kept = self.kept.as_ref()?;
+        let asked = kept.asked.iter().map(String::as_str).collect();
+        Some(view.waiting_counts_of(&kept.made.line, &asked, now))
+    }
+}
+
+impl Kept {
+    fn new(made: Made, from: MadeFrom) -> Self {
+        let rows = |keep: fn(&Facts) -> bool| -> BTreeSet<String> {
+            made.line.sessions.iter().filter(|(_, facts)| keep(facts)).map(|(id, _)| id.clone()).collect()
+        };
+        let (unread, asked) = (rows(|facts| facts.unread.is_some()), rows(|facts| facts.asked.is_some()));
+        Self { made, unread, asked, from }
+    }
+
+    /// The list after a change of this computer's rows alone, applied to it row by row; none
+    /// when more than those changed, or a row changed that another computer lists too (which of
+    /// them shows it is the whole make's to say).
+    fn rows_alone(&mut self, view: &View, now: Millis) -> Option<Next> {
+        let list = view.local.list.as_ref()?;
+        let before = self.from.list.as_ref()?;
+        if !self.from.same_besides_rows(view, now) || list.needs_you.is_none() {
+            return None;
+        }
+        let (changed, gone) = list.sessions.changed_since(&before.sessions, Arc::ptr_eq);
+        let elsewhere = &self.from.listed_elsewhere;
+        if changed.iter().map(|(id, _)| *id).chain(gone.iter().copied()).any(|id| elsewhere.contains(id)) {
+            return None;
+        }
+        let line = &mut self.made.line;
+        let mut sessions = BTreeMap::new();
+        let mut left = Vec::new();
+        let mut archived_touched = false;
+        for (id, row) in changed {
+            let mut facts = row.facts.clone();
+            facts.computer = Some(self.from.local.clone());
+            let was = line.sessions.get(id);
+            archived_touched |= facts.archived == Some(true) || was.is_some_and(|was| was.archived == Some(true));
+            if was == Some(&facts) {
+                continue;
+            }
+            for (set, on) in [(&mut self.unread, facts.unread.is_some()), (&mut self.asked, facts.asked.is_some())] {
+                if on { set.insert(id.clone()) } else { set.remove(id) };
+            }
+            line.sessions.insert(id.clone(), facts.clone());
+            sessions.insert(id.clone(), facts);
+        }
+        for id in gone {
+            if let Some(was) = line.sessions.remove(id) {
+                archived_touched |= was.archived == Some(true);
+                self.unread.remove(id);
+                self.asked.remove(id);
+                left.push(id.clone());
+            }
+        }
+        // (The rest of the list whole, as `View::sidebar` makes it, with the other computers'
+        // parts as they were.)
+        let local = &self.from.local;
+        let mut projects: BTreeMap<_, _> = list
+            .projects
+            .iter()
+            .map(|(id, facts)| {
+                let mut facts = facts.clone();
+                facts.computer = Some(local.clone());
+                (id.clone(), facts)
+            })
+            .collect();
+        let project_order = ordered_projects(&projects);
+        let names = |projects: &BTreeMap<String, ProjectFacts>| {
+            projects.iter().map(|(id, facts)| (id.clone(), facts.name.clone())).collect::<Vec<_>>()
+        };
+        let local_projects = |line: &SidebarLine| {
+            line.projects.iter().filter(|(_, facts)| facts.on.is_none()).map(|(id, facts)| (id.clone(), facts.name.clone())).collect::<Vec<_>>()
+        };
+        // (Archived groups name every archived row: made again only when one of those or a
+        // project's name changed, and otherwise kept as they were.)
+        let archived_groups = if archived_touched || names(&projects) != local_projects(line) {
+            let here: BTreeMap<String, Facts> = line
+                .sessions
+                .iter()
+                .filter(|(_, facts)| facts.on.is_none())
+                .map(|(id, facts)| (id.clone(), facts.clone()))
+                .collect();
+            self.made.local_archived = archived(&here, &projects);
+            let mut groups = self.made.local_archived.clone();
+            groups.extend(self.made.peers.archived.iter().cloned());
+            (groups != line.archived_groups).then_some(groups)
+        } else {
+            None
+        };
+        projects.extend(self.made.peers.projects.iter().map(|(id, facts)| (id.clone(), facts.clone())));
+        let mut needs: BTreeMap<_, _> = list
+            .needs_you
+            .iter()
+            .flatten()
+            .map(|row| (row.session.clone(), row.clone()))
+            .collect();
+        for need in &self.made.peers.needs {
+            needs.insert(need.session.clone(), need.clone());
+        }
+        let mut needs_you: Vec<_> = needs.into_values().collect();
+        let at = |id: &str| {
+            line.sessions.get(id).and_then(|facts| facts.asked.as_ref()).and_then(Number::as_f64).unwrap_or_default()
+        };
+        needs_you.sort_by(|a, b| at(&b.session).total_cmp(&at(&a.session)).then(a.session.cmp(&b.session)));
+        let excluded = &self.from.excluded;
+        let unread = kuvo_protocol::session_unread::targets(
+            self.unread.iter().filter_map(|id| Some((id.as_str(), unread_row(line.sessions.get(id)?)))),
+            |id| line.sessions.get(id).map(unread_row),
+            |id| line.sessions.get(id).is_some_and(|facts| facts.on.is_some() || !excluded.contains(id)),
+        );
+        let mut pull_reasons = BTreeMap::new();
+        if let Some(reason) = &list.pull_reason {
+            pull_reasons.insert(local.id.clone(), reason.clone());
+        }
+        pull_reasons.extend(self.made.peers.pull_reasons.iter().map(|(id, reason)| (id.clone(), reason.clone())));
+        let whole = SidebarLine {
+            unread_sessions: Some(unread.into_iter().map(|target| GetKuvoSessionsListStatus200UnreadSessionsItem {
+                session: target.session, root: target.root, project: target.project, unread: target.unread.into(),
+            }).collect()),
+            at: format!("{}.{}", list.epoch, list.seq),
+            full: Some(true),
+            gone: None,
+            sessions: BTreeMap::new(),
+            projects,
+            start_project: Some(project_order.first().cloned().map_or(Nullable::Null(Null), Nullable::Value)),
+            project_order: Some(project_order),
+            archived_groups: Vec::new(),
+            needs_you,
+            pending: list.pending.clone().filter(|pending| !pending.is_empty()),
+            pending_computers: Some(self.from.pending_computers.clone()),
+            pull_reasons: (!pull_reasons.is_empty()).then_some(pull_reasons),
+        };
+        let same = sessions.is_empty()
+            && left.is_empty()
+            && whole.unread_sessions == line.unread_sessions
+            && whole.at == line.at
+            && whole.projects == line.projects
+            && whole.project_order == line.project_order
+            && whole.start_project == line.start_project
+            && archived_groups.is_none()
+            && whole.needs_you == line.needs_you
+            && whole.pending == line.pending
+            && whole.pending_computers == line.pending_computers
+            && whole.pull_reasons == line.pull_reasons;
+        let rows = std::mem::take(&mut line.sessions);
+        let archived_groups = archived_groups.unwrap_or_else(|| std::mem::take(&mut line.archived_groups));
+        *line = SidebarLine { sessions: rows, archived_groups, ..whole };
+        self.from.list = Some(list.clone());
+        Some(if same { Next::Same } else { Next::Changed { sessions, gone: left } })
+    }
+}
+
+#[cfg(test)]
+#[path = "merged_tests.rs"]
+mod tests;

@@ -710,7 +710,9 @@ impl Resident {
                         let incoming = Arc::make_mut(&mut local);
                         incoming.ownership.frozen.clone_from(&self.view.local.ownership.frozen);
                         incoming.ownership.journal.clone_from(&self.view.local.ownership.journal);
-                        self.view.local_lists = local.publication().map(Arc::new);
+                        // (Only its rows changed since are made again, #5346.)
+                        let before = self.view.local_lists.as_deref().map(|lists| (self.view.local.as_ref(), lists));
+                        self.view.local_lists = local.publication_after(before).map(Arc::new);
                         self.view.local = local;
                         if let Some(publisher) = &mut publisher {
                             publisher.request(self.view.clone(), clock(), Refresh::None);

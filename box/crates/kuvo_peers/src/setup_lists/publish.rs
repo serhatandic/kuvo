@@ -453,8 +453,9 @@ async fn publish_round(
                 without_primary_facts.get_or_insert_with(|| {
                     let mut copy = lists.as_ref().clone();
                     copy.agent_signed_in = None;
-                    for row in &mut copy.sessions {
-                        row.has_run = None;
+                    // (Only the rows that say it are copied: the rest stay shared.)
+                    for row in copy.sessions.iter_mut().filter(|row| row.has_run.is_some()) {
+                        Arc::make_mut(row).has_run = None;
                     }
                     Arc::new(copy)
                 })
