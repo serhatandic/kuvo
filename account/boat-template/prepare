@@ -1,0 +1,27 @@
+#!/bin/sh
+# Runs as root before Kuvo starts. At first start boat writes the rental's settings (its id, the
+# broker and a one-time claim) to /tmp, which a stop doesn't keep: move them where they last,
+# readable only by the user Kuvo runs as. Waits up to ten minutes for them, then fails (systemd
+# tries again).
+set -eu
+dir=/var/lib/kuvo-rental
+saved="$dir/rental.env"
+given=/tmp/kuvo-rental.env
+install -d -m 0700 -o user "$dir"
+waited=0
+while :; do
+	[ -s "$saved" ] && exit 0
+	# Only a plain file boat wrote, never a link someone left there.
+	if [ -f "$given" ] && [ ! -L "$given" ] && [ -s "$given" ]; then
+		install -m 0600 -o user "$given" "$saved.new"
+		mv -f "$saved.new" "$saved"
+		rm -f "$given"
+		exit 0
+	fi
+	if [ "$waited" -ge 600 ]; then
+		echo "No rental settings at $given yet." >&2
+		exit 1
+	fi
+	sleep 2
+	waited=$((waited + 2))
+done

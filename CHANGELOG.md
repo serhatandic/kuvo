@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A rented computer you're given (not bought) is rented from Plans like a bought one, without a checkout: Plans shows its plan on sale to you, and the rented computer joins your setup by itself.
 - In a conversation's composer, ↑ and ↓ step through the messages you sent before, like a terminal's history: ↑ from an empty composer or the first line goes back, ↓ from the last line goes forward, and past the newest (or with Esc) what you were writing comes back. Messages still on their way or waiting in the queue come first. A message brought back has its pictures, files and the agents it named with & where they still exist; sent, it goes as a new message, and what you were writing comes back after it.
 - A command you stop while it runs keeps the output it showed, folded to its last lines like a finished one's, with "stopped" on its row, instead of only "Stopped." The same for every coding agent that shows a command's output as it runs (Claude Code shows it only once it's done).
 - A computer with many projects, wake-ups and Work Queue items does less work in the background: a changed file is checked only against the folders it is in, wake-ups stop looking at every file again when nothing changed, the waiting count reuses what the Work Queue already read, and mail from your other computers no longer re-reads saved files each time. A computer whose Work Queue items moved to the main computer no longer counts them as waiting there too.

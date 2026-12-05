@@ -1,0 +1,29 @@
+# A rented computer's Kuvo, supervised by systemd so every process it starts stays in this
+# service's cgroup (the idle check counts them). Installed and enabled by the template build
+# (account/boat-template/build.mjs); nothing in it is the computer's own until first start.
+[Unit]
+Description=Kuvo on this rented computer
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=user
+WorkingDirectory=/home/user
+Environment=HOME=/home/user
+Environment=KUVO_HOME=/home/user/.kuvo-code
+#CONFINED#
+# First start: keep the rental's settings boat wrote to /tmp (as root, into /var/lib/kuvo-rental).
+ExecStartPre=+/opt/kuvo-rental/prepare
+# Install Kuvo from the verified release in the template, then join the owner's setup with the
+# one-time claim (it waits until the owner's main computer has sent the invitation).
+ExecStartPre=/opt/kuvo-rental/run install
+# The keeper, in the foreground: it restarts the box and switches it to new releases.
+ExecStart=/opt/kuvo-rental/run keep
+Restart=always
+RestartSec=10
+TimeoutStartSec=infinity
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

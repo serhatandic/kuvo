@@ -37,6 +37,8 @@ const STATUS = {
   rental_not_stopped: 409,
   same_plan: 409,
   no_billing_account: 409,
+  /** A sandbox the admin granted: there's no payment to cancel or change. */
+  granted_plan: 409,
 } as const;
 
 export type ErrorCode = keyof typeof STATUS;

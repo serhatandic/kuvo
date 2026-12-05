@@ -1,0 +1,4 @@
+{ "ok": true, "type": "sandbox.stopping", "id": "bx_23456789", "status": "archiving", "sandbox": {},
+  "operation": { "id": "stop_0123456789abcdef", "status": "pending", "requestedAt": "2026-12-05T10:00:00.000Z",
+    "lastAttemptAt": null, "error": null, "endedAt": null, "forced": false },
+  "statusUrl": "/api/v1/sandboxes/bx_23456789/stops/stop_0123456789abcdef" }
