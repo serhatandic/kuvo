@@ -403,9 +403,8 @@ fn portable_queues(
             }
         }
     }
-    if !shards.is_empty() {
-        return Err(Error::Message("Work Queue items have no owner file"));
-    }
+    // What's left has no owner file: an older handoff's leftover (#5562), which the
+    // Work Queue reads as belonging to no queue and sets aside. It isn't backed up.
     Ok(())
 }
 
