@@ -107,12 +107,10 @@ pub struct WorkBars {
     tasks: Vec<Task<()>>,
 }
 
-/// What the card folds or opens, as the user left it: a section, or all of its sessions at work
-/// shown rather than the first few.
+/// What the card folds, as the user left it: a section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Fold {
     Section(Section),
-    AllSessions,
 }
 
 /// Each conversation's folds, by its session's id: only a click changes them, never sessions
@@ -745,14 +743,14 @@ pub(crate) fn session_mark(provider: &str) -> Option<(&'static str, &'static str
     Some((service, path, color))
 }
 
-/// The Sessions section's words from the box's counts ("3 working · 1 waiting for you"). The box
-/// should send them (#5293); until then, written here and only here.
-fn sessions_label(working: usize, asking: usize) -> String {
-    match (working, asking) {
-        (0, n) => format!("{n} waiting for you"),
-        (n, 0) => format!("{n} working"),
-        (n, m) => format!("{n} working · {m} waiting for you"),
-    }
+/// A heading's words from the box's counts, what waits on you first: ("1 waiting for you",
+/// " · 3 working"), "1 waiting" in a narrow card. The working words give way as room runs out, the
+/// waiting ones never do (#5314). The box should send them (#5293); until then, written here and
+/// only here.
+fn counts_words(working: usize, asking: usize, roomy: bool) -> (Option<String>, Option<String>) {
+    let waiting = (asking > 0).then(|| if roomy { format!("{asking} waiting for you") } else { format!("{asking} waiting") });
+    let working = (working > 0).then(|| if asking > 0 { format!(" · {working} working") } else { format!("{working} working") });
+    (waiting, working)
 }
 
 impl Focusable for WorkBars {
@@ -845,12 +843,46 @@ enum FinishedFilter {
 enum Drilldown {
     Outputs(OutputKind),
     FinishedSessions,
+    /// All of a section's rows, a few of which the card shows ("Show all 216").
+    All(Listed),
+}
+
+/// A section the card shows a few rows of, and all of them in a list of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Listed {
+    Sessions,
+    SideChats,
+    Processes,
+}
+
+impl Listed {
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Sessions => "sessions",
+            Self::SideChats => "side-chats",
+            Self::Processes => "processes",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Sessions => "Sessions",
+            Self::SideChats => "Side chats",
+            Self::Processes => "Processes",
+        }
+    }
 }
 
 /// The Activity column's width beside the chat, as it opens, and the narrowest it gives way to
-/// before the chat goes under its own narrowest.
+/// before the chat goes under its own narrowest (the room it's given as the sidebar and the side
+/// panel are fitted).
 pub const COLUMN_WIDTH: Pixels = px(340.);
 pub const COLUMN_NARROWEST: Pixels = px(280.);
+/// The narrowest it ever is: at the smallest window (720 px), beside the rail and a bot's strip,
+/// the chat still has its narrowest (360 px) rather than the column its own (#5314).
+pub const COLUMN_SMALLEST: Pixels = px(248.);
+/// Narrower than this, the card's headings say "2 waiting" for "2 waiting for you".
+const CARD_ROOMY: Pixels = px(300.);
 
 /// The Activity column, `width` wide right of the chat: the window's own background with the card
 /// floating at its top, as tall as what it holds (scrolling within past the column's height). No
@@ -915,6 +947,12 @@ impl ActivityCard {
         cx.notify();
     }
 
+    /// All of its sessions at work, or its commands, in a list of their own.
+    pub fn list_all(&mut self, processes: bool, cx: &mut Context<Self>) {
+        self.drilldown = Some(Drilldown::All(if processes { Listed::Processes } else { Listed::Sessions }));
+        cx.notify();
+    }
+
     /// Its outputs of one kind, all of them.
     pub fn show_outputs(&mut self, kind: OutputKind, window: &mut Window, cx: &mut Context<Self>) {
         let (client, live) = (self.client.clone(), self.live);
@@ -925,8 +963,8 @@ impl ActivityCard {
 /// The most pictures Outputs' row holds: as many [`TILE`]s, [`space::S1_5`] apart, as fit the
 /// widest card ([`COLUMN_WIDTH`] less its padding: 286 px) …
 const STRIP_IMAGES: usize = 4;
-/// … and as fit the narrowest ([`COLUMN_NARROWEST`]: 226 px).
-const STRIP_FITS_NARROWEST: usize = 3;
+/// … and as fit the smallest ([`COLUMN_SMALLEST`]: 194 px).
+const STRIP_FITS_NARROWEST: usize = 2;
 /// The most pictures the Pictures section shows before how many more.
 const PICTURES_SHOWN: usize = 8;
 /// A picture's or an image output's small tile, as D1 draws them.
@@ -935,7 +973,10 @@ const TILE: (f32, f32) = (64., 44.);
 const SUBAGENT_MARKS: usize = 4;
 const GRID_THUMB_LIMIT: usize = 24;
 const RECENT_FILES: usize = 3;
-const INLINE_ACTIVE_SESSIONS: usize = 5;
+/// The most rows a section shows before "Show all" (Sessions, Side chats, Processes).
+const INLINE_ROWS: usize = 5;
+/// A row's height in the card and in its lists.
+const ROW_HEIGHT: Pixels = px(30.);
 const FINISHED_PAGE_SIZE: usize = 20;
 
 enum Preview {
@@ -967,6 +1008,8 @@ pub struct ActivityCard {
     /// How wide the Outputs row of pictures was drawn, as many tiles as it holds say how many more
     /// there are (drawn again once it's measured).
     strip_width: std::rc::Rc<std::cell::Cell<Pixels>>,
+    /// How wide the card was drawn, as its headings' words fit it.
+    card_width: std::rc::Rc<std::cell::Cell<Pixels>>,
     reading_thumbs: Vec<Task<()>>,
     preview: Option<(String, Preview)>,
     reading: Option<Task<()>>,
@@ -1157,6 +1200,7 @@ impl ActivityCard {
             thumbnails: HashMap::new(),
             thumb_requests: Vec::new(),
             strip_width: Default::default(),
+            card_width: Default::default(),
             reading_thumbs: Vec::new(),
             preview: None,
             reading: None,
@@ -1230,21 +1274,84 @@ impl ActivityCard {
     /// The conversation's side chats, the latest first as its box lists them, each opening its tab
     /// in the side panel (as Codex's: a chat bubble and its title; "Answering…" while it is).
     fn side_chats(&self, bars: &WorkBars, cx: &Context<Self>) -> Option<AnyElement> {
-        let threads = self.side.as_ref().filter(|side| !side.threads.is_empty())?;
+        let threads = &self.side.as_ref().filter(|side| !side.threads.is_empty())?.threads;
         let c = cx.theme().colors.clone();
-        let rows = threads.threads.iter().map(|thread| {
-            let id = thread.id.clone();
-            let mut row = TextRow::truncated(format!("activity-side-chat-{id}"), thread.title.clone())
-                .debug_selector(format!("activity-side-chat-{id}"))
-                .leading(slot(Icon::new(IconName::Message).size(IconSize::Nav).color(c.icon)));
-            if thread.answering {
-                row = row.trailing(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("Answering…"));
-            }
-            popover_row(row, cx).on_click(cx.listener(move |this, _, window, cx| {
-                this.open_in_panel(crate::panel::Arrival::SideChat(id.clone()), window, cx);
-            })).into_any_element()
-        }).collect();
-        Some(self.section(bars, Section::SideChats, None, None, rows, cx))
+        let mut rows: Vec<AnyElement> = threads.iter().take(INLINE_ROWS).map(|thread| self.side_chat_row(thread, cx)).collect();
+        rows.extend(self.show_all_row(Listed::SideChats, threads.len(), cx));
+        let count = div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(threads.len().to_string()).into_any_element();
+        Some(self.section(bars, Section::SideChats, Some(count), None, rows, cx))
+    }
+
+    /// A side chat's row, opening its tab in the side panel.
+    fn side_chat_row(&self, thread: &kuvo_box::side_chats::SideThread, cx: &Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let id = thread.id.clone();
+        let mut row = TextRow::truncated(format!("activity-side-chat-{id}"), thread.title.clone())
+            .debug_selector(format!("activity-side-chat-{id}"))
+            .leading(slot(Icon::new(IconName::Message).size(IconSize::Nav).color(c.icon)));
+        if thread.answering {
+            row = row.trailing(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("Answering…"));
+        }
+        popover_row(row, cx).on_click(cx.listener(move |this, _, window, cx| {
+            this.open_in_panel(crate::panel::Arrival::SideChat(id.clone()), window, cx);
+        })).into_any_element()
+    }
+
+    /// "Show all 216" under a section's first few rows, opening all of them in a list of their
+    /// own; none where it shows them all.
+    fn show_all_row(&self, listed: Listed, count: usize, cx: &Context<Self>) -> Option<AnyElement> {
+        if count <= INLINE_ROWS {
+            return None;
+        }
+        let c = cx.theme().colors.clone();
+        let hover = c.hover;
+        let selector = format!("activity-show-all-{}", listed.slug());
+        Some(div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .flex_none()
+            .h(ROW_HEIGHT)
+            .px(space::S2)
+            .rounded(radius::NAV)
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .focus_visible(move |d| d.bg(hover).border_1().border_color(c.accent))
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_ui(TypeSize::Small)
+            .text_color(c.text_faint)
+            .child(format!("Show all {count}"))
+            .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint))
+            .on_click(cx.listener(move |this, _, window, cx| this.show_all(listed, window, cx)))
+            .into_any_element())
+    }
+
+    fn show_all(&mut self, listed: Listed, window: &mut Window, cx: &mut Context<Self>) {
+        self.drilldown = Some(Drilldown::All(listed));
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Whether its headings have room for their longer words, as wide as it was last drawn.
+    fn roomy(&self) -> bool {
+        let width = self.card_width.get();
+        width <= px(0.) || width >= CARD_ROOMY
+    }
+
+    /// A heading's counts, what waits on you first in the attention colour; the working count
+    /// gives way as room runs out, never the waiting one.
+    fn counts_meta(&self, selector: &str, working: usize, asking: usize, cx: &Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let (waiting, working) = counts_words(working, asking, self.roomy());
+        let words = format!("{}{}", waiting.as_deref().unwrap_or(""), working.as_deref().unwrap_or(""));
+        let (all, waiting_selector, working_selector) = (format!("{selector}-{words}"), format!("{selector}-waiting"), format!("{selector}-working"));
+        div().debug_selector(move || all).w_full().min_w_0().flex().overflow_hidden()
+            .text_ui(TypeSize::Caption).text_color(c.text_faint)
+            .children(waiting.map(|words| div().debug_selector(move || waiting_selector).flex_none().text_color(c.warning_text).child(words)))
+            .children(working.map(|words| div().debug_selector(move || working_selector).min_w_0().truncate().child(words)))
+            .into_any_element()
     }
 
     /// Its subagents in one row, as Codex's: their marks and how many work, wait on you and are
@@ -1273,17 +1380,16 @@ impl ActivityCard {
         // Each mark once, in the order they're listed (the newest at work first).
         let mut seen = HashSet::new();
         let marks: Vec<Option<String>> = marks.into_iter().filter(|mark| seen.insert(mark.clone())).take(SUBAGENT_MARKS).collect();
-        let mut words = Vec::new();
-        if working > 0 { words.push(format!("{working} working")); }
-        let attention = (asking > 0).then(|| {
-            let start = words.iter().map(|word: &String| word.len() + 3).sum::<usize>();
-            let word = format!("{asking} waiting for you");
-            let range = start..start + word.len();
-            words.push(word);
-            range
-        });
-        if done > 0 { words.push(format!("{done} done")); }
-        let label = words.join(" · ");
+        // (What works and waits is said in its heading; its row says how many are done, or, with
+        // none done yet, the same words.)
+        let (waiting_words, working_words) = counts_words(working, asking, self.roomy());
+        let (label, attention) = if done > 0 {
+            (format!("{done} done"), None)
+        } else {
+            let waiting_words = waiting_words.unwrap_or_default();
+            let attention = (!waiting_words.is_empty()).then(|| 0..waiting_words.len());
+            (format!("{waiting_words}{}", working_words.unwrap_or_default()), attention)
+        };
         let icons = div().flex().flex_none().items_center().gap(px(2.)).children(marks.into_iter().map(|mark| {
             let (selector, face) = match mark.as_deref().and_then(session_mark) {
                 Some((service, path, color)) => (format!("activity-subagents-mark-{service}"), Mark::new(path).size(px(14.)).color(color.unwrap_or(c.text)).into_any_element()),
@@ -1319,7 +1425,7 @@ impl ActivityCard {
                 this.open_in_panel(crate::panel::Arrival::Subagents(None), window, cx);
             }))
             .into_any_element();
-        let meta = (working > 0).then(|| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(format!("{working} working")).into_any_element());
+        let meta = (working + asking > 0).then(|| self.counts_meta("activity-subagents-words", working, asking, cx));
         Some(self.section(bars, Section::Subagents, meta, None, vec![row], cx))
     }
 
@@ -1768,9 +1874,6 @@ impl ActivityCard {
         let hidden_data = hidden_files.iter().filter(|a| output_kind(a) == OutputKind::Data).count();
         let hidden_code = hidden_files.iter().filter(|a| output_kind(a) == OutputKind::Code).count();
         let has_hidden_files = hidden_docs + hidden_data + hidden_code > 0;
-        // ("View all" only where there's more than the card shows: more pictures than the
-        // narrowest card's row holds, more files, or another page.)
-        let can_see_all = images.len() > STRIP_FITS_NARROWEST || has_hidden_files || has_next;
 
         // (How many there are in all, as the box counts them: never the page read, which stops at a
         // page's size; none where the box doesn't say.)
@@ -1783,6 +1886,9 @@ impl ActivityCard {
         let gap = space::S1_5;
         let fits = if width > px(0.) { (((width + gap) / (px(TILE.0) + gap)).floor() as usize).clamp(1, STRIP_IMAGES) } else { STRIP_FITS_NARROWEST };
         let visible_images: Vec<&Artifact> = images.iter().take(fits).copied().collect();
+        // ("View all" only where there's more than the card shows: more pictures than its row
+        // holds, more files, or another page.)
+        let can_see_all = images.len() > fits || has_hidden_files || has_next;
         // How many pictures there are past the row's: the box's count of all of them less those shown,
         // said on the last; no number where the box doesn't count them.
         let picture_total = self.output_pictures.as_ref().and_then(|page| page.image_total.or(page.total)).or_else(|| self.outputs.as_ref().and_then(|page| page.image_total));
@@ -1793,6 +1899,8 @@ impl ActivityCard {
             div()
                 .debug_selector(|| "activity-media-strip".into())
                 .relative()
+                // (As wide as the card, never its tiles: it says how many fit.)
+                .min_w_0()
                 .mx(space::S2)
                 .mt(space::S1)
                 .mb(space::S1_5)
@@ -1804,9 +1912,10 @@ impl ActivityCard {
                 .child(gpui::canvas(
                     {
                         let measured = measured.clone();
-                        move |bounds, window, _| {
+                        move |bounds, window, cx| {
+                            // (Drawn again once this frame's drawn: a refresh while it's drawn does nothing.)
                             if measured.replace(bounds.size.width) != bounds.size.width {
-                                window.refresh();
+                                window.defer(cx, |window, _| window.refresh());
                             }
                         }
                     },
@@ -1858,14 +1967,30 @@ impl ActivityCard {
             *first = first.replacen(' ', " more ", 1);
         }
         let view_all = can_see_all.then(|| {
-            let mut row = TextRow::truncated("activity-see-all-outputs", "View all")
-                .debug_selector("activity-see-all-outputs")
+            // ("View all" whole; what else there is at the row's end, giving way in a narrow card.)
+            let hover = c.hover;
+            div()
+                .id("activity-see-all-outputs")
+                .debug_selector(|| "activity-see-all-outputs".into())
+                .w_full()
+                .min_w_0()
+                .flex_none()
+                .h(ROW_HEIGHT)
+                .px(space::S2)
+                .flex()
+                .items_center()
+                .gap(space::S2)
+                .overflow_hidden()
+                .rounded(radius::NAV)
+                .tab_index(0)
+                .cursor_pointer()
+                .hover(move |d| d.bg(hover))
+                .focus_visible(move |d| d.bg(hover).border_1().border_color(c.accent))
+                .text_ui(TypeSize::Small)
                 .text_color(c.text_faint)
-                .leading(slot(Icon::new(IconName::List).size(IconSize::Nav).color(c.text_faint)));
-            if !rest.is_empty() {
-                row = row.trailing(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(rest.join(" · ")));
-            }
-            popover_row(row, cx)
+                .child(slot(Icon::new(IconName::List).size(IconSize::Nav).color(c.text_faint)))
+                .child(div().flex_none().child("View all"))
+                .children((!rest.is_empty()).then(|| div().flex_1().min_w_0().truncate().text_right().text_ui(TypeSize::Caption).child(rest.join(" · "))))
                 .on_click(cx.listener(|this, _, window, cx| this.show_outputs_kind(OutputKind::All, window, cx)))
                 .into_any_element()
         });
@@ -1903,13 +2028,16 @@ impl ActivityCard {
             .id(SharedString::from(fold_id))
             .debug_selector(move || fold_selector)
             .group(group.clone())
+            .relative()
             .flex_1()
             .min_w_0()
             .h(px(24.))
             .flex()
             .items_center()
             .gap(space::S1_5)
-            .px(space::S2)
+            .pl(space::S2)
+            // (Room for its chevron at its end, so it covers no words.)
+            .pr(px(18.))
             .rounded(radius::NAV)
             .tab_index(0)
             .cursor_pointer()
@@ -1918,8 +2046,10 @@ impl ActivityCard {
             .tooltip(move |_, cx| Tooltip::new(if collapsed { format!("Show {title}") } else { format!("Hide {title}") }).build(cx))
             .child(div().debug_selector(move || format!("activity-{key}-title-{title}")).flex_none().text_ui(TypeSize::Small).text_color(c.text_muted).child(title))
             .children(meta.map(|meta| div().min_w_0().truncate().child(meta)))
+            // (Over the heading's end, taking none of its room: its words have all of it.)
             .child(
-                div().flex_none().invisible().group_hover(group, |d| d.visible()).when(collapsed, |d| d.visible()).child(
+                div().absolute().top_0().bottom_0().right(px(4.)).flex().items_center()
+                    .invisible().group_hover(group, |d| d.visible()).when(collapsed, |d| d.visible()).child(
                     Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
                         .size(IconSize::XSmall)
                         .color(c.text_faint),
@@ -2406,15 +2536,9 @@ impl ActivityCard {
         let working = sessions.len() - asking;
         let can_stop = bars.bot.is_some() && bars.work_fresh && !sessions.is_empty();
 
-        // ("3 working · 1 waiting for you", said once here and on no row: what waits on you in the
-        // attention colour, and its row an attention dot.)
-        let meta = (!sessions.is_empty()).then(|| {
-            let words = sessions_label(working, asking);
-            let attention = (asking > 0).then(|| words.find(" waiting").map(|end| words[..end].rfind(' ').map_or(0, |at| at + 1)..words.len())).flatten();
-            let selector = format!("activity-sessions-words-{words}");
-            div().debug_selector(move || selector).text_ui(TypeSize::Caption).text_color(c.text_faint)
-                .child(kuvo_ui::small::status_words(words, attention, cx)).into_any_element()
-        });
+        // ("1 waiting for you · 3 working", said once here and on no row: what waits on you first,
+        // in the attention colour, and its row an attention dot.)
+        let meta = (!sessions.is_empty()).then(|| self.counts_meta("activity-sessions-words", working, asking, cx));
         let stop_all = can_stop.then(|| {
             Button::new("activity-stop-all", "Stop All")
                 .ghost()
@@ -2426,10 +2550,6 @@ impl ActivityCard {
                 }))
                 .into_any_element()
         });
-
-        let all_active = bars.is_folded(Fold::AllSessions, cx);
-        let visible_active = if all_active { sessions.len() } else { sessions.len().min(INLINE_ACTIVE_SESSIONS) };
-        let hidden_active = sessions.len().saturating_sub(visible_active);
 
         let finished_disclosure = (!recent.is_empty()).then(|| {
             let count = recent.len();
@@ -2483,70 +2603,111 @@ impl ActivityCard {
                 .into_any_element()
         });
 
-        let mut body: Vec<AnyElement> = sessions.iter().take(visible_active).map(|session| self.session_row(bars, session, true, cx)).collect();
-        if hidden_active > 0 || (all_active && sessions.len() > INLINE_ACTIVE_SESSIONS) {
-            let toggle_label = if all_active {
-                "Show fewer".to_owned()
-            } else {
-                format!("Show all {}", sessions.len())
-            };
-            let hover = c.hover;
-            body.push(
-                div()
-                    .id("activity-toggle-sessions")
-                    .debug_selector(|| "activity-toggle-sessions".into())
-                    .h(px(30.))
-                    .px(space::S2)
-                    .rounded(radius::NAV)
-                    .tab_index(0)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_ui(TypeSize::Small)
-                    .text_color(c.text_faint)
-                    .child(toggle_label)
-                    .child(Icon::new(if all_active { IconName::ChevronUp } else { IconName::ChevronDown }).size(IconSize::XSmall).color(c.text_faint))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.activity.update(cx, |bars, cx| bars.fold(Fold::AllSessions, cx)).ok();
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
+        let mut body: Vec<AnyElement> = sessions.iter().take(INLINE_ROWS).map(|session| self.session_row(bars, session, true, cx)).collect();
+        body.extend(self.show_all_row(Listed::Sessions, sessions.len(), cx));
         body.extend(finished_disclosure);
         Some(self.section(bars, Section::Sessions, meta, stop_all, body, cx))
     }
 
+    /// What its agent runs now, in the foreground or left running (the box lists both): how many
+    /// in its heading, the first few, and all of them behind "Show all".
     fn processes(&self, bars: &WorkBars, cx: &Context<Self>) -> Option<AnyElement> {
-        if bars.background.commands.is_empty() { return None; }
+        let commands = &bars.background.commands;
+        if commands.is_empty() { return None; }
         let c = cx.theme().colors.clone();
         let now = bars.now.unwrap_or_else(crate::time::now_ms);
-        let running_count = bars.background.commands.len();
-        let meta = div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(format!("{running_count} running")).into_any_element();
-        let rows = bars.background.commands.iter().map(|command| {
-                    let id = command.id.clone();
-                    let uptime = format_uptime(command.started, now);
-                    let mut row = TextRow::truncated(
-                        format!("activity-process-{id}"),
-                        command.command.lines().next().unwrap_or("").to_owned(),
-                    )
-                    .debug_selector(format!("activity-process-{id}"))
-                    .mono(true)
-                    .leading(slot(Icon::new(IconName::Terminal).size(IconSize::Nav).color(c.icon)));
-                    if let Some(uptime) = uptime {
-                        row = row.trailing(div().text_mono(TypeSize::Caption).text_color(c.text_faint).child(uptime));
-                    }
-                    // Its output, as it prints, in its own tab in the side panel.
-                    let (session, opened) = (bars.session.clone(), command.clone());
-                    popover_row(row, cx).on_click(cx.listener(move |this, _, window, cx| {
-                        let arrival = crate::panel::Arrival::Process { session: session.clone(), command: opened.clone() };
-                        this.open_in_panel(arrival, window, cx);
-                    })).into_any_element()
-                }).collect();
-        // (What its agent runs now, in the foreground or left running: the box lists both.)
+        let count = commands.len();
+        let meta = div().debug_selector(move || format!("activity-processes-count-{count}")).text_ui(TypeSize::Caption).text_color(c.text_faint).child(format!("{count} running")).into_any_element();
+        let mut rows: Vec<AnyElement> = commands.iter().take(INLINE_ROWS).map(|command| self.process_row(bars, command, now, cx)).collect();
+        rows.extend(self.show_all_row(Listed::Processes, count, cx));
         Some(self.section(bars, Section::Processes, Some(meta), None, rows, cx))
+    }
+
+    /// A command's row, its middle giving way (its end tells it from the others), opening its
+    /// output as it prints in its own tab in the side panel.
+    fn process_row(&self, bars: &WorkBars, command: &kuvo_box::background::Command, now: f64, cx: &Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let id = command.id.clone();
+        let line = command.command.lines().next().unwrap_or("").to_owned();
+        let mut row = TextRow::truncated(format!("activity-process-{id}"), line.clone())
+            .debug_selector(format!("activity-process-{id}"))
+            .mono(true)
+            .body(command_words(&line))
+            .leading(slot(Icon::new(IconName::Terminal).size(IconSize::Nav).color(c.icon)));
+        if let Some(uptime) = format_uptime(command.started, now) {
+            row = row.trailing(div().text_mono(TypeSize::Caption).text_color(c.text_faint).child(uptime));
+        }
+        let (session, opened) = (bars.session.clone(), command.clone());
+        popover_row(row, cx).on_click(cx.listener(move |this, _, window, cx| {
+            let arrival = crate::panel::Arrival::Process { session: session.clone(), command: opened.clone() };
+            this.open_in_panel(arrival, window, cx);
+        })).into_any_element()
+    }
+
+    /// How many rows `listed` has (none: the card shows its sections again).
+    fn listed_count(&self, listed: Listed, bars: &WorkBars) -> usize {
+        match listed {
+            Listed::Sessions => bars.active_rows.len(),
+            Listed::SideChats => self.side.as_ref().map_or(0, |side| side.threads.len()),
+            Listed::Processes => bars.background.commands.len(),
+        }
+    }
+
+    /// All of a section's rows in a list of their own, drawn as they scroll into view: back, its
+    /// title and how many.
+    fn all_view(&self, listed: Listed, bars: &WorkBars, cx: &Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let count = self.listed_count(listed, bars);
+        let rows = gpui::uniform_list(SharedString::from(format!("activity-all-{}-list", listed.slug())), count, cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+            let Some(bars) = this.activity.upgrade() else { return Vec::new() };
+            let bars = bars.read(cx);
+            match listed {
+                Listed::Sessions => bars.active_rows.get(range).unwrap_or(&[]).iter().map(|row| this.session_row(bars, row, true, cx)).collect(),
+                Listed::SideChats => this.side.as_ref().and_then(|side| side.threads.get(range)).unwrap_or(&[]).iter().map(|thread| this.side_chat_row(thread, cx)).collect(),
+                Listed::Processes => {
+                    let now = bars.now.unwrap_or_else(crate::time::now_ms);
+                    bars.background.commands.get(range).unwrap_or(&[]).iter().map(|command| this.process_row(bars, command, now, cx)).collect()
+                }
+            }
+        }))
+            .debug_selector(|| "activity-all-list".into())
+            .w_full()
+            .min_h_0()
+            // (As tall as its rows, the card giving way to the column's height: it scrolls within.)
+            .h(ROW_HEIGHT * count as f32)
+            .flex_shrink(1.);
+        let selector = format!("activity-all-{}", listed.slug());
+        div()
+            .debug_selector(move || selector)
+            .w_full()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .flex_shrink(1.)
+            .gap(space::S2)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(space::S2)
+                    .px(space::S1)
+                    .child(
+                        Button::icon_only("activity-all-back", IconName::ChevronLeft, "Back to Activity")
+                            .ghost()
+                            .size(ButtonSize::Small)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.drilldown = None;
+                                window.focus(&this.focus, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(listed.title()))
+                    .child(div().debug_selector(move || format!("activity-all-count-{count}")).text_ui(TypeSize::Caption).text_color(c.text_faint).child(count.to_string())),
+            )
+            .child(div().flex().flex_col().min_h_0().flex_shrink(1.).border_t_1().border_color(c.border_strong).pt(space::S1_5).child(rows))
+            .into_any_element()
     }
 
     fn preview(&self, name: &str, preview: &Preview, cx: &Context<Self>) -> AnyElement {
@@ -2583,10 +2744,11 @@ impl ActivityCard {
             self.preview(name, preview, cx)
         } else if self.customizing {
             self.customize_view(cx)
-        } else if let Some(drilldown) = self.drilldown {
+        } else if let Some(drilldown) = self.drilldown.filter(|drilldown| !matches!(drilldown, Drilldown::All(listed) if self.listed_count(*listed, bars) == 0)) {
             match drilldown {
                 Drilldown::Outputs(kind) => self.all_outputs_view(kind, cx),
                 Drilldown::FinishedSessions => self.finished_sessions_view(bars, cx),
+                Drilldown::All(listed) => self.all_view(listed, bars, cx),
             }
         } else if !self.loaded(bars, cx) {
             // Nothing drawn until every section has what its box said, so none jumps as it arrives.
@@ -2791,6 +2953,9 @@ impl Render for ActivityCard {
         let c = cx.theme().colors.clone();
         let content = self.content(bars, cx);
         let shadow = cx.theme().elevated_shadow();
+        // (A list of all of a section's rows scrolls within; the card gives way to the column.)
+        let listing = matches!(self.drilldown, Some(Drilldown::All(listed)) if self.listed_count(listed, bars) > 0) && self.preview.is_none() && !self.customizing;
+        let measured = self.card_width.clone();
         // (One floating card at the top of its column, as tall as what it holds and scrolling
         // within past the column's height; nothing closes it but its button.)
         div()
@@ -2817,6 +2982,17 @@ impl Render for ActivityCard {
             .shadow(shadow)
             .text_ui(TypeSize::Small)
             .text_color(c.text)
+            .when(listing, |d| d.flex().flex_col())
+            // (How wide it's drawn: its headings' words for its width, drawn again as it changes.)
+            .child(gpui::canvas(
+                move |bounds, window, cx| {
+                    // (Drawn again once this frame's drawn: a refresh while it's drawn does nothing.)
+                    if measured.replace(bounds.size.width) != bounds.size.width {
+                        window.defer(cx, |window, _| window.refresh());
+                    }
+                },
+                |_, _, _, _| {},
+            ).absolute().size_full())
             .child(content)
             .into_any_element()
     }
@@ -2906,6 +3082,16 @@ fn unlit_row(row: TextRow, cx: &App) -> gpui::Stateful<gpui::Div> {
         .tab_index(0)
         .cursor_pointer()
         .focus_visible(|d| d.bg(c.hover).border_1().border_color(c.accent))
+}
+
+/// A command cut in its middle: its program whole, then as much of its end as fits ("npx
+/// …features/signup/**/*.test.tsx"), where commands left running tell themselves apart.
+fn command_words(line: &str) -> gpui::Div {
+    let line = line.trim();
+    let (program, rest) = line.split_once(' ').map_or((line, ""), |(program, rest)| (program, rest));
+    div().w_full().min_w_0().flex().overflow_hidden().whitespace_nowrap()
+        .child(div().flex_none().child(program.to_owned()))
+        .children((!rest.is_empty()).then(|| div().min_w_0().overflow_hidden().text_ellipsis_start().child(format!(" {rest}"))))
 }
 
 /// A picture's small tile, as D1 draws them: its small copy, or an image mark until it's read.
@@ -3579,8 +3765,12 @@ mod tests {
     }
 
     #[test]
-    fn mixed_activity_specifies_whom_sessions_wait_for() {
-        assert_eq!(sessions_label(2, 1), "2 working · 1 waiting for you");
+    fn mixed_activity_says_what_waits_on_you_first() {
+        let words = |working, asking, roomy| { let (a, b) = counts_words(working, asking, roomy); (a.as_deref().map(str::to_owned), b) };
+        assert_eq!(words(2, 1, true), (Some("1 waiting for you".into()), Some(" · 2 working".into())));
+        assert_eq!(words(2, 1, false), (Some("1 waiting".into()), Some(" · 2 working".into())), "a narrow card says it shorter");
+        assert_eq!(words(2, 0, true), (None, Some("2 working".into())));
+        assert_eq!(words(0, 3, true), (Some("3 waiting for you".into()), None));
     }
 
     #[test]

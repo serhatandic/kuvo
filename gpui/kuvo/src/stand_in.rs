@@ -17,6 +17,7 @@ use std::time::Duration;
 
 pub use crate::time::now_ms;
 
+pub mod activity_many;
 pub mod areas;
 mod bell;
 pub mod bots;
