@@ -1175,13 +1175,11 @@ pub fn said_of(account: &Value, offered: &Value, agents: bool, ended: Option<&st
         }
         // The agent itself, from this computer, in the box's words.
         if !added && meta["removable"] == true {
-            let shared = if meta["signOutShared"] == true && (!said.is_empty() || state == "ended") { " Its sign-in is the one the terminal uses, so it’s signed out there too." } else { "" };
-            let program = match (meta["program"]["path"].as_str(), meta["program"]["installedByKuvo"] == true) {
-                (Some(path), true) => format!(" Kuvo Code installed it, so its program at {path} is deleted, for the terminal too."),
-                (Some(path), false) => format!(" It stays at {path}: Kuvo Code removes only a program it installed itself."),
-                (None, _) => String::new(),
+            let stays = match meta["program"]["path"].as_str().is_some_and(|path| !path.is_empty()) && meta["program"]["installedByKuvo"] != true {
+                true => format!(" {name} itself stays installed; Kuvo Code didn’t install it."),
+                false => String::new(),
             };
-            let message = format!("Every account of {name} is signed out on {computer}, and it leaves Accounts and the model picker there. A turn running on it stops.{shared}{program} Your sessions on it stay, to read. Add it back from Add a Coding Agent.");
+            let message = format!("This removes {name} from {computer} altogether.{stays}");
             actions.push(json!({ "id": "remove", "label": "Remove", "confirm": { "title": format!("Remove {name} from {computer}?"), "message": message, "label": "Remove" } }));
         }
         if added {

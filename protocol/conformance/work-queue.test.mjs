@@ -873,7 +873,7 @@ test("setup waiting counts follow Needs you and linked questions on both compute
     id: "wqi_" + letter.repeat(20), owner: "usr_you", title: letter, status,
     priority: "normal", order: 1, created: stamp, updated: stamp, ...extra,
   });
-  const linked = { sessions: [{ session, since: stamp.at }] };
+  const linked = { sessions: [{ session, since: stamp.at, onIt: true }] };
   const rows = [row("a", "needs-you", linked), row("b", "todo", linked),
     row("c", "done", linked), row("d", "needs-you", { ...linked, removed: stamp })];
   write(path.join(lab.home, "run", "work-queue", "queues", "usr_you.json"),
@@ -946,7 +946,7 @@ test("linked work waits for all its questions, and an unlinked question stops ho
   write(path.join(lab.home, "run/work-queue/model.json"), JSON.stringify({ model: 2, at: 1 }));
   write(path.join(lab.home, "run/work-queue/queues/usr_you.json"), JSON.stringify({ owner: "usr_you", formatVersion: 1, items: [{
     id, owner: "usr_you", title: "Two questions", number: 1, status: "todo", order: 1,
-    created: stamp, updated: stamp, events: [], notes: [], sessions: [first, second].map(session => ({ session, since: 1 })),
+    created: stamp, updated: stamp, events: [], notes: [], sessions: [first, second].map(session => ({ session, since: 1, onIt: true })),
   }] }));
   const ask = lab.connect(await lab.start().ready());
   const app = { "x-kuvo-from": "app" };
@@ -1992,7 +1992,7 @@ test("a linked turn ending leaves work in progress until the agent explicitly re
   const stamp = { at: 1, by: { user: true } };
   const item = (id, title, session, number) => ({
     id, owner: "usr_you", title, number, order: number, status: "todo",
-    created: stamp, updated: stamp, events: [], notes: [], sessions: [{ session, since: 1 }],
+    created: stamp, updated: stamp, events: [], notes: [], sessions: [{ session, since: 1, onIt: true }],
   });
   const first = item("wqi_turnauthorfixture001", "Author work", author, 1);
   const second = item("wqi_turnbarrierfixture01", "Barrier work", barrier, 2);
@@ -2020,6 +2020,53 @@ test("a linked turn ending leaves work in progress until the agent explicitly re
   await lab.agents.holdTurn(author);
   assert.equal((await read(first.id)).status, "in-review");
   await lab.agents.finishTurn(author);
+  await lab.agents.finishTurn(barrier);
+});
+
+// #5568: with automatic status changes on, a handed item moved whenever the session it was handed
+// to started any turn. Real box and Work Queue; the sessions' turns are the scripted agent's.
+test("a linked item's status follows its session's turns only while the session is on it", { timeout: 45000 }, async t => {
+  if (boxBinary().typescript) return t.skip("Rust linked turn lifecycle");
+  const { computer } = await bench(t, { agents: true });
+  const lab = await computer("Lab");
+  const bot = "ses_QueueOnItBot", barrier = "ses_QueueOnItBarrier";
+  lab.agents.seed(bot, { title: "Bot" });
+  lab.agents.seed(barrier, { title: "Barrier" });
+  const stamp = { at: 1, by: { user: true } };
+  const item = (id, title, number, link, events = []) => ({
+    id, owner: "usr_you", title, number, order: number, status: "todo",
+    created: stamp, updated: stamp, events, notes: [], sessions: [{ since: 1, ...link }],
+  });
+  const handed = item("wqi_onithandedfixture001", "Handed", 1, { session: bot, onIt: false },
+    [{ at: 1, by: { user: true }, kind: "handed", from: "usr_you", to: bot }]);
+  const taken = item("wqi_onittakenfixture0001", "Taken up", 2, { session: bot, onIt: true });
+  const other = item("wqi_onitbarrierfixture01", "Barrier work", 3, { session: barrier, onIt: true });
+  write(path.join(lab.home, "run/work-queue/model.json"), JSON.stringify({ model: 2, at: 1 }));
+  write(path.join(lab.home, "run/work-queue/queues/usr_you.json"), JSON.stringify({ owner: "usr_you", formatVersion: 1, items: [handed, taken, other] }));
+  const ask = lab.connect(await lab.start().ready());
+  const read = async id => (await ask("GET", "kuvo/work-queue/items/" + id)).json.item;
+  const status = async id => (await read(id)).status;
+
+  // The bot's turn moves the item it's on; the one only handed to it stays put.
+  await lab.agents.holdTurn(bot);
+  await until(async () => await status(taken.id) === "in-progress", "The item the bot is on didn't move with its turn.");
+  assert.equal(await status(handed.id), "todo", "The item only handed to the busy bot moved.");
+  await lab.agents.finishTurn(bot);
+
+  // The bot sends it to wait: off it, so its next turn moves it no more.
+  const args = { item: taken.id, status: "Waiting" };
+  await lab.agents.holdTurn(bot, { name: "queue_update", args });
+  const changed = await ask("POST", "kuvo/work-queue/tools", { name: "queue_update", arguments: args, session: bot });
+  assert.equal(changed.json.isError, false, changed.text);
+  await lab.agents.finishTurn(bot);
+  await lab.agents.holdTurn(bot);
+  // Lifecycle events are taken in order: the barrier's start moving its item proves the bot's was seen.
+  await lab.agents.holdTurn(barrier);
+  await until(async () => await status(other.id) === "in-progress", "The barrier's turn didn't move its item.");
+  assert.equal(await status(taken.id), "waiting", "The item the bot put down moved with its next turn.");
+  const still = await read(handed.id);
+  assert.deepEqual([still.status, still.updated.at], ["todo", 1], "The handed item changed while the bot worked on other things.");
+  await lab.agents.finishTurn(bot);
   await lab.agents.finishTurn(barrier);
 });
 
