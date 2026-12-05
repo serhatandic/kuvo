@@ -16,6 +16,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Projects on a Windows computer can be removed and marked as read from another computer.
 - The Projects header's ••• can only be pressed while it shows, under the pointer.
 - Remove Project for a project on another computer opens at once, saying it's waiting for that computer, then fills in its words.
+- With automatic status changes on, a Work Queue item moves to In progress or Needs you only while its session is on it (took it up or was started for it), not whenever a session it was handed or linked to does other work.
 - A Work Queue item shows at work only while a session works on it, having taken it up or been started for it; one handed or linked to a busy session shows who it's for, without a spinner.
 - A web search step reads "Searching the web" until its query is known, then names it, instead of showing empty quotes (as Codex's did).
 - Once OpenCode has moved to the computer’s own installation, Kuvo removes its old private program copies, keeping the original conversations and sign-ins for recovery.

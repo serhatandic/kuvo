@@ -256,6 +256,12 @@ pub(super) fn activity_status(item: &Item, session: &str, activity: Activity) ->
         return None;
     }
     let link = item.sessions.iter().find(|link| link["session"] == session)?;
+    // (Only a session on the item moves it, as only it shows the item at work (#812): a handed or
+    // linked item stays put while its session works on something else (#5568). Answering gives
+    // back a Needs you its own question made, whatever it's on now.)
+    if !matches!(activity, Activity::Answered) && !crate::queue::view::on_it(item, link) {
+        return None;
+    }
     let started = link["firstTurn"] == true || item.events.iter().any(|event| {
         event["kind"] == "started"
             && event["by"]["session"] == session
@@ -321,8 +327,11 @@ impl StartLink {
         let Ok(items) = blocking(move || {
             Ok(store.items()?.into_iter().filter_map(|item| {
                 let status = activity_status(&item, &session_id, activity).or_else(|| {
-                    // The authority can already have the link or start absent in our copy.
-                    let linked = item.sessions.iter().any(|row| row["session"] == session_id);
+                    // The authority can already have the link or start absent in our copy. (Not a
+                    // link our copy shows as off the item: it moves nothing, #5568. A session that
+                    // took it up a moment ago, before our copy heard, waits for its next turn.)
+                    let linked = item.sessions.iter().any(|row| row["session"] == session_id
+                        && (matches!(activity, Activity::Answered) || crate::queue::view::on_it(&item, row)));
                     (item.on_main && item.removed.is_none() && (known.contains(&item.id) || linked))
                         .then_some(activity.target())
                 })?;
