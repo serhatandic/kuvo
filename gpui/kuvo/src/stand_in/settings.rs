@@ -32,6 +32,8 @@ struct Attempt {
 pub struct Settings {
     engine: Vec<Value>,
     agents: Vec<Value>,
+    /// Accounts you added to an agent removed here: hidden with it until it's added back.
+    waiting: Vec<Value>,
     ways: BTreeMap<String, Value>,
     ended: Vec<String>,
     /// What a test has the box say of an account, in place of what it would.
@@ -77,6 +79,8 @@ pub struct Settings {
     pub activity_card: BTreeMap<String, bool>,
     /// Keeps them as an older box does, on its Conversations page.
     pub activity_older: bool,
+    /// It runs on a rented sandbox: Advanced offers Cancel Sandbox, never Remove Kuvo.
+    pub rented: bool,
     /// The anonymous usage switch, for all your computers (`kuvo/analytics`): on unless turned off.
     pub analytics_off: bool,
     /// Its note not shown yet: nothing sent, though it's on (`why: notShown`).
@@ -296,6 +300,7 @@ impl Default for Settings {
         Settings {
             engine,
             agents,
+            waiting: Vec::new(),
             ways: all,
             ended: vec!["gitlab".into()],
             said: BTreeMap::new(),
@@ -322,6 +327,7 @@ impl Default for Settings {
             more_sections: Vec::new(),
             activity_card: BTreeMap::new(),
             activity_older: false,
+            rented: false,
             analytics_off: false,
             analytics_unnoted: false,
             pages_down: false,
@@ -541,23 +547,17 @@ impl Settings {
         }
         if agents_side && api.len() == 3 && api[0..2] == ["kuvo", "accounts"] && method == "DELETE" {
             let account = path_part(api[2]);
-            // An agent's own account: the agent removed from the computer, every account of it
-            // signed out, and the program Kuvo Code installed gone (as the box does).
+            // An agent's own account: the agent taken out of Kuvo Code here, as the box does: never
+            // signed out, its program left where it is, accounts you added hidden with it.
             if !account.contains('@') && query("onlyUnsigned").is_none() {
                 let prefix = format!("{account}@");
-                self.agents.retain(|each| !each["id"].as_str().is_some_and(|id| id.starts_with(&prefix)));
+                let (added, kept): (Vec<Value>, Vec<Value>) = std::mem::take(&mut self.agents).into_iter().partition(|each| each["id"].as_str().is_some_and(|id| id.starts_with(&prefix)));
+                self.agents = kept;
+                self.waiting.extend(added);
                 let Some(agent) = self.agents.iter_mut().find(|each| each["id"] == account.as_str()) else {
                     return Some((404, json!({ "message": "No such account." })));
                 };
-                agent["connections"] = json!([]);
                 agent["metadata"]["removed"] = json!(true);
-                if agent["metadata"]["program"]["installedByKuvo"] == true {
-                    if let Some(metadata) = agent["metadata"].as_object_mut() {
-                        metadata.remove("program");
-                        metadata.remove("version");
-                    }
-                    agent["metadata"]["installed"] = json!(false);
-                }
                 return Some((200, json!({})));
             }
             self.agents.retain(|each| each["id"] != account.as_str() || (query("onlyUnsigned").as_deref() == Some("1") && each["connections"].as_array().is_some_and(|connections| !connections.is_empty())));
@@ -944,11 +944,15 @@ impl Settings {
                 if let Some(found) = self.agents.iter_mut().find(|each| each["id"] == account.as_str()) {
                     found["metadata"]["installed"] = json!(true);
                     found["metadata"]["version"] = json!("1.2.0");
-                    // (One removed before is added back.)
+                    // (One removed before is added back, with the accounts you added to it.)
                     if let Some(metadata) = found["metadata"].as_object_mut() {
                         metadata.remove("removed");
                     }
                 }
+                let prefix = format!("{account}@");
+                let (back, waiting): (Vec<Value>, Vec<Value>) = std::mem::take(&mut self.waiting).into_iter().partition(|each| each["id"].as_str().is_some_and(|id| id.starts_with(&prefix)));
+                self.waiting = waiting;
+                self.agents.extend(back);
                 (200, json!({ "data": { "installed": true, "version": "1.2.0" } }))
             }
             ("POST", ["integration", _, "disconnect"]) if agents && known(self) => {
@@ -1179,14 +1183,19 @@ pub fn said_of(account: &Value, offered: &Value, agents: bool, ended: Option<&st
             };
             actions.push(json!({ "id": "signOut", "label": "Sign Out", "confirm": { "title": format!("Sign out of {name}?"), "message": message, "label": "Sign Out" } }));
         }
-        // The agent itself, from this computer, in the box's words.
+        // The agent taken out of Kuvo Code here, in the box's words: its program and its own
+        // sign-in stay.
         if !added && meta["removable"] == true {
-            let stays = match meta["program"]["path"].as_str().is_some_and(|path| !path.is_empty()) && meta["program"]["installedByKuvo"] != true {
-                true => format!(" {name} itself stays installed; Kuvo Code didn’t install it."),
-                false => String::new(),
+            let installed = meta["program"]["path"].as_str().is_some_and(|path| !path.is_empty());
+            let signed_in = !said.is_empty() && meta["signOutShared"] == true;
+            let stays = match (installed, signed_in) {
+                (true, true) => format!(" {name} itself stays installed and signed in, for use outside Kuvo Code."),
+                (true, false) => format!(" {name} itself stays installed, for use outside Kuvo Code."),
+                (false, true) => format!(" {name} stays signed in outside Kuvo Code."),
+                (false, false) => String::new(),
             };
-            let message = format!("This removes {name} from {computer} altogether.{stays}");
-            actions.push(json!({ "id": "remove", "label": "Remove", "confirm": { "title": format!("Remove {name} from {computer}?"), "message": message, "label": "Remove" } }));
+            let message = format!("{name} leaves Accounts and the model picker on {computer}; your sessions stay, to read.{stays}");
+            actions.push(json!({ "id": "remove", "label": "Remove", "confirm": { "title": format!("Remove {name} from Kuvo Code on {computer}?"), "message": message, "label": "Remove" } }));
         }
         if added {
             actions.push(json!({ "id": "rename", "label": "Rename" }));

@@ -74,6 +74,88 @@ impl ComputerRemoval {
     }
 }
 
+/// Removing Kuvo from a computer, as its own box describes it (`GET kuvo/removal`, #5111): the
+/// sheet's words, its two choices (never one picked for you), the uncommitted work that All Data
+/// would delete, and what's said once each is done. `state`: a removal is under way there;
+/// `problem`: one stopped, in the box's words; `why`: it can't be removed from there at all.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovalSheet {
+    pub computer: String,
+    pub title: String,
+    pub line: String,
+    #[serde(default)]
+    pub main_moves: Option<String>,
+    #[serde(default)]
+    pub choices: Vec<RemovalChoice>,
+    #[serde(default)]
+    pub uncommitted: Vec<UncommittedTree>,
+    #[serde(default)]
+    pub discard: Option<String>,
+    pub button: String,
+    pub done: RemovalDone,
+    #[serde(default)]
+    pub app: Option<String>,
+    #[serde(default)]
+    pub why: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct RemovalChoice {
+    /// `keep` or `all`.
+    pub id: String,
+    pub title: String,
+    pub line: String,
+    #[serde(default)]
+    pub size: Option<String>,
+    #[serde(default)]
+    pub why: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct UncommittedTree {
+    pub project: String,
+    pub worktree: String,
+    pub files: u64,
+    pub path: String,
+    pub line: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct RemovalDone {
+    pub keep: RemovalWords,
+    pub all: RemovalWords,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct RemovalWords {
+    pub title: String,
+    pub line: String,
+}
+
+impl RemovalSheet {
+    pub fn choice(&self, id: &str) -> Option<&RemovalChoice> {
+        self.choices.iter().find(|choice| choice.id == id)
+    }
+
+    /// What's said once `choice` is done.
+    pub fn done(&self, choice: &str) -> &RemovalWords {
+        if choice == "all" { &self.done.all } else { &self.done.keep }
+    }
+}
+
+/// A removal started (`POST kuvo/removal`): its words while it goes.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct RemovalStarted {
+    pub state: String,
+    pub title: String,
+    pub line: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComputerRename {
     Legacy { name: String },
@@ -407,6 +489,19 @@ pub struct Removals {
     pub last: bool,
     #[serde(default, rename = "handOver")]
     pub hand_over: Option<String>,
+    /// Where it's away: the words of the sheet that unlinks it now (never a wipe for later).
+    #[serde(default)]
+    pub away: Option<AwayRemoval>,
+}
+
+/// Removing a computer that's away, in its lister's words: unlinked now, its files left alone
+/// until it's back and Kuvo is removed from it here.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct AwayRemoval {
+    pub title: String,
+    pub line: String,
+    pub note: String,
+    pub button: String,
 }
 
 impl Removals {
@@ -1250,6 +1345,21 @@ impl BoxClient {
     /// Removes one of your computers from your setup, as its `removal` allows: unlinked, or unlinked
     /// and wiped (`wipe`: now where it's reached, else the next time it is). How that stands, as the
     /// box says it, with its reinstall offer where this computer's last setup is wiped.
+    /// What removing Kuvo from the computer this client reaches does, as its box says.
+    pub fn removal_sheet(&self) -> Result<RemovalSheet> {
+        self.value(&Request::get("kuvo/removal"))
+    }
+
+    /// Removes Kuvo from the computer this client reaches: `choice` `keep` or `all`, `discard`
+    /// the uncommitted worktrees the box listed, where All Data deletes them.
+    pub fn remove_kuvo(&self, choice: &str, discard: Option<usize>) -> Result<RemovalStarted> {
+        let mut body = serde_json::json!({ "choice": choice });
+        if let Some(discard) = discard {
+            body["discard"] = serde_json::json!(discard);
+        }
+        self.value(&Request::post("kuvo/removal", body))
+    }
+
     pub fn unlink_computer(&self, key: &str, wipe: bool) -> Result<ComputerRemoval> {
         let route = if wipe { "unlink-and-wipe" } else { "unlink" };
         self.value(&Request::post(format!("kuvo/computers/{}/{route}", segment(key)), serde_json::json!({})))

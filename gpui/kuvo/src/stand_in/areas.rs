@@ -12,6 +12,8 @@ use super::{DAY, HOUR, MINUTE};
 pub struct Areas {
     /// A first run: no bots, chats, other computers or accounts.
     pub empty: bool,
+    /// Its computers' Kuvo describes removing Kuvo from them (`remove-kuvo`).
+    pub removes_kuvo: bool,
     /// The setup's account (#5112), where the box holds one (`account.plans`).
     pub cloud: Option<super::cloud::Cloud>,
     /// The setup's one update, as the box says it with your computers (`setupUpdate`).
@@ -550,6 +552,23 @@ fn listed(areas: &Areas) -> Vec<Value> {
                         *action = json!({ "id": "remove", "label": "Remove", "why": format!("Quit the old Kuvo Code app on {} first: it keeps its own list of machines, and would add {name} back.", super::NAME) });
                     }
                 }
+            }
+            // (One that's away is unlinked now, never wiped later, as the box says.)
+            if computer["reach"] == json!("away") {
+                let name = computer["name"].as_str().unwrap_or_default().to_owned();
+                for action in computer["actions"].as_array_mut().into_iter().flatten() {
+                    if action["id"] == json!("remove") && action.get("removal").is_some() {
+                        action["removal"] = json!({ "choices": ["unlink"], "away": {
+                            "title": format!("Remove Kuvo from {name}"),
+                            "line": format!("{name} is offline, so Kuvo can’t be removed from it now. It can leave your setup now: your computers stop trusting it at once, and its files stay as they are."),
+                            "note": format!("Once {name} is back online, remove Kuvo from it here to delete its files."),
+                            "button": format!("Unlink {name} Now"),
+                        } });
+                    }
+                }
+            }
+            if areas.removes_kuvo && computer["reach"] != json!("away") && let Some(features) = computer["features"].as_array_mut().filter(|features| features.contains(&json!("computers.manage"))) {
+                features.push(json!("remove-kuvo"));
             }
             if let Some((_, update)) = areas.fleet_rows.iter().find(|(key, _)| computer["key"] == json!(key)) {
                 computer["fleetUpdate"] = update.clone();
@@ -1317,4 +1336,44 @@ pub fn stale(areas: &Areas, more: Vec<Value>, now: f64, query: &dyn Fn(&str) -> 
         None => others.filter(|computer| computer["reach"] == json!("away")).map(|computer| line(computer, "failed", computer["lastSeen"].as_f64(), false)).collect(),
     };
     (200, json!({ "lines": lines }))
+}
+
+/// What a box says of removing Kuvo from its computer (`kuvo/removal`, #5111), as a sample:
+/// `name` the computer, `main` the one taking its role where it's the main computer, `dirty`
+/// with two worktrees of uncommitted work, `mac` with Kuvo Code.app still in Applications.
+pub fn removal_sheet(name: &str, main: Option<&str>, dirty: bool, mac: bool) -> Value {
+    let home = "~/.kuvo-code";
+    let trash = if mac { " Kuvo Code.app is still in Applications: drag it to the Trash to finish." } else { "" };
+    let mut sheet = json!({
+        "computer": name,
+        "title": format!("Remove Kuvo from {name}"),
+        "line": "Your project folders and your own coding agents are never touched.",
+        "choices": [
+            { "id": "keep", "title": "Remove Kuvo, Keep Data", "line": format!("Unlinks it from your setup, removes its startup entries and the sign-ins Kuvo keeps for itself, and keeps {home} for a reinstall.") },
+            { "id": "all", "title": "Remove Kuvo & All Data", "line": format!("Unlinks it, then erases {home} with its sessions, bots, settings, vault and the worktrees Kuvo made, and Kuvo’s other files beside it{}.", if mac { ", the app’s caches, logs and preferences among them" } else { "" }), "size": "1.4 GB" },
+        ],
+        "uncommitted": [],
+        "button": format!("Remove Kuvo from {name}"),
+        "done": if mac { json!({
+            "keep": { "title": format!("Kuvo was removed from {name}"), "line": format!("Kuvo’s folder stays at {home}, with your sessions and settings, for a reinstall.{trash}") },
+            "all": { "title": format!("Kuvo was removed from {name}"), "line": format!("Everything Kuvo kept on this Mac is gone.{trash}") },
+        }) } else { json!({
+            "keep": { "title": format!("{name} left your setup"), "line": format!("Kuvo stopped on {name} for good, and its folder stays at {home} for a reinstall.") },
+            "all": { "title": format!("{name} left your setup"), "line": format!("Kuvo stopped on {name}, and everything it kept on {name} is being erased.") },
+        }) },
+    });
+    if let Some(main) = main {
+        sheet["mainMoves"] = json!(format!("The main role moves to {main} first."));
+    }
+    if dirty {
+        sheet["uncommitted"] = json!([
+            { "project": "kuvo-ai", "worktree": "gentle-otter-2", "files": 4, "path": format!("{}/.kuvo-code/data/opencode/worktree/a51f30/gentle-otter-2", super::HOME), "line": "kuvo-ai · gentle-otter-2 · 4 files" },
+            { "project": "recipes", "worktree": "quiet-river", "files": 1, "path": format!("{}/.kuvo-code/data/opencode/worktree/9c02e1/quiet-river", super::HOME), "line": "recipes · quiet-river · 1 file" },
+        ]);
+        sheet["discard"] = json!("Permanently delete uncommitted changes in 2 worktrees");
+    }
+    if mac {
+        sheet["app"] = json!("/Applications/Kuvo Code.app");
+    }
+    sheet
 }

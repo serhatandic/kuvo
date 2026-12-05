@@ -114,5 +114,6 @@ pub const SSH_ADD_RECORD: &str = ssh::fresh::FILE;
 /// The account an add over SSH holds while it lasts, beside `~/.kuvo-code`.
 pub const SSH_ADD_RESERVATION: &str = ssh::account_scripts::RESERVATION;
 
+pub mod leaving;
 pub mod uninstall;
 pub mod wipe;

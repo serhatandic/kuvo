@@ -25,7 +25,6 @@ use crate::{
         notices::{ProgramNow, Served, UpdateNotices, agents_update_themselves},
         store,
     },
-    removed::ProgramPlan,
     resident::ResidentAgents,
     roster::Entry,
 };
@@ -523,7 +522,9 @@ impl AccountRows {
     /// Every account's row (`fresh`: asked anew).
     pub async fn list(&self, fresh: bool) -> Vec<Value> {
         let roster = self.0.agents.roster();
-        let listed = roster.all().iter();
+        // (A removed agent is one row, its own, to add back: accounts you added wait with it.)
+        let removed = self.0.agents.removed();
+        let listed = roster.all().iter().filter(|entry| entry.account.id == "default" || !removed.has(entry.account.kind));
         futures_util::future::join_all(listed.map(|entry| self.row(entry, fresh))).await
     }
 
@@ -628,13 +629,12 @@ impl AccountRows {
         } else {
             Vec::new()
         };
-        // Removed here: off Accounts until it's added back. Its own row says what Remove would do
-        // with its program (the one Kuvo Code installed goes; any other stays).
-        let found = own.then(|| match self.0.agents.removed().plan(kind, entry.agent.program().map(|found| found.executable).as_deref()) {
-            ProgramPlan::None => json!(null),
-            ProgramPlan::Removes(path) => json!({ "path": crate::removed::shown(&path), "installedByKuvo": true }),
-            ProgramPlan::Stays(path) => json!({ "path": crate::removed::shown(&path) }),
-        });
+        // Removed here: off Accounts until it's added back. Its own row says where its program is,
+        // which Remove leaves where it is.
+        let found = own
+            .then(|| entry.agent.program().map(|found| found.executable).filter(|path| path.symlink_metadata().is_ok()))
+            .flatten()
+            .map(|path| json!({ "path": crate::removed::shown(&path) }));
         let mut row = json!({
             "id": provider,
             "name": kind.display_name(),
@@ -766,13 +766,6 @@ impl AccountRows {
             }).await
         };
         if result.installed {
-            // Where its maker's installer put it, so Remove takes away only what Kuvo Code installed.
-            if result.ran_installer
-                && let Some(found) = entry.agent.program()
-                && let Err(error) = self.0.agents.removed().record_install(kind, &found.executable)
-            {
-                eprintln!("Kuvo could not note where it installed {}: {error}", kind.display_name());
-            }
             if removed {
                 add_back()?;
             }

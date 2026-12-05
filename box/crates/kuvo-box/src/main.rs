@@ -5,6 +5,7 @@ mod install_checks;
 mod install_media;
 #[cfg(target_os = "macos")]
 mod mac_wipe;
+mod removing;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod install_released;
 mod bot_setup;
@@ -265,14 +266,21 @@ fn at_home(command: AtHome<'_>) -> Outcome {
     #[cfg(windows)]
     let create = !matches!(
         command,
-        AtHome::WipeMember | AtHome::Uninstall { .. } | AtHome::Startup { install: false }
+        AtHome::WipeMember
+            | AtHome::RemoveKuvo
+            | AtHome::Uninstall { .. }
+            | AtHome::Startup { install: false }
     );
     #[cfg(not(windows))]
-    let create = !matches!(command, AtHome::WipeMember | AtHome::Uninstall { .. });
+    let create = !matches!(
+        command,
+        AtHome::WipeMember | AtHome::RemoveKuvo | AtHome::Uninstall { .. }
+    );
     keep_private(&home, create)?;
     match command {
         AtHome::Serve { helper, supervised } => serve(&home, helper, supervised),
         AtHome::WipeMember => wipe_member(&home),
+        AtHome::RemoveKuvo => removing::run(&home),
         AtHome::Uninstall { check } => uninstall(&home, check),
         AtHome::Repair => {
             // Only a scratch home takes a test's key and feed.

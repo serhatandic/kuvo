@@ -183,7 +183,18 @@ impl<'a> Manage<'a> {
                 let mut action = json!({"id":"remove","label":label});
                 action["confirm"] = json!({"title":format!("Remove {name}?"),"message":message,"label":"Remove"});
                 if setup.is_some() {
-                    action["removal"] = json!({"choices":["unlink","wipe"]});
+                    // A Mac's Kuvo can't be wiped from another computer, and one that's away is
+                    // never left a wipe to do later: it's unlinked, and removed on itself.
+                    let choices = if row.mac || row.away { json!(["unlink"]) } else { json!(["unlink","wipe"]) };
+                    action["removal"] = json!({"choices":choices});
+                    if row.away && !row.here {
+                        action["removal"]["away"] = json!({
+                            "title": format!("Remove Kuvo from {name}"),
+                            "line": format!("{name} is offline, so Kuvo can’t be removed from it now. It can leave your setup now: your computers stop trusting it at once, and its files stay as they are."),
+                            "note": format!("Once {name} is back online, remove Kuvo from it here to delete its files."),
+                            "button": format!("Unlink {name} Now"),
+                        });
+                    }
                     if next.is_some() {
                         action["removal"]["handOver"] = Value::String(message);
                     }
