@@ -147,6 +147,8 @@ pub struct InKuvo {
     /// Where an agent's update has got to, as its computer says it (`updateState`); none from a
     /// box from before it said so, whose updates this app asks after itself.
     pub told: Option<Updating>,
+    /// What its computer's word makes its button or progress, whatever this app holds meanwhile.
+    pub said: Act,
 }
 
 impl InKuvo {
@@ -226,6 +228,10 @@ pub struct Notifier {
     reach: Option<Rc<dyn Fn(&str) -> Option<BoxClient>>>,
     /// The updates started from the bell, by notice, while they're asked after.
     updating: HashMap<String, Task<()>>,
+    /// The rows where this app said something of its own (Updating… on a click, or a failure it
+    /// caused, as a request that never reached the computer), by notice, with what the row's
+    /// computer said then: held only until that computer says something else.
+    held: HashMap<String, Act>,
     /// The agents' updates shown that their computers keep until seen (`pending`), by
     /// id: never shown twice, however long they stay listed.
     pending_shown: std::collections::HashSet<String>,
@@ -251,7 +257,7 @@ impl Notifier {
     pub fn new(effects: Effects, cx: &mut Context<Self>) -> Notifier {
         // The Dock's switch turned: its count goes, or comes back.
         let yours = cx.observe_global::<yours::Store>(|this: &mut Notifier, cx| this.update_badge(cx));
-        Notifier { effects, waiting: HashMap::new(), following: None, seen: HashMap::new(), badge: None, in_kuvo: Vec::new(), unseen: 0, reach: None, updating: HashMap::new(), pending_shown: Default::default(), to_acknowledge: HashMap::new(), kept: None, dismissed: HashSet::new(), told_seen: HashSet::new(), keeper: None, _yours: yours }
+        Notifier { effects, waiting: HashMap::new(), following: None, seen: HashMap::new(), badge: None, in_kuvo: Vec::new(), unseen: 0, reach: None, updating: HashMap::new(), held: HashMap::new(), pending_shown: Default::default(), to_acknowledge: HashMap::new(), kept: None, dismissed: HashSet::new(), told_seen: HashSet::new(), keeper: None, _yours: yours }
     }
 
     /// How to reach each of your computers' boxes, by key ("" for this Mac's).
@@ -317,6 +323,7 @@ impl Notifier {
             self.in_kuvo.clear();
             self.unseen = 0;
             self.updating.clear();
+            self.held.clear();
             self.pending_shown.clear();
             self.dismissed.clear();
             self.told_seen.clear();
@@ -347,7 +354,6 @@ impl Notifier {
         self.told_seen.retain(|id| kept.iter().any(|row| row.told.id == *id && !row.told.notice.seen()));
         let mut listed = Vec::new();
         let mut unseen = 0;
-        let mut under_way = Vec::new();
         for row in kept.iter().rev() {
             let notice = &row.told.notice;
             let yours_alone = notice.is_usage() || notice.is_update();
@@ -355,20 +361,24 @@ impl Notifier {
                 continue;
             }
             let mut each = in_kuvo(computer_key(&row.computer.id), &row.told);
-            // An update started here says "Updating…" until its computer says where it's got to;
-            // what was said here (it couldn't be reached) stays until that computer says more.
-            // Its computer's word is the row's from then on.
-            let asked = self.updating.contains_key(&each.id);
             if let Some(before) = self.in_kuvo.iter().find(|before| before.id == each.id) {
-                let keep = match (&before.act, &each.act) {
-                    (Act::Update(Updating::Started), Act::Update(Updating::Offered | Updating::Failed(_))) => asked || each.told.is_none(),
-                    (Act::Update(now), Act::Update(Updating::Offered)) => *now != Updating::Offered && (each.told.is_none() || matches!(now, Updating::Failed(_))),
-                    _ => false,
+                let keep = match each.told {
+                    // A computer that says where its updates are: its word is the row's. What this
+                    // app said of its own stays only while that computer says what it said then:
+                    // Updating… from a click while it catches up, a failure this app caused.
+                    Some(_) => {
+                        self.held.get(&each.id) == Some(&each.said)
+                            && match &before.act {
+                                Act::Update(Updating::Started) => self.updating.contains_key(&each.id),
+                                Act::Update(Updating::Failed(_)) => true,
+                                _ => false,
+                            }
+                    }
+                    // An older box's says only that it's out: what's under way or over here stays.
+                    None => matches!((&before.act, &each.act), (Act::Update(now), Act::Update(Updating::Offered)) if *now != Updating::Offered),
                 };
                 if keep {
                     each.act = before.act.clone();
-                } else if asked && each.told.is_some() && matches!(each.act, Act::Update(Updating::Started | Updating::Done(_))) {
-                    under_way.push(each.id.clone());
                 }
             }
             if !notice.seen() && !self.told_seen.contains(&row.told.id) {
@@ -376,8 +386,9 @@ impl Notifier {
             }
             listed.push(each);
         }
-        // (Its computer says it's under way: no longer asked after here.)
-        self.updating.retain(|id, _| listed.iter().any(|each| each.id == *id) && !under_way.contains(id));
+        // (Its computer has said something since: no longer held, or asked after, here.)
+        self.held.retain(|id, then| listed.iter().any(|each| each.id == *id && each.said == *then));
+        self.updating.retain(|id, _| listed.iter().any(|each| each.id == *id && (each.told.is_none() || self.held.contains_key(id))));
         self.in_kuvo = listed;
         self.unseen = unseen;
         cx.notify();
@@ -461,6 +472,7 @@ impl Notifier {
             self.in_kuvo.insert(0, in_kuvo(computer, &told));
             for gone in self.in_kuvo.drain(BELL_HOLDS.min(self.in_kuvo.len())..) {
                 self.updating.remove(&gone.id);
+                self.held.remove(&gone.id);
             }
             self.unseen = (self.unseen + 1).min(self.in_kuvo.len());
             cx.notify();
@@ -624,6 +636,8 @@ impl Notifier {
         let reach = self.reach.clone();
         let Some(notice) = self.in_kuvo.iter_mut().find(|each| each.id == id) else { return };
         let (Act::Update(Updating::Offered | Updating::Failed(_)), Some(provider)) = (&notice.act, notice.provider.clone()) else { return };
+        // (Held until its computer says something else.)
+        self.held.insert(notice.id.clone(), notice.said.clone());
         let Some(client) = reach.and_then(|reach| reach(&notice.open.computer)) else {
             notice.act = Act::Update(Updating::Failed("Its computer can’t be reached now.".to_owned()));
             cx.notify();
@@ -723,6 +737,7 @@ impl Notifier {
     fn unlist(&mut self, id: &str, cx: &mut Context<Self>) -> Option<InKuvo> {
         let at = self.in_kuvo.iter().position(|each| each.id == id)?;
         self.updating.remove(id);
+        self.held.remove(id);
         if at < self.unseen {
             self.unseen -= 1;
         }
@@ -795,7 +810,7 @@ fn in_kuvo(computer: &str, told: &ToldNotice) -> InKuvo {
     };
     let (provider, service) = (notice.provider().map(str::to_owned), notice.service().map(str::to_owned));
     let computer = computer_named.map(str::to_owned);
-    InKuvo { id: told.id.clone(), open, title, body, provider, service, act, computer, told: told_state }
+    InKuvo { id: told.id.clone(), open, title, body, provider, service, said: act.clone(), act, computer, told: told_state }
 }
 
 /// `%XX` as the byte it stands for (and `+` as itself: neither a key nor a session has a space);

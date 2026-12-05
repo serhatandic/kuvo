@@ -104,6 +104,36 @@ pub struct Unavailable {
     pub action: Option<kuvo_box::models::Action>,
 }
 
+impl Unavailable {
+    /// A conversation's model as its box says it (`state`), where it can't run on the computer the
+    /// conversation is on: that computer named by `on` (none: this one, "here"). The composer's
+    /// chip and a side chat's say it alike. None where it runs, or where it's to be chosen.
+    pub fn of(state: &kuvo_box::models::ModelState, on: Option<&str>) -> Option<Unavailable> {
+        if state.runs || state.choose || state.model.is_none() {
+            return None;
+        }
+        let why = state.refusal.clone()?;
+        // BOX-NEEDED: the chip's few words for what's missing; the box says only which it is
+        // (`missing`) and its sentence (`refusal`) for now.
+        let what = match state.missing.as_deref() {
+            Some("signIn") => "not signed in",
+            Some("install") => "not installed",
+            Some("key") => "no key",
+            _ => "can’t run",
+        };
+        let said = match on {
+            Some(name) => format!("{what} on {name}"),
+            None => format!("{what} here"),
+        };
+        Some(Unavailable { said, why, action: state.action.clone().filter(|action| action.kind != "choose") })
+    }
+
+    /// As the model chip says it: beside the name, and its box's words on hover.
+    pub fn on_chip(self) -> (String, SharedString) {
+        (self.said, self.why.into())
+    }
+}
+
 /// What the composer tells its owner.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ComposerEvent {
@@ -117,8 +147,9 @@ pub enum ComposerEvent {
     /// A group chat took what was written, or stopped: it's to be read again.
     Wrote,
     /// The accounts of the computer `session` runs on, where its model's agent is signed in to
-    /// (or installed, or given a key).
-    Accounts { session: String },
+    /// (or installed, or given a key): `computer`, by its key, where it's another of yours (none:
+    /// this window's own, or not known here).
+    Accounts { session: String, computer: Option<String> },
     /// What's on its way from here changed (`outgoing`): the conversation draws it again.
     Outgoing,
 }
@@ -415,6 +446,10 @@ pub struct Composer {
     worktree: bool,
     /// The computer it's on, as the Full Access question names it.
     computer: SharedString,
+    /// A conversation's computer, where it isn't this window's own box: its key (none: the
+    /// window's); and its name for the model chip, where it isn't this computer (none: "here").
+    session_on: Option<String>,
+    session_on_name: Option<String>,
     /// A waiting message being edited in place (`queue.edit`), and Edit on another asked for
     /// meanwhile.
     editing: Option<editing::Editing>,
@@ -596,6 +631,8 @@ impl Composer {
             confirming_full_access: false,
             worktree: false,
             computer: "this computer".into(),
+            session_on: None,
+            session_on_name: None,
             editing: None,
             next_edit: None,
             tasks: Vec::new(),
@@ -2877,7 +2914,7 @@ impl Composer {
             }
         });
         // (Where it asks first for now is said on the mode's chip, beside it: #5269.)
-        let unavailable = self.unavailable().map(|unavailable| (unavailable.said, unavailable.why.into()));
+        let unavailable = self.unavailable().map(Unavailable::on_chip);
         crate::model_picker::ChipWords { provider: model.map(|model| model.provider_id), name, effort, holding: None, unavailable }
     }
 
@@ -2889,24 +2926,35 @@ impl Composer {
         if !matches!(self.target, Target::Session { .. }) || self.needs_model() {
             return None;
         }
-        let state = self.models.state.as_ref().filter(|state| !state.runs && state.model.is_some())?;
-        let why = state.refusal.clone()?;
-        // BOX-NEEDED: the chip's few words for what's missing; the box says only which it is
-        // (`missing`) and its sentence (`refusal`) for now.
-        let said = match state.missing.as_deref() {
-            Some("signIn") => "not signed in here",
-            Some("install") => "not installed here",
-            Some("key") => "no key here",
-            _ => "can’t run here",
-        };
-        Some(Unavailable { said: said.to_owned(), why, action: state.action.clone().filter(|action| action.kind != "choose") })
+        Unavailable::of(self.models.state.as_ref()?, self.session_on_name.as_deref())
+    }
+
+    /// The key of the computer the conversation is on, where it isn't this window's own box.
+    pub fn session_on(&self) -> Option<&str> {
+        self.session_on.as_deref()
+    }
+
+    /// The name its model's chip calls the conversation's computer by (none: this one, "here").
+    pub fn session_on_name(&self) -> Option<&str> {
+        self.session_on_name.as_deref()
+    }
+
+    /// The computer a conversation is on, where it isn't this window's own box (`key`; none: the
+    /// window's), and the name its model's chip calls it by where it isn't this computer (none:
+    /// "here").
+    pub fn set_session_on(&mut self, key: Option<String>, name: Option<String>, cx: &mut Context<Self>) {
+        if (&self.session_on, &self.session_on_name) != (&key, &name) {
+            self.session_on = key;
+            self.session_on_name = name;
+            cx.notify();
+        }
     }
 
     /// The box's action for a model that can't run here (Sign In, Install, Add Key): its account's
     /// settings on the conversation's computer, where that's done.
     pub fn take_model_action(&mut self, cx: &mut Context<Self>) {
         if let Target::Session { id, .. } = &self.target {
-            cx.emit(ComposerEvent::Accounts { session: id.clone() });
+            cx.emit(ComposerEvent::Accounts { session: id.clone(), computer: self.session_on.clone() });
         }
     }
 
