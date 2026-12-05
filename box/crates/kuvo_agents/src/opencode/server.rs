@@ -206,6 +206,17 @@ pub struct Failure {
     pub message: String,
 }
 
+/// What a failure says when the server gave no words of its own.
+const UNSAID: &str = "OpenCode answered";
+
+impl Failure {
+    /// A route it doesn't have: not found, and nothing said of what (a missing shell, say, is
+    /// named).
+    pub fn no_such_route(&self) -> bool {
+        matches!(self.status, Some(404 | 405)) && self.message.starts_with(UNSAID)
+    }
+}
+
 impl From<Failure> for io::Error {
     fn from(failure: Failure) -> Self {
         io::Error::other(failure.message)
@@ -1303,7 +1314,7 @@ impl Inner {
                 .or_else(|| value["data"]["message"].as_str())
                 .or_else(|| value["error"]["message"].as_str())
                 .map(str::to_owned)
-                .unwrap_or_else(|| format!("OpenCode answered {status}."));
+                .unwrap_or_else(|| format!("{UNSAID} {status}."));
             return Err(Failure {
                 status: Some(status.as_u16()),
                 message,

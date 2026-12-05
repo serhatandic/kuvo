@@ -35,6 +35,7 @@ use super::{
     events::{Ended, Projection, model_ref},
     rewind::{self, LEGACY_SESSION, SESSION},
     server::{self, Event, Kind, Server, ThreadUse, Use},
+    shell_output::{Followers, Printed},
 };
 
 const INSTRUCTIONS: &str = "opencodeInstructions";
@@ -265,6 +266,7 @@ impl Inner {
             pending_success: false,
             first: String::new(),
             asks: tokio::task::JoinSet::new(),
+            shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
             turn: turn.clone(),
         };
         let first = match &input.kind {
@@ -415,6 +417,7 @@ impl Inner {
             pending_success: false,
             first: under.first.clone(),
             asks: tokio::task::JoinSet::new(),
+            shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
             turn: turn.clone(),
         };
         self.carried.begun(&under);
@@ -965,6 +968,8 @@ struct Listener {
     pending_success: bool,
     first: String,
     asks: tokio::task::JoinSet<()>,
+    /// Its running commands, followed for what they print.
+    shells: Followers,
     turn: Arc<Live>,
 }
 
@@ -988,8 +993,21 @@ impl Listener {
     ) {
         let mut recheck = tokio::time::interval(Duration::from_secs(1));
         recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut printed = self.shells.take_receiver();
+        // (Commands of a turn taken up are followed from here.)
+        let sessions: Vec<String> = std::iter::once(self.native.clone())
+            .chain(self.children.keys().cloned())
+            .collect();
+        for session in sessions {
+            self.sync_shells(&session);
+        }
         let outcome = loop {
             tokio::select! {
+                Some(output) = async { printed.as_mut()?.recv().await } => {
+                    if let Err(error) = self.printed(output).await {
+                        eprintln!("Could not show what an OpenCode command printed: {error}");
+                    }
+                },
                 event = events.recv() => match event {
                     Ok(event) => match self.on(&event).await {
                         Ok(Some(outcome)) => break outcome,
@@ -1052,6 +1070,7 @@ impl Listener {
                     Some(Control::Freeze { ready, decided, done }) => {
                         let _ = ready.send(());
                         if decided.await.unwrap_or(false) {
+                            self.shells.stop_all();
                             let result = self.detach_children().await;
                             self.asks.abort_all();
                             let _ = done.send(result);
@@ -1125,6 +1144,7 @@ impl Listener {
                 let _ = self.turn.interrupt_native(session).await;
             }
             self.child(session, event).await?;
+            self.sync_shells(session);
             return Ok(None);
         }
         if !ours {
@@ -1209,6 +1229,8 @@ impl Listener {
             self.pending_success = false;
         }
         let mut told = self.projection.on(event.kind, data);
+        let native = self.native.clone();
+        self.sync_shells(&native);
         for event in &mut told {
             self.link_event(event);
         }
@@ -1216,6 +1238,43 @@ impl Listener {
             self.sink.event(envelope(event)).await?;
         }
         Ok(None)
+    }
+
+    /// Its commands running now in `session` (its own or a subagent's), each followed.
+    fn sync_shells(&mut self, session: &str) {
+        let running = if session == self.native {
+            self.projection.shells()
+        } else {
+            self.children
+                .get(session)
+                .and_then(|child| child.run.as_ref())
+                .map(|run| run.projection.shells())
+                .unwrap_or_default()
+        };
+        self.shells.sync(session, &running);
+    }
+
+    /// What one of its running commands printed, told as its step's running output.
+    async fn printed(&mut self, output: Printed) -> io::Result<()> {
+        if output.session == self.native {
+            if let Some(mut event) =
+                self.projection
+                    .printed(&output.call, &output.text, output.restart)
+            {
+                self.link_event(&mut event);
+                self.sink.event(envelope(event)).await?;
+            }
+        } else if let Some(run) = self
+            .children
+            .get_mut(&output.session)
+            .and_then(|child| child.run.as_mut())
+            && let Some(event) = run
+                .projection
+                .printed(&output.call, &output.text, output.restart)
+        {
+            run.turn.event(event).await?;
+        }
+        Ok(())
     }
 
     fn link_event(&self, event: &mut TurnEvent) {
@@ -1684,6 +1743,7 @@ impl Listener {
     }
 
     async fn finish(mut self, outcome: Outcome) {
+        self.shells.stop_all();
         self.carried.ended(&self.session);
         let ended = match &outcome {
             Outcome::Succeeded => Ended::Succeeded,
@@ -2098,6 +2158,7 @@ mod tests {
             pending_success: false,
             first: String::new(),
             asks: tokio::task::JoinSet::new(),
+            shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
             turn: turn.clone(),
         };
         let turn_input = TurnInput {
@@ -2319,6 +2380,191 @@ mod tests {
         heard.lock().unwrap().clear();
         conversation("ses_old").await.0.prepare(&used, "ses_old", &turn).await.unwrap();
         assert!(!heard.lock().unwrap().iter().any(|(said, _)| said.starts_with("PATCH")));
+        http.abort();
+    }
+
+    /// What the turn told the conversation of its steps: (step, state, running output).
+    struct Recorder(Arc<std::sync::Mutex<Vec<(String, &'static str, Option<String>)>>>);
+    impl AskSink for Recorder {
+        fn preflight(&self, _: PermissionAsk, _: bool) -> AdapterCall<'_, Preflight> { Box::pin(async { Ok(Preflight::NoOverride) }) }
+        fn permission(&self, _: PermissionAsk) -> AdapterCall<'_, Decision> { Box::pin(async { Ok(Decision::Once) }) }
+        fn question(&self, _: QuestionAsk) -> AdapterCall<'_, Answer> { Box::pin(async { Ok(Answer::Dismissed { reason: None }) }) }
+        fn cancel_ask<'a>(&'a self, _: &'a str) -> AdapterCall<'a, ()> { Box::pin(async { Ok(()) }) }
+    }
+    impl TurnSink for Recorder {
+        fn event(&self, envelope: EventEnvelope) -> AdapterCall<'_, ()> {
+            if let TurnEvent::Tool { id, state, metadata, .. } = envelope.event {
+                let state = match state {
+                    crate::session::ToolState::Running { .. } => "running",
+                    crate::session::ToolState::Completed { .. } => "completed",
+                    crate::session::ToolState::Failed { .. } => "failed",
+                    crate::session::ToolState::Streaming(_) => "streaming",
+                };
+                let output = metadata.get("output").and_then(Value::as_str).map(str::to_owned);
+                self.0.lock().unwrap().push((id, state, output));
+            }
+            Box::pin(async { Ok(()) })
+        }
+        fn save_state(&self, _: VendorState) -> AdapterCall<'_, ()> { Box::pin(async { Ok(()) }) }
+    }
+
+    // OpenCode's shell tool says only its shell's ID while the command runs; its server hands
+    // over what the command printed by position. Only OpenCode's HTTP server is a stand-in: a
+    // command that prints in stages (after one failed request), and one on an OpenCode without
+    // the route.
+    #[tokio::test]
+    async fn a_running_opencode_command_shows_what_it_printed_and_an_older_opencode_shows_nothing() {
+        use http_body_util::Full;
+        use hyper::{Request, Response, body::{Bytes, Incoming}, service::service_fn};
+        use std::{convert::Infallible, sync::Mutex as Plain};
+
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path();
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        // What each command printed so far; requests heard, by shell; one failure to come.
+        let printed = Arc::new(Plain::new(String::new()));
+        let heard = Arc::new(Plain::new(Vec::<String>::new()));
+        let failures = Arc::new(Plain::new(1));
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (kept, said, failing) = (printed.clone(), heard.clone(), failures.clone());
+        let http = tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let (printed, heard, failures) = (kept.clone(), said.clone(), failing.clone());
+                tokio::spawn(async move {
+                    let service = service_fn(move |request: Request<Incoming>| {
+                        let (printed, heard, failures) = (printed.clone(), heard.clone(), failures.clone());
+                        async move {
+                            let path = request.uri().path().to_owned();
+                            let query: HashMap<String, u64> = request.uri().query().unwrap_or("").split('&')
+                                .filter_map(|pair| pair.split_once('='))
+                                .filter_map(|(key, value)| Some((key.to_owned(), value.parse().ok()?)))
+                                .collect();
+                            let shell = path.strip_prefix("/api/shell/").and_then(|rest| rest.strip_suffix("/output"));
+                            if let Some(shell) = shell {
+                                heard.lock().unwrap().push(shell.to_owned());
+                            }
+                            let (status, body) = match shell {
+                                Some("sh_new") if std::mem::replace(&mut *failures.lock().unwrap(), 0) > 0 => {
+                                    (500, json!({"message": "Busy."}).to_string())
+                                }
+                                Some("sh_new") => {
+                                    let printed = printed.lock().unwrap();
+                                    let size = printed.len() as u64;
+                                    let from = query["cursor"].min(size);
+                                    let to = (from + query["limit"]).min(size);
+                                    let page = &printed[from as usize..to as usize];
+                                    (200, json!({"location": {}, "data": {"output": page, "cursor": to, "size": size, "truncated": false}}).to_string())
+                                }
+                                // (An older OpenCode: no such route.)
+                                Some(_) => (404, String::new()),
+                                None => (200, json!({}).to_string()),
+                            };
+                            Ok::<_, Infallible>(Response::builder().status(status).body(Full::new(Bytes::from(body))).unwrap())
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(hyper_util::rt::TokioIo::new(tcp), service)
+                        .await;
+                });
+            }
+        });
+        let server = Server::new(
+            home,
+            super::super::OpenCodeProgram { executable: home.join("unused-opencode"), env: Default::default() },
+        );
+        let used = Use::test_http(server, port);
+        let (control, controls) = mpsc::unbounded_channel();
+        let turn = Arc::new(Live { caller: used.caller(), native: "ses_run".into(), directory: project, control });
+        let told = Arc::new(Plain::new(Vec::new()));
+        let reader = Listener {
+            session: "ses_run".into(),
+            carried: Arc::new(Carried::load(home)),
+            _used: used,
+            after: Box::pin(async {}),
+            sink: Arc::new(Recorder(told.clone())),
+            native: "ses_run".into(),
+            model: ModelRef { provider: "opencode-agent".into(), id: "default".into(), variant: None },
+            projection: Projection::default(),
+            children: HashMap::new(),
+            pending_children: HashMap::new(),
+            delivered: HashSet::new(),
+            sent: HashSet::new(),
+            submitting: HashSet::new(),
+            admitted: HashSet::new(),
+            background_waiting: HashSet::new(),
+            background_notified: HashSet::new(),
+            background_reports: HashSet::new(),
+            stopping: false,
+            gap_pending: false,
+            pending_success: false,
+            first: String::new(),
+            asks: tokio::task::JoinSet::new(),
+            shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
+            turn: turn.clone(),
+        };
+        let (events, feed) = broadcast::channel(64);
+        let running = tokio::spawn(reader.run(feed, controls));
+        let send = |name: &str, data: Value| {
+            let mut data = data;
+            data["sessionID"] = "ses_run".into();
+            events.send(Arc::new(Event { kind: Kind::of(name), name: name.into(), data })).unwrap();
+        };
+        let outputs = |call: &str| -> Vec<String> {
+            told.lock().unwrap().iter()
+                .filter(|(id, state, _)| id == call && *state == "running")
+                .filter_map(|(_, _, output)| output.clone())
+                .collect()
+        };
+        let asked = |shell: &str| heard.lock().unwrap().iter().filter(|heard| *heard == shell).count();
+        let until = async |what: &dyn Fn() -> bool| {
+            for _ in 0..250 {
+                if what() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("never came");
+        };
+
+        // A command starts and prints in stages: its step shows each, in order.
+        send("session.tool.called", json!({"id": "call_1", "name": "shell", "input": {"command": "make"}}));
+        send("session.tool.progress", json!({"id": "call_1", "metadata": {"shellID": "sh_new"}}));
+        printed.lock().unwrap().push_str("one\n");
+        until(&|| outputs("call_1").last().is_some_and(|output| output == "one\n")).await;
+        printed.lock().unwrap().push_str("two\n");
+        until(&|| outputs("call_1").last().is_some_and(|output| output == "one\ntwo\n")).await;
+        assert_eq!(outputs("call_1"), ["one\n", "one\ntwo\n"]);
+        // (It went on after its server failed once.)
+        assert!(asked("sh_new") > 2);
+
+        // It ends: its result is OpenCode's own, and it's no longer asked for.
+        send("session.tool.success", json!({"id": "call_1", "content": [{"type": "text", "text": "one\ntwo\n"}], "metadata": {}}));
+        until(&|| told.lock().unwrap().iter().any(|(id, state, _)| id == "call_1" && *state == "completed")).await;
+        let last = told.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(last, ("call_1".into(), "completed", None));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let after = asked("sh_new");
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert_eq!(asked("sh_new"), after);
+
+        // An older OpenCode has no such route: asked once, nothing shown, no more asked.
+        send("session.tool.called", json!({"id": "call_2", "name": "shell", "input": {"command": "ls"}}));
+        send("session.tool.progress", json!({"id": "call_2", "metadata": {"shellID": "sh_old"}}));
+        until(&|| asked("sh_old") == 1).await;
+        // (Its answer heard by the box before the next command starts.)
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        send("session.tool.called", json!({"id": "call_3", "name": "shell", "input": {"command": "pwd"}}));
+        send("session.tool.progress", json!({"id": "call_3", "metadata": {"shellID": "sh_older"}}));
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert_eq!((asked("sh_old"), asked("sh_older")), (1, 0));
+        assert!(outputs("call_2").is_empty() && outputs("call_3").is_empty());
+        send("session.tool.success", json!({"id": "call_2", "content": [{"type": "text", "text": "a\n"}], "metadata": {}}));
+        until(&|| told.lock().unwrap().iter().any(|(id, state, _)| id == "call_2" && *state == "completed")).await;
+
+        drop(events);
+        running.await.unwrap();
         http.abort();
     }
 
