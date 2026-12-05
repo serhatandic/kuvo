@@ -4,6 +4,7 @@
 //! the name it's written as in the message's words (`reference`), so every client and the agent
 //! read the same names.
 
+use std::ops::Range;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -142,12 +143,59 @@ impl BoxClient {
     }
 }
 
+/// A file a message carries as its box says it (`attachments`, #5557): its box decides which
+/// `[name]` in the words is a file, and says its kind and size. A box from before says none.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Said {
+    pub name: String,
+    #[serde(default)]
+    pub kind: TileKind,
+    #[serde(default)]
+    pub kind_label: Option<String>,
+    #[serde(default)]
+    pub size: Option<u64>,
+    /// Which of the message's `files` it is.
+    #[serde(default)]
+    pub file: Option<usize>,
+    /// Its full path on the message's computer.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Where its `[name]` stands in the message's words (UTF-8 bytes, brackets included).
+    #[serde(default)]
+    pub written: Option<Pasted>,
+}
+
+impl Said {
+    /// What a tile says of it before (or without) its box saying more.
+    pub fn tile(&self) -> Option<Tile> {
+        let size = self.size?;
+        Some(Tile { name: self.name.clone(), size, kind: self.kind, kind_label: self.kind_label.clone(), ..Tile::default() })
+    }
+}
+
 /// A file a sent message carries, to draw as the tile the composer drew it as.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Carried {
     /// Its name, as a tile says it: never where its box keeps it.
     pub name: String,
     pub how: How,
+    /// What its message's box said of it (its kind and size), until its own box says more.
+    pub said: Option<Tile>,
+}
+
+impl Carried {
+    pub fn new(name: String, how: How) -> Carried {
+        Carried { name, how, said: None }
+    }
+
+    /// The same file: by where it is, else (one known by its name alone) by its name too.
+    fn same(&self, other: &Carried) -> bool {
+        match (&self.how, &other.how) {
+            (How::Bare { .. }, How::Bare { .. }) => self.name == other.name && self.how == other.how,
+            (how, other) => how == other,
+        }
+    }
 }
 
 /// Where a carried file is, so a tile can say more of it.
@@ -182,6 +230,11 @@ pub fn of_message(user: &UserMessage) -> Sent {
 /// came without it), each that isn't among its own.
 pub fn of_message_with(user: &UserMessage, more: Vec<Carried>) -> Sent {
     let parts = user.parts();
+    if let Some(said) = &user.attachments {
+        return of_said(user, parts, said, more);
+    }
+    // COMPAT: a box before #5557 doesn't say a message's files: which `[name]` is one is told
+    // here, as before. Goes once every box says `attachments`.
     let mut carried = Vec::new();
     let mut own = Vec::new();
     for (n, file) in user.files.iter().enumerate() {
@@ -191,13 +244,13 @@ pub fn of_message_with(user: &UserMessage, more: Vec<Carried>) -> Sent {
         let name = part.name.as_deref().map(|name| name.trim_end_matches('/').rsplit(['/', '\\']).next().unwrap_or(name).to_owned()).filter(|name| !name.is_empty()).or_else(|| path.as_deref().and_then(|path| path.rsplit('/').next()).map(str::to_owned)).unwrap_or_else(|| "Attachment".into());
         if part.is_picture {
             if part.uri.is_some() || file.get("data").is_some() {
-                carried.push(Carried { name, how: How::Picture(format!("{}#{n}", user.id)) });
+                carried.push(Carried::new(name, How::Picture(format!("{}#{n}", user.id))));
             }
         } else if let Some(path) = &path {
-            carried.push(Carried { name, how: How::Path(path.clone()) });
+            carried.push(Carried::new(name, How::Path(path.clone())));
         } else {
             let size = part.uri.and_then(|uri| uri.split_once(',')).map(|(_, data)| data.trim_end_matches('=').len() as u64 * 3 / 4);
-            carried.push(Carried { name, how: How::Bare { size } });
+            carried.push(Carried::new(name, How::Bare { size }));
         }
         own.extend(path);
     }
@@ -210,10 +263,10 @@ pub fn of_message_with(user: &UserMessage, more: Vec<Carried>) -> Sent {
         // (Never the folder its box keeps it in: that's where it is, not what it's called.)
         let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_owned();
         let how = if crate::pictures::is_picture_path(path) { How::Picture(format!("{}@{path}", user.id)) } else { How::Path(path.clone()) };
-        carried.push(Carried { name, how });
+        carried.push(Carried::new(name, how));
     }
     for each in more {
-        if !carried.contains(&each) {
+        if !carried.iter().any(|known| known.same(&each)) {
             carried.push(each);
         }
     }
@@ -221,10 +274,44 @@ pub fn of_message_with(user: &UserMessage, more: Vec<Carried>) -> Sent {
     Sent { parts, carried }
 }
 
+/// What a message's box said it carries (`attachments`), each where it is, and its words without
+/// the `[name]` its box placed for each. `more` that its box didn't say (sent from here, its copy
+/// came without them) go after, their names taken out as before.
+fn of_said(user: &UserMessage, parts: Parts, said: &[Said], more: Vec<Carried>) -> Sent {
+    let mut carried: Vec<Carried> = said.iter().map(|each| carried_of(&user.id, each)).collect();
+    let words = parts.words.as_str();
+    // (A place that isn't its `[name]` in these words, as words read apart from the box's, stays.)
+    let cut: Vec<Range<usize>> = said
+        .iter()
+        .filter_map(|each| Some((each.written?.range(), &each.name)))
+        .filter(|(range, name)| {
+            words.get(range.clone()).and_then(|written| written.strip_prefix('[')?.strip_suffix(']')).is_some_and(|written| is_reference(written, name))
+        })
+        .map(|(range, _)| range)
+        .collect();
+    let parts = cut_names(parts, cut);
+    let more: Vec<Carried> = more.into_iter().filter(|each| !carried.iter().any(|known| known.same(each))).collect();
+    let (parts, more) = without_names(parts, more);
+    carried.extend(more);
+    Sent { parts, carried }
+}
+
+/// A file its box said, as a tile draws it: a picture among the conversation's pictures
+/// (`pictures::of_user`), one on its box's disk by its path, else by what its box said alone.
+pub fn carried_of(id: &str, said: &Said) -> Carried {
+    let how = match (said.kind == TileKind::Picture, said.file, &said.path) {
+        (true, Some(n), _) => How::Picture(format!("{id}#{n}")),
+        (true, None, Some(path)) => How::Picture(format!("{id}@{path}")),
+        (false, _, Some(path)) => How::Path(path.clone()),
+        _ => How::Bare { size: said.size },
+    };
+    Carried { name: said.name.clone(), how, said: said.tile() }
+}
+
 /// `parts`' words without the `[name]` written for each of `carried`, and `carried` ordered as
 /// their names stand. A name stands once for each file; a second "notes.md" is "[notes (2).md]".
 /// What was pasted is never touched.
-pub fn without_names(mut parts: Parts, carried: Vec<Carried>) -> (Parts, Vec<Carried>) {
+pub fn without_names(parts: Parts, carried: Vec<Carried>) -> (Parts, Vec<Carried>) {
     let words = parts.words.as_str();
     let pasted = |at: usize| parts.pasted.iter().any(|each| each.start <= at && at < each.end);
     let mut tokens: Vec<(std::ops::Range<usize>, &str)> = Vec::new();
@@ -252,8 +339,19 @@ pub fn without_names(mut parts: Parts, carried: Vec<Carried>) -> (Parts, Vec<Car
     }
     let found: Vec<(Option<std::ops::Range<usize>>, Carried)> = carried.into_iter().zip(at).map(|(each, at)| (at.map(|t| tokens[t].0.clone()), each)).collect();
     let mut found = found;
-    let mut cut: Vec<std::ops::Range<usize>> = found.iter().filter_map(|(range, _)| range.clone()).collect();
+    let cut: Vec<std::ops::Range<usize>> = found.iter().filter_map(|(range, _)| range.clone()).collect();
+    let parts = cut_names(parts, cut);
+    found.sort_by_key(|(range, _)| range.as_ref().map_or(usize::MAX, |range| range.start));
+    (parts, found.into_iter().map(|(_, each)| each).collect())
+}
+
+/// `parts`' words without each of `cut` (a `[name]`, each with one space beside it: the one after,
+/// else the one before), what was pasted kept in its place.
+fn cut_names(mut parts: Parts, mut cut: Vec<Range<usize>>) -> Parts {
+    let words = parts.words.as_str();
+    let pasted = |at: usize| parts.pasted.iter().any(|each| each.start <= at && at < each.end);
     cut.sort_by_key(|range| range.start);
+    cut.dedup();
     // Each name goes with one space beside it: the one after, else the one before.
     let spaced: Vec<std::ops::Range<usize>> = cut
         .iter()
@@ -286,8 +384,7 @@ pub fn without_names(mut parts: Parts, carried: Vec<Carried>) -> (Parts, Vec<Car
         *each = Pasted { start: shift(each.start), end: shift(each.end) };
     }
     parts.words = without;
-    found.sort_by_key(|(range, _)| range.as_ref().map_or(usize::MAX, |range| range.start));
-    (parts, found.into_iter().map(|(_, each)| each).collect())
+    parts
 }
 
 /// Whether `token` is how the composer writes `name` in the words: as it is, or numbered ("notes
@@ -350,7 +447,7 @@ mod tests {
     #[test]
     fn a_file_kept_in_a_folder_is_named_by_its_file_alone_and_its_name_in_the_words_goes() {
         let sent = of_message(&user(serde_json::json!([]), "[kasım.pdf] read this", serde_json::json!(["/box/attachments/ses_a/dd13b45d/kasım.pdf"])));
-        assert_eq!(sent.carried, [Carried { name: "kasım.pdf".into(), how: How::Path("/box/attachments/ses_a/dd13b45d/kasım.pdf".into()) }]);
+        assert_eq!(sent.carried, [Carried::new("kasım.pdf".into(), How::Path("/box/attachments/ses_a/dd13b45d/kasım.pdf".into()))]);
         assert_eq!(sent.parts.words, "read this");
     }
 
@@ -367,7 +464,7 @@ mod tests {
 
     #[test]
     fn a_file_whose_own_name_is_numbered_keeps_it() {
-        let carried = vec![Carried { name: "notes.md".into(), how: How::Bare { size: None } }, Carried { name: "notes (2).md".into(), how: How::Bare { size: None } }];
+        let carried = vec![Carried::new("notes.md".into(), How::Bare { size: None }), Carried::new("notes (2).md".into(), How::Bare { size: None })];
         let (shown, ordered) = without_names(Parts::words("[notes (2).md] [notes.md] ok"), carried);
         assert_eq!(shown.words, "ok");
         assert_eq!(ordered.iter().map(|each| each.name.as_str()).collect::<Vec<_>>(), ["notes (2).md", "notes.md"]);
@@ -377,12 +474,68 @@ mod tests {
     fn what_was_pasted_keeps_its_words_and_its_place() {
         let mut parts = Parts::words("[a.log] check:\n[b.log]\nline");
         parts.pasted = vec![Pasted { start: 15, end: parts.words.len() }];
-        let carried = vec![Carried { name: "a.log".into(), how: How::Bare { size: None } }, Carried { name: "b.log".into(), how: How::Bare { size: None } }];
+        let carried = vec![Carried::new("a.log".into(), How::Bare { size: None }), Carried::new("b.log".into(), How::Bare { size: None })];
         let (shown, ordered) = without_names(parts, carried);
         // (The "[b.log]" inside the paste is part of it, not a file's name.)
         assert_eq!(shown.words, "check:\n[b.log]\nline");
         assert_eq!(&shown.words[shown.pasted[0].range()], "[b.log]\nline");
         assert_eq!(ordered.len(), 2);
+    }
+
+    fn said_by_box(files: serde_json::Value, words: &str, paths: serde_json::Value, attachments: serde_json::Value) -> UserMessage {
+        let mut message = user(files, words, paths);
+        message.attachments = serde_json::from_value(attachments).unwrap();
+        message
+    }
+
+    #[test]
+    fn a_box_that_says_a_messages_files_is_drawn_as_it_says_not_as_its_words_read() {
+        // (Its words name two files and a "[name]" that's none; its box says which is which, a
+        // second "notes.md" written "[notes (2).md]".)
+        let words = "[notes (2).md] see [Pasted Image.png] and [Image 3] then [notes.md]";
+        let picture = serde_json::json!({ "mime": "image/png", "name": "Pasted Image.png", "source": { "type": "uri", "uri": "data:image/png;base64,AQID" } });
+        let sent = of_message(&said_by_box(
+            serde_json::json!([picture]),
+            words,
+            serde_json::json!(["/b/x/notes.md", "/b/y/notes.md"]),
+            serde_json::json!([
+                { "name": "notes.md", "kind": "markdown", "kindLabel": "Markdown", "size": 2048, "path": "/b/y/notes.md", "written": { "start": 0, "end": 14 } },
+                { "name": "Pasted Image.png", "kind": "picture", "kindLabel": "PNG", "size": 3, "file": 0, "written": { "start": 19, "end": 37 } },
+                { "name": "notes.md", "kind": "markdown", "kindLabel": "Markdown", "path": "/b/x/notes.md", "written": { "start": 57, "end": 67 } },
+            ]),
+        ));
+        let hows: Vec<&How> = sent.carried.iter().map(|each| &each.how).collect();
+        assert_eq!(hows, [&How::Path("/b/y/notes.md".into()), &How::Picture("msg_1#0".into()), &How::Path("/b/x/notes.md".into())]);
+        assert_eq!(sent.carried[0].said.as_ref().map(Tile::detail).as_deref(), Some("Markdown · 2 KB"));
+        assert_eq!(sent.parts.words, "see and [Image 3] then");
+    }
+
+    #[test]
+    fn a_box_that_says_a_message_carries_nothing_leaves_its_words_be() {
+        // (The words read as a file's name to the app; its box says there's none.)
+        let sent = of_message(&said_by_box(serde_json::json!([]), "[crash.log] is attached", serde_json::json!(["/b/crash.log"]), serde_json::json!([])));
+        assert!(sent.carried.is_empty());
+        assert_eq!(sent.parts.words, "[crash.log] is attached");
+    }
+
+    #[test]
+    fn a_place_the_words_dont_have_is_left_be() {
+        // (Words read apart from its box's: a place that isn't a "[name]" in them isn't cut.)
+        let sent = of_message(&said_by_box(serde_json::json!([]), "hello [b.log] there", serde_json::json!([]), serde_json::json!([{ "name": "a.log", "kind": "text", "written": { "start": 6, "end": 13 } }, { "name": "b.log", "kind": "text", "written": { "start": 40, "end": 47 } }])));
+        // (Not "[a.log]" where its box placed it, nor in the words at all.)
+        assert_eq!(sent.parts.words, "hello [b.log] there");
+        assert_eq!(sent.carried.len(), 2);
+        assert_eq!(sent.carried[0].how, How::Bare { size: None });
+    }
+
+    #[test]
+    fn a_box_before_attachments_is_read_as_before() {
+        // (No `attachments`: which "[name]" is a file is told here.)
+        let message = user(serde_json::json!([]), "[kasım.pdf] read this", serde_json::json!(["/box/attachments/ses_a/dd13b45d/kasım.pdf"]));
+        assert!(message.attachments.is_none());
+        let sent = of_message(&message);
+        assert_eq!(sent.carried, [Carried::new("kasım.pdf".into(), How::Path("/box/attachments/ses_a/dd13b45d/kasım.pdf".into()))]);
+        assert_eq!(sent.parts.words, "read this");
     }
 
     #[test]

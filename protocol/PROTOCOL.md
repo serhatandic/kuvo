@@ -715,6 +715,11 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
   block. Vectors: `vectors/message-parts.json`, `vectors/routes/names/agent-naming.json`.
 - Older messages have no parts: `POST kuvo/messages/parts` reads them, once each, before the page
   shows.
+- **A message's files.** The box says what each of your messages carries as `attachments` (on its
+  transcript row, its delivered event's `message` and its queue item; see
+  `box/crates/kuvo_protocol/message_files.rs`): name, kind, size, where, and where its `[name]`
+  stands in the words. Clients draw those and never decide which `[name]` is a file; a row without
+  `attachments` is from an older box.
 - In `words`, each quoted line is `> line`, then a blank line, then the answer; pictures are
   `[Image N]`, counted from 1 in attach order. Files go to the client's own computer's box as
   `file://`, to another's as bytes. One that can't be read, or is too big (over 50 MB, or 100 MB in

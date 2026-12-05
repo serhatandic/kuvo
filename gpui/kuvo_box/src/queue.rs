@@ -45,6 +45,10 @@ pub struct Item {
     /// names, in `files`): its pictures show as pictures.
     #[serde(default)]
     pub attached: Vec<File>,
+    /// Every file it carries, as its box says them (#5557: their kinds and sizes); none from a box
+    /// before, which says only their names.
+    #[serde(default)]
+    pub attachments: Option<Vec<crate::attachments::Said>>,
     /// Where it is, in its box's words, while it hasn't left the computer it was written on
     /// (PROTOCOL.md, "The queue": not sent yet, or waiting for its computer to confirm it); none
     /// once it has, or from a box from before.
