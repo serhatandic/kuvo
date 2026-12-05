@@ -297,7 +297,9 @@ impl Watcher {
             );
             let mut ask_lines = waiting.ask_lines;
             let asks = waiting.asks || now.as_ref().is_some_and(|now| now.asks);
-            if let Some(now) = now { ask_lines.extend(now.ask_lines); }
+            if let Some(now) = now {
+                ask_lines.extend(now.ask_lines);
+            }
             let back = Waiting {
                 lines,
                 asks,
@@ -340,9 +342,13 @@ impl Watcher {
             None => ([first, after].concat(), Vec::new()),
         };
         // Lines dropped because a session was stopped will never receive a news ID.
-        self.kept().discard_ask_news(waiting.ask_lines.iter()
-            .filter(|(line, _)| !lines.contains(line) && !rest.contains(line))
-            .map(|(_, ask)| ask.clone()));
+        self.kept().discard_ask_news(
+            waiting
+                .ask_lines
+                .iter()
+                .filter(|(line, _)| !lines.contains(line) && !rest.contains(line))
+                .map(|(_, ask)| ask.clone()),
+        );
         if lines.is_empty() {
             return;
         }
@@ -369,7 +375,8 @@ impl Watcher {
         };
         let since = now().saturating_sub(waiting.since);
         if matches!(place, Some(None)) && since > NOTE_MEMORY {
-            self.kept().discard_ask_news(waiting.ask_lines.into_values());
+            self.kept()
+                .discard_ask_news(waiting.ask_lines.into_values());
             self.inner
                 .failures
                 .lock()
@@ -382,7 +389,8 @@ impl Watcher {
             .and_then(Option::as_ref)
             .is_some_and(is_archived);
         if archived && now().saturating_sub(waiting.since) > ARCHIVED_FOR {
-            self.kept().discard_ask_news(waiting.ask_lines.into_values());
+            self.kept()
+                .discard_ask_news(waiting.ask_lines.into_values());
             return;
         }
         let mut posted = false;
@@ -401,7 +409,12 @@ impl Watcher {
                 };
                 // Reserve the exact news id before delivery: it may be held, or
                 // its delivery acknowledgement lost. The queue retries this same id.
-                self.kept().note_ask_news(lines.iter().filter_map(|line| waiting.ask_lines.get(line).cloned()), &id);
+                self.kept().note_ask_news(
+                    lines
+                        .iter()
+                        .filter_map(|line| waiting.ask_lines.get(line).cloned()),
+                    &id,
+                );
                 let told = engine.tell(starter, message).await;
                 told.map(drop).map_err(|_| Some(id))
             }
@@ -448,7 +461,11 @@ impl Watcher {
         self.put_back(
             starter,
             Waiting {
-                ask_lines: waiting.ask_lines.into_iter().filter(|(line, _)| rest.contains(line)).collect(),
+                ask_lines: waiting
+                    .ask_lines
+                    .into_iter()
+                    .filter(|(line, _)| rest.contains(line))
+                    .collect(),
                 lines: rest,
                 asks: rest_asks,
                 since: waiting.since,
@@ -649,7 +666,8 @@ impl Watcher {
                     } else {
                         data["id"].as_str()
                     };
-                    self.kept().suppress_ask_news(&session_id, ask.map(str::to_owned).into_iter());
+                    self.kept()
+                        .suppress_ask_news(&session_id, ask.map(str::to_owned).into_iter());
                     return;
                 }
                 let (line, ask) = match kind {
