@@ -1745,6 +1745,7 @@ dependencies = [
  "hmac 0.12.1",
  "http",
  "jiff",
+ "kuvo_agents",
  "kuvo_keeper",
  "kuvo_os",
  "kuvo_peers",

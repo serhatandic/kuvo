@@ -172,18 +172,6 @@ impl Engine {
         self.server_lease(demand).await.flatten()
     }
 
-    /// Hold OpenCode open while a staged installation imports sign-ins.
-    pub async fn with_install_engine<T>(
-        &self,
-        import: impl Future<Output = io::Result<T>>,
-    ) -> io::Result<T> {
-        let _lease = self
-            .opencode(Demand::Start)
-            .await
-            .ok_or_else(|| io::Error::other("The staged engine did not start."))?;
-        import.await
-    }
-
     /// Once enrollment commits, nothing of the installation's engine is left to clean up.
     pub fn finish_install_engine(home: &Path) -> io::Result<()> {
         kuvo_store::files::remove_file_synced(&home.join(INSTALL_ENGINE))

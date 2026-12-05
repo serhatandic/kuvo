@@ -683,10 +683,12 @@ async fn join_at(
             "This computer joined. Run the installer again with the same code to complete the selected sign-ins and keys."
         ))?;
         let expected = saved_link.previous.as_ref().ok_or(Error::Conflict)?;
-        if !crate::seed::apply_installer(&files, &seed, expected).await {
-            return Err(refused(
-                "This computer joined. Run the installer again with the same code to complete the selected sign-ins and keys.",
-            ));
+        if let Err(problem) = crate::seed::apply_installer(&files, &seed, expected).await {
+            const AGAIN: &str = "Run the installer again with the same code to complete the selected sign-ins and keys.";
+            return Err(refused(&match problem {
+                Some(problem) => format!("This computer joined. {problem} {AGAIN}"),
+                None => format!("This computer joined. {AGAIN}"),
+            }));
         }
         let claim = claim.as_mut().ok_or(Error::Conflict)?;
         claim.credentials_pending = false;
