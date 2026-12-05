@@ -135,12 +135,22 @@ fn header(path: &Path, owner: &str) -> Result<Option<kuvo_store::format::Object>
             path.display()
         ))
     };
-    let Some(record) = (match HEADER.read(path) {
-        Ok(record) => record,
-        Err(error @ kuvo_store::format::Error::Unsupported { .. }) => return Err(error.into()),
-        Err(_) => return Err(bad()),
-    }) else {
+    // (A file that can't be opened just now, as one without permission, isn't a damaged one.)
+    let Some(bytes) = files::read_record(path, |bytes| Ok(bytes.to_vec())).map_err(|error| {
+        if error.kind() == io::ErrorKind::InvalidData {
+            return bad();
+        }
+        Error::Migration(format!(
+            "{owner}'s Work Queue file can't be read just now, so nothing was changed: try again."
+        ))
+    })?
+    else {
         return Ok(None);
+    };
+    let record = match serde_json::from_slice(&bytes).map(|value| HEADER.decode(value)) {
+        Ok(Ok(record)) => record,
+        Ok(Err(error @ kuvo_store::format::Error::Unsupported { .. })) => return Err(error.into()),
+        _ => return Err(bad()),
     };
     if record.version == 2 {
         // Omit the legacy array entirely: older ancillary readers such as
@@ -425,6 +435,30 @@ pub(super) fn seal_item(folder: &Path, owner: &str, id: &str) -> Result<(), Erro
 mod tests {
     use super::*;
     use crate::queue::{migration, store::Store};
+
+    /// One that can't be opened just now (here, without permission) is to be tried again; only one
+    /// whose contents are damaged is to be restored.
+    #[cfg(unix)]
+    #[test]
+    fn an_owner_file_that_cant_be_opened_just_now_is_not_called_damaged() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("queues");
+        files::create_private_dirs(&folder).unwrap();
+        let path = folder.join("usr_you.json");
+        write_header(&path, "usr_you", Fields::new()).unwrap();
+        let message = |path: &Path| match read_owner(path, "usr_you") {
+            Err(Error::Migration(message)) => message,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&path).is_err() {
+            assert!(message(&path).contains("can't be read just now, so nothing was changed: try again"));
+        }
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        files::write_atomic(&path, br#"{"formatVersion":2,"owner":"usr_you""#).unwrap();
+        assert!(message(&path).contains("restore the file before trying again"));
+    }
 
     #[test]
     fn an_interrupted_conversion_restarts_from_the_legacy_owner_not_its_staged_files() {
