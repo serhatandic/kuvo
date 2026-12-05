@@ -34,8 +34,10 @@ test("agent accounts open a legacy index and keep the original account when anot
       assert.match(create.json.data.providerID, /^codex-cli@[a-f\d]{8}$/);
       const id = create.json.data.providerID.split("@")[1];
       const folder = path.join(home, "agents", "codex", "accounts", id);
-      assert.ok(existsSync(folder));
-      assert.deepEqual(readJSON(index), [{ formatVersion: 1 }, original, { kind: "codex", id, label: "Work" }]);
+      // (An account being added waits for its sign-in in a folder of its own: the index gets it
+      // only once that sign-in is accepted, and isn't written before, #271.)
+      assert.equal(readFileSync(path.join(folder, ".pending-sign-in"), "utf8"), `codex-cli@${id}`);
+      assert.deepEqual(readJSON(index), [original]);
       const rename = await ask("PATCH", `${accounts}/codex-cli%40saved`, { label: " New label " });
       assert.deepEqual([rename.status, rename.json], [200, {}]);
       const remove = await ask("DELETE", `${accounts}/codex-cli%40${id}`);
