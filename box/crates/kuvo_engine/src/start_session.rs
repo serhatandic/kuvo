@@ -215,11 +215,9 @@ async fn create_as(
             .and_then(|notes| notes.get(field))
             .unwrap_or(&Value::Null)
     };
-    if !parent_notes("seat").is_null() {
-        return Err(Refusal::new(
-            StatusCode::FORBIDDEN,
-            "Not from a group chat: talk it through here; the work is handed out after the wrap-up.",
-        ));
+    if crate::old_seat::marked(Some(parent_notes(crate::old_seat::NOTE))).is_some() {
+        let why = crate::old_seat::refusal("start_session").unwrap_or_default();
+        return Err(Refusal::new(StatusCode::FORBIDDEN, why));
     }
     // The agent a starter's session carries on (never Plan: a conversation stored in Plan mode
     // starts Build sessions; `mode` is ignored, so a caller that still sends it isn't refused).

@@ -446,9 +446,11 @@ impl Recorder {
         if let Some(known) = self.state.lock().unwrap().infos.get(&key).cloned() { return known; }
         let Some(session) = source.session(id).await else { return Info::default() };
         let kuvo = session.metadata.as_ref().and_then(|m| m.get("kuvo"));
-        let seat = kuvo.and_then(|k| k.get("seat")).and_then(|s| {
-            Some((s.get("group")?.as_str()?.to_owned(), s.get("bot")?.as_str()?.to_owned()))
-        });
+        let seat = kuvo_engine::old_seat::marked(kuvo.and_then(|k| k.get(kuvo_engine::old_seat::NOTE)))
+            .and_then(|s| {
+                let (group, bot) = (s.get("group")?.as_str()?, kuvo_engine::old_seat::bot(s)?);
+                Some((group.to_owned(), bot.to_owned()))
+            });
         let bot = kuvo.and_then(|k| k.get("bot")).and_then(Value::as_str).map(str::to_owned)
             .or_else(|| self.bot_of(id, session.directory.as_deref()));
         let hidden = source.name() == "engine"

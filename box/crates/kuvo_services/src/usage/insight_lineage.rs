@@ -107,7 +107,7 @@ impl Node {
                 }
             }
         }
-        let seat = word(&kuvo["seat"]["bot"]);
+        let seat = kuvo_engine::old_seat::note(metadata).and_then(|note| word(&note["bot"]));
         let by = word(&kuvo["by"]["bot"]);
         Self {
             parent: parent.filter(|s| !s.is_empty()),

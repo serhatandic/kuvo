@@ -3,10 +3,10 @@
 //! or price the source logs.
 use kuvo_os::timer_fires::Timer;
 use kuvo_peers::{
-    SeatParts,
+    PeerMailParts,
     relay::{RelayEvent, RelayHandle},
     setup_lists::{Reader, View},
-    usage_seat_mails,
+    usage_peer_mails,
 };
 use kuvo_services::usage::{
     history_peers::Snapshot,
@@ -44,7 +44,7 @@ async fn blocking<T: Send + 'static>(
     }
 }
 async fn send(relay: &RelayHandle, host: Host, payload: Value, at: i64) -> bool {
-    let Some(frames) = usage_seat_mails(payload, at) else {
+    let Some(frames) = usage_peer_mails(payload, at) else {
         return false;
     };
     for frame in frames {
@@ -143,7 +143,7 @@ pub async fn follow(
     let mut usage_settings = setup.usage_setup();
     let worker = service.clone();
     let mut fallback = blocking(move || Ok(worker.fallback())).await;
-    let mut parts = SeatParts::default();
+    let mut parts = PeerMailParts::default();
     let mut told = BTreeMap::<String, Sent>::new();
     let mut pulled = BTreeMap::<String, i64>::new();
     let mut connected = false;

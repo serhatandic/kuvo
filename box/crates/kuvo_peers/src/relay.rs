@@ -142,9 +142,9 @@ impl From<&Event> for RelayEvent {
     }
 }
 
-/// A passive group-seat receiver: no second relay listener or idle task.
-type SeatReceiver = Arc<dyn Fn([u8; 32], &Envelope) + Send + Sync>;
-type SeatReceiverSlot = Arc<std::sync::OnceLock<SeatReceiver>>;
+/// A passive peer mail receiver (group chats and usage): no second relay listener or idle task.
+type PeerMailReceiver = Arc<dyn Fn([u8; 32], &Envelope) + Send + Sync>;
+type PeerMailSlot = Arc<std::sync::OnceLock<PeerMailReceiver>>;
 
 /// Access for the setup and engine crates to the existing connection. A handle can subscribe
 /// and send, but does not keep a stopped connection or its event stream alive.
@@ -152,7 +152,7 @@ type SeatReceiverSlot = Arc<std::sync::OnceLock<SeatReceiver>>;
 pub struct RelayHandle {
     pub sender: Sender,
     events: broadcast::WeakSender<Arc<RelayEvent>>,
-    seats: SeatReceiverSlot,
+    peer_mail: PeerMailSlot,
     delivery_pending: watch::Sender<bool>,
 }
 
@@ -170,10 +170,10 @@ impl RelayHandle {
         self.events.upgrade().map(|events| events.subscribe())
     }
 
-    /// Called only on authenticated seat mail, on the existing relay's receive path.
+    /// Called only on authenticated peer mail, on the existing relay's receive path.
     /// The receiver must hand off any work rather than wait in that path.
-    pub fn receive_seats(&self, receiver: SeatReceiver) {
-        let _ = self.seats.set(receiver);
+    pub fn receive_peer_mail(&self, receiver: PeerMailReceiver) {
+        let _ = self.peer_mail.set(receiver);
     }
 
     /// Send a removal completion that the old identity sealed before erasure.
@@ -421,13 +421,13 @@ impl Relay {
         let (events, event_rx) = mpsc::channel(128);
         let (observations, _) = broadcast::channel(128);
         let sender = Sender(commands);
-        let seats = Arc::new(std::sync::OnceLock::new());
+        let peer_mail = Arc::new(std::sync::OnceLock::new());
         let (delivery_pending, pending) = watch::channel(false);
         let resumes = kuvo_os::power::watch_resumes();
         let handle = RelayHandle {
             sender: sender.clone(),
             events: observations.downgrade(),
-            seats: seats.clone(),
+            peer_mail: peer_mail.clone(),
             delivery_pending,
         };
         let endpoint = Endpoint {
@@ -442,7 +442,7 @@ impl Relay {
                 rx,
                 events,
                 observations,
-                seats,
+                peer_mail,
                 pending_events: VecDeque::new(),
                 sessions: Sessions::default(),
                 work_queue_parts: WorkQueueParts::default(),
@@ -565,7 +565,7 @@ struct Owner {
     sessions: Sessions,
     work_queue_parts: WorkQueueParts,
     quiet: Fences,
-    seats: SeatReceiverSlot,
+    peer_mail: PeerMailSlot,
 }
 
 impl Owner {
@@ -1017,9 +1017,9 @@ impl Owner {
 
     fn observe(&self, event: &Event) {
         if let Event::Mail { key, envelope, .. } = event
-            && let Some(receive) = self.seats.get()
-            && (envelope.0.contains_key("seat")
-                || envelope.0.contains_key("seatPart")
+            && let Some(receive) = self.peer_mail.get()
+            && (envelope.0.contains_key(crate::parts::PEER_MAIL)
+                || envelope.0.contains_key(crate::parts::PEER_MAIL_PART)
                 || envelope.0.contains_key("delivered"))
         {
             receive(*key, envelope);
