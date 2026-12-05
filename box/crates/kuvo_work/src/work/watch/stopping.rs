@@ -115,10 +115,34 @@ impl Work {
         items: Vec<String>,
     ) -> Result<Value, Refusal> {
         self.kept().note_stopped(session);
+        self.answer_request(engine, session).await;
         self.end_wake_ups(session);
         let state = self.list.engine().stop_work(session, holds, items).await?;
         self.end_background(engine, session).await;
         Ok(state)
+    }
+
+    /// The request of its starter's that `session` works on, answered by its stop: what it does
+    /// after it's set going again by anyone but its starter isn't told as that request's finish.
+    async fn answer_request(&self, engine: &BotEngine, session: &str) {
+        let Ok(data) = engine.session_data(session).await else {
+            return;
+        };
+        let Some(starter) = started_by(&data) else {
+            return;
+        };
+        let Some(last) = super::turns::last_reply(engine, session).await else {
+            return;
+        };
+        let was = self.kept().session_told(session);
+        let request = super::turns::request_of(engine, session, starter, &last, &was).await;
+        if let Some(request) = request {
+            let note = super::told::Note {
+                request: Some(request.id),
+                ..super::told::Note::default()
+            };
+            self.kept().note_told(session, note, None);
+        }
     }
 
     /// Who's to hear that the user stopped `data`: its starter, when it follows its finishes and

@@ -463,7 +463,7 @@ impl Work {
             Ok(found) => found,
             Err(said) => return Ok(said),
         };
-        // Its starter hears of it as its turn ends, and only that way.
+        // Its starter hears of it once it's done, and only that way.
         if let Some(caller) = caller
             && reports_to(&caller.data) == Some(target.session.as_str())
         {
@@ -854,7 +854,7 @@ fn starter_words(name: &str, data: &Value) -> String {
         "end your turn with your question"
     };
     format!(
-        "Not sent: {name} gets your result when your turn ends. End your turn to report, or {ask}."
+        "Not sent: Kuvo sends {name} your result by itself, once you're done. Report by ending your turn when your work and checks are done, or {ask}."
     )
 }
 

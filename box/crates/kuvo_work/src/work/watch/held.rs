@@ -171,3 +171,26 @@ impl Watcher {
         self.work().records.note_oversight(bot, id, "finished");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::background::Command;
+
+    fn command(started: u64, ports: Vec<u16>) -> Command {
+        Command { id: format!("cmd{started}"), command: "npm run dev".into(), started, order: None, folder: None, ports }
+    }
+
+    // A session that leaves a dev server up is finished at once; a build it started for the
+    // request holds its finish; one from before the request doesn't.
+    #[test]
+    fn a_service_or_work_from_before_the_request_does_not_hold_its_finish() {
+        let serving = Running { commands: vec![command(20, vec![5173])], ..Running::default() };
+        assert!(!holds(Some(&serving), Some(10), None));
+        assert!(!holds(Some(&serving), None, None));
+        let building = Running { commands: vec![command(20, vec![])], ..Running::default() };
+        assert!(holds(Some(&building), Some(10), None));
+        assert!(!holds(Some(&building), Some(30), None), "begun before the request");
+        assert!(!holds(None, Some(10), None));
+    }
+}
