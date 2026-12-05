@@ -226,6 +226,9 @@ pub struct SettingsView {
     blurs: HashMap<String, Subscription>,
     /// The rows whose breakdown is open, by key.
     expanded: Vec<String>,
+    /// What a Copy button just put on the clipboard, and which click that was: its button says
+    /// Copied for two seconds (as a message's Copy does).
+    copied: Option<(String, u64)>,
     /// What the box last refused, shown over the page until it's closed or the page changes.
     problem: Option<String>,
     confirm: Option<Confirm>,
@@ -415,6 +418,7 @@ impl SettingsView {
             archive: Reading::NotYet,
             agents_usage: None,
             busy: Vec::new(),
+            copied: None,
             replacing: Vec::new(),
             fields: HashMap::new(),
             blurs: HashMap::new(),
@@ -1100,6 +1104,11 @@ impl SettingsView {
     /// What the box last refused, as shown over the page.
     pub fn problem(&self) -> Option<&str> {
         self.problem.as_deref()
+    }
+
+    /// What the Copy button that says Copied now put on the clipboard (for tests).
+    pub fn copied(&self) -> Option<&str> {
+        self.copied.as_ref().map(|(text, _)| text.as_str())
     }
 
     /// What the box's action `id` on `account` does here, as its row's control asks it: none
@@ -1971,7 +1980,21 @@ impl SettingsView {
                 cx.emit(Opened { address: url });
             }
             Act::Copy(text) => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                let clicks = self.copied.as_ref().map_or(0, |(_, clicks)| *clicks) + 1;
+                self.copied = Some((text, clicks));
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                    this.update(cx, |this, cx| {
+                        if this.copied.as_ref().is_some_and(|(_, latest)| *latest == clicks) {
+                            this.copied = None;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
             }
             Act::OpenSignIn(url) => {
                 kuvo_ui::links::open(&url, kuvo_ui::links::Place::SignIn, cx);

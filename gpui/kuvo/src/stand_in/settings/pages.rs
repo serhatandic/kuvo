@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 use super::Settings;
 
 const OWN_CLOCK: &str = "own-clock";
+/// What Advanced's Copy Diagnostics copies here.
+pub const DIAGNOSTICS: &str = "Kuvo Code 1.4.0\nMac · macos aarch64\nBox: Rust, 212 features\nEngine: running\nSetup: the main computer of 3";
 const ZONES: &[&str] = &["America/Los_Angeles", "America/New_York", "America/Sao_Paulo", "Europe/London", "Europe/Berlin", "Europe/Istanbul", "Asia/Dubai", "Asia/Kolkata", "Asia/Tokyo", "Australia/Sydney", "UTC"];
 const WHEN: &[(&str, &str, Option<&str>)] = &[
     ("edit", "Edit files", Some("Changing, creating or deleting files. Plan mode doesn’t, by default.")),
@@ -307,7 +309,7 @@ impl Settings {
                 row(json!({ "id": "logs-folder", "title": "Logs", "line": "~/.kuvo-code/run", "kind": "actions", "actions": [opens("show", "Show Logs", "file:///Users/sam/.kuvo-code/run/")] })),
             ] },
             { "id": "diagnostics", "title": "When Something’s Wrong", "rows": [row(json!({ "id": "diagnostics", "title": "Diagnostics", "line": "Versions and what runs here, to send with a problem you report. Never your names, files or sessions.", "kind": "actions",
-                "actions": [{ "id": "copy", "title": "Copy Diagnostics", "copies": "Kuvo Code 1.4.0\nMac · macos aarch64\nBox: Rust, 212 features\nEngine: running\nSetup: the main computer of 3" }] }))] },
+                "actions": [{ "id": "copy", "title": "Copy Diagnostics", "copies": DIAGNOSTICS }] }))] },
             { "id": "reset", "title": "Reset", "rows": [row(json!({ "id": "reset", "title": "Reset to defaults", "line": "What these pages keep for this Mac alone goes back to how it starts.", "kind": "actions",
                 "actions": [{ "id": "reset", "title": "Reset to Defaults…", "style": "destructive", "confirm": { "title": "Reset this Mac’s settings to their defaults?", "body": "New sessions’ agent, thinking and mode, when conversations are summarized, Clean Up’s age and whether coding agents update themselves go back to how they start. Your sessions, sign-ins, keys, projects, worktrees and what’s the same on all your computers stay.", "button": "Reset" } }] }))] },
         ] })

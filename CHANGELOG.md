@@ -10,6 +10,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Stop cancels Codex's pending retries of a question's answer instead of starting another turn on its own.
 - Accounts lists OpenCode like every other coding agent: each provider it's signed in to is one of its accounts, right under its row, and Sign In or Add Another Account opens the usual sign-in sheet, where you search for the provider. The separate Providers and Add a Provider lists are gone.
 - OpenCode conversations keep their model lists, searchable past messages, steered replies and background subagents on newer OpenCode releases.
+- A Copy button in a computer's settings (Copy Diagnostics on Advanced, a key's Copy Public Key in the Vault) says Copied, with a check, for two seconds after it copies.
 - Activity shows the provider each computer reports, canceled wake-ups show their summary, and local-computer errors on Linux no longer call it a Mac.
 - An agent's update in Notifications ends "Updating…" as soon as its computer says it failed, and goes back to Update once its computer is back or offers it again. A model that can't run says which computer it can't run on, in a side chat too, and its Sign In opens that computer's Accounts.
 
