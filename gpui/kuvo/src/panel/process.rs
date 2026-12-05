@@ -222,47 +222,7 @@ impl ProcessView {
     }
 }
 
-/// `text` without the colour and cursor codes a terminal would act on.
-fn plain(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\u{1b}' {
-            match chars.peek() {
-                // CSI: up to its final byte.
-                Some('[') => {
-                    chars.next();
-                    for next in chars.by_ref() {
-                        if ('\u{40}'..='\u{7e}').contains(&next) {
-                            break;
-                        }
-                    }
-                }
-                // OSC: up to BEL or ST.
-                Some(']') => {
-                    chars.next();
-                    while let Some(next) = chars.next() {
-                        if next == '\u{7}' || (next == '\u{1b}' && chars.peek() == Some(&'\\')) {
-                            if next == '\u{1b}' {
-                                chars.next();
-                            }
-                            break;
-                        }
-                    }
-                }
-                _ => {
-                    chars.next();
-                }
-            }
-            continue;
-        }
-        if ch == '\r' {
-            continue;
-        }
-        out.push(ch);
-    }
-    out
-}
+use kuvo_ui::output::plain;
 
 impl Focusable for ProcessView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -277,7 +237,7 @@ impl Render for ProcessView {
             Load::Loading => kuvo_ui::small::LoadingLabel::new("process-loading", "Reading its output…").fill().into_any_element(),
             Load::Failed(why) => super::changes::empty("Couldn’t Read Its Output", why.clone(), None, cx),
             Load::Ready(printed) => {
-                let text = plain(&printed.output);
+                let text = plain(&printed.output).into_owned();
                 let note = match printed.state {
                     PrintedState::Ended => Some("It ended."),
                     PrintedState::Unread => Some("Couldn’t read it just now; it’s read again in a moment."),

@@ -1927,6 +1927,16 @@ impl StandIn {
         self.state().messages.entry(session.to_owned()).or_default().push(message);
     }
 
+    /// Puts `message` in the place of the one with its id (as a read finds it from now on).
+    pub fn replace_message(&self, session: &str, message: Value) {
+        let mut state = self.state();
+        let messages = state.messages.entry(session.to_owned()).or_default();
+        match messages.iter_mut().find(|each| each["id"] == message["id"]) {
+            Some(each) => *each = message,
+            None => messages.push(message),
+        }
+    }
+
     /// From now on, it turns every message sent down, in these words (`409`): each says Not sent,
     /// with Retry and Edit, rather than waiting for it.
     pub fn refuse_sends(&self, words: &str) {
