@@ -136,11 +136,8 @@ impl Work {
         };
         let was = self.kept().session_told(session);
         let request = super::turns::request_of(engine, session, starter, &last, &was).await;
-        if let Some(request) = request {
-            let note = super::told::Note {
-                request: Some(request.id),
-                ..super::told::Note::default()
-            };
+        if request.is_some() {
+            let note = super::told::Note::answering(request);
             self.kept().note_told(session, note, None);
         }
     }

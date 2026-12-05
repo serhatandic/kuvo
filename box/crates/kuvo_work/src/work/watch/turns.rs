@@ -448,6 +448,10 @@ pub struct TurnSaid {
 /// then holds its finish), whether a turn has ended since the newest, and each turn since the first,
 /// newest first. The session answers it once: its finish is told when nothing it left running holds
 /// it, and the turns it begins by itself after that are told nothing.
+///
+/// A request whose finish was told is re-opened by the user's late answer to what the session
+/// asked within it (`late_answer`): it's then the turns since that answer (`at`, `order`), told
+/// once more, and `reopened` names the newest answer that re-opened it.
 #[derive(Clone, Debug)]
 pub struct Request {
     pub id: String,
@@ -455,6 +459,7 @@ pub struct Request {
     pub order: Option<super::background::WorkOrder>,
     pub ended: bool,
     pub turns: Vec<TurnSaid>,
+    pub reopened: Option<String>,
 }
 
 /// Whether a reply says enough to be a report, not a line or two ("those tasks are done").
@@ -471,7 +476,9 @@ impl Request {
         let mut turn: Vec<Value> = Vec::new();
         let mut end = |turn: &mut Vec<Value>| {
             if turn.iter().any(of_turn) {
-                let theirs = turn.iter().any(|row| from_starter(row, starter));
+                let theirs = turn
+                    .iter()
+                    .any(|row| from_starter(row, starter) || late_answer(row).is_some());
                 let began = began_by(turn).kind;
                 turns.push(TurnSaid {
                     own: theirs || !matches!(began, BeganBy::You | BeganBy::Asked),
@@ -494,6 +501,38 @@ impl Request {
             order: order_of(asked),
             ended: work[..newest].iter().any(|row| row["type"] == "idle"),
             turns,
+            reopened: None,
+        })
+    }
+
+    /// The request `self` (its newest message at `newest` in `work`), whose finish `told` was told,
+    /// re-opened by the user's late answers since (`late_answer`) to what the session asked
+    /// within it, after it was first written and before its finish was first told (as `told`
+    /// keeps them; as far back as was read, and when a finish was last told, as a box before
+    /// that kept it): the turns since the first of those not told yet. None where there's no
+    /// such answer.
+    fn reopened(self, work: &[Value], newest: usize, starter: &str, told: &super::told::SessionTold) -> Option<Self> {
+        let told_at = told.request_told.or(told.at)?;
+        let first = told.request_at.or(self.at);
+        let mut answers = Vec::new();
+        for (at, row) in work[..newest].iter().enumerate() {
+            // (What the last finish told covers: answers up to it.)
+            if told.reopened.is_some() && row["id"].as_str() == told.reopened.as_deref() {
+                break;
+            }
+            let within = late_answer(row).is_some_and(|asked| {
+                first.is_none_or(|first| asked >= first) && asked <= told_at
+            });
+            if within && time_of(Some(row)).is_some_and(|written| written > told_at) {
+                answers.push(at);
+            }
+        }
+        let (newest_answer, first_answer) = (*answers.first()?, *answers.last()?);
+        let since = Self::at(work, newest_answer, first_answer, starter)?;
+        Some(Self {
+            id: self.id,
+            reopened: work[newest_answer]["id"].as_str().map(str::to_owned),
+            ..since
         })
     }
 
@@ -575,7 +614,25 @@ pub async fn request_of(
             first = at;
         }
     }
-    Request::at(&work, newest, first, starter)
+    let request = Request::at(&work, newest, first, starter)?;
+    // Answered already: the user's late answer to what it asked within it re-opens it.
+    if told.request.as_deref() == Some(request.id.as_str()) {
+        if let Some(reopened) = request.clone().reopened(&work, newest, starter, told) {
+            return Some(reopened);
+        }
+    }
+    Some(request)
+}
+
+/// When what `message` answers was asked (ms), for the user's answer the box delivers to the
+/// conversation that asked, after its tool stopped waiting (`[The user answered]`, from
+/// `Work::tell_late`); none for any other message.
+pub fn late_answer(message: &Value) -> Option<u64> {
+    let text = message["text"].as_str().unwrap_or_default();
+    if message["type"] != "user" || !text.starts_with("[The user answered]") {
+        return None;
+    }
+    message["metadata"]["kuvo"]["answer"]["asked"].as_u64()
 }
 
 #[cfg(test)]
@@ -770,6 +827,90 @@ mod tests {
         let last = last_reply(&engine, "ses_work").await.unwrap();
         let request = request_of(&engine, "ses_work", "ses_lead", &last, &told).await.unwrap();
         assert_eq!((request.id.as_str(), request.ended), ("msg_next", false));
+    }
+
+    // #5584: the user answers what the session asked within a request after that request's finish
+    // was told: the turn their answer begins re-opens the request, told once more with what it
+    // says then. Once that's told, or for an answer to what it asked after the finish, or one
+    // that came before it, the request stays answered.
+    #[tokio::test]
+    async fn a_late_answer_to_what_it_asked_within_a_request_re_opens_it_once() {
+        let answer = |id: &str, at: u64, asked: u64| {
+            json!({ "id": id, "type": "user", "time": { "created": at },
+                "text": "[The user answered] The user said no to making Lagoon.",
+                "metadata": { "kuvo": { "note": { "from": "Your answer", "line": "You answered" }, "answer": { "ask": "wak_1", "asked": asked } } } })
+        };
+        let rows = |answered: Value| vec![
+            row("msg_request", "user", 10, "[Message from Foreman · ses_lead] (…)\n\nMake the project"),
+            row("msg_asked", "assistant", 12, "Asked the user; waiting."),
+            row("idl_request", "idle", 13, ""),
+            answered,
+            row("msg_after", "assistant", 31, "Went on without the project."),
+            row("idl_after", "idle", 32, ""),
+        ];
+        // Its finish told at 20, the ask asked at 11.
+        let told = super::super::told::SessionTold {
+            request: Some("msg_request".into()),
+            at: Some(20),
+            ..Default::default()
+        };
+        let (_home, engine) = conversation(rows(answer("msg_answer", 30, 11)));
+        let last = last_reply(&engine, "ses_work").await.unwrap();
+        let request = request_of(&engine, "ses_work", "ses_lead", &last, &told).await.unwrap();
+        assert_eq!(
+            (request.id.as_str(), request.reopened.as_deref(), request.at, request.ended),
+            ("msg_request", Some("msg_answer"), Some(30), true)
+        );
+        assert_eq!(request.report().as_deref(), Some("Went on without the project."));
+        // Told once more: answered.
+        let again = super::super::told::SessionTold { reopened: Some("msg_answer".into()), ..told.clone() };
+        let request = request_of(&engine, "ses_work", "ses_lead", &last, &again).await.unwrap();
+        assert_eq!(request.reopened, None);
+        assert!(again.answered(&request.id, request.at, false));
+        // Asked after its finish was told, or answered before: not part of it.
+        for (at, asked) in [(30, 25), (15, 11)] {
+            let (_home, engine) = conversation(rows(answer("msg_answer", at, asked)));
+            let last = last_reply(&engine, "ses_work").await.unwrap();
+            let request = request_of(&engine, "ses_work", "ses_lead", &last, &told).await.unwrap();
+            assert_eq!(request.reopened, None, "answered at {at}, asked at {asked}");
+        }
+        // Its first finish told at 20 and a re-open since (at 40): what it asked after 20 isn't
+        // within it, though asked before the last finish.
+        let reopened = super::super::told::SessionTold {
+            request_at: Some(10),
+            request_told: Some(20),
+            at: Some(40),
+            ..told.clone()
+        };
+        let (_home, engine) = conversation(rows(answer("msg_later", 50, 22)));
+        let last = last_reply(&engine, "ses_work").await.unwrap();
+        assert_eq!(request_of(&engine, "ses_work", "ses_lead", &last, &reopened).await.unwrap().reopened, None);
+        // Another agent's message, no answer: as before.
+        let (_home, engine) = conversation(rows(row("msg_other", "user", 30, "[Message from Mira · ses_mira] Hi")));
+        let last = last_reply(&engine, "ses_work").await.unwrap();
+        assert_eq!(request_of(&engine, "ses_work", "ses_lead", &last, &told).await.unwrap().reopened, None);
+        // Two requests: an answer to what it asked within the first doesn't re-open the second.
+        let (_home, engine) = conversation(vec![
+            row("msg_first", "user", 10, "[Message from Foreman · ses_lead] (…)\n\nMake the project"),
+            row("msg_asked", "assistant", 12, "Asked the user; waiting."),
+            row("idl_first", "idle", 13, ""),
+            row("msg_second", "user", 30, "[Message from Foreman · ses_lead] (…)\n\nNow the docs"),
+            row("msg_docs", "assistant", 31, "Docs done."),
+            row("idl_second", "idle", 32, ""),
+            answer("msg_answer", 50, 11),
+            row("msg_after", "assistant", 51, "Went on without the project."),
+            row("idl_after", "idle", 52, ""),
+        ]);
+        let second = super::super::told::SessionTold {
+            request: Some("msg_second".into()),
+            request_at: Some(30),
+            request_told: Some(40),
+            at: Some(40),
+            ..Default::default()
+        };
+        let last = last_reply(&engine, "ses_work").await.unwrap();
+        let request = request_of(&engine, "ses_work", "ses_lead", &last, &second).await.unwrap();
+        assert_eq!((request.id.as_str(), request.reopened), ("msg_second", None));
     }
 
     #[test]

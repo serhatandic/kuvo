@@ -776,8 +776,13 @@ and another ask names its own news. Other computers receive the same Activity fa
 - **Limits you set** (`atOnce`, `perDay`, `depth`, `tokensPerDay`). Each start is noted before the
   check, so starts at the same moment count each other.
 - **Background work** is one fact, worked out on the box. `[Session finished]` waits while anything
-  the session left is still running, but services that only listen don't hold it.
-  Nothing is told meanwhile: `list_sessions` shows it waiting on what it left running.
+  the session left is still running, but services that only listen don't hold it. A one-off
+  wake-up the session scheduled for itself within the request, due within the background work
+  limit of it, holds it too (until it's sent and its turn has begun), and that wake-up's turn is
+  part of the request; repeating wake-ups and watches don't. The user's late answer (`[The user
+  answered]`) to what the session asked within a request whose finish was told re-opens it: its
+  finish is told once more. Nothing is told meanwhile: `list_sessions` shows it waiting on what it
+  left running (not on its own wake-up).
   (`[Session still working]` came only from older boxes.)
   The process list and output read the same shell on its box. The bridge validates the session
   when resolving a shell by ID after it leaves the active list. Claude Code supplies a live SDK

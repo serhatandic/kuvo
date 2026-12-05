@@ -226,7 +226,11 @@ impl Work {
             return;
         }
         let line = format!("You answered: {text}");
-        let note = json!({ "kuvo": { "note": { "from": "Your answer", "line": line } } });
+        // (When it was last asked: what its conversation's starter asked of it then is re-opened
+        // by it, `watch::turns::late_answer`.)
+        let asked = ask.get("lastAsked").filter(|at| at.is_number()).unwrap_or(&ask["at"]);
+        let answer = json!({ "ask": id, "asked": asked });
+        let note = json!({ "kuvo": { "note": { "from": "Your answer", "line": line }, "answer": answer } });
         let said = format!("[The user answered] {text}");
         let Ok(message_id) = engine.message_id() else {
             return;

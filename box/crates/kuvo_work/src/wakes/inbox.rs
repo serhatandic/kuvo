@@ -70,7 +70,7 @@ pub(super) fn cancelled(folder: &Path, key: &str) -> io::Result<bool> {
 }
 
 /// A shell cancellation may be waiting to be promoted while the watch checks.
-pub(super) fn cancel_requested(folder: &Path, key: &str) -> io::Result<bool> {
+pub(crate) fn cancel_requested(folder: &Path, key: &str) -> io::Result<bool> {
     if cancelled(folder, key)? { return Ok(true) }
     for name in ["inbox", ".took", ".taking"] {
         let root = folder.join(name);
