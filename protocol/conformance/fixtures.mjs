@@ -2,9 +2,8 @@
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { launch, request, typescriptRuntime, until, write } from "./adapter.mjs";
+import { launch, request, until, write } from "./adapter.mjs";
 import { askFirst, headers } from "./claude.mjs";
 import { git, sessionOf } from "./engine.mjs";
 
@@ -28,8 +27,7 @@ export function seed(home, root, mac, engine) {
   fs.mkdirSync(path.join(root, "work"));
 }
 
-export function routeFixtures({ binary, home, root, env, engine, children, agents, live, scenario }) {
-  const rust = !binary.typescript;
+export function routeFixtures({ home, root, env, engine, children, agents, live, scenario }) {
   const botsRoot = path.join(home, "bots");
   const wakesRoot = path.join(home, "wakes");
   const vars = { chats: path.join(home, "chats"), skills: path.join(home, "config", "opencode", "skills"),
@@ -39,13 +37,12 @@ export function routeFixtures({ binary, home, root, env, engine, children, agent
   const look = { color: "mint", shape: "round", face: "calm" };
   const botFolder = id => path.join(botsRoot, id);
 
-  // A conversation, as this box keeps it: the stand-in engine's for the reference, the coding
-  // agents' store for the Rust box (it has no engine). There, one that takes a turn in the
-  // scenario takes it on the scripted Grok, in a folder, asking before it does anything.
+  // A conversation, as this box keeps it: the coding agents' store (it has no engine). One that
+  // takes a turn in the scenario takes it on the scripted Grok, in a folder, asking before it does
+  // anything.
   const takesTurns = new Set(scenario.steps.flatMap(step => [step.given?.session?.running && step.given.session.id, step.given?.engineEvent?.data?.sessionID]).filter(Boolean));
   const conversation = data => {
     engine.sessions.push(data);
-    if (!rust) return;
     const turns = takesTurns.has(data.id) && {
       location: { directory: data.location?.directory || vars.work }, permissions: askFirst,
       model: data.model ?? { providerID: "grok-cli", id: "acp-test" },
@@ -53,7 +50,7 @@ export function routeFixtures({ binary, home, root, env, engine, children, agent
     write(path.join(home, "agents", "sessions", data.id, "session.json"), JSON.stringify({ ...data, ...turns }));
   };
 
-  // On the Rust box: what each conversation's next turn is to say (its `messages` given while the
+  // What each conversation's next turn is to say (its `messages` given while the
   // box runs), and a turn on the scripted Grok, begun as a message to it.
   const said = new Map();
   let turnNumber = 0;
@@ -91,7 +88,7 @@ export function routeFixtures({ binary, home, root, env, engine, children, agent
       // (A conversation's folder is there, as any real one's is: one gone is told so before its turn.)
       if (given.directory) fs.mkdirSync(given.directory, { recursive: true });
       conversation({ ...sessionOf(given), ...(given.model ? { model: given.model } : {}), ...(given.metadata ? { metadata: given.metadata } : {}) });
-      if (given.running && rust) {
+      if (given.running) {
         await live();
         await agents.holdTurn(given.id);
       }
@@ -140,7 +137,7 @@ export function routeFixtures({ binary, home, root, env, engine, children, agent
       write(path.join(folder, "SKILL.md"), given.text);
     },
     settings(given) {
-      write(path.join(home, rust ? "box/kuvo-settings-v1.json" : "box/opencode.json"), given.text ?? JSON.stringify(given.value));
+      write(path.join(home, "box/kuvo-settings-v1.json"), given.text ?? JSON.stringify(given.value));
     },
     key(given) {
       write(path.join(home, "box", "keys", given.name), given.value);
@@ -178,14 +175,13 @@ export function routeFixtures({ binary, home, root, env, engine, children, agent
     messages(given) {
       engine.orderedMessages = true;
       engine.messages.set(given.session, given.rows);
-      if (!rust) return;
       // (Before the box runs, what was said is in its store; once it runs, its next turn says it.)
       said.set(given.session, given.rows);
       if (!live.running()) write(path.join(home, "agents", "sessions", given.session, "messages.json"), JSON.stringify(given.rows));
     },
     // A command a session left running in its folder, as the engine lists it.
     shell(given) {
-      if (rust) background(sessions => {
+      background(sessions => {
         sessions[given.session] = { commands: [{ id: given.id, command: given.command ?? "npm test", started: Date.now(), folder: given.folder }], subagents: [], tasks: [] };
       });
       engine.shells = [...(engine.shells ?? []), { id: given.id, status: "running", command: given.command ?? "npm test", folder: given.folder, metadata: { sessionID: given.session }, time: { started: Date.now() } }];
@@ -193,7 +189,7 @@ export function routeFixtures({ binary, home, root, env, engine, children, agent
     },
     // That command ended.
     shellEnded(given) {
-      if (rust) background(sessions => {
+      background(sessions => {
         for (const [id, work] of Object.entries(sessions)) if (work.commands.some(each => each.id === given.id)) delete sessions[id];
       });
       const job = (engine.shells ?? []).find(each => each.id === given.id);
@@ -201,14 +197,9 @@ export function routeFixtures({ binary, home, root, env, engine, children, agent
       engine.emit({ type: "shell.exited", location: { directory: job?.folder }, data: { id: given.id } });
     },
     // One of the engine's events, as its feed tells it.
-    // (On the Rust box, what it tells happens on the scripted Grok: a turn that ends so, or asks.)
+    // (What it tells happens on the scripted Grok: a turn that ends so, or asks.)
     async engineEvent(given, vars) {
-      if (rust) return agentEvent(given, vars);
-      // All these scenarios give a live event after starting the resident.
-      // A route answering doesn't mean the engine's event stream is connected yet.
-      await until(() => engine.hasEventStream(), "The resident did not subscribe to the engine's events.");
-      engine.emit(given);
-      if (given.type === "permission.asked") vars[given.data.id] = given.data.id;
+      return agentEvent(given, vars);
     },
     // What a conversation asks before it's done (`run/work/asks.json`), asked just now: making a
     // project unless it says otherwise.
@@ -233,32 +224,6 @@ export function routeFixtures({ binary, home, root, env, engine, children, agent
       const { id, kind, host } = given;
       const details = kind === "code" ? { prompt: given.prompt ?? "" } : kind === "action" ? { instruction: given.instruction ?? "" } : { username: given.username ?? true, password: given.password ?? true };
       write(file, JSON.stringify({ asks: [...asks, { id, kind, host, ...details }] }));
-    },
-    async agentsBridge(given) {
-      if (!binary.typescript) return;
-      if (!given.groups) throw new Error("No stand-in for the legacy agents bridge fixture");
-      const bundled = path.join(path.dirname(binary.file), "kuvo-agents.js");
-      const child = launch(typescriptRuntime(), ["run", bundled], {
-        ...env, BUN_BE_BUN: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
-        KUVO_AGENTS_HOME: path.join(home, "agents"), OPENCODE_PASSWORD: "conformance-agents",
-        KUVO_GROUPS: path.join(home, "groups"), KUVO_BOTS: botsRoot, KUVO_TRASH: path.join(home, "trash"),
-        KUVO_ARTIFACTS: path.join(home, "artifacts"), KUVO_RUN: path.join(home, "run"),
-      }, home, "pipe");
-      children.push(child);
-      const lines = createInterface({ input: child.child.stdout });
-      try {
-        for await (const line of lines) {
-          if (!line.startsWith("{")) continue;
-          const port = Number(new URL(JSON.parse(line).url).port);
-          write(path.join(home, "run", "bridge.json"), JSON.stringify({
-            formatVersion: 1, pid: child.child.pid, port, password: "conformance-agents",
-          }));
-          return;
-        }
-        throw new Error(`Agents bridge did not publish its endpoint\n${child.log()}`);
-      } finally {
-        lines.close();
-      }
     },
     peers(given) {
       // Seed what a resident keeps after a peer announces its agents. The running

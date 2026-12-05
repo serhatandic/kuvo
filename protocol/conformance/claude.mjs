@@ -1,4 +1,4 @@
-// Keep the reference bridge and both resident binaries on the same private, local CLI fixture.
+// Keep the resident (and an older release's bridge) on the same private, local CLI fixture.
 import { releasedFixture } from "./released-pack.mjs";
 import fs from "node:fs";
 import http from "node:http";
@@ -162,7 +162,7 @@ export function twoReleases(binary, home, env, relay) {
 }
 
 /**
- * The engine as far as the reference bridge asks it here: the computer's settings (`/api/config`),
+ * The engine as far as an older release's bridge asks it here: the computer's settings (`/api/config`),
  * with the policies (Settings › Permissions' Blocks) the Rust resident reads from the same
  * `box/opencode.json`. Nothing else.
  */
@@ -208,8 +208,8 @@ async function freePort() {
   return port;
 }
 
-// One resident (and, for the reference, its bridge) on a scripted Claude stand-in, shared by a
-// file's cases: each case seeds its own session and scripts its own prompts.
+// One resident on a scripted Claude stand-in, shared by a file's cases: each case seeds its own
+// session and scripts its own prompts.
 export async function scriptedClaude(fixture = {}) {
   const binary = boxBinary();
   const root = scratch();
@@ -223,38 +223,33 @@ export async function scriptedClaude(fixture = {}) {
   const env = released ? releasedStart(home, plain) : plain;
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "box", "opencode.json"), "{}\n");
-  const engine = binary.typescript ? await settingsEngine(home) : undefined;
-  let bridge, resident, listener;
+  let resident, listener;
   const scripts = {};
   const heardFile = path.join(env.HOME, "claude-heard.jsonl");
   const claude = {
     binary, home, env,
     get listener() { return listener; },
     async start() {
-      bridge = await startClaudeBridge(binary, home, env, { engine });
       resident = startBox({ binary, home, env, relay });
       listener = await resident.ready();
       return listener;
     },
     async stop() {
       await resident?.stop();
-      await bridge?.stop();
-      resident = bridge = undefined;
+      resident = undefined;
     },
     async crash() {
       resident.child.kill("SIGKILL");
       await resident.exited;
-      await bridge?.stop();
-      resident = bridge = undefined;
+      resident = undefined;
     },
     async close() {
       await claude.stop();
       await stopFixtureHolders(home);
       await relay.close();
-      await engine?.close();
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
     },
-    log: () => [resident?.log(), bridge?.log()].filter(Boolean).join("\n"),
+    log: () => resident?.log() ?? "",
     /** What the prompt whose first line is `text` makes the stand-in do. */
     script(text, steps) {
       scripts[text] = steps;

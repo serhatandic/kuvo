@@ -10,7 +10,7 @@ import net from "node:net";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { boxBinary, helperFixtureKeeper, isolatedEnv, launch, readJSON, request, scratch, typescriptRuntime, until, write } from "./adapter.mjs";
+import { boxBinary, helperFixtureKeeper, isolatedEnv, launch, readJSON, request, scratch, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
 import { providers, seedAcpSession } from "./acp.mjs";
@@ -59,24 +59,15 @@ async function create(box, secret) {
   assert.equal((await ask("GET", vault)).status, 403);
   const signedRequest = proof();
   let key;
-  if (boxBinary().typescript) {
-    const made = await ask("POST", vault + "/key", signedRequest);
-    assert.equal(made.status, 200);
-    key = made.json.key;
-    assert.equal((await ask("POST", vault + "/key", signedRequest)).status, 403);
-  } else {
-    assert.equal((await ask("POST", vault + "/key", signedRequest)).status, 409);
-    assert.equal((await ask("POST", vault + "/key", signedRequest)).status, 403);
-  }
+  assert.equal((await ask("POST", vault + "/key", signedRequest)).status, 409);
+  assert.equal((await ask("POST", vault + "/key", signedRequest)).status, 403);
   const add = await ask("POST", vault + "/items", {
     kind: "login", name: "Example login", sites: ["https://EXAMPLE.test:443/go", "example.test"],
     username: "tester", values: { password: secret },
   }, header);
   assert.equal(add.status, 200, add.text);
-  if (!boxBinary().typescript) {
-    assert.equal(add.json.key, undefined);
-    key = fs.readFileSync(path.join(box.home, "box/vault/test-system-key")).toString("base64url");
-  }
+  assert.equal(add.json.key, undefined);
+  key = fs.readFileSync(path.join(box.home, "box/vault/test-system-key")).toString("base64url");
   assert.equal(Buffer.from(key, "base64url").length, 32);
   assert.deepEqual(add.json.item.sites, ["example.test"]);
   assert.deepEqual(add.json.item.fields, ["password"]);
@@ -109,22 +100,14 @@ test("a machine vault keeps its secret through a restart and only clients can co
   const next = box.start();
   const again = box.connect(await next.ready());
   const locked = await again("GET", vault, undefined, header);
-  assert.equal(locked.json.state.locked, boxBinary().typescript);
-  if (boxBinary().typescript) {
-    assert.deepEqual(locked.json.items, []);
-    assert.equal((await again("POST", vault + "/unlock", { key: value() })).status, 403);
-    assert.equal((await again("POST", vault + "/unlock", { key })).json.locked, false);
-  } else {
-    assert.deepEqual(locked.json.items, [item]);
-  }
+  assert.equal(locked.json.state.locked, false);
+  assert.deepEqual(locked.json.items, [item]);
   assert.deepEqual((await again("POST", itemPath + "/same", { values: { password: secret } }, header)).json, { same: true });
   checkNoPlaintext(box.home, [secret, key]);
   assert.ok(!next.log().includes(secret) && !next.log().includes(key), "restart log hides secret material");
 });
 
-test("a legacy vault accepts its old key once and keeps the items across the next restart", {
-  skip: boxBinary().typescript,
-}, async t => {
+test("a legacy vault accepts its old key once and keeps the items across the next restart", async t => {
   const { computer } = await bench(t);
   const box = await computer("Legacy");
   const secret = value();
@@ -147,9 +130,7 @@ test("a legacy vault accepts its old key once and keeps the items across the nex
   assert.deepEqual((await again("POST", vault + "/items/" + item.id + "/same", { values: { password: secret } }, header)).json, { same: true });
 });
 
-test("a malformed vault fixture refuses instead of falling back to the computer's key store", {
-  skip: boxBinary().typescript,
-}, async t => {
+test("a malformed vault fixture refuses instead of falling back to the computer's key store", async t => {
   const { computer } = await bench(t);
   const box = await computer("Invalid fixture", boxBinary(), () => ({ KUVO_TEST_VAULT_STORE: "invalid" }));
   const ask = box.connect(await box.start().ready());
@@ -162,9 +143,7 @@ test("a malformed vault fixture refuses instead of falling back to the computer'
   assert.equal(fs.existsSync(path.join(box.home, "box/vault/test-system-key")), false);
 });
 
-test("a damaged vault activity journal refuses a mutation before changing its item", {
-  skip: boxBinary().typescript,
-}, async t => {
+test("a damaged vault activity journal refuses a mutation before changing its item", async t => {
   const { computer } = await bench(t);
   const box = await computer("Vault");
   const { ask, item } = await create(box, value());
@@ -186,7 +165,7 @@ test("a grant put back from an earlier generation and a deleted pause file count
   const { ask, item } = await create(box, value());
   const grantsFile = path.join(box.home, "box/vault/grants.json");
   // Isolate the permission generation being replayed from the new default.
-  if (!boxBinary().typescript) assert.equal((await ask("POST",vault+"/grants",{item:item.id,who:{bots:true},how:null},header)).status,200);
+  assert.equal((await ask("POST",vault+"/grants",{item:item.id,who:{bots:true},how:null},header)).status,200);
   const grant = { item: item.id, who: { everyone: true }, how: "own" };
   assert.equal((await ask("POST", vault + "/grants", grant, header)).json.grants.length, 1);
   const older = fs.readFileSync(grantsFile);
@@ -204,7 +183,7 @@ test("the other implementation opens and changes the resident's wrapped vault", 
 }, async t => {
   const { computer } = await bench(t);
   const other = boxBinary(process.env.KUVO_VAULT_OTHER_BIN);
-  assert.notEqual(boxBinary().typescript, other.typescript);
+  assert.equal(other.typescript, true, "KUVO_VAULT_OTHER_BIN is an older release's kuvo-link.js.");
   const box = await computer("Vault");
   const secret = value();
   const { proc, key, item } = await create(box, secret);
@@ -300,27 +279,24 @@ function calling(box, session, name, input, callID) {
 // agent process is needed for a pending vault call.
 function seedVaultSession(box, session) {
   box.engine.sessions.push(session);
-  if (!boxBinary().typescript) {
-    seedAcpSession(box.home, session.id, providers.grok, {
-      title: session.title, directory: session.location.directory, parent: session.parentID,
-    });
-  }
+  seedAcpSession(box.home, session.id, providers.grok, {
+    title: session.title, directory: session.location.directory, parent: session.parentID,
+  });
 }
 
 test("a conversation lists and answers its child's vault ask through the live holder", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t,{agents:!boxBinary().typescript});
+  const { computer } = await bench(t,{agents:true});
   const box = await computer("Session vault", boxBinary(), () => ({ KUVO_VAULT_AGENTS: "1", KUVO_TEST_LOGIN_ENV: "off" }));
   const project = path.join(box.home, "project");
   fs.mkdirSync(project);
   const root = sessionOf({ id: "ses_vaultRoot", title: "Release", directory: project });
   let child = sessionOf({ id: "ses_vaultChild", title: "Find sign-in", directory: project, parent: root.id });
   const other = sessionOf({ id: "ses_vaultUnrelated", title: "Other work", directory: project });
-  for (const session of boxBinary().typescript?[root,child,other]:[root,other]) seedVaultSession(box, session);
+  for (const session of [root,other]) seedVaultSession(box, session);
   const secret = value();
   const { ask, item, proc } = await create(box, secret);
   const args = { need: "site login", why: "Check the authorized fixture." };
-  if (boxBinary().typescript) calling(box, child,"vault_ask",args,"call_child_ask");
-  else {
+  {
     const native="native-vault-child";
     box.agents.script("Delegate vault work",[
       {session:native,update:{sessionUpdate:"user_message_chunk",content:{type:"text",text:"Find sign-in"}}},
@@ -366,7 +342,7 @@ test("a conversation lists and answers its child's vault ask through the live ho
   assert.deepEqual((await ask("GET", route, undefined, header)).json.asks, []);
   await until(async () => (await ask("GET", "kuvo/waiting")).json.sessions === 0,
     "the answered vault question to leave the waiting total");
-  if (!boxBinary().typescript) {
+  {
     box.agents.go("child-vault-done");
     const record=await proc.ready();
     await until(async()=> (await box.agents.rows(record,root.id)).at(-1)?.type==="idle","The parent did not finish");
@@ -374,7 +350,7 @@ test("a conversation lists and answers its child's vault ask through the live ho
 });
 
 test("conversation vault cards offer a lasting grant only for a project", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t,{agents:!boxBinary().typescript});
+  const { computer } = await bench(t,{agents:true});
   const box = await computer("Vault grant scope", boxBinary(), () => ({ KUVO_VAULT_AGENTS: "1", KUVO_TEST_LOGIN_ENV: "off" }));
   const project = path.join(box.home, "project");
   const account = path.join(path.dirname(box.home), "account");
@@ -385,10 +361,8 @@ test("conversation vault cards offer a lasting grant only for a project", { time
   }
   const { ask, item } = await create(box, value());
   for (const [id, , lasting] of scopes) {
-    const session = box.engine.sessions.find(row => row.id === id);
     const args = { command: "printf '%s' \"$FIXTURE\"", variables: { FIXTURE: item.name }, why: "Verify the approval choices." };
-    if (boxBinary().typescript) calling(box,session,"vault_run",args,"call_"+id);
-    else await box.agents.holdTurn(id,{name:"vault_run",args,callId:"call_"+id});
+    await box.agents.holdTurn(id,{name:"vault_run",args,callId:"call_"+id});
     const pending = ask("POST", vault + "/tools", { session: id, name: "vault_run", arguments: args });
     pending.catch(() => {});
     const route = `kuvo/sessions/${id}/asks`;
@@ -408,7 +382,7 @@ test("conversation vault cards offer a lasting grant only for a project", { time
     assert.equal((await ask("POST", decision, { answer: "reject" }, header)).status, 200);
     assert.equal((await pending).json.isError, true);
     assert.equal((await ask("POST", decision, { answer: "once" }, header)).status, 404);
-    if (!boxBinary().typescript) await box.agents.finishTurn(id);
+    await box.agents.finishTurn(id);
   }
 });
 
@@ -484,16 +458,14 @@ test("a closed gate still fills a pre-approved sign-in once for its running brow
   box.engine.sessions.push(session);
   const grant = { item: item.id, who: { everyone: true }, how: "own" };
   assert.equal((await ask("POST", vault + "/grants", grant, header)).status, 200);
-  assert.deepEqual((await ask("GET", vault + "/tools")).json.tools.map(tool=>tool.name), boxBinary().typescript ? [] : ["vault_items","vault_ask"]);
-  assert.equal((await ask("POST", vault + "/fill", { session: session.id, purpose: "field", item: item.id })).status, boxBinary().typescript ? 404 : 403);
+  assert.deepEqual((await ask("GET", vault + "/tools")).json.tools.map(tool=>tool.name), ["vault_items","vault_ask"]);
+  assert.equal((await ask("POST", vault + "/fill", { session: session.id, purpose: "field", item: item.id })).status, 403);
   const input = { session: session.id, origin: "https://example.test", purpose: "sign-in" };
   calling(box, session, "browser_sign_in", {}, "call_fill");
-  if (!boxBinary().typescript) {
-    const direct = await ask("POST", vault + "/fill", input);
-    assert.equal(direct.status, 403);
-    assert.ok(!direct.text.includes(secret));
-  }
-  const browser = boxBinary().typescript ? undefined : header;
+  const direct = await ask("POST", vault + "/fill", input);
+  assert.equal(direct.status, 403);
+  assert.ok(!direct.text.includes(secret));
+  const browser = header;
   const filled = await ask("POST", vault + "/fill", input, browser);
   assert.equal(filled.status, 200);
   assert.ok(filled.json?.values?.password === secret, "matching tool call gave the browser its secret");
@@ -504,9 +476,7 @@ test("a closed gate still fills a pre-approved sign-in once for its running brow
   assert.ok(!proc.log().includes(secret) && !proc.log().includes(key), "resident log hides secret material");
 });
 
-test("a named sign-in is refused for a different site, even with a grant", {
-  skip: boxBinary().typescript,
-}, async t => {
+test("a named sign-in is refused for a different site, even with a grant", async t => {
   const { computer } = await bench(t);
   const box = await computer("Vault");
   const secret = value();
@@ -530,7 +500,7 @@ const helperScenario = {
 
 function macBox(t, binary) {
   const root = fs.realpathSync(scratch());
-  const home = path.join(root, binary.typescript ? "box" : ".kuvo-code");
+  const home = path.join(root, ".kuvo-code");
   const keychain = path.join(root, "vault.keychain-db");
   const env = isolatedEnv(root);
   const quiet = { env, stdio: "ignore" };
@@ -559,25 +529,14 @@ function macBox(t, binary) {
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "run/mac-link.json"), '{"phones":false,"relay":"ws://127.0.0.1:9"}\n');
   const starter = path.join(home, "bin/kuvo-start");
-  if (binary.typescript) {
-    const quote = text => "'" + text.replaceAll("'", "'\\''") + "'";
-    write(starter, `#!/bin/sh
-K="$HOME/box"
-if [ "$1" = keep ]; then exec /bin/sleep 120; fi
-export KUVO_HOME="$K" KUVO_TEST_RELAY=ws://127.0.0.1:9 KUVO_TEST_NO_PEERS=1 KUVO_SANDBOX=off
-export BUN_BE_BUN=1 BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
-exec ${quote(typescriptRuntime())} --config=/dev/null --no-env-file ${quote(binary.file)} "$@"
-`, { mode: 0o700 });
-  } else {
-    write(starter, helperFixtureKeeper(fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8")), { mode: 0o700 });
-    fs.copyFileSync(binary.file, path.join(home, "bin/kuvo-box"));
-    write(path.join(home, "box.json"), '{"launch":"rust"}\n');
-    write(path.join(home, "run/helper-fixture.env"), "KUVO_TEST_RELAY=ws://127.0.0.1:9\nKUVO_TEST_NO_PEERS=1\nKUVO_SANDBOX=off\n", { mode: 0o600 });
-    // The keeper's idle loop runs as shipped, with a stand-in for its power assertion.
-    const tools = path.join(root, "tools");
-    write(path.join(tools, "caffeinate"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-    env.PATH = tools + path.delimiter + env.PATH;
-  }
+  write(starter, helperFixtureKeeper(fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8")), { mode: 0o700 });
+  fs.copyFileSync(binary.file, path.join(home, "bin/kuvo-box"));
+  write(path.join(home, "box.json"), '{"launch":"rust"}\n');
+  write(path.join(home, "run/helper-fixture.env"), "KUVO_TEST_RELAY=ws://127.0.0.1:9\nKUVO_TEST_NO_PEERS=1\nKUVO_SANDBOX=off\n", { mode: 0o600 });
+  // The keeper's idle loop runs as shipped, with a stand-in for its power assertion.
+  const tools = path.join(root, "tools");
+  write(path.join(tools, "caffeinate"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  env.PATH = tools + path.delimiter + env.PATH;
   const recordFile = path.join(home, "run/serve.json");
   let lastPid;
   async function ready() {
@@ -614,29 +573,27 @@ test("the Mac resident keeps vault values and generations in Helper's disposable
   assert.ok(!Object.hasOwn(rehome.json, "signInsWaiting"));
   assert.equal((await ask("POST", "kuvo/box/rehome", { signIns: true }, {})).status, 403);
   assert.equal((await ask("POST", "kuvo/box/rehome", { signIns: true }, header)).status, 409);
-  if (!boxBinary().typescript) {
-    assert.equal((await ask("POST", "kuvo/box/rehome", { signInsDismissed: true }, {})).status, 403);
-    assert.equal((await ask("POST", "kuvo/box/rehome", { signInsDismissed: true }, header)).status, 409);
-    // A copied move receipt does not make this temporary home the Mac
-    // that holds the old passwords, nor can a non-app request see the offer.
-    const receipt = path.join(home, "updates/rehome/state.json");
-    const previous = fs.existsSync(receipt) ? fs.readFileSync(receipt) : undefined;
-    try {
-      write(receipt, JSON.stringify({formatVersion: 1, state: "done", way: "move",
-        owed: ["passwords", "start"], signInsLast: {state: "failed", at: 1, kept: 1,
-          total: 1, processed: 1, skipped: [{site: "fixture.example", why: "Fixture."}]}}));
-      for (const headers of [header, {}]) {
-        const result = await ask("GET", "kuvo/box/rehome", undefined, headers);
-        assert.equal(result.status, 200);
-        assert.deepEqual(result.json.owed, ["start"]);
-        for (const field of ["signIns", "signInsWaiting", "signInsDismissed", "signInsCard"]) {
-          assert.ok(!Object.hasOwn(result.json, field), field);
-        }
+  assert.equal((await ask("POST", "kuvo/box/rehome", { signInsDismissed: true }, {})).status, 403);
+  assert.equal((await ask("POST", "kuvo/box/rehome", { signInsDismissed: true }, header)).status, 409);
+  // A copied move receipt does not make this temporary home the Mac
+  // that holds the old passwords, nor can a non-app request see the offer.
+  const receipt = path.join(home, "updates/rehome/state.json");
+  const previous = fs.existsSync(receipt) ? fs.readFileSync(receipt) : undefined;
+  try {
+    write(receipt, JSON.stringify({formatVersion: 1, state: "done", way: "move",
+      owed: ["passwords", "start"], signInsLast: {state: "failed", at: 1, kept: 1,
+        total: 1, processed: 1, skipped: [{site: "fixture.example", why: "Fixture."}]}}));
+    for (const headers of [header, {}]) {
+      const result = await ask("GET", "kuvo/box/rehome", undefined, headers);
+      assert.equal(result.status, 200);
+      assert.deepEqual(result.json.owed, ["start"]);
+      for (const field of ["signIns", "signInsWaiting", "signInsDismissed", "signInsCard"]) {
+        assert.ok(!Object.hasOwn(result.json, field), field);
       }
-    } finally {
-      if (previous !== undefined) write(receipt, previous);
-      else fs.unlinkSync(receipt);
     }
+  } finally {
+    if (previous !== undefined) write(receipt, previous);
+    else fs.unlinkSync(receipt);
   }
   const secret = value();
   const made = await ask("POST", vault + "/items", { kind: "key", name: "Fixture credential", values: { token: secret } });
@@ -645,13 +602,11 @@ test("the Mac resident keeps vault values and generations in Helper's disposable
   const itemPath = vault + "/items/" + made.json.item.id;
   assert.deepEqual((await ask("POST", itemPath + "/same", { values: { token: secret } })).json, { same: true });
   assert.equal(fs.existsSync(path.join(home, "box/vault/values")), false);
-  if (!binary.typescript) {
-    ask = await mac.restartResident();
-    assert.deepEqual((await ask("POST", itemPath + "/same", { values: { token: secret } })).json, { same: true });
-    const link = readJSON(path.join(home, "run/link.json"));
-    assert.ok(["key", "secret", "sign"].every(field => !Object.hasOwn(link, field)),
-      "the restarted resident keeps the Mac's Helper identity off disk");
-  }
+  ask = await mac.restartResident();
+  assert.deepEqual((await ask("POST", itemPath + "/same", { values: { token: secret } })).json, { same: true });
+  const link = readJSON(path.join(home, "run/link.json"));
+  assert.ok(["key", "secret", "sign"].every(field => !Object.hasOwn(link, field)),
+    "the restarted resident keeps the Mac's Helper identity off disk");
 
   const hostRecord = path.join(home, "run/host.json");
   const authentic = fs.readFileSync(hostRecord);
@@ -845,7 +800,7 @@ test("the conversation's SSH agent offers the vault keys and signs without relea
   }
   assert.equal((await ask("POST", vault + "/grants", { item: scoped, who: { project }, how: "own" }, header)).status, 200);
   const own = await run("ssh-add", ["-L"], { env, timeout: 8000 });
-  assert.equal(own.stdout.trim().split("\n").length, !boxBinary().typescript || process.platform === "darwin" ? 6 : 5);
+  assert.equal(own.stdout.trim().split("\n").length, 6);
   write(path.join(registrations, stranger.id), other);
   const otherSocket = await until(() => {
     const named = fs.readdirSync(socketFolder).find(name => path.join(socketFolder, name) !== socket && name.endsWith(".sock"));
@@ -880,14 +835,11 @@ test("a vault point needs its own recovery key and restores fresh items without 
   const { id, recoveryKey } = exported.json;
   assert.ok(Buffer.from(recoveryKey, "base64url").length === 32 && ![key, computerKey].includes(recoveryKey), "vault point has a separate key");
   const receive = target.connect(await target.start().ready());
-  if (boxBinary().typescript) {
-    assert.equal((await receive("POST", vault + "/key", {}, header)).status, 200);
-  }
   for (const [key, status] of [[computerKey, 409], [recoveryKey, 200]]) {
     const reply = await receive("POST", backup + "/import", { destination, source, id, recoveryKey: key, confirm: true }, header);
     assert.equal(reply.status, status, reply.json?.message);
     if (status === 200) assert.deepEqual(reply.json, { imported: 1, skipped: [], grants: "approval required" });
-    else if (!boxBinary().typescript) assert.equal((await receive("GET", vault, undefined, header)).json.state.made, false);
+    else assert.equal((await receive("GET", vault, undefined, header)).json.state.made, false);
   }
   const restored = await receive("GET", vault, undefined, header);
   assert.deepEqual(restored.json.grants, []);
@@ -903,7 +855,6 @@ test("a vault point needs its own recovery key and restores fresh items without 
 });
 
 test("an unreadable vault item index refuses a new item without replacing the confirmed roster", async t => {
-  if (boxBinary().typescript) return t.skip("The frozen reference can replace unreadable metadata.");
   const {computer} = await bench(t);
   const box = await computer("Vault unreadable index");
   const secret = value();
@@ -920,7 +871,7 @@ test("an unreadable vault item index refuses a new item without replacing the co
   assert.deepEqual((await ask("GET",vault,undefined,header)).json.items.map(row=>row.id),[item.id]);
 });
 
-test("a default bot grant can be limited to named bots and a narrower Ask wins", {skip:boxBinary().typescript,timeout:45000}, async t => {
+test("a default bot grant can be limited to named bots and a narrower Ask wins", {timeout:45000}, async t => {
   const { computer } = await bench(t);
   const box = await computer("Vault grant policy");
   const project = path.join(box.home,"work"); fs.mkdirSync(project,{recursive:true});

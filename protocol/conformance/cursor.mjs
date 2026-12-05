@@ -1,4 +1,4 @@
-// A scripted stand-in for `@cursor/sdk` that both boxes run: accounts, browser sign-in, API key
+// A scripted stand-in for `@cursor/sdk` that the box runs: accounts, browser sign-in, API key
 // sign-in, model catalog, streaming turns, tools, Stop, model switch, steering and asks.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -7,10 +7,10 @@ import path from "node:path";
 import {
   boxBinary, isolatedEnv, localRelay, privateHome, readJSON, releasedStart, request, scratch, startBox, until, write,
 } from "./adapter.mjs";
-import { headers, settingsEngine, startClaudeBridge, stopFixtureHolders, transcript } from "./claude.mjs";
+import { headers, stopFixtureHolders, transcript } from "./claude.mjs";
 
 export const CURSOR_PROVIDER = "cursor";
-// The TypeScript reference stays on its previous pinned version.
+// An older release (the TypeScript bridge, and Rust betas to beta.55) keeps the unversioned 1.0.35 layout.
 export const CURSOR_SDK_VERSION = "1.5.3";
 export function cursorRuntimeFolder(home, binary = boxBinary()) {
   return path.join(home, "agents", "runtime", binary.typescript ? "cursor" : `cursor-${CURSOR_SDK_VERSION}`);
@@ -48,7 +48,7 @@ export function resolveCursorBun(binDir) {
 
 /**
  * Stand-in `@cursor/sdk` written into the version of the runtime folder each box uses.
- * Both the TypeScript reference (`deps.ts`) and the Rust box (`RuntimePackages`) load it directly.
+ * The Rust box (`RuntimePackages`) and an older release load it directly.
  */
 export function writeStandInCursorSdk(home, controlDir, binary = boxBinary()) {
   const sdkDir = path.join(cursorRuntimeFolder(home, binary), "node_modules", "@cursor", "sdk");
@@ -294,7 +294,7 @@ export function seedCursorSession(home, id, { directory = home, model = "compose
   }
 }
 
-/** One resident (and, for the TS reference, its bridge) running against the stand-in Cursor SDK. */
+/** One resident running against the stand-in Cursor SDK. */
 export async function scriptedCursor({ signedIn = true, installSdk = true, extraEnv = {}, released = false } = {}) {
   const binary = boxBinary();
   const root = scratch();
@@ -324,33 +324,29 @@ export async function scriptedCursor({ signedIn = true, installSdk = true, extra
   if (released) Object.assign(env, releasedStart(home, env));
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "box", "opencode.json"), "{}\n");
-  const engine = binary.typescript ? await settingsEngine(home) : undefined;
   const heardFile = path.join(control, "cursor-heard.jsonl");
   const scriptFile = path.join(control, "cursor-script.json");
   const scripts = {};
-  let bridge, resident, listener;
+  let resident, listener;
   const fixture = {
     binary, home, env, root: base.HOME, control, bunPath,
     get listener() { return listener; },
     async start() {
-      bridge = await startClaudeBridge(binary, home, env, { engine });
       resident = startBox({ binary, home, env, relay });
       listener = await resident.ready();
       return listener;
     },
     async stop() {
       await resident?.stop();
-      await bridge?.stop();
-      resident = bridge = undefined;
+      resident = undefined;
     },
     async close() {
       await fixture.stop();
       await stopFixtureHolders(home);
       await relay.close();
-      await engine?.close();
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
     },
-    log: () => [resident?.log(), bridge?.log()].filter(Boolean).join("\n"),
+    log: () => resident?.log() ?? "",
     script(matchText, spec) {
       scripts[matchText] = spec;
       write(scriptFile, JSON.stringify(scripts));

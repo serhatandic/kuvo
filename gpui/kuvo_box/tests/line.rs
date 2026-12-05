@@ -1,7 +1,7 @@
 //! The one line, as a client follows a conversation on it (PROTOCOL.md, "The line"): its live turn
 //! keeps arriving across a box restart and while the box answers slowly, a reconnect gets what it
 //! missed, and only the line's silence says the box is gone. The box is a stand-in that answers
-//! `kuvo/line` as `box/src/link/server/line.ts` does (numbered, resumable, fresh after a restart).
+//! `kuvo/line` as the box does (numbered, resumable, fresh after a restart).
 
 use std::collections::HashMap;
 use std::io::{BufReader, Read};

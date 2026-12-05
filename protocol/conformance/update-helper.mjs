@@ -133,7 +133,7 @@ setInterval(() => {}, 60000);
 
 test("the Mac keeper hands over a disposable Helper only when its release is settled", { timeout: 90000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript || process.platform !== "darwin") return t.skip("The handover fixture runs the Rust Mac resident.");
+  if (process.platform !== "darwin") return t.skip("The handover fixture runs the Rust Mac resident.");
   for (const mode of ["normal", "deferred", "refused", "still-old", "stop-before", "stop-during", "self-renews"]) {
     await t.test(mode, async t => {
       const box = fixture(t, binary, mode);
@@ -219,7 +219,7 @@ test("the Mac Helper can ask the local resident to pause its keeper", async t =>
 
 test("uninstall removes only the stopped Mac's own Helper login job", t => {
   const binary = boxBinary();
-  if (binary.typescript || process.platform !== "darwin") return t.skip("The fixture runs the Rust Mac installer.");
+  if (process.platform !== "darwin") return t.skip("The fixture runs the Rust Mac installer.");
   const root = fs.realpathSync(scratch());
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const env = isolatedEnv(root);
@@ -285,7 +285,7 @@ esac
 
 test("uninstall removes only Kuvo's tagged reboot line from a stopped Unix home", t => {
   const binary = boxBinary();
-  if (binary.typescript || process.platform === "win32") return t.skip("The fixture runs the Rust Unix installer.");
+  if (process.platform === "win32") return t.skip("The fixture runs the Rust Unix installer.");
   const root = fs.realpathSync(scratch());
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const env = isolatedEnv(root);
@@ -331,7 +331,7 @@ esac
 
 test("the Mac Helper install writes a launchd job and can reload it once the old job goes", t => {
   const binary = boxBinary();
-  if (binary.typescript || process.platform !== "darwin") return t.skip("The fixture runs the Rust Mac Helper command.");
+  if (process.platform !== "darwin") return t.skip("The fixture runs the Rust Mac Helper command.");
   const root = fs.realpathSync(scratch());
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const env = isolatedEnv(root);
@@ -428,7 +428,7 @@ esac
 test("a real disposable Swift Helper renews its own signed bundle", { timeout: 60000 }, async t => {
   const binary = boxBinary();
   const swift = process.env.KUVO_UPDATE_HELPER_BIN;
-  if (process.platform !== "darwin" || binary.typescript || !swift) {
+  if (process.platform !== "darwin" || !swift) {
     return t.skip("Set KUVO_UPDATE_HELPER_BIN to the debug Mac Helper.");
   }
   const root = fs.realpathSync(scratch());

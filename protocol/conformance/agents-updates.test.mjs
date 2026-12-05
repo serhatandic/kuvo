@@ -9,7 +9,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, launch, openLine, request, until, write } from "./adapter.mjs";
+import { launch, openLine, request, until, write } from "./adapter.mjs";
 import { providers as acpProviders, scriptedAcp } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { offShape } from "./match.mjs";
@@ -18,7 +18,6 @@ import { provider, scriptedCodex } from "./codex.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const updates = "kuvo/agents/api/kuvo/updates";
-const skip = (await import("./adapter.mjs")).boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 
 /** npm's registry, as far as the boxes ask it: an agent's newest. */
 async function registry(latest, name = "@openai/codex") {
@@ -109,7 +108,7 @@ function terminalUpdate(codex, version) {
   fs.appendFileSync(executable,process.platform==="win32"?"\r\n":"\n");
 }
 
-test("the background version read is cached, and reopening Settings or restarting doesn't run the unchanged binary", {skip:boxBinary().typescript,timeout:90000}, () =>
+test("the background version read is cached, and reopening Settings or restarting doesn't run the unchanged binary", {timeout:90000}, () =>
   withPrograms({installed:"1.0.0",latest:"2.0.0"}, async box => {
     const versions=()=>box.codex.heard().filter(line=>line.version).length;
     // The resident now reads versions without the page. The picker does not
@@ -131,7 +130,7 @@ test("the background version read is cached, and reopening Settings or restartin
     assert.equal(versions(),2);
   }));
 
-test("Update All: the box picks a program behind once, answers as it starts, a second client sees it under way, then how it went", { skip, timeout: 90000 }, () =>
+test("Update All: the box picks a program behind once, answers as it starts, a second client sees it under way, then how it went", { timeout: 90000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0", work: true, prepare: (codex) => {
     codex.go("codex-update-waits");
     write(path.join(codex.root, "codex-update-to"), "2.0.0");
@@ -142,26 +141,20 @@ test("Update All: the box picks a program behind once, answers as it starts, a s
     assert.deepEqual([before[provider].version, before[provider].latestVersion, before[provider].outdated, before[provider].updates], ["1.0.0", "2.0.0", true, true]);
     assert.equal(before[provider].updateCommand, "codex update");
     assert.equal(before[provider].programUpdate, undefined);
-    if (!boxBinary().typescript) {
-      // One program shows one update across all its accounts; added accounts still show the version.
-      assert.equal(before[box.codex.work].version, "1.0.0");
-      assert.equal(before[box.codex.work].latestVersion, undefined);
-      assert.equal(before[box.codex.work].outdated, false);
-      assert.equal(before[box.codex.work].updates, false);
-      assert.equal(before[box.codex.work].updateCommand, undefined);
-      assert.equal(before[box.codex.work].programUpdate, undefined);
-    }
+    // One program shows one update across all its accounts; added accounts still show the version.
+    assert.equal(before[box.codex.work].version, "1.0.0");
+    assert.equal(before[box.codex.work].latestVersion, undefined);
+    assert.equal(before[box.codex.work].outdated, false);
+    assert.equal(before[box.codex.work].updates, false);
+    assert.equal(before[box.codex.work].updateCommand, undefined);
+    assert.equal(before[box.codex.work].programUpdate, undefined);
 
     // The Mac's Update All: answered while the update still runs.
     assert.deepEqual((await box.ask(updates)).value.data, { updating: ["codex"] });
     // A second client sees it under way and not offered again.
     const during = await box.rows();
     assert.equal(during[provider].programUpdate.state, "updating");
-    if (boxBinary().typescript) {
-      assert.equal(during[box.codex.work].programUpdate.state, "updating");
-    } else {
-      assert.equal(during[box.codex.work].programUpdate, undefined);
-    }
+    assert.equal(during[box.codex.work].programUpdate, undefined);
     assert.equal(during[provider].updateAll, false);
     assert.deepEqual((await box.ask(updates)).value.data, { updating: [] });
 
@@ -170,15 +163,11 @@ test("Update All: the box picks a program behind once, answers as it starts, a s
     assert.equal(after.programUpdate.state, "updated", JSON.stringify(after));
     assert.equal(after.programUpdate.version, "2.0.0");
     assert.deepEqual([after.version, after.outdated, after.updateAll], ["2.0.0", false, false]);
-    if (boxBinary().typescript) {
-      assert.equal((await box.rows())[box.codex.work].programUpdate.state, "updated");
-    } else {
-      assert.equal((await box.rows())[box.codex.work].programUpdate, undefined);
-    }
+    assert.equal((await box.rows())[box.codex.work].programUpdate, undefined);
     assert.equal(box.updatesRun(), 1);
   }));
 
-test("the bell's update follows the owner's progress and settles in place", { skip: boxBinary().typescript, timeout: 90000 }, () =>
+test("the bell's update follows the owner's progress and settles in place", { timeout: 90000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: codex => {
     codex.go("codex-update-waits");
     write(path.join(codex.root, "codex-update-to"), "2.0.0");
@@ -225,7 +214,7 @@ test("the bell's update follows the owner's progress and settles in place", { sk
     assert.match((await box.settled()).programUpdate.message, /no network/);
   }));
 
-for (const fails of [false, true]) test(`a newer version replaces an updating row without inheriting the older ${fails ? "failure" : "success"}`, { skip: boxBinary().typescript, timeout: 90000 }, () =>
+for (const fails of [false, true]) test(`a newer version replaces an updating row without inheriting the older ${fails ? "failure" : "success"}`, { timeout: 90000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: codex => {
     codex.go("codex-update-waits");
     write(path.join(codex.root, "codex-update-to"), "2.0.0");
@@ -256,7 +245,7 @@ for (const fails of [false, true]) test(`a newer version replaces an updating ro
     assert.equal(offered.notice.data.action, "update");
   }));
 
-test("an interrupted update settles after the owner restarts", { skip: boxBinary().typescript, timeout: 90000 }, () =>
+test("an interrupted update settles after the owner restarts", { timeout: 90000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: codex => {
     write(path.join(codex.home, "agents", "update-notices.json"), JSON.stringify({
       versions: { codex: "1.0.0" },
@@ -283,7 +272,7 @@ test("an interrupted update settles after the owner restarts", { skip: boxBinary
     assert.equal(done.notice.data.action, undefined);
   }));
 
-test("an interrupted update already installed settles to Updated on restart", { skip: boxBinary().typescript, timeout: 90000 }, () =>
+test("an interrupted update already installed settles to Updated on restart", { timeout: 90000 }, () =>
   withPrograms({ installed: "2.0.0", latest: "2.0.0", prepare: codex => {
     write(path.join(codex.home, "agents", "update-notices.json"), JSON.stringify({
       versions: { codex: "1.0.0" },
@@ -300,24 +289,22 @@ test("an interrupted update already installed settles to Updated on restart", { 
     assert.equal(row.notice.data.action, undefined);
   }));
 
-test("one that fails says why to every client, and is offered again until the version moves on", { skip, timeout: 90000 }, () =>
-  withPrograms({ installed: "1.0.0", latest: "1.1.0", work: !boxBinary().typescript, prepare: (codex) => codex.go("codex-update-fails") }, async (box) => {
+test("one that fails says why to every client, and is offered again until the version moves on", { timeout: 90000 }, () =>
+  withPrograms({ installed: "1.0.0", latest: "1.1.0", work: true, prepare: (codex) => codex.go("codex-update-fails") }, async (box) => {
     await box.known();
     assert.deepEqual((await box.ask(updates + "/" + provider)).value.data, { updating: ["codex"] });
     const failed = await box.settled();
     assert.equal(failed.programUpdate.state, "failed");
     assert.equal(failed.programUpdate.message, "Codex is still 1.0.0 after “codex update”.\n\nno network");
     assert.equal(failed.updateAll, true);
-    if (!boxBinary().typescript) {
-      // A failed update is shown once for the program, never repeated on added accounts.
-      assert.equal((await box.rows())[box.codex.work].programUpdate, undefined);
-    }
+    // A failed update is shown once for the program, never repeated on added accounts.
+    assert.equal((await box.rows())[box.codex.work].programUpdate, undefined);
     // Updated in a terminal since: no longer news.
     terminalUpdate(box.codex, "1.1.0");
     assert.equal((await box.rows(true))[provider].programUpdate, undefined);
   }));
 
-test("why one failed, seen on one client, is gone for every client; one seen before a newer outcome leaves that one", { skip, timeout: 90000 }, () =>
+test("why one failed, seen on one client, is gone for every client; one seen before a newer outcome leaves that one", { timeout: 90000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "1.1.0", prepare: (codex) => codex.go("codex-update-fails") }, async (box) => {
     await box.known();
     await box.ask(updates + "/" + provider);
@@ -331,7 +318,7 @@ test("why one failed, seen on one client, is gone for every client; one seen bef
     assert.equal(now.updateAll, true);
   }));
 
-test("an update asked for goes on after the client stops waiting, a client opened again sees it, then that it was already the newest; the old way of asking is gone", { skip, timeout: 90000 }, () =>
+test("an update asked for goes on after the client stops waiting, a client opened again sees it, then that it was already the newest; the old way of asking is gone", { timeout: 90000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "1.0.0", prepare: (codex) => codex.go("codex-update-waits") }, async (box) => {
     await box.rows(true);
     assert.deepEqual((await box.ask(updates + "/" + provider)).value.data, { updating: ["codex"] });
@@ -347,7 +334,7 @@ test("an update asked for goes on after the client stops waiting, a client opene
     assert.equal(box.updatesRun(), 1);
   }));
 
-test("a program under someone else's node_modules isn't the box's to update, alone or in Update All", { skip: skip || (process.platform === "win32" && "Links to programs are Unix's here."), timeout: 90000 }, () =>
+test("a program under someone else's node_modules isn't the box's to update, alone or in Update All", { skip: process.platform === "win32" && "Links to programs are Unix's here.", timeout: 90000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "1.1.0", prepare: (codex) => {
     const bin = path.join(codex.root, ".local", "bin");
     const project = path.join(codex.root, "project", "node_modules", "codex-wrapper");
@@ -361,7 +348,7 @@ test("a program under someone else's node_modules isn't the box's to update, alo
     assert.equal(box.updatesRun(), 0);
   }));
 
-test("a bot's reply is system-only, but an agent update is news for the bell", { skip: boxBinary().typescript, timeout: 120000 }, () =>
+test("a bot's reply is system-only, but an agent update is news for the bell", { timeout: 120000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: codex => {
     write(path.join(codex.home, "bin", "bot-words.json"), fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url)));
     write(path.join(codex.root, ".codex", "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-test", display_name: "GPT Test", visibility: "list", priority: 0 }] }));
@@ -434,7 +421,7 @@ test("a bot's reply is system-only, but an agent update is news for the bell", {
     assert.deepEqual((await history()).filter(entry => entry.id === reply.id), [reply]);
   }));
 
-test("a cached reply from an older computer is system-only, but its update remains in the bell", { skip: boxBinary().typescript, timeout: 90000 }, async t => {
+test("a cached reply from an older computer is system-only, but its update remains in the bell", { timeout: 90000 }, async t => {
   const { computer, leases } = await bench(t, { agents: true });
   const studio = await computer("Studio");
   const lab = await computer("Lab");
@@ -471,7 +458,7 @@ test("a cached reply from an older computer is system-only, but its update remai
   } finally { line.close(); }
 });
 
-test("update notices are shared, seen without removal, dismissed individually and cleared across computers", { skip: boxBinary().typescript, timeout: 120000 }, async t => {
+test("update notices are shared, seen without removal, dismissed individually and cleared across computers", { timeout: 120000 }, async t => {
   const { computer, leases } = await bench(t, { agents: true });
   const studio = await computer("Studio");
   const lab = await computer("Lab");
@@ -610,7 +597,7 @@ test("update notices are shared, seen without removal, dismissed individually an
     "Dismissed notices came back after restart.");
 });
 
-test("legacy retained update metadata is restored without opening Accounts", { skip: boxBinary().typescript, timeout: 90000 }, () =>
+test("legacy retained update metadata is restored without opening Accounts", { timeout: 90000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: codex => {
     // This is the format before the updater kept provider and installer metadata.
     write(path.join(codex.home, "agents", "update-notices.json"), JSON.stringify({
@@ -628,7 +615,7 @@ test("legacy retained update metadata is restored without opening Accounts", { s
     assert.match(row.notice.body, /You have 1.0.0/);
   }));
 
-test("update notices, off: a newer version is available with Update, once, also after a restart, and not once seen; once it's updated, its notice goes", { skip, timeout: 120000 }, () =>
+test("update notices, off: a newer version is available with Update, once, also after a restart, and not once seen; once it's updated, its notice goes", { timeout: 120000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0" }, async (box) => {
     await box.rows(true);
     const [notice] = await until(async () => {
@@ -639,14 +626,12 @@ test("update notices, off: a newer version is available with Update, once, also 
       id: "codex-available-2.0.0", program: "codex", provider, kind: "available", version: "2.0.0",
       title: "Codex 2.0.0 is available", body: "You have 1.0.0.", at: 0, action: { id: "update", label: "Update" },
     });
-    if (!boxBinary().typescript) {
-      const row = await until(async () => (await box.ask("kuvo/notices", "GET")).value.notices.find(entry => entry.notice.data?.notice === notice.id),
-        "The real update decision was not in the bell feed.");
-      assert.deepEqual({ ...row.notice.data, computerID: "<id>", computerName: "<name>" }, {
-        notice: notice.id, pending: "1", service: "codex", provider, version: "2.0.0",
-        update: "available", updateState: "available", updateLabel: "Update", action: "update", from: "1.0.0", computerID: "<id>", computerName: "<name>",
-      });
-    }
+    const row = await until(async () => (await box.ask("kuvo/notices", "GET")).value.notices.find(entry => entry.notice.data?.notice === notice.id),
+      "The real update decision was not in the bell feed.");
+    assert.deepEqual({ ...row.notice.data, computerID: "<id>", computerName: "<name>" }, {
+      notice: notice.id, pending: "1", service: "codex", provider, version: "2.0.0",
+      update: "available", updateState: "available", updateLabel: "Update", action: "update", from: "1.0.0", computerID: "<id>", computerName: "<name>",
+    });
     // Read again, and after the box starts again: still the one.
     await box.known();
     await box.codex.stop();
@@ -657,38 +642,30 @@ test("update notices, off: a newer version is available with Update, once, also 
     assert.equal((await box.ask(`${updates}/notices/${notice.id}`, "DELETE")).status, 200);
     await box.known();
     assert.deepEqual(await box.notices(), []);
-    if (!boxBinary().typescript) {
-      await until(async () => (await box.ask("kuvo/notices", "GET")).value.notices.some(entry => entry.notice.data?.notice === notice.id && entry.notice.data?.seen === "1"),
-        "The acknowledged update was not kept seen in the bell.");
-    }
+    await until(async () => (await box.ask("kuvo/notices", "GET")).value.notices.some(entry => entry.notice.data?.notice === notice.id && entry.notice.data?.seen === "1"),
+      "The acknowledged update was not kept seen in the bell.");
     // A newer one is raised; once it's updated in Terminal, it goes.
     box.npm.said.latest = "2.1.0";
     await box.noticesAre(["codex-available-2.1.0"]);
     terminalUpdate(box.codex, "2.1.0");
     await box.noticesAre([]);
-    if (!boxBinary().typescript) {
-      await until(async () => !(await box.ask("kuvo/notices", "GET")).value.notices.some(entry => entry.notice.category === "update"),
-        "An update that arrived was still in the bell.");
-    }
+    await until(async () => !(await box.ask("kuvo/notices", "GET")).value.notices.some(entry => entry.notice.category === "update"),
+      "An update that arrived was still in the bell.");
   }));
 
-test("update notices, on: nothing is raised for what's out; once it updated itself, it says so, once", { skip, timeout: 90000 }, () =>
+test("update notices, on: nothing is raised for what's out; once it updated itself, it says so, once", { timeout: 90000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: (codex) => {
     write(path.join(codex.home, "box", "agents-update-themselves.json"), "true");
-    if (!boxBinary().typescript) {
-      // In older stores seen also meant suppressed by the automatic-update setting.
-      write(path.join(codex.home, "agents", "update-notices.json"), JSON.stringify({
-        versions: { codex: "1.0.0" },
-        notices: [{ id: "codex-available-2.0.0", program: "codex", name: "Codex",
-          kind: "available", version: "2.0.0", from: "1.0.0", at: Date.now() - 86400000,
-          provider, updates: true, seen: true }],
-      }));
-    }
+    // In older stores seen also meant suppressed by the automatic-update setting.
+    write(path.join(codex.home, "agents", "update-notices.json"), JSON.stringify({
+      versions: { codex: "1.0.0" },
+      notices: [{ id: "codex-available-2.0.0", program: "codex", name: "Codex",
+        kind: "available", version: "2.0.0", from: "1.0.0", at: Date.now() - 86400000,
+        provider, updates: true, seen: true }],
+    }));
   } }, async (box) => {
-    if (!boxBinary().typescript) {
-      assert.ok(!(await box.ask("kuvo/notices", "GET")).value.notices.some(entry => entry.notice.category === "update"),
-        "A notice suppressed by the automatic-update setting must not return at startup.");
-    }
+    assert.ok(!(await box.ask("kuvo/notices", "GET")).value.notices.some(entry => entry.notice.category === "update"),
+      "A notice suppressed by the automatic-update setting must not return at startup.");
     await box.known();
     assert.deepEqual(await box.notices(), []);
     terminalUpdate(box.codex, "2.0.0");
@@ -698,14 +675,14 @@ test("update notices, on: nothing is raised for what's out; once it updated itse
       return notices.length && notices;
     }, "No notice was raised.");
     assert.deepEqual(notices.map((each) => [each.id, each.title, each.body, each.action]), [
-      // (The frozen TypeScript box keeps its longer line; the Rust box says only the version.)
-      ["codex-updated-2.0.0", "Codex updated to 2.0.0", boxBinary().typescript ? "It was 1.0.0. It updates itself, as set in Settings › Computer." : "It was 1.0.0.", undefined],
+      // (It says only the version it was.)
+      ["codex-updated-2.0.0", "Codex updated to 2.0.0", "It was 1.0.0.", undefined],
     ]);
     await box.rows(true);
     assert.equal((await box.notices()).length, 1);
   }));
 
-test("an agent that updated itself is news for the bell, but not a system notification", { skip: boxBinary().typescript, timeout: 90000 }, () =>
+test("an agent that updated itself is news for the bell, but not a system notification", { timeout: 90000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: (codex) => write(path.join(codex.home, "box", "agents-update-themselves.json"), "true") }, async (box) => {
     await box.known();
     terminalUpdate(box.codex, "2.0.0");
@@ -721,7 +698,7 @@ test("an agent that updated itself is news for the bell, but not a system notifi
     assert.deepEqual(data, { notice: "codex-updated-2.0.0", pending: "1", from: "1.0.0", service: "codex", provider, version: "2.0.0", update: "updated", updateState: "updated", system: "0" });
   }));
 
-test("the agents' events reach a client following them on the line: an update said as it starts and as it ends", { skip, timeout: 90000 }, () =>
+test("the agents' events reach a client following them on the line: an update said as it starts and as it ends", { timeout: 90000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: (codex) => {
     codex.go("codex-update-waits");
     write(path.join(codex.root, "codex-update-to"), "2.0.0");
@@ -806,7 +783,7 @@ function assertUpdatedBell(row, offered) {
   assert.equal(row.notice.body, "");
 }
 
-test("Codex updates side by side while a turn runs: new turns use the new version at once, the running turn finishes on the old, then the old version is removed", { skip: boxBinary().typescript && "Side-by-side agent updates are implemented in the Rust box only.", timeout: 90000 }, () =>
+test("Codex updates side by side while a turn runs: new turns use the new version at once, the running turn finishes on the old, then the old version is removed", { timeout: 90000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: (codex) => {
     write(path.join(codex.root, "codex-update-to"), "2.0.0");
     codex.script("hold codex", [{ until: "codex-turn-go" }, ["item/completed", { item: { type: "agentMessage", id: "a1", text: "Finished on v1." } }]]);
@@ -874,7 +851,7 @@ test("Codex updates side by side while a turn runs: new turns use the new versio
     assertUpdatedBell(await waitBellRow(box.listener, "codex", "updated", "2.0.0"), offered);
   }));
 
-test("Claude Code updates side by side while a turn runs: new turns use the new version at once, the running turn finishes on the old, then the old version is removed", { skip: boxBinary().typescript && "Side-by-side agent updates are implemented in the Rust box only.", timeout: 90000 }, async () => {
+test("Claude Code updates side by side while a turn runs: new turns use the new version at once, the running turn finishes on the old, then the old version is removed", { timeout: 90000 }, async () => {
   const npm = await registry("2.0.0", "@anthropic-ai/claude-code");
   const claude = await scriptedClaude({ nativeInstall: true, env: { KUVO_TEST_NPM_REGISTRY: npm.url } });
   try {
@@ -962,7 +939,7 @@ for (const { label, name, providerId, program, grokNative } of [
   { label: "Grok", name: "grok", providerId: acpProviders.grok, program: "grok", grokNative: true },
   { label: "Antigravity", name: "agy", providerId: acpProviders.agy, program: "antigravity", grokNative: false },
 ]) {
-  test(`${label} updates side by side while a turn runs: new turns use the new version at once, the running turn finishes on the old, then the old version is removed`, { skip: boxBinary().typescript && "Side-by-side agent updates are implemented in the Rust box only.", timeout: 90000 }, async () => {
+  test(`${label} updates side by side while a turn runs: new turns use the new version at once, the running turn finishes on the old, then the old version is removed`, { timeout: 90000 }, async () => {
     const acp = await scriptedAcp({ names: [name], grok: name === "grok", agy: name === "agy", grokNative });
     try {
       write(path.join(acp.root, `${name}-version`), "1.0.0");
@@ -1045,7 +1022,7 @@ async function opencodeRegistry(box, good, initial) {
 for (const alreadyPrivate of [true,false]) test(alreadyPrivate
   ? "OpenCode installs on PATH, checks compatibility and leaves the retained private engine alone"
   : "a fresh OpenCode Install provisions only the terminal program", {
-  skip: boxBinary().typescript || process.platform === "win32",
+  skip: process.platform === "win32",
   timeout: 90000,
 }, async () => {
   const box = await scriptedCodex();
@@ -1156,7 +1133,7 @@ INSTALL
 // Kuvo home with a terminal-discovered OpenCode leases only that program
 // and receives the common background update notices.
 test("a PATH-only OpenCode gets leases and background notices without a private download", {
-  skip: boxBinary().typescript || process.platform === "win32",
+  skip: process.platform === "win32",
   timeout: 90000,
 }, async () => {
   const { spawnSync } = await import("node:child_process");
@@ -1246,7 +1223,7 @@ esac
 // Native Windows npm's command shim can stay byte-for-byte identical when its
 // underlying native binary changes. No installer or real registry is used.
 test("Windows OpenCode follows the npm-owned binary behind its unchanged command shim", {
-  skip: boxBinary().typescript || process.platform !== "win32",
+  skip: process.platform !== "win32",
   timeout: 90000,
 }, async () => {
   const box = await scriptedCodex();
@@ -1298,7 +1275,7 @@ exit /b 2
 // a user PATH directory. The fixture already has that directory on PATH so
 // it can never edit the real Windows user's registry.
 test("native Windows Install downloads OpenCode to the isolated user's PATH", {
-  skip: boxBinary().typescript || process.platform !== "win32",
+  skip: process.platform !== "win32",
   timeout: 90000,
 }, async () => {
   const { execFileSync } = await import("node:child_process");

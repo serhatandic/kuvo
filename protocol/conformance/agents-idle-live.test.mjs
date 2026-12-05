@@ -16,8 +16,7 @@ const digest = file => createHash("sha256").update(fs.readFileSync(file)).digest
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 test("Haiku resumes its real conversation after the idle process ends", {
-  skip: (!(program && credentialsFile && accountFile) && "Set the isolated Claude live test inputs.")
-    || (binary.typescript && "The reference has no short idle setting on its binary boundary.")
+  skip: !(program && credentialsFile && accountFile) && "Set the isolated Claude live test inputs."
     || (process.platform === "win32" && "The live launcher is run on Unix."),
   timeout: 240000,
 }, async () => {

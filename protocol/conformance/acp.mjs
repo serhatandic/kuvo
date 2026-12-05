@@ -1,4 +1,4 @@
-// A scripted ACP agent that both residents run, as Grok's CLI (`grok agent stdio`) and as
+// A scripted ACP agent that the resident runs, as Grok's CLI (`grok agent stdio`) and as
 // Google's `agy` (`agy acp`), and the harness their cases share.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -7,7 +7,7 @@ import path from "node:path";
 import {
   boxBinary, isolatedEnv, localRelay, privateHome, readJSON, releasedStart, request, scratch, startBox, until, write,
 } from "./adapter.mjs";
-import { headers, settingsEngine, startClaudeBridge, stopFixtureHolders, transcript } from "./claude.mjs";
+import { headers, stopFixtureHolders, transcript } from "./claude.mjs";
 
 export const providers = { grok: "grok-cli", agy: "antigravity" };
 
@@ -239,7 +239,7 @@ export function seedAgyAuth(home, { listed = true } = {}) {
   write(path.join(profile, "agy-signed-in"), "yes");
   write(path.join(profile, "antigravity-acp", "kuvo-sign-in.json"), JSON.stringify({ id: "agy_fixture", at: 1 }));
   if (listed) {
-    // (The sign-in's fingerprint, as both boxes keep it.)
+    // (The sign-in's fingerprint, as the box keeps it.)
     const credential = createHash("sha256").update("agy_fixture").digest("hex").slice(0, 16);
     write(path.join(profile, "kuvo-models.json"), JSON.stringify({ credential, current: "acp-test", models: [{ value: "acp-test", name: "ACP Test" }, { value: "acp-claude", name: "Claude Fixture" }] }));
   }
@@ -379,7 +379,7 @@ export function agentsOn(home, env) {
   return agents;
 }
 
-/** One resident (and, for the reference, its bridge) on the scripted ACP agents. */
+/** One resident on the scripted ACP agents. */
 export async function scriptedAcp({ names = ["grok", "agy"], grok = true, agy = true, grokNative = false, released = false } = {}) {
   const binary = boxBinary();
   const root = scratch();
@@ -402,29 +402,25 @@ export async function scriptedAcp({ names = ["grok", "agy"], grok = true, agy = 
   const env = released ? releasedStart(home, given) : given;
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "box", "opencode.json"), "{}\n");
-  const engine = binary.typescript ? await settingsEngine(home) : undefined;
   const heardFile = path.join(base.HOME, "acp-heard.jsonl");
   const scripts = {};
-  let bridge, resident, listener;
+  let resident, listener;
   const acp = {
     binary, home, env, root: base.HOME, grokHome,
     get listener() { return listener; },
     async start() {
-      bridge = await startClaudeBridge(binary, home, env, { engine });
       resident = startBox({ binary, home, env, relay });
       listener = await resident.ready();
       return listener;
     },
     async stop() {
       await resident?.stop();
-      await bridge?.stop();
-      resident = bridge = undefined;
+      resident = undefined;
     },
     async close() {
       await acp.stop();
       await stopFixtureHolders(home);
       await relay.close();
-      await engine?.close();
       const alive = (pid) => {
         try { process.kill(pid, 0); return true; } catch { return false; }
       };
@@ -435,7 +431,7 @@ export async function scriptedAcp({ names = ["grok", "agy"], grok = true, agy = 
       if (left.length) throw new Error(`An agent the box started was left running after it stopped: ${left.join(", ")}`);
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
     },
-    log: () => [resident?.log(), bridge?.log()].filter(Boolean).join("\n"),
+    log: () => resident?.log() ?? "",
     script(text, steps) {
       scripts[text] = steps;
       write(path.join(base.HOME, "acp-script.json"), JSON.stringify(scripts));

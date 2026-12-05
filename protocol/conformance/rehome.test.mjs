@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { boxBinary, isolatedEnv, launch, readJSON, scratch, typescriptRuntime, until, write } from "./adapter.mjs";
+import { boxBinary, isolatedEnv, launch, readJSON, scratch, until, write } from "./adapter.mjs";
 import { generateRelease } from "./compat/generate.mjs";
 
 test("a released Mac move refuses unsafe inputs and can be tried again", {
@@ -35,9 +35,8 @@ test("a released Mac move refuses unsafe inputs and can be tried again", {
 
   function command(args, exitCode, source = app, family = "rehome") {
     const account = { ...env, HOME: source.home, KUVO_HOME: source.K, TMPDIR: path.join(source.home, "tmp") };
-    const result = spawnSync(binary.typescript ? typescriptRuntime() : binary.file,
-      binary.typescript ? ["--no-env-file", binary.file, family, ...args] : [family, ...args], {
-        env: binary.typescript ? { ...account, BUN_BE_BUN: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } : account,
+    const result = spawnSync(binary.file, [family, ...args], {
+        env: account,
         cwd: source.home, encoding: "utf8", timeout: 45000,
       });
     if (result.error) throw result.error;
@@ -272,7 +271,6 @@ test("a released Mac move refuses unsafe inputs and can be tried again", {
   });
 
   await t.test("a historical move does not need OpenCode installed on Rust", () => {
-    if (binary.typescript) return;
     reset();
     fs.rmSync(app.engine, { recursive: true });
     fs.mkdirSync(app.engine);
@@ -320,7 +318,7 @@ test("a released Mac move refuses unsafe inputs and can be tried again", {
     write(machineNote, "the machine's own");
     const reply = move(1);
     assert.equal(reply.result, "refused");
-    assert.equal(reply.message, (boxBinary().typescript ? "This Mac is set up as one of your machines, and has an earlier Kuvo Code's sessions too: putting them together isn't in this version yet." : "This Mac is part of another setup. Unlink it there first (its conversations, projects and bots stay on it), then add it here."));
+    assert.equal(reply.message, "This Mac is part of another setup. Unlink it there first (its conversations, projects and bots stay on it), then add it here.");
     assert.equal(reply.status.state, null);
     assert.equal(fs.readFileSync(machineNote, "utf8"), "the machine's own");
     assert.equal(fs.existsSync(path.join(app.K, "updates/rehome/state.json")), false);
@@ -520,13 +518,9 @@ keeper.listen(0, "127.0.0.1", () => console.log(keeper.address().port));
 
   await t.test("a failed engine upgrade leaves the source intact", () => {
     reset();
-    const world = path.join(app.home, "world.json");
-    if (binary.typescript) write(world, JSON.stringify({ ...readJSON(world), cannotMigrate: true }));
-    else {
-      // A conflicting table in the old schema fails the whole migration transaction.
-      const db = path.join(app.S, "opencode/data/opencode/opencode.db");
-      assert.equal(spawnSync("/usr/bin/sqlite3", [db, "CREATE TABLE blob (id TEXT);"], {env}).status, 0);
-    }
+    // A conflicting table in the old schema fails the whole migration transaction.
+    const db = path.join(app.S, "opencode/data/opencode/opencode.db");
+    assert.equal(spawnSync("/usr/bin/sqlite3", [db, "CREATE TABLE blob (id TEXT);"], {env}).status, 0);
     const reply = move(1);
     assert.equal(reply.result, "failed");
     assert.equal(reply.status.failed.step, "database");
@@ -729,7 +723,6 @@ keeper.listen(0, "127.0.0.1", () => console.log(keeper.address().port));
   });
 
   for (const real of [false, true]) await t.test(`a move that had switched away from this Mac lists its conversation only where it went${real ? ", on the pinned engine" : ""}`, t => {
-    if (binary.typescript) return t.skip("The TypeScript move left the original listed (rust-released-coverage.md, beta.1 mac-moves).");
     if (real && !process.env.KUVO_TEST_ENGINE) return t.skip("Supply the verified engine executable to delete through it.");
     reset();
     if (real) fs.copyFileSync(process.env.KUVO_TEST_ENGINE, path.join(app.engine, readJSON(path.join(app.release, "box.json")).engine, "opencode"));

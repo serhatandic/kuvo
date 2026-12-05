@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { boxBinary, request, until, write } from "./adapter.mjs";
+import { request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { offShape } from "./match.mjs";
 
@@ -160,7 +160,7 @@ test("Marketplace can add an agent on another computer", { timeout: 120000 }, as
 
 // Two computers with the same server name, and a catalog app of that name too. The
 // computer-qualified IDs must survive listing from either computer and route removal to the owner.
-test("Integrations lists commands from both computers and removes only the chosen row", { skip: boxBinary().typescript, timeout: 120000 }, async t => {
+test("Integrations lists commands from both computers and removes only the chosen row", { timeout: 120000 }, async t => {
   const { computer, leases } = await bench(t, { presenceEvents: true });
   const studio = await computer("Studio"), lab = await computer("Lab");
   const seed = { mcp: { servers: { github: { type: "local", command: ["fixture-tool"], disabled: true } } } };

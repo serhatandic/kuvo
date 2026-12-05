@@ -3,13 +3,12 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import fs from "node:fs";
 import { test } from "node:test";
-import { boxBinary, openLine, readJSON, request, until, write } from "./adapter.mjs";
+import { openLine, readJSON, request, until, write } from "./adapter.mjs";
 import { headers } from "./claude.mjs";
 import { provider, scriptedCodex } from "./codex.mjs";
 
-const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 
-test("a side question and its follow-up use the transcript and attachments, apart from the conversation", { skip, timeout: 120000 }, async () => {
+test("a side question and its follow-up use the transcript and attachments, apart from the conversation", { timeout: 120000 }, async () => {
   const codex = await scriptedCodex();
   const session = "ses_side_questions";
   const base = "kuvo/agents/api/kuvo/btw/" + session;
@@ -85,7 +84,7 @@ test("a side question and its follow-up use the transcript and attachments, apar
   } finally { await codex.close(); }
 });
 
-test("a pending side answer resumes once and refuses an unrelated maker", {skip,timeout:120000},async()=>{
+test("a pending side answer resumes once and refuses an unrelated maker", {timeout:120000},async()=>{
   const codex=await scriptedCodex();const session="ses_sidePending", old="btw_waiting";
   const ask=(method, suffix, body)=>request(codex.listener,method,`kuvo/agents/api/kuvo/btw/${session}${suffix}`,body,headers,45000);
   try{
@@ -125,7 +124,7 @@ test("a pending side answer resumes once and refuses an unrelated maker", {skip,
 const session="ses_sideDurable";
 const route="kuvo/agents/api/kuvo/btw/"+session;
 const prior={id:"btw_saved",session,thread:"btw_saved",question:"Saved?",state:"answered",answer:"Yes.",asked:1,answered:2};
-test("a malformed side-question store is unavailable, not an empty editable list",{skip:boxBinary().typescript,timeout:60000},async()=>{
+test("a malformed side-question store is unavailable, not an empty editable list",{timeout:60000},async()=>{
   const codex=await scriptedCodex();
   try{
     codex.seed(session);
@@ -139,7 +138,7 @@ test("a malformed side-question store is unavailable, not an empty editable list
     assert.equal(shown.status,503,shown.text);
   }finally{await codex.close();}
 });
-test("a failed side-question deletion cannot report success",{skip:boxBinary().typescript,timeout:60000},async()=>{
+test("a failed side-question deletion cannot report success",{timeout:60000},async()=>{
   const codex=await scriptedCodex();
   try{
     codex.seed(session);
@@ -159,7 +158,7 @@ test("a failed side-question deletion cannot report success",{skip:boxBinary().t
   }finally{await codex.close();}
 });
 
-test("legacy side-question pictures remain saved if a pending answer cannot use them",{skip:boxBinary().typescript,timeout:60000},async()=>{
+test("legacy side-question pictures remain saved if a pending answer cannot use them",{timeout:60000},async()=>{
   const codex=await scriptedCodex();
   try{
     codex.seed(session);

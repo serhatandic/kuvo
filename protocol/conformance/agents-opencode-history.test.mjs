@@ -16,8 +16,7 @@ const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 const historical = process.env.KUVO_CONFORMANCE_OPENCODE_LEGACY ?? pinned;
 const version = "2.2.6";
 const headers = { "x-kuvo-from": "app" };
-const skip = (!pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode (used in place).")
-  || (boxBinary().typescript && "Native history is tested on the Rust box.")
+const skip = !pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode (used in place)."
   || (process.platform === "win32" && "The process assertion uses Unix ps.");
 
 // (The engine's rows are `{ info, parts }`, the agents' `{ type, content }`: the app reads both.)
@@ -129,7 +128,7 @@ describe("OpenCode conversations from before", { skip }, () => {
     // The box under test on a copy of that home.
     fs.cpSync(made, home, { recursive: true, verbatimSymlinks: true });
     installOpenCode(root, home, pinned);
-    write(openCodeConfig(root, home), JSON.stringify(standInSettings(model.url)));
+    write(openCodeConfig(root), JSON.stringify(standInSettings(model.url)));
     env = openCodeEnv(root, env);
     // A terminal conversation pre-exists in the destination. Migration must not
     // claim it, overwrite it, list it, or permit a legacy API client to read it.
@@ -169,10 +168,8 @@ describe("OpenCode conversations from before", { skip }, () => {
     let list;
     await until(async () => (list = await call("GET", "kuvo/sessions/list")).json?.sessions?.[id]?.title === "Saved history fixture",
       () => `It isn't listed: ${list?.text?.slice(0, 1500)}`, 30000, 250);
-    if (!binary.typescript) {
-      assert.deepEqual(openCodeOn(home), [], "Listing started OpenCode.");
-      assert.ok(!fs.existsSync(path.join(home, "run", "engine.json")), "Listing started OpenCode's server.");
-    }
+    assert.deepEqual(openCodeOn(home), [], "Listing started OpenCode.");
+    assert.ok(!fs.existsSync(path.join(home, "run", "engine.json")), "Listing started OpenCode's server.");
   });
 
   test("search finds it before it's opened, and searching starts no OpenCode", { timeout: 60000 }, async () => {
@@ -181,10 +178,8 @@ describe("OpenCode conversations from before", { skip }, () => {
       () => `Search never found it: ${found?.text?.slice(0, 1500)}`, 30000, 250);
     assert.deepEqual(found.json.results.map(row => row.session), [id]);
     assert.match(found.json.results[0].snippet, /Second answer/);
-    if (!binary.typescript) {
-      assert.deepEqual(openCodeOn(home), [], "Searching started OpenCode.");
-      assert.ok(!fs.existsSync(path.join(home, "agents", "sessions", id)), "Searching took it in.");
-    }
+    assert.deepEqual(openCodeOn(home), [], "Searching started OpenCode.");
+    assert.ok(!fs.existsSync(path.join(home, "agents", "sessions", id)), "Searching took it in.");
   });
 
   test("it opens with its whole transcript", { timeout: 90000 }, async () => {
@@ -194,7 +189,7 @@ describe("OpenCode conversations from before", { skip }, () => {
     assert.equal(rows.length, earlier.length);
     assert.ok(JSON.stringify(earlier).includes(pixel), "The pinned fixture did not receive its inline attachment");
     assert.deepEqual(rows.map(row => row.id ?? row.info?.id), earlier.map(row => row.id ?? row.info?.id));
-    if (!binary.typescript) assert.deepEqual(openCodeOn(home), [], "Reading it left OpenCode running.");
+    assert.deepEqual(openCodeOn(home), [], "Reading it left OpenCode running.");
   });
 
   test("it goes on with a turn that has all that came before", { timeout: 120000 }, async () => {

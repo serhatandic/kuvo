@@ -3,15 +3,11 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
 import { existsSync, readdirSync } from "node:fs";
-import { boxBinary, readJSON, request, until, write } from "./adapter.mjs";
+import { readJSON, request, until, write } from "./adapter.mjs";
 import { withAgentFixture } from "./agent-fixture.mjs";
 
 test("the resident writes and interrupts a turn through its registered stand-in adapter",
   { timeout: 30000 }, t => {
-    if (boxBinary().typescript) {
-      t.skip("The stand-in implements the Rust adapter contract.");
-      return;
-    }
     const id = "ses_fixture_turn";
     const route = `kuvo/agents/api/session/${id}`;
     const headers = { "x-kuvo-from": "app" };
@@ -57,10 +53,6 @@ test("the resident writes and interrupts a turn through its registered stand-in 
 
 test("a new Block keeps an outgoing approval from releasing a pending action",
   { timeout: 30000 }, t => {
-    if (boxBinary().typescript) {
-      t.skip("The stand-in implements the Rust adapter contract.");
-      return;
-    }
     const id = "ses_fixture_approval";
     const route = `kuvo/agents/api/session/${id}`;
     const headers = { "x-kuvo-from": "app" };
@@ -110,10 +102,6 @@ test("a new Block keeps an outgoing approval from releasing a pending action",
 
 test("the shared send, queue, Stop and Resume routes work on a coding agent's conversation",
   { timeout: 45000 }, t => {
-    if (boxBinary().typescript) {
-      t.skip("The stand-in implements the Rust adapter contract.");
-      return;
-    }
     const id = "ses_fixture_queue";
     const headers = { "x-kuvo-from": "app" };
     return withAgentFixture(t, home => {
@@ -167,10 +155,6 @@ test("the shared send, queue, Stop and Resume routes work on a coding agent's co
 
 test("a resident replaced while its agent asks: the next shows the ask once, refuses stale answers, and sends what waited once",
   { timeout: 60000 }, t => {
-    if (boxBinary().typescript) {
-      t.skip("The stand-in implements the Rust adapter contract.");
-      return;
-    }
     const id = "ses_held_update";
     const route = `kuvo/agents/api/session/${id}`;
     const headers = { "x-kuvo-from": "app" };
@@ -230,10 +214,6 @@ test("a resident replaced while its agent asks: the next shows the ask once, ref
 
 test("a Mac's held agent in the sandbox reaches Kuvo Code's tools through the box's forwarder, and still does after the resident is replaced",
   { timeout: 60000 }, t => {
-    if (boxBinary().typescript) {
-      t.skip("The stand-in implements the Rust adapter contract.");
-      return;
-    }
     const id = "ses_held_tools";
     const route = `kuvo/agents/api/session/${id}`;
     const headers = { "x-kuvo-from": "app" };
@@ -282,10 +262,6 @@ test("a Mac's held agent in the sandbox reaches Kuvo Code's tools through the bo
 
 test("a resident turned off stops the agents it holds: the next ends their turn as cut off",
   { timeout: 60000 }, t => {
-    if (boxBinary().typescript) {
-      t.skip("The stand-in implements the Rust adapter contract.");
-      return;
-    }
     const id = "ses_held_stopped";
     const route = `kuvo/agents/api/session/${id}`;
     const headers = { "x-kuvo-from": "app" };

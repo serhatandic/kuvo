@@ -51,9 +51,9 @@ export function yourInstructions(home, text) {
 export const toldHeader = "The user's instructions for every session:";
 /** A coding agent's first prompt in a conversation, as the Rust box sends it: with the Work Queue
  * line it tells every agent (`kuvo_store::queue_preferences`) ahead, a paragraph apart, while the
- * queue is shown. The reference tells nothing about the Work Queue. */
+ * queue is shown. */
 export const workQueueShown = "The Work Queue is shown on this computer. Unless the user says otherwise, work from its items and file what you find there. Set working: true on an item, keep its status true, and note your fix before Done. Use #243 in chat, not in commits. If the user asks to stop or resume using it, call queue_use.";
-export const firstTold = text => boxBinary().typescript ? text : `${workQueueShown}\n\n${text}`;
+export const firstTold = text => `${workQueueShown}\n\n${text}`;
 
 export function readJSON(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
@@ -270,17 +270,24 @@ export function windowsRuntimeFiles(binary) {
   };
 }
 
-export function boxBinary(value = process.env.KUVO_BOX_BIN) {
-  assert.ok(value, "Set KUVO_BOX_BIN to the native kuvo-box executable or a stored release’s kuvo-link.js.");
+/** The box a test runs: with no `value`, the one under test (`KUVO_BOX_BIN`, always the native
+ * kuvo-box); given one, that program, which may be an older release's kuvo-link.js (`typescript`),
+ * a computer still on a version before the Rust box. */
+export function boxBinary(value) {
+  const tested = value === undefined;
+  value ??= process.env.KUVO_BOX_BIN;
+  assert.ok(value, "Set KUVO_BOX_BIN to the native kuvo-box executable.");
   const file = fs.realpathSync(value);
-  return { file, typescript: /\.m?js$/.test(file) };
+  const typescript = /\.m?js$/.test(file);
+  assert.ok(!(tested && typescript), "KUVO_BOX_BIN is the native kuvo-box: a stored release's kuvo-link.js runs only as an older computer a test names.");
+  return { file, typescript };
 }
 
 // The address derivation is part of the relay's hello protocol.
 export const relayAddress = secret => createHash("sha256").update("kuvo-link address v1").update(secret).digest().subarray(0, 16);
 export const localRelay = options => relayStandIn({ addressOf: relayAddress }, options);
 
-// Bun for the TypeScript box and the golden home generators; with none installed (a Linux or
+// Bun for an older release's kuvo-link.js and the golden home generators; with none installed (a Linux or
 // Windows test computer), the pinned engine, which is Bun underneath (`BUN_BE_BUN=1`).
 export function typescriptRuntime() {
   const installed = path.join(os.homedir(), ".bun", "bin", process.platform === "win32" ? "bun.exe" : "bun");

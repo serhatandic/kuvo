@@ -5,44 +5,37 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { boxBinary, readJSON, until, write } from "./adapter.mjs";
+import { readJSON, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { sessionOf } from "./engine.mjs";
 
 const files = new URL("../../box/test/fixtures/routes/box/", import.meta.url);
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
 
-const native = !boxBinary().typescript;
 
 function bot(lab, id, name, settings) {
-  const { home, engine, agents } = lab;
+  const { home, agents } = lab;
   const folder = path.join(home, "bots", id);
   const at = "2026-10-01T09:00:00Z";
   write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id, name, job: "", created: at, updated: at }));
   write(path.join(folder, "session"), `ses_${id}`);
   write(path.join(folder, "MEMORY.md"), `# ${name}'s memory\n`);
   write(path.join(folder, "workspace", ".opencode", "opencode.json"), settings);
-  if (native) {
-    // The resident tells its own native conversation, not the retired engine's
-    // session/instructions endpoint. Give the old bot a surviving conversation.
-    const directory = path.join(folder, "workspace");
-    write(path.join(folder, "directory"), directory);
-    write(path.join(folder, "via"), "bridge");
-    agents.seed(`ses_${id}`, { title: name, directory, metadata: { kuvo: { bot: id } } });
-  } else {
-    engine.sessions.push(sessionOf({ id: `ses_${id}`, title: name, directory: folder }));
-  }
+  // The resident tells its own native conversation, not the retired engine's
+  // session/instructions endpoint. Give the old bot a surviving conversation.
+  const directory = path.join(folder, "workspace");
+  write(path.join(folder, "directory"), directory);
+  write(path.join(folder, "via"), "bridge");
+  agents.seed(`ses_${id}`, { title: name, directory, metadata: { kuvo: { bot: id } } });
   return folder;
 }
 
 function told(lab, id) {
-  if (!native) return lab.engine.asked.findLast(each => each.method === "PUT" && each.path.includes(`ses_${id}`) && each.path.endsWith("/kuvo.bot"))?.json?.value ?? "";
   const agent = path.join(lab.home, "agents", "sessions", `ses_${id}`, "agent.json");
   return fs.existsSync(agent) ? readJSON(agent).kuvoInstructions?.["kuvo.bot"] ?? "" : "";
 }
 
 test("a bot's old keys of its own go as the box starts, and it's told while that integration isn't connected; one whose settings can't be read keeps its own and is told so", { timeout: 90000 }, async t => {
-  const { computer } = await bench(t, { agents: native });
+  const { computer } = await bench(t, { agents: true });
   const lab = await computer("Lab");
   const { home } = lab;
   for (const name of ["integrations.json", "mcp-catalog.json"]) write(path.join(home, "bin", name), fs.readFileSync(new URL(name, files)));
@@ -80,7 +73,7 @@ test("a bot's old keys of its own go as the box starts, and it's told while that
 });
 
 test("while an update is on trial nothing is taken away; an integration connected since is told no more", { timeout: 90000 }, async t => {
-  const { computer } = await bench(t, { agents: native });
+  const { computer } = await bench(t, { agents: true });
   const lab = await computer("Lab");
   const { home } = lab;
   for (const name of ["integrations.json", "mcp-catalog.json"]) write(path.join(home, "bin", name), fs.readFileSync(new URL(name, files)));

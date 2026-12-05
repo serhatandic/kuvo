@@ -9,7 +9,7 @@ import http from "node:http";
 import https from "node:https";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { boxBinary, until, write } from "./adapter.mjs";
+import { until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
 const tls = new URL("../../box/crates/kuvo_services/src/marketplace/test-tls/", import.meta.url);
@@ -186,7 +186,7 @@ async function add(main, provider) {
   return {route, connections};
 }
 
-const enabled = !boxBinary().typescript && process.env.KUVO_TEST_MARKETPLACE_TLS === "1";
+const enabled = process.env.KUVO_TEST_MARKETPLACE_TLS === "1";
 
 test("the browser here signs in only the other computer, including denial and pasting the return", {
   skip: !enabled, timeout: 150000,

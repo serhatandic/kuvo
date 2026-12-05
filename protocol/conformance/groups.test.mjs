@@ -3,18 +3,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { boxBinary, openLine, readJSON, request, until, write } from "./adapter.mjs";
+import { openLine, readJSON, request, until, write } from "./adapter.mjs";
 import { scriptedClaude, provider, headers, transcript } from "./claude.mjs";
 
-const typescript = boxBinary().typescript;
-const skip = typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
-// The TypeScript box is frozen with separate seats; since #5242 a bot answers its groups in its own conversation.
-const seatsOnly = typescript ? skip : "Bots answer groups in their own conversations now: no seats (#5242).";
-const ownOnly = typescript ? "The frozen TypeScript box answers groups from separate seats." : skip;
 // What a group says of a bot whose own conversation can't answer, signed out.
 const SIGNED_OUT = /^Ada couldn’t answer: Grok isn.t signed in .+\.$/;
 
-test("group chats are made, discussed by their bots, retracted and deleted", { timeout: 120000, skip }, async () => {
+test("group chats are made, discussed by their bots, retracted and deleted", { timeout: 120000 }, async () => {
   const harness = await scriptedClaude({});
   try {
     write(path.join(harness.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
@@ -72,35 +67,19 @@ test("group chats are made, discussed by their bots, retracted and deleted", { t
     const file=path.join(harness.home,"groups",group.id,"group.json");
     await until(async()=>{
       const state=(await ask("GET",route)).json;
-      return state?.discussing===false && Object.keys(readJSON(file).group.heard).length===2 && (!typescript || Object.keys(readJSON(file).group.seats).length===2);
+      return state?.discussing===false && Object.keys(readJSON(file).group.heard).length===2;
     },()=> "Two bots never completed their turns. "+harness.log(),45000,200);
     const chat=(await ask("GET",route)).json;
     assert.deepEqual(chat.messages.map(message=>message.text),["/compact is plain text"]);
     const kept=readJSON(file).group;
     // Each bot was asked in its own conversation, the group's words in a card titled with the group.
-    if (!typescript) {
-      assert.deepEqual(kept.seats,{});
-      for (const bot of bots) {
-        const rows=await transcript(listener,`kuvo/agents/api/session/ses_${bot}`);
-        const asked=rows.find(row=>row.type==="user"&&row.text?.startsWith('[Group chat "Team"')&&row.text.includes("/compact is plain text"));
-        assert.ok(asked,JSON.stringify(rows));
-        assert.equal(asked.metadata?.kuvo?.news?.[0]?.title,"Team",JSON.stringify(asked));
-        assert.equal(asked.metadata.kuvo.news[0].said,"User: /compact is plain text");
-      }
-    }
-    for (const bot of typescript ? bots : []) {
-      assert.notEqual(kept.seats[bot],"ses_"+bot);
-      const seat=readJSON(path.join(harness.home,"agents","sessions",kept.seats[bot],"session.json"));
-      assert.equal(seat.metadata.kuvo.seat.group,group.id);
-      assert.equal(seat.metadata.kuvo.seat.bot,bot);
-      for (const action of ["edit","write","patch","shell","subagent","kuvo-browser_start_session"]) {
-        assert.ok(seat.permissions.some(rule=>rule.action===action&&rule.effect==="deny"),action);
-      }
-    }
-    for (const name of typescript ? ["send_message","start_session"] : []) {
-      const refused=await ask("POST","kuvo/agent-tools",{session:kept.seats[bots[0]],name,arguments:{to:"Ada",text:"Hi.",task:"Hi."}});
-      assert.equal(refused.status,200,refused.text);
-      assert.deepEqual(refused.json,{text:"Not from a group chat: talk it through here; the work is handed out after the wrap-up.",isError:true});
+    assert.deepEqual(kept.seats,{});
+    for (const bot of bots) {
+      const rows=await transcript(listener,`kuvo/agents/api/session/ses_${bot}`);
+      const asked=rows.find(row=>row.type==="user"&&row.text?.startsWith('[Group chat "Team"')&&row.text.includes("/compact is plain text"));
+      assert.ok(asked,JSON.stringify(rows));
+      assert.equal(asked.metadata?.kuvo?.news?.[0]?.title,"Team",JSON.stringify(asked));
+      assert.equal(asked.metadata.kuvo.news[0].said,"User: /compact is plain text");
     }
     const undone=await ask("POST",route+"/undo",{message:chat.messages[0].id});
     assert.deepEqual(undone.json,{text:"/compact is plain text"});
@@ -112,105 +91,7 @@ test("group chats are made, discussed by their bots, retracted and deleted", { t
   } finally { await harness.close(); }
 });
 
-// A real peer setup with one bot at each of two residences, no desktop in
-// the middle. Both residents use the same selected implementation.
-test("a group takes its remote bot's seat on that bot's own computer", {timeout:180000,skip:seatsOnly},async t=>{
-  const {bench}=await import("./bench.mjs");
-  const {providers}=await import("./acp.mjs");
-  const {computer,leases}=await bench(t,{agents:true,presenceEvents:true});
-  const host=await computer("Host"),remote=await computer("Remote");
-  function seed(here,id,name){
-    const folder=path.join(here.home,"bots",id),dir=path.join(folder,"workspace"),session="ses_"+id.slice(4);
-    fs.mkdirSync(dir,{recursive:true});
-    here.agents.seed(session,{directory:dir,title:name});
-    write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
-    write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name,model:{providerID:providers.grok,id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
-    for(const [file,text] of [["session",session],["via","bridge"],["directory",dir],["MEMORY.md",""]])write(path.join(folder,file),text);
-    here.agents.script("Everything said in",[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"PASS"}}}]);
-  }
-  seed(host,"bot_ada","Ada");
-  const hostResident=host.start(),hostRecord=await hostResident.ready();
-  const ask=(method,route,body)=>request(hostRecord,method,route,body,headers,30000);
-  const setup=await ask("GET","kuvo/setup");assert.equal(setup.status,200,setup.text);
-  const invite=await ask("POST","kuvo/computers/add/code",{});assert.equal(invite.status,201,invite.text);
-  await until(()=>leases.leaseFor(setup.json.setup),"Host never claimed its relay lease.");
-  const joined=await remote.join(invite.json.code);assert.equal(joined.code,0,joined.log);
-  seed(remote,"bot_ben","Ben");
-  const other=remote.start();await other.ready();
-  await until(async()=>{
-    const response=await ask("GET","kuvo/groups/joinable");
-    return response.json?.bots?.some(bot=>bot.id==="bot_ben");
-  },()=>"Remote bot was not joinable. "+hostResident.log()+other.log(),90000,500);
-  const made=await ask("POST","kuvo/groups",{name:"Team",members:["bot_ada","bot_ben"]});assert.equal(made.status,201,made.text);
-  const group=made.json.group.id,route=`kuvo/groups/${group}`;
-  const sent=await ask("POST",route,{text:"Please PASS."});assert.equal(sent.status,200,sent.text);
-  const file=path.join(host.home,"groups",group,"group.json");
-  let seat;
-  await until(async()=>{
-    const row=readJSON(file);seat=row.group.seats.bot_ben;
-    const chat=(await ask("GET",route)).json;
-    if(chat?.discussing===false&&!seat)assert.fail(JSON.stringify(chat.messages));
-    return seat&&chat?.discussing===false&&fs.existsSync(path.join(remote.home,"agents/sessions",seat,"session.json"));
-  },()=>"Remote seat never finished. "+hostResident.log()+other.log(),90000,300);
-  const saved=readJSON(path.join(remote.home,"agents/sessions",seat,"session.json"));
-  assert.equal(saved.metadata.kuvo.seat.group,group);assert.equal(saved.metadata.kuvo.seat.bot,"bot_ben");
-  assert.ok(!fs.existsSync(path.join(host.home,"agents/sessions",seat,"session.json")));
-  const memories=path.join(remote.home,"bots/bot_ben/groups");
-  let memory;
-  await until(()=>{
-    if(!fs.existsSync(memories))return false;
-    const file=fs.readdirSync(memories).find(file=>file.endsWith("-"+group+".md"));
-    if(!file)return false;memory=path.join(memories,file);
-    return fs.readFileSync(memory,"utf8").includes("Please PASS.");
-  },"The remote bot never remembered the group transcript.",30000,300);
-  assert.equal((await ask("DELETE",route)).status,200);
-  await until(()=>!fs.existsSync(path.join(remote.home,"agents/sessions",seat,"session.json")),"Remote seat was not dropped.",30000,300);
-  await until(()=>!fs.existsSync(memory),"Remote bot did not forget the deleted group.",30000,300);
-});
-
-test("a seat can add to its group's Work Queue but cannot mark its work started", {timeout:90000,skip:seatsOnly},async t=>{
-  const {bench}=await import("./bench.mjs");
-  const {providers}=await import("./acp.mjs");
-  const {computer}=await bench(t,{agents:true});
-  const here=await computer("Queue");
-  const arguments_={title:"Read the notes",working:true};
-  for(const [id,name] of [["bot_ada","Ada"],["bot_ben","Ben"]]){
-    const folder=path.join(here.home,"bots",id),dir=path.join(folder,"workspace"),session="ses_"+id.slice(4);
-    fs.mkdirSync(dir,{recursive:true});here.agents.seed(session,{directory:dir,title:name});
-    write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name,model:{providerID:providers.grok,id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
-    for(const [file,text] of [["session",session],["via","bridge"],["directory",dir],["MEMORY.md",""]])write(path.join(folder,file),text);
-  }
-  write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
-  here.agents.script("Everything said in",[
-    {update:{sessionUpdate:"tool_call",toolCallId:"queue-call",kind:"other",title:"mcp__kuvo__queue_add",status:"in_progress",rawInput:arguments_}},
-    {until:"queue-done"},
-    {update:{sessionUpdate:"tool_call_update",toolCallId:"queue-call",status:"completed",rawOutput:{text:"Added"}}},
-    {update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"PASS"}}},
-  ]);
-  const resident=here.start(),record=await resident.ready();
-  const ask=(method,route,body)=>request(record,method,route,body,headers,30000);
-  const made=await ask("POST","kuvo/groups",{name:"Team",members:["bot_ada","bot_ben"]});assert.equal(made.status,201,made.text);
-  const group=made.json.group.id,route=`kuvo/groups/${group}`;
-  assert.equal((await ask("POST",route,{text:"Add the task to our queue, don't start it."})).status,200);
-  let seat;await until(async()=>{
-    seat=readJSON(path.join(here.home,"groups",group,"group.json")).group.seats.bot_ada;
-    if(!seat)return false;
-    const rows=await here.agents.rows(record,seat);
-    return rows.some(row=>row.content?.some(block=>block.type==="tool"&&block.name==="kuvo_queue_add"&&block.state?.status==="running"));
-  },()=>"The running queue tool never appeared: "+resident.log(),30000,200);
-  let answer;await until(async()=>{
-    answer=await ask("POST","kuvo/work-queue/tools",{session:seat,name:"queue_add",arguments:arguments_});
-    return answer.status===200&&answer.json?.isError===false;
-  },()=>"The group seat's queue call was refused: "+answer?.text,15000,300);
-  const saved=readJSON(path.join(here.home,"run/work-queue/queues",group+".json"));
-  const item=saved.items.find(row=>row.title===arguments_.title);assert.ok(item);
-  assert.equal(item.owner,group);assert.equal(item.status,"todo");assert.equal(item.working,undefined);
-  here.agents.go("queue-done");
-  assert.equal((await ask("POST",route+"/stop",{})).status,200);
-  assert.equal((await ask("DELETE",route)).status,200);
-});
-
-test("a moved group stays held until activation, preserves its transcript and leaves its seats on release",{timeout:120000,skip},async()=>{
+test("a moved group stays held until activation, preserves its transcript and leaves its seats on release",{timeout:120000},async()=>{
   const harness=await scriptedClaude({});
   try{
     const id="grp_movefixture",seat="ses_keptseat",at="2026-10-22T08:00:00Z";
@@ -220,7 +101,7 @@ test("a moved group stays held until activation, preserves its transcript and le
     const group={id,name:"Moving team",members:["bot_ada","bot_ben"],seats:{bot_ada:seat},agentSeats:[seat],heard:{},created:at};
     const messages=[{id:"gm_kept",kind:"message",text:"Keep this conversation.",time:at}];
     let resident=await harness.start();
-    const call=(method,part,body)=>request(harness.binary.typescript?readJSON(path.join(harness.home,"run/bridge.json")):resident,method,`api/kuvo/groups/${id}${part?"/"+part:""}`,body,{"x-kuvo-internal":"1"},30000);
+    const call=(method,part,body)=>request(resident,method,`api/kuvo/groups/${id}${part?"/"+part:""}`,body,{"x-kuvo-internal":"1"},30000);
     const app=(method,part,body)=>request(resident,method,`kuvo/groups${part}`,body,headers,30000);
     const incoming={group,messages,status:"held",moveImport:"move-fixture"};
     let reply=await call("PUT","",incoming);assert.equal(reply.status,200,reply.text);assert.equal(reply.json.data.status,"held");
@@ -248,7 +129,7 @@ test("a moved group stays held until activation, preserves its transcript and le
   }finally{await harness.close();}
 });
 
-test("a migrated bot forgets deleted chats once known, and still remembers the current chat",{timeout:60000,skip},async()=>{
+test("a migrated bot forgets deleted chats once known, and still remembers the current chat",{timeout:60000},async()=>{
   const harness=await scriptedClaude({});
   try{
     const bot="bot_ada",session="ses_ada",group="grp_current",gone="grp_gone",folder=path.join(harness.home,"bots",bot),at="2026-10-22T08:00:00Z";
@@ -265,9 +146,9 @@ test("a migrated bot forgets deleted chats once known, and still remembers the c
     const transcript=path.join(folder,"groups",group+".md"),instructions=path.join(harness.home,"agents/sessions",session,"agent.json");
     await until(()=>{
       if(fs.existsSync(path.join(folder,"groups",gone+".md"))||!fs.existsSync(transcript)||!fs.existsSync(instructions))return false;
-      // (Its instructions name the chat and its file; what was said is in its conversation, and only
-      // the frozen TypeScript box, whose bots answered from seats, repeats it there.)
-      return Object.values(readJSON(instructions).kuvoInstructions??{}).some(text=>typeof text==="string"&&text.includes("Current")&&text.includes(transcript)&&text.includes("Hello")===typescript);
+      // (Its instructions name the chat and its file; what was said is in its conversation, not
+      // repeated there.)
+      return Object.values(readJSON(instructions).kuvoInstructions??{}).some(text=>typeof text==="string"&&text.includes("Current")&&text.includes(transcript)&&!text.includes("Hello"));
     },()=>"The bot did not catch up with its migrated group memory: "+harness.log(),30000,300);
     assert.deepEqual(readJSON(pending),{bot_far:["grp_far"]});
     assert.match(fs.readFileSync(transcript,"utf8"),/Hello/);
@@ -277,7 +158,7 @@ test("a migrated bot forgets deleted chats once known, and still remembers the c
   }finally{await harness.close();}
 });
 
-test("agreed work goes to a remote bot's own conversation and its report returns to the group",{timeout:150000,skip},async t=>{
+test("agreed work goes to a remote bot's own conversation and its report returns to the group",{timeout:150000},async t=>{
   const {bench}=await import("./bench.mjs"),{providers}=await import("./acp.mjs");
   const {computer,leases}=await bench(t,{agents:true,presenceEvents:true});
   const host=await computer("Work Host"),remote=await computer("Work Remote");
@@ -321,7 +202,7 @@ test("agreed work goes to a remote bot's own conversation and its report returns
   assert.equal((await ask("DELETE",route)).status,200);
 });
 
-test("a peer report survives refusal of the host transcript and is replayed with the peer offline",{timeout:150000,skip:skip||typescript},async t=>{
+test("a peer report survives refusal of the host transcript and is replayed with the peer offline",{timeout:150000},async t=>{
   if (process.platform==="win32" || process.getuid?.()===0) return t.skip("Requires an unprivileged Unix account.");
 
   const {bench}=await import("./bench.mjs"),{providers}=await import("./acp.mjs");
@@ -389,7 +270,7 @@ test("a peer report survives refusal of the host transcript and is replayed with
   assert.equal((await ask("DELETE",route)).status,200);
 });
 
-test("a group moves between computers with its Work Queue still listed, while the seats stay with their bots", {timeout:180000,skip},async t=>{
+test("a group moves between computers with its Work Queue still listed, while its bots stay where they are", {timeout:180000},async t=>{
   const {bench}=await import("./bench.mjs");
   const {providers}=await import("./acp.mjs");
   const {computer,leases}=await bench(t,{agents:true,presenceEvents:true});
@@ -420,16 +301,11 @@ test("a group moves between computers with its Work Queue still listed, while th
   assert.equal((await ask(src,"POST",route,{text:"Please PASS."})).status,200);
   await until(async()=>{
     const chat=(await ask(src,"GET",route)).json;
-    return chat?.discussing===false&&Object.keys(readJSON(file).group.heard).length===2&&(!typescript||Object.keys(readJSON(file).group.seats).length===2);
+    return chat?.discussing===false&&Object.keys(readJSON(file).group.heard).length===2;
   },log,60000,300);
   const before=(await ask(src,"GET",route)).json.messages;
-  const seats=readJSON(file).group.seats;
-  const seatHistory = {};
-  for(const [bot,seat] of Object.entries(seats)){
-    seatHistory[bot]=(await target.agents.rows(dest,seat)).filter(row=>row.type==="user"||row.type==="assistant");
-    assert.equal(seatHistory[bot].length,2);
-  }
-  for(const bot of typescript ? [] : ["bot_ada","bot_ben"]){
+  assert.deepEqual(readJSON(file).group.seats,{});
+  for(const bot of ["bot_ada","bot_ben"]){
     const rows=await target.agents.rows(dest,"ses_"+bot.slice(4));
     assert.ok(rows.some(row=>row.type==="user"&&row.text?.includes("Please PASS.")),JSON.stringify(rows));
   }
@@ -457,54 +333,27 @@ test("a group moves between computers with its Work Queue still listed, while th
   assert.equal(after.status,200,after.text);
   assert.deepEqual(after.json.messages,before);
   const record=readJSON(path.join(target.home,"groups",id,"group.json"));
-  assert.deepEqual(record.group.seats,seats);
-  for(const seat of Object.values(seats)){
-    assert.ok(fs.existsSync(path.join(target.home,"agents/sessions",seat,"session.json")));
-  }
-  if(typescript){
-    const queue=readJSON(path.join(target.home,"run/work-queue/queues",id+".json"));
-    assert.ok(queue.items.some(row=>row.id===item&&row.owner===id));
-  }else{
-    // (The main keeps the Work Queue, #5340: the group's items stay on Source, and Target lists them from its copy.)
-    const queue=readJSON(path.join(source.home,"run/work-queue/queues",id+".json"));
-    assert.ok(queue.items.some(row=>row.id===item&&row.owner===id));
-    await until(async()=>(await ask(dest,"GET","kuvo/work-queue/items/"+item)).json?.item?.owner===id,log,30000,300);
-  }
+  assert.deepEqual(record.group.seats,{});
+  // (The main keeps the Work Queue, #5340: the group's items stay on Source, and Target lists them from its copy.)
+  const queue=readJSON(path.join(source.home,"run/work-queue/queues",id+".json"));
+  assert.ok(queue.items.some(row=>row.id===item&&row.owner===id));
+  await until(async()=>(await ask(dest,"GET","kuvo/work-queue/items/"+item)).json?.item?.owner===id,log,30000,300);
   target.agents.script('New in "Team"',[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"PASS"}}}]);
   assert.equal((await ask(dest,"POST",route,{text:"Also PASS."})).status,200);
   await until(async()=>((await ask(dest,"GET",route)).json?.discussing===false),log,40000,300);
   const continued=(await ask(dest,"GET",route)).json;
   assert.deepEqual(continued.messages.map(row=>row.text),["Please PASS.","Also PASS."]);
   await until(()=>fs.existsSync(path.join(memoryFolder,id+".md"))&&fs.readFileSync(path.join(memoryFolder,id+".md"),"utf8").includes("Also PASS."),log,30000,300);
-  await t.test("a bot remembers the moved chat once, from its new host", {
-    skip:boxBinary().typescript?"Reference bug: the old host's peer recap survives the move, so the bot receives two Team recaps.":false,
-  },async()=>{
+  await t.test("a bot remembers the moved chat once, from its new host", {},async()=>{
     await until(()=>{
       const botOwn=readJSON(path.join(target.home,"agents/sessions/ses_ada/agent.json"));
       const recaps=Object.values(botOwn.kuvoInstructions??{}).filter(text=>typeof text==="string").reduce((count,text)=>count+(text.match(/^- "Team"/gm)??[]).length,0);
       return recaps===1&&fs.readdirSync(memoryFolder).filter(file=>file.endsWith(id+".md")).length===1;
     },log,30000,300);
   });
-  await t.test("the same seat conversations and private turn history survive the change of host", {
-    skip:boxBinary().typescript?"Reference bug: seatBoxes is not rebased; two fresh seats replace the originals, leaving both old transcripts orphaned on the destination.":"Bots answer groups in their own conversations now: no seats (#5242).",
-  },async()=>{
-    const newGroup=readJSON(path.join(target.home,"groups",id,"group.json")).group;
-    assert.deepEqual(newGroup.seats,seats);
-    assert.equal(newGroup.seatBoxes,undefined);
-    for(const [bot,seat] of Object.entries(seats)){
-      const rows=(await target.agents.rows(dest,seat)).filter(row=>row.type==="user"||row.type==="assistant");
-      assert.equal(rows.length,seatHistory[bot].length+2);
-      assert.deepEqual(rows.slice(0,seatHistory[bot].length),seatHistory[bot]);
-    }
-    const allSeats=fs.readdirSync(path.join(target.home,"agents/sessions")).filter(session=>{
-      const saved=path.join(target.home,"agents/sessions",session,"session.json");
-      return fs.existsSync(saved)&&readJSON(saved).metadata?.kuvo?.seat?.group===id;
-    });
-    assert.deepEqual(allSeats.sort(),Object.values(seats).sort());
-  });
 });
 
-test("a group says why a bot whose coding agent is signed out can't answer",{timeout:90000,skip},async t=>{
+test("a group says why a bot whose coding agent is signed out can't answer",{timeout:90000},async t=>{
   const {bench}=await import("./bench.mjs");
   const {providers}=await import("./acp.mjs");
   const {computer}=await bench(t,{agents:true});
@@ -527,13 +376,11 @@ test("a group says why a bot whose coding agent is signed out can't answer",{tim
     const chat=(await ask("GET",route)).json;
     return chat?.discussing===false&&chat;
   },()=>resident.log(),30000,300);
-  assert.match(after.messages[1]?.text??"", typescript
-    ? /^Ada couldn’t answer: acp-test needs a sign-in(?: on this machine)?: sign in to Grok in Settings › Accounts, or choose another model\.$/
-    : SIGNED_OUT);
+  assert.match(after.messages[1]?.text??"", SIGNED_OUT);
   assert.deepEqual(readJSON(path.join(here.home,"groups",id,"group.json")).group.seats,{});
 });
 
-test("a peer finishes already accepted group work after restart without waiting for the host",{timeout:90000,skip},async t=>{
+test("a peer finishes already accepted group work after restart without waiting for the host",{timeout:90000},async t=>{
   const {bench}=await import("./bench.mjs");
   const {providers}=await import("./acp.mjs");
   const {computer,leases}=await bench(t,{agents:true,presenceEvents:true});
@@ -575,7 +422,7 @@ test("a peer finishes already accepted group work after restart without waiting 
   assert.equal(target.agents.prompts().length,0,"Recovering a report must not run the work a second time.");
 });
 
-test("a group names a bot sitting out while its computer needs an update",{timeout:90000,skip},async t=>{
+test("a group names a bot sitting out while its computer needs an update",{timeout:90000},async t=>{
   const {bench}=await import("./bench.mjs");
   const {providers}=await import("./acp.mjs");
   const {seedPeerSetup}=await import("./peer-fixture.mjs");
@@ -611,7 +458,7 @@ test("a group names a bot sitting out while its computer needs an update",{timeo
     return response.json?.discussing===false&&response.json;
   },()=>resident.log(),30000,300);
   assert.deepEqual(done.messages.filter(row=>row.kind==="note").map(row=>row.text),[`Ben is on ${member.name}, which needs an update to take part.`]);
-  assert.deepEqual(Object.keys(readJSON(path.join(here.home,"groups",group,"group.json")).group.seats),typescript?[bot]:[]);
+  assert.deepEqual(Object.keys(readJSON(path.join(here.home,"groups",group,"group.json")).group.seats),[]);
 });
 
 // Two computers joined as a real setup joins them: the group and one bot on Host, a bot on Remote.
@@ -647,7 +494,7 @@ const says=text=>[{update:{sessionUpdate:"agent_message_chunk",content:{type:"te
 
 // #5242: what a bot agreed in its own conversation is what it brings to the group, and what it
 // says there is in its own conversation at once.
-test("a bot on another computer answers its group from its own conversation, with what only that conversation knows",{timeout:180000,skip:ownOnly},async t=>{
+test("a bot on another computer answers its group from its own conversation, with what only that conversation knows",{timeout:180000},async t=>{
   const plan="The plan has seven parts, and I promised to bring it here.";
   const {there,ask,remoteRecord,log}=await twoComputers(t,async here=>{
     await seedBot(here,"bot_ada","Ada");
@@ -686,7 +533,7 @@ test("a bot on another computer answers its group from its own conversation, wit
 // A remote bot may finish while the computer hosting its group is stopped. The
 // host must reattach to that exact turn, including an answer already in the peer's journal.
 test("a confirmed remote group turn survives the host's crash and is posted once",{
-  timeout:90000,skip:ownOnly||process.platform==="win32"
+  timeout:90000,skip:process.platform==="win32"
 },async t=>{
   const words="What comes after the crash?";
   const answer="The journal keeps our answer.";
@@ -754,7 +601,7 @@ test("a confirmed remote group turn survives the host's crash and is posted once
 // keeping its decision and before sending any cancellation. Stop arriving before
 // its Turn must leave a durable tombstone, not start a delayed prompt.
 test("a stopped remote group turn cannot be dispatched after either computer restarts",{
-  timeout:120000,skip:ownOnly||process.platform==="win32"
+  timeout:120000,skip:process.platform==="win32"
 },async t=>{
   const text="Never start this delayed turn.";
   const {here,there,ask,hostRun,remoteRun,remoteRecord,log}=await twoComputers(t,async here=>{
@@ -809,7 +656,7 @@ test("a stopped remote group turn cannot be dispatched after either computer res
 // must be replayed as a receipt, not as a new turn. A different interrupted
 // request may have a bot reset before retry; it must never enter the new chat.
 test("group recovery settles a silent turn and refuses an interrupted turn from an old bot session",{
-  timeout:90000,skip:ownOnly||process.platform==="win32"
+  timeout:90000,skip:process.platform==="win32"
 },async t=>{
   const text="Do not send this prompt again.";
   const {here,there,ask,hostRun,remoteRun,remoteRecord,log}=await twoComputers(t,async here=>{
@@ -873,7 +720,7 @@ test("group recovery settles a silent turn and refuses an interrupted turn from 
 });
 
 // #5243: the model a bot's chat shows is the one it answers its groups on.
-test("a bot whose kept model is gone answers its group on its conversation's model",{timeout:180000,skip:ownOnly},async t=>{
+test("a bot whose kept model is gone answers its group on its conversation's model",{timeout:180000},async t=>{
   const gone={providerID:"github-copilot",id:"gpt-6.1-sol"};
   const {there,ask,remoteRecord,log}=await twoComputers(t,async here=>{
     await seedBot(here,"bot_ada","Ada",{model:gone});
@@ -900,7 +747,7 @@ test("a bot whose kept model is gone answers its group on its conversation's mod
 
 // A busy bot answers after its own task, and the group says so; Stop takes the group's message back
 // from its conversation on the other computer, before it's read.
-test("a bot busy with its own task shows busy in its group, and Stop takes the group's message back",{timeout:180000,skip:ownOnly},async t=>{
+test("a bot busy with its own task shows busy in its group, and Stop takes the group's message back",{timeout:180000},async t=>{
   const {there,ask,remoteRecord,log}=await twoComputers(t,async here=>{
     await seedBot(here,"bot_ada","Ada");
     here.agents.script("Is anyone free",says("PASS"));
@@ -934,7 +781,7 @@ test("a bot busy with its own task shows busy in its group, and Stop takes the g
 
 // Seats from before are retired as each bot next speaks; a bot's own conversation never is, even
 // named as one.
-test("a bot's next turn retires its old seat but never its own conversation",{timeout:90000,skip:ownOnly},async t=>{
+test("a bot's next turn retires its old seat but never its own conversation",{timeout:90000},async t=>{
   const {bench}=await import("./bench.mjs");
   const {computer}=await bench(t,{agents:true});
   const here=await computer("Seats");
@@ -964,7 +811,7 @@ test("a bot's next turn retires its old seat but never its own conversation",{ti
 
 // Until its bot's next turn retires it, an earlier release's seat is refused, at the one gate every
 // agent tool passes, what only a conversation of its own does; other tools still answer it.
-test("an old seat is refused messages, sessions, wake-ups and notices at one gate",{timeout:60000,skip:ownOnly},async t=>{
+test("an old seat is refused messages, sessions, wake-ups and notices at one gate",{timeout:60000},async t=>{
   const {bench}=await import("./bench.mjs");
   const {computer}=await bench(t,{agents:true});
   const here=await computer("Seat gate");
@@ -995,7 +842,7 @@ test("an old seat is refused messages, sessions, wake-ups and notices at one gat
 
 // A turn under way when Kuvo stopped is followed in the bot's own conversation as it starts again:
 // never asked a second time.
-test("a bot's group answer given while Kuvo was stopped is posted as it starts, not asked again",{timeout:90000,skip:ownOnly},async t=>{
+test("a bot's group answer given while Kuvo was stopped is posted as it starts, not asked again",{timeout:90000},async t=>{
   const {bench}=await import("./bench.mjs");
   const {computer}=await bench(t,{agents:true});
   const here=await computer("Restart");
@@ -1019,7 +866,7 @@ test("a bot's group answer given while Kuvo was stopped is posted as it starts, 
   assert.equal(here.agents.prompts().length,0,"The answer was followed, not asked again.");
 });
 
-test("a chat whose discussion cannot be kept doesn't start a bot", { skip: typescript }, async t => {
+test("a chat whose discussion cannot be kept doesn't start a bot", async t => {
   const {bench}=await import("./bench.mjs");
   const {providers}=await import("./acp.mjs");
   const {computer}=await bench(t,{agents:true});
@@ -1057,7 +904,7 @@ test("a chat whose discussion cannot be kept doesn't start a bot", { skip: types
   assert.equal(fixed.messages.filter(each=>each.text==="Do the work").length,1);
 });
 
-test("recovery does not duplicate a bot answer already saved before the group record failed", {timeout:90000,skip:ownOnly}, async t=>{
+test("recovery does not duplicate a bot answer already saved before the group record failed", {timeout:90000}, async t=>{
   const {bench}=await import("./bench.mjs");
   const {computer}=await bench(t,{agents:true});
   const here=await computer("AlreadyAnswered");
@@ -1084,7 +931,7 @@ test("recovery does not duplicate a bot answer already saved before the group re
 
 // #5289: one message from you opens one round. The lead answers and each other bot adds once; a bot
 // named with & gets one reply, and a name inside that reply opens nothing. Then the chat waits for you.
-test("after one message, two bots on two computers that name each other answer lead + 1 + 1 times, then wait",{timeout:180000,skip:ownOnly},async t=>{
+test("after one message, two bots on two computers that name each other answer lead + 1 + 1 times, then wait",{timeout:180000},async t=>{
   const {ask,log}=await twoComputers(t,async here=>{
     await seedBot(here,"bot_ada","Ada");
     here.agents.script("For the app, not the chat",says("NONE"));
@@ -1114,7 +961,7 @@ test("after one message, two bots on two computers that name each other answer l
 
 // #5290: in a bot's own conversation a group turn reads once: the card of what others said (never its
 // own words again), and its answer marked as posted to the group, on the computer the bot lives on.
-test("a bot's posted group answer is marked in its own conversation, and its next card leaves out its own words",{timeout:180000,skip:ownOnly},async t=>{
+test("a bot's posted group answer is marked in its own conversation, and its next card leaves out its own words",{timeout:180000},async t=>{
   const {there,here,ask,remoteRecord,hostRecord,log}=await twoComputers(t,async here=>{
     await seedBot(here,"bot_ada","Ada");
     here.agents.script("For the app, not the chat",says("NONE"));
@@ -1179,7 +1026,7 @@ test("a bot's posted group answer is marked in its own conversation, and its nex
 
 // A pre-update row with no group id can recover it from the marked answer to that very turn,
 // even when fetched alone. The next turn may not borrow the previous turn's identity.
-test("a stored group card recovers its group's id from its posted answer",{timeout:60000,skip:ownOnly},async t=>{
+test("a stored group card recovers its group's id from its posted answer",{timeout:60000},async t=>{
   const {bench}=await import("./bench.mjs");
   const {computer}=await bench(t,{agents:true});
   const here=await computer("History");
@@ -1201,7 +1048,7 @@ test("a stored group card recovers its group's id from its posted answer",{timeo
 });
 
 // A resumed old card has exact identity in the owner's turn journal, even when it posts nothing.
-test("a resumed stored group card keeps its id when the bot passes",{timeout:90000,skip:ownOnly},async t=>{
+test("a resumed stored group card keeps its id when the bot passes",{timeout:90000},async t=>{
   const {bench}=await import("./bench.mjs");
   const {computer}=await bench(t,{agents:true});
   const here=await computer("Restart");
@@ -1227,7 +1074,7 @@ test("a resumed stored group card keeps its id when the bot passes",{timeout:900
 });
 
 // A refused transcript publication leaves a recoverable Undo and its draft.
-test("interrupted undo resumes on restart and returns the same draft", {skip:typescript,timeout:45000}, async t=>{
+test("interrupted undo resumes on restart and returns the same draft", {timeout:45000}, async t=>{
   const {bench}=await import("./bench.mjs");
   const {computer}=await bench(t,{agents:true});
   const here=await computer("UndoRecovery");

@@ -8,7 +8,7 @@ import { boxBinary, until, write, readJSON } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
 test("an integration reaches every computer, away computers are offered again, and old URLs are spotted", {
-  skip: boxBinary().typescript, timeout: 150000,
+  timeout: 150000,
 }, async t => {
   const { computer, leases } = await bench(t, { presenceEvents: true });
   // Desk's box can't reach a safe store, as on Linux or a Mac without Kuvo Helper (#5573).
@@ -148,7 +148,7 @@ test("an integration reaches every computer, away computers are offered again, a
 });
 
 test("a removed custom integration has a clear answer and its name can be used again while a computer is away", {
-  skip: boxBinary().typescript, timeout: 150000,
+  timeout: 150000,
 }, async t => {
   const { computer, leases } = await bench(t, { presenceEvents: true });
   const main = await computer("Studio"), away = await computer("Lab", process.env.KUVO_TEST_OLD_BOX_BIN ? boxBinary(process.env.KUVO_TEST_OLD_BOX_BIN) : boxBinary());
@@ -191,7 +191,7 @@ test("a removed custom integration has a clear answer and its name can be used a
 // The older main doesn't attach a Marketplace snapshot. Its existing signed
 // commit receipt and the ordinary setup replication must still confirm Delete.
 test("a newer member confirms a beta.57 main's committed removal", {
-  skip: boxBinary().typescript || !process.env.KUVO_TEST_OLD_BOX_BIN, timeout: 150000,
+  skip: !process.env.KUVO_TEST_OLD_BOX_BIN, timeout: 150000,
 }, async t => {
   const { computer, leases } = await bench(t, { presenceEvents: true });
   const main = await computer("Studio", boxBinary(process.env.KUVO_TEST_OLD_BOX_BIN));

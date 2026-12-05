@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
-import { boxBinary, until } from "./adapter.mjs";
+import { until } from "./adapter.mjs";
 import { sessionOf } from "./engine.mjs";
 
 const VAULT = "kuvo/vault";
@@ -53,7 +53,7 @@ function fill(ask, box, session, id, host, callID) {
 }
 
 test("setup pauses follow an offline computer, resume only the chosen target, and activity is merged and bounded", {
-  skip: boxBinary().typescript, timeout: 180000,
+  timeout: 180000,
 }, async t => {
   const fixture = await bench(t);
   const a = await fixture.computer("Main");

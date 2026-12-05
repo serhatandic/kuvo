@@ -9,13 +9,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { boxBinary, openLine, request, until, write } from "./adapter.mjs";
+import { openLine, request, until, write } from "./adapter.mjs";
 import { offShape } from "./match.mjs";
 import { canUse, provider, result, scriptedClaude } from "./claude.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
-const skip = boxBinary().typescript ? "The TypeScript box is frozen: this is the Rust box's channel." : false;
 
 const say = text => ({ type: "assistant", parent_tool_use_id: null, session_id: "$SESSION", message: { id: `say_${Math.random().toString(36).slice(2)}`, role: "assistant", model: "opus", content: [{ type: "text", text }] } });
 const bash = (call, command) => ({ type: "assistant", message: { id: `m_${call}`, role: "assistant", model: "opus", content: [{ type: "tool_use", id: call, name: "Bash", input: { command, run_in_background: true } }] }, parent_tool_use_id: null, session_id: "$SESSION" });
@@ -52,6 +51,17 @@ function botHarness(env = {}) {
     assert.equal(answer.isError, false, answer.text);
     return /\(address (ses_\w+)\)/.exec(answer.text)[1];
   };
+  let barriers = 0;
+  /**
+   * Until what the bot was to hear so far has reached it: a session it starts now finishes, and
+   * its finish is heard. The bot hears its news in order, so anything still to come before it
+   * (told twice, told again) has come by then.
+   */
+  const heardSoFar = async () => {
+    const task = `Barrier ${++barriers}`;
+    const session = await start(task, [say(`${task}: done.`), result(["$UUID"])]);
+    await until(() => wakes(session).some(text => text.startsWith("[Session finished]")), `${task}'s finish never reached the bot.`, 30000, 100);
+  };
   /** The box's answer to the stand-in's request `id`. */
   const answered = id => until(() => claude.heard().find(line => line.type === "control_response" && line.response?.request_id === id)?.response,
     `The box never answered ${id}.`, 20000);
@@ -59,7 +69,7 @@ function botHarness(env = {}) {
   before(async () => {
     claude = await scriptedClaude({ env });
     write(path.join(claude.home, "bin", "bot-words.json"), fs.readFileSync(words));
-    if (!boxBinary().typescript) write(path.join(claude.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
+    write(path.join(claude.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
     listener = await claude.start();
     await until(async () => (await ask("GET", "kuvo/models/offered?refresh=1")).json?.models?.some(each => each.providerID === provider && each.id === "opus"),
       "Claude Code's model was never offered.", 45000, 250);
@@ -72,13 +82,13 @@ function botHarness(env = {}) {
   return {
     get claude() { return claude; }, get bot() { return bot; },
     get listener() { return listener; }, set listener(started) { listener = started; },
-    ask, tool, said, wakes, start, answered,
+    ask, tool, said, wakes, start, answered, heardSoFar,
   };
 }
 
-describe("a bot and the sessions it starts", { skip }, () => {
+describe("a bot and the sessions it starts", () => {
   const h = botHarness();
-  const { ask, tool, said, wakes, start, answered } = h;
+  const { ask, tool, said, wakes, start, answered, heardSoFar } = h;
   let claude, bot, listener;
   before(() => { ({ claude, bot, listener } = h); });
 
@@ -274,8 +284,7 @@ describe("a bot and the sessions it starts", { skip }, () => {
     await claude.stop();
     h.listener = listener = await claude.start();
     await until(() => wakes(session).some(text => text.includes("Done before the restart.")), "It was never told after the restart.", 30000, 100);
-    // (Given time to come twice.)
-    await new Promise(resolve => setTimeout(resolve, 6000));
+    await heardSoFar();
     assert.equal(wakes(session).filter(text => text.includes("Done before the restart.")).length, 1, "told more than once");
   });
 
@@ -290,8 +299,7 @@ describe("a bot and the sessions it starts", { skip }, () => {
     for (const session of sessions) {
       await until(() => wakes(session).some(text => text.startsWith("[Session finished]")), () => `${session}'s finish never reached the bot.\n${said().slice(-4).join("\n---\n")}`, 30000, 100);
     }
-    // (Given time to come twice.)
-    await new Promise(resolve => setTimeout(resolve, 6000));
+    await heardSoFar();
     for (const session of sessions) assert.equal(wakes(session).filter(text => text.startsWith("[Session finished]")).length, 1, `${session} was told more than once`);
   });
 
@@ -305,13 +313,12 @@ describe("a bot and the sessions it starts", { skip }, () => {
     assert.equal(sent.isError, false, sent.text);
     await claude.idles(session, 2);
     await until(() => failed().length >= 2, () => `The second failure never reached the bot.\n${failed().join("\n---\n")}`, 30000, 100);
-    // (Given time to come again.)
-    await new Promise(resolve => setTimeout(resolve, 8000));
+    await heardSoFar();
     assert.equal(failed().length, 2, `told of its failures:\n${failed().join("\n---\n")}`);
     // A restart after both were told tells neither again.
     await claude.stop();
     h.listener = listener = await claude.start();
-    await new Promise(resolve => setTimeout(resolve, 8000));
+    await heardSoFar();
     assert.equal(failed().length, 2, `told again after a restart:\n${failed().join("\n---\n")}`);
   });
 
@@ -405,7 +412,7 @@ describe("a bot and the sessions it starts", { skip }, () => {
 // Every event of the coding agents' conversations goes unheard by those who follow them (as when a
 // listener falls behind, or the feed does): what a session asks, and its turn's end, still reach its
 // bot, read again from the sessions themselves.
-describe("a bot whose box hears none of its sessions' events", { skip }, () => {
+describe("a bot whose box hears none of its sessions' events", () => {
   const h = botHarness({ KUVO_TEST_AGENT_EVENTS_UNHEARD: "1" });
   const { tool, wakes, start, answered } = h;
 
@@ -431,7 +438,7 @@ describe("a bot whose box hears none of its sessions' events", { skip }, () => {
 });
 
 // A real start is attached to its running step, survives completion and needs no reply wording.
-test("a started session's step names the session and its computer", { timeout: 90000, skip }, async t => {
+test("a started session's step names the session and its computer", { timeout: 90000 }, async t => {
   const {bench}=await import("./bench.mjs");
   const {computer}=await bench(t,{agents:true});
   const lab=await computer("Lab");
@@ -487,7 +494,7 @@ test("a started session's step names the session and its computer", { timeout: 9
 });
 
 // A successful start on another computer has the same step shape, with that computer's key.
-test("a started session's step names the other computer where the session was made",{timeout:120000,skip},async t=>{
+test("a started session's step names the other computer where the session was made",{timeout:120000},async t=>{
   const {bench}=await import("./bench.mjs");
   const {computer,leases}=await bench(t,{agents:true});
   const studio=await computer("Studio"),lab=await computer("Lab");
@@ -526,7 +533,7 @@ test("a started session's step names the other computer where the session was ma
 
 // Older stored steps lack a structured mark: the box can still identify a start from its
 // canonical answer. The client never has to read those words.
-test("an older stored start step names its started session",{timeout:60000,skip},async t=>{
+test("an older stored start step names its started session",{timeout:60000},async t=>{
   const {bench}=await import("./bench.mjs");
   const {computer}=await bench(t,{agents:true});
   const lab=await computer("Lab");
@@ -546,7 +553,7 @@ test("an older stored start step names its started session",{timeout:60000,skip}
 });
 
 // The news message id is tied to the actual pending ask, not to the latest news of that session.
-test("waiting question news and answered session steps are exact on both computers", { timeout: 180000, skip }, async t => {
+test("waiting question news and answered session steps are exact on both computers", { timeout: 180000 }, async t => {
   const {bench}=await import("./bench.mjs");
   const {computer,leases}=await bench(t,{agents:true});
   const lab=await computer("Lab"), studio=await computer("Studio");
@@ -651,7 +658,7 @@ test("waiting question news and answered session steps are exact on both compute
   }
 });
 
-test("a remote answer step names the computer that answered", { timeout: 120000, skip }, async t => {
+test("a remote answer step names the computer that answered", { timeout: 120000 }, async t => {
   const {bench}=await import("./bench.mjs");
   const {computer,leases}=await bench(t,{agents:true});
   const studio=await computer("Studio"),lab=await computer("Lab");
@@ -686,7 +693,7 @@ test("a remote answer step names the computer that answered", { timeout: 120000,
   }
 });
 
-test("a starting bot's remote answer clears only its question from the bell on both computers", { timeout: 120000, skip }, async t => {
+test("a starting bot's remote answer clears only its question from the bell on both computers", { timeout: 120000 }, async t => {
   const { bench } = await import("./bench.mjs");
   const { computer, leases } = await bench(t, { agents: true });
   // The scenario seeds one update notice below. Keep background version
@@ -785,7 +792,7 @@ test("a starting bot's remote answer clears only its question from the bell on b
   assert.ok(update(history));
 });
 
-test("an answer step resolves a session name", { timeout: 90000, skip }, async t => {
+test("an answer step resolves a session name", { timeout: 90000 }, async t => {
   const {bench}=await import("./bench.mjs");
   const {computer}=await bench(t,{agents:true});
   const lab=await computer("Lab");
@@ -813,7 +820,7 @@ test("an answer step resolves a session name", { timeout: 90000, skip }, async t
   await lab.agents.finishTurn("ses_lead");
 });
 
-test("a late answer step recovers its exact identity without guessing the title", { timeout: 90000, skip }, async t => {
+test("a late answer step recovers its exact identity without guessing the title", { timeout: 90000 }, async t => {
   const {bench}=await import("./bench.mjs");
   const {computer}=await bench(t,{agents:true});
   const lab=await computer("Lab");
