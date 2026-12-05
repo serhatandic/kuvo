@@ -1,7 +1,7 @@
 //! Account calls belong to the setup's main computer. Only the resident keeps the bearer;
 //! app replies contain no bearer credentials. Account ownership changes over encrypted peer mail.
-//! No payment service is enabled
-//! until the live integration is wired; tests use a loopback account service.
+//! A release box talks to the live Kuvo Account service; a debug box only to a loopback service in
+//! a scratch home, and to nothing otherwise.
 use std::{
     collections::{BTreeSet, VecDeque},
     path::{Path, PathBuf},
@@ -30,6 +30,28 @@ pub(super) fn is_rental(home: &Path) -> bool {
     std::env::var_os("KUVO_RENTAL_ID").is_some() || home.join("run/rental-broker.json").is_file()
 }
 const TIMEOUT: Duration = Duration::from_secs(15);
+/// The Kuvo Account service a release box talks to.
+const LIVE_ENDPOINT: &str = "https://api.kuvo.run";
+
+/// Where account calls go: the live service in a release build. A debug build reaches only a
+/// loopback service named by `KUVO_TEST_ACCOUNT_URL`, and only from a scratch home, so a test or
+/// a developer's box never reaches the live one.
+fn endpoint(
+    release: bool,
+    test_url: Option<String>,
+    scratch: impl FnOnce() -> std::io::Result<bool>,
+) -> std::io::Result<Option<reqwest::Url>> {
+    if release {
+        return Ok(Some(reqwest::Url::parse(LIVE_ENDPOINT).map_err(std::io::Error::other)?));
+    }
+    let Some(url) = test_url else { return Ok(None) };
+    if !scratch()? {
+        return Ok(None);
+    }
+    Ok(reqwest::Url::parse(&url)
+        .ok()
+        .filter(|url| url.scheme() == "http" && url.host_str() == Some("127.0.0.1")))
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Call {
@@ -142,23 +164,19 @@ impl Account {
         setup: impl Fn() -> Option<String> + Send + Sync + 'static,
         epoch: impl Fn() -> Option<u64> + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
-        let endpoint = if cfg!(debug_assertions)
-            && std::env::var_os("KUVO_TEST_ACCOUNT_URL").is_some()
-            && kuvo_keeper::prepare_command::is_scratch(&kuvo_store::home::Home::new(
-                home.to_owned(),
-            )?)? {
-            std::env::var("KUVO_TEST_ACCOUNT_URL")
-                .ok()
-                .and_then(|url| reqwest::Url::parse(&url).ok())
-                .filter(|url| url.scheme() == "http" && url.host_str() == Some("127.0.0.1"))
-        } else {
-            None
-        };
+        let endpoint = endpoint(
+            !cfg!(debug_assertions),
+            std::env::var("KUVO_TEST_ACCOUNT_URL").ok(),
+            || kuvo_keeper::prepare_command::is_scratch(&kuvo_store::home::Home::new(home.to_owned())?),
+        )?;
         let http = endpoint
             .as_ref()
-            .map(|_| {
+            .map(|url| {
                 reqwest::Client::builder()
                     .no_proxy()
+                    .https_only(url.scheme() == "https")
+                    // (The service sits behind a proxy that may turn away requests naming no client.)
+                    .user_agent("Kuvo")
                     .redirect(reqwest::redirect::Policy::none())
                     .timeout(TIMEOUT)
                     .build()
@@ -998,7 +1016,7 @@ impl Account {
             || cache.fetching
             || cache
                 .checked
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+                .is_some_and(|at| at.elapsed() < refresh_after(cache.known.signed_in))
         {
             return rows;
         }
@@ -1052,6 +1070,15 @@ impl Account {
     }
 }
 
+/// How soon the rented computers are read again. A setup known to be signed out has none, so it
+/// asks seldom: most never sign in, and each read can mail the main computer or the service.
+fn refresh_after(signed_in: Option<bool>) -> Duration {
+    match signed_in {
+        Some(false) => Duration::from_secs(300),
+        _ => Duration::from_secs(1),
+    }
+}
+
 fn account_mail(field: &str, value: Value) -> Envelope {
     let mut fields = serde_json::Map::new();
     fields.insert("at".into(), json!(kuvo_peers::setup_lists::system_clock()));
@@ -1063,6 +1090,7 @@ fn account_message(reason: &str) -> &'static str {
     match reason {
         "signed_out" => "Sign in to Kuvo Account first.",
         "sold_out" => "That plan is sold out. You can join the waitlist.",
+        "sales_paused" => "It isn’t on sale right now. You can join the waitlist.",
         "wrong_code" => "That code doesn't match. Try again.",
         "code_expired" => "That code expired. Request a new one.",
         "code_recently_sent" => "A code was just sent. Check your email.",
@@ -1182,4 +1210,45 @@ pub fn register(registry: &mut Registry, account: &Account) {
             Ok(RouteReply::json::<200>(serde_json::from_value(json!({"path":path,"generations":generations})).map_err(|_| unavailable())?))
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{endpoint, refresh_after};
+    use std::time::Duration;
+
+    #[test]
+    fn a_signed_out_setup_reads_its_rented_computers_seldom() {
+        assert_eq!(refresh_after(Some(false)), Duration::from_secs(300));
+        assert_eq!(refresh_after(Some(true)), Duration::from_secs(1));
+        assert_eq!(refresh_after(None), Duration::from_secs(1));
+    }
+
+    fn scratch() -> std::io::Result<bool> {
+        Ok(true)
+    }
+
+    fn real_home() -> std::io::Result<bool> {
+        Ok(false)
+    }
+
+    #[test]
+    fn a_release_box_reaches_the_live_service_whatever_is_set() {
+        for test_url in [None, Some("http://127.0.0.1:9/".to_owned())] {
+            let url = endpoint(true, test_url, real_home).unwrap().unwrap();
+            assert_eq!(url.as_str(), "https://api.kuvo.run/");
+            assert_eq!(url.join("/v1/availability").unwrap().as_str(), "https://api.kuvo.run/v1/availability");
+        }
+    }
+
+    #[test]
+    fn a_debug_box_reaches_only_a_loopback_service_from_a_scratch_home() {
+        assert_eq!(endpoint(false, None, scratch).unwrap(), None);
+        assert_eq!(endpoint(false, Some("http://127.0.0.1:4100".into()), real_home).unwrap(), None);
+        for refused in ["https://api.kuvo.run", "http://localhost:4100", "http://10.0.0.2:4100", "https://127.0.0.1:4100", "not a url"] {
+            assert_eq!(endpoint(false, Some(refused.into()), scratch).unwrap(), None, "{refused}");
+        }
+        let url = endpoint(false, Some("http://127.0.0.1:4100".into()), scratch).unwrap().unwrap();
+        assert_eq!(url.as_str(), "http://127.0.0.1:4100/");
+    }
 }

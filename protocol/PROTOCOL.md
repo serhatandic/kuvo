@@ -1031,6 +1031,9 @@ What a client must know that the routes don't say.
   files are signed and counted by generation; one that goes back pauses agents' use.
 - **Artifacts and the Library.** The coding agents' bridge on each box keeps what agents made and
   what was handed to you. The box passes those routes on as they are.
+- **Kuvo Account plans.** `kuvo/account/availability` decides what is on sale: with `sales: paused`
+  nothing can be bought (the licence too) and the waitlist stays; a plan or licence with
+  `launchPrice: true` is shown as a launch price, kept while its subscriber stays subscribed.
 - **Signing in.** An account's state, line, actions and words are the box's. A client groups by
   `state` (an unknown one is `signedOut`), shows only `listed` accounts and unknown actions
   disabled, and never offers a way in of its own; a browser sign-in starts with `kuvo/sign-in/start`.

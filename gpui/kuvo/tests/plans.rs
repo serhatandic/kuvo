@@ -260,10 +260,13 @@ fn the_waitlist_signs_in_then_joins_and_buys_nothing(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let mut cloud = Cloud::signed_out();
     cloud.sold_out = Some("max");
+    cloud.no_launch_prices = true;
     stand_in.cloud(cloud);
     let (workspace, page, cx) = open(cx, stand_in.clone());
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
     cx.run_until_parked();
+    // (No launch price unless the box marks one.)
+    assert!(!shown(cx, "plans-launch-price") && !shown(cx, "plans-launch-line"));
     click(cx, "plans-waitlist-max");
     assert_eq!(sheet(&page, cx), Some("sign-in"));
     cx.simulate_input("sam@example.com");
@@ -274,6 +277,51 @@ fn the_waitlist_signs_in_then_joins_and_buys_nothing(cx: &mut TestAppContext) {
     assert_eq!(now.waitlisted, vec!["max".to_owned()]);
     assert!(now.holds.is_empty(), "nothing bought");
     assert_eq!(sheet(&page, cx), None);
+}
+
+/// Sales paused, as the box says: every plan and the licence keep their price, marked not on sale
+/// yet, and none can be picked or bought; the one button left signs you in and joins the waitlist.
+#[gpui::test]
+fn while_sales_are_paused_nothing_can_be_bought_and_the_waitlist_still_works(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut cloud = Cloud::signed_out();
+    cloud.paused = true;
+    stand_in.cloud(cloud);
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    // (Nothing to rent: the sidebar doesn't offer it.)
+    click(cx, "rail-bots");
+    assert!(!shown(cx, "plans-card"));
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "plans-not-on-sale"));
+    // Launch prices, as the box marks them, beside each price and said once under the plans.
+    assert!(shown(cx, "plans-launch-price") && shown(cx, "plans-launch-line"));
+    assert!(!shown(cx, "plans-continue") && !shown(cx, "plans-waitlist-starter"), "no way to pay, and one waitlist button");
+    for (row, picked) in [("plans-pick-starter", "plans-pick-starter-picked"), ("plans-pick-max", "plans-pick-max-picked"), ("plans-pick-licence", "plans-pick-licence-picked")] {
+        click(cx, row);
+        assert!(!shown(cx, picked), "{row} can't be picked");
+    }
+    // Picked before the pause (a stale page): still nothing goes to checkout.
+    page.update_in(cx, |page, _, cx| page.plans().cloned().unwrap().update(cx, |plans, cx| {
+        plans.pick(Some(kuvo::plans::page::Choice::Licence), cx);
+        plans.go_on(cx);
+    }));
+    cx.run_until_parked();
+    assert_eq!(sheet(&page, cx), None);
+    page.update_in(cx, |page, _, cx| page.plans().cloned().unwrap().update(cx, |plans, cx| plans.pick(None, cx)));
+    cx.run_until_parked();
+    click(cx, "plans-waitlist");
+    assert_eq!(sheet(&page, cx), Some("sign-in"));
+    cx.simulate_input("sam@example.com");
+    click(cx, "plans-sign-in-go");
+    cx.simulate_input("ABCD1234");
+    click(cx, "plans-sign-in-go");
+    let now = stand_in.cloud_now().unwrap();
+    assert!(now.signed_in);
+    assert_eq!(now.waitlisted, vec!["starter".to_owned()]);
+    assert!(now.holds.is_empty(), "nothing bought");
+    assert_eq!(sheet(&page, cx), None);
+    assert!(shown(cx, "plans-waitlisted") && !shown(cx, "plans-waitlist"));
 }
 
 /// A sandbox's page opened while it's getting ready follows it when it joins under its own key.

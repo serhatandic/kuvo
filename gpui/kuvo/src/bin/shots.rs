@@ -878,6 +878,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "p1-account", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1_account) },
     Screen { slug: "p1-account-licence", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1_account) },
     Screen { slug: "p1-account-signed-out", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1_account) },
+    // Not on sale yet: Settings › Kuvo Account signed out, and Plans while sales are paused, signed
+    // out and signed in (after joining the waitlist).
+    Screen { slug: "p1-paused-account-signed-out", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1_account) },
+    Screen { slug: "p1-paused-plans-signed-out", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-paused-plans-signed-in", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1_paused_waitlisted) },
     Screen { slug: "p1-card-none", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1_card) },
     Screen { slug: "computers-alone", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "small1128-joining-started", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
@@ -2021,6 +2026,13 @@ fn p1b_change(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
     workspace.show_in_computers("plans:sub_ci-runner", window, cx);
     if let Some(plans) = plans_view(workspace, cx) {
         plans.update(cx, |plans, cx| plans.pick(Some(kuvo::plans::page::Choice::Plan("max".into())), cx));
+    }
+}
+/// Plans while sales are paused, signed in, having asked to be told when they're on sale.
+fn p1_paused_waitlisted(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    p1b_plans(workspace, window, cx);
+    if let Some(plans) = plans_view(workspace, cx) {
+        plans.update(cx, |plans, cx| plans.join_waitlist("starter".into(), cx));
     }
 }
 fn p1_account(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -4891,7 +4903,8 @@ fn main() -> anyhow::Result<()> {
                     Sandbox::new("scratch", "starter", "monthly", "starting", "2027-01-03T00:00:00.000Z"),
                 ];
                 let mut cloud = match screen.slug {
-                    "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" => Cloud::signed_out(),
+                    "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" | "p1-paused-account-signed-out" | "p1-paused-plans-signed-out" => Cloud::signed_out(),
+                    "p1-paused-plans-signed-in" => Cloud::signed_in(Vec::new(), Licence::None),
                     "p1b-plans-yearly" | "p1-account-licence" => Cloud::signed_in(Vec::new(), Licence::Own),
                     "p1b-waiting" | "p1b-declined" => Cloud::signed_in(Vec::new(), Licence::None),
                     _ => Cloud::signed_in(three(), Licence::Included),
@@ -4899,6 +4912,7 @@ fn main() -> anyhow::Result<()> {
                 if screen.slug == "p1b-declined" {
                     cloud.checkout = "declined";
                 }
+                cloud.paused = screen.slug.starts_with("p1-paused");
                 stand_in.cloud(cloud);
                 if screen.slug.starts_with("c2a-behind") {
                     stand_in.fleet_phase(0);

@@ -18,6 +18,7 @@ import {
   minuteJob,
   overview,
   paid,
+  pay,
   setCapacity,
   signIn,
   useService,
@@ -33,17 +34,17 @@ async function available(): Promise<Record<string, boolean>> {
 const UNITS: Record<string, number> = { starter: 1, pro: 2, max: 4 };
 
 describe("capacity holds", () => {
-  it("availability lists the plans with their prices", async () => {
+  it("availability lists the plans with their prices, each marked as a launch price", async () => {
     await setCapacity(4);
     const answer = await call("GET", "/v1/availability");
     assert.deepEqual(answer.json, {
       sales: "open",
       plans: [
-        { id: "starter", name: "Starter", units: 1, currency: "USD", monthlyCents: 1900, yearlyCents: 19000, available: true, includesLicence: false },
-        { id: "pro", name: "Pro", units: 2, currency: "USD", monthlyCents: 4900, yearlyCents: 49000, available: true, includesLicence: true },
-        { id: "max", name: "Max", units: 4, currency: "USD", monthlyCents: 9900, yearlyCents: 99000, available: true, includesLicence: true },
+        { id: "starter", name: "Starter", units: 1, currency: "USD", monthlyCents: 1900, yearlyCents: 19000, available: true, includesLicence: false, launchPrice: true },
+        { id: "pro", name: "Pro", units: 2, currency: "USD", monthlyCents: 4900, yearlyCents: 49000, available: true, includesLicence: true, launchPrice: true },
+        { id: "max", name: "Max", units: 4, currency: "USD", monthlyCents: 9900, yearlyCents: 99000, available: true, includesLicence: true, launchPrice: true },
       ],
-      licence: { name: "Work licence", currency: "USD", monthlyCents: 1200, yearlyCents: 12000 },
+      licence: { name: "Work licence", currency: "USD", monthlyCents: 1200, yearlyCents: 12000, launchPrice: true },
     });
   });
 
@@ -191,11 +192,57 @@ describe("pauses", () => {
     matches(pause, { kind: "admin", reason: "Checking boat's bill", endedAt: null });
     assert.equal((await hold(ana!, "starter")).json.error, "sales_paused");
     assert.equal((await call("GET", "/v1/availability")).json.sales, "paused");
+    // The licence takes no capacity, but a pause stops it too, the same way.
+    const licence = await call("POST", "/v1/licence/checkout", { token: ana, body: { billing: "monthly" } });
+    assert.equal(licence.status, 409);
+    assert.deepEqual(licence.json, (await hold(ana!, "starter")).json);
+    assert.equal(creem().checkouts.size, 0);
 
     const ended = await admin("POST", `/pauses/${pause.id}/end`);
     assert.notEqual(ended.json.pauses[0].endedAt, null);
     assert.equal((await admin("POST", `/pauses/${pause.id}/end`)).json.error, "pause_ended");
     assert.equal((await hold(ana!, "starter")).status, 201);
+    assert.equal((await call("POST", "/v1/licence/checkout", { token: ana, body: { billing: "monthly" } })).status, 201);
+  });
+});
+
+describe("a checkout's state", () => {
+  it("a hold reads as pending, paid, cancelled or expired, and only by its owner", async () => {
+    await setCapacity(10);
+    const [ana, ben] = await accounts(2);
+    const state = (token: string, id: string) => call("GET", `/v1/holds/${id}`, { token });
+
+    const first = await hold(ana!, "starter");
+    assert.deepEqual((await state(ana!, first.json.id)).json, { id: first.json.id, state: "pending" });
+    // Someone else's checkout, or none at all, isn't there; signed out isn't let in.
+    assert.equal((await state(ben!, first.json.id)).json.error, "not_found");
+    assert.equal((await state(ana!, "hld_none")).json.error, "not_found");
+    assert.equal((await call("GET", `/v1/holds/${first.json.id}`)).status, 401);
+
+    await paid(ana!, first.json);
+    assert.equal((await state(ana!, first.json.id)).json.state, "paid");
+
+    const second = await hold(ana!, "starter");
+    await call("DELETE", `/v1/holds/${second.json.id}`, { token: ana });
+    assert.equal((await state(ana!, second.json.id)).json.state, "cancelled");
+
+    // Run out: expired even before the minute job marks it.
+    const third = await hold(ana!, "starter");
+    clock.advance(HOUR + MINUTE);
+    assert.equal((await state(ana!, third.json.id)).json.state, "expired");
+    await minuteJob();
+    assert.equal((await state(ana!, third.json.id)).json.state, "expired");
+  });
+
+  it("a licence's checkout reads by its request id: pending, then paid", async () => {
+    const [ana, ben] = await accounts(2);
+    const checkout = await call("POST", "/v1/licence/checkout", { token: ana, body: { billing: "monthly" } });
+    assert.equal(checkout.status, 201, checkout.text);
+    const id = checkout.json.requestId;
+    assert.deepEqual((await call("GET", `/v1/holds/${id}`, { token: ana })).json, { id, state: "pending" });
+    assert.equal((await call("GET", `/v1/holds/${id}`, { token: ben })).json.error, "not_found");
+    await pay(checkout.json.checkoutUrl);
+    assert.equal((await call("GET", `/v1/holds/${id}`, { token: ana })).json.state, "paid");
   });
 });
 
