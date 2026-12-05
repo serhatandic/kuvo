@@ -185,6 +185,17 @@
       ]
     },
     {
+      "name": "a bot that isn't here any more is said the same way by every route of it",
+      "why": "One answer, from the box, for a bot that isn't on this computer (one deleted here): a client shows what it's told, so seeing, changing and settling one can't each say it differently.",
+      "steps": [
+        { "given": { "bot": { "id": "bot_ada", "name": "Ada", "session": "ses_ada" } } },
+        { "send": "DELETE kuvo/bots/bot_ada", "expect": { "status": 200, "json": {} } },
+        { "send": "POST kuvo/bots/bot_ada/seen", "body": {}, "expect": { "status": 404, "json": { "message": "That bot isn’t there any more." } } },
+        { "send": "POST kuvo/bots/bot_ada/arrived", "body": {}, "expect": { "status": 404, "json": { "message": "That bot isn’t there any more." } } },
+        { "send": "PATCH kuvo/bots/bot_ada", "body": { "name": "Ada" }, "expect": { "status": 404, "json": { "message": "That bot isn’t there any more." } } }
+      ]
+    },
+    {
       "name": "a bot has no keys of its own: the routes that kept them are gone",
       "why": "Bots use the integrations of the computer they live on, as every session does (PROTOCOL.md, \"Bots have no keys of their own\"): a client that still asks is told there's no such route, never answered as if a key were kept.",
       "steps": [
