@@ -1240,7 +1240,7 @@ impl TranscriptQuery {
 /// what they ask, as it's asked (`permission.asked`, a question's `form.created`). Events the feed
 /// itself fell behind on are said missed, for every listener to read again what it follows.
 fn feed_events(runs: &SessionRuns, store: SessionStore) -> AgentEventHub {
-    let hub = AgentEventHub::new();
+    let hub = AgentEventHub::after(runs.said_before());
     let mut line = runs.events();
     let mut pending = runs.asks().pending();
     let mut known: BTreeSet<AskKey> = pending.borrow().keys().cloned().collect();
@@ -1252,7 +1252,8 @@ fn feed_events(runs: &SessionRuns, store: SessionStore) -> AgentEventHub {
                     Ok(event) if event.is_delta() => {}
                     Ok(event) => {
                         let (session, kind, data) = event.engine_words();
-                        words.send(AgentEvent { session: session.to_owned(), kind, data });
+                        let sequence = event.sequence();
+                        words.send(AgentEvent { session: session.to_owned(), kind, data, sequence });
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => words.missed(),
                     Err(broadcast::error::RecvError::Closed) => break,
@@ -1269,7 +1270,7 @@ fn feed_events(runs: &SessionRuns, store: SessionStore) -> AgentEventHub {
                             Ask::Permission(_) => ("permission.asked", card),
                             Ask::Question(_) => ("form.created", serde_json::json!({ "form": card })),
                         };
-                        words.send(AgentEvent { session: key.session.clone(), kind, data });
+                        words.send(AgentEvent { session: key.session.clone(), kind, data, sequence: None });
                     }
                     known = now.keys().cloned().collect();
                 }

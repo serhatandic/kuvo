@@ -82,7 +82,7 @@ pub use agent_sessions::{
     AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, NotHeard,
     AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
-    NewAgentSession, PlanLimitContext,
+    HeardUntil, NewAgentSession, PlanLimitContext,
 };
 pub use attachment_retention::{AttachmentConversation, AttachmentRead, AttachmentSource};
 pub use external_asks::{
