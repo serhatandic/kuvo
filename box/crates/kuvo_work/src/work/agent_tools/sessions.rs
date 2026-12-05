@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 use super::{Caller, Said, calls::RowsThere, refused, said};
 use crate::work::{
     Work,
-    asks::{folder_name, project_place},
+    asks::{asks_in, folder_name, project_place},
     projects::{cloneable, named_place, shown_path, taken},
 };
 
@@ -461,25 +461,10 @@ impl Work {
     /// The answer to ask `id`, once the user gives it, until `wait` goes by: none then, and it
     /// stays asked (its conversation is told when they answer).
     async fn answer_of(&self, id: &str, wait: Duration) -> Option<Value> {
-        let until = tokio::time::Instant::now() + wait;
-        loop {
-            let asks = self.kept_asks();
-            let ask = asks.iter().find(|each| each["id"] == id)?;
-            // (Its bot gone: there's no one to answer for.)
-            if ask["bot"]
-                .as_str()
-                .is_some_and(|bot| crate::bots::here::BotHere::read(&self.bots, bot).is_none())
-            {
-                return None;
-            }
-            if ask["answered"].is_object() {
-                return Some(ask["answered"].clone());
-            }
-            if tokio::time::Instant::now() >= until {
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(1).min(until - tokio::time::Instant::now()))
-                .await;
+        match answered(&self.asks_file(), &self.bots, id, wait).await {
+            Waited::Answered(answer) => return Some(answer),
+            Waited::Gone => return None,
+            Waited::TooLong => {}
         }
         // No longer waited for: told to its conversation once answered; one answered just now, here.
         self.change_asks(|asks| {
@@ -492,5 +477,147 @@ impl Work {
         })
         .ok()
         .flatten()
+    }
+}
+
+/// How a wait for an ask's answer ended.
+#[derive(Debug, PartialEq)]
+enum Waited {
+    /// The user answered: their answer.
+    Answered(Value),
+    /// It isn't asked any more, or its bot is gone: there's no one to answer for.
+    Gone,
+    /// Its wait went by unanswered.
+    TooLong,
+}
+
+/// The answer to ask `id` kept in `asks` (`asks.json`), as it's written there, until `wait` goes
+/// by. Its bot's files in `bots` are watched too: a bot removed meanwhile ends it.
+async fn answered(asks: &Path, bots: &Path, id: &str, wait: Duration) -> Waited {
+    let until = tokio::time::Instant::now() + wait;
+    // (Watched before each look: what's written in between is still heard of.)
+    let mut told = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+    let mut watched = vec![asks.to_owned()];
+    told.set_files(watched.clone());
+    loop {
+        let kept = asks_in(asks);
+        let Some(ask) = kept.iter().find(|each| each["id"] == id) else {
+            return Waited::Gone;
+        };
+        if let Some(bot) = ask["bot"].as_str() {
+            let files = [bots.join(bot).join("bot.json"), bots.join(bot).join("session")];
+            if !watched.contains(&files[0]) {
+                watched.extend(files);
+                // (From the bots' folder: a watch held inside a bot's own would keep it from
+                // being removed on Windows.)
+                told.set_files_at_roots(watched.clone(), vec![bots.to_owned()]);
+            }
+            if crate::bots::here::BotHere::read(bots, bot).is_none() {
+                return Waited::Gone;
+            }
+        }
+        if ask["answered"].is_object() {
+            return Waited::Answered(ask["answered"].clone());
+        }
+        tokio::select! {
+            () = told.changed() => {}
+            () = tokio::time::sleep_until(until) => return Waited::TooLong,
+        }
+    }
+}
+
+#[cfg(test)]
+mod answer_tests {
+    //! A tool's wait for the user's answer to what a bot asks, as `asks.json` keeps it (the test
+    //! writes it as the box's routes do) with the bot's own files. Real files and folder watch.
+
+    use std::{path::Path, time::Duration};
+
+    use serde_json::{Value, json};
+    use tokio::time::Instant;
+
+    use super::{Waited, answered};
+
+    const ID: &str = "wak_askedHere";
+    /// Well under the second the tool once waited between looks.
+    const AT_ONCE: Duration = Duration::from_millis(900);
+    const BOT: &str = "bot_asking";
+
+    /// Once the wait's watches are in place (the asks' folder and the bots'): what's written then
+    /// is heard of as it's written, not by the look the watches take as they start.
+    async fn watching() {
+        let hub = kuvo_os::watch::WatchHub::default();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while hub.watched_folders().await.unwrap_or(0) < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the wait never watched its files");
+    }
+
+    fn keep(asks: &Path, ask: Value) {
+        std::fs::write(asks, json!({"asks": [ask]}).to_string()).unwrap();
+    }
+
+    fn asked() -> Value {
+        json!({"id": ID, "action": "makeProject", "project": "Notes", "bot": BOT, "session": "ses_bot"})
+    }
+
+    fn a_bot_here(bots: &Path) {
+        let folder = bots.join(BOT);
+        std::fs::create_dir_all(&folder).unwrap();
+        let described = json!({"kuvo": crate::bots::here::DESCRIPTION, "id": BOT, "name": "Helper"});
+        std::fs::write(folder.join("bot.json"), described.to_string()).unwrap();
+        std::fs::write(folder.join("session"), "ses_bot").unwrap();
+    }
+
+    /// The user's answer is taken as it's kept, not on a later look (the tool once looked each
+    /// second).
+    #[tokio::test]
+    async fn an_answer_is_taken_as_its_kept() {
+        let home = tempfile::tempdir().unwrap();
+        let (asks, bots) = (home.path().join("asks.json"), home.path().join("bots"));
+        a_bot_here(&bots);
+        keep(&asks, asked());
+        let mut began = Instant::now();
+        let (waited, ()) = tokio::join!(answered(&asks, &bots, ID, Duration::from_secs(60)), async {
+            watching().await;
+            began = Instant::now();
+            let mut answer = asked();
+            answer["answered"] = json!({"allow": true, "at": 5});
+            keep(&asks, answer);
+        });
+        assert_eq!(waited, Waited::Answered(json!({"allow": true, "at": 5})));
+        assert!(began.elapsed() < AT_ONCE, "taken after {:?}", began.elapsed());
+    }
+
+    /// Its bot removed while it waits: there's no one to answer for, and the wait ends then.
+    #[tokio::test]
+    async fn the_wait_ends_as_its_bot_is_removed() {
+        let home = tempfile::tempdir().unwrap();
+        let (asks, bots) = (home.path().join("asks.json"), home.path().join("bots"));
+        a_bot_here(&bots);
+        keep(&asks, asked());
+        let mut began = Instant::now();
+        let (waited, ()) = tokio::join!(answered(&asks, &bots, ID, Duration::from_secs(60)), async {
+            watching().await;
+            began = Instant::now();
+            std::fs::remove_dir_all(bots.join(BOT)).unwrap();
+        });
+        assert_eq!(waited, Waited::Gone);
+        assert!(began.elapsed() < AT_ONCE, "ended after {:?}", began.elapsed());
+    }
+
+    /// Unanswered, it ends at its deadline.
+    #[tokio::test]
+    async fn an_unanswered_ask_ends_at_its_deadline() {
+        let home = tempfile::tempdir().unwrap();
+        let (asks, bots) = (home.path().join("asks.json"), home.path().join("bots"));
+        a_bot_here(&bots);
+        keep(&asks, asked());
+        let began = Instant::now();
+        assert_eq!(answered(&asks, &bots, ID, Duration::from_millis(300)).await, Waited::TooLong);
+        assert!(began.elapsed() >= Duration::from_millis(300));
     }
 }

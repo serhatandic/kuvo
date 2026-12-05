@@ -42,23 +42,32 @@ pub fn project_place(name: &str, root: Option<&Path>) -> Option<PathBuf> {
     Some(root?.join(folder_name(name)?))
 }
 
+/// The asks kept in `file` (`asks.json`): of the actions asked today.
+pub(super) fn asks_in(file: &Path) -> Vec<Value> {
+    let kept: Value = kuvo_store::files::text_of(file)
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    kept["asks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|each| {
+            each["id"].is_string()
+                && each["action"]
+                    .as_str()
+                    .is_some_and(|action| ACTIONS.contains(&action))
+        })
+        .cloned()
+        .collect()
+}
+
 impl Work {
+    pub(super) fn asks_file(&self) -> PathBuf {
+        self.records.folder().join("asks.json")
+    }
+
     pub(super) fn kept_asks(&self) -> Vec<Value> {
-        let kept: Value = kuvo_store::files::text_of(&self.records.folder().join("asks.json"))
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
-        kept["asks"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|each| {
-                each["id"].is_string()
-                    && each["action"]
-                        .as_str()
-                        .is_some_and(|action| ACTIONS.contains(&action))
-            })
-            .cloned()
-            .collect()
+        asks_in(&self.asks_file())
     }
 
     /// What's asked now (not answered), as clients list them: of bots still here, and of other
