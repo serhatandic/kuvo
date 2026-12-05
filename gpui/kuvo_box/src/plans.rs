@@ -44,6 +44,9 @@ pub struct Price {
     pub monthly_cents: u64,
     #[serde(default)]
     pub yearly_cents: u64,
+    /// A launch price: kept by whoever subscribes at it, while they stay subscribed.
+    #[serde(default)]
+    pub launch_price: bool,
 }
 
 impl Price {
@@ -378,6 +381,9 @@ mod tests {
         assert_eq!((pro.price.name.as_str(), pro.price.cents(Billing::Yearly), pro.includes_licence, pro.cpus), ("Pro", 49000, true, Some(4)));
         assert_eq!(said.licence.cents(Billing::Monthly), 1200);
         assert!(said.open());
+        assert!(!pro.price.launch_price && !said.licence.launch_price, "no launch price unless the box says so");
+        let launch: Availability = serde_json::from_str(r#"{"sales":"paused","plans":[{"id":"starter","name":"Starter","monthlyCents":1900,"yearlyCents":19000,"available":false,"includesLicence":false,"launchPrice":true}],"licence":{"name":"Work licence","monthlyCents":1200,"yearlyCents":12000,"launchPrice":true}}"#).unwrap();
+        assert!(!launch.open() && launch.plan("starter").unwrap().price.launch_price && launch.licence.launch_price);
     }
 
     #[test]

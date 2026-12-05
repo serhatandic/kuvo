@@ -60,8 +60,10 @@ pub struct Cloud {
     pub signed_in: bool,
     pub licence: Licence,
     pub sandboxes: Vec<Sandbox>,
-    /// New sandboxes paused for now (`sales: paused`).
+    /// Sales paused (`sales: paused`): nothing on sale yet, the licence included.
     pub paused: bool,
+    /// No price marked as a launch price (`launchPrice: false`).
+    pub no_launch_prices: bool,
     /// A plan sold out (`available: false`).
     pub sold_out: Option<&'static str>,
     /// How every checkout stands when it's read (`pending` until a test moves it on).
@@ -99,11 +101,11 @@ impl Cloud {
     fn availability(&self) -> Value {
         let plan = |id: &str, name: &str, monthly: u64, licence: bool| {
             let (cpus, memory, disk) = size(id);
-            json!({ "id": id, "name": name, "units": 1, "currency": "USD", "monthlyCents": monthly, "yearlyCents": monthly * 10, "available": self.sold_out != Some(id), "includesLicence": licence, "cpus": cpus, "memoryGb": memory, "diskGb": disk })
+            json!({ "id": id, "name": name, "units": 1, "currency": "USD", "monthlyCents": monthly, "yearlyCents": monthly * 10, "available": !self.paused && self.sold_out != Some(id), "includesLicence": licence, "launchPrice": !self.no_launch_prices, "cpus": cpus, "memoryGb": memory, "diskGb": disk })
         };
         json!({ "sales": if self.paused { "paused" } else { "open" }, "sandboxLimit": 5,
             "plans": [plan("starter", "Starter", 1900, false), plan("pro", "Pro", 4900, true), plan("max", "Max", 9900, true)],
-            "licence": { "name": "Work Licence", "currency": "USD", "monthlyCents": 1200, "yearlyCents": 12000 } })
+            "licence": { "name": "Work Licence", "currency": "USD", "monthlyCents": 1200, "yearlyCents": 12000, "launchPrice": !self.no_launch_prices } })
     }
 
     fn subscriptions(&self) -> Vec<Value> {
@@ -172,6 +174,8 @@ impl Cloud {
                 ((204, Value::Null), false)
             }
             (_, _) if !self.signed_in => signed_out(),
+            // (Paused, nothing is sold, as the service refuses it.)
+            ("POST", "holds" | "licence/checkout") if self.paused => ((409, json!({ "reason": "sales_paused", "message": "It isn’t on sale right now. You can join the waitlist." })), false),
             ("POST", "holds") => {
                 let plan = body["plan"].as_str().unwrap_or_default().to_owned();
                 self.holds.push(plan.clone());

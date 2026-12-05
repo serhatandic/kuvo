@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Settings › Kuvo Account: sign in with a code sent by email, see the plans and their prices, marked "Not on sale yet", and ask to be told when they are. Nothing can be bought yet. Prices marked "Launch price" are kept for as long as you stay subscribed.
 - A command's output shows as it prints: its step opens once it starts printing, to its last 12 lines and how many came before them, and stays open at the same height once it's done. Every command's output now folds to its last lines (searches still to their first), without colour codes, and a progress bar shows only its latest state.
 - A coding agent can be removed from a computer, from its ••• menu in Accounts: every account of it is signed out there, the program Kuvo Code installed for it is removed (one you installed yourself stays, and the sheet says where), and it's listed under Add a Coding Agent until you add it back. Its conversations stay, to read; one opened offers adding it back.
 - A message an agent sent whose delivery couldn't be confirmed says so, in a quiet line under it once it's opened.

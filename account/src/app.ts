@@ -4,6 +4,7 @@
 import {
   cancelSubscription,
   changeSubscription,
+  checkoutState,
   handleCreemWebhook,
   licenceStatus,
   listSubscriptions,
@@ -284,6 +285,9 @@ export function createService(deps: Deps): Service {
     if (setup !== null && !/^set_[A-Za-z0-9_-]{22}$/.test(setup)) invalid();
     return json(await startSandboxCheckout(deps, who, plan(input.plan), billing(input.billing), c.ip(), setup), 201);
   });
+
+  // How a checkout stands: a sandbox's hold, or a licence's request id. The owner's only.
+  route("GET", "/v1/holds/:id", (c) => json(checkoutState(deps, c.signedIn(), c.param("id"))));
 
   route("DELETE", "/v1/holds/:id", async (c) => {
     await releaseHold(deps, c.signedIn(), c.param("id"));

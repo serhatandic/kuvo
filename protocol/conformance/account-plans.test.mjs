@@ -33,6 +33,9 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   const prices = await call(other, "GET", "availability");
   assert.equal(prices.plans[0].monthlyCents, 1900);
   assert.equal(prices.plans[0].cpus, 2);
+  assert.equal(prices.sales, "open");
+  assert.equal(prices.plans[0].launchPrice, true);
+  assert.equal(prices.licence.launchPrice, true);
   const challenge = await call(other, "POST", "signin/start", { email: "test@example.invalid" }, 202);
   assert.equal((await call(other, "POST", "signin/verify", { challengeId: challenge.challengeId, code: "WRONG123" }, 400)).attemptsLeft, 2);
   await call(other, "POST", "signin/verify", { challengeId: challenge.challengeId, code: "ABCD1234" });
@@ -139,6 +142,20 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   assert.equal(service.waitlisted, true);
   await call(other, "DELETE", "waitlist", undefined, 204);
   assert.equal(service.waitlisted, false);
+  // Sales paused: the box says so, and refuses the licence as it does a plan; the waitlist stays.
+  service.pauseSales(true);
+  const paused = await call(other, "GET", "availability");
+  assert.equal(paused.sales, "paused");
+  assert.ok(paused.plans.every(plan => !plan.available && plan.launchPrice));
+  for (const [route, body] of [["licence/checkout", { billing: "monthly" }], ["holds", { plan: "starter", billing: "monthly" }]]) {
+    const refused = await call(other, "POST", route, body, 409);
+    assert.equal(refused.reason, "sales_paused");
+    assert.match(refused.message, /on sale/);
+  }
+  await call(other, "POST", "waitlist", { plan: "starter" }, 202);
+  assert.equal(service.waitlisted, true);
+  await call(other, "DELETE", "waitlist", undefined, 204);
+  service.pauseSales(false);
   assert.equal((await call(ask, "POST", "billing/portal")).url, "https://billing.example.invalid");
   const current = (await ask("GET", "kuvo/setup")).json;
   await until(() => JSON.parse(fs.readFileSync(path.join(b.home,"run","link.json"))).leadership?.[current.epoch], "new main knows the leadership certificate");

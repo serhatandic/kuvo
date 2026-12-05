@@ -223,8 +223,10 @@ export interface Availability {
     yearlyCents: number;
     available: boolean;
     includesLicence: boolean;
+    /** A launch price: kept by whoever subscribes at it, while they stay subscribed. */
+    launchPrice: boolean;
   }[];
-  licence: { name: string; currency: "USD"; monthlyCents: number; yearlyCents: number };
+  licence: { name: string; currency: "USD"; monthlyCents: number; yearlyCents: number; launchPrice: boolean };
 }
 
 /** What the app and the website show: prices, and which plans fit now. No unit counts leave the service. */
@@ -243,9 +245,10 @@ export function availability(deps: Deps): Availability {
         yearlyCents: plan.cents.yearly,
         available: planFits(state, id),
         includesLicence: plan.includesLicence,
+        launchPrice: plan.launchPrice,
       };
     }),
-    licence: { name: LICENCE.name, currency: "USD", monthlyCents: LICENCE.cents.monthly, yearlyCents: LICENCE.cents.yearly },
+    licence: { name: LICENCE.name, currency: "USD", monthlyCents: LICENCE.cents.monthly, yearlyCents: LICENCE.cents.yearly, launchPrice: LICENCE.launchPrice },
   };
 }
 

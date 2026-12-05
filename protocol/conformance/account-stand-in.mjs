@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 // Mirrors the account service contract, plus the provisioning and checkout-status fields
 // agreed for the app. Payment and provisioning are advanced explicitly by the scenario.
 export async function accountStandIn(t) {
-  let authenticated = false, soldOut = false, waiting = false, counter = 0, unavailable = false, reads = 0, signIns = 0;
+  let authenticated = false, soldOut = false, paused = false, waiting = false, counter = 0, unavailable = false, reads = 0, signIns = 0;
   const holds = new Map(), subscriptions = [];
   const end = "2027-01-01T00:00:00Z";
   const account = { id: "account-1", email: "test@example.invalid" };
@@ -14,7 +14,7 @@ export async function accountStandIn(t) {
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : {};
     const reply = (status, value) => { res.writeHead(status, {"content-type":"application/json"}); res.end(value === undefined ? "" : JSON.stringify(value)); };
     const route = req.method + " " + req.url;
-    if (route === "GET /v1/availability") return reply(200, { sales: "open", sandboxLimit: 5, plans: ["starter","pro","max"].map((id,i) => ({id, name: id, units: 2**i, currency:"USD", monthlyCents:[1900,4900,9900][i],yearlyCents:[19000,49000,99000][i],available:!soldOut, includesLicence:i>0,cpus:2**(i+1),memoryGb:4*2**i,diskGb:40*2**i})), licence:{name:"Work licence",currency:"USD",monthlyCents:1200,yearlyCents:12000} });
+    if (route === "GET /v1/availability") return reply(200, { sales: paused ? "paused" : "open", sandboxLimit: 5, plans: ["starter","pro","max"].map((id,i) => ({id, name: id, units: 2**i, currency:"USD", monthlyCents:[1900,4900,9900][i],yearlyCents:[19000,49000,99000][i],available:!soldOut && !paused, includesLicence:i>0, launchPrice:true,cpus:2**(i+1),memoryGb:4*2**i,diskGb:40*2**i})), licence:{name:"Work licence",currency:"USD",monthlyCents:1200,yearlyCents:12000,launchPrice:true} });
     if (route === "POST /v1/signin/start") { assert.ok(req.headers["idempotency-key"]); return reply(202,{challengeId:"challenge-1",expiresAt:end,resendAt:end}); }
     if (route === "POST /v1/signin/verify") { if (body.code !== "ABCD1234") return reply(400,{error:"wrong_code",attemptsLeft:2}); authenticated=true; signIns++; return reply(200,{token:"fixture-token",sessionId:"session-1",account:{...account,created:true}}); }
     if (route === "POST /v1/waitlist" && !req.headers.authorization) {
@@ -27,6 +27,7 @@ export async function accountStandIn(t) {
     if (route === "GET /v1/sessions") return reply(200,{sessions:[{id:"session-1", label:"Kuvo",createdAt:end,lastUsedAt:end,current:true}]});
     if (route === "DELETE /v1/sessions/session-1") { authenticated=false; return reply(204); }
     if (route === "POST /v1/holds" || route === "POST /v1/licence/checkout") {
+      if (paused) return reply(409,{error:"sales_paused"});
       if (body.plan && soldOut) return reply(409,{error:"sold_out"});
       const id = "checkout-" + ++counter;
       const hold = {id, ...body, state:"pending", expiresAt:end, units:2, checkoutUrl:"https://checkout.example.invalid/"+id};
@@ -88,6 +89,7 @@ export async function accountStandIn(t) {
     decline(id){holds.get(id).state="declined";},
     pause(){const sub=subscriptions.find(s=>s.sandbox);sub.status="paused";sub.sandbox.state="paused";},
     soldOut(){soldOut=true;},
+    pauseSales(value){paused=value;},
     unavailable(value){unavailable=value;},
     get reads(){return reads;},
     get signIns(){return signIns;},
