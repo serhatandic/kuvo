@@ -1640,6 +1640,9 @@ fn a_split_queue_has_a_portable_backup_with_all_items_and_no_staged_rows() {
     // An unfinished conversion's staged file must not show up in the backup.
     write(&home, &format!("run/work-queue/queues/ses_other~{}.json", hex::encode(b)),
         json!({"formatVersion":1,"owner":"ses_other","items":[{"id":b,"title":"Stale"}]}).to_string().as_bytes());
+    // Nor one an older handoff left without its owner file (#5562): it belongs to no queue.
+    write(&home, &format!("run/work-queue/queues/ses_gone~{}.json", hex::encode(a)),
+        json!({"formatVersion":1,"owner":"ses_gone","items":[{"id":a,"title":"Handed long ago"}]}).to_string().as_bytes());
     write(&home, "run/work-queue/model.json", br#"{"formatVersion":1,"model":3}"#);
     let source = Source::generate().unwrap();
     let key = RecoveryKey::generate().unwrap();

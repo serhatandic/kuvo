@@ -640,6 +640,28 @@ pub(in crate::queue) fn save_local_owner(store: &Store, owner: &str, before: &[V
     let patch = OwnerPatch::between(before, after)?;
     if patch.empty() { return Ok(()); }
     begin_transition(store, &Transition::OwnItems { patches: BTreeMap::from([(owner.into(), patch)]) })
+        .inspect_err(|_| {
+            // An edit refused here is told it wasn't made: it mustn't be made later by replaying its
+            // journal. What of it was written is put back; when even that can't be done, the
+            // journal stays, so the edit is finished whole rather than left half made.
+            if let Err(error) = undo_local_owner(store, owner, before) {
+                eprintln!("Work Queue: a refused edit of {owner}'s queue will be finished later ({error}).");
+            }
+        })
+}
+
+fn undo_local_owner(store: &Store, owner: &str, before: &[Value]) -> Result<(), Error> {
+    let folder = own_queues(store);
+    let now = storage::read_owner(&folder.join(format!("{owner}.json")), owner)?
+        .map(|fields| store::array(fields.get("items")).to_vec())
+        .unwrap_or_default();
+    let undo = OwnerPatch::between(&now, before)?;
+    if !undo.empty() {
+        storage::apply_patch(&folder, owner, &undo)?;
+    }
+    disk::remove_file_synced(&transition_path(store))?;
+    store::wrote();
+    Ok(())
 }
 
 /// Rows put into this computer's own queue as given, in place of the same items (moved to the
@@ -738,6 +760,74 @@ mod tests {
             .collect();
         all.sort();
         all
+    }
+
+    /// A local edit refused while its items can't be written is told it wasn't made, so it never is:
+    /// the next writer doesn't replay it from the journal.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_local_edit_is_not_made_later_by_its_journal() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        migration::migrate(&store.root).unwrap();
+        let lock = crate::queue::store::exclusive(&store.root.join(".lock"), std::time::Duration::from_secs(3)).unwrap();
+        assert!(migration::upgrade_storage_locked(&store.root).unwrap());
+        let kept = row("usr_you", "a", 1, "Kept").item;
+        save_local_owner(&store, "usr_you", &[], std::slice::from_ref(&kept)).unwrap();
+        let folder = own_queues(&store);
+        let owner = folder.join("usr_you.json");
+        let saved = || storage::read_owner(&owner, "usr_you").unwrap().unwrap()["items"].clone();
+        assert_eq!(saved(), json!([kept]));
+
+        let mut edited = kept.clone();
+        edited["title"] = "Edited".into();
+        let added = row("usr_you", "b", 2, "Added").item;
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+        if fs::write(folder.join("probe"), b"").is_ok() {
+            // (Permissions don't hold this account back: nothing to refuse.)
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
+        let refused = save_local_owner(&store, "usr_you", std::slice::from_ref(&kept), &[edited, added]);
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(refused.is_err());
+        assert!(!transition_path(&store).exists(), "the refused edit's journal is gone");
+        drop(lock);
+
+        let restarted = Store::new(home.path());
+        recover_transition(&restarted).unwrap();
+        assert_eq!(saved(), json!([kept]));
+    }
+
+    /// When what was written of a refused edit can't be put back either, its journal stays, and
+    /// the edit is finished whole rather than left half made.
+    #[test]
+    fn a_refused_edit_that_cant_be_put_back_is_finished_whole_later() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        migration::migrate(&store.root).unwrap();
+        let lock = crate::queue::store::exclusive(&store.root.join(".lock"), std::time::Duration::from_secs(3)).unwrap();
+        assert!(migration::upgrade_storage_locked(&store.root).unwrap());
+        let kept = row("usr_you", "a", 1, "Kept").item;
+        save_local_owner(&store, "usr_you", &[], std::slice::from_ref(&kept)).unwrap();
+        let folder = own_queues(&store);
+        let owner = folder.join("usr_you.json");
+        let saved = || storage::read_owner(&owner, "usr_you").unwrap().unwrap()["items"].clone();
+
+        let mut edited = kept.clone();
+        edited["title"] = "Edited".into();
+        let added = row("usr_you", "b", 2, "Added").item;
+        // ("a" is written first; "b"'s file can't be, and while it's in the way nothing can be read.)
+        let obstacle = folder.join(format!("usr_you~{}.json", hex::encode(added["id"].as_str().unwrap())));
+        fs::create_dir_all(obstacle.join("in-the-way")).unwrap();
+        assert!(save_local_owner(&store, "usr_you", std::slice::from_ref(&kept), &[edited.clone(), added.clone()]).is_err());
+        assert!(transition_path(&store).exists(), "the edit is kept to be finished");
+        drop(lock);
+
+        fs::remove_dir_all(&obstacle).unwrap();
+        recover_transition(&Store::new(home.path())).unwrap();
+        assert_eq!(saved(), json!([edited, added]));
     }
 
     #[test]

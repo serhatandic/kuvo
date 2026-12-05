@@ -138,7 +138,7 @@ fn migrate_locked(root: &Path) -> Result<(), Error> {
     let original = root.join("before-statuses");
     let live = queue_files(&queues)
         .into_iter()
-        .map(|file| store::read(&file, QUEUE).map(|fields| (file, fields)))
+        .filter_map(|file| owner_document(&file).transpose().map(|read| read.map(|read| (file, read))))
         .collect::<Result<Vec<_>, _>>()?;
     let kept_labels = store::read(&labels, LABELS)?;
     store::read(&categories, CATEGORIES)?;
@@ -208,7 +208,7 @@ fn migrate_locked(root: &Path) -> Result<(), Error> {
     let mut started = Vec::new();
     let mut used = BTreeSet::new();
     for file in queue_files(&saved_queues) {
-        let Some(queue) = store::read(&file, QUEUE)? else {
+        let Some(Owner { fields: Some(queue), .. }) = owner_document(&file)? else {
             continue;
         };
         for item in array(queue.get("items"))
@@ -250,7 +250,7 @@ fn migrate_locked(root: &Path) -> Result<(), Error> {
 
     let needs: HashSet<_> = live
         .iter()
-        .filter_map(|(_, queue)| queue.as_ref())
+        .filter_map(|(_, queue)| queue.fields.as_ref())
         .flat_map(|queue| array(queue.get("items")))
         .filter(|item| item.is_object() && !item["status"].is_string())
         .filter_map(|item| convert(item["category"].as_str()).1)
@@ -296,7 +296,7 @@ fn migrate_locked(root: &Path) -> Result<(), Error> {
         store::write(&labels, LABELS, fields)?;
     }
 
-    for (file, fields) in live {
+    for (file, Owner { fields, split }) in live {
         let Some(mut fields) = fields else { continue };
         let Some(items) = fields.get_mut("items").and_then(Value::as_array_mut) else {
             continue;
@@ -339,7 +339,10 @@ fn migrate_locked(root: &Path) -> Result<(), Error> {
                 }
             }
         }
-        if changed {
+        if changed && split {
+            let owner = file.file_stem().and_then(|name| name.to_str()).expect("owner file name");
+            super::storage::save_owner(&file, owner, fields, true)?;
+        } else if changed {
             store::write(&file, QUEUE, fields)?;
         }
     }
@@ -347,6 +350,33 @@ fn migrate_locked(root: &Path) -> Result<(), Error> {
         files::remove_file_synced(&categories)?;
     }
     finish(root, started)
+}
+
+/// An owner file as the status migration reads it. One already kept per item (#5521)
+/// was migrated before it was split; it's read through its item files, so that a lost
+/// model marker doesn't stop the Work Queue. Item files are read through their owner.
+struct Owner {
+    fields: Option<Fields>,
+    split: bool,
+}
+
+fn owner_document(file: &Path) -> Result<Option<Owner>, Error> {
+    let Some(owner) = file.file_stem().and_then(|name| name.to_str()) else {
+        return Ok(None);
+    };
+    if owner.contains('~') {
+        return Ok(None);
+    }
+    let split = files::read_json::<Value>(file)
+        .ok()
+        .flatten()
+        .is_some_and(|value| value["formatVersion"] == 2);
+    let fields = if split {
+        super::storage::read_owner(file, owner)?
+    } else {
+        store::read(file, QUEUE)?
+    };
+    Ok(Some(Owner { fields, split }))
 }
 
 fn truthy(value: &Value) -> bool {

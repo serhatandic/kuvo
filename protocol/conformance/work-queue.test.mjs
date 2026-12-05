@@ -30,6 +30,41 @@ const savedItem = (queues, owner, id) => {
   assert.equal(rows.length, 1, "one item in its own file");
   return rows[0];
 };
+// An owner's saved items, read as the box reads them. An owner file of format 2 holds none itself:
+// each is in its item file beside it. One of format 1 (as written before #5521, or by hand) holds
+// them all, and item files beside it are not its items.
+const savedRows = (queues, owner) => {
+  const header = readJSON(path.join(queues, owner + ".json"));
+  if (header.formatVersion !== 2) return header.items;
+  assert.equal(header.items, undefined, "an owner file of format 2 keeps its items beside it");
+  return readdirSync(queues).filter(name => name.startsWith(owner + "~") && name.endsWith(".json")).sort()
+    .map(name => savedItem(queues, owner, Buffer.from(name.slice(owner.length + 1, -".json".length), "hex").toString()));
+};
+const byId = rows => [...rows].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+// The items an owner file was written with are kept as they were, in it or each in its own file (#5521).
+// (Converting it is left to the queue's writer, which reads don't wait for.)
+const keptAsWritten = (queues, owner, original) =>
+  assert.deepEqual(byId(savedRows(queues, owner)), byId(JSON.parse(original).items));
+// Changes a saved item in its own file, as another writer would.
+const editItem = (queues, owner, id, change) => {
+  const file = itemFile(queues, owner, id);
+  const saved = JSON.parse(readFileSync(file, "utf8"));
+  assert.equal(saved.items.length, 1, "one item in its own file");
+  change(saved.items[0]);
+  write(file, JSON.stringify(saved));
+};
+// Every queue file in a folder, with its bytes.
+const folderBytes = folder => Object.fromEntries(readdirSync(folder).filter(name => name.endsWith(".json") && !name.startsWith("."))
+  .sort().map(name => [name, readFileSync(path.join(folder, name), "utf8")]));
+// The queue has moved over to item files (#5521): model 3, and its conversion finished.
+const assertItemFiles = queue => {
+  const model = readJSON(path.join(queue, "model.json"));
+  assert.deepEqual([model.model, model.itemFilesReady], [3, true]);
+};
+const itemFilesReady = queue => {
+  const model = readIf(path.join(queue, "model.json"));
+  return model?.model === 3 && model.itemFilesReady === true;
+};
 // Every item file belongs to a queue whose owner file is there.
 const ownerless = (queues) => {
   const names = readdirSync(queues).filter(name => name.endsWith(".json"));
@@ -105,15 +140,14 @@ test("an idle Work Queue parks until a durable edit needs numbering", { timeout:
   const stamp = {at: Date.now(), by: {name: "Fixture"}};
   const row = {id: "wqi_" + "A".repeat(20), owner: "usr_you", title: "A durable external edit",
     status: "todo", priority: "normal", order: 1, created: stamp, updated: stamp};
-  const file = path.join(home, "run", "work-queue", "queues", "usr_you.json");
-  write(file, JSON.stringify({formatVersion: 1, owner: "usr_you", items: [row]}));
-  await until(() => {
-    const kept = JSON.parse(readFileSync(file));
-    return Number.isInteger(kept.items[0].number);
-  }, "a durable queue change did not wake its numbering", 10000);
+  const queues = path.join(home, "run", "work-queue", "queues");
+  write(path.join(queues, "usr_you.json"), JSON.stringify({formatVersion: 1, owner: "usr_you", items: [row]}));
+  // (Numbering it writes it as the box keeps items now, in a file of its own: #5521.)
+  await until(() => Number.isInteger(missing(() => savedRows(queues, "usr_you"), [])[0]?.number),
+    "a durable queue change did not wake its numbering", 10000);
 });
 
-test("old categories become statuses and labels and the original bytes are kept", { timeout: 30000 }, () =>
+test("old categories become statuses and labels and the original item data is kept", { timeout: 30000 }, () =>
   withQueue(async (queue, start) => {
     const file = path.join(queue, "queues", "usr_you.json");
     const parked = "wqi_abcdefghijklmnopqrst";
@@ -136,13 +170,17 @@ test("old categories become statuses and labels and the original bytes are kept"
     assert.deepEqual(answer.json.labels, [{ id: "lbl_parked", name: "Parked", color: "graphite" }]);
     assert.equal(answer.json.counts.open, 2);
     assert.equal(answer.json.counts.labels.lbl_parked, 1);
-    assert.equal(readFileSync(path.join(queue, "before-statuses", "queues", "usr_you.json"), "utf8"), original);
-    const kept = JSON.parse(readFileSync(file, "utf8"));
-    assert.equal(kept.formatVersion, 1);
-    assert.deepEqual(kept.items[0].futureField, { keep: true });
-    assert.equal(kept.items[0].category, undefined);
+    // With no update on trial, the queue goes on to keep each item in a file of its own (#5521), and
+    // the copy of the bytes from before statuses, kept for an older release to go back to, is retired.
+    await until(() => itemFilesReady(queue) && !existsSync(path.join(queue, "before-statuses")),
+      "The queue did not move over to item files.", 20000);
+    const kept = savedRows(path.join(queue, "queues"), "usr_you");
+    const [before] = JSON.parse(original).items;
+    const migrated = kept.find(row => row.id === parked);
+    assert.deepEqual([migrated.title, migrated.number, migrated.futureField], [before.title, before.number, before.futureField]);
+    assert.equal(migrated.category, undefined);
+    assert.equal(kept.find(row => row.id === waiting).category, undefined);
     assert.equal(existsSync(path.join(queue, "categories.json")), false);
-    assert.equal(JSON.parse(readFileSync(path.join(queue, "model.json"), "utf8")).model, 2);
   }));
 
 for (const [name, relative, original, message] of [
@@ -269,7 +307,7 @@ test("a glance uses a saved GitHub closure while keeping the item's own status o
       assert.equal(answer.json.counts.open_total, 0);
       assert.equal(answer.json.counts.open_matching, 0);
     }
-    assert.equal(readFileSync(file, "utf8"), original);
+    keptAsWritten(path.dirname(file), "usr_you", original);
   }));
 
 test("an interrupted migration uses the original copy and keeps changes made since", { timeout: 30000 }, () =>
@@ -1062,9 +1100,14 @@ const missing = (read, gone) => {
 };
 const readIf = file => missing(() => readJSON(file), undefined);
 const jsonFiles = folder => missing(() => readdirSync(folder), []).filter(name => name.endsWith(".json"));
-/** Every item kept in a folder of queue files, each with the queue (file) it's in. */
-const queueRows = folder => jsonFiles(folder).flatMap(name =>
-  (readIf(path.join(folder, name))?.items ?? []).map(item => ({ ...item, queue: name.slice(0, -".json".length) })));
+/** Every item kept in a folder of queue files, each with the queue (owner) it's in. An owner file
+ * of format 1 holds its items; one of format 2 has them in item files beside it (#5521). */
+const queueRows = folder => jsonFiles(folder).flatMap(name => {
+  const [owner, item] = name.slice(0, -".json".length).split("~");
+  const header = readIf(path.join(folder, owner + ".json"));
+  if (item !== undefined && header?.formatVersion !== 2) return [];
+  return (readIf(path.join(folder, name))?.items ?? []).map(row => ({ ...row, queue: owner }));
+});
 const toMain = computer => jsonFiles(path.join(queueRoot(computer), "to-main"));
 
 /** Studio, the main, and Lab, joined to it; each has heard the other keeps the Work Queue on the
@@ -1467,7 +1510,10 @@ test("the main changing hands loses no confirmed Work Queue change, and the old 
     }, "The computers did not accept Lab as the main.", 20000, 100);
   }
   // Lab catches up, keeps the whole queue as its own, and takes writes.
-  await until(() => readIf(path.join(queueRoot(lab), "main.json"))?.ready === true,
+  // (Taking over is one journaled step that marks Lab the main and then retires its copy: it's
+  // done once its journal is gone.)
+  await until(() => readIf(path.join(queueRoot(lab), "main.json"))?.ready === true
+    && !existsSync(path.join(queueRoot(lab), "copy-transition.json")),
     "Lab did not take over the Work Queue.", 60000, 100);
   assert.equal(existsSync(path.join(queueRoot(lab), "copy")), false);
   assert.equal(queueRows(ownQueues(lab)).find(row => row.id === id)?.title, "Kept through the handover");
@@ -1514,9 +1560,10 @@ test("a waiting Work Queue change the main refuses is dropped and told to the co
   assert.equal(waiting.status, 200, waiting.text);
   assert.deepEqual([waiting.json.item.waitingFor, waiting.json.item.notes.at(-1)?.text], ["Studio", "Checked on Lab."]);
   // While Studio is off, its item goes.
-  const file = path.join(ownQueues(studio), "usr_you.json");
-  const saved = readJSON(file);
-  write(file, JSON.stringify({ ...saved, items: saved.items.filter(row => row.id !== id) }));
+  // (It's in a file of its own, #5521.)
+  assert.equal(savedItem(ownQueues(studio), "usr_you", id).id, id);
+  rmSync(itemFile(ownQueues(studio), "usr_you", id));
+  assert.equal(queueRows(ownQueues(studio)).some(row => row.id === id), false);
   await studio.start().ready();
   await until(() => toMain(lab).length === 0, "Lab never sent Studio the change that waited for it.", 90000, 250);
   const notice = await until(() => readIf(path.join(lab.home, "run", "notices", "told.json"))
@@ -1667,7 +1714,7 @@ test("a visible GitHub issue is read through gh and a signed-out host backs off"
   assert.equal(trace().length, 2);
   const after = JSON.parse(readFileSync(ledger, "utf8"));
   assert.ok(after.hosts["github.com"] > Date.now());
-  assert.equal(readFileSync(file, "utf8"), original);
+  keptAsWritten(path.dirname(file), "usr_you", original);
   assert.equal(existsSync(ledger + ".lock"), false);
 });
 
@@ -1850,11 +1897,12 @@ test("an expired deletion retains its fence and prunes the old item links", { ti
   if (boxBinary().typescript || setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "The resident did not acquire the setup lease.");
   const changed = await ask("PATCH", "kuvo/work-queue/items/" + live, { title: "Still here" }, app);
   assert.equal(changed.status, 200, changed.text);
-  const saved = JSON.parse(readFileSync(file, "utf8"));
-  assert.deepEqual(saved.items.map(item => item.id), [live]);
-  assert.equal(saved.items[0].relations, undefined);
-  for (const field of ["files", "labels", "links", "notes", "sessions"]) assert.deepEqual(saved.items[0][field], []);
-  assert.equal(saved.items[0].body, "");
+  const saved = savedRows(path.dirname(file), "usr_you");
+  assert.deepEqual(saved.map(item => item.id), [live]);
+  assert.equal(existsSync(itemFile(path.dirname(file), "usr_you", dead)), false);
+  assert.equal(saved[0].relations, undefined);
+  for (const field of ["files", "labels", "links", "notes", "sessions"]) assert.deepEqual(saved[0][field], []);
+  assert.equal(saved[0].body, "");
   assert.equal(existsSync(expiredFiles), false);
   const key = createHash("sha256").update(JSON.stringify([dead])).digest("base64url");
   const fence = path.join(queue, "..", "owned-data", "edit-deletions", key + ".json");
@@ -1874,7 +1922,7 @@ test("an expired deletion retains its fence and prunes the old item links", { ti
     assert.equal(recover.status, 409, recover.text);
     assert.equal(recover.json.status, "refresh");
   }
-  assert.equal(JSON.parse(readFileSync(file, "utf8")).items.some(item => item.id === dead), false);
+  assert.equal(savedRows(path.dirname(file), "usr_you").some(item => item.id === dead), false);
 });
 
 test("a session an agent starts is linked to the item it names before it sees its task, only from a real call", { timeout: 45000 }, async t => {
@@ -3338,7 +3386,7 @@ test("GitHub refuses an inaccessible issue without calling it missing and follow
   assert.match(gh.queries().at(-1), /p0: node\(id: "I_kw14"\)/);
   await view();
   assert.equal(gh.queries().length, initial + 2);
-  assert.equal(readFileSync(kept, "utf8"), original);
+  keptAsWritten(path.dirname(kept), "usr_you", original);
 });
 
 test("a one-shot queue read returns cached GitHub state while a refresh settles in the resident", { timeout: 45000 }, async t => {
@@ -3402,9 +3450,12 @@ test("a migrated queue never recreates removed labels, even if its model marker 
   const app = { "x-kuvo-from": "app" };
   assert.equal((await ask("POST", "kuvo/work-queue/labels", { remove: "Parked" }, app)).status, 200);
   assert.equal((await ask("PATCH", "kuvo/work-queue/items/1", { status: "waiting", priority: "high" }, app)).status, 200);
-  const saved = readFileSync(file, "utf8");
-  const backup = path.join(queue, "before-statuses", "queues", "usr_you.json");
-  assert.equal(readFileSync(backup, "utf8"), original);
+  // (Its items are in files of their own, #5521, and the copy from before statuses is retired.)
+  assertItemFiles(queue);
+  assert.equal(existsSync(path.join(queue, "before-statuses")), false);
+  const queues = path.join(queue, "queues");
+  assert.deepEqual(savedRows(queues, "usr_you").map(row => [row.id, row.title, row.number, row.category]), [[item.id, item.title, item.number, undefined]]);
+  const saved = folderBytes(queues);
   await resident.stop();
   resident = lab.start();
   ask = lab.connect(await resident.ready());
@@ -3412,6 +3463,9 @@ test("a migrated queue never recreates removed labels, even if its model marker 
   assert.deepEqual([seen.json.items[0].status, seen.json.items[0].priority, seen.json.items[0].labels], ["waiting", "high", []]);
   assert.ok(!seen.json.labels.some(label => label.id === "lbl_parked"));
   await resident.stop();
+  // The copy from before statuses is back, as when retiring it failed, so migrating again finds
+  // the old category's label in use: only the removal recorded in the library keeps it removed.
+  write(path.join(queue, "before-statuses", "queues", "usr_you.json"), original);
   rmSync(path.join(queue, "model.json"));
   resident = lab.start();
   ask = lab.connect(await resident.ready());
@@ -3419,9 +3473,9 @@ test("a migrated queue never recreates removed labels, even if its model marker 
   assert.equal(seen.status, 200, seen.text);
   assert.deepEqual([seen.json.items[0].status, seen.json.items[0].priority, seen.json.items[0].labels], ["waiting", "high", []]);
   assert.ok(!seen.json.labels.some(label => label.id === "lbl_parked"));
-  assert.equal(readFileSync(file, "utf8"), saved);
-  assert.equal(readFileSync(backup, "utf8"), original);
-  assert.equal(JSON.parse(readFileSync(path.join(queue, "model.json"), "utf8")).model, 2);
+  assert.deepEqual(folderBytes(queues), saved);
+  await until(() => itemFilesReady(queue) && !existsSync(path.join(queue, "before-statuses")),
+    "The queue did not settle back on its item files.", 20000);
 });
 
 test("legacy labels retain their order and ownership and a future format is not overwritten by edits", { timeout: 45000 }, async t => {
@@ -3506,8 +3560,8 @@ test("a busy status migration remains readable, refuses writes, and recovers wit
   assert.equal(readFileSync(corrupt, "utf8"), invalid);
   assert.equal(readFileSync(path.join(queue, "before-statuses", "queues", "ses_BadOwner.json"), "utf8"), invalid);
   if (!boxBinary().typescript) {
-    // The owner is repaired explicitly before another mutation; the migration
-    // backup still keeps the exact corrupt bytes.
+    // The owner is repaired explicitly before another mutation; until then the
+    // migration backup keeps the exact corrupt bytes.
     write(corrupt, JSON.stringify({ owner: "ses_BadOwner", items: [] }));
   }
   const changed = await until(async () => {
@@ -3515,12 +3569,17 @@ test("a busy status migration remains readable, refuses writes, and recovers wit
     return answer.status === 200 && answer.json.item;
   }, "The stale migration did not recover.", 20000);
   assert.equal(changed.status, "done");
-  assert.equal(JSON.parse(readFileSync(path.join(queue, "model.json"), "utf8")).model, 2);
-  const lockStillPresent = existsSync(lock);
+  // (The edit moves the queue over to item files, #5521, which retires the migration backup.)
+  assertItemFiles(queue);
+  // (The resident's own upkeep may still hold it a moment, waiting on the edit's writer lock.)
+  const lockStillPresent = await until(() => !existsSync(lock), "", 15000).then(() => false, () => true);
   assert.equal(lockStillPresent, false, lockStillPresent ? "Migration lock after a successful edit: " + JSON.stringify({
     files: readdirSync(queue), model: readFileSync(path.join(queue, "model.json"), "utf8"), item: changed,
   }) : undefined);
-  assert.equal(readFileSync(path.join(queue, "before-statuses", "queues", "usr_you.json"), "utf8"), original);
+  assert.equal(existsSync(path.join(queue, "before-statuses")), false);
+  const [before] = JSON.parse(original).items;
+  assert.deepEqual(savedRows(path.join(queue, "queues"), "usr_you").map(row => [row.id, row.number, row.title, row.status, row.category]),
+    [[before.id, before.number, before.title, "done", undefined]]);
 });
 
 test("a local handoff interrupted between owner files is reconciled on the next edit", { timeout: 45000 }, async t => {
@@ -3546,10 +3605,10 @@ test("a local handoff interrupted between owner files is reconciled on the next 
   const app = { "x-kuvo-from": "app" };
   const another = await ask("POST", "kuvo/work-queue/items", { owner: older, operation: "recover-local-handoff", title: "Another" }, app);
   assert.equal(another.status, 200, another.text);
-  assert.ok(!JSON.parse(readFileSync(first, "utf8")).items.some(row => row.id === id));
+  assert.ok(!savedRows(path.dirname(first), older).some(row => row.id === id));
   const edited = await ask("PATCH", "kuvo/work-queue/items/" + id, { priority: "high" }, app);
   assert.equal(edited.status, 200, edited.text);
-  const kept = JSON.parse(readFileSync(second, "utf8")).items.find(row => row.id === id);
+  const kept = savedRows(path.dirname(second), newer).find(row => row.id === id);
   assert.deepEqual(kept.estimate, item.estimate);
   assert.deepEqual(kept.notes[0].by, item.notes[0].by);
   assert.equal(kept.body, item.body);
@@ -3585,14 +3644,14 @@ test("an unreadable queue owner keeps its bytes and cannot become an empty queue
     const retry = await ask("POST", route, { owner, operation: "after-corruption", title: "New" }, app);
     assert.equal(retry.status, 400, retry.text);
     assert.equal(readFileSync(file, "utf8"), broken);
-    assert.equal(existsSync(path.join(queue, "queues", "aside")), false);
+    assert.equal(existsSync(path.join(queue, "aside")), false);
     assert.notEqual((await ask("GET", "kuvo/work-queue?owner=all&glance=1")).status, 200);
     write(file, original);
   }
   const retry = await ask("POST", route, { owner, operation: "after-corruption", title: "New" }, app);
   assert.equal(retry.status, 200, retry.text);
   if (!boxBinary().typescript) {
-    assert.deepEqual(readJSON(file).items.map(row => row.title).sort(), ["New", "Precious"]);
+    assert.deepEqual(savedRows(path.dirname(file), owner).map(row => row.title).sort(), ["New", "Precious"]);
   }
 });
 
@@ -3752,7 +3811,7 @@ test("queue history folds only consecutive reorders by the same author and prese
   assert.deepEqual(await history(1), after);
   await update({ item: 2, note: "From a queue without history" });
   assert.deepEqual(await history(2), []);
-  assert.ok(!JSON.parse(readFileSync(file, "utf8")).items.find(row => row.id === id(2)).events);
+  assert.ok(!savedRows(path.dirname(file), owner).find(row => row.id === id(2)).events);
   await patch(2, { status: "backlog" });
   assert.deepEqual((await history(2)).map(event => event.kind), ["moved"]);
   assert.equal((await detail(4)).events.length, 50);
@@ -3790,9 +3849,7 @@ test("work starts again after reopening and its history never folds across notes
   await update({ working: true });
   assert.deepEqual((await detail()).events.map(event => event.kind), ["moved", "started", "stopped", "started"]);
   await update({ working: false });
-  const disk = JSON.parse(readFileSync(file, "utf8"));
-  disk.items[0].events.at(-1).at += 3600000;
-  write(file, JSON.stringify(disk));
+  editItem(path.dirname(file), owner, id, item => { item.events.at(-1).at += 3600000; });
   await update({ working: true });
   assert.deepEqual((await detail()).events.slice(-3).map(event => event.kind), ["started", "stopped", "started"]);
   await update({ status: "done" });
@@ -3895,7 +3952,7 @@ test("a signed label removal while a member is offline strips live and deleted r
   }, "The new signed library did not reach the returning member.", 45000);
   assert.deepEqual(library, [changed.label, again.label]);
   const file = path.join(lab.home, "run", "work-queue", "queues", "usr_you.json");
-  await until(() => JSON.parse(readFileSync(file, "utf8")).items.every(row => !row.labels.includes(defect.id)),
+  await until(() => savedRows(path.dirname(file), "usr_you").every(row => !row.labels.includes(defect.id)),
     "The retired label was not stripped from the saved rows.", 30000);
   assert.deepEqual((await member("GET", items + "/" + live)).json.item.labels, [mine.id]);
   const restored = await member("POST", items + "/" + removed + "/restore", {}, app);
@@ -4001,10 +4058,10 @@ test("unknown queue owners are left untouched even when they hold newer copies o
   assert.deepEqual(listed.json.items.map(item => item.title), ["Ours"]);
   const changed = await ask("PATCH", "kuvo/work-queue/items/" + row.id, { title: "Still ours" }, { "x-kuvo-from": "app" });
   assert.equal(changed.status, 200, changed.text);
-  assert.equal(JSON.parse(readFileSync(ours)).items[0].title, "Still ours");
+  assert.deepEqual(savedRows(path.dirname(ours), "usr_you").map(item => item.title), ["Still ours"]);
   assert.equal(readFileSync(theirs, "utf8"), copy);
   assert.equal(readFileSync(odd, "utf8"), unknown);
-  assert.equal(existsSync(path.join(root, "queues", "aside")), false);
+  assert.equal(existsSync(path.join(root, "aside")), false);
 });
 
 test("restoring a deleted item with a future status returns it to Todo and records the change", { timeout: 45000 }, async t => {
@@ -4252,7 +4309,9 @@ test("the first item on a new computer creates no migration copy and defaults to
   }, "The first item did not receive a number.", 30000);
   assert.equal(saved.number, 1);
   assert.equal(existsSync(path.join(queue, "before-statuses")), false);
-  assert.equal(JSON.parse(readFileSync(path.join(queue, "model.json"))).model, 2);
+  // (A new queue keeps each item in a file of its own from the start, #5521.)
+  assertItemFiles(queue);
+  assert.equal(savedItem(path.join(queue, "queues"), "usr_you", added.json.item.id).number, 1);
 });
 
 test("before and after reorders change only the named status or position", { timeout: 45000 }, async t => {
@@ -4305,12 +4364,12 @@ test("a temporarily unreadable owner file remains in place without losing its wo
     const refused = await ask("POST", "kuvo/work-queue/items", { operation: "temporarily-unreadable", title: "New" }, { "x-kuvo-from": "app" });
     assert.notEqual(refused.status, 200, refused.text);
     assert.match(refused.json.message, /can't be read just now, so nothing was changed: try again/);
-    assert.equal(existsSync(path.join(root, "queues", "aside")), false);
+    assert.equal(existsSync(path.join(root, "aside")), false);
     assert.equal(existsSync(file), true);
   } finally {
     chmodSync(file, 0o600);
   }
-  assert.equal(readFileSync(file, "utf8"), original);
+  keptAsWritten(path.dirname(file), "usr_you", original);
   assert.deepEqual((await ask("GET", "kuvo/work-queue?owner=all&glance=1")).json.items.map(item => item.title), ["Precious"]);
 });
 
@@ -4394,7 +4453,7 @@ test("an outside source never spends a number granted to a waiting import", { ti
   }, "The member did not settle its claimed numbers.", 45000);
   assert.equal(settled.find(row => row.id === imported.id).number, 41);
   assert.equal(settled.find(row => row.id === issue.id).number, undefined);
-  assert.equal(JSON.parse(readFileSync(file)).items.find(row => row.id === issue.id).number, undefined);
+  assert.equal(savedRows(path.dirname(file), "usr_you").find(row => row.id === issue.id).number, undefined);
 });
 
 test("an uninstalled GitHub CLI explains how to add it and does not create a queue item", { timeout: 45000 }, async t => {
@@ -4750,7 +4809,13 @@ test("a provisional label preview restores the saved definitions of 344 items on
   assert.equal(before.json.items.length, items.length);
   assert.deepEqual(before.json.labels, []);
   assert.ok(before.json.items.every(row => !row.labels.length));
-  const saved = readFileSync(file, "utf8");
+  // (Studio's writer first moves the queue over to a file per item, #5521, once: what follows
+  // leaves every one of those files as it was.)
+  await until(() => itemFilesReady(root), "Studio's queue did not move over to item files.", 30000);
+  const savedNow = () => folderBytes(path.dirname(file));
+  const saved = savedNow();
+  assert.equal(Object.keys(saved).length, items.length + 1);
+  assert.deepEqual(byId(savedRows(path.dirname(file), "usr_you")), byId(items));
   const paths = [studio,lab].map(box => path.join(box.home,"restore-labels.json"));
   for (const input of paths) write(input,JSON.stringify({labels:library,removed:[]}));
   await until(() => {
@@ -4766,30 +4831,32 @@ test("a provisional label preview restores the saved definitions of 344 items on
   assert.match(preview.text,/The shared label library is syncing/);
   assert.match(preview.text,/Dry run: would restore 10, already present 0, conflicts 0\./);
   assert.deepEqual((await ask("GET","kuvo/work-queue/labels")).json.labels,[]);
-  assert.equal(readFileSync(file,"utf8"),saved);
+  assert.deepEqual(savedNow(),saved);
   const applied = await command(lab,1);
   assert.equal(applied.code,0,applied.log);
   assert.match(applied.text,/Restored 10, already present 0, conflicts 0\./);
-  for (const call of [ask,far]) {
-    const view=await until(async () => { const result=await call("GET",route); return result.json?.labels?.length === 10 && result.json.items.length === items.length && result.json; }, "Recovered labels did not arrive.",30000);
+  for (const [name,call] of [["Studio",ask],["Lab",far]]) {
+    let last;
+    const view=await until(async () => { const result=await call("GET",route); last=result; return result.json?.labels?.length === 10 && result.json.items.length === items.length && result.json; },
+      () => `Recovered labels did not arrive on ${name}: ${last?.status} ${last?.json?.labels?.length} labels, ${last?.json?.items?.length} items. ${last?.text?.slice(0, 300)}`,30000);
     assert.deepEqual(view.labels,library);
     const byId=new Map(view.items.map(item=>[item.id,item.labels]));
     for (const item of items) assert.deepEqual(byId.get(item.id),item.labels);
   }
-  assert.equal(readFileSync(file,"utf8"),saved);
+  assert.deepEqual(savedNow(),saved);
   const repeated=await command(studio,0);
   assert.equal(repeated.code,0,repeated.log);
   assert.match(repeated.text,/Restored 0, already present 10, conflicts 0\./);
   // The formerly provisional preview must honour a subsequently accepted removal.
   const dropped = await ask("POST","kuvo/work-queue/labels",{remove:library[0].id},{"x-kuvo-from":"app"});
   assert.equal(dropped.status,200,dropped.text);
-  const accepted = readFileSync(file,"utf8");
+  const accepted = savedNow();
   const refused = await command(studio,0,"--dry-run");
   assert.equal(refused.code,0,refused.log);
   assert.doesNotMatch(refused.text,/The shared label library is syncing/);
   assert.match(refused.text,/Dry run: would restore 0, already present 9, conflicts 1\./);
   assert.match(refused.text,/This label was removed\. Use --force to restore it\./);
-  assert.equal(readFileSync(file,"utf8"),accepted);
+  assert.deepEqual(savedNow(),accepted);
   assert.deepEqual((await ask("GET","kuvo/work-queue/labels")).json.labels,library.slice(1));
 });
 
@@ -4948,8 +5015,8 @@ test("a newer number ledger written while the resident runs prevents a new alloc
   assert.notEqual(refused.status,200,refused.text);
   assert.match(refused.json.message,/Work Queue number ledger format version 2/);
   assert.equal(readFileSync(file,"utf8"),future);
-  const saved=JSON.parse(readFileSync(path.join(studio.home,"run","work-queue","queues","usr_you.json"),"utf8"));
-  assert.deepEqual(saved.items.map(row=>row.title),["Kept"]);
+  const saved=savedRows(path.join(studio.home,"run","work-queue","queues"),"usr_you");
+  assert.deepEqual(saved.map(row=>row.title),["Kept"]);
 });
 
 test("the one-shot route delivers a verified queue tool and replays its accepted operation", { timeout: 45000 }, async t => {
@@ -5019,7 +5086,7 @@ test("an outside author's identity and notes survive an attributed agent edit", 
   const ask=studio.connect(await studio.start().ready());
   const tool=async(name,args)=>{await studio.agents.holdTurn(worker.id, { name, args });const reply=await ask("POST","kuvo/work-queue/tools",{name,arguments:args,session:worker.id});assert.equal(reply.status,200,reply.text);assert.equal(reply.json.isError,false,reply.text);return reply.json.text;};
   await tool("queue_update",{item:1,note:"Picked up"});
-  const saved=JSON.parse(readFileSync(file)).items[0];
+  const [saved]=savedRows(path.dirname(file),worker.id);
   assert.deepEqual(saved.created.by,outside);
   assert.deepEqual(saved.notes.map(note=>[note.by,note.text]),[[outside,"Reopened upstream"],[{session:worker.id,name:worker.title},"Picked up"]]);
   const shown=await tool("queue_show",{item:1});
@@ -5038,13 +5105,13 @@ test("a saved mention index survives unrelated edits, and a soft-deleted manual 
   const ask=studio.connect(await studio.start().ready()),app={"x-kuvo-from":"app"}, route="kuvo/work-queue/items/";
   const patch=async(id,fields)=>{const reply=await ask("PATCH",route+id,fields,app);assert.equal(reply.status,200,reply.text);return reply.json;};
   const detail=async id=>{const reply=await ask("GET",route+id);assert.equal(reply.status,200,reply.text);return reply.json.item;};
-  const rows=()=>JSON.parse(readFileSync(file)).items;
+  const rows=()=>savedRows(path.dirname(file),"usr_you");
   await patch(source,{body:"See #749211"});
   const index=rows().find(row=>row.id===source).mentionIndex;
   assert.deepEqual(index.targets,[target]);
   await patch(unrelated,{priority:"high"});
   assert.deepEqual(rows().find(row=>row.id===source).mentionIndex,index);
-  const old=JSON.parse(readFileSync(file)); delete old.items.find(row=>row.id===source).mentionIndex;write(file,JSON.stringify(old));
+  editItem(path.dirname(file),"usr_you",source,row=>{delete row.mentionIndex;});
   assert.deepEqual((await detail(source)).bodyMentions.map(range=>range.item),[target]);
   await patch(unrelated,{priority:"low"});
   assert.deepEqual(rows().find(row=>row.id===source).mentionIndex,index);
@@ -5055,7 +5122,7 @@ test("a saved mention index survives unrelated edits, and a soft-deleted manual 
   const restored=await ask("POST",route+source+"/restore",{},app);assert.equal(restored.status,200,restored.text);
   assert.ok((await detail(target)).itemRelations.some(link=>link.id===source&&link.kind==="blocked-by"));
   const removed=await ask("DELETE",route+target,undefined,app);assert.equal(removed.status,200,removed.text);
-  const aged=JSON.parse(readFileSync(file));aged.items.find(row=>row.id===target).removed.at=Date.now()-31*86400000;write(file,JSON.stringify(aged));
+  editItem(path.dirname(file),"usr_you",target,row=>{row.removed.at=Date.now()-31*86400000;});
   await patch(unrelated,{priority:"normal"});
   assert.equal(rows().find(row=>row.id===source).relations,undefined);
   assert.equal(rows().some(row=>row.id===target),false);
@@ -5139,11 +5206,13 @@ test("migration preserves every old category's status, labels, order and origina
   const answer = await ask("GET", "kuvo/work-queue?owner=all&glance=1");
   assert.equal(answer.status,200,answer.text);
   const expected = {1:["todo",[],1],2:["backlog",[],0],3:["backlog",["lbl_parked"],2],4:["done",[],0],5:["todo",["cat_tests-tooling"],2],6:["needs-you",[],0],7:["backlog",["cat_edge-cases"],1],8:["todo",[],0]};
-  const saved = ['ses_a','ses_b'].flatMap(owner=>JSON.parse(readFileSync(path.join(root,`queues/${owner}.json`),"utf8")).items);
+  // (The resident's writer goes on to keep each item in a file of its own, #5521, and retires the
+  // copy from before statuses, kept for an older release to go back to.)
+  await until(()=>itemFilesReady(root) && !existsSync(path.join(root,"before-statuses")),"The queue did not move over to item files.",20000);
+  const saved = ['ses_a','ses_b'].flatMap(owner=>savedRows(path.join(root,"queues"),owner));
   assert.deepEqual(Object.fromEntries(saved.map(item=>[item.number,[item.status,item.labels,item.order]])),expected);
   assert.deepEqual(answer.json.labels.map(label=>label.name),["Tests & tooling","Edge cases","Parked"]);
   for(const item of saved)assert.deepEqual([item.title,item.body,item.notes[0].text,item.links[0].url],[`Item ${item.number}`,`Body ${item.number}`,`Note ${item.number}`,`https://example.test/${item.number}`]);
-  for(const [relative,bytes] of original)assert.equal(readFileSync(path.join(root,"before-statuses",relative),"utf8"),bytes);
   assert.equal(existsSync(path.join(root,"categories.json")),false);
 });
 
@@ -5165,12 +5234,10 @@ test("saved oversized passage hunks refine after an upgrade, including insertion
     const changed=variant==="ends"?ends.join(" "):first.join(" ")+" Zulu Beta";
     const edit=await ask("PATCH",route+id,{body:changed},app);assert.equal(edit.status,200,edit.text);
     // Model a saved queue from an earlier resident whose diff did not split a large replacement.
-    const stored=JSON.parse(readFileSync(file));const row=stored.items.find(item=>item.id===id);
     const layout=variant==="ends"?[{start:0,end:1201,text:changed.split(/( )/)}]:[
       {start:0,end:1201,text:(first.join(" ")+" Zulu").split(/( )/)},
       {start:1201,end:1201,text:[" ","Beta"],pieces:[{text:" Beta",operation:"beta"}]}];
-    row.offlineEdits.versions.at(-1).passages={base:original.revision,fields:{body:layout}};
-    write(file,JSON.stringify(stored));
+    editItem(path.dirname(file),"usr_you",id,row=>{row.offlineEdits.versions.at(-1).passages={base:original.revision,fields:{body:layout}};});
     const draft=variant==="ends"?words.with(300,"middle").join(" "):base+" Alpha";
     const result=await submit(id,{operation:"legacy-merge-"+variant,baseRevision:original.revision,fields:{body:draft}});
     assert.equal(result.status,"committed");assert.deepEqual(result.choices,[]);
@@ -5760,9 +5827,11 @@ test("a malformed item in an otherwise readable owner document is not forgotten"
   const items = "kuvo/work-queue/items";
   const original = await ask("POST", items, {operation: "before-malformed-row", title: "Confirmed work"}, app);
   assert.equal(original.status, 200, original.text);
-  const file = path.join(ownQueues(lab), "usr_you.json");
+  // (The item is in a file of its own beside its owner file, #5521.)
+  const file = itemFile(ownQueues(lab), "usr_you", original.json.item.id);
   const kept = readFileSync(file);
   const document = JSON.parse(kept);
+  assert.equal(document.items.length, 1);
   delete document.items[0].title;
   const malformed = JSON.stringify(document);
   write(file, malformed);
@@ -5791,18 +5860,23 @@ test("a label removal refuses an unreadable owner before changing any of the oth
   }
   const firstFile = path.join(ownQueues(lab), first + ".json");
   const lastFile = path.join(ownQueues(lab), last + ".json");
+  // (Each owner's item is in a file of its own beside its owner file, #5521.)
+  const [firstItem] = savedRows(ownQueues(lab), first);
+  const firstItemFile = itemFile(ownQueues(lab), first, firstItem.id);
   const beforeFirst = readFileSync(firstFile, "utf8");
+  const beforeFirstItem = readFileSync(firstItemFile, "utf8");
   const beforeLast = readFileSync(lastFile, "utf8");
   const corrupt = '{"owner":"' + last + '","items":';
   write(lastFile, corrupt);
   const attempt = await ask("POST", labels, {remove: id}, app);
   assert.notEqual(attempt.status, 200, attempt.text);
   assert.equal(readFileSync(firstFile, "utf8"), beforeFirst);
+  assert.equal(readFileSync(firstItemFile, "utf8"), beforeFirstItem);
   assert.equal(readFileSync(lastFile, "utf8"), corrupt);
   assert.ok((await ask("GET", labels)).json.labels.some(label => label.id === id));
   write(lastFile, beforeLast);
   const retry = await ask("POST", labels, {remove: id}, app);
   assert.equal(retry.status, 200, retry.text);
-  assert.deepEqual(readJSON(firstFile).items[0].labels, []);
-  assert.deepEqual(readJSON(lastFile).items[0].labels, []);
+  assert.deepEqual(savedRows(ownQueues(lab), first).map(row => row.labels), [[]]);
+  assert.deepEqual(savedRows(ownQueues(lab), last).map(row => row.labels), [[]]);
 });
