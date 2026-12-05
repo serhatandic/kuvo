@@ -10,7 +10,9 @@ pub mod session_unread;
 pub mod sign_in_return;
 pub mod version;
 
-pub use check::{AnswerError, Route, ShapeError, check_answer, check_shape, route};
+pub use check::{
+    AnswerError, Route, ShapeError, check_answer, check_shape, conform_answer, conform_shape, route,
+};
 pub use routes::Refusal;
 
 include!(concat!(env!("OUT_DIR"), "/features.rs"));
