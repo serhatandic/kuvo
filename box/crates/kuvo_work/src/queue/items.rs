@@ -286,6 +286,9 @@ impl Drop for Runtime {
 #[derive(Default)]
 struct Exchange {
     label_revision: Option<(String, u64)>,
+    /// A label removed on this computer (without a setup) couldn't be taken off its items yet:
+    /// logged once until it can.
+    labels_unsettled: bool,
     returned_computers: std::collections::BTreeMap<String, String>,
     settled_migration: bool,
     offline: std::collections::HashMap<String, i64>,
@@ -486,6 +489,23 @@ impl Writer {
             }
         }
         exchange.recover_after = None;
+        if self.setup.queue_setup().is_none() {
+            // A label removed here and cut short (by a restart, or a busy queue) is taken off the
+            // items it was left on. Nothing else waits on it: a failure is logged once, and tried
+            // again in a few seconds.
+            let store = self.store.clone();
+            let settled = tokio::task::spawn_blocking(move || labels::settle_local(&store))
+                .await
+                .map_err(io::Error::other)?;
+            match settled {
+                Ok(()) => exchange.labels_unsettled = false,
+                Err(error) if !exchange.labels_unsettled => {
+                    exchange.labels_unsettled = true;
+                    eprintln!("Work Queue: a removed label couldn't be taken off its items yet ({error}).");
+                }
+                Err(_) => {}
+            }
+        }
         if let Some(setup) = self.setup.queue_setup()
             && let Some(accepted) = setup.labels
         {
@@ -539,6 +559,10 @@ impl Writer {
         }
         let now = Timestamp::now().as_millisecond();
         let mut next = None;
+        if exchange.labels_unsettled {
+            // (Nothing else may wake the queue: the removed label is tried again shortly.)
+            earlier(&mut next, now.saturating_add(5_000));
+        }
         if !exchange.settled_migration {
             exchange.settled_migration = self.settle_migration(now).await?;
             if !exchange.settled_migration {

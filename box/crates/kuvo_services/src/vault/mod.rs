@@ -93,6 +93,33 @@ impl std::error::Error for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// A kill point for the crash scenarios: the step a test names fails once, as
+/// if the box died there, and the scenario reopens the vault from disk.
+#[cfg(not(test))]
+#[inline(always)]
+pub(crate) fn cut(_: &'static str) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static CUT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn cut(step: &'static str) -> Result<()> {
+    if CUT.with(|cut| cut.get() == Some(step)) {
+        CUT.with(|cut| cut.set(None));
+        return Err(Error::refused(503, format!("killed at {step}")));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn cut_at(step: Option<&'static str>) {
+    CUT.with(|cut| cut.set(step));
+}
+
 pub(crate) fn check_id(id: &str) -> Result<()> {
     if id.strip_prefix("v_").is_some_and(|suffix| {
         suffix.len() == 10
