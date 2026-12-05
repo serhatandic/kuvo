@@ -2201,7 +2201,8 @@ fn step_row(id: SharedString, icon: IconName, label: SharedString, target: Optio
 /// What a tool step did, in words: its icon, what it did (or does, while it runs), and to what.
 pub fn tool_label(name: &str, state: &Value, busy: bool) -> (IconName, SharedString, Option<SharedString>) {
     let input = state.get("input").cloned().unwrap_or(Value::Null);
-    let text = |field: &str| input.get(field).and_then(Value::as_str).map(str::to_owned);
+    // (An empty one is none: a step names nothing rather than “”.)
+    let text = |field: &str| input.get(field).and_then(Value::as_str).filter(|text| !text.trim().is_empty()).map(str::to_owned);
     let file = || text("filePath").or_else(|| text("path")).map(|path| short_path(&path));
     let (icon, done, doing, target) = match name {
         "shell" => (IconName::Terminal, "Ran", "Running", text("command").map(|command| first_line(&command))),
@@ -2211,7 +2212,11 @@ pub fn tool_label(name: &str, state: &Value, busy: bool) -> (IconName, SharedStr
         "grep" => (IconName::Search, "Searched for", "Searching for", text("pattern")),
         "glob" | "list" | "ls" => (IconName::Folder, "Listed", "Listing", text("pattern").or_else(|| text("path"))),
         "webfetch" => (IconName::Globe, "Read", "Reading", text("url")),
-        "websearch" => (IconName::Globe, "Searched the web for", "Searching the web for", text("query")),
+        // (Its query can come only as it ends, as Codex's does: until then, just "Searching the web".)
+        "websearch" => match text("query") {
+            Some(query) => (IconName::Globe, "Searched the web for", "Searching the web for", Some(query)),
+            None => (IconName::Globe, "Searched the web", "Searching the web", None),
+        },
         "task" | "subagent" => (IconName::Bot, "Asked a subagent", "Asking a subagent", text("description")),
         "execute" => (IconName::Terminal, "Ran code", "Running code", None),
         "skill" => (IconName::Sparkle, "Used the skill", "Using the skill", text("name")),
@@ -2450,6 +2455,13 @@ mod tests {
         assert_eq!((label.as_ref(), target.as_deref()), ("Read", Some("signup/Form.tsx")));
         let (_, label, target) = tool_label("shell", &json!({ "status": "running", "input": { "command": "npm test\nnpm run lint" } }), true);
         assert_eq!((label.as_ref(), target.as_deref()), ("Running", Some("npm test …")));
+        // #695: a web search whose query isn't told yet (an empty one, or none) never reads “”.
+        for input in [json!({ "query": "" }), json!({})] {
+            let (_, label, target) = tool_label("websearch", &json!({ "status": "running", "input": input }), true);
+            assert_eq!((label.as_ref(), target.as_deref()), ("Searching the web", None));
+        }
+        let (_, label, target) = tool_label("websearch", &json!({ "status": "completed", "input": { "query": "rust 2026 edition" } }), false);
+        assert_eq!((label.as_ref(), target.as_deref()), ("Searched the web for", Some("rust 2026 edition")));
     }
 
     /// Every client's sample steps (`protocol/vectors/tool-steps.json`, PROTOCOL.md's "Tool
