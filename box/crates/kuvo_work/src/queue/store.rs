@@ -1,4 +1,4 @@
-use super::{migration, status};
+use super::{copies::files::{Folder, Pending}, migration, status};
 use kuvo_store::{
     files,
     format::{self, Fields, ObjectFormat},
@@ -6,7 +6,7 @@ use kuvo_store::{
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -61,6 +61,58 @@ pub(super) struct Store {
     copied: Arc<Mutex<Option<Parsed>>>,
     /// A read crossing an authority rename must not mix the two snapshots.
     transition_epoch: Arc<std::sync::atomic::AtomicU64>,
+    /// The pending transition's journal as last read, with the journals written or taken away in
+    /// this process and its file's stamp then (`stable_read`).
+    journal: Arc<Mutex<Option<(u64, files::FileStamp, Arc<PendingRead>)>>>,
+}
+
+/// A pending journal as reads take it: what it makes of the queue, and each folder's items read
+/// under it, once. (Nothing else writes the files it leaves alone while it's pending: every queue
+/// writer holds the queue's lock and finishes a pending journal before it writes.)
+pub(super) struct PendingRead {
+    pending: Pending,
+    own: std::sync::OnceLock<Arc<Vec<Item>>>,
+    copy: std::sync::OnceLock<Arc<Vec<Item>>>,
+}
+
+impl PendingRead {
+    /// A folder's items under this journal, read the first time they're asked for.
+    fn folder(
+        once: &std::sync::OnceLock<Arc<Vec<Item>>>,
+        read: impl FnOnce() -> Result<Arc<Vec<Item>>, Error>,
+    ) -> Result<Arc<Vec<Item>>, Error> {
+        if let Some(items) = once.get() {
+            return Ok(items.clone());
+        }
+        let items = read()?;
+        Ok(once.get_or_init(|| items).clone())
+    }
+}
+
+/// A transition's journal is written and taken away only between this process's reads: a read
+/// then sees one journal, or none, from its start to its end, however fast transitions follow
+/// one another (#5567: an ordinary change copied while another was read refused the read).
+static JOURNAL_TURN: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// The journals written or taken away in this process: with a journal's file stamp, which
+/// journal a read took (a stamp alone can repeat, in an inode just freed within one clock tick).
+static JOURNALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Held while a transition's journal is written or taken away.
+pub(super) fn journal_turn() -> std::sync::RwLockWriteGuard<'static, ()> {
+    let turn = JOURNAL_TURN.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    JOURNALS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    turn
+}
+
+/// A transition's journal, for a read.
+enum Journal {
+    /// None pending.
+    Clear,
+    /// One pending, and what it makes of the queue (which journal, to see it's still the one).
+    Pending((u64, files::FileStamp), Arc<PendingRead>),
+    /// One being replaced, or that can't be read: wait for it.
+    Unsettled,
 }
 
 pub(super) struct TransitionGuard<'a>(&'a std::sync::atomic::AtomicU64);
@@ -84,7 +136,13 @@ impl Store {
     }
 
     pub fn at(root: PathBuf) -> Self {
-        Self { root, parsed: Arc::default(), copied: Arc::default(), transition_epoch: Arc::default() }
+        Self {
+            root,
+            parsed: Arc::default(),
+            copied: Arc::default(),
+            transition_epoch: Arc::default(),
+            journal: Arc::default(),
+        }
     }
 
     /// The items this computer keeps itself, as saved: on the main (or a computer alone), the whole
@@ -96,10 +154,12 @@ impl Store {
     /// `kept`, shared: for reading only, without a copy of each. Read again only after a queue
     /// file changed.
     pub(crate) fn shared_items(&self) -> Result<Arc<Vec<Item>>, Error> {
-        self.stable_read(|| self.read_shared_items())
+        self.migrate_for_read()?;
+        self.stable_read(|pending| self.read_shared_items(pending))
     }
 
-    fn read_shared_items(&self) -> Result<Arc<Vec<Item>>, Error> {
+    /// (Before a read, not during one: it may wait for the queue's lock.)
+    fn migrate_for_read(&self) -> Result<(), Error> {
         match migration::migrate(&self.root) {
             Err(error @ Error::Format(format::Error::Unsupported { .. })) => return Err(error),
             Err(error) => eprintln!(
@@ -107,29 +167,51 @@ impl Store {
             ),
             Ok(()) => {}
         }
+        Ok(())
+    }
+
+    fn read_shared_items(&self, pending: Option<&PendingRead>) -> Result<Arc<Vec<Item>>, Error> {
+        let view = pending.and_then(|read| Some((read, read.pending.own.as_ref()?)));
         // (A computer whose own items went to the main keeps their files where they were, set
         // aside: read no more here, and found as they were by an older version.)
-        if super::items::moved_path(self).exists() {
+        // (A main taking over reads its whole queue from the journal, its moved one included.)
+        if !matches!(view, Some((_, Folder::Exactly(_)))) && super::items::moved_path(self).exists() {
             return Ok(Arc::new(Vec::new()));
         }
-        Self::parse_folder(&self.root.join("queues"), &self.parsed, false)
+        let queues = self.root.join("queues");
+        match view {
+            Some((read, view)) => PendingRead::folder(&read.own, || Self::parse_folder(&queues, &self.parsed, false, Some(view))),
+            None => Self::parse_folder(&queues, &self.parsed, false, None),
+        }
     }
 
     /// The read copy of the main computer's items (`copies`), each marked `on_main`: none on the
     /// main itself, or where there's no main that keeps the queue.
     pub(crate) fn copy_items(&self) -> Result<Arc<Vec<Item>>, Error> {
-        self.stable_read(|| self.read_copy_items())
+        self.stable_read(|pending| self.read_copy_items(pending))
     }
 
-    fn read_copy_items(&self) -> Result<Arc<Vec<Item>>, Error> {
-        let copy = Self::parse_folder(&super::copies::files::copy_queues(self), &self.copied, true)?;
+    fn read_copy_items(&self, read: Option<&PendingRead>) -> Result<Arc<Vec<Item>>, Error> {
+        let queues = super::copies::files::copy_queues(self);
+        let copy = match read.and_then(|read| Some((read, read.pending.copy.as_ref()?))) {
+            Some((read, view)) => PendingRead::folder(&read.copy, || Self::parse_folder(&queues, &self.copied, true, Some(view)))?,
+            None => Self::parse_folder(&queues, &self.copied, true, None)?,
+        };
+        let pending = read.map(|read| &read.pending);
         match std::fs::symlink_metadata(self.root.join("copy-merges")) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(copy),
             Err(error) => return Err(error.into()),
             Ok(_) => {}
         }
-        let Some(mark) = super::copies::files::checked_mark(self)? else { return Ok(copy) };
-        let pending = super::copies::files::pending_merges(self, &mark.setup)?;
+        // (What the journal leaves: its mark, and an earlier main's rows the main took out gone.)
+        let mark = match pending.and_then(|pending| pending.mark.clone()) {
+            Some(mark) => mark,
+            None => super::copies::files::checked_mark(self)?,
+        };
+        let Some(mark) = mark else { return Ok(copy) };
+        let gone = pending.map_or(&[][..], |pending| &pending.gone[..]);
+        let mut pending = super::copies::files::pending_merges(self, &mark.setup)?;
+        pending.retain(|row| !row.id().is_some_and(|id| gone.iter().any(|gone| gone == id)));
         if pending.is_empty() { return Ok(copy) }
         let mut items = copy.as_ref().clone();
         let mut positions: HashMap<String, usize> = items.iter().enumerate().map(|(i, item)| (item.id.clone(), i)).collect();
@@ -152,12 +234,13 @@ impl Store {
     /// (with its own items, until they've moved there), and the changes waiting for the main shown
     /// on them. Lists, `queue_list`, `queue_show` and every lookup read this.
     pub fn items(&self) -> Result<Vec<Item>, Error> {
-        self.stable_read(|| self.read_items())
+        self.migrate_for_read()?;
+        self.stable_read(|pending| self.read_items(pending))
     }
 
-    fn read_items(&self) -> Result<Vec<Item>, Error> {
-        let own = self.read_shared_items()?;
-        let copy = self.read_copy_items()?;
+    fn read_items(&self, pending: Option<&PendingRead>) -> Result<Vec<Item>, Error> {
+        let own = self.read_shared_items(pending)?;
+        let copy = self.read_copy_items(pending)?;
         let mut all = if copy.is_empty() {
             own.as_ref().clone()
         } else {
@@ -186,34 +269,86 @@ impl Store {
 
     // The durable journal fences interrupted writes; this per-store epoch
     // catches a live transition that starts and finishes during a read.
-    fn stable_read<T>(&self, mut read: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
-        use std::time::{Duration, Instant};
-        let until = Instant::now() + Duration::from_millis(250);
+    //
+    // A read never waits on a transition being written (#5567: a member's first copy of a large
+    // queue refused every read for half a minute). A journal is the transition's commit point,
+    // replayed after any crash, so a read while one is pending shows what it makes of the queue:
+    // the files it doesn't touch, and its own rows for the ones it does. It reads the same
+    // whether the transition is half way or not begun, and the same as once it's done.
+    fn stable_read<T>(&self, mut read: impl FnMut(Option<&PendingRead>) -> Result<T, Error>) -> Result<T, Error> {
+        use std::time::Duration;
+        // (Only the time spent waiting counts: a read of a large queue may itself take a while.)
+        let mut waited = Duration::ZERO;
         loop {
+            let reading = JOURNAL_TURN.read().unwrap_or_else(std::sync::PoisonError::into_inner);
             let before = self.transition_epoch.load(std::sync::atomic::Ordering::Acquire);
-            if before % 2 == 0 && !super::copies::files::transition_pending(self)? {
-                let value = read();
-                if !super::copies::files::transition_pending(self)?
+            let read_as = match self.journal()? {
+                Journal::Clear if before % 2 == 0 => Some(None),
+                Journal::Pending(which, pending) => Some(Some((which, pending))),
+                _ => None,
+            };
+            if let Some(read_as) = read_as {
+                let value = read(read_as.as_ref().map(|(_, pending)| pending.as_ref()));
+                // (The same journal throughout, or none: else a transition began or ended meanwhile.)
+                let now = self.journal_stamp()?.map(|stamp| (JOURNALS.load(std::sync::atomic::Ordering::Acquire), stamp));
+                if now == read_as.map(|(which, _)| which)
                     && before == self.transition_epoch.load(std::sync::atomic::Ordering::Acquire) {
                     return value;
                 }
             }
-            if Instant::now() >= until {
+            drop(reading);
+            if waited >= Duration::from_millis(250) {
                 return Err(Error::Transition);
             }
-            // Live small copy commits should not make a normal read refuse.
-            // A journal which cannot settle is still a refusal, never empty.
+            // (Only the moment a transition starts or ends, or one written by another process.)
+            // A journal which cannot be read is still a refusal, never empty.
             std::thread::sleep(Duration::from_millis(5));
+            waited += Duration::from_millis(5);
         }
     }
 
+    fn journal_stamp(&self) -> Result<Option<files::FileStamp>, Error> {
+        Ok(files::file_stamp(&super::copies::files::transition_path(self))?)
+    }
+
+    /// The pending transition's journal, read once for each one written.
+    fn journal(&self) -> Result<Journal, Error> {
+        let journals = JOURNALS.load(std::sync::atomic::Ordering::Acquire);
+        let Some(stamp) = self.journal_stamp()? else {
+            *self.journal.lock().expect("Work Queue journal") = None;
+            return Ok(Journal::Clear);
+        };
+        if let Some((kept_journals, kept, pending)) = &*self.journal.lock().expect("Work Queue journal")
+            && (*kept_journals, kept) == (journals, &stamp)
+        {
+            return Ok(Journal::Pending((journals, stamp), pending.clone()));
+        }
+        let Some(bytes) = files::read(&super::copies::files::transition_path(self))? else {
+            return Ok(Journal::Unsettled);
+        };
+        if self.journal_stamp()?.as_ref() != Some(&stamp) {
+            return Ok(Journal::Unsettled);
+        }
+        let Ok(pending) = super::copies::files::pending_of(&bytes) else {
+            return Ok(Journal::Unsettled);
+        };
+        let pending = Arc::new(PendingRead { pending, own: Default::default(), copy: Default::default() });
+        *self.journal.lock().expect("Work Queue journal") = Some((journals, stamp.clone(), pending.clone()));
+        Ok(Journal::Pending((journals, stamp), pending))
+    }
+
+    /// A folder's items: as saved, or with `pending`, as a pending journal leaves them.
     fn parse_folder(
         queues: &Path,
         cache: &Mutex<Option<Parsed>>,
         on_main: bool,
+        pending: Option<&Folder>,
     ) -> Result<Arc<Vec<Item>>, Error> {
-        let mut items: Vec<Option<Item>> = Vec::new();
-        let mut positions: HashMap<String, usize> = HashMap::new();
+        if let Some(pending) = pending {
+            // (Not kept with the folder's stamps: its files change as it's written. `PendingRead`
+            // keeps it for the journal.)
+            return Ok(Arc::new(Self::items_of(Self::pending_owners(queues, pending)?, on_main)));
+        }
         let files = queue_files_checked(queues)?;
         // (Stamped before they're read: a change while reading shows as a new stamp next time.)
         let writes = WRITES.load(std::sync::atomic::Ordering::Acquire);
@@ -226,6 +361,7 @@ impl Store {
         {
             return Ok(all.clone());
         }
+        let mut owners = Vec::new();
         for file in super::storage::owner_paths(files)? {
             let Some(owner) = file
                 .file_stem()
@@ -234,14 +370,86 @@ impl Store {
             else {
                 continue;
             };
-            let Some(fields) = read_owner_fields(&file, owner)? else {
+            let Some(mut fields) = read_owner_fields(&file, owner)? else {
                 continue;
             };
+            let rows = match fields.remove("items") {
+                Some(Value::Array(rows)) => rows,
+                _ => Vec::new(),
+            };
+            owners.push((owner.to_owned(), rows));
+        }
+        let all = Arc::new(Self::items_of(owners, on_main));
+        *cache.lock().expect("Work Queue items") = stamps.map(|stamps| (stamps, all.clone()));
+        Ok(all)
+    }
+
+    /// Each queue's rows once a pending journal is applied, in the order its files will be read
+    /// then. The files it rewrites aren't read: they may be half way there.
+    fn pending_owners(queues: &Path, pending: &Folder) -> Result<Vec<(String, Vec<Value>)>, Error> {
+        let mut owners: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        if let Folder::Exactly(rows) = pending {
+            owners.extend(rows.iter().filter(|(_, rows)| !rows.is_empty()).map(|(owner, rows)| (owner.clone(), rows.clone())));
+            return Ok(owners.into_iter().collect());
+        }
+        let touched = |owner: &str| -> Option<BTreeSet<String>> {
+            let Folder::Patched(patches) = pending else { return None };
+            let patch = patches.get(owner)?;
+            Some(patch.put.iter().filter_map(|row| row["id"].as_str()).map(str::to_owned)
+                .chain(patch.remove.iter().cloned()).collect())
+        };
+        for file in super::storage::owner_paths(queue_files_checked(queues)?)? {
+            let Some(owner) = file.file_stem().and_then(|name| name.to_str()).filter(|name| owner_id(name)) else {
+                continue;
+            };
+            if matches!(pending, Folder::Owners(changes) if changes.contains_key(owner)) {
+                continue;
+            }
+            let skip = touched(owner).unwrap_or_default();
+            let Some(mut fields) = super::storage::read_owner_except(&file, owner, &skip)? else {
+                continue;
+            };
+            let mut rows = match fields.remove("items") {
+                Some(Value::Array(rows)) => rows,
+                _ => Vec::new(),
+            };
+            // (A legacy file's own rows: its item files are all made new.)
+            rows.retain(|row| !row["id"].as_str().is_some_and(|id| skip.contains(id)));
+            owners.insert(owner.to_owned(), rows);
+        }
+        match pending {
+            Folder::Owners(changes) => {
+                for (owner, rows) in changes {
+                    if !rows.is_empty() {
+                        owners.insert(owner.clone(), rows.clone());
+                    }
+                }
+            }
+            Folder::Patched(patches) => {
+                for (owner, patch) in patches {
+                    // (A queue with no header and nothing put gets none.)
+                    if patch.put.is_empty() && !owners.contains_key(owner) {
+                        continue;
+                    }
+                    let rows = owners.entry(owner.clone()).or_default();
+                    rows.extend(patch.put.iter().cloned());
+                    // (One file per item, read in the order of their names.)
+                    rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+                }
+            }
+            Folder::Exactly(_) => {}
+        }
+        Ok(owners.into_iter().collect())
+    }
+
+    /// Items of each queue's rows, the first of an ID in a queue, and the last changed of one in
+    /// two queues.
+    fn items_of(owners: Vec<(String, Vec<Value>)>, on_main: bool) -> Vec<Item> {
+        let mut items: Vec<Option<Item>> = Vec::new();
+        let mut positions: HashMap<String, usize> = HashMap::new();
+        for (owner, rows) in &owners {
             let mut seen = HashSet::new();
-            for mut item in array(fields.get("items"))
-                .iter()
-                .filter_map(|value| Item::read(owner, value))
-            {
+            for mut item in rows.iter().filter_map(|value| Item::read(owner, value)) {
                 if !seen.insert(item.id.clone()) {
                     continue;
                 }
@@ -259,9 +467,7 @@ impl Store {
                 items.push(Some(item));
             }
         }
-        let all = Arc::new(items.into_iter().flatten().collect::<Vec<_>>());
-        *cache.lock().expect("Work Queue items") = stamps.map(|stamps| (stamps, all.clone()));
-        Ok(all)
+        items.into_iter().flatten().collect()
     }
 }
 
@@ -653,6 +859,11 @@ pub(super) fn write(path: &Path, schema: ObjectFormat, fields: Fields) -> io::Re
 /// the main's and what waits for it included (#5340).
 static WRITTEN: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> =
     std::sync::LazyLock::new(|| tokio::sync::watch::channel(0).0);
+
+/// Queue files are about to be written here (`wrote` follows): a read meanwhile is read again.
+pub(super) fn writing() {
+    WRITES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
 
 /// A queue file is written here: items are read again.
 pub(super) fn wrote() {
