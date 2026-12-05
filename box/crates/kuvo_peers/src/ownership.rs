@@ -96,16 +96,30 @@ pub struct Handle {
     wakes: Arc<Mutex<BTreeMap<ComputerKey, Wake>>>,
 }
 
-struct Wake { began: Instant, at: i64, last: Instant }
+struct Wake {
+    began: Instant,
+    at: i64,
+    last: Instant,
+}
 
 #[derive(Clone, Copy)]
-pub enum WakeStatus { Starting, Delayed, Retry }
+pub enum WakeStatus {
+    Starting,
+    Delayed,
+    Retry,
+}
 impl WakeStatus {
     pub fn words(self) -> (&'static str, &'static str) {
         match self {
             Self::Starting => ("starting", "Starting…"),
-            Self::Delayed => ("delayed", "Taking longer than usual — your message is queued"),
-            Self::Retry => ("retry", "Could not start yet. Try again — queued messages are kept."),
+            Self::Delayed => (
+                "delayed",
+                "Taking longer than usual — your message is queued",
+            ),
+            Self::Retry => (
+                "retry",
+                "Could not start yet. Try again — queued messages are kept.",
+            ),
         }
     }
 }
@@ -114,12 +128,22 @@ impl WakeStatus {
 /// durable owner request; the relay's custody receipt is not an owner delivery receipt.
 pub type CustodyFuture<'a, T> = Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CustodyStatus { Held, Refused, Unknown }
+pub enum CustodyStatus {
+    Held,
+    Refused,
+    Unknown,
+}
 pub trait Custody: Send + Sync {
-    fn hold<'a>(&'a self, peer: ComputerKey, request: &'a Request) -> CustodyFuture<'a, CustodyStatus>;
+    fn hold<'a>(
+        &'a self,
+        peer: ComputerKey,
+        request: &'a Request,
+    ) -> CustodyFuture<'a, CustodyStatus>;
     fn take(&self) -> CustodyFuture<'_, Option<(ComputerKey, Request)>>;
     fn ack<'a>(&'a self, peer: ComputerKey, operation: &'a str) -> CustodyFuture<'a, ()>;
-    fn wake(&self, _peer: ComputerKey) -> CustodyFuture<'_, bool> { Box::pin(async { false }) }
+    fn wake(&self, _peer: ComputerKey) -> CustodyFuture<'_, bool> {
+        Box::pin(async { false })
+    }
 }
 
 type SetupChanges = Pin<Box<dyn Stream<Item = ()> + Send>>;
@@ -209,7 +233,9 @@ impl Incoming {
         &self.request
     }
     /// Whether its answer names the scoped submission's digest (the earlier Kuvo's receipt does).
-    pub fn is_custody(&self) -> bool { matches!(self.from, From::Custody) }
+    pub fn is_custody(&self) -> bool {
+        matches!(self.from, From::Custody)
+    }
     pub fn wants_digest(&self) -> bool {
         matches!(
             self.from,
@@ -364,8 +390,12 @@ impl Handle {
         }
     }
 
-    pub fn with_custody(mut self, custody: Option<Arc<dyn Custody>>, receive: bool,
-        rented: impl Fn(&str, &ComputerKey) -> bool + Send + Sync + 'static) -> Self {
+    pub fn with_custody(
+        mut self,
+        custody: Option<Arc<dyn Custody>>,
+        receive: bool,
+        rented: impl Fn(&str, &ComputerKey) -> bool + Send + Sync + 'static,
+    ) -> Self {
         self.custody = custody;
         self.receive_custody = receive;
         self.rental_peer = Some(Arc::new(rented));
@@ -373,36 +403,56 @@ impl Handle {
     }
 
     pub async fn hold_if_rental(&self, peer: ComputerKey, request: &Request) -> CustodyStatus {
-        if !matches!(&request.action, Action::Deliver { .. } | Action::Submit { .. }) || request.validate().is_err()
+        if !matches!(
+            &request.action,
+            Action::Deliver { .. } | Action::Submit { .. }
+        ) || request.validate().is_err()
             || (self.accepted)().id.as_deref() != Some(&request.setup)
-            || self.reader.view().roster.member(&peer).is_none() ||
-            !self.is_rental(&peer) {
+            || self.reader.view().roster.member(&peer).is_none()
+            || !self.is_rental(&peer)
+        {
             return CustodyStatus::Refused;
         }
         match self.custody.as_ref() {
             Some(custody) => {
                 let status = custody.hold(peer, request).await;
-                if status == CustodyStatus::Held { self.mark_wake(peer); }
+                if status == CustodyStatus::Held {
+                    self.mark_wake(peer);
+                }
                 status
-            },
+            }
             None => CustodyStatus::Refused,
         }
     }
 
     pub fn is_rental(&self, peer: &ComputerKey) -> bool {
         let view = self.reader.view();
-        let Some(scope) = (self.accepted)().id else { return false; };
-        view.roster.member(peer).is_some() && (view.advertises(peer, "rental.guest")
-            || self.rental_peer.as_ref().is_some_and(|rented| rented(&scope, peer)))
+        let Some(scope) = (self.accepted)().id else {
+            return false;
+        };
+        view.roster.member(peer).is_some()
+            && (view.advertises(peer, "rental.guest")
+                || self
+                    .rental_peer
+                    .as_ref()
+                    .is_some_and(|rented| rented(&scope, peer)))
     }
 
     fn mark_wake(&self, peer: ComputerKey) {
         let now = Instant::now();
         let view = self.reader.view();
         let mut wakes = self.wakes.lock().unwrap();
-        wakes.retain(|key, wake| view.roster.member(key).is_some() && wake.began.elapsed() < Duration::from_secs(300));
-        wakes.entry(peer).and_modify(|wake| wake.last = now)
-            .or_insert(Wake { began: now, at: self.reader.now(), last: now });
+        wakes.retain(|key, wake| {
+            view.roster.member(key).is_some() && wake.began.elapsed() < Duration::from_secs(300)
+        });
+        wakes
+            .entry(peer)
+            .and_modify(|wake| wake.last = now)
+            .or_insert(Wake {
+                began: now,
+                at: self.reader.now(),
+                last: now,
+            });
     }
 
     /// Sign wake demand with the nearest computer's accepted setup identity, not an account token.
@@ -412,15 +462,33 @@ impl Handle {
         let heard = view.announced.get(&id).and_then(|said| said.heard);
         // Conversation standing has a grace period for cached copies. Wake demand follows
         // the same authenticated reach evidence as the Computers row, without that delay.
-        if !view.reach.peer_is_away(&id, heard, self.reader.now()) && heard.is_some() { return false; }
-        if retry { self.wakes.lock().unwrap().retain(|key, wake| *key != peer || wake.began.elapsed() < Duration::from_secs(120)); }
+        if !view.reach.peer_is_away(&id, heard, self.reader.now()) && heard.is_some() {
+            return false;
+        }
+        if retry {
+            self.wakes.lock().unwrap().retain(|key, wake| {
+                *key != peer || wake.began.elapsed() < Duration::from_secs(120)
+            });
+        }
         self.wake_rental_after_refusal(peer).await
     }
 
     pub async fn wake_rental_after_refusal(&self, peer: ComputerKey) -> bool {
-        if !self.is_rental(&peer) { return false; }
-        if self.wakes.lock().unwrap().get(&peer).is_some_and(|wake| wake.last.elapsed() < Duration::from_secs(10)) { return true; }
-        let Some(custody) = &self.custody else { return false; };
+        if !self.is_rental(&peer) {
+            return false;
+        }
+        if self
+            .wakes
+            .lock()
+            .unwrap()
+            .get(&peer)
+            .is_some_and(|wake| wake.last.elapsed() < Duration::from_secs(10))
+        {
+            return true;
+        }
+        let Some(custody) = &self.custody else {
+            return false;
+        };
         let accepted = custody.wake(peer).await;
         if accepted {
             self.mark_wake(peer);
@@ -436,11 +504,16 @@ impl Handle {
         let id = encode(&peer);
         let heard = view.announced.get(&id).and_then(|said| said.heard);
         if !view.reach.peer_is_away(&id, heard, self.reader.now())
-            && heard.is_some_and(|at| at >= wake.at) {
+            && heard.is_some_and(|at| at >= wake.at)
+        {
             wakes.remove(&peer);
             return None;
         }
-        Some(match wake.began.elapsed().as_secs() { 0..30 => WakeStatus::Starting, 30..120 => WakeStatus::Delayed, _ => WakeStatus::Retry })
+        Some(match wake.began.elapsed().as_secs() {
+            0..30 => WakeStatus::Starting,
+            30..120 => WakeStatus::Delayed,
+            _ => WakeStatus::Retry,
+        })
     }
 
     /// Subscribe to grant and accepted-setup changes independently of relay announcements.
@@ -650,14 +723,22 @@ impl Handle {
     ) -> Result<Reply, Failed> {
         // If a rental is asleep, hand off the already-durable operation before waiting on
         // a websocket. Even after custody, keep the local operation as tried until owner ack.
-        let rental = self.custody.is_some() && matches!(&request.action, Action::Deliver { .. } | Action::Submit { .. })
+        let rental = self.custody.is_some()
+            && matches!(
+                &request.action,
+                Action::Deliver { .. } | Action::Submit { .. }
+            )
             && self.is_rental(&peer);
-        let away = rental && self.members().iter().any(|member| member.key == Some(peer) && !member.reachable);
+        let away = rental
+            && self
+                .members()
+                .iter()
+                .any(|member| member.key == Some(peer) && !member.reachable);
         if away {
             match self.hold_if_rental(peer, &request).await {
                 CustodyStatus::Held => return Err(Failed::Custody),
                 CustodyStatus::Unknown => return Err(Failed::Unanswered(Error::Unreachable)),
-                CustodyStatus::Refused => {},
+                CustodyStatus::Refused => {}
             }
         }
         let held_request = rental.then(|| request.clone());
@@ -668,7 +749,7 @@ impl Handle {
                     match self.hold_if_rental(peer, request).await {
                         CustodyStatus::Held => return Err(Failed::Custody),
                         CustodyStatus::Unknown => return Err(Failed::Unanswered(error)),
-                        CustodyStatus::Refused => {},
+                        CustodyStatus::Refused => {}
                     }
                 }
                 return Err(Failed::Unsent(error));
@@ -718,12 +799,17 @@ impl Handle {
                 }
             }
         };
-        let result = tokio::time::timeout(wait, answered).await.unwrap_or(Err(Failed::Unanswered(Error::Timeout)));
-        if (result.is_err() || result.as_ref().is_ok_and(|reply| reply.status == 503)) && !away && let Some(request) = &held_request {
+        let result = tokio::time::timeout(wait, answered)
+            .await
+            .unwrap_or(Err(Failed::Unanswered(Error::Timeout)));
+        if (result.is_err() || result.as_ref().is_ok_and(|reply| reply.status == 503))
+            && !away
+            && let Some(request) = &held_request
+        {
             match self.hold_if_rental(peer, request).await {
                 CustodyStatus::Held => return Err(Failed::Custody),
                 CustodyStatus::Unknown => return Err(Failed::Unanswered(Error::Unreachable)),
-                CustodyStatus::Refused => {},
+                CustodyStatus::Refused => {}
             }
         }
         result
@@ -824,7 +910,11 @@ impl Handle {
             .ok_or(Error::Offline)?;
         let mut custody_poll = tokio::time::interval(Duration::from_secs(5));
         custody_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        Ok(IncomingRequests { handle: self.clone(), events, custody_poll })
+        Ok(IncomingRequests {
+            handle: self.clone(),
+            events,
+            custody_poll,
+        })
     }
 
     pub async fn reply(&self, incoming: &Incoming, reply: Reply) -> Result<(), Error> {
@@ -837,7 +927,9 @@ impl Handle {
             // 403 here is an explicit revoked submitter; all other refusals can expire.
             let settled = (200..300).contains(&reply.status) || reply.status == 403;
             if settled && let Some(custody) = &self.custody {
-                custody.ack(incoming.peer, &incoming.request.operation).await;
+                custody
+                    .ack(incoming.peer, &incoming.request.operation)
+                    .await;
             }
             return Ok(());
         }

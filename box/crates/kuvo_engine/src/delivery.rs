@@ -414,7 +414,8 @@ async fn pending(root: &Path) -> io::Result<Vec<(Saved, Operation)>> {
 impl Engine {
     /// Unsettled delivery work must be flushed or handed to its owner before sleeping.
     pub async fn rental_delivery_pending(&self) -> bool {
-        pending_with_retry(&self.home.join("run/owned-data")).await
+        pending_with_retry(&self.home.join("run/owned-data"))
+            .await
             .map_or(true, |(rows, retry)| retry || !rows.is_empty())
     }
 }
@@ -481,7 +482,9 @@ async fn finish(
         return Ok(Try::NotTaken);
     };
     let result = if op.owner == "here" {
-        if custody_only { return Ok(Try::NotTaken); }
+        if custody_only {
+            return Ok(Try::NotTaken);
+        }
         apply_delivery(engine, list, op, None)
             .await
             .map_err(Unanswered::Refused)
@@ -626,7 +629,12 @@ async fn retry_delivery(at: Option<Instant>) {
 }
 
 /// `saved_at`: when it was saved here, for its computer to keep where it waited.
-async fn contact_owner(engine: &Engine, op: Operation, saved_at: u64, custody_only: bool) -> Result<Value, Unanswered> {
+async fn contact_owner(
+    engine: &Engine,
+    op: Operation,
+    saved_at: u64,
+    custody_only: bool,
+) -> Result<Value, Unanswered> {
     let unavailable = || {
         Refusal::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -679,7 +687,11 @@ async fn contact_owner(engine: &Engine, op: Operation, saved_at: u64, custody_on
             }
         },
     };
-    let answer = if custody_only { authority.hold(key, request).await? } else { authority.request(key, request, OWNER_WAIT).await? };
+    let answer = if custody_only {
+        authority.hold(key, request).await?
+    } else {
+        authority.request(key, request, OWNER_WAIT).await?
+    };
     // (An answer that can't be read can't say whether it took it.)
     let status =
         StatusCode::from_u16(answer.status).map_err(|_| Unanswered::Lost(unavailable()))?;
@@ -1137,7 +1149,16 @@ impl Lanes {
             let out = self.sending.begin(key);
             (saved, op, first, out)
         };
-        match finish(&self.engine, &self.list, &self.root, saved, op, custody_only).await {
+        match finish(
+            &self.engine,
+            &self.list,
+            &self.root,
+            saved,
+            op,
+            custody_only,
+        )
+        .await
+        {
             Ok(Try::Settled) => Tried::Sent,
             Ok(Try::Held) => Tried::Held,
             // (Known not there: it's here's again, to change or take back.)
@@ -1979,10 +2000,13 @@ where
 }
 
 pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Registry) -> Delivery {
-    let name = kuvo_store::link::read::<kuvo_store::link::Link>(&engine.home.join(kuvo_store::link::PATH))
-        .map_err(|error| eprintln!("{error}")).ok().flatten()
-        .and_then(|link| link.name)
-        .unwrap_or_else(|| "this computer".into());
+    let name =
+        kuvo_store::link::read::<kuvo_store::link::Link>(&engine.home.join(kuvo_store::link::PATH))
+            .map_err(|error| eprintln!("{error}"))
+            .ok()
+            .flatten()
+            .and_then(|link| link.name)
+            .unwrap_or_else(|| "this computer".into());
     let delivery = Delivery::start(engine.clone(), list, name);
     register_edit::<remove::Spec>(routes, engine, &delivery, Edit::TakeBack);
     register_edit::<ack::Spec>(routes, engine, &delivery, Edit::Acknowledge);
