@@ -248,6 +248,19 @@ impl ConversationView {
     pub fn new(client: BoxClient, nearest: &BoxClient, computer: Option<&str>, session: String, composer: Entity<Composer>, live: bool, cx: &mut Context<Self>) -> ConversationView {
         // (Its notices are said with the conversation's, in one slot: #5103.)
         composer.update(cx, |composer, cx| composer.set_docked(true, cx));
+        // (↑ in its composer steps back through yours, as it has them now.)
+        let this = cx.weak_entity();
+        let further = this.clone();
+        composer.update(cx, |composer, _| {
+            composer.set_history(crate::composer::history::Sent {
+                read: Rc::new(move |cx| this.upgrade().map(|view| view.read(cx).sent_before()).unwrap_or_default()),
+                more: Rc::new(move |cx| {
+                    if let Some(view) = further.upgrade() {
+                        view.read(cx).ask_earlier();
+                    }
+                }),
+            })
+        });
         let outgoing = cx.subscribe(&composer, |this: &mut ConversationView, _, event: &ComposerEvent, cx| {
             if matches!(event, ComposerEvent::Outgoing) {
                 this.show_outgoing(cx);
@@ -1020,6 +1033,37 @@ impl ConversationView {
         self.queue.items.as_deref().unwrap_or_default()
     }
 
+    /// The messages before those read, where there may be some: asked for once for each way back
+    /// (as the top row shows, a message asked for is older, or ↑ in the composer goes past them).
+    fn ask_earlier(&self) {
+        if let (Some(follow), Some(cursor)) = (&self.follow, self.earlier.clone()) {
+            let mut asked = self.asked_earlier.borrow_mut();
+            if asked.as_deref() != Some(cursor.as_str()) {
+                *asked = Some(cursor);
+                follow.load_earlier();
+            }
+        }
+    }
+
+    /// Yours, newest first, for ↑ in the composer: those waiting in its queue, then those it has
+    /// (as many as are read: the newest, and earlier pages read as you scrolled back).
+    fn sent_before(&self) -> (Vec<kuvo_box::recall::Recalled>, Vec<kuvo_box::recall::Recalled>) {
+        let waiting = self.queued().iter().rev().filter_map(kuvo_box::recall::of_item).collect();
+        let sent = self
+            .entries
+            .iter()
+            .rev()
+            .filter_map(|entry| match entry {
+                Entry::Message(message) => match &**message {
+                    Message::User(user) => kuvo_box::recall::of_message(user),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        (waiting, sent)
+    }
+
     /// Takes `item` out of the queue; `edit`: its words and files back in the composer, to change
     /// and send again.
     pub fn unqueue(&mut self, item: String, edit: bool, cx: &mut Context<Self>) {
@@ -1457,12 +1501,8 @@ impl ConversationView {
             // Not in what's read: older, so the page before is read (once for each way back), and
             // it's looked for again as that comes. (Only for a message asked for: a reading place
             // kept from before that's gone leaves the conversation at its latest.)
-            if let (true, Some(follow), Some(cursor)) = (self.reveal_reads_back, &self.follow, self.earlier.clone()) {
-                let mut asked = self.asked_earlier.borrow_mut();
-                if asked.as_deref() != Some(cursor.as_str()) {
-                    *asked = Some(cursor);
-                    follow.load_earlier();
-                }
+            if self.reveal_reads_back {
+                self.ask_earlier();
             }
             return;
         };
@@ -2174,14 +2214,7 @@ impl ConversationView {
                 .into_any_element();
         }
         // Asked once for each way back, as the row first shows.
-        let cursor = self.earlier.clone();
-        if let (Some(follow), Some(cursor)) = (&self.follow, cursor) {
-            let mut asked = self.asked_earlier.borrow_mut();
-            if asked.as_deref() != Some(cursor.as_str()) {
-                *asked = Some(cursor);
-                follow.load_earlier();
-            }
-        }
+        self.ask_earlier();
         div()
             .flex()
             .justify_center()

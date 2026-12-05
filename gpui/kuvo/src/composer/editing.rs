@@ -54,6 +54,8 @@ impl Composer {
     /// `opened` in the composer to change: what's written now is kept, back after Save or Esc.
     /// With another open and changed, it asks first (`next_edit`).
     pub fn begin_edit(&mut self, id: String, opened: Opened, queued: bool, cx: &mut Context<Self>) {
+        // (A message brought back with ↑ goes: what was being written is what's kept.)
+        self.leave_history(cx);
         if let Some(editing) = &self.editing {
             if editing.id == id {
                 return;
