@@ -953,6 +953,7 @@ impl Workspace {
                 for composer in self.composers.values().map(|(composer, _)| composer.clone()).chain([self.landing.clone()]).collect::<Vec<_>>() {
                     composer.update(cx, |composer, cx| composer.set_computer(asked.clone(), cx));
                 }
+                self.name_computers_again(cx);
                 self.permissions.update(cx, |permissions, cx| permissions.read(cx));
                 // Keep the frequently opened Insights page ready before the user visits it.
                 self.insights.update(cx, |view, cx| view.read_again(cx));
@@ -2358,6 +2359,44 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The name a conversation's computer goes by (`key`: another of yours; none: this window's own
+    /// box), as its model's chip says it: none for the window's own box where it's on this very
+    /// computer ("here").
+    fn computer_named(&self, session: &str, key: Option<&str>, cx: &App) -> Option<String> {
+        let Some(key) = key else {
+            // (A window on another computer's box, before that box has said its name: never "here".)
+            return (!self.client.here()).then(|| self.info.as_ref().map_or_else(|| "that computer".to_owned(), |info| info.name.clone()));
+        };
+        let bots = self.area_view(Area::Bots).map(|view| view.read(cx).bots());
+        self.listing
+            .computer_of(session)
+            .filter(|on| on.id == key)
+            .map(|on| on.name.clone())
+            .or_else(|| match bots {
+                Some(Reading::Ready(bots)) => bots.elsewhere.iter().find(|each| each.computer_key == key).map(|each| each.computer.clone()),
+                _ => None,
+            })
+            .or_else(|| match &self.computers {
+                Reading::Ready(computers) => computers.iter().find(|computer| computer.key == key).map(|computer| computer.name.clone()),
+                _ => None,
+            })
+            // (Another computer's, not named yet: never "here".)
+            .or_else(|| Some("that computer".to_owned()))
+    }
+
+    /// Each conversation's computer named again, as the box's name or its lists come: for its
+    /// model's chip and the side chat of the one in view.
+    fn name_computers_again(&mut self, cx: &mut Context<Self>) {
+        for (session, composer) in self.composers.iter().map(|(session, (composer, _))| (session.clone(), composer.clone())).collect::<Vec<_>>() {
+            let key = composer.read(cx).session_on().map(str::to_owned);
+            let named = self.computer_named(&session, key.as_deref(), cx);
+            composer.update(cx, |composer, cx| composer.set_session_on(key, named, cx));
+        }
+        let view = self.bot_chat().map(|(_, view)| view).or_else(|| self.conversation());
+        let on = view.and_then(|view| view.read(cx).composer().read(cx).session_on_name().map(str::to_owned));
+        self.panel.update(cx, |panel, cx| panel.set_computer_named(on, cx));
+    }
+
     /// The bot `bot` on another of your computers, as the box lists it.
     fn elsewhere_bot(&self, bot: &str, cx: &App) -> Option<kuvo_box::bots::Elsewhere> {
         match self.area_view(Area::Bots)?.read(cx).bots() {
@@ -2413,6 +2452,7 @@ impl Workspace {
     fn bots_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_conversation_wakes(cx);
         self.restore_bot(window, cx);
+        self.name_computers_again(cx);
         let Some(chat) = &self.bot_chat else { return };
         let (bot, session) = (chat.bot.clone(), chat.session.clone());
         let owner = self.elsewhere_bot(&bot, cx).map(|there| there.computer_key);
@@ -2493,13 +2533,15 @@ impl Workspace {
 
     /// A session's composer reads its settings from the owner and sends through this box.
     fn composer_on(&mut self, session: &str, client: BoxClient, computer: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Entity<Composer> {
-        let delivery = kuvo_box::queue::DeliveryBox::new(self.client.clone(), computer);
+        let named = self.computer_named(session, computer.as_deref(), cx);
+        let delivery = kuvo_box::queue::DeliveryBox::new(self.client.clone(), computer.clone());
         // Its folder, where its project's own settings may add models to what's offered.
         let folder = self.listing.facts(session).map(|facts| facts.directory.clone());
         if let Some((composer, _)) = self.composers.get(session) {
             let composer = composer.clone();
             composer.update(cx, |composer, cx| {
                 composer.set_session_client(client, delivery);
+                composer.set_session_on(computer, named, cx);
                 if self.live && !composer.set_folder(folder, cx) {
                     composer.read_models(cx);
                 }
@@ -2515,6 +2557,7 @@ impl Workspace {
             composer.set_delivery_box(delivery);
             composer.set_shown(false, cx);
             composer.set_computer(asked, cx);
+            composer.set_session_on(computer, named, cx);
         });
         self.composers.insert(session.to_owned(), (composer.clone(), subscription));
         composer
@@ -2696,8 +2739,9 @@ impl Workspace {
                 cx.notify();
             }
             // Its model's Sign In (or Install, Add Key): the accounts of the computer it runs on.
-            ComposerEvent::Accounts { session } => {
-                let computer = self.listing.computer_of(session).map(|on| on.id.clone()).or_else(|| self.started_on.get(session).cloned()).unwrap_or_default();
+            // (Its composer knows its computer, a bot's on another before any list has it too.)
+            ComposerEvent::Accounts { session, computer } => {
+                let computer = computer.clone().or_else(|| self.listing.computer_of(session).map(|on| on.id.clone())).or_else(|| self.started_on.get(session).cloned()).unwrap_or_default();
                 self.show_setting(&crate::settings::box_key(&computer, "accounts"), window, cx);
             }
             // (A group chat's composer is its chat's; what's on its way, its conversation's.)
@@ -2874,11 +2918,14 @@ impl Workspace {
             .map(|view| view.read(cx).client())
             .filter(|client| !client.same_connection(&self.client))
             .cloned();
+        // (Its computer by name, as its composer's chip says it, for a side chat's.)
+        let on = view.and_then(|view| view.read(cx).composer().read(cx).session_on_name().map(str::to_owned));
         let shown = key.as_ref().and_then(|key| self.panel_shown_later.remove(key));
         let bot = self.bot_chat().is_some();
         let shown_opens = shown.is_some();
         self.panel.update(cx, |panel, cx| {
             panel.set_conversation_on(key, place, elsewhere, bot, cx);
+            panel.set_computer_named(on, cx);
             if let Some(kind) = shown {
                 panel.open(kind, cx);
             }
@@ -3787,6 +3834,7 @@ impl Workspace {
                     view.update(cx, |view, cx| view.set_computers(computers, cx));
                 }
             }
+            self.name_computers_again(cx);
             cx.notify();
         }
     }
