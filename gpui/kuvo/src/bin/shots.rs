@@ -949,6 +949,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bell5534-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5534_states) },
     Screen { slug: "chip5533-unavailable", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_unavailable) },
     Screen { slug: "chip5533-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_picker) },
+    Screen { slug: "picker5579-signed-out", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_picker) },
     // #993: a coding agent removed from its computer: Remove in each agent's ⋯ menu, its sheet in
     // the box's words, the agent under Add a Coding Agent, and a conversation on it offering Add Back.
     Screen { slug: "remove993-menu", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
@@ -2312,7 +2313,8 @@ fn chip5533_unavailable(workspace: &mut Workspace, window: &mut Window, cx: &mut
     }
 }
 
-/// The same, its picker open: why over the models that run, with Sign In.
+/// The same, its picker open: where its models would be, one line naming the agent and the
+/// computer, with Sign In (#5579).
 fn chip5533_picker(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     chip5533_unavailable(workspace, window, cx);
     if let Some((_, view)) = workspace.bot_chat() {
@@ -4569,7 +4571,7 @@ fn main() -> anyhow::Result<()> {
                     "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": "Claude Code was removed from this computer: add it back to use opus, or choose another model.",
                     "action": { "do": "add", "label": "Add Back", "help": "Add Claude Code back" } }));
             }
-            if screen.slug.starts_with("chip5533") {
+            if screen.slug.starts_with("chip5533") || screen.slug == "picker5579-signed-out" {
                 stand_in.set_model_state("ses_mira", serde_json::json!({
                     "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": "signIn",
                     "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": "opus needs a sign-in to Claude Code: sign in, or choose another model.",

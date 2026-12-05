@@ -102,6 +102,10 @@ pub struct Unavailable {
     pub why: String,
     /// What to offer doing about it ("Sign In"), where its box offers one.
     pub action: Option<kuvo_box::models::Action>,
+    /// Its agent isn't signed in on that computer (`missing: signIn`): its account's provider, its
+    /// agent's name and the picker's line in place of its models ("Claude Code isn’t signed in on
+    /// hetzner.", #5579).
+    pub signed_out: Option<(String, String, String)>,
 }
 
 impl Unavailable {
@@ -126,7 +130,18 @@ impl Unavailable {
             Some(name) => format!("{what} on {name}"),
             None => format!("{what} here"),
         };
-        Some(Unavailable { said, why, action: state.action.clone().filter(|action| action.kind != "choose") })
+        // BOX-NEEDED: the picker's line for a coding agent not signed in there; the box says only
+        // that it isn't (`missing`) and whose account (`account`) for now. (An engine provider's
+        // keeps its box's sentence over the list.)
+        let signed_out = state.account.as_ref().filter(|account| state.missing.as_deref() == Some("signIn") && kuvo_ui::icon::is_agent_provider(&account.id)).map(|account| {
+            let agent = match &account.label {
+                Some(label) if !account.name.contains(label.as_str()) => format!("{} · {label}", account.name),
+                _ => account.name.clone(),
+            };
+            let line = format!("{agent} isn’t signed in on {}.", on.unwrap_or("this computer"));
+            (account.id.clone(), agent, line)
+        });
+        Some(Unavailable { said, why, action: state.action.clone().filter(|action| action.kind != "choose"), signed_out })
     }
 
     /// As the model chip says it: beside the name, and its box's words on hover.
@@ -1240,6 +1255,12 @@ impl Composer {
     pub fn open_picker_unavailable(&self, cx: &App) -> Option<String> {
         let picker = self.model_menu.view()?.downcast::<ModelPicker>().ok()?;
         picker.read(cx).unavailable_shown().map(|why| why.to_string())
+    }
+
+    /// The line the open picker says where a signed-out agent's models would be (tests).
+    pub fn open_picker_signed_out(&self, cx: &App) -> Option<String> {
+        let picker = self.model_menu.view()?.downcast::<ModelPicker>().ok()?;
+        picker.read(cx).signed_out_shown().map(|line| line.to_string())
     }
 
     /// The models the open picker lists now, by their ids (tests).
@@ -2770,20 +2791,28 @@ impl Composer {
         let notice = self.picker_notice();
         // The conversation's model where it can't run here: why, over the list, with its box's
         // action (Sign In: its computer's accounts).
-        let unavailable = self.unavailable().map(|unavailable| {
-            let this = cx.entity().downgrade();
-            let action = unavailable.action.map(|action| {
-                let on_action: crate::model_picker::OnAction = Rc::new(move |window: &mut Window, cx: &mut App| {
-                    this.update(cx, |this, cx| {
-                        this.model_menu.close(window, cx);
-                        this.take_model_action(cx);
-                    })
-                    .ok();
+        let (unavailable, signed_out) = match self.unavailable() {
+            Some(unavailable) => {
+                let this = cx.entity().downgrade();
+                let action = unavailable.action.map(|action| {
+                    let on_action: crate::model_picker::OnAction = Rc::new(move |window: &mut Window, cx: &mut App| {
+                        this.update(cx, |this, cx| {
+                            this.model_menu.close(window, cx);
+                            this.take_model_action(cx);
+                        })
+                        .ok();
+                    });
+                    (SharedString::from(action.label), on_action)
                 });
-                (SharedString::from(action.label), on_action)
-            });
-            (SharedString::from(unavailable.why), action)
-        });
+                // Its agent not signed in there: one line with Sign In where its models would be,
+                // and none of them (#5579).
+                match unavailable.signed_out {
+                    Some((provider, agent, line)) => (None, Some(crate::model_picker::SignedOut { provider: provider.into(), agent: agent.into(), line: line.into(), action })),
+                    None => (Some((SharedString::from(unavailable.why), action)), None),
+                }
+            }
+            None => (None, None),
+        };
         // Another side's models (the engine's, or the coding agents') carry the conversation
         // over to a new session there, which this app can't do yet.
         let note = self.picker_note();
@@ -2835,6 +2864,7 @@ impl Composer {
             .permissions(permissions)
             .notice(notice)
             .unavailable(unavailable)
+            .signed_out(signed_out)
             .note(note)
             .on_starred(Rc::new(move |starred: Vec<Starred>, cx| {
                 kept.update(cx, |this, _| {
