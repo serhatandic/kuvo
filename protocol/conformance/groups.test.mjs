@@ -783,6 +783,120 @@ test("a bot busy with its own task shows busy in its group, and Stop takes the g
   assert.equal((await ask("DELETE",route)).status,200);
 });
 
+// Work handed to a bot on another computer is from its group, by name, as the work a bot here gets
+// is: held in the bot's line, the line names the group, never its id.
+test("work handed to a bot on another computer waits in its line from the group, by name",{timeout:180000},async t=>{
+  const {here,ask,remoteRecord,log}=await twoComputers(t,async here=>{
+    await seedBot(here,"bot_ada","Ada");
+    here.agents.script("For the app, not the chat",[{until:"release-split"},...says("&Ben: Read the notes\nGO")]);
+    here.agents.script("Read the notes and do the work",says("Ben will read the notes."));
+  },async there=>{
+    await seedBot(there,"bot_ben","Ben");
+    there.agents.script("[Work from Team",says("Notes read."));
+    there.agents.script("Read the notes and do the work",says("PASS"));
+    there.agents.script("Your turn",says("PASS"));
+  });
+  const made=await ask("POST","kuvo/groups",{name:"Team",members:["bot_ada","bot_ben"]});assert.equal(made.status,201,made.text);
+  const group=made.json.group.id,route=`kuvo/groups/${group}`;
+  assert.equal((await ask("POST",route,{text:"Read the notes and do the work. Go ahead."})).status,200);
+  await until(()=>here.agents.prompts().some(prompt=>prompt.includes("For the app, not the chat")),()=>"The work was never handed out. "+log(),60000,200);
+  const ben=(method,tail)=>request(remoteRecord,method,"kuvo/sessions/ses_ben/queue"+tail,method==="POST"?{}:undefined,headers,30000);
+  // (Stopped, with nothing under way: what comes waits in its line, on this computer.)
+  const stopped=await request(remoteRecord,"POST","kuvo/sessions/ses_ben/stop",{},headers,30000);assert.equal(stopped.status,200,stopped.text);
+  here.agents.go("release-split");
+  const item=await until(async()=>(await ben("GET","?items=1")).json?.items?.find(item=>JSON.stringify(item).includes("Read the notes")),
+    ()=>"The work never waited in Ben's line. "+log(),60000,300);
+  assert.equal(item.from,"Team",JSON.stringify(item));
+  const resumed=await ben("POST","/resume");assert.equal(resumed.status,200,resumed.text);
+  await until(async()=>(await ask("GET",route)).json?.messages?.some(message=>message.author==="bot_ben"&&message.report&&message.text==="Notes read."),
+    ()=>"No report from Ben. "+log(),60000,300);
+  assert.equal((await ask("DELETE",route)).status,200);
+});
+
+// The computer a bot lives on restarts while the bot answers its group: the answer still reaches the
+// group, once, and the bot is never asked a second time.
+test("a group turn on another computer survives that computer restarting mid-answer and is posted once",{
+  timeout:150000,skip:process.platform==="win32"
+},async t=>{
+  const words="Who takes the release?",answer="I take the release.";
+  const {there,ask,remoteRun,log}=await twoComputers(t,async here=>{
+    await seedBot(here,"bot_ada","Ada");
+    here.agents.script(words,says("PASS"));
+  },async there=>{
+    await seedBot(there,"bot_ben","Ben");
+    there.agents.script("For the app, not the chat",says("NONE"));
+    there.agents.script(words,[{until:"release-ben"},...says(answer)]);
+  });
+  const made=await ask("POST","kuvo/groups",{name:"Team",members:["bot_ben","bot_ada"]});assert.equal(made.status,201,made.text);
+  const group=made.json.group.id,route=`kuvo/groups/${group}`;
+  assert.equal((await ask("POST",route,{text:words})).status,200);
+  await until(()=>there.agents.prompts().some(prompt=>prompt.includes(words)),()=>"Ben never got the turn. "+log(),30000,100);
+  const journal=path.join(there.home,"groups/peer-turns.json");
+  await until(()=>fs.existsSync(journal)&&Object.values(readJSON(journal)).some(turn=>turn.prompt&&!turn.ended),
+    ()=>"Ben's computer never kept the turn. "+log(),20000,100);
+  remoteRun.child.kill("SIGKILL");await remoteRun.exited;
+  const restarted=there.start(),record=await restarted.ready();
+  there.agents.go("release-ben");
+  const chat=await until(async()=>{
+    const chat=(await ask("GET",route)).json;
+    return chat?.discussing===false&&chat.messages.length>1&&chat;
+  },()=>"The group never settled. "+log()+"\n"+restarted.log(),60000,300);
+  assert.deepEqual(chat.messages.map(message=>[message.author??null,message.text]),[[null,words],["bot_ben",answer]]);
+  // (Ben leads: the hand-out after the round quotes the user too, and isn't the turn.)
+  const turn=text=>text?.includes(words)&&text.includes("Your turn, Ben");
+  assert.equal(there.agents.prompts().filter(turn).length,1,"Ben was asked once.");
+  const rows=await there.agents.rows(record,"ses_ben");
+  assert.equal(rows.filter(row=>row.type==="user"&&turn(row.text)).length,1,JSON.stringify(rows));
+  assert.equal(rows.filter(row=>row.type==="assistant"&&row.content?.some(block=>block.text===answer)).length,1,JSON.stringify(rows));
+});
+
+// What you type into a bot's own chat while it answers its group waits for that answer, and is
+// answered after it, there: never mixed into the group's turn, nor posted to the group. (On the
+// scripted Grok: an ACP agent takes nothing mid-turn, so this holds the box to the wait and the
+// order; a queued message waits in the box's line the same way for every agent.)
+test("a message typed into a bot's chat while it answers its group is answered after, in its chat only",{timeout:120000},async t=>{
+  const {bench}=await import("./bench.mjs");
+  const {computer}=await bench(t,{agents:true});
+  const here=await computer("Own chat");
+  await seedBot(here,"bot_ada","Ada");
+  await seedBot(here,"bot_ben","Ben");
+  here.agents.script("For the app, not the chat",says("NONE"));
+  here.agents.script('New in "Team"',says("PASS"));
+  here.agents.script("Your turn, Ada",[{until:"release-ada"},...says("We ship on Friday.")]);
+  here.agents.script("Your turn, Ben",says("PASS"));
+  here.agents.script("Is the build green",says("The build is green."));
+  const resident=here.start(),record=await resident.ready();
+  const ask=(method,route,body)=>request(record,method,route,body,headers,30000);
+  const made=await ask("POST","kuvo/groups",{name:"Team",members:["bot_ada","bot_ben"]});assert.equal(made.status,201,made.text);
+  const route=`kuvo/groups/${made.json.group.id}`;
+  assert.equal((await ask("POST",route,{text:"When do we ship?"})).status,200);
+  await until(()=>here.agents.prompts().some(prompt=>prompt.includes("Your turn, Ada")),()=>"Ada never got the turn. "+resident.log(),30000,100);
+  const typed=await ask("POST","kuvo/sessions/ses_ada/send",{id:"msg_typedmidturn",words:"Is the build green?",delivery:"queue"});
+  assert.equal(typed.status,200,typed.text);
+  await until(async()=>(await ask("GET","kuvo/sessions/ses_ada/queue?items=1")).json?.items?.some(item=>item.id==="msg_typedmidturn"),
+    ()=>"The typed message never waited in Ada's line. "+resident.log(),20000,100);
+  assert.ok(!here.agents.prompts().some(prompt=>prompt.includes("Is the build green")),"It waits for the group's answer.");
+  here.agents.go("release-ada");
+  const chat=await until(async()=>{
+    const chat=(await ask("GET",route)).json;
+    return chat?.discussing===false&&chat.messages.length>1&&chat;
+  },()=>"The group never settled. "+resident.log(),60000,300);
+  assert.deepEqual(chat.messages.map(message=>[message.author??null,message.text]),[[null,"When do we ship?"],["bot_ada","We ship on Friday."]]);
+  const rows=await until(async()=>{
+    const rows=await here.agents.rows(record,"ses_ada");
+    return rows.some(row=>row.type==="assistant"&&row.content?.some(block=>block.text==="The build is green."))&&rows;
+  },()=>"Ada never answered what was typed. "+resident.log(),30000,300);
+  const at=test=>rows.findIndex(test);
+  const asked=at(row=>row.type==="user"&&row.text?.includes("When do we ship?"));
+  const answered=at(row=>row.type==="assistant"&&row.content?.some(block=>block.text==="We ship on Friday."));
+  const mine=at(row=>row.type==="user"&&row.id==="msg_typedmidturn");
+  const replied=at(row=>row.type==="assistant"&&row.content?.some(block=>block.text==="The build is green."));
+  assert.ok(asked>=0&&asked<answered&&answered<mine&&mine<replied,JSON.stringify(rows));
+  const prompts=here.agents.prompts();
+  assert.equal(prompts.filter(prompt=>prompt.includes("Is the build green")).length,1);
+  assert.ok(!prompts.some(prompt=>prompt.includes("Is the build green")&&prompt.includes("When do we ship?")),"Never one prompt with both.");
+});
+
 // Seats from before are retired as each bot next speaks; a bot's own conversation never is, even
 // named as one.
 test("a bot's next turn retires its old seat but never its own conversation",{timeout:90000},async t=>{
