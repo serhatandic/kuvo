@@ -1286,6 +1286,27 @@ fn linked_machine_settings_are_copied_without_replacing_the_external_file() {
 }
 
 #[test]
+fn fresh_native_home_has_no_private_engine() {
+    let root = tempfile::tempdir().unwrap();
+    let app = staged_release(root.path());
+    fs::remove_dir_all(&app.source).unwrap();
+    // The native installer has verified media, but no coding-agent program.
+    fs::remove_dir_all(&app.engine).unwrap();
+    fs::create_dir_all(&app.engine).unwrap();
+    let home = Home::new(app.destination.clone()).unwrap();
+    let media = Home::new(app.release.parent().unwrap().to_path_buf()).unwrap();
+    let (answer, _) = kuvo_move::mac::new_home_from_media(
+        &home,
+        &app.source.join("box"),
+        Path::new("/not-the-test-account"),
+        &media,
+    );
+    assert_eq!(answer.exit_code(), 0, "{:?}", serde_json::to_value(answer));
+    assert!(home.bin().join("kuvo-box").is_file());
+    assert!(!home.root().join("engine").exists(), "fresh native media must not publish a private engine");
+}
+
+#[test]
 fn a_cut_short_new_home_fences_startup_until_it_is_remade() {
     let root = tempfile::tempdir().unwrap();
     let app = staged_release(root.path());

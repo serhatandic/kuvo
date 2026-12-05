@@ -143,7 +143,20 @@ impl Server {
         // (One a box before this one left running is taken up now, so it stops in a while if
         // nothing here uses it.)
         let taken = server.clone();
-        tokio::spawn(async move { taken.running().await });
+        tokio::spawn(async move {
+            taken.running().await;
+            let weak = taken.downgrade();
+            drop(taken);
+            while let Some(server) = weak.upgrade() {
+                match server.retire_completed_distribution().await {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(error) => eprintln!("Retiring Kuvo's old OpenCode programs: {error}"),
+                }
+                drop(server);
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            }
+        });
         server
     }
 }

@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Once OpenCode has moved to the computer’s own installation, Kuvo removes its old private program copies, keeping the original conversations and sign-ins for recovery.
+
 - Claude Code sign-in finishes without waiting for its model list, so a slow model probe no longer prevents signing out or switching accounts. Cancel waits for the native sign-in process to stop before removal.
 - Stop cancels Codex's pending retries of a question's answer instead of starting another turn on its own.
 - Accounts lists OpenCode like every other coding agent: each provider it's signed in to is one of its accounts, right under its row, and Sign In or Add Another Account opens the usual sign-in sheet, where you search for the provider. The separate Providers and Add a Provider lists are gone.

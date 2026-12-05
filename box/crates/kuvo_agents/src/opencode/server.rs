@@ -733,6 +733,16 @@ impl Server {
         result.map(Some)
     }
 
+    /// Cleanup needs neither a conversation nor a running OpenCode server.
+    pub(super) async fn retire_completed_distribution(&self) -> io::Result<bool> {
+        let _state = self.0.state.lock().await;
+        let root = self.0.root.clone();
+        let computer_program = self.0.executable();
+        tokio::task::spawn_blocking(move || {
+            super::migration::retire_completed(&root, &computer_program)
+        }).await?
+    }
+
     /// Its process now, for tests and measurements.
     pub async fn pid(&self) -> Option<u32> {
         self.0
@@ -867,11 +877,12 @@ impl Inner {
             let result = crate::program_updates::install_computer_opencode(&self.root).await;
             if !result.installed { return Err(io::Error::other(result.message.unwrap_or_else(|| "OpenCode couldn't be installed.".into()))); }
         }
+        let computer_program = self.executable();
         let (version, staged) = crate::program_updates::prepare_computer_opencode(&self.root).await?;
         let private = kuvo_store::opencode::private_environment(&self.root, self.program.env.clone())?;
         let native = kuvo_store::opencode::native_sign_in_environment(&self.root,
             crate::login_path::opencode_environment(self.program.env.clone()))?;
-        Box::pin(super::migration::migrate(&self.root, &staged.executable, &private, &native)).await?;
+        Box::pin(super::migration::migrate(&self.root, &staged.executable, &private, &native, &computer_program)).await?;
         Ok((version, staged, native))
     }
 

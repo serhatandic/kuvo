@@ -331,7 +331,9 @@ fn publish(
     files::create_private_dirs(plugin.parent().expect("the plugin has a parent"))?;
     fs::copy(release.join(PLUGIN), &plugin)?;
     fs::set_permissions(&plugin, fs::Permissions::from_mode(0o644))?;
-    files::clone_mac_entry(engine, &stage.join("engine"), true)?;
+    if !native_media {
+        files::clone_mac_entry(engine, &stage.join("engine"), true)?;
+    }
     if native_media {
         fs::copy(release.join("box.json"), stage.join("box.json"))?;
     }
@@ -341,8 +343,11 @@ fn publish(
     files::write_new(&stage.join("box/kind"), b"mac\n")?;
     files::sync_tree(&stage, &disk.0)?;
     let set_aside = Destination::fresh(disk, began)?.take(disk, began, || {})?;
-    for name in ["bin", "config", "engine"] {
+    for name in ["bin", "config"] {
         files::place_mac_entry(&stage.join(name), &disk.path(name)?)?;
+    }
+    if !native_media {
+        files::place_mac_entry(&stage.join("engine"), &disk.path("engine")?)?;
     }
     if native_media {
         files::place_mac_entry(&stage.join("box.json"), &disk.path("box.json")?)?;

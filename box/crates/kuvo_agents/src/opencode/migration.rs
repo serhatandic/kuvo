@@ -6,6 +6,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
+    io::Read,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -494,6 +495,194 @@ async fn move_credentials(
     Ok(())
 }
 
+/// A record that has not been confirmed dead keeps its old program. Process
+/// command lines alone are not proof: the executable can be invoked by an alias.
+fn legacy_records_quiet(home: &Path) -> io::Result<bool> {
+    use kuvo_os::process::{ProcessIdentity, ProcessState};
+    for name in [
+        "run/engine.json",
+        "run/agents/opencode/server.json",
+        "run/agents/opencode-migration-private/server.json",
+    ] {
+        let Some(record) = files::read_json::<Value>(&home.join(name))? else { continue };
+        if name == "run/agents/opencode/server.json"
+            && record["nativeExecutable"].is_string()
+        {
+            continue;
+        }
+        let Some(pid) = record["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()) else {
+            return Ok(false);
+        };
+        let dead = if let Some(start) = record["startIdentity"].as_str() {
+            ProcessIdentity { pid, start_identity: start.to_owned() }.state() == ProcessState::Stale
+        } else {
+            matches!(ProcessIdentity::read(pid), Ok(None))
+        };
+        if !dead {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// A legacy program is a native binary from npm, never a database, script
+/// or text file. Preserve repurposed paths even if the journal predates a
+/// change to the user's native database override.
+fn distribution_file(path: &Path) -> io::Result<bool> {
+    let mut magic = [0; 4];
+    let mut file = fs::File::open(path)?;
+    if let Err(err) = file.read_exact(&mut magic) {
+        return if err.kind() == io::ErrorKind::UnexpectedEof { Ok(false) } else { Err(err) };
+    }
+    if path.file_name() == Some(std::ffi::OsStr::new("engine.tgz")) {
+        return Ok(magic.starts_with(&[0x1f, 0x8b, 8]));
+    }
+    Ok(magic.starts_with(b"MZ")
+        || magic == *b"\x7fELF"
+        || matches!(u32::from_be_bytes(magic),
+            0xfeedface | 0xfeedfacf | 0xcefaedfe | 0xcffaedfe |
+            0xcafebabe | 0xbebafeca | 0xcafebabf | 0xbfbafeca))
+}
+
+/// Remove only named distribution files, not arbitrary contents of the old
+/// engine directories. Neither the private source nor the terminal database
+/// may be unlinked, even if the user chose an unusual database filename.
+fn retire_file(path: &Path, journal: &Journal, computer_program: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file()
+            && !same_file(path, computer_program)
+            && !same_file(path, &journal.source)
+            && !same_file(path, &journal.database)
+            && distribution_file(path)? =>
+        {
+            files::remove_file_synced(path)?;
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    Ok(())
+}
+
+fn directory(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(meta.is_dir()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+fn remove_if_empty(path: &Path) -> io::Result<()> {
+    if fs::read_dir(path)?.next().is_none() {
+        files::remove_empty_dir_synced(path)?;
+    }
+    Ok(())
+}
+
+fn retire_directory(engine: &Path, journal: &Journal, computer_program: &Path, installer: bool) -> io::Result<bool> {
+    if !directory(engine)? {
+        return Ok(true);
+    }
+    if computer_program.starts_with(engine.canonicalize()?)
+        || kuvo_os::process::program_running_in(engine)
+    {
+        return Ok(false);
+    }
+    let program = if cfg!(windows) { "opencode.exe" } else { "opencode" };
+    let mut done = true;
+    for entry in fs::read_dir(engine)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let folder = entry.path();
+        if name.split('.').count() == 3
+            && name.split('.').all(|part| part.parse::<u64>().is_ok())
+        {
+            retire_file(&folder.join(program), journal, computer_program)?;
+        } else if installer && let Some(pid) = name.strip_prefix(".fetch.").and_then(|pid| pid.parse::<u32>().ok()) {
+            // The old shell installer named incomplete downloads after its PID.
+            // A PID that could still belong to that installer prevents removal.
+            if !matches!(kuvo_os::process::ProcessIdentity::read(pid), Ok(None)) {
+                done = false;
+                continue;
+            }
+            retire_file(&folder.join("engine.tgz"), journal, computer_program)?;
+            retire_file(&folder.join(program), journal, computer_program)?;
+            let package = folder.join("package");
+            if directory(&package)? {
+                let bin = package.join("bin");
+                if directory(&bin)? {
+                    retire_file(&bin.join(program), journal, computer_program)?;
+                    remove_if_empty(&bin)?;
+                }
+                remove_if_empty(&package)?;
+            }
+        } else {
+            continue;
+        }
+        remove_if_empty(&folder)?;
+    }
+    remove_if_empty(engine)?;
+    Ok(done)
+}
+
+fn installer_engine(home: &Path) -> io::Result<bool> {
+    let updates = home.join("updates");
+    let install = updates.join("install");
+    Ok(directory(&updates)? && directory(&install)? && directory(&install.join("engine"))?)
+}
+
+/// Retire the old runtime only after the one-way cutover and the keeper's
+/// trial have both completed. Return false for work that must be retried.
+fn retire_programs(home: &Path, journal: &Journal, computer_program: &Path) -> io::Result<bool> {
+    let old = directory(&home.join("engine"))?;
+    let installer = installer_engine(home)?;
+    if !old && !installer {
+        return Ok(true);
+    }
+    if !journal.complete || home.join("run/previous").try_exists()? || !legacy_records_quiet(home)? {
+        return Ok(false);
+    }
+    let computer_program = computer_program.canonicalize()?;
+    let mut done = retire_directory(&home.join("engine"), journal, &computer_program, false)?;
+    let updates = home.join("updates");
+    let install = updates.join("install");
+    if installer {
+        // Do not race a native installer or touch the contents of a staged
+        // move. Only the retired shell installer's unversioned cache is ours.
+        let _install = kuvo_store::locks::try_file_lock(&updates.join(".install-media.lock"))?;
+        done &= retire_directory(&install.join("engine"), journal, &computer_program, true)?;
+    }
+    Ok(done)
+}
+
+fn retire_after_cutover(home: &Path, journal: &Journal, computer_program: &Path) {
+    // Cleanup must not make a verified cutover unusable. Retry on the next
+    // quiet start, for example if Windows still had a file open.
+    if let Err(err) = retire_programs(home, journal, computer_program) {
+        eprintln!("Retiring Kuvo's old OpenCode programs: {err}");
+    }
+}
+
+/// Also sweep completed cutovers at resident startup, without starting OpenCode
+/// or installing anything. A trial or live legacy worker can delay the sweep.
+pub(super) fn retire_completed(home: &Path, computer_program: &Path) -> io::Result<bool> {
+    if !home.join(MARKER).try_exists()? {
+        // Wait only on computers with something to reclaim. A first cutover
+        // later in this resident's life may leave cleanup waiting on a holder.
+        return Ok(!directory(&home.join("engine"))? && !installer_engine(home)?);
+    }
+    let _lock = OwnedLock::acquire(&home.join("run/agents/opencode-migration.lock"), WAIT)?;
+    let Some(journal) = files::read_json::<Journal>(&home.join(MARKER))? else { return Ok(true) };
+    if journal.version != 1 || !journal.database.is_absolute() || !journal.source.is_absolute() {
+        return Ok(true);
+    }
+    retire_programs(home, &journal, computer_program)
+}
+
 /// Called only at a quiet conversation-server start. Nothing here examines
 /// Claude Code, Codex or their directories; only OpenCode's own APIs are used.
 pub async fn migrate(
@@ -501,6 +690,7 @@ pub async fn migrate(
     executable: &Path,
     private_env: &Environment,
     native_env: &Environment,
+    computer_program: &Path,
 ) -> io::Result<()> {
     let source = database(private_env)?;
     let database = database(native_env)?;
@@ -530,13 +720,16 @@ pub async fn migrate(
         ));
     }
     if journal.complete {
+        retire_after_cutover(home, &journal, computer_program);
         return Ok(());
     }
     if same_file(&source, &database) {
         // Already the terminal's database. Do not claim terminal sessions as
         // Kuvo's or copy credentials back into the same store.
         journal.complete = true;
-        return journal.save(home);
+        journal.save(home)?;
+        retire_after_cutover(home, &journal, computer_program);
+        return Ok(());
     }
     let backup = home.join(SNAPSHOT);
     match fs::metadata(&source) {
@@ -561,7 +754,9 @@ pub async fn migrate(
                 };
             }
             journal.complete = true;
-            return journal.save(home);
+            journal.save(home)?;
+            retire_after_cutover(home, &journal, computer_program);
+            return Ok(());
         }
         Ok(meta) if meta.is_file() => {}
         _ => return Err(failed("OpenCode's old database cannot be read.")),
@@ -624,5 +819,7 @@ pub async fn migrate(
     native.stop().await;
     result?;
     journal.complete = true;
-    journal.save(home)
+    journal.save(home)?;
+    retire_after_cutover(home, &journal, computer_program);
+    Ok(())
 }
