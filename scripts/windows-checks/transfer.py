@@ -25,7 +25,7 @@ def snapshot(output, root, runner, config, wsl, binary=None):
     with tarfile.open(fileobj=output, mode="w|gz", format=tarfile.PAX_FORMAT, dereference=not wsl) as tar:
         for name in sorted(tracked):
             file = root / name
-            if set(name.parts) & {".git", "node_modules", "bridge-tests"} or name.parts[:2] == ("box", "src"):
+            if set(name.parts) & {".git", "node_modules"}:
                 continue
             if not (file.is_file() or file.is_symlink()):
                 continue

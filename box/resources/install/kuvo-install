@@ -263,7 +263,7 @@ elif [ ! -x "$E" ]; then
     trap - EXIT
 fi
 
-# The rest is the box's own (box/src/link/install): the verdict, and what's made.
+# The rest is the box's own: the verdict, and what's made.
 cd "$K" || fail "Kuvo couldn't write in your home folder ($ROOT)."
 if [ -n "$APP" ]; then set -- --app "$APP"; else set --; fi
 if [ "$VERB" = join ]; then

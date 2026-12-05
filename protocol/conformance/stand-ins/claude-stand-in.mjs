@@ -3,12 +3,11 @@
 // script in `<root>/claude-script.json` plays that script (see `play` below); every line the stand-in
 // reads, and the arguments it started with, go to `<root>/claude-heard.jsonl`. Its
 // `default` is the model it recommends on that account (`stands`: Opus on one plan, Sonnet on
-// another). The bridge is given the SDK as the box's own tests have it (`bun install` in
-// box, before these tests, as CI does), so nothing is downloaded, and the stand-in comes
+// another). The released bridge is given its separately installed SDK
+// via KUVO_CONFORMANCE_CLAUDE_MODULES; nothing is downloaded, and the stand-in comes
 // first on its PATH, so your own Claude Code is never run.
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 // Only the stand-in's echo and script selection use these words. The wire prompt and native
 // history keep the reminder: the real Claude Code needs the instructions when it resumes.
@@ -31,12 +30,12 @@ export function textOf(value) {
   }
 }
 
-const boxModules = process.env.KUVO_CONFORMANCE_CLAUDE_MODULES || fileURLToPath(new URL("../../../box/node_modules", import.meta.url));
+const boxModules = process.env.KUVO_CONFORMANCE_CLAUDE_MODULES;
 
 /** The stand-in in `root`'s `.local/bin`, and the SDK in the bridge's `agents` folder: the folder to
  * put first on the bridge's PATH. */
 export function standInClaude({ root, agents, stands = "opus", signedIn = true, catalog, turns = false, authMethod = "claude.ai", nativeInstall = false, nativeHistory = false }) {
-  if (agents && !fs.existsSync(path.join(boxModules, "@anthropic-ai", "claude-agent-sdk", "package.json"))) {
+  if (agents && (!boxModules || !fs.existsSync(path.join(boxModules, "@anthropic-ai", "claude-agent-sdk", "package.json")))) {
     throw new Error("The released Claude bridge fixture needs its SDK: set KUVO_CONFORMANCE_CLAUDE_MODULES to its installed node_modules.");
   }
   const bin = nativeInstall ? path.join(root, ".local", "share", "claude", "bin") : path.join(root, ".local", "bin");

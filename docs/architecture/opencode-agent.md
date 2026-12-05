@@ -129,13 +129,12 @@ part of the switch.
   the server answers `GET /api/session` before use. There is no numeric minimum proved necessary.
   The 2.2.6 database schema (59 migrations) is historical import data, not a runtime pin.
   The former `compatibility.ts` Copilot model workaround (#55160) and lookalike-file fence are
-  frozen TypeScript paths, not version constraints in the Rust adapter. Changes in upstream
+  retired TypeScript paths, not version constraints in the Rust adapter. Changes in upstream
   provider authentication or event shape are adapter compatibility bugs, not reasons to pin a release.
   The signed engine fields and old CLI self-test form are retained only for returning older boxes;
   remove them when those readers and the TypeScript bridge retire.
 - **Usage and limits** stay in `kuvo_services` (5.4). OpenCode's usage and OpenCode Go limits are
-  read from its database without starting it (`box/src/usage/usage.ts:943`,
-  `engine-limits.ts:65`). ACP usage events from OpenCode turns aren't counted again.
+  read from its database without starting it (`box/crates/kuvo_services/src/usage`). ACP usage events from OpenCode turns aren't counted again.
 
 ## 4. Existing OpenCode conversations
 

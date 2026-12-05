@@ -1,8 +1,7 @@
 # Coding-agent accounts
 
 22 November 2026. The user's decision: "lets do it the t3 way … its okay for users to bring their
-subscriptions." Code: `box/src/agents/accounts.ts`,
-`roster.ts`, `signin.ts`, `agents/*.ts`; `box/src/usage/accounts.ts`, `native-usage.ts`.
+subscriptions." Code: `box/crates/kuvo_agents` and `box/crates/kuvo_services/src/usage`.
 
 ## The model
 

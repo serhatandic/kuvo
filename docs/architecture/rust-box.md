@@ -1,6 +1,13 @@
 # The box in Rust
 
-Design, 23 November 2026. Source references are at `971e89b71`. The box (`box/src`, about
+Design, 23 November 2026. Source references are at `971e89b71`.
+
+The rewrite shipped, and the retired TypeScript source was removed after beta.60 ran on all
+of the user’s computers (5 December 2026). The pre-port paths and test inventories below
+are historical references; the signed beta.49 transition pack is still used, never rebuilt.
+The current build and test commands are in [the box README](../../box/README.md).
+
+The box (`box/src`, about
 184,000 lines of TypeScript run by the engine's Bun) is rewritten in Rust as one program for macOS,
 Linux and Windows, both native and WSL2. It replaces the TypeScript box in one step: no public
 release mixes the two. The Rust box speaks today's protocol, reads every layout a release or the
@@ -15,8 +22,7 @@ one small program on each computer.
 ## 1. Shape
 
 **Where it lives.** `box/` becomes a Cargo workspace (`box/Cargo.toml`, `box/crates/*`) with its
-own `Cargo.lock` and the same toolchain file as `gpui/`. The TypeScript stays in `box/src` until
-it's removed, so the folder never moves. It isn't a member of the `gpui` workspace. That workspace
+own `Cargo.lock` and the same toolchain file as `gpui/`. It isn't a member of the `gpui` workspace. That workspace
 pins GPUI, and joining it would make every box build resolve and compile GPUI. Two small
 crates will be shared by path. `gpui/kuvo_box` will depend on `box/crates/kuvo_protocol` and
 `box/crates/kuvo_wire`. Both are sans-IO: no runtime, and only serde, serde_json and the crypto crates
@@ -115,7 +121,7 @@ The Win32 probes ran over OpenSSH in a scratch folder:
 
 ## 2. Agents without a JavaScript runtime
 
-| Agent | Today (`box/src/agents/agents/`) | Rust box decision |
+| Agent | Pre-port (`box/src/agents/agents/`) | Rust box decision |
 |---|---|---|
 | Codex | `codex app-server`, JSON-RPC on stdio | Same protocol in Rust. |
 | Grok | ACP on stdio, plus `_x.ai/*` extensions | `agent-client-protocol`, with the extensions as ext methods. |
@@ -200,15 +206,10 @@ side-by-side runs. Rust boxes don't interoperate with TypeScript betas after bet
 moves, backups restored across them): only the user's four computers ran those, and they switch
 together (user, 11-23). Released 0.5–0.7.2 Macs and 0.8.0-beta.1 stay supported.
 
-**Route shapes: TypeScript stays the source until the TypeScript box is removed.** The shapes are
-already exported as data (`protocol/vectors/routes/shapes/answers.json`, from
-`scripts/route-shapes.sh`). `kuvo_protocol` generates Rust types and the checker from that file
-into Cargo's build directory. It reads the advertised names from `protocol/vectors/routes/features.json`
-and the update gate requirements from `protocol/gate-required.txt`. Its checker is held to `box/test/fixtures/routes/shapes/cases.json`, like the
-JavaScript one. The TypeScript box remains the reference and keeps getting fixes, so a source of
-truth anywhere else would mean two places to edit for months. At removal (session 9.4) this flips:
-the shapes become hand-written Rust, and `answers.json` is generated from them for the
-conformance suite and other clients.
+**Route shapes:** `box/crates/kuvo_protocol` owns its schema, native additions and feature list.
+`scripts/route-shapes.sh` exports the effective `answers.json`, `features.json` and route
+reference. The Rust build generates types and the checker, held to
+`box/test/fixtures/routes/shapes/cases.json`. The update gate remains in `protocol/gate-required.txt`.
 
 **Conformance suite.** `protocol/conformance/` launches the selected box's `serve` in a scratch
 home, reads `run/serve.json`, and uses authenticated loopback HTTP and the NDJSON line. The
@@ -217,18 +218,18 @@ case. The suite also runs the 17 Mac variants covered by the old Mac route runne
 seed files or configure the stand-ins. The actual TypeScript agents bridge runs separately for
 group-chat cases until Rust serves those routes in the resident.
 
-Run one area against both local builds, even if the first fails. Area names are the route fixture
-stems, plus `resident` and `two-boxes`.
+Run one area against the native build. Area names are the route fixture stems, plus
+`resident` and `two-boxes`.
 
 ```sh
-for bin in box/dist/kuvo-link.js box/target/debug/kuvo-box; do KUVO_BOX_BIN="$bin" KUVO_CONFORMANCE_AREA=bots node --test protocol/conformance; done
+KUVO_BOX_BIN=box/target/debug/kuvo-box KUVO_CONFORMANCE_AREA=bots node --test protocol/conformance/routes.test.mjs
 ```
 
 Run the [differential runner](../../protocol/conformance/differential/compare.mjs) with an offline
 scratch fixture and a JSON list of requests.
 
 ```sh
-KUVO_BOX_BIN_A=box/dist/kuvo-link.js KUVO_BOX_BIN_B=box/target/debug/kuvo-box node protocol/conformance/differential seed-home requests.json
+KUVO_BOX_BIN_A=/path/to/extracted/released/bin/kuvo-link.js KUVO_BOX_BIN_B=box/target/debug/kuvo-box node protocol/conformance/differential seed-home requests.json
 ```
 
 Both runs start from the same home snapshot and each gets a fresh engine stand-in. The runner
@@ -237,9 +238,9 @@ field and why it varies. The Insights database is compared by its committed sche
 including changes in its WAL. Seed an existing identity for tests of an existing setup so that keys
 and signed documents compare. See [testing](../testing.md#box-conformance) for inputs and exit codes.
 
-**Process tests to convert.** Paths in this table are under `box/bridge-tests/` except where shown.
-"Converted" identifies the process test now in the suite. Cases marked later remain in the
-TypeScript suite until their respective Rust phase.
+**Historical process-test conversion plan.** Paths in this table were under `box/bridge-tests/`
+except where shown. "Converted" and "Later" describe the original plan, not current test runners.
+The area coverage maps record the completed conversions.
 
 | File | What it tests | Conversion |
 |---|---|---|
@@ -379,8 +380,7 @@ resident's own version.
     TypeScript betas stay in that copy; Rust doesn't restore them.
   - A computer that was off during the switch reaches the Rust computers and updates itself
     when it comes back: that update path is the only TypeScript-to-Rust interplay built.
-- **The TypeScript box's code** stays in the repository until four weeks after the user's
-  computers switched, then is removed (9.4).
+- **The TypeScript box's code** was removed after beta.60 shipped (9.4). It remains in git history.
 - **Auto and the sandbox.** On a Mac it's `sandbox-exec` with the same generated profile. On Linux,
   Landlock is applied by `kuvo-box fence-exec`. That exec starts single-threaded, so it calls
   `unshare` itself and drops the `bun:ffi` script and the util-linux dependency. Windows, native
@@ -474,13 +474,12 @@ parallel.
 | 9.0 | **Part A done** for services, setup, os, store and the box's start-up: one typed command line, platform code in `kuvo_os`, files split by responsibility, shared helpers, the setup actor restarts after a panic, clippy-clean, and a release profile sized for the budget (99 to 50 MB stripped). Part B (engine, agents, work, moves, coverage maps, one owner for the link file, the size items and the size budget check) waits until after the 0.8 roadmap is built. Consolidation before the switch (build, not review): remove duplication across crates, split files over ~1,000 lines (engine queue, move driver, setup actor), a typed command line for `kuvo-box`, collapse the coverage maps into one short reference. Delete what's left of the engine in `kuvo_engine` (`launch`, `lifetime`, `proxy`, `api`, `release`, `model_refresh`: about 2,425 lines) and rename the crate `kuvo_sessions`; 3.2's queues, receipts, delivery, asks, search and list stay. Every change stays green against both boxes; measure lines before and after. | all | all of 2–8 | 4 | B |
 | 9.1 | **Done.** The switch from the TypeScript beta: a home the Rust box can't open stays on the beta, the backup, the beta's earlier requests ended so one box writes the link, and the first start takes over the golden beta home with its running turn ended once. A beta.1 Mac's switched-away original is retired. The Windows pack carries its starter, and the sandbox's names left the update gate. The fleet path is 7.2's. [Coverage](rust-switch-coverage.md) | move, keeper | all | 6 | A |
 | 9.3 | Rehearsal: the user's four computers (Mac, Linux, WSL2, native Windows) from the TypeScript beta, plus a 0.7.2 Mac and a 0.8.0-beta.1 machine straight to Rust. Rust-to-Rust mixed versions and rollback, real Helper and released Mac cases from `setup-handover.test.js`, `setup-mac.test.js`, and `setup-two-boxes.test.js`. | — | 9.1 | 7 ×2 | A |
-| 9.4 | Four weeks after the user's computers switched: remove the TypeScript box, shapes source moves to Rust, docs | all | 9.3 | 6 | A |
+| 9.4 | **Done.** Remove the TypeScript box after beta.60; shapes source moved to Rust, docs | all | 9.3 | 6 | A |
 
 Totals by phase: 0: 21 · 1: 39 · 2: 54 · 3: 18 · 4: 64 · 5: 46 · 6: 36 · 7: 24 · 8: 22 · 9: 30.
 **The total is 354 hours.** By lane: A 100, B 100, C 74, D 80. Lanes A and B are the longest chains.
 
-While the plan runs, the TypeScript box keeps taking fixes. Each fix lands with a route scenario or
-conformance test, so the Rust lane for that area takes it in. Windows sessions 4–11 in
+During the port, TypeScript fixes landed with route scenarios or conformance tests. Windows sessions 4–11 in
 [windows.md](windows.md) are replaced by 0.4, 1.3, 7.1 and 8.1–8.2. The native box is the Rust
 box.
 
@@ -1011,9 +1010,7 @@ all subprocesses are spawned through the common wrapper.
 1. **0.8.** Ship with the Rust box, including native Windows and WSL2.
 2. **One box.** No public release mixes TypeScript and Rust boxes. The Rust box ports the move
    from 0.5–0.7.2 and 0.8.0-beta.1 and what their Macs still need; no TypeScript stepping stone.
-3. **Light freeze on the TypeScript box.** Keep taking fixes and small features with scenarios.
-   Start larger areas in Rust or wait.
+3. **Rust is the sole box source.** The old source remains in git history.
 4. **Windows signing.** 8.2 builds are unsigned. Buy the code-signing certificate or service just
    before release and wire it into the local release path then.
-5. **The TypeScript code** stays in the repository until four weeks after the user's computers
-   switched, then is removed.
+5. **The TypeScript code** was removed after beta.60; keep the signed transition artifact.

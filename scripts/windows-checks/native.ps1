@@ -86,7 +86,7 @@ if ([Security.Principal.WindowsIdentity]::GetCurrent().Name.Split('\')[-1] -ine 
 }
 
 try {
-    $bunVersion = (Get-Content (Join-Path $repo 'box/.bun-version') -Raw).Trim()
+    $bunVersion = $pins.bun.version
     $nodeVersion = $pins.node.version
     $bun = Install-Tool bun $bunVersion "https://github.com/oven-sh/bun/releases/download/bun-v$bunVersion/bun-windows-x64.zip" $pins.bun.'windows-x64' 'bun-windows-x64'
     $node = Install-Tool node $nodeVersion "https://nodejs.org/dist/v$nodeVersion/node-v$nodeVersion-win-x64.zip" $pins.node.'windows-x64' "node-v$nodeVersion-win-x64"

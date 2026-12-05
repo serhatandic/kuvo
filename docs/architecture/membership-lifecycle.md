@@ -74,9 +74,9 @@ Receipt cleanup sends no unlink or wipe instruction and preserves the roster
 slot, the retired signing key, and existing setup and pairing revocations.
 
 When the issuer is gone or the claim has expired, run the installed Box’s
-`kuvo-link.js installer-recovery issue` on the applicant under its Box
+`kuvo-box installer-recovery issue` on the applicant under its Box
 environment. A refused, expired, or locally edited claim can produce a
-receipt. Run `kuvo-link.js installer-recovery apply` on the setup’s current
+receipt. Run `kuvo-box installer-recovery apply` on the setup’s current
 main computer and paste the receipt at the prompt. Apply archived receipts
 one line at a time. The command contacts the authenticated local Box and
 reports retirement after the membership save commits. The current main commits with its normal roster-write authority,

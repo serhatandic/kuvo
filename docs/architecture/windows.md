@@ -6,7 +6,7 @@ Work Queue #699 · Design, 22 November 2026 · Source references at `5f36f7184`.
 
 ## The box
 
-Source paths in this table are relative to `box/src/`. See the [native primitive contracts and path vectors](../../protocol/PROTOCOL.md#windows-box-primitives-699).
+Historical trial and port plan: the TypeScript source paths below are relative to `box/src/` at the cited commit. Current tests are in [testing](../testing.md#box-conformance); the box source is in `box/crates/`. See the [native primitive contracts and path vectors](../../protocol/PROTOCOL.md#windows-box-primitives-699).
 
 | Piece | Today and what Windows needs |
 | --- | --- |
