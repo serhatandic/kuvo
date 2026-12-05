@@ -7,6 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, boxCommand, isolatedEnv, launch, privateHome, readJSON, scratch, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { nativeSignIns } from "./engine.mjs";
 
 test("an installer code binds one computer, survives a retry, and keeps its identity", { timeout: 90000 }, async t => {
   const { computer, leases, relay } = await bench(t);
@@ -342,6 +343,7 @@ test("installer enrollment copies only the sign-ins and keys selected for that c
     { id: "refreshing", integrationID: "anthropic", label: "Refreshes", value: { refresh: "unsent-refresh-token" }, active: true },
     { id: "copilot", integrationID: "github-copilot", label: "Copilot", value: copilot, active: true },
   );
+  nativeSignIns(main.home, main.engine);
   const ask = main.connect(await main.start().ready());
   const setup = (await ask("GET", "kuvo/setup")).json.setup;
   const headers = { "x-kuvo-from": "mac" };
@@ -367,6 +369,7 @@ test("installer enrollment copies only the sign-ins and keys selected for that c
   assert.equal(readJSON(path.join(remote.home, "run", "link.json")).installerClaim.credentialsPending, true);
   assert.equal(typeof invite().credentialSeed, "string");
   main.engine.credentials[0].value.key = "source-key-rotated-after-consent";
+  nativeSignIns(main.home, main.engine);
   write(path.join(main.home, "box", "keys", keyName), "source-integration-key-rotated-after-consent");
   remote.engine.blockCredentialImport = false;
   if (process.platform !== "win32") {

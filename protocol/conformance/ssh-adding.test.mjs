@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { addSshStandIn } from "./stand-ins/add-ssh-stand-in.mjs";
 import { boxBinary, boxCommand, holdWindowsFile, isolatedEnv, launch, privateHome, readJSON, relayAddress, request, scratch, typescriptRuntime, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { nativeSignIns } from "./engine.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { loadWire, relayDesktop, wireFixture } from "./paired.mjs";
 import { keypair, linuxInstallMedia } from "./install-media.mjs";
@@ -170,6 +171,7 @@ test("SSH Add trusts the selected host, copies the running Rust release and star
     { id: "fixture-mcp", integrationID: "notion", label: "MCP", active: true, value: { type: "oauth", access: "fixture" } },
     { id: "fixture-stable", integrationID: "github-copilot", label: "Copilot", active: true, value: { type: "oauth", access: "fixture", refresh: "stable fixture" } },
   );
+  nativeSignIns(main.home, main.engine);
   const checklist = await ask("GET", "kuvo/computers/add/credentials", undefined, headers);
   assert.equal(checklist.status, 200, checklist.text);
   const credentials = checklist.json.items.filter(item => [selectedKey, catalogKey, "Selected", "Copilot"].includes(item.label)).map(item => item.id);
@@ -539,6 +541,7 @@ async function selectedSshCredentials({ main, ask, headers }) {
   main.engine.integrations.push({ id: "anthropic" });
   main.engine.credentials.push({ id: "fixture-key", integrationID: "anthropic", label: "Fixture sign-in", active: true,
     value: { type: "api", key: "fixture sign-in only" } });
+  nativeSignIns(main.home, main.engine);
   const checklist = await ask("GET", "kuvo/computers/add/credentials", undefined, headers);
   assert.equal(checklist.status, 200, checklist.text);
   const credentials = checklist.json.items.filter(item => [selectedKey, "Fixture sign-in"].includes(item.label)).map(item => item.id);

@@ -1,8 +1,10 @@
 // Minimal OpenCode HTTP stand-in shared by the route scenarios.
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
+import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 export const git = (env, cwd, ...args) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
 
@@ -11,6 +13,31 @@ export function allowFixtureGit(env, residentEnv) {
   if (process.platform !== "win32") return;
   const executable = execFileSync("where.exe", ["git.exe"], { env, encoding: "utf8" }).trim().split(/\r?\n/)[0];
   residentEnv.PATH = [residentEnv.PATH, path.dirname(executable)].join(path.delimiter);
+}
+
+/**
+ * The stand-in's sign-ins in the computer's own OpenCode database (its `credential` table), beside
+ * the box's home, with the record of Kuvo's OpenCode moving there: where the box reads the sign-ins
+ * a new computer can take. An MCP integration's sign-in is named as OpenCode names it (`mcp_…`).
+ */
+export function nativeSignIns(home, engine) {
+  const database = path.join(path.dirname(home), "native-opencode", "opencode.db");
+  fs.mkdirSync(path.dirname(database), { recursive: true });
+  const db = new DatabaseSync(database);
+  db.exec(`CREATE TABLE IF NOT EXISTS credential (id text PRIMARY KEY, integration_id text, label text NOT NULL,
+    value text NOT NULL, connector_id text, method_id text, active integer, time_created integer NOT NULL,
+    time_updated integer NOT NULL); DELETE FROM credential;`);
+  const mcp = new Set(engine.integrations.filter(each => each.metadata?.source === "mcp").map(each => each.id));
+  const insert = db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?)");
+  engine.credentials.forEach((row, at) => {
+    const integration = mcp.has(row.integrationID)
+      ? `mcp_${crypto.createHash("sha1").update(row.integrationID).digest("hex").slice(0, 16)}` : row.integrationID;
+    insert.run(row.id, integration, row.label ?? "", JSON.stringify(row.value), row.active ? 1 : 0, at, at);
+  });
+  db.close();
+  fs.mkdirSync(path.join(home, "data"), { recursive: true });
+  fs.writeFileSync(path.join(home, "data", "opencode-native-migration.json"),
+    JSON.stringify({ version: 1, database, sessions: [], complete: true }));
 }
 
 export async function standInEngine(root, env, { worktreeRoot = path.join(root, "worktrees") } = {}) {
