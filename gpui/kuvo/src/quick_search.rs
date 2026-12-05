@@ -210,7 +210,7 @@ impl Workspace {
                 states
                     .into_iter()
                     .filter_map(|(id, state)| {
-                        let provider = crate::work_bars::provider_from_model_state(&state)?;
+                        let provider = state.provider.clone()?;
                         Some((id, provider))
                     })
                     .collect::<HashMap<String, String>>()

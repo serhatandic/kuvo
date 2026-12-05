@@ -465,7 +465,9 @@ impl View {
                 subagent: fact.subagent,
                 last_seen,
                 asking: fact.asking.clone(),
-                provider: fact.provider.clone(),
+                // Old peers sent raw provider IDs; newer peers may know a mark we don't.
+                provider: kuvo_engine::session_provider::resolve_session_provider(fact.provider.as_deref(), None, None)
+                    .or_else(|| fact.provider.clone().filter(|provider| provider != "auto")),
             };
             if last_seen.is_some() {
                 result.last_seen_sessions.push(row);

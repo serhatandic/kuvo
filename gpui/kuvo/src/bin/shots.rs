@@ -3155,7 +3155,7 @@ fn stage_tool_details(stand_in: &StandIn) {
                 }
             },
             {
-                "type": "tool", "id": "prt_td_5", "name": "kuvo-browser_cancel_wake_up",
+                "type": "tool", "id": "prt_td_5", "name": "kuvo-browser_cancel_wake_up", "cancelSummary": "Check groundwork branch",
                 "title": "Canceled a wake-up", "doing": "Canceling a wake-up",
                 "state": {
                     "status": "completed",
@@ -3554,7 +3554,7 @@ fn stage_text_overflow(stand_in: &StandIn) {
         "content": [
             { "type": "tool", "id": "ov_1", "name": "kuvo-browser_queue_list", "title": "Listed the Work Queue", "doing": "Listing the Work Queue", "state": { "status": "completed", "input": { "search": "image viewer" }, "content": [{ "type": "text", "text": "2 items" }] } },
             { "type": "tool", "id": "ov_2", "name": "shell", "state": { "status": "completed", "input": { "command": "cd ~/Projects/kuvo-ai && git worktree add -q -b kuvo/900d-popover-viewer ~/.kuvo-code/tmp/sol/900d main" }, "content": [{ "type": "text", "text": "" }] } },
-            { "type": "tool", "id": "ov_3", "name": "kuvo-browser_queue_add", "title": "Added \"Outputs popover rework (cluttered, hundreds of sessions, unclear wake-ups)\" to the Work Queue", "doing": "Adding to the Work Queue", "state": { "status": "completed", "input": { "title": "Outputs popover rework (cluttered, hundreds of sessions, unclear wake-ups)" }, "content": [{ "type": "text", "text": "Added #932" }] } },
+            { "type": "tool", "id": "ov_3", "name": "kuvo-browser_queue_add", "queueNumber": 932, "title": "Added \"Outputs popover rework (cluttered, hundreds of sessions, unclear wake-ups)\" to the Work Queue", "doing": "Adding to the Work Queue", "state": { "status": "completed", "input": { "title": "Outputs popover rework (cluttered, hundreds of sessions, unclear wake-ups)" }, "content": [{ "type": "text", "text": "Added #932" }] } },
             { "type": "tool", "id": "ov_4", "name": "kuvo-browser_start_session", "title": "Started a session", "doing": "Starting a session", "state": { "status": "completed", "input": { "title": "Drafts: one image viewer + a calmer Outputs popover (Gemini Neon)" }, "content": [{ "type": "text", "text": "Started" }] } },
             { "type": "tool", "id": "ov_5", "name": "shell", "state": { "status": "completed", "input": { "command": "cd ~/.kuvo-code/bots/bot_drisrnywfr/workspace/notes && echo \"- 11-20 00:3x: user OK'd drafts\" >> log.md" }, "content": [{ "type": "text", "text": "" }] } },
             { "type": "text", "text": "Queued #932 and set up the worktree. Before building the unified image viewer, which behavior do you want for large screenshots and tiny icons?" }
@@ -5369,7 +5369,7 @@ fn main() -> anyhow::Result<()> {
                 let title = "Remove slash commands from the desktop app and the box";
                 stand_in.add_message("ses_dark", json!({ "type": "user", "id": "msg_q_u", "time": { "created": NOW - 50_000. }, "text": "Queue it again and start." }));
                 stand_in.add_message("ses_dark", json!({ "type": "assistant", "id": "msg_q_a", "time": { "created": NOW - 49_000., "completed": NOW - 45_000. }, "agent": "build", "finish": "stop", "content": [
-                    { "type": "tool", "id": "q_add", "name": "kuvo-browser_queue_add", "state": { "status": "completed", "input": { "title": title }, "metadata": { "number": 954 } } },
+                    { "type": "tool", "id": "q_add", "name": "kuvo-browser_queue_add", "queueNumber": 954, "state": { "status": "completed", "input": { "title": title }, "metadata": { "number": 954 } } },
                     { "type": "tool", "id": "q_upd", "name": "kuvo-browser_queue_update", "state": { "status": "completed", "input": { "item": "#954", "status": "in-progress", "title": title } } },
                     { "type": "text", "text": "Queued and started." }
                 ] }));

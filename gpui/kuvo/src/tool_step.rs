@@ -103,12 +103,14 @@ pub struct Told<'a> {
     pub sent: Option<&'a kuvo_box::messages::SendResult>,
     pub reply: Option<&'a kuvo_box::messages::SendReply>,
     pub wake_at: Option<i64>,
+    pub cancel_summary: Option<&'a str>,
+    pub queue_number: Option<u64>,
 }
 
 impl<'a> Told<'a> {
     pub fn of(content: &'a kuvo_box::messages::Content) -> Self {
         match content {
-            kuvo_box::messages::Content::Tool { sent, reply, wake_at, .. } => Self { sent: sent.as_ref(), reply: reply.as_ref(), wake_at: *wake_at },
+            kuvo_box::messages::Content::Tool { sent, reply, wake_at, cancel_summary, queue_number, .. } => Self { sent: sent.as_ref(), reply: reply.as_ref(), wake_at: *wake_at, cancel_summary: cancel_summary.as_deref(), queue_number: *queue_number },
             _ => Self::default(),
         }
     }
@@ -192,13 +194,13 @@ pub fn present(
     match kuvo_tool_name(name) {
         "send_message" => Some(present_send_message(told, input, busy)),
         "queue_update" => Some(present_queue_update(input, busy)),
-        "queue_add" => Some(present_queue_add(state, input, busy)),
+        "queue_add" => Some(present_queue_add(told, input, busy)),
         "queue_hand" => Some(present_queue_hand(input, busy)),
         "queue_remove" => Some(present_queue_remove(input, busy)),
         "queue_show" => Some(present_queue_show(input, busy)),
         "queue_list" => Some(present_queue_list(input, busy)),
         "schedule_wake_up" => Some(present_schedule_wake_up(input, busy, told, now_ms)),
-        "cancel_wake_up" => Some(present_cancel_wake_up(state, input, busy)),
+        "cancel_wake_up" => Some(present_cancel_wake_up(told, input, busy)),
         "watch_for_change" => Some(present_watch(input, busy)),
         "notify_user" => Some(present_notify_user(input, busy)),
         "read_conversation" => Some(present_read_conversation(title, input, busy)),
@@ -208,11 +210,11 @@ pub fn present(
 
 /// The Work Queue item a Work Queue step is about, by its number, when its row names one: the
 /// item it changed, handed, removed or checked, or the one it added.
-pub fn queue_item(name: &str, state: &Value) -> Option<u64> {
+pub fn queue_item(name: &str, state: &Value, told: Told) -> Option<u64> {
     let input = state.get("input").unwrap_or(&Value::Null);
     let number = match kuvo_tool_name(name) {
         "queue_update" | "queue_hand" | "queue_remove" | "queue_show" => format_item_number(input),
-        "queue_add" => state.pointer("/metadata/number").and_then(Value::as_u64).map(|n| format!("#{n}")).or_else(|| extract_hash_number(&printed(state))),
+        "queue_add" => told.queue_number.map(|n| format!("#{n}")),
         _ => None,
     }?;
     number.strip_prefix('#')?.parse().ok()
@@ -376,12 +378,8 @@ fn present_queue_update(input: &Value, busy: bool) -> Presentation {
     }
 }
 
-fn present_queue_add(state: &Value, input: &Value, busy: bool) -> Presentation {
-    let item = state
-        .pointer("/metadata/number")
-        .and_then(Value::as_u64)
-        .map(|n| format!("#{n}"))
-        .or_else(|| extract_hash_number(&printed(state)));
+fn present_queue_add(told: Told, input: &Value, busy: bool) -> Presentation {
+    let item = told.queue_number.map(|n| format!("#{n}"));
     let title = first_short_field(input, &["title"]);
     let label = match (busy, item) {
         (true, _) => "Adding to Work Queue".to_owned(),
@@ -496,8 +494,9 @@ fn note_schedule_wake_up(input: &Value) -> Option<Note> {
     Some(Note { primary: note, secondary: None })
 }
 
-fn present_cancel_wake_up(state: &Value, input: &Value, busy: bool) -> Presentation {
-    let summary = resolve_cancel_wake_summary(state, input);
+fn present_cancel_wake_up(told: Told, input: &Value, busy: bool) -> Presentation {
+    let summary = first_short_field(input, &["summary", "title", "note"])
+        .or_else(|| told.cancel_summary.map(|summary| single_line_excerpt(summary, 80)));
     let label = if busy { "Canceling the wake-up" } else { "Canceled the wake-up" };
     Presentation {
         icon: IconName::Alarm,
@@ -505,37 +504,6 @@ fn present_cancel_wake_up(state: &Value, input: &Value, busy: bool) -> Presentat
         target: summary.map(|s| SharedString::from(format!("· {s}"))),
         target_mono: false,
     }
-}
-
-fn resolve_cancel_wake_summary(state: &Value, input: &Value) -> Option<String> {
-    if let Some(s) = first_short_field(input, &["summary", "title", "note"]) {
-        return Some(s);
-    }
-    for field in ["summary", "title", "note"] {
-        if let Some(raw) = state.pointer(&format!("/metadata/{field}")).and_then(Value::as_str) {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() && !is_internal_id(trimmed) {
-                return Some(single_line_excerpt(trimmed, 80));
-            }
-        }
-    }
-    // Check printed output for human summary attached to a cancel confirmation:
-    // e.g. "Canceled wake_4b19 (Check groundwork branch)" or "Canceled: Check groundwork branch".
-    let out = printed(state);
-    let line = out.lines().next().unwrap_or("").trim().trim_end_matches('.');
-    if let Some(paren) = extract_human_parenthetical(line) {
-        return Some(paren);
-    }
-    if let Some(quoted) = extract_quoted_phrase(line) {
-        return Some(quoted);
-    }
-    if let Some((_, after)) = line.split_once(':') {
-        let after = after.trim();
-        if !after.is_empty() && !is_internal_id(after) && !contains_internal_id(after) {
-            return Some(single_line_excerpt(after, 80));
-        }
-    }
-    None
 }
 
 fn present_watch(input: &Value, busy: bool) -> Presentation {
@@ -876,10 +844,7 @@ pub fn is_internal_id(value: &str) -> bool {
     false
 }
 
-fn contains_internal_id(text: &str) -> bool {
-    text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | ',' | ';' | ':' | '.'))
-        .any(is_internal_id)
-}
+
 
 fn is_internal_key(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
@@ -999,35 +964,6 @@ fn strip_parenthetical_ids(text: &str) -> String {
     out.trim().to_owned()
 }
 
-fn extract_human_parenthetical(text: &str) -> Option<String> {
-    let mut rest = text;
-    while let Some(open) = rest.find('(') {
-        let after = &rest[open + 1..];
-        let close = after.find(')')?;
-        let inside = after[..close].trim();
-        if !inside.is_empty() && !is_internal_id(inside) && !contains_internal_id(inside) {
-            return Some(single_line_excerpt(inside, 80));
-        }
-        rest = &after[close + 1..];
-    }
-    None
-}
-
-fn extract_quoted_phrase(text: &str) -> Option<String> {
-    for (open, close) in [('“', '”'), ('"', '"')] {
-        if let Some(start) = text.find(open) {
-            let after = &text[start + open.len_utf8()..];
-            if let Some(end) = after.find(close) {
-                let inside = after[..end].trim();
-                if !inside.is_empty() && !is_internal_id(inside) {
-                    return Some(single_line_excerpt(inside, 80));
-                }
-            }
-        }
-    }
-    None
-}
-
 fn format_item_number(input: &Value) -> Option<String> {
     for field in ["item", "number", "id"] {
         let Some(val) = input.get(field) else { continue };
@@ -1046,18 +982,6 @@ fn format_item_number(input: &Value) -> Option<String> {
                 if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
                     return Some(format!("#{num}"));
                 }
-            }
-        }
-    }
-    None
-}
-
-fn extract_hash_number(text: &str) -> Option<String> {
-    for token in text.split_whitespace() {
-        let token = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '#');
-        if let Some(num) = token.strip_prefix('#') {
-            if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
-                return Some(format!("#{num}"));
             }
         }
     }
@@ -1213,11 +1137,25 @@ mod tests {
             "input": { "id": "wake_4b19" },
             "content": [{ "type": "text", "text": "Canceled wake_4b19 (Check groundwork branch)." }]
         });
-        let p = present("kuvo-browser_cancel_wake_up", Some("Canceled a wake-up"), None, &state, false, Told::default(), NOW).unwrap();
+        let p = present("kuvo-browser_cancel_wake_up", Some("Canceled a wake-up"), None, &state, false, Told { cancel_summary: Some("Check groundwork branch"), ..Told::default() }, NOW).unwrap();
         assert_eq!(p.icon, IconName::Alarm);
         assert_eq!(p.label.as_ref(), "Canceled the wake-up");
         assert_eq!(p.target.as_deref(), Some("· Check groundwork branch"));
         assert_eq!(note("kuvo-browser_cancel_wake_up", &state), None);
+        let old = present("kuvo-browser_cancel_wake_up", None, None, &state, false, Told::default(), NOW).unwrap();
+        assert_eq!(old.target, None, "never read the old reply text");
+    }
+
+    #[test]
+    fn queue_add_names_only_the_item_its_box_reports() {
+        let state = json!({"status":"completed","input":{"title":"Check #77"},"content":[{"type":"text","text":"Added #92"}]});
+        let old = present("kuvo-browser_queue_add", None, None, &state, false, Told::default(), NOW).unwrap();
+        assert_eq!(old.label.as_ref(), "Added to Work Queue");
+        assert_eq!(queue_item("kuvo-browser_queue_add", &state, Told::default()), None);
+        let told = Told { queue_number: Some(93), ..Told::default() };
+        let new = present("kuvo-browser_queue_add", None, None, &state, false, told, NOW).unwrap();
+        assert_eq!(new.label.as_ref(), "Added #93");
+        assert_eq!(queue_item("kuvo-browser_queue_add", &state, told), Some(93));
     }
 
     #[test]

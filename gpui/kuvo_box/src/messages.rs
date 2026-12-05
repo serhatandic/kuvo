@@ -306,7 +306,7 @@ pub enum Content {
     /// `wake_at`: when a wake-up a `schedule_wake_up` step scheduled is due, in milliseconds since
     /// the epoch, as its box says it (`wakeAt`). Each none for any other step, and from a box
     /// before it said it.
-    Tool { id: String, name: String, state: Value, title: Option<String>, doing: Option<String>, failure: Option<Failure>, started: Option<StartedSession>, answered: Option<StartedSession>, sent: Option<SendResult>, reply: Option<SendReply>, wake_at: Option<i64> },
+    Tool { id: String, name: String, state: Value, title: Option<String>, doing: Option<String>, failure: Option<Failure>, started: Option<StartedSession>, answered: Option<StartedSession>, sent: Option<SendResult>, reply: Option<SendReply>, wake_at: Option<i64>, cancel_summary: Option<String>, queue_number: Option<u64> },
     Other { kind: String, raw: Value },
 }
 
@@ -402,6 +402,14 @@ impl<'de> Deserialize<'de> for Content {
                 sent: raw.get("sendResult").cloned().and_then(|sent| serde_json::from_value::<SendResult>(sent).ok()),
                 reply: raw.get("sendReply").cloned().and_then(|reply| serde_json::from_value::<SendReply>(reply).ok()).filter(|reply| !reply.text.trim().is_empty()),
                 wake_at: raw.get("wakeAt").and_then(Value::as_i64).filter(|at| *at > 0),
+                cancel_summary: raw.get("cancelSummary").and_then(Value::as_str).map(str::to_owned),
+                queue_number: raw.get("queueNumber").and_then(Value::as_u64)
+                    .or_else(|| {
+                        (matches!(raw["name"].as_str(), Some("kuvo-browser_queue_add" | "kuvo_queue_add" | "queue_add"))
+                            && raw["state"]["status"] == "completed")
+                            .then(|| raw.pointer("/state/metadata/number").and_then(Value::as_u64))
+                            .flatten()
+                    }),
             },
             _ => Content::Other { kind, raw },
         })
@@ -839,7 +847,7 @@ impl Conversation {
                 *previous = name.to_owned();
             } else {
                 step.content.push(Content::Tool {
-                    id: id.to_owned(), name: name.to_owned(), state: serde_json::json!({ "status": "streaming", "input": "" }), title: None, doing: None, failure: None, started: None, answered: None, sent: None, reply: None, wake_at: None,
+                    id: id.to_owned(), name: name.to_owned(), state: serde_json::json!({ "status": "streaming", "input": "" }), title: None, doing: None, failure: None, started: None, answered: None, sent: None, reply: None, wake_at: None, cancel_summary: None, queue_number: None,
                 });
             }
             return Applied::Changed;

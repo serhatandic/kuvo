@@ -56,7 +56,7 @@ impl Model {
         let model = state.model.as_ref()?;
         let name = state.name.clone().filter(|name| !name.trim().is_empty()).unwrap_or_else(|| model.id.clone());
         let effort = model.variant.as_deref().or(state.effective_effort.as_deref()).filter(|level| !level.trim().is_empty()).map(effort_title);
-        Some(Model { name, effort, service: crate::work_bars::provider_from_model_state(state) })
+        Some(Model { name, effort, service: state.provider.clone() })
     }
 }
 

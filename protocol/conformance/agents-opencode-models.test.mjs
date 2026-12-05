@@ -172,23 +172,23 @@ describe("OpenCode's models", { skip }, () => {
 
   test("a conversation's model says what it needs: a key, with a plan's hint, or a sign-in", { timeout: 90000 }, async () => {
     assert.deepEqual(await readiness({ providerID: "openai", id: "gpt-5.5" }), {
-      model: { providerID: "openai", id: "gpt-5.5" }, runs: false, missing: "key", account: { id: "openai", name: "OpenAI" },
+      model: { providerID: "openai", id: "gpt-5.5" }, runs: false, missing: "key", ...(!binary.typescript && { provider: "codex" }), account: { id: "openai", name: "OpenAI" },
       plan: { name: "ChatGPT", agent: "Codex", provider: "codex-cli" },
       refusal: "gpt-5.5 needs an OpenAI key: add one, or choose another model (with a ChatGPT plan, one under Codex).",
       action: { do: "addKey", label: "Add Key", help: "Add an OpenAI key (with a ChatGPT plan, choose a model under Codex instead)" },
     });
     assert.deepEqual(await readiness({ providerID: "anthropic", id: "claude-opus-4-5" }), {
-      model: { providerID: "anthropic", id: "claude-opus-4-5" }, runs: false, missing: "key", account: { id: "anthropic", name: "Anthropic" },
+      model: { providerID: "anthropic", id: "claude-opus-4-5" }, runs: false, missing: "key", ...(!binary.typescript && { provider: "claude" }), account: { id: "anthropic", name: "Anthropic" },
       refusal: "claude-opus-4-5 needs an Anthropic key: add one, or choose another model.",
       action: { do: "addKey", label: "Add Key", help: "Add an Anthropic key" },
     });
     assert.deepEqual(await readiness({ providerID: "github-copilot", id: "gpt-5.5" }), {
-      model: { providerID: "github-copilot", id: "gpt-5.5" }, runs: false, missing: "signIn", account: { id: "github-copilot", name: "GitHub Copilot" },
+      model: { providerID: "github-copilot", id: "gpt-5.5" }, runs: false, missing: "signIn", ...(!binary.typescript && { provider: "copilot" }), account: { id: "github-copilot", name: "GitHub Copilot" },
       refusal: "gpt-5.5 needs a sign-in to GitHub Copilot: sign in, or choose another model.",
       action: { do: "signIn", label: "Sign In", help: "Sign in to GitHub Copilot" },
     });
     assert.deepEqual(await readiness({ providerID: "opencode", id: "claude-opus-4-5" }), {
-      model: { providerID: "opencode", id: "claude-opus-4-5" }, runs: false, missing: "signIn", account: { id: "opencode", name: providerName },
+      model: { providerID: "opencode", id: "claude-opus-4-5" }, runs: false, missing: "signIn", ...(!binary.typescript && { provider: "opencode" }), account: { id: "opencode", name: providerName },
       refusal: `claude-opus-4-5 needs a sign-in to ${providerName}: sign in, or choose another model.`,
       action: { do: "signIn", label: "Sign In", help: `Sign in to ${providerName}` },
     });

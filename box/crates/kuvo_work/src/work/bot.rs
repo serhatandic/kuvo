@@ -141,6 +141,11 @@ impl Work {
                 work,
                 catalog.project_name(project),
             );
+            if let Some(provider) = rows[*id]["provider"].as_str() {
+                if let Some(provider) = kuvo_engine::session_provider::resolve_session_provider(Some(provider), None, None) {
+                    row["provider"] = json!(provider);
+                }
+            }
             row["state"] = match &state {
                 Some(state) => state.clone(),
                 None if stopped[*id].is_number()
@@ -237,6 +242,9 @@ fn work_row(id: &str, facts: &Value, work: &Value, project_name: Option<&str>) -
         });
     if let Some(project) = project.filter(|_| facts["kind"] != "chat") {
         row["project"] = json!(project);
+    }
+    if let Some(provider) = kuvo_engine::session_provider::work_provider(work) {
+        row["provider"] = json!(provider);
     }
     for key in ["model", "mode", "cost"] {
         if !work[key].is_null() && work[key] != 0 {

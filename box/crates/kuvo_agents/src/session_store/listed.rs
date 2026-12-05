@@ -32,7 +32,7 @@ fn transcript(folder: &Path) -> Option<[Stamp; 3]> {
 
 struct Kept {
     header_file: Stamp,
-    /// Only for a header whose activity its transcript told.
+    /// Only for a header whose activity or legacy Auto model its transcript told.
     transcript: Option<[Stamp; 3]>,
     header: SessionHeader,
 }
@@ -252,10 +252,22 @@ fn look(root: &Path, id: &str, old: Option<Kept>, cache: &mut Cache) -> Option<S
     // (Read again: the listing as it was handed out is no longer.)
     cache.listing = None;
     cache.changed = true;
-    let told = activity::lacks(&header).then(|| transcript(&folder));
-    let header = activity::fill(&folder, header);
-    // (A file that couldn't be stamped is read again each time.)
-    if let (Some(header_file), None | Some(Some(_))) = (header_file, told) {
+    let old_auto = header.fields.get("model").is_some_and(|model| model["providerID"] == "auto");
+    let told = (activity::lacks(&header) || old_auto).then(|| transcript(&folder));
+    let mut header = activity::fill(&folder, header);
+    let model_read = if old_auto {
+        match super::last_assistant_model(&folder, None) {
+            Ok(model) => {
+                header.listed_model = model.map(Arc::new);
+                true
+            }
+            Err(_) => false,
+        }
+    } else {
+        true
+    };
+    // (A file that couldn't be stamped or read is read again each time.)
+    if model_read && let (Some(header_file), None | Some(Some(_))) = (header_file, told) {
         cache.kept.insert(id.to_owned(), Kept { header_file, transcript: told.flatten(), header });
         return None;
     }

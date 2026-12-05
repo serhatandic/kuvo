@@ -381,8 +381,8 @@ test("the engine's catalog distinguishes a working model, an account key and no 
   const response = await request(record, "GET", "kuvo/sessions/models?sessions=ses_free,ses_key,ses_choose,ses_missing");
   assert.equal(response.status, 200, response.text);
   assert.deepEqual(response.json.sessions, {
-    ses_free: { model: free, name: "Free", runs: true, ...(rust && { effectiveEffort: "default" }) },
-    ses_key: { model: needsKey, name: "Example", runs: false, missing: "key", account: { id: "openai", name: "OpenAI" },
+    ses_free: { model: free, name: "Free", runs: true, ...(rust && { effectiveEffort: "default", provider: "opencode" }) },
+    ses_key: { model: needsKey, name: "Example", runs: false, missing: "key", ...(rust && { provider: "codex" }), account: { id: "openai", name: "OpenAI" },
       plan: { name: "ChatGPT", agent: "Codex", provider: "codex-cli" },
       refusal: "Example needs an OpenAI key: add one, or choose another model (with a ChatGPT plan, one under Codex).",
       action: { do: "addKey", label: "Add Key", help: "Add an OpenAI key (with a ChatGPT plan, choose a model under Codex instead)" } },
@@ -464,7 +464,7 @@ test("session readiness retries a default the engine could not answer", { timeou
     assert.equal(reply.status, 200, reply.text);
     return reply.json.sessions;
   };
-  const ready = { model, name: "Base", runs: true, ...(rust && { effectiveEffort: "default" }) };
+  const ready = { model, name: "Base", runs: true, ...(rust && { effectiveEffort: "default", provider: "claude" }) };
   assert.deepEqual(await read(), { ses_explicit: ready });
   here.engine.defaultUnavailable = false;
   here.engine.defaultModel = model;
@@ -562,7 +562,7 @@ test("session readiness distinguishes sign-in, project credentials, and a model 
   assert.equal(start.ses_key.missing, "key");
   assert.equal(start.ses_key.plan.agent, "Codex");
   assert.deepEqual(start.ses_signIn, {
-    model: copilot, name: "Base", runs: false, missing: "signIn",
+    model: copilot, name: "Base", runs: false, missing: "signIn", ...(rust && { provider: "copilot" }),
     account: { id: "github-copilot", name: "GitHub Copilot" },
     refusal: "Base needs a sign-in to GitHub Copilot: sign in, or choose another model.",
     action: { do: "signIn", label: "Sign In", help: "Sign in to GitHub Copilot" },
@@ -570,8 +570,8 @@ test("session readiness distinguishes sign-in, project credentials, and a model 
   assert.equal(start.ses_grokKey.refusal, "Grok 4.7 needs an xAI key: add one, or choose another model (with a SuperGrok plan, one under Grok).");
   assert.equal(start.ses_grokKey.action.do, "addKey");
   assert.equal(start.ses_paid.missing, "signIn");
-  assert.deepEqual(start.ses_free, { model: free, name: "Free", runs: true, ...(rust && { effectiveEffort: "default" }) });
-  assert.deepEqual(start.ses_local, { model: local, name: "Local", runs: true, ...(rust && { effectiveEffort: "default" }) });
+  assert.deepEqual(start.ses_free, { model: free, name: "Free", runs: true, ...(rust && { effectiveEffort: "default", provider: "opencode" }) });
+  assert.deepEqual(start.ses_local, { model: local, name: "Local", runs: true, ...(rust && { effectiveEffort: "default", provider: "ollama" }) });
   assert.equal(start.ses_disabled.missing, "gone");
   assert.equal(start.ses_disabled.refusal, "Previous is no longer among Ollama’s models: choose another model.");
 
@@ -580,8 +580,8 @@ test("session readiness distinguishes sign-in, project credentials, and a model 
   here.engine.emit({ type: "provider.updated", data: {} });
   await until(async () => (await read()).ses_key?.runs, "the engine’s own credentials to reach the picker");
   const next = await read();
-  assert.deepEqual(next.ses_key, { model: openai, name: "Main", runs: true, ...(rust && { effectiveEffort: "default" }) });
-  assert.deepEqual(next.ses_paid, { model: zenPaid, name: "Zen Paid", runs: true, ...(rust && { effectiveEffort: "default" }) });
+  assert.deepEqual(next.ses_key, { model: openai, name: "Main", runs: true, ...(rust && { effectiveEffort: "default", provider: "codex" }) });
+  assert.deepEqual(next.ses_paid, { model: zenPaid, name: "Zen Paid", runs: true, ...(rust && { effectiveEffort: "default", provider: "opencode" }) });
   const picker = await request(record, "GET", "kuvo/models/offered?provider=openai&model=main");
   assert.ok(picker.json.models.some(model => model.providerID === "openai" && model.id === "main"));
   assert.deepEqual(picker.json.starting, openai);
@@ -638,7 +638,7 @@ test("a model missing from a signed-in provider is marked gone while later model
   const result = await request(record, "GET", "kuvo/sessions/models?sessions=ses_gone");
   assert.equal(result.status, 200, result.text);
   assert.deepEqual(result.json.sessions.ses_gone, {
-    model: gone, runs: false, missing: "gone", account: { id: "anthropic", name: "Anthropic" },
+    model: gone, runs: false, missing: "gone", account: { id: "anthropic", name: "Anthropic" }, ...(rust && { provider: "claude" }),
     refusal: "ended is no longer among Anthropic’s models: choose another model.", choose: true,
     action: { do: "choose", label: "Choose a Model", help: "Choose another model" },
   });

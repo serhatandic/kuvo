@@ -25,6 +25,8 @@ pub struct Active {
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
     pub effort: Option<String>,
 }
 
@@ -51,6 +53,8 @@ pub struct Done {
     pub state: Ended,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
 }

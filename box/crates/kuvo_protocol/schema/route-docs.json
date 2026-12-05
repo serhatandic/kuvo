@@ -1400,7 +1400,7 @@
     },
     "GET kuvo/sessions/models": {
       "area": "sessions",
-      "description": "Each session's model, whether it runs, and the composer's refusal and action, in the box's words."
+      "description": "Each session's model, whether it runs, and the composer's refusal and action, in the box's words. Optional provider is the resolved mark key, not the account or raw provider ID."
     },
     "GET kuvo/models/offered": {
       "area": "sessions",
@@ -1807,7 +1807,7 @@
     },
     "GET kuvo/work": {
       "area": "work",
-      "description": "A bot's work (`?bot=`): its sessions latest first, the asks it answered, today's counts, its limits."
+      "description": "A bot's work (`?bot=`): its sessions latest first, the asks it answered, today's counts, its limits. Session and Activity rows carry optional provider, the resolved mark key."
     },
     "GET kuvo/work/events": {
       "area": "work",
@@ -1822,7 +1822,7 @@
     },
     "GET kuvo/work/background/:session": {
       "area": "work",
-      "description": "Each command, subagent and session at work for one conversation, for its composer's bars."
+      "description": "Each command, subagent and session at work for one conversation, for its composer's bars. Subagent and Activity rows carry optional provider, the resolved mark key."
     },
     "GET kuvo/work/background/:session/events": {
       "area": "work"
@@ -1837,7 +1837,7 @@
     },
     "GET kuvo/work/subagents/:session": {
       "area": "work",
-      "description": "A conversation's subagents: those at work, and those done (three deep, the latest 100)."
+      "description": "A conversation's subagents: those at work, and those done (three deep, the latest 100). Each optionally carries provider, its resolved mark key."
     },
     "GET kuvo/work/subagents/:session/events": {
       "area": "work"
