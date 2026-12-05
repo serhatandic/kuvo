@@ -228,11 +228,8 @@ impl Engine {
         } else {
             None
         };
-        let seat = current.pointer("/metadata/kuvo/seat");
-        let group = seat
-            .and_then(|seat| seat["group"].as_str())
-            .filter(|group| !group.is_empty())
-            .map(str::to_owned);
+        let seat = crate::old_seat::note(&current["metadata"]);
+        let group = seat.and_then(crate::old_seat::group).map(str::to_owned);
         let root = current["id"]
             .as_str()
             .filter(|id| session_id(id))
@@ -248,7 +245,7 @@ impl Engine {
             root,
             name,
             group,
-            seat: seat.is_some() || above(&current).is_some(),
+            seat: seat.is_some(),
             directory,
         })
     }
@@ -333,7 +330,7 @@ impl Engine {
             .filter(|title| !title.is_empty())
             .unwrap_or("that session")
             .to_owned();
-        let seat = root.pointer("/metadata/kuvo/seat").is_some();
+        let seat = crate::old_seat::is(&root);
         Ok(Some((id, title, seat)))
     }
 }

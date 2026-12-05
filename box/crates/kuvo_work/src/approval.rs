@@ -473,7 +473,7 @@ impl Approvals {
             .as_str()
             .is_some_and(|parent| !parent.is_empty());
         let box_made = own.and_then(Value::as_object).is_some_and(|marks| {
-            ["bot", "by", "startedBy", "engineFor", "reviewPart", "seat"]
+            ["bot", "by", "startedBy", "engineFor", "reviewPart", kuvo_engine::old_seat::NOTE]
                 .iter()
                 .any(|mark| marks.contains_key(*mark))
         });

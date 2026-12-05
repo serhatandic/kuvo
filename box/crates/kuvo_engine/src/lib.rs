@@ -23,6 +23,7 @@ pub mod session_provider;
 mod models;
 mod naming;
 mod notes;
+pub mod old_seat;
 mod opencode_server;
 mod ownership;
 mod parts;

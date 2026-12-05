@@ -504,9 +504,13 @@ impl Voices {
         let Some(fields) = self.source.session(seat).await? else {
             return Ok(());
         };
-        let theirs = fields.get("metadata").is_some_and(|metadata| {
-            metadata["kuvo"]["seat"]["group"] == group && metadata["kuvo"]["seat"]["bot"] == bot
-        });
+        let theirs = fields
+            .get("metadata")
+            .and_then(kuvo_engine::old_seat::note)
+            .is_some_and(|note| {
+                kuvo_engine::old_seat::group(note) == Some(group)
+                    && kuvo_engine::old_seat::bot(note) == Some(bot)
+            });
         if theirs {
             self.source.delete(seat).await?;
         }

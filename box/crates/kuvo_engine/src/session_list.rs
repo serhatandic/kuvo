@@ -1310,6 +1310,7 @@ enum Kind {
     Chat,
     Subagent,
     Bot,
+    /// A group chat's seat from an earlier release (`crate::old_seat`): kept out of every list.
     Seat,
     Hidden,
 }
@@ -2213,7 +2214,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
     let mut held = None;
     let kind = if session.parent.as_ref().is_some_and(|id| !id.is_empty()) {
         Kind::Subagent
-    } else if !note("seat").is_null() {
+    } else if crate::old_seat::marked(Some(note(crate::old_seat::NOTE))).is_some() {
         Kind::Seat
     } else if !note("engineFor").is_null() || !note("reviewPart").is_null() || !note("skillDraft").is_null() {
         Kind::Hidden

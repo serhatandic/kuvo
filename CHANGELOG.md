@@ -14,6 +14,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A Work Queue item shows at work only while a session works on it, having taken it up or been started for it; one handed or linked to a busy session shows who it's for, without a spinner.
 - A web search step reads "Searching the web" until its query is known, then names it, instead of showing empty quotes (as Codex's did).
 - Once OpenCode has moved to the computer’s own installation, Kuvo removes its old private program copies, keeping the original conversations and sign-ins for recovery.
+- A bot's instructions no longer repeat its group chats, which its conversation already has: they list its newest chats and the file each is kept in.
 
 - The Work Queue no longer stops opening with "Invalid Work Queue storage" after an agent hands away the only item in its queue; a queue already caught by it opens again.
 - Claude Code sign-in finishes without waiting for its model list, so a slow model probe no longer prevents signing out or switching accounts. Cancel waits for the native sign-in process to stop before removal.
