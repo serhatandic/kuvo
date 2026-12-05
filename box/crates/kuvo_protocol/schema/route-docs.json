@@ -1295,6 +1295,10 @@
       "area": "sessions",
       "description": "Where a session lives, from this box's kept lists: a runtime here, or the computer it's on."
     },
+    "GET kuvo/sessions/:session/open": {
+      "area": "sessions",
+      "description": "A session opened in one answer: where it is (`place`, or `on` another computer), whether it runs, its newest page (`limit`, newest first), and the parts of your messages on it (`parts`, by message id and text). Another computer's is read there in one trip; while it's away, its last copy with `away`, as its messages are."
+    },
     "GET kuvo/peer-session/:computer/:session/location": {
       "area": "sessions",
       "description": "Where the owning computer runs its session (`place`, `running`), read through this box."

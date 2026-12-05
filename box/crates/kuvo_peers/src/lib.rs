@@ -16,6 +16,7 @@ pub mod manage;
 pub mod memory_read;
 pub mod moves;
 pub mod notices;
+mod open;
 pub mod outbox;
 pub mod owner_read;
 pub mod ownership;

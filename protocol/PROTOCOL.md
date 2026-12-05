@@ -224,6 +224,13 @@ are unchanged.
   a GET or a line topic. Actions go to the owner's own routes.
   Read the owner's `place`, rather than assuming it from its agent: on the Rust box even OpenCode
   conversations are at `agents`; `engine` belongs to earlier boxes.
+- **Opening in one answer** (`sessions.open`). `GET kuvo/sessions/<session>/open?limit=<n>`, asked
+  of the nearest box, says where the conversation is, whether it runs, its newest page and the
+  parts of your messages on it at once. Another computer's costs one trip there (its `location`
+  and `messages` are asked together), not three in a row. While that computer is away it's the
+  last copy with `away`, and no `place`. Its events are still watched, then read again, as a page
+  read before the watch can miss what came between. A box without the feature: ask `location`,
+  then the page, as before.
 - **Its last copy** (`line.kept-conversation`). The nearest box keeps the newest `messages` page it
   carried of each such conversation (64 for each computer, 2 MiB each, inline attachments cut).
   While that computer isn't answering, the same read answers `200` at once with that copy and

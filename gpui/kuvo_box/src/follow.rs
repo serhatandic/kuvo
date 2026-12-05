@@ -494,6 +494,8 @@ struct Shown {
     /// says a refusal once, so while they don't come it's read again in a while all the same, even
     /// after a read that shows it: the next may say it's away.
     unheard: bool,
+    /// Its box said it's somewhere else now: it's read where it was, as before, not opened again.
+    moved: bool,
 }
 
 /// The transcript boundary at disconnect, before a new feed can add messages.
@@ -566,11 +568,16 @@ fn last_copy(client: &BoxClient, session: &str) -> Option<Conversation> {
     }
     // (The owner picks the runtime of a page read through another box: the place is a stand-in.)
     let page = client.conversation_page(session, &location, Where::Engine, READ).ok().filter(|page| page.away.is_some())?;
+    Some(away_copy(session, page))
+}
+
+/// What `page`, the last copy kept of another computer's conversation while it's away, shows.
+fn away_copy(session: &str, page: Page) -> Conversation {
     let mut conversation = Conversation::new(session, Where::Engine);
     conversation.away = page.away.clone();
     conversation.wake = page.wake.clone();
     conversation.catch_up(page.data, None, &[], Some(false));
-    Some(conversation)
+    conversation
 }
 
 /// `session` read at once, as a follow first reads it (for shots and tests): another computer's
@@ -610,12 +617,39 @@ enum Read {
 /// copy is ever handed on after a newer one. The parts of messages from before are read first, so
 /// the page shows as written.
 fn read(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &Latest<ConversationUpdate>) -> Read {
-    let (session, place, known) = {
+    read_with(client, location, shown, latest, None)
+}
+
+/// [`read`], from `opened` where its box said it already (or else in one answer, where it can).
+fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &Latest<ConversationUpdate>, opened: Option<messages::Opened>) -> Read {
+    let (session, place, known, moved) = {
         let mut now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         now.during = Some(Vec::new());
-        (now.conversation.session.clone(), now.conversation.place, now.reconnecting.take())
+        (now.conversation.session.clone(), now.conversation.place, now.reconnecting.take(), now.moved)
     };
-    let page = match client.conversation_page(&session, location, place, READ) {
+    // Where its box opens it in one answer, its page comes with whether it runs and its parts.
+    // (One that moved since is read where it was, as before: its box there says where it went.)
+    let opened = match opened {
+        Some(opened) => Some(Ok(opened)),
+        None if !moved && client.advertised(messages::OPEN) => match client.open_conversation(&session, READ) {
+            Ok(opened) if !opened.is_at(location, place) => {
+                shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).moved = true;
+                None
+            }
+            opened => Some(opened),
+        },
+        None => None,
+    };
+    let mut told = None;
+    let page = match opened {
+        Some(Ok(mut opened)) => {
+            told = Some((opened.running(), opened.take_parts()));
+            Ok(opened.page)
+        }
+        Some(Err(error)) => Err(error),
+        None => client.conversation_page(&session, location, place, READ),
+    };
+    let page = match page {
         Ok(page) if page.away.is_some() => {
             let mut now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             now.during = None;
@@ -637,9 +671,16 @@ fn read(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>,
         page => page,
     };
     let read = page.and_then(|page| reconnect_page(client, location, place, &session, page, known.as_ref()));
-    let (parts, running) = match &read {
+    let (parts, running) = match (&read, told) {
+        // Said with its page: the parts of any messages before it bridged on a reconnect are read
+        // still.
+        (Ok((messages, _)), Some((running, parts))) => {
+            shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).parts.take(parts);
+            let owner = client.conversation_owner(location);
+            (owner.as_ref().map_or_else(Vec::new, |owner| read_parts(owner, shown, messages)), running)
+        }
         // Its parts and whether it runs, read together: on another computer each is a trip there.
-        Ok((messages, _)) => thread::scope(|scope| {
+        (Ok((messages, _)), None) => thread::scope(|scope| {
             let parts = scope.spawn(|| {
                 let owner = client.conversation_owner(location);
                 owner.as_ref().map_or_else(Vec::new, |owner| read_parts(owner, shown, messages))
@@ -650,7 +691,7 @@ fn read(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>,
             };
             (parts.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)), running)
         }),
-        Err(_) => (Vec::new(), None),
+        (Err(_), _) => (Vec::new(), None),
     };
     // A missing page from one runtime or computer cannot say the setup lost the conversation.
     let absent = match &read {
@@ -784,19 +825,50 @@ fn follow_conversation(client: BoxClient, session: String, timing: Timing, lates
     if let Some(kept) = &kept {
         latest.put(ConversationUpdate::Conversation(kept.clone()));
     }
-    // Where it lives, once.
-    let (location, place) = loop {
-        // Only the setup's lookup can say a conversation is gone.
-        let found = match client.where_is(&session) {
-            Ok(location) => client.conversation_runtime(&session, &location).map(|runtime| (location, runtime.place)).map_err(|error| {
-                if error.status() == Some(404) { Error::Unreachable(error.to_string()) } else { error }
-            }),
-            Err(Error::Refused(refusal)) if refusal.status == 404 => {
-                client.shown.forget(&session);
-                latest.put(ConversationUpdate::Gone(refusal));
-                return;
+    // Where it lives, once: where its box opens it in one answer, with its newest page, whether
+    // it runs and its parts, shown at once (another computer's in one trip there, not three in a
+    // row). A box from before says where it is first, then its page.
+    let opens = client.has_feature(messages::OPEN).unwrap_or(false);
+    let (location, place, opened) = loop {
+        let found = if opens {
+            match client.open_conversation(&session, READ) {
+                Ok(opened) => match opened.found() {
+                    Some((location, place)) => Ok((location, place, Some(opened))),
+                    // Its computer not answering: the last copy its nearest box kept, meanwhile.
+                    None if opened.page.away.is_some() => {
+                        latest.put(ConversationUpdate::Conversation(away_copy(&session, opened.page)));
+                        if backoff.wait(stop) {
+                            return;
+                        }
+                        continue;
+                    }
+                    None => Err(Error::BadAnswer("The box didn't say where the conversation runs.".into())),
+                },
+                // (Only the setup's lookup can say a conversation is gone: one missing on its
+                // computer may only have moved.)
+                Err(error) if error.status() == Some(404) => match client.where_is(&session) {
+                    Err(Error::Refused(refusal)) if refusal.status == 404 => {
+                        client.shown.forget(&session);
+                        latest.put(ConversationUpdate::Gone(refusal));
+                        return;
+                    }
+                    _ => Err(Error::Unreachable(error.to_string())),
+                },
+                Err(error) => Err(error),
             }
-            Err(error) => Err(error),
+        } else {
+            // Only the setup's lookup can say a conversation is gone.
+            match client.where_is(&session) {
+                Ok(location) => client.conversation_runtime(&session, &location).map(|runtime| (location, runtime.place, None)).map_err(|error| {
+                    if error.status() == Some(404) { Error::Unreachable(error.to_string()) } else { error }
+                }),
+                Err(Error::Refused(refusal)) if refusal.status == 404 => {
+                    client.shown.forget(&session);
+                    latest.put(ConversationUpdate::Gone(refusal));
+                    return;
+                }
+                Err(error) => Err(error),
+            }
         };
         match found {
             Ok(found) => break found,
@@ -824,7 +896,12 @@ fn follow_conversation(client: BoxClient, session: String, timing: Timing, lates
         messages::Location::Here(_) => client.advertises(messages::SEND_RESULT),
         messages::Location::Peer { .. } => true,
     };
-    let shown = Arc::new(Mutex::new(Shown { conversation, during: None, reconnecting: None, parts: ReadParts::default(), live: false, unheard: false }));
+    let shown = Arc::new(Mutex::new(Shown { conversation, during: None, reconnecting: None, parts: ReadParts::default(), live: false, unheard: false, moved: false }));
+    // Opened with its page: shown now. (Read again at once, below, once its events are watched:
+    // what came between its page and then, and whether it still runs, are in that read.)
+    if let Some(opened) = opened {
+        read_with(&client, &location, &shown, latest, Some(opened));
+    }
 
     if !client.streams() {
         // Read now, then again on the timer, and earlier ones as asked.
