@@ -356,8 +356,9 @@ impl Watcher {
         let request = self.request_now(engine, id, starter, Some(&last)).await;
         let note = Note {
             at: Some(now()),
-            request: request.map(|request| request.id),
-            ..noted(reply, last.turn.clone())
+            reply,
+            turn: last.turn.clone(),
+            ..Note::answering(request)
         };
         self.note_told(id, note);
         Ok(())

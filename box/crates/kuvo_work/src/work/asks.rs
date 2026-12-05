@@ -76,7 +76,7 @@ impl Work {
             .map(|kept| {
                 let mut listed = kept.clone();
                 let listed_map = listed.as_object_mut().expect("an ask");
-                for private in ["given", "late", "answering", "answered", "toldLate", "suggested"] {
+                for private in ["given", "late", "lastAsked", "answering", "answered", "toldLate", "suggested"] {
                     listed_map.remove(private);
                 }
                 let named = kept["given"]["folder"].as_str().map(PathBuf::from);

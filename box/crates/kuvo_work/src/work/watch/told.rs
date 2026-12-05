@@ -64,6 +64,16 @@ pub struct SessionTold {
     pub failure: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
+    /// The user's late answer that re-opened `request` (its message's id), when its finish was
+    /// told once more (`turns::Request`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reopened: Option<String>,
+    /// When `request` was first written, and when it was first answered: what was asked between
+    /// them was asked within it, and a late answer to that re-opens it.
+    #[serde(default, rename = "requestAt", skip_serializing_if = "Option::is_none")]
+    pub request_at: Option<u64>,
+    #[serde(default, rename = "requestTold", skip_serializing_if = "Option::is_none")]
+    pub request_told: Option<u64>,
 }
 
 impl SessionTold {
@@ -98,6 +108,24 @@ pub struct Note {
     pub turn: Option<String>,
     pub failure: Option<String>,
     pub request: Option<String>,
+    pub reopened: Option<String>,
+    pub request_at: Option<u64>,
+}
+
+impl Note {
+    /// What answering `request` notes: its id, when it was written, and the late answer that
+    /// re-opened it.
+    pub fn answering(request: Option<super::turns::Request>) -> Self {
+        let Some(request) = request else {
+            return Self::default();
+        };
+        Self {
+            request_at: request.at.filter(|_| request.reopened.is_none()),
+            request: Some(request.id),
+            reopened: request.reopened,
+            ..Self::default()
+        }
+    }
 }
 
 /// The engine's place, as `told.json` names it: its time is `since`; the others' are in `sinces`.
@@ -406,7 +434,16 @@ impl Kept {
                 its.at = note.at.or(its.at);
                 its.turn = note.turn.or(its.turn);
                 its.failure = note.failure.or(its.failure);
+                // A new request answered: when it was written and answered, and the re-opening of
+                // the one before left behind it.
+                if note.request.is_some() && note.request != its.request {
+                    its.reopened = None;
+                    its.request_at = note.request_at;
+                    // (A stop answers it too, though it isn't told as a finish.)
+                    its.request_told = note.at.or(Some(now()));
+                }
                 its.request = note.request.or(its.request);
+                its.reopened = note.reopened.or(its.reopened);
                 if let Some(ask) = note.ask {
                     its.asks.retain(|each| *each != ask);
                     its.ask_news_suppressed.retain(|suppressed| *suppressed != ask);
@@ -569,6 +606,35 @@ mod tests {
         assert!(was.answered("msg_next", Some(600), false));
         assert!(!was.answered("msg_after", Some(650), false), "another request, though older than the tell");
         assert_eq!(was.reply.as_deref(), Some("msg_r"));
+    }
+
+    // #5584: when a request was written and first answered is kept with it; its re-open's finish
+    // leaves that as it was, and the next request's answer starts it anew.
+    #[test]
+    fn a_requests_window_is_kept_from_its_first_answer() {
+        let run = tempfile::tempdir().unwrap();
+        let kept = Kept::new(run.path());
+        let note = |request: &str, request_at, at, reopened: Option<&str>| Note {
+            request: Some(request.into()),
+            request_at,
+            at: Some(at),
+            reopened: reopened.map(Into::into),
+            ..Note::default()
+        };
+        kept.note_told("ses_one", note("msg_a", Some(10), 20, None), None);
+        kept.note_told("ses_one", note("msg_a", None, 40, Some("msg_answer")), None);
+        let was = kept.session_told("ses_one");
+        assert_eq!((was.request_at, was.request_told, was.at), (Some(10), Some(20), Some(40)));
+        assert_eq!(was.reopened.as_deref(), Some("msg_answer"));
+        kept.note_told("ses_one", note("msg_b", Some(50), 60, None), None);
+        let was = kept.session_told("ses_one");
+        assert_eq!((was.request_at, was.request_told, was.reopened), (Some(50), Some(60), None));
+        // Answered by a stop (no finish told): answered now.
+        let stop = Note { request: Some("msg_c".into()), request_at: Some(70), ..Note::default() };
+        kept.note_told("ses_one", stop, None);
+        let was = kept.session_told("ses_one");
+        assert_eq!(was.request_at, Some(70));
+        assert!(was.request_told.is_some_and(|at| at >= 70), "{:?}", was.request_told);
     }
 
     #[test]
