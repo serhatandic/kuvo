@@ -737,6 +737,16 @@ impl AgentMove {
             .running_changes()
             .is_some_and(|running| running.borrow().contains(session))
     }
+    /// The conversations in a turn here, told as they change; none where the agents don't say.
+    pub fn running_changes(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<std::sync::Arc<std::collections::BTreeSet<String>>>> {
+        self.source.running_changes()
+    }
+    /// Told as any conversation's words are saved; none where the agents don't say.
+    pub fn message_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        self.source.message_changes()
+    }
     pub async fn lookup(&self, session: &str) -> Result<Option<Value>, MoveEngineError> {
         self.source
             .session(session)

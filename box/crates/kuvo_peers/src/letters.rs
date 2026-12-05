@@ -52,6 +52,8 @@ const ANSWER_TEXT: usize = 8000;
 const READ_BY_MAIL: usize = 20_000;
 const INTRODUCING_FOR: Duration = Duration::from_secs(60);
 const PUBLISHING_FOR: Duration = Duration::from_secs(2);
+/// When a letter's answer is first read: a moment for its turn to begin.
+const FIRST_READ: Duration = Duration::from_secs(6);
 
 pub fn start(
     reader: Reader,
@@ -1263,15 +1265,28 @@ async fn wait_for_answer(
     // Each worker takes a bounded turn; the obligation itself never expires
     // just because the box was offline. Retry the exact transcript anchor.
     let answer = time::timeout(Duration::from_millis(LIMIT), async {
-        let began = Instant::now();
+        // (Followed from the start: a turn that ends, or words saved, before the first read are
+        // still heard of.)
+        let (mut turns, mut saved) = (engine.running_changes(), engine.message_changes());
+        // A moment for the letter to reach the conversation and its turn to begin.
+        time::sleep(FIRST_READ).await;
         loop {
-            time::sleep(Duration::from_secs(2)).await;
-            if engine.running(&session) || began.elapsed() < Duration::from_secs(6) {
-                continue;
+            // Read once its turn is over: as the agents' turns change, and, out of a turn, as
+            // words are saved (its last ones can be saved a moment after its turn ends).
+            let resting = !engine.running(&session);
+            if resting {
+                match answer_after(&engine, &session, &prompt).await? {
+                    AnswerProgress::Pending => {}
+                    finished => return Ok(finished),
+                }
             }
-            match answer_after(&engine, &session, &prompt).await? {
-                AnswerProgress::Pending => {},
-                finished => return Ok(finished),
+            match (&mut turns, &mut saved) {
+                (Some(turns), Some(saved)) => tokio::select! {
+                    changed = turns.changed() => if changed.is_err() { std::future::pending::<()>().await },
+                    changed = saved.changed(), if resting => if changed.is_err() { std::future::pending::<()>().await },
+                },
+                // (Agents that don't tell of their turns or words: looked at every two seconds.)
+                _ => time::sleep(Duration::from_secs(2)).await,
             }
         }
     }).await;
@@ -1487,4 +1502,104 @@ fn count(run: &Path, key: &str, at: u64, add: bool) -> io::Result<bool> {
     saved["messages"] = messages.into();
     files::write_atomic(&file, &serde_json::to_vec(&saved)?)?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod answer_wait_tests {
+    //! Waiting on the answer to a letter this computer's conversation was asked, through a
+    //! stand-in coding agent whose turn and transcript the test moves; the engine is real and the
+    //! clock waits.
+
+    use std::{
+        collections::BTreeSet,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    use kuvo_engine::{AgentCall, AgentSessionRead, AgentSessionSource, Engine};
+    use serde_json::{Value, json};
+    use tokio::{sync::watch, time::Instant};
+
+    use super::{AnswerProgress, wait_for_answer};
+
+    const SESSION: &str = "ses_asked";
+    const PROMPT: &str = "msg_letter";
+
+    struct Agent {
+        running: watch::Sender<Arc<BTreeSet<String>>>,
+        rows: Mutex<Vec<Value>>,
+        saved: watch::Sender<u64>,
+    }
+
+    impl Agent {
+        fn new(turn: bool, rows: Vec<Value>) -> Arc<Self> {
+            let running = if turn { BTreeSet::from([SESSION.to_owned()]) } else { BTreeSet::new() };
+            Arc::new(Self { running: watch::channel(Arc::new(running)).0, rows: Mutex::new(rows), saved: watch::channel(0).0 })
+        }
+        fn save(&self, row: Value) {
+            self.rows.lock().unwrap().push(row);
+            self.saved.send_modify(|count| *count += 1);
+        }
+    }
+
+    impl AgentSessionSource for Agent {
+        fn inventory(&self) -> AgentSessionRead<'_> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn running_changes(&self) -> Option<watch::Receiver<Arc<BTreeSet<String>>>> {
+            Some(self.running.subscribe())
+        }
+        fn message_changes(&self) -> Option<watch::Receiver<u64>> {
+            Some(self.saved.subscribe())
+        }
+        fn after<'a>(&'a self, _: &'a str, message: &'a str, _: u32) -> AgentCall<'a, Vec<Value>> {
+            let rows = self.rows.lock().unwrap().clone();
+            Box::pin(async move {
+                assert_eq!(message, PROMPT);
+                Ok(rows)
+            })
+        }
+    }
+
+    /// Its answer is read as its turn ends, not on the next of fixed looks; and its last words,
+    /// saved well after the agents said the turn ended, are read as they're saved.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_is_read_as_its_turn_ends_and_its_last_words_as_theyre_saved() {
+        let home = tempfile::tempdir().unwrap();
+        let agent = Agent::new(true, Vec::new());
+        let engine = Engine::new(home.path().to_owned(), Default::default())
+            .unwrap()
+            .with_agent_sessions(agent.clone());
+        let began = Instant::now();
+        let waiting = tokio::spawn(wait_for_answer(
+            engine.agent_move().unwrap(),
+            SESSION.to_owned(),
+            PROMPT.to_owned(),
+        ));
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        agent.save(json!({"id": "msg_1", "type": "assistant", "content": [{"type": "text", "text": "Three files changed."}]}));
+        agent.running.send_replace(Arc::new(BTreeSet::new()));
+        tokio::time::sleep(Duration::from_millis(10_300)).await;
+        assert!(!waiting.is_finished(), "its answer was taken before it ended");
+        agent.save(json!({"id": "msg_2", "type": "idle"}));
+        let answer = waiting.await.unwrap().unwrap();
+        assert!(matches!(answer, AnswerProgress::Finished(Some(ref text)) if text == "Three files changed."));
+        assert_eq!(began.elapsed(), Duration::from_millis(30_300));
+    }
+
+    /// A conversation that ended its turn with nothing to say, before the first read: no answer.
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_ended_with_no_words_before_the_first_read_answers_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let agent = Agent::new(false, vec![json!({"id": "msg_1", "type": "idle"})]);
+        let engine = Engine::new(home.path().to_owned(), Default::default())
+            .unwrap()
+            .with_agent_sessions(agent.clone());
+        let began = Instant::now();
+        let answer = wait_for_answer(engine.agent_move().unwrap(), SESSION.to_owned(), PROMPT.to_owned())
+            .await
+            .unwrap();
+        assert!(matches!(answer, AnswerProgress::Finished(None)));
+        assert_eq!(began.elapsed(), super::FIRST_READ);
+    }
 }

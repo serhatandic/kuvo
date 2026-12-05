@@ -1,6 +1,8 @@
 //! Bots' side of the coding agents: a bot's conversation made, told what it is, renamed, put on
 //! another model and read, as the box's bot routes reach the agents.
 
+use std::{sync::Arc, time::Duration};
+
 use kuvo_server::Refusal;
 use serde_json::Value;
 
@@ -152,6 +154,43 @@ impl BotEngine {
     pub async fn stop_agent_background(&self, session: &str) -> Option<bool> {
         let (source, _) = self.engine.agent_session(session).await.ok()??;
         source.stop_background(session).await.ok()
+    }
+
+    /// What a stopped conversation's turn left running, stopped again once that turn ends (waiting
+    /// `turn_end` at most for it): an agent tells what a turn left running only as it ends, and
+    /// sometimes a moment later. Each time it tells of something new, that's stopped as it's told;
+    /// at `within` after the turn's end it's all stopped once more (a command that ignored its
+    /// stop, or a subagent its list doesn't show), as the agent may say nothing more of it. Over
+    /// early once a new turn starts.
+    pub async fn stop_left_running(&self, session: &str, turn_end: Duration, within: Duration) {
+        if !self.engine.agent_turn_ended(session, turn_end).await {
+            return;
+        }
+        let source = self.engine.agent_sessions.get().cloned();
+        // (Followed before the stop at the turn's end: what's told after it is heard of.)
+        let changes = source.as_ref().and_then(|source| source.left_running_changes());
+        self.stop_agent_background(session).await;
+        let (Some(source), Some(mut changes)) = (source, changes) else {
+            return;
+        };
+        let until = tokio::time::Instant::now() + within;
+        let source: Arc<dyn crate::AgentSessionSource> = source;
+        let mut stopped = None;
+        loop {
+            let told = tokio::time::timeout_at(until, changes.changed()).await;
+            if !self.engine.agent_turn_ended(session, Duration::ZERO).await {
+                return;
+            }
+            if !matches!(told, Ok(Ok(()))) {
+                self.stop_agent_background(session).await;
+                return;
+            }
+            let left = source.left_running(session).await.ok().flatten();
+            if left.is_some() && left != stopped {
+                self.stop_agent_background(session).await;
+            }
+            stopped = left;
+        }
     }
 
     /// What a coding agents' conversation left running besides its turn, as
@@ -366,3 +405,135 @@ impl BotEngine {
     }
 }
 
+
+#[cfg(test)]
+mod stop_tests {
+    //! A stopped conversation's turn that left something running, through a stand-in coding agent
+    //! that tells of it as it chooses and may ignore a stop. The engine is real; the clock waits.
+
+    use std::{
+        collections::BTreeSet,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    use serde_json::{Map, Value, json};
+    use tokio::{sync::watch, time::Instant};
+
+    use crate::{AgentCall, AgentSessionRead, AgentSessionSource, Engine};
+
+    const SESSION: &str = "ses_leftRunning";
+    const WITHIN: Duration = Duration::from_millis(4200);
+
+    /// An agent whose stops change nothing: what it left running stays until it says otherwise.
+    struct Agent {
+        running: watch::Sender<Arc<BTreeSet<String>>>,
+        left: Mutex<Option<Value>>,
+        changes: watch::Sender<u64>,
+        stops: Mutex<Vec<Instant>>,
+    }
+
+    impl Agent {
+        fn tell(&self, left: Option<Value>) {
+            *self.left.lock().unwrap() = left;
+            self.changes.send_modify(|count| *count += 1);
+        }
+        fn in_turn(&self, turn: bool) {
+            let running = if turn { BTreeSet::from([SESSION.to_owned()]) } else { BTreeSet::new() };
+            self.running.send_replace(Arc::new(running));
+        }
+    }
+
+    impl AgentSessionSource for Agent {
+        fn inventory(&self) -> AgentSessionRead<'_> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+            Box::pin(async move { Ok((id == SESSION).then(|| json!({"id": SESSION}).as_object().unwrap().clone())) })
+        }
+        fn running_changes(&self) -> Option<watch::Receiver<Arc<BTreeSet<String>>>> {
+            Some(self.running.subscribe())
+        }
+        fn stop_background<'a>(&'a self, _: &'a str) -> AgentCall<'a, bool> {
+            self.stops.lock().unwrap().push(Instant::now());
+            Box::pin(async { Ok(true) })
+        }
+        fn left_running<'a>(&'a self, _: &'a str) -> AgentCall<'a, Option<Value>> {
+            let left = self.left.lock().unwrap().clone();
+            Box::pin(async move { Ok(left) })
+        }
+        fn left_running_changes(&self) -> Option<watch::Receiver<u64>> {
+            Some(self.changes.subscribe())
+        }
+    }
+
+    fn agent_in_a_turn() -> (tempfile::TempDir, Engine, Arc<Agent>) {
+        let home = tempfile::tempdir().unwrap();
+        let agent = Arc::new(Agent {
+            running: watch::channel(Arc::new(BTreeSet::from([SESSION.to_owned()]))).0,
+            left: Mutex::new(None),
+            changes: watch::channel(0).0,
+            stops: Mutex::new(Vec::new()),
+        });
+        let engine = Engine::new(home.path().to_owned(), Default::default())
+            .unwrap()
+            .with_agent_sessions(agent.clone());
+        (home, engine, agent)
+    }
+
+    fn command(id: &str) -> Value {
+        json!({"commands": [{"id": id, "command": "npm run dev"}]})
+    }
+
+    /// Stopped as its turn ends, again the moment its agent tells of a command it left running
+    /// (not on the next of fixed tries), and once more at the end for the command that ignored
+    /// both: the agent said nothing more of it.
+    #[tokio::test(start_paused = true)]
+    async fn what_a_stopped_turn_left_running_is_stopped_as_its_agent_tells_of_it() {
+        let (_home, engine, agent) = agent_in_a_turn();
+        let stopping = {
+            let engine = engine.work_engine();
+            tokio::spawn(async move { engine.stop_left_running(SESSION, Duration::from_secs(20), WITHIN).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let ended = Instant::now();
+        agent.in_turn(false);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        agent.tell(Some(command("shl_late")));
+        // (Told again of the same command, still running: it isn't stopped again for that.)
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        agent.tell(Some(command("shl_late")));
+        stopping.await.unwrap();
+        let stops: Vec<_> = agent.stops.lock().unwrap().iter().map(|at| *at - ended).collect();
+        assert_eq!(stops, [Duration::ZERO, Duration::from_millis(500), WITHIN]);
+        assert_eq!(Instant::now() - ended, WITHIN);
+    }
+
+    /// With nothing told of after its turn ends, it's stopped then, and once more at the end for
+    /// what its agent doesn't list (a subagent the turn waited on); nothing in between.
+    #[tokio::test(start_paused = true)]
+    async fn a_stopped_turn_with_nothing_told_of_is_stopped_at_its_end_and_once_more() {
+        let (_home, engine, agent) = agent_in_a_turn();
+        agent.in_turn(false);
+        let ended = Instant::now();
+        engine.work_engine().stop_left_running(SESSION, Duration::from_secs(20), WITHIN).await;
+        let stops: Vec<_> = agent.stops.lock().unwrap().iter().map(|at| *at - ended).collect();
+        assert_eq!(stops, [Duration::ZERO, WITHIN]);
+    }
+
+    /// A new turn started since (the user wrote to it again) isn't stopped for the old one.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_turn_since_isnt_stopped() {
+        let (_home, engine, agent) = agent_in_a_turn();
+        agent.in_turn(false);
+        let stopping = {
+            let engine = engine.work_engine();
+            tokio::spawn(async move { engine.stop_left_running(SESSION, Duration::from_secs(20), WITHIN).await })
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        agent.in_turn(true);
+        agent.tell(Some(command("shl_new")));
+        stopping.await.unwrap();
+        assert_eq!(agent.stops.lock().unwrap().len(), 1);
+    }
+}

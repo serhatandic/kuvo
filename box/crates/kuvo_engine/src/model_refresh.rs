@@ -25,6 +25,10 @@ const PROVIDERS: &[&str] = &[
     "opencode",
 ];
 const DUE: &str = "run/models-due.json";
+/// How long a refresh closes projects that keep opening again, and its pauses between sweeps.
+const REOPEN_FOR: Duration = Duration::from_secs(10);
+const FIRST_LOOK: Duration = Duration::from_millis(100);
+const LAST_LOOK: Duration = Duration::from_secs(2);
 
 #[derive(Deserialize, Serialize)]
 struct Due {
@@ -138,7 +142,8 @@ async fn reopen_all(
     mut folders: Vec<String>,
     within: &str,
 ) -> Result<(), Refusal> {
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + REOPEN_FOR;
+    let mut pause = FIRST_LOOK;
     let later = || {
         Refusal::new(
             StatusCode::CONFLICT,
@@ -169,7 +174,10 @@ async fn reopen_all(
                     ),
                 ));
             }
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            // OpenCode tells nothing as a client opens a location again (it has no event for it),
+            // so the sweep looks again, each pause longer than the last, until the deadline.
+            tokio::time::sleep(pause.min(end.saturating_duration_since(Instant::now()))).await;
+            pause = (pause * 2).min(LAST_LOOK);
         }
     }
     // Reopen the default location after the engine has let the shared catalog go.
@@ -377,4 +385,141 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
             )?))
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    //! Refresh Models on an engine-wide catalog while another client keeps opening a project
+    //! again: the real route and engine, with a stand-in OpenCode server over HTTP (the outside
+    //! program) whose project opens again as soon as it's closed. The clock is real.
+
+    use std::{
+        sync::{Arc, Mutex},
+        time::{Duration, Instant},
+    };
+
+    use futures_util::future::BoxFuture;
+    use http::{HeaderMap, Method, StatusCode};
+    use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Registry, Transport};
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_util::sync::CancellationToken;
+
+    use crate::{Engine, OpenCodeServer, ServerUse};
+
+    const PROJECT: &str = "/projects/notes";
+
+    /// OpenCode, with one project another client opens again at once each time it's closed.
+    struct Reopening {
+        port: u16,
+        closed: Arc<Mutex<Vec<Instant>>>,
+    }
+
+    impl Reopening {
+        async fn start() -> Self {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let closed = Arc::new(Mutex::new(Vec::new()));
+            let closing = closed.clone();
+            tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let closing = closing.clone();
+                    tokio::spawn(async move {
+                        let mut asked = Vec::new();
+                        let mut chunk = [0; 4096];
+                        while !asked.windows(4).any(|end| end == b"\r\n\r\n") {
+                            match stream.read(&mut chunk).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(read) => asked.extend_from_slice(&chunk[..read]),
+                            }
+                        }
+                        let line = String::from_utf8_lossy(&asked).lines().next().unwrap_or_default().to_owned();
+                        let answer = if line.starts_with("DELETE /api/debug/location") {
+                            closing.lock().unwrap().push(Instant::now());
+                            json!(true)
+                        } else if line.starts_with("GET /api/debug/location ") {
+                            json!([{ "directory": PROJECT }])
+                        } else {
+                            json!({ "data": [] })
+                        };
+                        let body = answer.to_string();
+                        let reply = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(reply.as_bytes()).await;
+                    });
+                }
+            });
+            Self { port, closed }
+        }
+    }
+
+    impl OpenCodeServer for Reopening {
+        fn running(&self) -> BoxFuture<'_, Option<ServerUse>> {
+            Box::pin(async {
+                let (client, port) = (reqwest::Client::new(), self.port);
+                Some(ServerUse {
+                    pid: std::process::id(),
+                    port,
+                    version: "1.0.0".into(),
+                    requests: Arc::new(move |method, path| {
+                        client.request(method, format!("http://127.0.0.1:{port}/{path}"))
+                    }),
+                    held: Box::new(()),
+                })
+            })
+        }
+        fn observe(&self) -> BoxFuture<'_, Option<ServerUse>> {
+            self.running()
+        }
+        fn start(&self) -> BoxFuture<'_, std::io::Result<ServerUse>> {
+            Box::pin(async { Ok(self.running().await.expect("running")) })
+        }
+        fn events(&self) -> tokio::sync::mpsc::UnboundedReceiver<(String, Value)> {
+            tokio::sync::mpsc::unbounded_channel().1
+        }
+    }
+
+    /// OpenCode says nothing as a project opens again, so the refresh looks again: soon at first
+    /// (a reopening that's quick to settle is caught quickly), then less often, and gives up at
+    /// its ten seconds with its reason rather than closing the project for good.
+    #[tokio::test]
+    async fn a_refresh_looks_again_less_often_and_stops_at_its_deadline_as_a_project_keeps_opening() {
+        let home = tempfile::tempdir().unwrap();
+        let opencode = Reopening::start().await;
+        let closed = opencode.closed.clone();
+        let engine = Engine::new(home.path().to_owned(), Default::default())
+            .unwrap()
+            .with_opencode_server(Arc::new(opencode));
+        let mut routes = Registry::new();
+        engine.register(&mut routes);
+        let routes = routes.build(LineTiming::default());
+        let began = Instant::now();
+        let answer = routes
+            .dispatch(
+                DispatchRequest {
+                    method: Method::POST,
+                    path: "kuvo/accounts/github-copilot/refresh".into(),
+                    headers: HeaderMap::new(),
+                    body: "{}".into(),
+                    caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+                },
+                CancellationToken::new(),
+            )
+            .await;
+        let took = began.elapsed();
+        assert_eq!(answer.status, StatusCode::CONFLICT);
+        let said: Value = serde_json::from_slice(&answer.checked_body("POST", "kuvo/accounts/github-copilot/refresh").await).unwrap();
+        assert_eq!(
+            said["message"],
+            "A project on this computer kept opening again as its engine closed them, so it couldn't ask for these models again now: try again in a moment, or they show by themselves within twenty minutes."
+        );
+        assert!(took >= super::REOPEN_FOR, "gave up after {took:?}");
+        let closed = closed.lock().unwrap().clone();
+        let gaps: Vec<_> = closed.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        // (Once at 500 ms each time: 20 closes, the first again only after 500 ms.)
+        assert!(gaps[0] < Duration::from_millis(400), "looked again after {:?}", gaps[0]);
+        assert!(closed.len() <= 12, "closed it {} times: {gaps:?}", closed.len());
+    }
 }
