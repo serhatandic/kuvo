@@ -149,6 +149,7 @@ impl Encrypted {
         }
         let unlock = self.system.for_new_vault().inspect_err(note)?;
         self.system.save(&unlock).inspect_err(note)?;
+        super::cut("key kept")?;
         let wrapped = Wrapped {
             v: 1,
             wrapped: crypto::seal(&unlock, Zeroizing::new(store.to_vec()), WRAP_AAD)?,
@@ -158,6 +159,7 @@ impl Encrypted {
         text.push(b'\n');
         files::write_secret(&self.folder.join("key.json"), &text)
             .map_err(|error| Error::disk("Couldn't write the vault's wrapped key.", error))?;
+        super::cut("key wrapped")?;
         let result = Secret::new(URL_SAFE_NO_PAD.encode(*unlock));
         self.keys = Some(Keys { store, unlock });
         Ok(result)

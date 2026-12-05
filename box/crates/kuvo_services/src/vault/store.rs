@@ -353,6 +353,7 @@ impl Vault {
             Activity::new(&self.home).check(&transaction.activity)?;
         }
         self.keep_transaction(transaction)?;
+        super::cut("intent kept")?;
         self.apply_transaction(transaction)
     }
 
@@ -452,15 +453,19 @@ impl Vault {
         // generations, never overwrites newer signed records.
         if let Some((plan, applied)) = transaction.pause.as_ref().zip(pause) {
             self.publish_plan(File::Paused, plan, applied)?;
+            super::cut("pause")?;
         }
         if let Some(ValueChange::Put { id, values }) = &transaction.values {
             self.put_values(id, values)?;
+            super::cut("values")?;
         }
         if let Some((plan, applied)) = transaction.items.as_ref().zip(items) {
             self.publish_plan(File::Items, plan, applied)?;
+            super::cut("items")?;
         }
         if let Some((plan, applied)) = transaction.grants.as_ref().zip(grants) {
             self.publish_plan(File::Grants, plan, applied)?;
+            super::cut("grants")?;
         }
         if let Some(ValueChange::Remove { id }) = &transaction.values {
             self.delete_values(id)?;
@@ -469,6 +474,7 @@ impl Vault {
         for entry in &transaction.activity {
             activity.note_locked(entry)?;
         }
+        super::cut("activity")?;
         files::remove_file_synced(&self.home.join(TRANSACTION))
             .map_err(|error| Error::disk("Couldn't retire the vault transaction.", error))
     }
