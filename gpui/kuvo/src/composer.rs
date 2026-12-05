@@ -29,7 +29,7 @@ use kuvo_box::session_context::{ContextSize, short_tokens};
 use kuvo_box::quoting::{self, Quote};
 use kuvo_box::parts::{Delivery, File};
 use kuvo_box::{BoxClient, Draft, Sent, Where};
-use kuvo_ui::text_field::AtomsRemoved;
+use kuvo_ui::text_field::{AtomsRemoved, PastEdge};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, Pasted, StyledType, TextField, TextFieldEvent, TypeSize,
     menu::{Menu, MenuEntry, PopoverMenu, PopoverMenuHandle},
@@ -40,6 +40,7 @@ actions!(composer, [ListNext, ListPrevious, ListPick, ListDismiss, SendQueued, C
 
 mod editing;
 pub mod dock;
+pub mod history;
 mod names;
 pub mod tiles;
 
@@ -470,10 +471,19 @@ pub struct Composer {
     /// meanwhile.
     editing: Option<editing::Editing>,
     next_edit: Option<editing::NextEdit>,
+    /// Its conversation's messages, for ↑ to step back through; and the one brought back, with
+    /// what was being written before (`history`).
+    history: Option<history::Sent>,
+    browsing: Option<history::Browsing>,
+    /// Which draft's files are on their way back to it (`bring_back`), and how many reads of them
+    /// are still out; how a send asked for meanwhile goes once they're all here.
+    files_coming: Option<(u64, usize)>,
+    send_when_back: Option<SendAs>,
     tasks: Vec<Task<()>>,
     _field: Subscription,
     _pasting: Subscription,
     _removing: Subscription,
+    _stepping: Subscription,
     /// The key that sends, followed as it's changed in Settings.
     _send_with: Subscription,
     _previews: Subscription,
@@ -530,6 +540,8 @@ impl Composer {
         // A file's name is a chip in the words: one Backspace takes it, and the file with it.
         let names = Rc::new(std::cell::RefCell::new(names::Names::default()));
         let removing = cx.subscribe(&field, |this: &mut Composer, _, removed: &AtomsRemoved, cx| this.forget_named(&removed.0, cx));
+        // ↑ on its first line, ↓ on its last: the messages sent before (`history`).
+        let stepping = cx.subscribe(&field, |this: &mut Composer, _, edge: &PastEdge, cx| this.step_history(*edge, cx));
         if takes_files && !item_editor {
             let find = names::name_atoms(names.clone());
             field.update(cx, |field, cx| field.set_atoms(find, cx));
@@ -549,12 +561,15 @@ impl Composer {
                 TextFieldEvent::Submit(_) if this.editing.is_some() => this.save_edit(cx),
                 TextFieldEvent::Submit(_) => this.send(cx),
                 TextFieldEvent::Cancel if this.editing.is_some() => this.cancel_edit(cx),
+                TextFieldEvent::Cancel if this.browsing.is_some() => this.leave_history(cx),
                 TextFieldEvent::Cancel => {
                     if this.running && this.text(cx).trim().is_empty() {
                         this.stop(cx);
                     }
                 }
                 TextFieldEvent::Changed => {
+                    // (Written on, a send waiting for its files is let go: Return again sends.)
+                    this.send_when_back = None;
                     this.list_at = 0;
                     this.read_mentions(cx);
                     // (A note said once goes as what's written changes; its computer not answering is
@@ -651,10 +666,15 @@ impl Composer {
             session_on_name: None,
             editing: None,
             next_edit: None,
+            history: None,
+            browsing: None,
+            files_coming: None,
+            send_when_back: None,
             tasks: Vec::new(),
             _field: subscription,
             _pasting: pasting,
             _removing: removing,
+            _stepping: stepping,
             _send_with: send_with,
             _previews: watching,
         };
@@ -918,6 +938,7 @@ impl Composer {
             }
             Ok(sent) => self.sent(sent, files, Vec::new(), cx),
             Err(error) => {
+                self.leave_history(cx);
                 self.attach(files, cx);
                 self.put_back(written, Some(error), cx);
             }
@@ -1495,6 +1516,12 @@ impl Composer {
         if self.editing.is_some() {
             return self.save_edit(cx);
         }
+        // (A message's files still on their way back to the composer go with it: it's sent once
+        // they're here.)
+        if self.files_still_coming() {
+            self.send_when_back = Some(how);
+            return;
+        }
         let text = self.text(cx);
         let pasted: Vec<kuvo_box::parts::Pasted> = self.field.read(cx).pasted().into_iter().map(|range| kuvo_box::parts::Pasted { start: range.start, end: range.end }).collect();
         let group = matches!(self.target, Target::Group { .. });
@@ -1530,6 +1557,8 @@ impl Composer {
         self.sending = !session;
         self.note = None;
         self.list_dismissed = None;
+        // (Sent from history: what was being written before ↑ comes back after it.)
+        let kept = self.sent_from_history();
         self.field.update(cx, |field, cx| {
             field.set_text("", cx);
             field.set_error(None, cx);
@@ -1563,6 +1592,11 @@ impl Composer {
                 // with the draft as its box sends it (`send_draft`'s `quote`).
                 let quotes = std::mem::take(&mut self.quotes);
                 self.queue_draft(id, draft, text, files, quotes, cx);
+                // (Should it not go, it comes back ahead of the draft, as any that can't go comes
+                // back ahead of what's written since.)
+                if let Some(kept) = kept {
+                    self.put_kept(kept, cx);
+                }
             }
             Target::New(place) => {
                 let model = self.picked.clone();
@@ -1800,6 +1834,7 @@ impl Composer {
                         NotNow::Refused(why) => why,
                         NotNow::Unanswered => this.unanswered_words(),
                     };
+                    this.leave_history(cx);
                     this.attach_as(files, kept_names, cx);
                     // (What it replied to goes back with it.)
                     let mut quotes = kept_quotes;
@@ -2003,6 +2038,7 @@ impl Composer {
         let Some(at) = self.outgoing.iter().position(|outgoing| outgoing.id == id && (outgoing.failed.is_some() || outgoing.held)) else { return };
         let outgoing = self.outgoing.remove(at);
         self.drop_going(id, cx);
+        self.leave_history(cx);
         self.attach_as(outgoing.files, outgoing.names, cx);
         self.put_back(&outgoing.words, None, cx);
         cx.emit(ComposerEvent::Outgoing);
@@ -2111,13 +2147,27 @@ impl Composer {
     /// with, in the strip to keep, take off or add to (`attachable`). One that can't come back is
     /// said, by name.
     pub fn restore(&mut self, words: &str, files: &[File], cx: &mut Context<Self>) {
+        // (A message sent before, brought back with ↑, gives way to it: what was being written
+        // comes back first.)
+        self.leave_history(cx);
         self.put_back(words, None, cx);
         cx.notify();
+        self.bring_back(files, cx);
+    }
+
+    /// `files` a message went with, read again from where its box keeps them and attached
+    /// (`attachable`), each under the name it went with. One that can't be read any more stays
+    /// behind, said by name. Sent meanwhile, it goes once they're here (`files_coming`).
+    fn bring_back(&mut self, files: &[File], cx: &mut Context<Self>) {
         if files.is_empty() {
             return;
         }
         let (client, here, folder, files) = (self.client.clone(), self.client.here(), crate::pasted::folder(cx), files.to_vec());
         let generation = self.attachment_generation;
+        self.files_coming = match self.files_coming {
+            Some((coming, reads)) if coming == generation => Some((generation, reads + 1)),
+            _ => Some((generation, 1)),
+        };
         self.spawn(
             cx,
             move || files.iter().map(|file| attachable(file, &client, here, &folder).map(|path| (path, file_name(file))).ok_or_else(|| file_name(file))).collect::<Vec<_>>(),
@@ -2126,6 +2176,10 @@ impl Composer {
                 if this.attachment_generation != generation {
                     return;
                 }
+                this.files_coming = match this.files_coming {
+                    Some((coming, reads)) if coming == generation && reads > 1 => Some((generation, reads - 1)),
+                    _ => None,
+                };
                 let (paths, lost): (Vec<_>, Vec<_>) = back.into_iter().partition(Result::is_ok);
                 // (Each under the name it went with, which its words say, where that's free.)
                 let (paths, names): (Vec<PathBuf>, Vec<(PathBuf, String)>) = paths.into_iter().flatten().map(|(path, name)| (path.clone(), (path, name))).unzip();
@@ -2134,6 +2188,11 @@ impl Composer {
                 if !lost.is_empty() {
                     let names = lost.iter().map(|name| format!("“{name}”")).collect::<Vec<_>>().join(", ");
                     this.set_note(Note { text: format!("{names} couldn’t come back with it: attach {} again to send {}.", if lost.len() == 1 { "it" } else { "them" }, if lost.len() == 1 { "it" } else { "them" }).into(), warning: true }, cx);
+                    // (A send waiting for them doesn't go without them: it stays, saying so.)
+                    this.send_when_back = None;
+                }
+                if this.files_coming.is_none() && let Some(how) = this.send_when_back.take() {
+                    this.send_as(how, cx);
                 }
                 cx.notify();
             },
@@ -2150,12 +2209,20 @@ impl Composer {
         self.restored_queue_receipts.remove(receipt);
     }
 
+    /// Whether the files of what's written are still on their way back to it (`bring_back`).
+    pub(crate) fn files_still_coming(&self) -> bool {
+        self.files_coming.is_some_and(|(coming, _)| coming == self.attachment_generation)
+    }
+
     /// Start a fresh attachment draft, invalidating pending paste and copy completions.
     pub fn clear_attachments(&mut self, cx: &mut Context<Self>) {
         self.attachment_generation += 1;
+        self.send_when_back = None;
         self.item_keys.clear();
         self.item_key = 0;
         self.attached.clear();
+        // (Their names are free again at once: a file attached next takes its own.)
+        self.sync_names();
         self.note = None;
         cx.notify();
     }
@@ -3184,7 +3251,7 @@ fn mentioned(text: &str, name: &str) -> bool {
 fn attachable(file: &File, client: &BoxClient, here: bool, folder: &Path) -> Option<PathBuf> {
     let name = file_name(file);
     let bytes = match file.uri.strip_prefix("file://") {
-        Some(path) if here => return Some(PathBuf::from(percent_decoded(path))),
+        Some(path) if here => return Some(PathBuf::from(percent_decoded(path))).filter(|path| path.exists()),
         Some(_) => client.file_bytes(&file.uri, kuvo_box::shown_files::FILE_MOST).ok()?.0,
         None => kuvo_box::parts::data_bytes(&file.uri)?,
     };
@@ -3436,7 +3503,7 @@ impl Render for Composer {
         // The other ways to send while the agent works, beside Send (none while editing: Save).
         let choices = (self.running && !empty && self.editing.is_none() && matches!(self.target, Target::Session { .. })).then(|| self.send_choices(cx));
         // The list's keys while it shows, and while a mention's suggestions are on their way.
-        let waiting = self.mention_pending && !group && mention_query(&text).is_some();
+        let waiting = self.mention_pending && !group && mention_query(&text).is_some() && self.list_dismissed.as_deref() != Some(text.as_str());
         let context = if offers.is_empty() && !waiting { CONTEXT.to_owned() } else { format!("{CONTEXT} {LIST}") };
         let input = card(cx)
             .children(self.editing_strip(cx))
