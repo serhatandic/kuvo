@@ -58,6 +58,9 @@ pub struct Engine {
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::SessionWriteForward>>>,
     pub(crate) work_stops:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::WorkStops>>>,
+    /// The Work Queue's items as its store keeps them, for the waiting count, once attached.
+    pub(crate) queue_items:
+        std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::QueueItems>>>,
     /// How OpenCode's one server is, as its events say.
     pub(crate) state: watch::Sender<State>,
 }
@@ -116,6 +119,7 @@ impl Engine {
             decision_writer: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
             session_writes: Default::default(),
             work_stops: std::sync::Arc::default(),
+            queue_items: std::sync::Arc::default(),
             context_windows: crate::context::Windows::open(&home),
             catalogs: crate::models::CatalogCache::new(),
             queues: crate::queue::QueueStore::open(&home),

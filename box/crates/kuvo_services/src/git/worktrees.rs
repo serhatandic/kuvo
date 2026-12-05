@@ -1276,3 +1276,57 @@ pub(super) fn register(registry: &mut Registry, home: PathBuf, engine: Engine) {
     route!(post_kuvo_worktrees_remove, remove);
     route!(post_kuvo_worktrees_restore, restore);
 }
+
+/// A sweep reads this computer's conversations once, however many checkouts it removes (#5260).
+#[cfg(test)]
+mod sweep_tests {
+    use super::*;
+    use kuvo_engine::{AgentSessionRead, AgentSessionSource};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The coding agents, with no conversations: counting each time they're all listed.
+    struct Listed(AtomicUsize);
+
+    impl AgentSessionSource for Listed {
+        fn inventory(&self) -> AgentSessionRead<'_> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn one_sweep_lists_the_conversations_once_for_every_checkout_it_removes() {
+        let home = tempfile::tempdir().unwrap();
+        let agents = Arc::new(Listed(AtomicUsize::new(0)));
+        let engine = Engine::new(home.path().to_owned(), Default::default())
+            .unwrap()
+            .with_agent_sessions(agents.clone());
+        // Two used checkouts whose folders are gone, and one kept whose last session is gone.
+        let gone = |name: &str| Tree {
+            project: home.path().join("project"),
+            root: home.path().join(name),
+            branch: name.into(),
+            folder: None,
+            base: None,
+            made: None,
+            prefix: None,
+            used: Some(true),
+            restored: None,
+            extra: Map::new(),
+        };
+        let saved = change(home.path(), |records| {
+            records.worktrees = vec![gone("one"), gone("two")];
+            records.restorable =
+                vec![Saved { tree: gone("three"), head: "0".repeat(40), snapshot: None }];
+        })
+        .await;
+        assert!(saved.is_ok(), "records kept");
+        let owner = Owner { engine, home: home.path().to_owned(), turn: Arc::default() };
+        let (_due, mut sweeps) = tokio::sync::watch::channel(());
+        assert!(owner.sweep(&mut sweeps).await.is_ok(), "swept");
+        let Ok(records) = read(home.path()) else { panic!("records read") };
+        assert!(records.worktrees.is_empty(), "both checkouts removed");
+        assert!(records.restorable.is_empty(), "the kept one let go");
+        assert_eq!(agents.0.load(Ordering::SeqCst), 1, "the conversations listed once");
+    }
+}
