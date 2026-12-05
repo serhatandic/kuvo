@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Signing out of a coding agent's own sign-in on a computer where another of its accounts stays signed in no longer leaves a full row of Sign In, Add Another Account and Update: Add Another Account moves to the signed-in account's ••• menu.
 - An added Codex account keeps its own databases, logs and locks instead of reaching into your own Codex's, which could stop it starting ("failed to open state DB") or damage its conversation list. It still shares your settings, instructions, skills, history and conversations, but not sign-ins: where there's no keyring, it signs in to MCP servers on its own.
 - A computer with thousands of conversations keeps its conversation list current for about what one with a few hundred spends, and the app is sent only the conversations that changed instead of the whole list each time.
 - Settings › Kuvo Account: sign in with a code sent by email, see the plans and their prices, marked "Not on sale yet", and ask to be told when they are. Nothing can be bought yet. Prices marked "Launch price" are kept for as long as you stay subscribed.
