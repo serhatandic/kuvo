@@ -1469,6 +1469,16 @@ mod announced_tests {
         assert!(!no_agents.contains(&"moves.agents"));
     }
 
+    #[test]
+    fn a_name_no_computer_reads_is_served_but_not_told() {
+        let run = tempfile::tempdir().unwrap();
+        let mut view = Resident::load(run.path().to_owned(), other_computer(), false, None).view;
+        view.served = ["vault", "vault.system-key"].into();
+        let told = view.features();
+        assert!(told.contains(&"vault"));
+        assert!(!told.contains(&"vault.system-key"));
+    }
+
     fn other_computer() -> Roster {
         let other = crate::directory::Member {
             id: None, key: [7; 32], address: Some([8; 16]), name: "Other".into(),
