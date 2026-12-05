@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 // Mirrors the account service contract, plus the provisioning and checkout-status fields
 // agreed for the app. Payment and provisioning are advanced explicitly by the scenario.
 export async function accountStandIn(t) {
-  let authenticated = false, soldOut = false, paused = false, waiting = false, counter = 0, unavailable = false, reads = 0, signIns = 0, extra = false;
+  let authenticated = false, soldOut = false, paused = false, waiting = false, counter = 0, unavailable = false, reads = 0, signIns = 0, extra = false, newerPlan = false;
   const missing = new Set();
   // A newer service: every object it answers with carries a field the box doesn't know, and
   // perhaps lacks one the box requires.
@@ -20,7 +20,7 @@ export async function accountStandIn(t) {
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : {};
     const reply = (status, value) => { res.writeHead(status, {"content-type":"application/json"}); res.end(value === undefined ? "" : JSON.stringify(status < 400 ? answered(value) : value)); };
     const route = req.method + " " + req.url;
-    if (route === "GET /v1/availability") return reply(200, { sales: paused ? "paused" : "open", sandboxLimit: 5, plans: ["starter","pro","max"].map((id,i) => ({id, name: id, units: 2**i, currency:"USD", monthlyCents:[1900,4900,9900][i],yearlyCents:[19000,49000,99000][i],available:!soldOut && !paused, includesLicence:i>0, launchPrice:true,cpus:2**(i+1),memoryGb:4*2**i,diskGb:40*2**i})), licence:{name:"Work licence",currency:"USD",monthlyCents:1200,yearlyCents:12000,launchPrice:true} });
+    if (route === "GET /v1/availability") return reply(200, { sales: paused ? "paused" : "open", sandboxLimit: 5, plans: ["starter","pro","max"].map((id,i) => ({id, name: id, units: 2**i, currency:"USD", monthlyCents:[1900,4900,9900][i],yearlyCents:[19000,49000,99000][i],available:!soldOut && !paused, includesLicence:i>0, launchPrice:true,cpus:2**(i+1),memoryGb:4*2**i,diskGb:40*2**i})).concat(newerPlan ? [{id:"ultra",name:"Ultra",units:8,currency:"USD",monthlyCents:19900,yearlyCents:199000,available:true,includesLicence:true}] : []), licence:{name:"Work licence",currency:"USD",monthlyCents:1200,yearlyCents:12000,launchPrice:true} });
     if (route === "POST /v1/signin/start") { assert.ok(req.headers["idempotency-key"]); return reply(202,{challengeId:"challenge-1",expiresAt:end,resendAt:end}); }
     if (route === "POST /v1/signin/verify") { if (body.code !== "ABCD1234") return reply(400,{error:"wrong_code",attemptsLeft:2}); authenticated=true; signIns++; return reply(200,{token:"fixture-token",sessionId:"session-1",account:{...account,created:true}}); }
     if (route === "POST /v1/waitlist" && !req.headers.authorization) {
@@ -91,6 +91,9 @@ export async function accountStandIn(t) {
       Object.assign(sub.sandbox, {plan:sub.sandbox.pendingPlan,billing:sub.sandbox.pendingBilling,pendingPlan:null,pendingBilling:null});
       sub.periodEnd = "2028-01-01T00:00:00Z";
     },
+    // A newer service: a plan and a sandbox state no box knows yet.
+    newerPlan(value){newerPlan=value;},
+    migrating(){subscriptions.find(s=>s.sandbox).sandbox.state="migrating";},
     renewalFailed(){const sub=subscriptions.find(s=>s.sandbox);sub.status="past_due";sub.sandbox.state="renewal_failed";},
     decline(id){holds.get(id).state="declined";},
     pause(){const sub=subscriptions.find(s=>s.sandbox);sub.status="paused";sub.sandbox.state="paused";},
