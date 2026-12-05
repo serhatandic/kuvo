@@ -46,7 +46,8 @@ impl Writer {
             saved["updated"] = json!({"at":now,"by":who});
             self.observe_known(saved, &oldest.id);
         }
-        let mut link = json!({"session":session,"since":now});
+        // (Not on it until it says so or was started for it, whatever its history says, #812.)
+        let mut link = json!({"session":session,"since":now,"onIt":false});
         if let Some(computer) = self.session_computer(session) {
             link["computer"] = computer.into();
         }
@@ -189,6 +190,7 @@ impl StartLink {
                 let mut docs = BTreeMap::new();
                 let mut row = Value::Object(item.saved.clone());
                 writer.link_session(&all, &mut docs, &mut row, &session, &starter, now)?;
+                mark_on_it(&mut row, &session);
                 append_event(
                     &mut row,
                     json!({"at":now,"by":starter,"kind":"linked","to":session}),
@@ -343,6 +345,26 @@ impl StartLink {
             let _ = writer.run_tool("queue_update", arguments, caller, None, &writer.engine, true).await;
         }
         writer.copies.confirm().await;
+    }
+}
+
+/// The linked session is on the item itself: it said so, or it was started for it. Only such a
+/// link shows the item at work while the session works (#812).
+pub(in crate::queue::items) fn mark_on_it(row: &mut Value, session: &str) {
+    set_on_it(row, session, true);
+}
+
+/// The linked session put the item down (sent it for review, to wait, or on to another), still
+/// linked: it no longer shows at work while that session works on something else (#812).
+pub(in crate::queue::items) fn put_down(row: &mut Value, session: &str) {
+    set_on_it(row, session, false);
+}
+
+fn set_on_it(row: &mut Value, session: &str, on: bool) {
+    if let Some(link) = row["sessions"].as_array_mut()
+        .and_then(|links| links.iter_mut().find(|link| link["session"] == session))
+    {
+        link["onIt"] = on.into();
     }
 }
 
