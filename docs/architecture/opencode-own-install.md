@@ -40,7 +40,59 @@ service; if private-server sharing is unsupported, require equivalent per-sessio
 permission/tool isolation on the native shared server before cutover. No second live
 credential store. All logic stays in the box; no new client routes.
 
-### Transitional maintenance (slice 1)
+### Cutover (slice 3)
+
+The ordinary agent installation and leased executable now serve conversations,
+model lists and account operations. The same program updater and lease rules apply
+as for other agents; no OpenCode-only version hold. An isolated authenticated
+HTTP, OpenAPI and SSE capability probe is cached per executable identity before
+that executable can open native data. The private runtime is no longer selected
+for new work. A running server from an earlier resident can still be adopted until
+it is quiet; a migration service reads a private consistent backup and imports
+through OpenCode's own authenticated HTTP API. The original private database is
+retained. Credentials with an unverifiable provider, method or endpoint remain
+in the protected source and produce a reconnect notice; they are not silently
+activated in the terminal's account. Native history readers use the verified database path and the legacy
+session IDs in the local migration journal; new Kuvo sessions have their normal
+agent records. The terminal's unrelated sessions are not added to Kuvo's
+conversation list. The journal contains paths and IDs, not credentials, and
+is committed only after verification. A blocked migration keeps its source and
+reports failure rather than silently starting a second live store.
+
+Concurrent refresh uses OpenCode's own lock: the archived 2.2.6 implementation
+takes `credential-refresh:<id>` via `Credential.lock`, reads the current
+credential inside that lock, checks if it is still expiring, and refreshes it
+only then. 2.4.4 uses the same cross-process lock and re-read, with an additional
+changed-while-refreshing check. Both put these locks in the native
+`XDG_STATE_HOME/opencode/locks` directory. Native launches now share that
+state root as well as the data and config roots; cache and temp remain contained.
+This is upstream implementation evidence, not a test renewing a real OAuth token.
+The credential rehearsal uses synthetic key and OAuth records only.
+
+Native configuration stays untouched. Old provider/plugin definitions must match
+the terminal's definitions before the old launch overlay is used; a mismatched
+remote MCP cannot receive a native OAuth grant or headers. Kuvo's own relayed
+MCP servers use its relay credentials with native OAuth disabled.
+
+The legacy raw API is scoped to recorded Kuvo session identities and cannot read
+raw credentials or delete shared DB rows. Removing a Kuvo conversation removes
+its ownership receipt and its Kuvo record; OpenCode retains the native row,
+because its recursive delete has no atomic cross-process ownership guard. Native
+Insights reads only owned conversation records, not terminal titles or lineage.
+Usage limits still follow the provider's own account information.
+
+Backups materialize a portable database of explicitly owned rows from a read-only
+native connection. Credentials, terminal rows, unrelated children and tombstones
+are excluded. Restoring on a fresh replacement stages that scoped database for
+migration; recovery on an already-cutover computer holds the archive for review
+rather than overwriting its live native database. The private source and pinned
+release remain for historical recovery and the final distribution retirement
+slice. An unsupported standalone blob or an unverified history import refuses
+cutover and keeps the protected source, rather than losing its files.
+
+The historical preparation and pre-cutover evidence from slices 1 and 2 follow.
+
+### Historical transitional maintenance (slice 1)
 
 `kuvo_agents::program_updates::COMPUTER_OPENCODE_MAINTENANCE` enables the
 computer's PATH program in Accounts and maintenance. It does not select the
@@ -53,7 +105,7 @@ change the private conversation server. The minimum-version and CLI capability
 checks run without a server; the full authenticated HTTP/event contract check and
 native-store isolation are required in slice 2 before cutover.
 
-### Transitional sign-ins (slice 2)
+### Historical transitional sign-ins (slice 2)
 
 The native sign-in service is prepared behind the same switch, but **not wired to
 Accounts or model selection yet**. A key added in Accounts must remain usable

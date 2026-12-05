@@ -128,6 +128,34 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
         }
         return down(&engine).await.reply();
     };
+    // Acquiring the lease may itself complete migration. Check after that
+    // boundary, before forwarding anything to the shared native store.
+    let mut native = match kuvo_store::home::read_native_opencode(&engine.home) {
+        Ok(native) => native,
+        Err(_) => return Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode migration could not be read.").reply(),
+    };
+    if let Some(native) = &mut native {
+        if path.starts_with("api/session") || path == "api/event" {
+            if let Some(source) = engine.agent_source() {
+                match source.native_opencode_ids().await {
+                    Ok(ids) => native.sessions.extend(ids),
+                    Err(_) => return Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode ownership could not be read.").reply(),
+                }
+            }
+        }
+        native.sessions.retain(|id| !native.removed.contains(id));
+        if !native_route_allowed(&request, &native.sessions) {
+            return Reply::json(StatusCode::NOT_FOUND, json!({}));
+        }
+        if request.method == Method::DELETE
+            && path.strip_prefix("api/session/").is_some_and(|tail| !tail.contains('/'))
+        {
+            // Legacy raw deletes have no agent-store ownership transaction.
+            // A native recursive delete cannot atomically exclude a terminal
+            // child. Keep the native row; use Kuvo's own conversation removal.
+            return Refusal::new(StatusCode::CONFLICT, "Remove the conversation from Kuvo's conversation list.").reply();
+        }
+    }
     if let Err(refused) = crate::consent::raw(&engine, &lease, &request, &cancel).await {
         return refused.reply();
     }
@@ -183,6 +211,28 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
                 .map(|value| (header::HeaderName::from_static(name), value))
         })
         .collect();
+    if native.is_some() && status.is_success() && matches!(path, "api/session" | "api/session/active") {
+        let Ok(mut value) = response.json::<Value>().await else {
+            return Refusal::new(StatusCode::BAD_GATEWAY, "OpenCode’s conversations couldn’t be read.").reply();
+        };
+        if request.method == Method::POST && path == "api/session" {
+            let id = value.get("data").unwrap_or(&value)["id"].as_str();
+            if id.is_none_or(|id| kuvo_store::home::remember_raw_opencode_session(&engine.home, id).is_err()) {
+                return Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode’s conversation could not be recorded.").reply();
+            }
+        } else {
+            let state = native.as_ref().expect("native scope was checked");
+            let data = if value.get("data").is_some() { &mut value["data"] } else { &mut value };
+            match data {
+                Value::Array(rows) => rows.retain(|row| row.as_str().or_else(|| row["id"].as_str()).is_some_and(|id| state.sessions.contains(id))),
+                Value::Object(rows) => rows.retain(|id, _| state.sessions.contains(id)),
+                _ => return Refusal::new(StatusCode::BAD_GATEWAY, "OpenCode’s conversations couldn’t be read.").reply(),
+            }
+        }
+        let mut reply = Reply::json(status, value);
+        reply.headers = headers;
+        return reply;
+    }
     let session_tail = path.strip_prefix("api/session/").and_then(|path| {
         let mut parts = path.split('/');
         let id = parts.next()?;
@@ -222,7 +272,7 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
                 () = cancel.cancelled() => break,
             };
             let Some(piece) = next else {
-                if !pending.is_empty() { yield pending.into(); }
+                if !pending.is_empty() && !(events && native.is_some()) { yield pending.into(); }
                 break;
             };
             let piece = piece.map_err(io::Error::other)?;
@@ -237,6 +287,9 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
                 let complete = std::mem::replace(&mut pending, rest);
                 let mut output = Vec::with_capacity(complete.len());
                 for line in complete.split_inclusive(|byte| *byte == b'\n') {
+                    if native.is_some() && !native_event_allowed(&engine.home, native.as_ref().map(|state| &state.sessions), line) {
+                        continue;
+                    }
                     if let Some(event) = crate::conversation::compaction_event(line) {
                         output.extend_from_slice(&event);
                     } else {
@@ -253,6 +306,67 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
     let mut reply = Reply::stream(status, "application/octet-stream", stream);
     reply.headers = headers;
     reply
+}
+
+/// Keep the released raw routes working for their own sessions, never as a
+/// general-purpose proxy into the terminal's conversation database.
+fn native_route_allowed(request: &DispatchRequest, ids: &std::collections::BTreeSet<String>) -> bool {
+    let path = request.path.split('?').next().unwrap_or_default();
+    let own = |id: &str| percent_encoding::percent_decode_str(id).decode_utf8().ok()
+        .is_some_and(|id| ids.contains(id.as_ref()));
+    match path {
+        "api/session" if request.method == Method::POST => {
+            if request.body.is_empty() { return true; }
+            let Ok(body) = serde_json::from_slice::<Value>(&request.body) else { return false; };
+            body.is_object() && body["id"].is_null()
+                && body["parentID"].as_str().is_none_or(own)
+        }
+        "api/session" | "api/session/active" | "api/event" => request.method == Method::GET,
+        _ if path.starts_with("api/session/") => {
+            let mut parts = path.trim_start_matches("api/session/").split('/');
+            let Some(id) = parts.next() else { return false; };
+            if !own(id) { return false; }
+            // Don't forward ambiguous paths or operations which create/return
+            // other session identities without an ownership receipt.
+            let tail: Vec<_> = parts.collect();
+            let clean = |part: &&str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+            if !tail.iter().all(clean) { return false; }
+            match tail.as_slice() {
+                [] => match request.method {
+                    Method::GET | Method::DELETE => true,
+                    Method::PATCH => serde_json::from_slice::<Value>(&request.body).is_ok_and(|body|
+                        body["parentID"].as_str().is_none_or(own)),
+                    _ => false,
+                },
+                ["message", ..] | ["prompt"] | ["model"] | ["compact"] | ["abort"] |
+                ["permission", ..] | ["form", ..] | ["revert", ..] | ["shell", ..] |
+                ["title"] | ["status"] | ["command"] => true,
+                _ => false,
+            }
+        }
+        "api/integration" | "api/provider" | "api/model" | "api/model/default"
+        | "api/form" | "api/permission/request" | "api/shell"
+        | "api/mcp" | "api/agent" | "api/skill" | "api/command" => request.method == Method::GET,
+        _ if path.starts_with("api/shell/") => request.method == Method::GET
+            && path.trim_start_matches("api/shell/").split('/').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')),
+        _ => false,
+    }
+}
+
+fn native_event_allowed(home: &std::path::Path, initial: Option<&std::collections::BTreeSet<String>>, line: &[u8]) -> bool {
+    let Ok(line) = std::str::from_utf8(line) else { return false; };
+    let Some(data) = line.trim_end().strip_prefix("data:") else {
+        return line.trim().is_empty() || line.starts_with(':');
+    };
+    let Ok(event) = serde_json::from_str::<Value>(data.trim()) else { return false; };
+    let event = event.get("payload").unwrap_or(&event);
+    let body = event.get("data").or_else(|| event.get("properties")).unwrap_or(&Value::Null);
+    let id = body["sessionID"].as_str().or_else(|| body["info"]["sessionID"].as_str())
+        .or_else(|| body["info"]["id"].as_str());
+    if let Some(id) = id {
+        return initial.is_some_and(|ids| ids.contains(id)) || kuvo_store::home::native_opencode(home).is_some_and(|state| state.sessions.contains(id));
+    }
+    matches!(event["type"].as_str(), Some("server.connected" | "server.heartbeat"))
 }
 
 async fn down(engine: &Engine) -> Refusal {

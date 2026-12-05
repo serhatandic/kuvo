@@ -20,7 +20,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Open conversations and their side panels keep their connection to the right computer when its connection changes, without needing to open the conversation again.
 - Rented computers can wake when opened, wait for active work before sleeping, and catch up on updates after waking. The account retains the export window after a plan ends.
 - Claude Code keeps background output while changing its settings, gives late steering replies time to arrive, and delivers answers already in progress before an update. An older Claude Code’s previous turn ending no longer ends the next prompt.
-- Accounts finds, installs and updates the OpenCode you use in your terminal, including version notices and a minimum supported version. Conversations keep their existing OpenCode until the move is ready.
+- Accounts finds, installs and updates the OpenCode you use in your terminal, including version notices and a minimum supported version. OpenCode conversations now use that installation too, with the same provider sign-ins as your terminal; existing conversations move with their history.
 - OpenCode refusals name OpenCode, and ended sign-ins can be read while it is stopped.
 - Signing in to an integration on all computers keeps the computers that are still there when another goes away.
 - Adding a coding-agent account already signed in on this computer is refused when the agent supplies a matching account identity; the original account stays.

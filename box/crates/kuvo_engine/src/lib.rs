@@ -28,7 +28,6 @@ mod ownership;
 mod parts;
 pub use parts::parts_metadata;
 mod proxy;
-mod provider_keys;
 mod queue;
 mod raw_prompts;
 mod read;
@@ -87,7 +86,7 @@ pub use external_asks::{
     AskResult, ExternalAsk, ExternalAskKind, ExternalAsks, ExternalCard, ExternalDecision,
     ExternalReply, ExternalWaiting,
 };
-pub use launch::{agent_program, native_sign_in_environment};
+pub use launch::native_sign_in_environment;
 pub use lifetime::{Engine, EngineEvent, State};
 pub use queue::{WorkStopped, WorkStops};
 pub use read::Read;

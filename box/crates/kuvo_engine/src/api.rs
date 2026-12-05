@@ -175,7 +175,6 @@ impl Engine {
         if !self.opencode_installed() {
             return Ok(Vec::new());
         }
-        self.discover_own_provider_keys(false).await;
         let mut answer = self.call_started(Method::GET, "api/integration", None, WAIT).await?;
         // In newer OpenCode the listener can be ready before its provider plugins.
         // An empty integration list isn't a useful answer from an installed engine.

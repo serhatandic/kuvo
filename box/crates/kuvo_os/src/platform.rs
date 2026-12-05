@@ -710,15 +710,32 @@ pub fn current_login_path(
     interactive_timeout: std::time::Duration,
     login_timeout: std::time::Duration,
 ) -> io::Result<Option<OsString>> {
+    Ok(current_login_environment(account, env, interactive_timeout, login_timeout)?
+        .and_then(|mut found| found.remove(OsStr::new("PATH"))))
+}
+
+/// The current shell PATH and the environment reported in the same fresh
+/// login. The caller selects only the non-secret variables it needs.
+pub fn current_login_environment(
+    account: &Account,
+    env: &Environment,
+    interactive_timeout: std::time::Duration,
+    login_timeout: std::time::Duration,
+) -> io::Result<Option<Environment>> {
     #[cfg(windows)]
     {
-        let _ = (account, env, interactive_timeout, login_timeout);
-        crate::windows::current_user_path()
+        let _ = (account, interactive_timeout, login_timeout);
+        Ok(crate::windows::current_user_path()?.map(|path| {
+            let mut result: Environment = env.iter()
+                .map(|(key, value)| (key.to_string_lossy().to_uppercase().into(), value.clone()))
+                .collect();
+            result.insert("PATH".into(), path);
+            result
+        }))
     }
     #[cfg(unix)]
     {
-        // A profile that adds to `$PATH` must not start with the resident's stale path.
-        // Start with the ordinary system command folders, as a new login would.
+        // A profile that adds to $PATH must not start with the resident's stale path.
         let mut clean = env.clone();
         let baseline = if Platform::current() == Platform::Mac {
             "/usr/bin:/bin:/usr/sbin:/sbin"
@@ -726,8 +743,7 @@ pub fn current_login_path(
             "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
         };
         clean.insert("PATH".into(), baseline.into());
-        Ok(capture_login_shell(account, &clean, interactive_timeout, login_timeout, true)?
-            .and_then(|mut found| found.remove(OsStr::new("PATH"))))
+        capture_login_shell(account, &clean, interactive_timeout, login_timeout, true)
     }
 }
 

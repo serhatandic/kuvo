@@ -867,3 +867,37 @@ async fn codex_keeps_the_model_and_running_totals_across_unwritten_progress() {
         ]
     );
 }
+
+#[test]
+fn native_opencode_usage_does_not_publish_terminal_conversation_history() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("box");
+    std::fs::create_dir_all(home.join("data")).unwrap();
+    let service = Service::new(home.clone(), "Fixture".into(), "fixture".into(), "fixture");
+    let maker = temp.path().join("terminal.db");
+    let db = Connection::open(&maker).unwrap();
+    db.execute_batch("CREATE TABLE session_v2(id TEXT PRIMARY KEY,title TEXT,parent_id TEXT,metadata TEXT); CREATE TABLE session_message(id TEXT,session_id TEXT,time_created INTEGER,time_updated INTEGER,type TEXT,data TEXT);").unwrap();
+    let at = Timestamp::now().as_millisecond() - 60_000;
+    let body = json!({"role":"assistant","model":{"providerID":"opencode-go","id":"fixture"},
+        "time":{"completed":at},"cost":0.02,"tokens":{"input":10,"output":5,"cache":{"read":0,"write":0}},"content":[]}).to_string();
+    for (id, title, parent) in [
+        ("ses_owned", "Kuvo conversation", Some("ses_terminal")),
+        ("ses_terminal", "Unrelated terminal conversation", None),
+    ] {
+        db.execute("INSERT INTO session_v2 VALUES(?,?,?,'{}')", params![id,title,parent]).unwrap();
+        db.execute("INSERT INTO session_message VALUES(?,?,?,?,?,?)",params![format!("msg_{id}"),id,at,at,"assistant",body]).unwrap();
+    }
+    drop(db);
+    let maker = maker.canonicalize().unwrap();
+    std::fs::write(home.join("data/opencode-native-migration.json"), json!({
+        "version":1, "database":maker, "complete":true, "sessions":["ses_owned"]
+    }).to_string()).unwrap();
+    service.fold_engine(vec![maker], false).unwrap();
+    let db = service.open().unwrap();
+    let events = db.prepare("SELECT body FROM event").unwrap()
+        .query_map([], |row| row.get::<_,String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+    assert_eq!(events.len(), 1);
+    assert!(events[0].contains("Kuvo conversation"));
+    assert!(!events[0].contains("ses_terminal"));
+    assert!(!events[0].contains("Unrelated terminal conversation"));
+}

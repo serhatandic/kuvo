@@ -51,6 +51,9 @@ struct Kept {
     /// When the agent's list it was made from was written (ms), for an `Agent` one.
     #[serde(default)]
     agent: u64,
+    /// Credential IDs observed when the native list was made. No secret values.
+    #[serde(default)]
+    native_credentials: Option<BTreeSet<(String, String, i64)>>,
     raw: Raw,
 }
 
@@ -64,10 +67,7 @@ fn agent_file(home: &Path) -> PathBuf {
 }
 
 fn database(home: &Path) -> PathBuf {
-    std::env::var_os("KUVO_ENGINE_DATA")
-        .filter(|value| !value.is_empty())
-        .map_or_else(|| home.join("data/opencode"), PathBuf::from)
-        .join("opencode.db")
+    kuvo_store::home::opencode_database(home)
 }
 
 /// Account names from a kept engine catalog for resolving otherwise unknown provider marks.
@@ -89,6 +89,7 @@ pub(crate) fn keep(home: &Path, raw: &Raw) {
     let kept = Kept {
         source: Source::Engine,
         agent: modified(&agent_file(home)),
+        native_credentials: native_credentials(home),
         raw: raw.clone(),
     };
     write(home, &kept);
@@ -99,7 +100,7 @@ fn write(home: &Path, kept: &Kept) {
     let same = std::fs::read(&path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Kept>(&bytes).ok())
-        .is_some_and(|old| old.source == kept.source && old.agent == kept.agent && old.raw == kept.raw);
+        .is_some_and(|old| old.source == kept.source && old.agent == kept.agent && old.native_credentials == kept.native_credentials && old.raw == kept.raw);
     if same {
         return;
     }
@@ -126,6 +127,9 @@ pub(crate) fn read(home: &Path) -> Option<(Source, Raw)> {
     let kept = std::fs::read(file(home))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Kept>(&bytes).ok());
+    if native_credentials_changed(home) {
+        return made(&database(home), None).map(|raw| (Source::Disk, raw));
+    }
     let offered = modified(&agent_file(home));
     let newer = offered > 0 && kept.as_ref().is_none_or(|kept| offered > kept.agent);
     // (OpenCode's own answers say more: they stand unless its agent offers a model they lack.)
@@ -149,7 +153,7 @@ pub(crate) fn read(home: &Path) -> Option<(Source, Raw)> {
             raw
         });
         if let Some(raw) = raw {
-            write(home, &Kept { source: Source::Agent, agent: offered, raw: raw.clone() });
+            write(home, &Kept { source: Source::Agent, agent: offered, native_credentials: native_credentials(home), raw: raw.clone() });
             return Some((Source::Agent, raw));
         }
     }
@@ -159,7 +163,7 @@ pub(crate) fn read(home: &Path) -> Option<(Source, Raw)> {
         return (kept.raw != Raw::default()).then_some((kept.source, kept.raw));
     }
     let raw = made(&database(home), None)?;
-    write(home, &Kept { source: Source::Disk, agent: 0, raw: raw.clone() });
+    write(home, &Kept { source: Source::Disk, agent: 0, native_credentials: native_credentials(home), raw: raw.clone() });
     Some((Source::Disk, raw))
 }
 
@@ -244,7 +248,7 @@ pub(super) fn provider_sign_in_files(home: &Path) -> Vec<PathBuf> {
     let db = database(home);
     let mut wal = db.clone().into_os_string();
     wal.push("-wal");
-    vec![file(home), agent_file(home), db, PathBuf::from(wal)]
+    vec![file(home), agent_file(home), db, PathBuf::from(wal), home.join("data/opencode-native-migration.json")]
 }
 
 /// The active credential IDs, not their secrets. An unavailable database is
@@ -256,6 +260,25 @@ pub(crate) fn active_credential_ids(home: &Path) -> Option<BTreeSet<(String, Str
     ).ok()?;
     let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).ok()?;
     rows.collect::<Result<_, _>>().ok()
+}
+
+fn native_credentials(home: &Path) -> Option<BTreeSet<(String, String, i64)>> {
+    let native = kuvo_store::home::native_opencode(home)?;
+    let connection = open(&native.database)?;
+    let mut statement = connection.prepare(
+        "SELECT integration_id, id, time_updated FROM credential WHERE active = 1 AND integration_id IS NOT NULL"
+    ).ok()?;
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).ok()?;
+    rows.collect::<Result<_, _>>().ok()
+}
+
+/// Sign-ins from another OpenCode process do not arrive on this server's SSE
+/// stream. Re-read the catalog on a picker open if its credential identity changed.
+pub(crate) fn native_credentials_changed(home: &Path) -> bool {
+    let Some(current) = native_credentials(home) else { return false; };
+    let kept = std::fs::read(file(home)).ok()
+        .and_then(|bytes| serde_json::from_slice::<Kept>(&bytes).ok());
+    kept.is_none_or(|kept| kept.native_credentials.as_ref() != Some(&current))
 }
 
 /// Actual active model-provider credentials, even when the saved model catalog

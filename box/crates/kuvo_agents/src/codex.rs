@@ -584,7 +584,6 @@ impl Agent for Codex {
         Some(Definition {
             name: "Codex".into(),
             executable: self.shared.program.executable(&env)?.path().to_owned(),
-            release_root: None,
             npm_package: Some("@openai/codex".into()),
             native: Some(Native {
                 args: vec!["update".into()],

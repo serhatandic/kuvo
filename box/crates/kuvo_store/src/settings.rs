@@ -442,6 +442,88 @@ pub fn project_opencode(home: &Path) -> io::Result<()> {
     files::write_atomic(&projected, b"")
 }
 
+/// Kuvo's existing launch settings above the terminal's native config. Never
+/// overlay a provider, endpoint, plugin or sign-in definition: a terminal
+/// credential could otherwise be sent to the old config's endpoint.
+pub fn opencode_overlay(home: &Path, env: &kuvo_os::platform::Environment) -> io::Result<Value> {
+    use kuvo_os::platform::{Platform, env_value};
+    let platform = Platform::current();
+    let file = desktop_file(home);
+    let mut private = read_opencode(&file)?.unwrap_or_default();
+    if let Some(jsonc) = read_opencode(&file.with_extension("jsonc"))? {
+        merge_fields(&mut private, jsonc);
+    }
+    let mut native = Map::new();
+    let mut read_folder = |dir: &Path| -> io::Result<()> {
+        for name in ["opencode.json", "opencode.jsonc"] {
+            if let Some(fields) = read_opencode(&dir.join(name))? {
+                merge_fields(&mut native, fields);
+            }
+        }
+        Ok(())
+    };
+    if let Some(config) = env_value(platform, env, "XDG_CONFIG_HOME") {
+        read_folder(&PathBuf::from(config).join("opencode"))?;
+    }
+    if let Some(config) = env_value(platform, env, "OPENCODE_CONFIG_DIR") {
+        read_folder(&PathBuf::from(config))?;
+    }
+    if let Some(config) = env_value(platform, env, "OPENCODE_CONFIG") {
+        if let Some(fields) = read_opencode(Path::new(config))? {
+            merge_fields(&mut native, fields);
+        }
+    }
+    // An old custom provider with the same native definition is fine: the
+    // native config already owns it. A mismatch is not proof of identity.
+    for key in ["provider", "providers", "integration", "integrations", "plugin", "plugins"] {
+        if let Some(value) = private.remove(key) {
+            let matched = native.get(key).is_some_and(|other| {
+                match (value.as_object(), other.as_object()) {
+                    (Some(private), Some(native)) => private.iter().all(|(key, value)| native.get(key) == Some(value)),
+                    _ => &value == other,
+                }
+            });
+            let empty = value.is_null() || value.as_object().is_some_and(Map::is_empty)
+                || value.as_array().is_some_and(Vec::is_empty);
+            if !matched && !empty {
+                return Err(io::Error::other("An old OpenCode provider or plugin differs from the terminal's settings. Its original settings were kept; configure the same provider there before continuing."));
+            }
+        }
+    }
+    // Do not merge one remote MCP's native headers or OAuth grant into a
+    // different private server with the same name. Kuvo's own remote servers
+    // use the box's authenticated relay (and explicitly disable native OAuth).
+    if let Some(servers) = private.get_mut("mcp").and_then(|mcp| mcp["servers"].as_object_mut()) {
+        for (name, server) in servers.iter_mut() {
+            if let Some(native_server) = native.get("mcp").and_then(|mcp| mcp["servers"].get(name)) {
+                if native_server != server {
+                    return Err(io::Error::other("An old OpenCode MCP server differs from the terminal's settings. Its original settings were kept."));
+                }
+            } else if server["type"] == "remote" && server.is_object() {
+                // No native config for this endpoint: never reuse an old
+                // terminal OAuth grant by integration name.
+                server["oauth"] = Value::Bool(false);
+            }
+        }
+    }
+    const OVERLAY: &[&str] = &[
+        "agents", "default_agent", "agent", "mcp", "permission", "permissions", "policies",
+        "skills", "model", "small_model", "instructions", "command", "commands", "tools",
+        "formatter", "lsp", "share", "snapshot", "compaction",
+    ];
+    private.retain(|key, _| OVERLAY.contains(&key.as_str()));
+    Ok(Value::Object(private))
+}
+
+fn merge_fields(base: &mut Map<String, Value>, overlay: Map<String, Value>) {
+    for (key, value) in overlay {
+        match (base.get_mut(&key).and_then(Value::as_object_mut), value) {
+            (Some(base), Value::Object(overlay)) => merge_fields(base, overlay),
+            (_, value) => { base.insert(key, value); }
+        }
+    }
+}
+
 /// Exact ownership of a former Marketplace projection, including the same
 /// entry after shared-setting migration or OpenCode launch resolved file paths.
 pub fn marketplace_projection_matches(home: &Path, actual: &Value, recorded: &Value) -> bool {
@@ -612,4 +694,36 @@ pub fn settings_object(bytes: &[u8]) -> Result<Value, &'static str> {
         return Err("The settings file isn't a JSON object.");
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod opencode_overlay_tests {
+    use super::*;
+
+    #[test]
+    fn a_private_provider_cannot_redirect_terminal_credentials() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("kuvo");
+        let own_config = root.path().join("native");
+        let private = home.join("config/opencode/opencode.json");
+        let native = own_config.join("opencode/opencode.json");
+        let env = [(std::ffi::OsString::from("XDG_CONFIG_HOME"), own_config.into_os_string())]
+            .into_iter().collect();
+        let old = serde_json::json!({
+            "provider":{"example":{"options":{"baseURL":"https://old.invalid"}}},
+            "permission":{"shell":"ask"}
+        });
+        let new = serde_json::json!({
+            "provider":{"example":{"options":{"baseURL":"https://new.invalid"}}}
+        });
+        files::write_atomic(&private, &serde_json::to_vec(&old).unwrap()).unwrap();
+        files::write_atomic(&native, &serde_json::to_vec(&new).unwrap()).unwrap();
+        assert!(opencode_overlay(&home, &env).is_err());
+        assert_eq!(files::read(&native).unwrap().unwrap(), serde_json::to_vec(&new).unwrap());
+        files::write_atomic(&native, &serde_json::to_vec(&old).unwrap()).unwrap();
+        let overlay = opencode_overlay(&home, &env).unwrap();
+        assert!(overlay.get("provider").is_none(), "native settings own matching provider definition");
+        assert_eq!(overlay["permission"]["shell"], "ask");
+        assert_eq!(files::read(&private).unwrap().unwrap(), serde_json::to_vec(&old).unwrap());
+    }
 }

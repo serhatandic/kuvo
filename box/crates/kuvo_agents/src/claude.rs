@@ -641,7 +641,6 @@ impl Agent for Claude {
         Some(Definition {
             name: "Claude Code".into(),
             executable: self.program.executable(&env)?.path().to_owned(),
-            release_root: None,
             npm_package: Some("@anthropic-ai/claude-code".into()),
             native: Some(Native {
                 args: vec!["update".into()],

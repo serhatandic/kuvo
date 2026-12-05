@@ -861,6 +861,7 @@ impl SessionStore {
             return Err(io::Error::new(ErrorKind::WouldBlock, "A message edit is being settled."));
         }
         native.await;
+        self.release_opencode_ownership(id, false).await?;
         let root = self.root.clone();
         let id_owned = id.to_owned();
         self.mutate_existing(id, move |folder| {
@@ -873,8 +874,85 @@ impl SessionStore {
         }).await
     }
 
+    /// Read native OpenCode ownership from saved agent records for read-only
+    /// consumers (usage, backup). Never infer ownership from terminal DB rows.
+    pub fn native_opencode_ids_from_disk(home: &Path, native: &kuvo_store::home::NativeOpenCode) -> io::Result<std::collections::BTreeSet<String>> {
+        let root = home.join("agents/sessions");
+        let mut ids = native.sessions.clone();
+        match std::fs::read_dir(&root) {
+            Ok(entries) => for entry in entries {
+                let entry = entry?;
+                let name = entry.file_name();
+                let Some(id) = name.to_str().filter(|id| id.starts_with("ses_")) else { continue; };
+                let folder = entry.path();
+                if !entry.file_type()?.is_dir() || !native_delete::folder_is_plain(&root, &folder)? {
+                    continue;
+                }
+                let Some(header) = read_header(&folder, id)? else { continue; };
+                let metadata = header.shared_fields().get("metadata").unwrap_or(&Value::Null);
+                if metadata["kuvoSubagent"] == true
+                    && metadata["kuvoAgent"].as_str().is_some_and(|agent| agent.eq_ignore_ascii_case("opencode"))
+                    && header.parent().is_some()
+                {
+                    ids.insert(id.to_owned());
+                }
+                let state = slot_state(&folder, &header, &read_agent(&folder)?, crate::accounts::AgentKind::OpenCode.provider())?;
+                if let Some(id) = state.get("opencodeSession").or_else(|| state.get("acpSession")).and_then(Value::as_str) {
+                    ids.insert(id.to_owned());
+                }
+            },
+            Err(error) if error.kind() == ErrorKind::NotFound => {},
+            Err(error) => return Err(error),
+        }
+        ids.retain(|id| !native.removed.contains(id));
+        Ok(ids)
+    }
+
+    async fn release_opencode_ownership(&self, id: &str, moved: bool) -> io::Result<()> {
+        // In the shared native database the user's terminal keeps its rows.
+        // Seal our ownership removal even for a saved subagent without a slot.
+        if let Some(home) = self.root.ends_with("agents/sessions")
+            .then(|| self.root.parent().and_then(Path::parent)).flatten()
+            && let Some(header) = self.read(id).await?
+        {
+            let provider = crate::accounts::AgentKind::OpenCode.provider();
+            let state = self.saved_state(id, provider).await?.unwrap_or_default();
+            let metadata = header.shared_fields().get("metadata").unwrap_or(&Value::Null);
+            let known = state.get("opencodeSession").or_else(|| state.get("acpSession")).and_then(Value::as_str)
+                .or_else(|| (metadata["kuvoAgent"].as_str().is_some_and(|agent| agent.eq_ignore_ascii_case("opencode"))).then_some(id));
+            if let Some(native) = known
+                && kuvo_store::home::read_native_opencode(home)?.is_some()
+                && !self.native_id_is_shared(id, crate::accounts::AgentKind::OpenCode, native).await?
+            {
+                if moved {
+                    kuvo_store::home::forget_moved_native_opencode_session(home, native)?;
+                } else {
+                    kuvo_store::home::forget_native_opencode_session(home, native)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A moved conversation keeps its native files until the move's rollback window expires.
     pub async fn retire_moved(&self, id: &str) -> io::Result<bool> {
+        let Some(folder) = self.folder(id) else { return Ok(false) };
+        if !native_delete::folder_is_plain(&self.root, &folder)? {
+            return Ok(false);
+        }
+        // The last owner may be retiring on another move or explicit delete.
+        // Keep the shared-reference check and portable retirement in one lock.
+        let lock = self.root.join(".native-delete.lock");
+        let _deleting = tokio::task::spawn_blocking(move || {
+            OwnedLock::acquire(&lock, Duration::from_secs(120))
+        }).await??;
+        if !native_delete::folder_is_plain(&self.root, &folder)? {
+            return Ok(false);
+        }
+        if self.edit_pending(id) {
+            return Err(io::Error::new(ErrorKind::WouldBlock, "A message edit is being settled."));
+        }
+        self.release_opencode_ownership(id, true).await?;
         self.mutate_existing(id, sqlite::retire_agent_session).await
     }
 

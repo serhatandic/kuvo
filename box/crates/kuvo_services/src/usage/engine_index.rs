@@ -211,6 +211,7 @@ pub fn read(
     since: i64,
     previous: &Checkpoint,
     known_headers: &[String],
+    owned: Option<&BTreeSet<String>>,
     force_headers: bool,
     mut reset: impl FnMut(i64) -> Result<()>,
     mut take: impl FnMut(Record, &BTreeMap<String, Session>) -> Result<()>,
@@ -267,7 +268,8 @@ pub fn read(
     collect_headers(
         &read,
         &headers,
-        known_headers.iter().cloned(),
+        known_headers.iter().filter(|id| owned.is_none_or(|ids| ids.contains(*id))).cloned(),
+        owned,
         &mut sessions,
         &mut missing,
     )?;
@@ -356,9 +358,11 @@ pub fn read(
         let mut query = read.prepare(&sql)?;
         let mut rows = query.query(params![since, after])?;
         while let Some(row) = rows.next()? {
+            let session: String = row.get(0)?;
+            if owned.is_some_and(|ids| !ids.contains(&session)) { continue; }
             let usage: Option<String> = row.get(8).ok().flatten();
             let mut record = Record {
-                session: row.get(0)?,
+                session,
                 call: row.get(1)?,
                 role: row.get(2)?,
                 created: row.get(3)?,
@@ -410,6 +414,7 @@ pub fn read(
                 &read,
                 &headers,
                 [record.session.clone()],
+                owned,
                 &mut sessions,
                 &mut missing,
             )?;
@@ -424,11 +429,13 @@ fn collect_headers(
     db: &Connection,
     headers: &[String],
     pending: impl IntoIterator<Item = String>,
+    owned: Option<&BTreeSet<String>>,
     sessions: &mut BTreeMap<String, Session>,
     missing: &mut BTreeSet<String>,
 ) -> Result<()> {
     let mut pending = pending.into_iter().collect::<Vec<_>>();
     while let Some(key) = pending.pop() {
+        if owned.is_some_and(|ids| !ids.contains(&key)) { continue; }
         if sessions.contains_key(&key) || missing.contains(&key) {
             continue;
         }
@@ -453,7 +460,13 @@ fn collect_headers(
                 break;
             }
         }
-        if let Some(session) = found {
+        if let Some(mut session) = found {
+            if let Some(ids) = owned {
+                if session.node.parent.as_ref().is_some_and(|parent| !ids.contains(parent)) {
+                    session.node.parent = None;
+                }
+                session.node.starters.retain(|id| ids.contains(id));
+            }
             pending.extend(
                 session
                     .node
@@ -577,7 +590,9 @@ pub async fn live_events(
 /// process. A supported but empty credential table is a known signed-out answer.
 /// A missing legacy table may still use auth.json in that same engine directory.
 pub fn credentials(root: &Path) -> Result<Option<Value>> {
-    let mut paths = databases(root)?;
+    credentials_in(databases(root)?, Some(root))
+}
+pub(super) fn credentials_in(mut paths: Vec<PathBuf>, legacy_root: Option<&Path>) -> Result<Option<Value>> {
     // Prefer the current channel; if it doesn't exist, the most recently written
     // channel is the best local evidence.
     paths.sort_by_key(|p| {
@@ -624,6 +639,7 @@ pub fn credentials(root: &Path) -> Result<Option<Value>> {
         }
         return Ok(Some(Value::Array(result)));
     }
+    let Some(root) = legacy_root else { return Ok(None); };
     let path = root.join("auth.json");
     let Some(raw) = kuvo_store::files::read(&path)? else {
         return Ok(None);
@@ -689,6 +705,7 @@ mod stamp_tests {
             0,
             &Checkpoint::default(),
             &[],
+            None,
             false,
             |_| Ok(()),
             |record, _| {
@@ -709,6 +726,7 @@ mod stamp_tests {
             0,
             &before,
             &[],
+            None,
             false,
             |_| Ok(()),
             |record, _| {

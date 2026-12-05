@@ -167,7 +167,6 @@ impl Engine {
         {
             return Err(Refusal::json(StatusCode::NOT_FOUND, json!({})));
         }
-        self.suppress_own_provider_key(provider).await?;
         self.ended_sign_ins().await?;
         let mut refused = 0;
         for credential in credentials
