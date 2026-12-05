@@ -433,10 +433,21 @@ pub struct Listing {
     unread_sessions: Option<Vec<UnreadTarget>>,
 }
 
-/// The computer and native folder from a remote project key in the merged list.
+/// The computer and native folder from a remote project key in the merged list
+/// (`<computer key>:<folder>`): split at the colon after the computer's key, never at a drive
+/// letter's (`key_win:C:\Users\sam\billing` is the folder `C:\Users\sam\billing` on `key_win`; a
+/// folder of this computer's, `C:\Users\sam` or `C:/Users/sam`, names no other computer).
 pub fn project_elsewhere(key: &str) -> Option<(&str, &str)> {
     let (computer, directory) = key.split_once(':')?;
-    (directory.starts_with('/') && !computer.is_empty() && !computer.contains('/')).then_some((computer, directory))
+    let drive = computer.len() == 1 && computer.chars().all(|letter| letter.is_ascii_alphabetic());
+    (absolute_folder(directory) && !computer.is_empty() && !drive && !computer.contains(['/', '\\'])).then_some((computer, directory))
+}
+
+/// Whether `folder` is a whole path on its computer: `/…` (macOS, Linux), or on Windows a drive's
+/// (`C:\…`, `C:/…`) or a share's (`\\server\…`).
+fn absolute_folder(folder: &str) -> bool {
+    let bytes = folder.as_bytes();
+    folder.starts_with('/') || folder.starts_with("\\\\") || bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/')
 }
 
 impl Listing {
@@ -738,6 +749,30 @@ pub(crate) fn finder_order(a: &str, b: &str) -> Ordering {
                 left.next();
                 right.next();
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod project_key_tests {
+    use super::project_elsewhere;
+
+    /// Another computer's project key, with a macOS or Linux folder and with a Windows one: split
+    /// at the colon after its computer's key, never at a drive letter's (#5347).
+    #[test]
+    fn another_computers_project_key_splits_after_its_key_never_at_a_drive_letter() {
+        assert_eq!(project_elsewhere("key_devbox:/home/sam/billing"), Some(("key_devbox", "/home/sam/billing")));
+        assert_eq!(project_elsewhere(r"key_win:C:\Users\sam\billing"), Some(("key_win", r"C:\Users\sam\billing")));
+        assert_eq!(project_elsewhere("key_win:D:/work/api"), Some(("key_win", "D:/work/api")));
+        assert_eq!(project_elsewhere(r"key_win:\\nas\projects\site"), Some(("key_win", r"\\nas\projects\site")));
+        assert_eq!(project_elsewhere("key_mac:/Users/sam/a:b"), Some(("key_mac", "/Users/sam/a:b")), "a colon in the folder stays in it");
+    }
+
+    /// This computer's own folders are no other computer's: Unix and Windows paths, colons and all.
+    #[test]
+    fn this_computers_folder_names_no_other_computer() {
+        for folder in ["/Users/sam/website", "/Users/sam/a:b", r"C:\Users\sam\billing", "C:/Users/sam/billing", r"\\nas\projects\site", "relative:thing", ""] {
+            assert_eq!(project_elsewhere(folder), None, "{folder}");
         }
     }
 }

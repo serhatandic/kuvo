@@ -812,7 +812,15 @@ fn follow_conversation(client: BoxClient, session: String, timing: Timing, lates
     };
     // (Going on from what was shown, where it was: its rows keep their revisions, the pages read
     // back stay while the newest reaches them, and what streams meanwhile goes on top of it.)
-    let conversation = kept.filter(|kept| kept.place == place).unwrap_or_else(|| Conversation::new(&session, place));
+    let mut conversation = kept.filter(|kept| kept.place == place).unwrap_or_else(|| Conversation::new(&session, place));
+    // (Whether a send heard failing has a result to wait for, as the box of its computer says:
+    // this computer's, as it said already. Another computer's isn't asked first, a read over the
+    // relay before every conversation there: its result is waited for, as a box of this release
+    // sends one; one from before then says how it failed once the step's read again.)
+    conversation.sends_results = match &location {
+        messages::Location::Here(_) => client.advertises(messages::SEND_RESULT),
+        messages::Location::Peer { .. } => true,
+    };
     let shown = Arc::new(Mutex::new(Shown { conversation, during: None, reconnecting: None, parts: ReadParts::default(), live: false, unheard: false }));
 
     if !client.streams() {
