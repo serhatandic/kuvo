@@ -26,8 +26,6 @@ pub struct Active {
     pub model: Option<String>,
     #[serde(default)]
     pub provider: Option<String>,
-    #[serde(default)]
-    pub effort: Option<String>,
 }
 
 /// How a subagent ended.
@@ -55,8 +53,6 @@ pub struct Done {
     pub model: Option<String>,
     #[serde(default)]
     pub provider: Option<String>,
-    #[serde(default)]
-    pub effort: Option<String>,
 }
 
 /// A conversation's subagents, each list newest first.
@@ -69,13 +65,13 @@ pub struct Subagents {
 }
 
 impl Subagents {
-    /// The one with `session`'s id, at work or done: its title, model and effort.
-    pub fn find(&self, session: &str) -> Option<(&str, Option<&str>, Option<&str>)> {
+    /// The one with `session`'s id, at work or done: its title and model.
+    pub fn find(&self, session: &str) -> Option<(&str, Option<&str>)> {
         self.active
             .iter()
             .find(|active| active.session == session)
-            .map(|active| (active.title.as_str(), active.model.as_deref(), active.effort.as_deref()))
-            .or_else(|| self.done.iter().find(|done| done.session == session).map(|done| (done.title.as_str(), done.model.as_deref(), done.effort.as_deref())))
+            .map(|active| (active.title.as_str(), active.model.as_deref()))
+            .or_else(|| self.done.iter().find(|done| done.session == session).map(|done| (done.title.as_str(), done.model.as_deref())))
     }
 }
 
@@ -102,9 +98,9 @@ mod tests {
 
     #[test]
     fn a_conversations_subagents_read_at_work_and_done() {
-        let read: Subagents = serde_json::from_str(r#"{"active":[{"session":"ses_a","title":"Check the retry path","since":5,"asking":true,"model":"Claude Sonnet 4.6"}],"done":[{"session":"ses_b","title":"Read the error codes","started":1,"ended":3,"state":"finished","model":"Claude Sonnet 4.6","effort":"High"},{"session":"ses_c","title":"Gone","ended":4,"state":"crashed"}]}"#).unwrap();
+        let read: Subagents = serde_json::from_str(r#"{"active":[{"session":"ses_a","title":"Check the retry path","since":5,"asking":true,"model":"Claude Sonnet 4.6"}],"done":[{"session":"ses_b","title":"Read the error codes","started":1,"ended":3,"state":"finished","model":"Claude Sonnet 4.6"},{"session":"ses_c","title":"Gone","ended":4,"state":"crashed"}]}"#).unwrap();
         assert!(read.active[0].asking);
         assert_eq!(read.done[1].state, Ended::Unknown, "a word a newer box says");
-        assert_eq!(read.find("ses_b"), Some(("Read the error codes", Some("Claude Sonnet 4.6"), Some("High"))));
+        assert_eq!(read.find("ses_b"), Some(("Read the error codes", Some("Claude Sonnet 4.6"))));
     }
 }

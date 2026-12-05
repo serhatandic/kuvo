@@ -1884,8 +1884,8 @@ fn queue_editor_kept_picture_opens_from_page_and_edit_and_uses_its_saved_name(cx
     stand_in.work_item_fixture("wqi_231", json!({
         "body": "Before [Image 1] after.\n\n![Review 2.png](kuvo-attachment:file/review2)\n\nFinish",
         "files": [
-            { "name": "Review 2.png", "type": "image/png", "anchor": "review2", "at": 2 },
-            { "name": "Screenshot.png", "type": "image/png", "at": 3 },
+            { "name": "Review 2.png", "size": 2_048, "type": "image/png", "anchor": "review2", "at": 2 },
+            { "name": "Screenshot.png", "size": 2_048, "type": "image/png", "at": 3 },
         ],
     }), Some(("Review 2.png", png.get_ref().clone())));
     stand_in.work_item_fixture("wqi_231", json!({}), Some(("Screenshot.png", png.into_inner())));
@@ -1987,7 +1987,7 @@ fn queue_editor_item_page_renders_a_clickable_reference_chip(cx: &mut TestAppCon
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.work_item_fixture("wqi_231", json!({
         "body": "See #234. Ranked #1.",
-        "bodyMentions": [{ "start": 4, "end": 8, "number": 234 }],
+        "bodyMentions": [{ "start": 4, "end": 8, "number": 234, "item": "wqi_234" }],
         "itemRelations": [{ "id": "wqi_234", "kind": "mentions", "title": "Dark mode for the settings page", "number": 234 }],
     }), None);
     let (_workspace, page, cx) = queue(cx, &stand_in);
@@ -2066,7 +2066,7 @@ fn removing_a_page_picture_sends_its_marker_without_replacing_the_description(cx
     image::RgbaImage::new(600, 95).write_to(&mut png, image::ImageFormat::Png).unwrap();
     stand_in.work_item_fixture("wqi_231", json!({
         "body": format!("Before\n\n![Review.png]({url})\n\nAfter"),
-        "files": [{ "name": "Review.png", "type": "image/png", "anchor": anchor, "at": 2 }],
+        "files": [{ "name": "Review.png", "size": 2_048, "type": "image/png", "anchor": anchor, "at": 2 }],
     }), Some(("Review.png", png.into_inner())));
     let (_workspace, _page, cx) = queue(cx, &stand_in);
     click(cx, "item-wqi_231");

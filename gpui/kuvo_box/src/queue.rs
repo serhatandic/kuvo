@@ -26,15 +26,14 @@ pub struct Queue {
     pub delivery_line: Option<String>,
 }
 
-/// One message waiting: your words (without what the box adds for the agent), its files' names, the
-/// keyword it went with, who it's from (none for yours), where it waits, and whether Stop held it.
+/// One message waiting: your words (without what the box adds for the agent), its files' names, who
+/// it's from (none for yours), where it waits, and whether Stop held it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Item {
     pub id: String,
     pub words: String,
     #[serde(default)]
     pub files: Vec<String>,
-    pub keyword: Option<String>,
     pub from: Option<String>,
     pub on: String,
     pub delivery: String,

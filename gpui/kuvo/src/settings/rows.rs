@@ -957,6 +957,22 @@ mod storage_unit_tests {
     }
 }
 
+#[cfg(test)]
+mod work_queue_unit_tests {
+    use super::*;
+
+    /// A released box's Work Queue choices say nothing of `useWorkQueue` (it came after): no
+    /// switch there; today's box says it, and the switch shows it as the box says.
+    #[test]
+    fn use_the_work_queue_shows_only_where_the_box_says_it() {
+        let said = |answer| Reading::Ready(serde_json::from_value::<kuvo_box::work_queue::QueuePreferences>(answer).unwrap());
+        assert!(work_queue(&said(serde_json::json!({ "visible": true }))).is_empty());
+        let blocks = work_queue(&said(serde_json::json!({ "visible": true, "useWorkQueue": false })));
+        let [Block::Group(_, _, rows)] = blocks.as_slice() else { panic!("one card") };
+        assert!(matches!(rows.as_slice(), [row] if row.key == USE_WORK_QUEUE && matches!(row.control, Control::Switch { on: false, .. })));
+    }
+}
+
 fn shortcuts(facts: &YoursFacts) -> Vec<Block> {
     // The search on the page itself, then the shortcuts in a card for each place they work (the
     // user's pick, #5458).

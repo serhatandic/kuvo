@@ -43,8 +43,6 @@ pub struct Areas {
     pub added: Vec<String>,
     /// How many tries it has begun (their ids).
     pub tried: usize,
-    /// The computers whose app was removed from your devices: their boxes add none until allowed.
-    pub vouch_blocked: Vec<String>,
     /// What renaming or removing says instead of doing it, as a box that can't ask the computer
     /// writing its record says (`503`).
     pub manage_refused: Option<String>,
@@ -305,13 +303,6 @@ pub fn asks_of(session: &str) -> Value {
 /// done, and the list changed (`true`); `None` for a route that isn't one of these.
 pub fn manage(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Option<((u16, Value), bool)> {
     let rest = route.strip_prefix("kuvo/computers/")?;
-    if let Some(key) = rest.strip_suffix("/allow-devices") {
-        if method != "POST" {
-            return Some(((405, json!({ "message": "Only POST." })), false));
-        }
-        areas.vouch_blocked.retain(|blocked| blocked != key);
-        return Some(((200, json!({})), true));
-    }
     let (key, connect) = match rest.strip_suffix("/connect") {
         Some(key) => (key, true),
         None => (rest, false),
@@ -474,8 +465,12 @@ pub fn adding(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Opt
         return Some(((409, json!({ "message": "It isn’t asking that now." })), false));
     }
     if body["answer"] != json!("trust") {
-        areas.tries.remove(at);
-        return Some(((200, json!({ "try": { "id": id, "state": "stopping", "title": "Stopping…" } })), false));
+        // (The whole try, as it stops.)
+        let mut stopping = areas.tries.remove(at);
+        stopping.as_object_mut().expect("a try").remove("question");
+        stopping["state"] = json!("stopping");
+        stopping["title"] = json!("Stopping…");
+        return Some(((200, json!({ "try": stopping })), false));
     }
     let tried = &mut areas.tries[at];
     tried.as_object_mut().expect("a try").remove("question");
@@ -552,13 +547,6 @@ fn listed(areas: &Areas) -> Vec<Value> {
                     if action["id"] == json!("remove") {
                         *action = json!({ "id": "remove", "label": "Remove", "why": format!("Quit the old Kuvo Code app on {} first: it keeps its own list of machines, and would add {name} back.", super::NAME) });
                     }
-                }
-            }
-            if areas.vouch_blocked.iter().any(|key| computer["key"] == json!(key)) {
-                let name = computer["name"].as_str().unwrap_or_default().to_owned();
-                computer["vouching"] = json!({ "blocked": true, "words": format!("Kuvo on {name} was removed from your devices. {name} can’t add Kuvo Code’s app again until you allow it.") });
-                if let Some(actions) = computer["actions"].as_array_mut() {
-                    actions.push(json!({ "id": "allow-devices", "label": "Allow Its App Again", "confirm": { "title": format!("Allow Kuvo Code’s app on {name} again?"), "message": format!("Kuvo Code on {name} can add itself to your devices again, and reach every one of your computers."), "label": "Allow" } }));
                 }
             }
             if let Some((_, update)) = areas.fleet_rows.iter().find(|(key, _)| computer["key"] == json!(key)) {
@@ -678,6 +666,10 @@ fn said_more(mut computers: Vec<Value>, areas: &Areas, now: f64) -> Vec<Value> {
         if computer.get("limitServices").is_none() {
             computer["limitServices"] = json!([]);
         }
+        // (Its reach in words, as the box says it of each.)
+        if computer.get("title").is_none() {
+            computer["title"] = json!(match computer["reach"].as_str() { Some("connecting") => "Connecting", Some("away") => "Can’t be reached", _ => "Connected" });
+        }
         let away = computer["reach"] == json!("away");
         if away {
             computer["lastSeen"] = json!(now - 180. * minute);
@@ -721,6 +713,10 @@ fn said_more(mut computers: Vec<Value>, areas: &Areas, now: f64) -> Vec<Value> {
     computers
 }
 
+/// This Mac's Kuvo, and the release waiting for it where Update Now takes one.
+pub const HERE_KUVO: &str = "0.8.0-beta.33";
+pub const HERE_WAITING: &str = "0.8.0-beta.34";
+
 /// Your computers, the stand-in itself first: a machine at work, a Mac that's away, a Mac on an
 /// older Kuvo Code; `more` machines after them. Each with
 /// what can be done with it from here, as a Mac's box that writes its machines' records offers it.
@@ -728,7 +724,7 @@ fn computers(alone: bool, more: usize) -> Vec<Value> {
     let remove = |name: &str| json!({ "id": "remove", "label": "Remove", "confirm": { "title": format!("Remove {name}?"), "message": format!("Your other computers stop reaching {name}. It keeps running, with its sessions, and you can add it again later."), "label": "Remove" }, "removal": { "choices": ["unlink", "wipe"] } });
     let mut computers = vec![json!({
         "key": "key_stand_in", "name": super::NAME, "kind": "mac", "here": true, "reach": "connected",
-        "version": "0.8.0-beta.12", "kuvo": "0.8.0-beta.33", "engine": "2.3.0", "system": "macOS 15.1", "via": "here", "working": 1, "atWork": [{ "id": "ses_limits", "title": "Plan limits" }], "limits": ["claude", "codex", "copilot", "grok", "openrouter"],
+        "version": "0.8.0-beta.12", "kuvo": HERE_KUVO, "engine": "2.3.0", "system": "macOS 15.1", "via": "here", "working": 1, "atWork": [{ "id": "ses_limits", "title": "Plan limits" }], "limits": ["claude", "codex", "copilot", "grok", "openrouter"],
         "features": kuvo_box::gate::REQUIRED, "actions": [],
     })];
     if !alone {
@@ -945,7 +941,7 @@ pub fn joining(name: &str, state: &str, reason: &str) -> Value {
         _ => ("Waiting to finish…".to_owned(), format!("{name} is busy, trying again in 4 minutes")),
     };
     json!({ "key": "", "name": name, "id": name, "kind": "machine", "reach": "connecting", "via": "relay",
-        "system": "Ubuntu 24.04.1 LTS", "title": title, "detail": detail, "limits": [], "limitServices": [], "actions": [],
+        "system": "Ubuntu 24.04.1 LTS", "title": title, "reachTitles": reach_titles(), "detail": detail, "limits": [], "limitServices": [], "actions": [],
         "joining": { "state": state, "reason": reason, "since": 1_800_000_000_000_i64, "tries": 2, "next": 1_800_000_240_000_i64 } })
 }
 

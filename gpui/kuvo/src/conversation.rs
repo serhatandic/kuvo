@@ -907,7 +907,7 @@ impl ConversationView {
             .map(|outgoing| Item {
                 id: outgoing.id.clone(), words: outgoing.words.clone(),
                 files: outgoing.files.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned())).collect(),
-                keyword: None, from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0, attached: Vec::new(), delivery_line: None,
+                from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0, attached: Vec::new(), delivery_line: None,
             })
             .collect()
     }
@@ -2274,7 +2274,6 @@ impl ConversationView {
                     }))
                 .when(dragging_here, |d| d.opacity(0.))
                 .child(lead)
-                .children(item.keyword.clone().map(|keyword| div().flex_none().text_ui(TypeSize::Caption).text_color(c.accent_text).child(keyword)))
                 .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text).child(item.words.lines().next().unwrap_or("").to_owned()))
                 .children((!item.files.is_empty()).then(|| {
                     let files = if item.files.len() == 1 { item.files[0].clone() } else { format!("{} files", item.files.len()) };

@@ -94,13 +94,13 @@ impl Bots {
                     let mut scout = elsewhere("bot_scout", "ses_scout", "Scout", json!({ "color": "amber", "shape": "gem", "face": "calm" }), "Watches the checks", ("studio-mini", "mac"));
                     scout["away"] = json!(true);
                     scout["lastSeen"] = json!(now - 3.0 * HOUR);
-                    scout["now"] = json!({ "working": 0, "asking": 0, "finished": now - 5.0 * HOUR, "state": "idle" });
+                    scout["now"] = json!({ "working": 0, "asking": 0, "finished": now - 5.0 * HOUR, "state": "idle", "since": now - 5.0 * HOUR });
                     scout
                 },
                 // (On lab, idle: what it did last, as lab last said.)
                 {
                     let mut wren = elsewhere("bot_wren", "ses_wren", "Wren", json!({ "color": "mint", "shape": "bloom", "face": "calm" }), "Builds the nightly", ("lab", "machine"));
-                    wren["now"] = json!({ "working": 0, "asking": 0, "finished": now - 40.0 * 60_000.0, "state": "idle" });
+                    wren["now"] = json!({ "working": 0, "asking": 0, "finished": now - 40.0 * 60_000.0, "state": "idle", "since": now - 40.0 * 60_000.0 });
                     wren
                 },
             ],
@@ -206,11 +206,7 @@ impl Bots {
     fn listed(&self) -> Vec<Value> {
         self.bots
             .iter()
-            .map(|bot| {
-                let mut bot = bot.clone();
-                bot["deletes"] = deletes("this Mac", true, Some(bot["watching"].as_u64().unwrap_or(0)));
-                bot
-            })
+            .map(said)
             .collect()
     }
 
@@ -372,7 +368,7 @@ impl Bots {
         } else {
             template_job.or_else(|| typed.map(|(_, details)| details).filter(|details| !details.is_empty()).map(Value::from))
         };
-        let made = json!({ "bot": bot, "firstMessage": first.unwrap_or(Value::Null) });
+        let made = json!({ "bot": said(&bot), "firstMessage": first.unwrap_or(Value::Null) });
         // (It lists with what it's doing; what making it answered doesn't say.)
         bot["now"] = json!({ "working": 0, "asking": 0, "state": "idle", "since": now });
         self.bots.push(bot);
@@ -444,7 +440,7 @@ impl Bots {
                 _ => bot[field.as_str()] = value.clone(),
             }
         }
-        let mut answered = bot.clone();
+        let mut answered = said(bot);
         answered.as_object_mut().map(|bot| bot.remove("now"));
         (200, json!({ "bot": answered }))
     }
@@ -512,6 +508,14 @@ fn elsewhere(id: &str, session: &str, name: &str, look: Value, job: &str, (compu
     if !job.is_empty() {
         bot["job"] = json!(job);
     }
+    bot
+}
+
+/// One of its bots as it says it: with what deleting it takes with it here (this Mac's box: with
+/// its wake-ups counted, and its folder on to the Trash).
+fn said(bot: &Value) -> Value {
+    let mut bot = bot.clone();
+    bot["deletes"] = deletes("this Mac", true, Some(bot["watching"].as_u64().unwrap_or(0)));
     bot
 }
 
@@ -614,7 +618,7 @@ pub fn conversation(session: &str, now: f64) -> Option<Vec<Value>> {
     let t = now - 26.0 * HOUR;
     match session {
         "ses_mira" => Some(vec![
-            super::user("msg_m1", t, "Morning. Anything on the site I should know about?", None),
+            super::user("msg_m1", t, "Morning. Anything on the site I should know about?"),
             json!({ "type": "assistant", "id": "msg_m2", "time": { "created": t + 1000.0, "completed": t + 12_000.0 }, "agent": "build", "finish": "stop", "content": [
                 { "type": "text", "text": "Two things:\n\n- **Sign-up** wipes the form when the email is already taken. I’ve started a session on it.\n- **The blog’s move** to the new CMS is waiting on you: should the old URLs keep working?\n\nEverything else is as you left it." }
             ] }),
