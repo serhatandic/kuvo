@@ -38,8 +38,6 @@ test("agent accounts open a legacy index and keep the original account when anot
       assert.deepEqual(readJSON(index), [{ formatVersion: 1 }, original, { kind: "codex", id, label: "Work" }]);
       const rename = await ask("PATCH", `${accounts}/codex-cli%40saved`, { label: " New label " });
       assert.deepEqual([rename.status, rename.json], [200, {}]);
-      const denied = await ask("DELETE", `${accounts}/codex-cli`);
-      assert.equal(denied.status, 400);
       const remove = await ask("DELETE", `${accounts}/codex-cli%40${id}`);
       assert.deepEqual([remove.status, remove.json], [200, {}]);
       assert.equal(existsSync(folder), false);
@@ -52,6 +50,18 @@ test("agent accounts open a legacy index and keep the original account when anot
       }
     });
   });
+
+// An agent's own account removes the agent from the computer (#993); a released box refused it.
+test("deleting an agent's own account removes the agent from the computer",
+  { timeout: 60000 }, t => withAgentFixture(t, () => {}, async (listener, home) => {
+    const reply = await request(listener, "DELETE", `${accounts}/codex-cli`, undefined, headers);
+    if (boxBinary().typescript) {
+      assert.equal(reply.status, 400, reply.text);
+      return;
+    }
+    assert.deepEqual([reply.status, reply.json], [200, {}], reply.text);
+    assert.deepEqual(readJSON(path.join(home, "agents", "removed.json")).agents, ["codex"]);
+  }));
 
 test("old model lists are ignored and their retired routes are not found", { skip: boxBinary().typescript }, t=>withAgentFixture(t,home=>{
   write(path.join(home,"agents/auto.json"),JSON.stringify({lists:[{id:"auto",name:"Saved",entries:[{providerID:"codex-cli","modelID":"gpt"},null]}],limits:[]}));

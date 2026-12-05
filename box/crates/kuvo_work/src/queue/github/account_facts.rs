@@ -91,7 +91,8 @@ pub fn rows(agents: Vec<Value>, engine: Option<Vec<Value>>) -> (Vec<Value>, Vec<
             accounts.push(row);
         }
     }
-    let mut rows = agents;
+    // (Those removed from this computer go last, under Add a Coding Agent.)
+    let (mut rows, removed): (Vec<Value>, Vec<Value>) = agents.into_iter().partition(|row| row["section"] != REMOVED_SECTION);
     let at = rows.iter().position(|row| row["service"] == PROVIDERS_AGENT);
     if let Some(agent) = at.map(|at| &mut rows[at]).filter(|row| readable && row["state"] != "notInstalled") {
         let label = if accounts.is_empty() { SIGN_IN_WORDS.first } else { SIGN_IN_WORDS.another };
@@ -104,9 +105,16 @@ pub fn rows(agents: Vec<Value>, engine: Option<Vec<Value>>) -> (Vec<Value>, Vec<
         }
     }
     let under = at.map_or(rows.len(), |at| at + 1);
-    rows.splice(under..under, accounts);
+    // (OpenCode removed: none of its providers is a row, with no row of its own to be under.)
+    if !removed.iter().any(|row| row["service"] == PROVIDERS_AGENT) {
+        rows.splice(under..under, accounts);
+    }
+    rows.extend(removed);
     (rows, kuvo)
 }
+
+/// Where a coding agent removed from this computer is listed, to add it back.
+pub(super) const REMOVED_SECTION: &str = "addCodingAgent";
 
 /// OpenCode's providers to sign in to, as the sign-in sheet offers them to choose from (searched
 /// first): each with its name, mark, line and the title of its own sheet. `described`: OpenCode's
@@ -424,6 +432,16 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
         },
     };
 
+    // A coding agent removed from this computer: off Accounts' own rows, under Add a Coding Agent,
+    // where adding it back installs it again where it isn't there.
+    if agents && flag("removed") {
+        let line = match meta.get("program").and_then(|program| program["path"].as_str()) {
+            Some(path) => format!("Removed · still installed at {}", plain(&path.into())),
+            None => format!("Removed from {computer}"),
+        };
+        return json!({ "state": Standing::SignedOut.name(), "line": line, "actions": [{ "id": "install", "label": "Add" }], "connections": [] });
+    }
+
     let mut actions: Vec<Value> = Vec::new();
     // A coding agent's sign-in page comes back to its computer, unless it can finish elsewhere.
     let here = agents && !flag("remoteSignIn");
@@ -470,6 +488,27 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
                 false => format!("{name} is signed out in Kuvo Code on {computer}, and its models leave the model picker. {stays}; sign in again to use it. Outside Kuvo Code, {name} stays as it is."),
             };
             actions.push(confirm("signOut", "Sign Out", format!("Sign out of {name}?"), message));
+        }
+        // The agent itself, from this computer: every account of it, and the program Kuvo Code
+        // installed (said by its path); one installed another way stays, said where.
+        if !added && flag("removable") {
+            let program = meta.get("program").cloned().unwrap_or_default();
+            let path = program["path"].as_str().map(|path| plain(&path.into())).filter(|path| !path.is_empty());
+            let shared = match flag("signOutShared") && (!said.is_empty() || standing == Standing::Ended) {
+                true => " Its sign-in is the one the terminal uses, so it’s signed out there too.",
+                false => "",
+            };
+            let program = match (path, program["installedByKuvo"] == true) {
+                (Some(path), true) => format!(" Kuvo Code installed it, so its program at {path} is deleted, for the terminal too."),
+                (Some(path), false) => format!(" It stays at {path}: Kuvo Code removes only a program it installed itself."),
+                (None, _) => String::new(),
+            };
+            actions.push(confirm(
+                "remove",
+                "Remove",
+                format!("Remove {name} from {computer}?"),
+                format!("Every account of {name} is signed out on {computer}, and it leaves Accounts and the model picker there. A turn running on it stops.{shared}{program} Your sessions on it stay, to read. Add it back from Add a Coding Agent."),
+            ));
         }
         if added {
             actions.push(action("rename", "Rename", false));
@@ -610,6 +649,38 @@ mod tests {
         assert_eq!(named, [("OpenCode Go", "Add Another Key · OpenCode Go"), ("Anthropic", "Add Key · Anthropic"), ("OpenAI", "Add Another Key · OpenAI"), ("xAI", "Add Key · xAI")]);
         assert!(choices.iter().all(|choice| choice["side"] == "engine"));
         assert_eq!(choices[3]["service"], "grok");
+    }
+
+    /// Remove on a coding agent's own row (#993): asked first, naming the program Kuvo Code
+    /// installed by its path (gone for the terminal too) or where one installed otherwise stays;
+    /// once removed, its row is listed last, apart, with Add.
+    #[test]
+    fn an_agent_is_removed_asked_first_and_listed_apart_to_add_back() {
+        let agent = |id: &str, name: &str, metadata: Value| json!({ "id": id, "name": name, "methods": [{"type": "oauth", "id": "browser", "label": "Sign in"}], "connections": [{"type": "agent", "label": "sam@example.com", "method": "oauth"}], "metadata": metadata });
+        let said = |account: &Value| state(account, &offered(account), true, None, "lokum", false);
+        let remove = |account: &Value| said(account)["actions"].as_array().unwrap().iter().find(|action| action["id"] == "remove").cloned();
+        let ours = agent("grok-cli", "Grok", json!({"agent": "grok", "installed": true, "removable": true, "signsOut": true, "signOutShared": true, "program": {"path": "~/.local/bin/grok", "installedByKuvo": true}}));
+        let confirm = remove(&ours).expect("Remove")["confirm"].clone();
+        assert_eq!(confirm["title"], "Remove Grok from lokum?");
+        assert_eq!(confirm["label"], "Remove");
+        assert_eq!(confirm["message"], "Every account of Grok is signed out on lokum, and it leaves Accounts and the model picker there. A turn running on it stops. Its sign-in is the one the terminal uses, so it’s signed out there too. Kuvo Code installed it, so its program at ~/.local/bin/grok is deleted, for the terminal too. Your sessions on it stay, to read. Add it back from Add a Coding Agent.");
+        let theirs = agent("claude-code", "Claude Code", json!({"agent": "claude", "installed": true, "removable": true, "program": {"path": "/opt/homebrew/bin/claude"}}));
+        let message = remove(&theirs).expect("Remove")["confirm"]["message"].as_str().unwrap().to_owned();
+        assert!(message.contains(" It stays at /opt/homebrew/bin/claude: Kuvo Code removes only a program it installed itself. "), "{message}");
+        // Not one you added (that's Remove Account), nor where the box doesn't say it can.
+        let added = agent("claude-code@w0rk", "Claude Code · Work", json!({"agent": "claude", "installed": true, "removable": true, "accountID": "w0rk"}));
+        assert_eq!(remove(&added).unwrap()["label"], "Remove Account");
+        assert!(remove(&agent("codex-cli", "Codex", json!({"agent": "codex", "installed": true}))).is_none());
+
+        // Removed: off its place, last, under Add a Coding Agent, with Add.
+        let removed = agent("grok-cli", "Grok", json!({"agent": "grok", "installed": false, "install": "curl …", "removed": true}));
+        assert_eq!(said(&removed), json!({ "state": "signedOut", "line": "Removed from lokum", "actions": [{"id": "install", "label": "Add"}], "connections": [] }));
+        let kept = agent("claude-code", "Claude Code", json!({"agent": "claude", "installed": true, "removed": true, "program": {"path": "/opt/homebrew/bin/claude"}}));
+        assert_eq!(said(&kept)["line"], "Removed · still installed at /opt/homebrew/bin/claude");
+        let row = |id: &str, section: &str| json!({ "id": id, "section": section, "state": "signedIn", "actions": [] });
+        let (rows, _) = rows(vec![row("grok-cli", REMOVED_SECTION), row("claude-code", "codingAgents"), row("codex-cli", "codingAgents")], Some(Vec::new()));
+        let order: Vec<&str> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
+        assert_eq!(order, ["claude-code", "codex-cli", "grok-cli"]);
     }
 
     fn rows_of(agents: &[Value], engine: &[Value], catalog: &dyn Fn(&[Value], bool) -> Vec<Value>) -> (Vec<Value>, Vec<Value>) {

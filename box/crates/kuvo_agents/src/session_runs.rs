@@ -2069,6 +2069,13 @@ impl Service {
                     directory.display()
                 ),
             ))
+        } else if let Some(kind) = Provider::of_model(&input.model.provider).map(|provider| provider.kind).filter(|kind| self.agents.removed().has(*kind)) {
+            // Its agent removed from this computer: added back from Accounts first (#993).
+            Some((
+                "removed",
+                ErrorKind::PermissionDenied,
+                format!("{} was removed from this computer: add it back in Accounts to go on with this conversation.", kind.display_name()),
+            ))
         } else if let Some(name) = self.signed_out(&input.model.provider).await {
             // (Each computer signs in on its own: the one it runs on is named.)
             let computer = std::env::var("KUVO_MACHINE_NAME")

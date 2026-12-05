@@ -781,7 +781,9 @@ impl Engine {
         let read_engine = catalog_for(self, lease.as_ref(), "", false);
         let read_agents = async { self.agent_models.as_ref()?.catalog(false).await.ok() };
         let (catalog, agents) = tokio::join!(read_engine, read_agents);
-        let engine_models = catalog.as_deref().map(Catalog::offered).unwrap_or_default();
+        // (OpenCode removed from this computer: none of its providers' models is offered.)
+        let opencode_removed = agents.as_ref().is_some_and(crate::AgentCatalog::opencode_removed);
+        let engine_models = catalog.as_deref().filter(|_| !opencode_removed).map(Catalog::offered).unwrap_or_default();
         let mut models: Vec<Value> = engine_models
             .iter()
             .map(|model| model.picker_row())
@@ -1097,6 +1099,14 @@ pub(crate) async fn readiness(engine: &Engine, lease: Option<&Lease>, session: &
         .filter(|model| model.provider != "opencode-agent" || model.id != "default")
         .map(Some)
         .or(catalog.fallback.clone())?;
+    // One of OpenCode's providers' models, OpenCode removed here: added back first.
+    if let Some(chosen) = model.as_ref().filter(|chosen| !agent_provider(&chosen.provider))
+        && let Some(agents) = engine.agent_models.as_ref()
+        && let Ok(agents) = agents.catalog(false).await
+        && agents.opencode_removed()
+    {
+        return named(engine, Some(chosen), |names| agents.opencode_readiness(chosen, names.get(chosen))).await;
+    }
     named(engine, model.as_ref(), |names| catalog.readiness(model.clone(), names)).await
 }
 

@@ -1041,6 +1041,11 @@ What a client must know that the routes don't say.
   subscription has no rail circle. A missing or different key never inherits that refusal.
   For OpenCode Go, the newest explicit entitlement answer for the same key wins over older
   reads on other computers; a later read failure is not a change of entitlement.
+  A coding agent's own row may offer `remove` (the agent itself, from that computer): it's always
+  in the row's ⋯ menu, asked first in its `confirm` words, and goes as `DELETE
+  kuvo/agents/api/kuvo/accounts/<its own id>`. A row with `section: "addCodingAgent"` is removed
+  there: drawn apart, under Add a Coding Agent; its `install` adds it back. A conversation's model
+  whose agent was removed says `missing: "removed"`, with `action.do: "add"`.
 - **Plan limits.** Rows with the same `service` and `identity` (a hash, never the account's id) are
   one row from any box: the latest reading wins for each window, a `problem` shows only when every
   box has one, and a peer unheard for 25 minutes is `away`. One computer reads each account; another

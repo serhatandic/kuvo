@@ -196,6 +196,18 @@ fn installed_version(folder: &Path, name: &str) -> Option<String> {
 }
 
 /// Move a folder aside, then delete it.
+/// Every install of `agent`'s packages under `root` gone (`cursor`, `cursor-<version>`): installed
+/// again the next time it's needed.
+pub fn forget_agent(root: &Path, agent: &str) -> io::Result<()> {
+    for name in kuvo_store::files::list_checked(root)? {
+        let Some(name) = name.to_str() else { continue };
+        if name == agent || name.starts_with(&format!("{agent}-")) {
+            retire(root, &root.join(name))?;
+        }
+    }
+    Ok(())
+}
+
 fn retire(root: &Path, folder: &Path) -> io::Result<()> {
     let name = folder
         .file_name()
