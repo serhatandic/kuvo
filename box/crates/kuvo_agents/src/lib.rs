@@ -30,6 +30,7 @@ pub mod rpc;
 pub mod runtime;
 pub mod runtime_packages;
 pub mod session;
+pub mod sequence;
 pub mod session_runs;
 pub mod native_carry;
 pub mod session_store;
