@@ -62,7 +62,7 @@ pub fn members(home: &Path, network: Option<&super::peer::Network>) -> Vec<Membe
                     directory: String::new(),
                     agents: false,
                     computer: Some(bot.computer),
-                    joinable: bot.takes_seats,
+                    joinable: bot.takes_groups,
                     look: Some(bot.look.unwrap_or_else(
                         || json!({"color":"graphite","shape":"round","face":"calm"}),
                     )),

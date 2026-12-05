@@ -557,7 +557,7 @@ impl View {
         // (Edits held for a bot here are taken, its effort and its job's two fields too; its bots
         // answer groups elsewhere, in their own conversations: `groups.seats` says so to the
         // releases that made seats, until they go.)
-        features.extend(["bots.held", "bots.effort", "bots.job-fields", "groups.seats", crate::GROUPS_OWN_TURNS, crate::GROUPS_DURABLE_TURNS]);
+        features.extend(["bots.held", "bots.effort", "bots.job-fields", crate::GROUPS_TAKEN, crate::GROUPS_OWN_TURNS, crate::GROUPS_DURABLE_TURNS]);
         // (A paired device's change for a record kept here, sent on by another computer with its
         // grant, is decided here once for its operation.)
         features.extend(["data.queued-device-authority", "data.scoped-forward"]);

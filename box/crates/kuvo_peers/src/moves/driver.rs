@@ -472,7 +472,7 @@ impl Driver {
         if let Some(peer) = destination
             && (!listing::supports_moves(&view, &request.to, listing::checkpointed(self.run_dir()))
                 || lane && !listing::supports_agent_moves(&view, &request.to)
-                || request.kind == Kind::Group && !view.advertises(&peer.key, "groups.seats"))
+                || request.kind == Kind::Group && !view.advertises(&peer.key, crate::GROUPS_TAKEN))
         {
             let name = listing::plain_name(&peer.name);
             let place = if !view.local_work_admitted() {

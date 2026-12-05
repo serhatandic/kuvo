@@ -474,14 +474,14 @@ impl Work {
         let finder = self.list.engine().work_engine();
         let root = self.root_of(&finder, session).await;
         let caller = root.map(|(session, data, agents)| self.caller_of(session, data, agents));
-        if caller
+        // A group chat's seat (from an earlier release) is refused here, once, for every tool
+        // it may not use.
+        if let Some(why) = caller
             .as_ref()
-            .is_some_and(|caller| super::watch::truthy(&caller.data["metadata"]["kuvo"]["seat"]))
-            && matches!(name, "send_message" | "start_session")
+            .filter(|caller| kuvo_engine::old_seat::is(&caller.data))
+            .and_then(|_| kuvo_engine::old_seat::refusal(name))
         {
-            return Ok(refused(
-                "Not from a group chat: talk it through here; the work is handed out after the wrap-up.",
-            ));
+            return Ok(refused(why));
         }
         let here = self.own_name_here();
         Ok(match name {

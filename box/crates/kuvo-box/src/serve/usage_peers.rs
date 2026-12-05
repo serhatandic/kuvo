@@ -188,7 +188,7 @@ pub async fn follow_limits(
                 Ok(event)=> if let RelayEvent::Mail{key,envelope,..}=event.as_ref() {
                     let view=directory.view();
                     let Some(member)=view.roster.member(key) else {continue;};
-                    if let Some(value)=envelope.0.get("seat").filter(|value|value["kind"]=="reset") {
+                    if let Some(value)=envelope.0.get(kuvo_peers::parts::PEER_MAIL).filter(|value|value["kind"]=="reset") {
                         let Ok(given)=serde_json::from_value::<ResetMail>(value.clone()) else{continue;};
                         let from=encode(key);
                         if let Some(answer)=given.answer {resets.take_answer(&from,answer);}
@@ -281,7 +281,7 @@ async fn send_reset(relay: &RelayHandle, host: kuvo_wire::keys::Host, mail: Rese
         return false;
     };
     let envelope = Envelope(Map::from_iter([
-        ("seat".into(), value),
+        (kuvo_peers::parts::PEER_MAIL.into(), value),
         ("at".into(), json!(at)),
     ]));
     relay.sender.mail(host, envelope).await.is_ok()

@@ -265,7 +265,9 @@ test("a migrated bot forgets deleted chats once known, and still remembers the c
     const transcript=path.join(folder,"groups",group+".md"),instructions=path.join(harness.home,"agents/sessions",session,"agent.json");
     await until(()=>{
       if(fs.existsSync(path.join(folder,"groups",gone+".md"))||!fs.existsSync(transcript)||!fs.existsSync(instructions))return false;
-      return Object.values(readJSON(instructions).kuvoInstructions??{}).some(text=>typeof text==="string"&&text.includes("Current")&&text.includes("Hello"));
+      // (Its instructions name the chat and its file; what was said is in its conversation, and only
+      // the frozen TypeScript box, whose bots answered from seats, repeats it there.)
+      return Object.values(readJSON(instructions).kuvoInstructions??{}).some(text=>typeof text==="string"&&text.includes("Current")&&text.includes(transcript)&&text.includes("Hello")===typescript);
     },()=>"The bot did not catch up with its migrated group memory: "+harness.log(),30000,300);
     assert.deepEqual(readJSON(pending),{bot_far:["grp_far"]});
     assert.match(fs.readFileSync(transcript,"utf8"),/Hello/);
@@ -479,7 +481,7 @@ test("a group moves between computers with its Work Queue still listed, while th
   },async()=>{
     await until(()=>{
       const botOwn=readJSON(path.join(target.home,"agents/sessions/ses_ada/agent.json"));
-      const recaps=Object.values(botOwn.kuvoInstructions??{}).filter(text=>typeof text==="string").reduce((count,text)=>count+(text.match(/## "Team"/g)??[]).length,0);
+      const recaps=Object.values(botOwn.kuvoInstructions??{}).filter(text=>typeof text==="string").reduce((count,text)=>count+(text.match(/^- "Team"/gm)??[]).length,0);
       return recaps===1&&fs.readdirSync(memoryFolder).filter(file=>file.endsWith(id+".md")).length===1;
     },log,30000,300);
   });
@@ -958,6 +960,37 @@ test("a bot's next turn retires its old seat but never its own conversation",{ti
   assert.deepEqual(kept.agentSeats,[]);
   const rows=await here.agents.rows(record,"ses_ada");
   assert.ok(rows.some(row=>row.type==="user"&&row.text?.includes("Everything said in \"Team\" so far")),JSON.stringify(rows));
+});
+
+// Until its bot's next turn retires it, an earlier release's seat is refused, at the one gate every
+// agent tool passes, what only a conversation of its own does; other tools still answer it.
+test("an old seat is refused messages, sessions, wake-ups and notices at one gate",{timeout:60000,skip:ownOnly},async t=>{
+  const {bench}=await import("./bench.mjs");
+  const {computer}=await bench(t,{agents:true});
+  const here=await computer("Seat gate");
+  await seedBot(here,"bot_ben","Ben");
+  here.agents.seed("ses_oldseat",{directory:here.home,title:"Ben in Team",metadata:{kuvo:{seat:{group:"grp_gate",bot:"bot_ben"}}}});
+  const resident=here.start(),record=await resident.ready();
+  const ask=(method,route,body)=>request(record,method,route,body,headers,30000);
+  const tool=(name,args)=>ask("POST","kuvo/agent-tools",{session:"ses_oldseat",name,arguments:args});
+  const talk="Not from a group chat: talk it through here; the work is handed out after the wrap-up.";
+  const meet="Not from a group chat: a chat can meet on a schedule instead (its editor's Meets on a Schedule).";
+  for (const [name,args,text] of [
+    ["send_message",{to:"Ben",text:"Hi."},talk],
+    ["start_session",{task:"Hi."},talk],
+    ["schedule_wake_up",{when:"in 1 hour",note:"Check."},meet],
+    ["list_wake_ups",{},meet],
+    ["notify_user",{text:"Look at this."},"In a group chat, say it in the chat: the user reads it there."],
+  ]) {
+    const refused=await tool(name,args);
+    assert.equal(refused.status,200,refused.text);
+    // (A refused send_message also says so in its sendResult.)
+    assert.equal(refused.json?.text,text,name);
+    assert.equal(refused.json?.isError,true,name);
+  }
+  const listed=await tool("list_agents",{});
+  assert.equal(listed.status,200,listed.text);
+  assert.notEqual(listed.json?.isError,true,listed.text);
 });
 
 // A turn under way when Kuvo stopped is followed in the bot's own conversation as it starts again:

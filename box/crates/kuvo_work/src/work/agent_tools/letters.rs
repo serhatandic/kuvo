@@ -93,7 +93,7 @@ impl Work {
             data["parentID"].is_null()
                 && !bots.iter().any(|bot| bot.session == id)
                 && !frozen.contains(id)
-                && data["metadata"]["kuvo"]["seat"].is_null()
+                && !kuvo_engine::old_seat::is(data)
                 && !is_archived(data)
         });
         sessions.sort_by(|a, b| {
@@ -346,7 +346,7 @@ impl Work {
         if !data["parentID"].is_null() {
             return Err(denied("It's a subagent's conversation."));
         }
-        if !data["metadata"]["kuvo"]["seat"].is_null() {
+        if kuvo_engine::old_seat::is(&data) {
             return Err(denied("It's a seat in a group chat."));
         }
         if is_archived(&data) {

@@ -238,18 +238,11 @@ impl Reader {
         };
         let unsure = session.above().is_some();
         let kuvo = session.metadata.as_ref().map(|value| &value.kuvo);
-        let seat = kuvo
-            .and_then(|notes| notes.get("seat"))
-            .filter(|seat| !seat.is_null() && *seat != &Value::Bool(false));
-        let group = seat
-            .and_then(|seat| seat.get("group"))
-            .and_then(Value::as_str)
-            .filter(|group| !group.is_empty())
-            .map(str::to_owned);
-        let seat_bot = seat
-            .and_then(|seat| seat.get("bot"))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        let seat = kuvo_engine::old_seat::marked(
+            kuvo.and_then(|notes| notes.get(kuvo_engine::old_seat::NOTE)),
+        );
+        let group = seat.and_then(kuvo_engine::old_seat::group).map(str::to_owned);
+        let seat_bot = seat.and_then(kuvo_engine::old_seat::bot).map(str::to_owned);
         let work_bot = kuvo
             .and_then(|notes| notes.get("by"))
             .filter(|by| by.get("name").is_some_and(Value::is_string))

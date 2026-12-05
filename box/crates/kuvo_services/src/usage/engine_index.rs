@@ -452,7 +452,7 @@ fn collect_headers(
                     Ok(Session {
                         title: row.get(2)?,
                         node: super::insights::lineage::Node::from_metadata(parent, &meta),
-                        seat: !meta["kuvo"]["seat"].is_null(),
+                        seat: kuvo_engine::old_seat::note(&meta).is_some(),
                     })
                 })
                 .optional()?;

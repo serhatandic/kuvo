@@ -24,6 +24,6 @@ pub const FEATURES: &[&str] = &[
     "groups.edit",
     "groups.delete",
     "groups.mentions",
-    "groups.seats",
+    kuvo_peers::GROUPS_TAKEN,
     "groups.task-title",
 ];

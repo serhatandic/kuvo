@@ -156,14 +156,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn durable_seat_mail_keeps_its_sender_and_letter_on_every_part() {
+    fn durable_peer_mail_keeps_its_sender_and_letter_on_every_part() {
         let value =
             json!({"kind":"memory","memory":{"chat":"grp_a","transcript":"word ".repeat(35000)}});
-        let first = seat_mails(value.clone(), 42, Some("letter_one")).unwrap();
-        let second = seat_mails(value.clone(), 42, Some("letter_two")).unwrap();
+        let first = peer_mails(value.clone(), 42, Some("letter_one")).unwrap();
+        let second = peer_mails(value.clone(), 42, Some("letter_two")).unwrap();
         assert!(first.len() > 1);
         assert_eq!(first.len(), second.len());
-        let mut received = SeatParts::default();
+        let mut received = PeerMailParts::default();
         assert!(received.take("peer_a", &first[0]).is_none());
         assert!(received.take_with_id("peer_a", &first[0]).is_none());
         for frame in &first[1..] {
@@ -186,7 +186,7 @@ mod tests {
             Some((value, Some("letter_two".into())))
         );
         let small = json!({"kind":"drop","seat":"ses_seat"});
-        let frame = seat_mails(small.clone(), 42, Some("letter_one"))
+        let frame = peer_mails(small.clone(), 42, Some("letter_one"))
             .unwrap()
             .remove(0);
         assert!(received.take("peer_a", &frame).is_none());
@@ -275,21 +275,28 @@ impl WorkQueueParts {
         self.0.retain(|(sender, _), _| member(sender));
     }
 }
-/// Usage/Insights seat payloads are nondurable. Each assembly is scoped to the
-/// authenticated computer and bounded to the historic 512 KiB usage limit.
+/// The envelope keys of mail between two computers about their group chats (turns, answers,
+/// memory, work) and their usage: whole, its letter's id, or a part. The wire and kept letters
+/// keep the names from the releases that made group seats.
+pub const PEER_MAIL: &str = "seat";
+const PEER_MAIL_ID: &str = "seatID";
+pub const PEER_MAIL_PART: &str = "seatPart";
+
+/// Peer mail arriving in parts. Usage/Insights payloads are nondurable. Each assembly is scoped
+/// to the authenticated computer and bounded to the historic 512 KiB usage limit.
 #[derive(Default)]
-pub struct SeatParts(HashMap<String, Parts>);
-impl SeatParts {
+pub struct PeerMailParts(HashMap<String, Parts>);
+impl PeerMailParts {
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
         self.0.retain(|key, _| keep(key));
     }
     pub fn take(&mut self, sender: &str, envelope: &Envelope) -> Option<Value> {
-        if envelope.0.contains_key("seatID") {
+        if envelope.0.contains_key(PEER_MAIL_ID) {
             return None;
         }
         if envelope
             .0
-            .get("seatPart")
+            .get(PEER_MAIL_PART)
             .and_then(|p| p.get("s"))
             .and_then(Value::as_str)
             .is_some_and(|id| !id.is_empty())
@@ -303,15 +310,15 @@ impl SeatParts {
         sender: &str,
         envelope: &Envelope,
     ) -> Option<(Value, Option<String>)> {
-        if let Some(value) = envelope.0.get("seat") {
+        if let Some(value) = envelope.0.get(PEER_MAIL) {
             let id = envelope
                 .0
-                .get("seatID")
+                .get(PEER_MAIL_ID)
                 .and_then(Value::as_str)
                 .map(str::to_owned);
             return value.is_object().then(|| (value.clone(), id));
         }
-        let part: Part = serde_json::from_value(envelope.0.get("seatPart")?.clone()).ok()?;
+        let part: Part = serde_json::from_value(envelope.0.get(PEER_MAIL_PART)?.clone()).ok()?;
         if part.of > 18 {
             return None;
         }
@@ -330,10 +337,10 @@ impl SeatParts {
     }
 }
 
-pub fn usage_seat_mails(payload: Value, at: i64) -> Option<Vec<Envelope>> {
-    seat_mails(payload, at, None)
+pub fn usage_peer_mails(payload: Value, at: i64) -> Option<Vec<Envelope>> {
+    peer_mails(payload, at, None)
 }
-pub fn seat_mails(payload: Value, at: i64, id: Option<&str>) -> Option<Vec<Envelope>> {
+pub fn peer_mails(payload: Value, at: i64, id: Option<&str>) -> Option<Vec<Envelope>> {
     let json = ordinary(&payload);
     if json.len() > 512 * 1024 {
         return None;
@@ -346,9 +353,9 @@ pub fn seat_mails(payload: Value, at: i64, id: Option<&str>) -> Option<Vec<Envel
         )
     };
     if json.len() <= 48_000 {
-        let mut envelope = mail("seat", payload);
+        let mut envelope = mail(PEER_MAIL, payload);
         if let Some(id) = id {
-            envelope.0.insert("seatID".into(), id.into());
+            envelope.0.insert(PEER_MAIL_ID.into(), id.into());
         }
         return Some(vec![envelope]);
     }
@@ -357,11 +364,11 @@ pub fn seat_mails(payload: Value, at: i64, id: Option<&str>) -> Option<Vec<Envel
         parts
             .iter()
             .map(|part| {
-                let mut value = serde_json::to_value(part).expect("seat part");
+                let mut value = serde_json::to_value(part).expect("peer mail part");
                 if let Some(id) = id {
                     value["s"] = id.into();
                 }
-                mail("seatPart", value)
+                mail(PEER_MAIL_PART, value)
             })
             .collect(),
     )
