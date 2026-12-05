@@ -825,6 +825,7 @@ async fn with_items(
                 item["revision"] = json!(waiting.revision);
             }
             if let Some(message) = &payload {
+                item["attachments"] = crate::parts::message_files(&message.text, &message.files, message.metadata.as_ref()).await;
                 let files = attached(engine, id, &message.text, &waiting.text, &message.files, message.metadata.as_ref()).await;
                 if let Some(kept) = listed(files) {
                     item["attached"] = kept;
@@ -851,6 +852,7 @@ async fn with_items(
                 row["deliveryLine"] = json!("Delivery not confirmed. Send Now to retry.");
                 shown["deliveryLine"] = json!("A message's delivery is not confirmed. Send Now to retry it.");
             }
+            row["attachments"] = crate::parts::message_files(item.text().unwrap_or_default(), item.files(), item.metadata()).await;
             let files = attached(engine, id, item.text().unwrap_or_default(), &words, item.files(), item.metadata()).await;
             if let Some(kept) = listed(files) {
                 row["attached"] = kept;

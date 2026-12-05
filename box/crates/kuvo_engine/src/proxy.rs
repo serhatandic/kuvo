@@ -253,6 +253,16 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
                     }
                 } else {
                     crate::conversation::compaction_page(&mut page);
+                    // (Each of yours says the files it carries, as a read of the box's own does.)
+                    match page.get_mut("data") {
+                        Some(Value::Array(rows)) => {
+                            for row in rows {
+                                crate::parts::mark_files(row).await;
+                            }
+                        }
+                        Some(row) => crate::parts::mark_files(row).await,
+                        None => {}
+                    }
                     engine.tool_words.fill_page(&engine, session_tail.map(|(session, _, _, _)| session), &mut page).await;
                 }
                 let mut reply = Reply::json(status, page);

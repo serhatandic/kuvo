@@ -1696,6 +1696,12 @@ impl Delivery {
             if let Some(kept) = crate::queue::listed(carried) {
                 item["attached"] = kept;
             }
+            item["attachments"] = crate::parts::message_files(
+                op.body["message"]["text"].as_str().unwrap_or(words),
+                op.body["message"]["files"].as_array().map_or(&[], Vec::as_slice),
+                op.body["message"].get("metadata"),
+            )
+            .await;
             if target.owner != "here"
                 && let Some(name) = &target.name
             {

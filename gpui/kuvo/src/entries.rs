@@ -133,7 +133,7 @@ impl Entry {
             .map(|(n, path)| {
                 let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
                 let how = if pictures::is_picture_path(&path.to_string_lossy()) { How::Picture(format!("{}#{n}", outgoing.id)) } else { How::Here(path.to_string_lossy().into_owned()) };
-                Carried { name, how }
+                Carried::new(name, how)
             })
             .collect();
         let waits = waits && outgoing.failed.is_none();
@@ -443,7 +443,7 @@ pub fn message_body(
                 .shown
                 .iter()
                 .filter(|picture| picture.id.starts_with(&format!("{}#", user.id)) || picture.id.starts_with(&format!("{}@", user.id)))
-                .map(|picture| Carried { name: picture.name.clone().unwrap_or_else(|| "Picture".into()), how: How::Picture(picture.id.clone()) })
+                .map(|picture| Carried::new(picture.name.clone().unwrap_or_else(|| "Picture".into()), How::Picture(picture.id.clone())))
                 .collect();
             more.extend(looks.kept.iter().cloned());
             let sent = kuvo_box::attachments::of_message_with(user, more);

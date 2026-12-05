@@ -139,6 +139,9 @@ pub struct UserMessage {
     /// on each read: `agents.edit-resend`). False where the box doesn't say.
     #[serde(default, rename = "canEdit")]
     pub can_edit: bool,
+    /// The files it carries, as its box says them (#5557); none from a box before.
+    #[serde(default)]
+    pub attachments: Option<Vec<crate::attachments::Said>>,
 }
 
 impl UserMessage {
