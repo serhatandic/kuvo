@@ -1041,6 +1041,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-a-clock", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(clock) },
     Screen { slug: "settings-no-whose-line", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(clock) },
     Screen { slug: "settings-a-accounts", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
+    Screen { slug: "accounts-opencode", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts_opencode) },
     Screen { slug: "accounts-update-available", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
     Screen { slug: "accounts-updating", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
     // The coding agents not running (PROTOCOL.md, "The coding agents' state"): Accounts, Usage,
@@ -1146,6 +1147,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-a-first-run", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage) },
     Screen { slug: "settings-a-narrow", width: 760., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(browser) },
     Screen { slug: "sign-in-choose", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_choose) },
+    Screen { slug: "sign-in-opencode", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_opencode) },
+    Screen { slug: "sign-in-opencode-search", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_opencode_search) },
     Screen { slug: "sign-in-key", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_key) },
     Screen { slug: "sign-in-form", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_form) },
     Screen { slug: "sign-in-browser", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_browser) },
@@ -2556,13 +2559,40 @@ fn signing_in(w: &mut Workspace, side: Side, account: &str, name: &str, window: 
     view.update(cx, |view, cx| view.open_sign_in(side, account, name, cx));
     view.read(cx).sign_in().cloned().expect("the sheet")
 }
+/// Signing in to one of OpenCode's providers not signed in to: chosen in OpenCode's sheet.
+fn signing_in_through_opencode(w: &mut Workspace, provider: &str, window: &mut Window, cx: &mut Context<Workspace>) -> gpui::Entity<SignIn> {
+    let sheet = signing_in(w, Side::Agents, "opencode-agent", "OpenCode", window, cx);
+    sheet.update(cx, |sheet, cx| {
+        let choice = sheet.ways().choices.iter().find(|choice| choice.id == provider).cloned().expect("the provider");
+        sheet.choose_account(choice, cx);
+    });
+    sheet
+}
 /// The ways in, a legacy one apart and opened, and the environment's variable.
 fn sign_in_choose(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    signing_in(w, Side::Engine, "anthropic", "Anthropic", window, cx);
+    signing_in_through_opencode(w, "anthropic", window, cx);
+}
+/// OpenCode's sheet: its providers searched first, a few shown.
+fn sign_in_opencode(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let sheet = signing_in(w, Side::Agents, "opencode-agent", "OpenCode", window, cx);
+    let search = sheet.read(cx).search_field().clone();
+    window.focus(&search.focus_handle(cx), cx);
+}
+/// OpenCode's sheet, searched.
+fn sign_in_opencode_search(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let sheet = signing_in(w, Side::Agents, "opencode-agent", "OpenCode", window, cx);
+    let search = sheet.read(cx).search_field().clone();
+    search.update(cx, |search, cx| search.set_text("mi", cx));
+    window.focus(&search.focus_handle(cx), cx);
+}
+/// Accounts with OpenCode signed in to two providers, each a row under it.
+fn accounts_opencode(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let _ = w.client().forget_account("gitlab");
+    settings(w, "Accounts", window, cx);
 }
 /// A key, turned down.
 fn sign_in_key(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let sheet = signing_in(w, Side::Engine, "openai", "OpenAI", window, cx);
+    let sheet = signing_in_through_opencode(w, "openai", window, cx);
     let key = sheet.read(cx).key_field().clone();
     key.update(cx, |key, cx| key.set_text("not-a-real-key", cx));
     sheet.update(cx, |sheet, cx| sheet.submit_key(cx));
@@ -2570,7 +2600,7 @@ fn sign_in_key(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
 }
 /// What a way asks before it starts (a region).
 fn sign_in_form(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let sheet = signing_in(w, Side::Engine, "amazon-bedrock", "Amazon Bedrock", window, cx);
+    let sheet = signing_in_through_opencode(w, "amazon-bedrock", window, cx);
     sheet.update(cx, |sheet, cx| {
         let way = sheet.ways().methods[0].clone();
         sheet.pick(way, cx);
@@ -2618,7 +2648,7 @@ fn sign_in_done(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
 }
 /// Turned down on its page, in the box's words.
 fn sign_in_failed(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let sheet = signing_in(w, Side::Engine, "poe", "Poe", window, cx);
+    let sheet = signing_in_through_opencode(w, "poe", window, cx);
     sheet.update(cx, |sheet, cx| sheet.ask_now(cx));
 }
 /// Disconnect, asked first.
