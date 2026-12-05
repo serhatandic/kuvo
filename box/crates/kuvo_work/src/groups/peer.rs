@@ -257,7 +257,7 @@ pub struct WorkGiven {
     pub started: String,
     /// The group's name, which its message to the bot is from. COMPAT (2026-12-05): a host from
     /// before it was sent leaves it out; the message is then from "Group chat", never the id.
-    /// Goes, with the fallback, once no computer runs a release from before 2026-12-05.
+    /// Goes, with the fallback, once no computer runs a release from before the one this ships in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
@@ -1928,7 +1928,8 @@ mod letter_tests {
     }
 
     /// Work from a host that names its group is from that name; from an earlier host, which
-    /// doesn't, it's from "Group chat", never the group's id. An earlier receiver reads it as before.
+    /// doesn't, it's from "Group chat", never the group's id. (An earlier receiver ignores the
+    /// name: no group mail refuses a field it doesn't know.)
     #[test]
     fn work_is_from_its_group_by_name_and_an_earlier_hosts_from_group_chat() {
         let earlier = json!({"kind":"work","work":{"task":"gt_a","wrapUp":"gm_a","chat":"grp_a",
