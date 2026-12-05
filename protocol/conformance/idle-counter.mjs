@@ -6,7 +6,7 @@ import { boxBinary, isolatedEnv, localRelay, openLine, privateHome, scratch, sta
 
 export async function parkedTimers(t, timers, observeMs=5500, topics=null) {
   const binary = boxBinary();
-  if (binary.typescript || !["darwin", "linux"].includes(process.platform)) {
+  if (!["darwin", "linux"].includes(process.platform)) {
     return t.skip("The Rust debug timer reporter uses a Unix signal.");
   }
   const root = scratch();

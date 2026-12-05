@@ -12,8 +12,7 @@ import { stopFixtureHolders, stopPids } from "./claude.mjs";
 import { openCodeEnv, openCodeProgram } from "./opencode-model.mjs";
 
 const binary = boxBinary();
-const skip = binary.typescript ? "The TypeScript box is frozen."
-  : process.platform === "win32" && "The scripted OpenCode stand-in uses a Unix executable shell launcher.";
+const skip = process.platform === "win32" && "The scripted OpenCode stand-in uses a Unix executable shell launcher.";
 
 for (const mode of ["edit", "undo", "crash"]) test(`OpenCode preserves native context before the ${mode} cut, not after it`, {skip, timeout: 90000}, async () => {
   const root = fs.realpathSync(scratch()), home = path.join(root, "box"), work = path.join(root, "work");

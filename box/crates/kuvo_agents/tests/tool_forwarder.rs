@@ -189,7 +189,12 @@ async fn the_mcp_session_carries_on_and_a_cancelled_call_goes_unanswered() {
     assert_eq!(agent.answer().await["id"], 1);
     agent.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
     agent.send(json!({"jsonrpc":"2.0","id":"slow","method":"tools/call","params":{"name":"wait"}})).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Cancelled once the server has it.
+    let sent = std::time::Instant::now();
+    while !seen.lock().unwrap().iter().any(|seen| seen.body["method"] == "tools/call") {
+        assert!(sent.elapsed() < Duration::from_secs(10), "the call never reached the server");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     agent
         .send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"slow"}}))
         .await;

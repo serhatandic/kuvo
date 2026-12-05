@@ -6,7 +6,7 @@ import { generateKeyPairSync } from "node:crypto";
 import path from "node:path";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
-import { boxBinary, relayAddress, until } from "./adapter.mjs";
+import { relayAddress, until } from "./adapter.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
 
 const VAULT = "kuvo/vault";
@@ -57,7 +57,7 @@ async function connect(t, bench, main, primary, name, old) {
 }
 
 test("joined computers keep independent sealed copies, local-only items stay put, and new or returning computers catch up", {
-  skip: boxBinary().typescript || !hasWire(), timeout: 180000,
+  skip: !hasWire(), timeout: 180000,
 }, async t => {
   const fixture = await bench(t);
   const main = await fixture.computer("Main");

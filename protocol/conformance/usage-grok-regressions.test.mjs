@@ -3,12 +3,11 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { test } from 'node:test';
 import { bench } from './bench.mjs';
-import { boxBinary, until, write } from './adapter.mjs';
+import { until, write } from './adapter.mjs';
 
 const isolated = folder => ({ CODEX_HOME: path.join(folder, 'codex'), GROK_HOME: path.join(folder, 'grok'), CLAUDE_CONFIG_DIR: path.join(folder, 'claude'), KUVO_TEST_PRICE_FEEDS: 'off', KUVO_TEST_PATH_ONLY: '1' });
 
 test('a renewed X subscription restores Grok usage without restarting, independently of Cursor Grok Bot usage (Rust reader)',{timeout:30000},async t=>{
-  if(boxBinary().typescript)return t.skip('The TypeScript scratch bridge disables live provider reads.');
   const http=await import('node:http');
   const fs=await import('node:fs');
   const {openLine}=await import('./adapter.mjs');

@@ -517,11 +517,12 @@ test("a touched file stored by the installed git-lfs filter is still unchanged i
 });
 
 test("Mac commits reuse a recent login environment and keep private box variables out of hooks", {
-  timeout: 160000,
+  timeout: 60000,
   skip: process.platform !== "darwin" ? "Only Mac user-requested commands refresh the login environment." : false,
 }, async t => {
   const repo = await repository(t, "LoginCache", folder => ({
     SHELL: path.join(folder, "login-shell"), KUVO_TEST_LOGIN_ENV: "on",
+    KUVO_TEST_LOGIN_ENV_CLOCK: path.join(folder, "login-clock"),
     GPG_TTY: "inherited", KUVO_TEST_PRIVATE: "box-only",
   }));
   const { box, root } = repo;
@@ -530,6 +531,10 @@ test("Mac commits reuse a recent login environment and keep private box variable
   write(profile, "export GPG_TTY=first\nexport KUVO_TEST_PRIVATE=login-only\n");
   write(path.join(root, ".git/hooks/pre-commit"), '#!/bin/sh\nprintf "%s|%s" "$GPG_TTY" "$KUVO_TEST_PRIVATE" > .git/seen\n', { mode: 0o755 });
   const { action } = await repo.start();
+  // The box's clock for its login read, a minute on at a time (as if a minute had passed).
+  const clock = path.join(path.dirname(box.env.SHELL), "login-clock");
+  let moved = 0;
+  const aMinuteOn = () => write(clock, String(moved += 61000));
   const commit = async text => {
     writeFileSync(path.join(root, "app/a.txt"), text + "\n");
     const reply = await action("commit", { message: text });
@@ -539,9 +544,8 @@ test("Mac commits reuse a recent login environment and keep private box variable
   assert.equal(await commit("one"), "first|");
   write(profile, "export GPG_TTY=second\n");
   assert.equal(await commit("two"), "first|");
-  // Exercise the real one-minute cache, with a bounded startup read rather than a
-  // test-only route or a fake clock. A slow refresh must not hold up Commit.
-  await new Promise(resolve => setTimeout(resolve, 61000));
+  // A minute on, the read is refreshed. A slow refresh must not hold up Commit.
+  aMinuteOn();
   const refreshed = path.join(path.dirname(profile), "refreshed");
   write(profile, `sleep 3\nexport GPG_TTY=second\ntouch "${refreshed}"\n`);
   assert.equal(await commit("slow refresh"), "first|");
@@ -550,7 +554,7 @@ test("Mac commits reuse a recent login environment and keep private box variable
   await until(async () => (await commit("Refreshed " + ++attempts)) === "second|", "the successful login refresh to reach a later hook");
   // The next refresh cannot read a login environment at all; the last good one
   // still reaches both the commit that asks and the following commit.
-  await new Promise(resolve => setTimeout(resolve, 61000));
+  aMinuteOn();
   const failed = path.join(path.dirname(profile), "failed");
   write(profile, `echo failed >> "${failed}"\nexit 1\n`);
   assert.equal(await commit("failed refresh"), "second|");

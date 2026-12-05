@@ -1,6 +1,5 @@
 //! The tools relay with stand-in tools: a program (this test binary, as a
-//! probe) and an app server. Each case names the bridge's
-//! `toolrelay.test.ts` case it ports.
+//! probe) and an app server.
 
 use futures_util::{FutureExt, future::BoxFuture};
 use kuvo_agents::{
@@ -212,7 +211,7 @@ async fn persisted_relay(record: &Path, range_start: u16) -> (ToolRelay, u16) {
     panic!("a loopback port for the restart fixture");
 }
 
-// toolrelay.test.ts: "an agent that outlived its bridge (held through an
+// "an agent that outlived its bridge (held through an
 // update) reaches its tools at the same address with the same key; a key the
 // new bridge took up no agent for is turned down"
 #[tokio::test]
@@ -558,7 +557,7 @@ async fn a_server_that_cant_be_reached_is_a_stand_in_whose_words_say_why() {
     relay.shutdown().await;
 }
 
-// relay-live.test.ts: "the agent starts with a stand-in saying to sign in
+// "the agent starts with a stand-in saying to sign in
 // again, the engine finds it needs signing in, and signed in again the
 // agent reaches it"
 #[tokio::test]
@@ -664,7 +663,7 @@ fn starts(log: &Path) -> usize {
     std::fs::read_to_string(log).map_or(0, |said| said.lines().count())
 }
 
-// acp.test.ts: "one that couldn't be reached as the agent started is given to
+// "one that couldn't be reached as the agent started is given to
 // it afresh at the next message once it answers again"
 #[tokio::test]
 async fn a_server_that_couldnt_be_reached_is_given_afresh_once_it_answers_again() {
@@ -705,7 +704,7 @@ async fn a_server_that_couldnt_be_reached_is_given_afresh_once_it_answers_again(
     relay.shutdown().await;
 }
 
-// acp.test.ts: "one still not answering at the next message doesn't hold the
+// "one still not answering at the next message doesn't hold the
 // message up: it's checked on meanwhile"
 #[tokio::test]
 async fn a_server_still_not_answering_doesnt_hold_the_next_message_up() {
@@ -738,7 +737,7 @@ async fn a_server_still_not_answering_doesnt_hold_the_next_message_up() {
     relay.shutdown().await;
 }
 
-// acp.test.ts: "a command's server that won't start isn't started again at the
+// "a command's server that won't start isn't started again at the
 // next messages (it's checked a few minutes on)", and then less often.
 #[tokio::test]
 async fn a_command_server_that_wont_start_is_checked_later_and_less_often() {
@@ -753,6 +752,7 @@ async fn a_command_server_that_wont_start_is_checked_later_and_less_often() {
     env.insert("RELAY_STARTS".into(), log.clone().into());
     let found = ComputerServers { servers: vec![command_server("files", env)], key: "files".into() };
     let servers = relay.relayed_servers("ses_one", 1, scratch.path(), &found, false).await.unwrap();
+    let refused = std::time::Instant::now();
     let (_, connection, _) = post(&servers[0], initialize(), None).await;
     assert!(connection.unwrap().starts_with("unavailable-"));
     let checked = |count: usize| {
@@ -771,12 +771,26 @@ async fn a_command_server_that_wont_start_is_checked_later_and_less_often() {
     };
     assert_eq!(checked(1).await, 1, "not started again at the next messages");
     assert_eq!(checked(1).await, 1);
-    tokio::time::sleep(second * 6 / 5).await;
-    assert_eq!(checked(2).await, 2, "checked once it's due");
-    tokio::time::sleep(second).await;
-    assert_eq!(checked(2).await, 2, "then twice as long");
-    tokio::time::sleep(second * 2).await;
-    assert_eq!(checked(3).await, 3);
+    // Its next messages, until it's started again: when that was.
+    let started = |count: usize| {
+        let relay = relay.clone();
+        let (found, log) = (found.clone(), log.clone());
+        async move {
+            let deadline = std::time::Instant::now() + second * 5;
+            while starts(&log) < count {
+                assert!(std::time::Instant::now() < deadline, "not checked again within {:?}", second * 5);
+                relay.servers_key("ses_one", &found).await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            std::time::Instant::now()
+        }
+    };
+    let again = started(2).await;
+    assert!(again - refused >= second, "checked once it's due, not before: after {:?}", again - refused);
+    let third = started(3).await;
+    // (Less the moment it took to see the second start.)
+    assert!(third - again >= second * 2 - Duration::from_millis(100), "then twice as long: after {:?}", third - again);
+    assert_eq!(starts(&log), 3);
     relay.shutdown().await;
 }
 
@@ -793,9 +807,13 @@ async fn a_command_server_no_connection_uses_stops() {
     let (_, connection, _) = post(&servers[0], initialize(), None).await;
     let connection = connection.unwrap();
     assert_eq!(relay.running_command_servers(), std::collections::HashSet::from(["files".to_owned()]));
+    let used = std::time::Instant::now();
     assert_eq!(post(&servers[0], tool_call(1), Some(&connection)).await.0, 200);
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    while !relay.running_command_servers().is_empty() {
+        assert!(used.elapsed() < Duration::from_secs(5), "the command still ran 5s after its connection's last use");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(used.elapsed() >= Duration::from_millis(600), "stopped before it was idle: after {:?}", used.elapsed());
     assert_eq!(post(&servers[0], tool_call(2), Some(&connection)).await.0, 404);
-    assert!(relay.running_command_servers().is_empty(), "the command is no longer running");
     relay.shutdown().await;
 }

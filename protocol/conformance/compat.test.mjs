@@ -7,17 +7,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, relayAddress, typescriptRuntime, until, write } from "./adapter.mjs";
+import { boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, relayAddress, until, write } from "./adapter.mjs";
 import { currentChecks } from "./compat/current-checks.mjs";
-import { sessionOf, standInEngine } from "./engine.mjs";
+import { standInEngine } from "./engine.mjs";
 import { providers, seedAcpSession } from "./acp.mjs";
 import { generateCurrent, generateRelease } from "./compat/generate.mjs";
 import { fixed, runSync, tags, withTag } from "./compat/tagged.mjs";
 
 function command(binary, home, env, args, input) {
-  const argsWithRuntime = binary.typescript ? ["--no-env-file", binary.file, ...args] : args;
-  return runSync(binary.typescript ? typescriptRuntime() : binary.file, argsWithRuntime,
-    { ...env, KUVO_HOME: home, BUN_BE_BUN: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" }, home, input);
+  return runSync(binary.file, args, { ...env, KUVO_HOME: home }, home, input);
 }
 
 // What beta.1's own link (its one bundled file, copied from its tag into `root`) makes of the
@@ -54,10 +52,6 @@ for (const tag of tags) {
       const before = readJSON(linkFile);
       const vectors = path.join(seed, "vectors.json");
       const { setup, mail } = readJSON(vectors);
-      if (binary.typescript) {
-        const check = fileURLToPath(new URL("./compat/check-mail.mjs", import.meta.url));
-        runSync(typescriptRuntime(), ["--no-env-file", check, binary.file, vectors], { ...env, KUVO_HOME: home, BUN_BE_BUN: "1" }, home);
-      }
       write(linkFile, JSON.stringify({ ...before, relay: relay.url }));
       proc = startBox({ binary, home, env, relay });
       const info = await request(await proc.ready(), "GET", "kuvo/info");
@@ -131,14 +125,14 @@ for (const tag of tags) {
 }
 
 test("the current TypeScript beta's setup records survive opening at layout 23", {
-  timeout: 30000, skip: process.platform === "win32" && "The TypeScript reference cannot create a native Windows home.",
+  timeout: 30000, skip: process.platform === "win32" && "The TypeScript beta never made a native Windows home.",
 }, async () => {
   const root = scratch();
   const relay = await localRelay();
   let proc;
   try {
     const binary = boxBinary();
-    const { home, env } = generateCurrent(root, binary.typescript ? binary : undefined);
+    const { home, env } = generateCurrent(root);
     const linkFile = path.join(home, "run/link.json");
     const original = readJSON(linkFile);
     proc = startBox({ binary, home, env, relay });
@@ -171,19 +165,13 @@ test("the beta.1 Mac alone replaces its peer list, even before its address is kn
     const home = path.join(seed, "machine"), env = isolatedEnv(root);
     privateHome(home);
     engine = await standInEngine(root, env);
-    if (boxBinary().typescript) {
-      engine.sessions.push(sessionOf({ id: "ses_machineWork", title: "API work", directory: home }),
-        sessionOf({ id: "ses_machineNew", directory: home, updated: 2 }));
-      write(path.join(home, "run/engine.json"), JSON.stringify(engine.record));
-    } else {
-      // The Rust box has no engine: the machine's conversations are its coding agents'.
-      // Register their project explicitly rather than relying on an engine directory's basename.
-      const directory = path.join(root, "project");
-      mkdirSync(directory);
-      write(path.join(home, "box/projects.json"), JSON.stringify({ version: 1, projects: [{ directory, name: "machine" }] }));
-      seedAcpSession(home, "ses_machineWork", providers.grok, { title: "API work", directory });
-      seedAcpSession(home, "ses_machineNew", providers.grok, { title: "", directory, updated: 2 });
-    }
+    // The Rust box has no engine: the machine's conversations are its coding agents'.
+    // Register their project explicitly rather than relying on an engine directory's basename.
+    const directory = path.join(root, "project");
+    mkdirSync(directory);
+    write(path.join(home, "box/projects.json"), JSON.stringify({ version: 1, projects: [{ directory, name: "machine" }] }));
+    seedAcpSession(home, "ses_machineWork", providers.grok, { title: "API work", directory });
+    seedAcpSession(home, "ses_machineNew", providers.grok, { title: "", directory, updated: 2 });
     const releasedRead = await releasedReader(root);
     const file = path.join(home, "run/link.json");
     const before = readJSON(file), { setup, mail, roster } = readJSON(path.join(seed, "vectors.json"));
@@ -252,12 +240,6 @@ test("the beta.1 Mac alone replaces its peer list, even before its address is kn
     let row;
     await until(async () => (row = await rowOf())?.reach === "away", () => "the quiet Mac isn't away: " + JSON.stringify(row));
     const unlink = () => request(again, "POST", `kuvo/computers/${encodeURIComponent(key)}/unlink`, {}, { "x-kuvo-from": "app" });
-    if (boxBinary().typescript) {
-      // TypeScript refused, and aged such a Mac out after 30 days of running instead.
-      assert.deepEqual((await request(again, "DELETE", `kuvo/computers/${encodeURIComponent(key)}`, undefined, { "x-kuvo-from": "app" })).json,
-        { message: "A Mac can't be removed from here." });
-      return;
-    }
     // Rust offers Remove, as the app opens it, and lets the Mac go with the computers it listed.
     const remove = row.actions.find(action => action.id === "remove");
     assert.deepEqual(remove?.removal, { choices: ["unlink"] }, JSON.stringify(row.actions));
@@ -391,9 +373,8 @@ test("a machine refuses a settings seed in a format it doesn't know before writi
   const root = scratch();
   try {
     const binary = boxBinary(), env = isolatedEnv(root);
-    const run = (home, input) => spawnSync(binary.typescript ? typescriptRuntime() : binary.file,
-      binary.typescript ? ["--no-env-file", binary.file, "box", "adopt"] : ["box", "adopt"],
-      { env: { ...env, KUVO_HOME: home, BUN_BE_BUN: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" }, cwd: home, input, encoding: "utf8", timeout: 30000 });
+    const run = (home, input) => spawnSync(binary.file, ["box", "adopt"],
+      { env: { ...env, KUVO_HOME: home }, cwd: home, input, encoding: "utf8", timeout: 30000 });
     const target = path.join(root, "refused");
     privateHome(target);
     const entries = () => readdirSync(target, { recursive: true }).sort();
@@ -421,14 +402,14 @@ test("a machine refuses a settings seed in a format it doesn't know before writi
 // (The TypeScript box syncs folders as it writes, which native Windows refuses, so no computer there
 // has this home; WSL 2 does.)
 test("the current TypeScript beta's durable records survive opening at layout 23", {
-  timeout: 30000, skip: boxBinary().typescript && "Reopens the captured home in the native box." || process.platform === "win32" && "The macOS fixture has Unix paths.",
+  timeout: 30000, skip: process.platform === "win32" && "The macOS fixture has Unix paths.",
 }, async () => {
   const root = scratch();
   const relay = await localRelay();
   let proc;
   try {
     const binary = boxBinary();
-    const { home, directory, env } = generateCurrent(root, binary.typescript ? binary : undefined);
+    const { home, directory, env } = generateCurrent(root);
     const families = currentChecks(root);
     const durable = [
       "folder-version.json", "box/projects.json", "box/opencode.json", "box/time-zone.json",

@@ -6,13 +6,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { boxBinary, openLine, readJSON, request, until, write } from "./adapter.mjs";
+import { openLine, readJSON, request, until, write } from "./adapter.mjs";
 import { provider as claude, scriptedClaude } from "./claude.mjs";
 import { provider as codex, scriptedCodex } from "./codex.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
-const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 
 const agents = [
   ["Claude Code", claude, "opus", scriptedClaude],
@@ -20,11 +19,11 @@ const agents = [
 ];
 
 for (const [name, providerID, id, scripted] of agents) {
-  test(`a bot on ${name}'s model is made, changed, told again, woken and deleted with it; Add Agent makes one too`, { timeout: 120000, skip }, async () => {
+  test(`a bot on ${name}'s model is made, changed, told again, woken and deleted with it; Add Agent makes one too`, { timeout: 120000 }, async () => {
     const harness = await scripted({});
     try {
       write(path.join(harness.home, "bin", "bot-words.json"), fs.readFileSync(words));
-      if (!boxBinary().typescript) write(path.join(harness.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
+      write(path.join(harness.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
       // (Codex's own cached catalog, which the picker reads without starting it.)
       if (providerID === codex) write(path.join(harness.root, ".codex", "models_cache.json"), JSON.stringify({ models: [{ slug: id, display_name: "GPT Test", visibility: "list", priority: 0 }] }));
       write(path.join(harness.home, "bin", "kuvo-wake"), fs.readFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url)), { mode: 0o755 });
@@ -43,7 +42,7 @@ for (const [name, providerID, id, scripted] of agents) {
       const folder = path.join(harness.home, "bots", bot.id);
       assert.equal(fs.readFileSync(path.join(folder, "via"), "utf8"), "bridge");
       // Made whole: nothing says it's still being made.
-      if (!boxBinary().typescript) assert.ok(!fs.existsSync(path.join(folder, ".making")), "its making's marker stayed");
+      assert.ok(!fs.existsSync(path.join(folder, ".making")), "its making's marker stayed");
       const session = fs.readFileSync(path.join(folder, "session"), "utf8").trim();
       assert.equal(session, bot.session);
       // Its conversation: a bot's, with its rules for its folder.
@@ -164,15 +163,14 @@ for (const [name, providerID, id, scripted] of agents) {
   });
 }
 
-// New Bot's typed field is authoritative even after a suggestion was picked. This is a Rust
-// box feature; the frozen reference still uses a suggestion's original instructions.
+// New Bot's typed field is authoritative even after a suggestion was picked.
 test("New Bot saves the edited job and clears a suggestion's personality", {
-  timeout: 120000, skip: boxBinary().typescript && "New Bot's edited job is supported by the Rust box."
+  timeout: 120000
 }, async () => {
   const harness = await scriptedClaude({});
   try {
     write(path.join(harness.home, "bin", "bot-words.json"), fs.readFileSync(words));
-    if (!boxBinary().typescript) write(path.join(harness.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
+    write(path.join(harness.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
     const listener = await harness.start();
     const ask = (method, route, body) => request(listener, method, route, body, headers, 45000);
     const model = { providerID: claude, id: "opus" };
@@ -226,12 +224,12 @@ test("New Bot saves the edited job and clears a suggestion's personality", {
   }
 });
 
-test("a bot saved in Plan runs normally without rewriting its saved mode", {skip: boxBinary().typescript, timeout: 90000}, async () => {
+test("a bot saved in Plan runs normally without rewriting its saved mode", {timeout: 90000}, async () => {
   const harness = await scriptedCodex();
   try {
     const id = "gpt-test";
     write(path.join(harness.home,"bin","bot-words.json"), fs.readFileSync(words));
-    if (!boxBinary().typescript) write(path.join(harness.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
+    write(path.join(harness.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
     write(path.join(harness.root,".codex","models_cache.json"),JSON.stringify({models:[{slug:id,display_name:"GPT Test",visibility:"list",priority:0}]}));
     const listener = await harness.start();
     const ask = (method,route,body) => request(listener,method,route,body,headers,45000);

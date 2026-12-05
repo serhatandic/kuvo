@@ -4,15 +4,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
 import { existsSync, readFileSync } from "node:fs";
-import { boxBinary, until, write, readJSON, openLine } from "./adapter.mjs";
+import { until, write, readJSON, openLine } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const items = "kuvo/work-queue/items";
-const skip = boxBinary().typescript && "The frozen reference does not enroll used computers.";
 
 for (const existingMember of [false, true]) {
-  test(`a used computer joins ${existingMember ? "two computers" : "a standalone main"} and can rejoin after new work`, { skip, timeout: 150000 }, async t => {
+  test(`a used computer joins ${existingMember ? "two computers" : "a standalone main"} and can rejoin after new work`, { timeout: 150000 }, async t => {
     const { computer, leases } = await bench(t, { agents: true });
     const a = await computer("Studio");
     const c = await computer("Lab");
@@ -176,7 +175,7 @@ for (const existingMember of [false, true]) {
   });
 }
 
-test("a computer still in another setup is told to unlink first", { skip, timeout: 60000 }, async t => {
+test("a computer still in another setup is told to unlink first", { timeout: 60000 }, async t => {
   const { computer, leases } = await bench(t);
   const a = await computer("Studio");
   const b = await computer("Desk");

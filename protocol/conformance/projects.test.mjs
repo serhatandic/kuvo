@@ -1,17 +1,15 @@
 // Projects are made only on purpose: a session belongs to the project that holds its folder (a
 // worktree's by its repository), a folder no project holds is a chat's, make_project adds an
 // existing folder as it is, and the projects starting sessions once added for folders now gone
-// are taken off once. The frozen reference adds a project wherever a session starts, so it's
-// skipped here.
+// are taken off once.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, request, until, write } from "./adapter.mjs";
+import { request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
 
-const skip = boxBinary().typescript && "The frozen reference adds a project wherever a session starts, and never takes one off.";
 const desktop = { "x-kuvo-from": "app" };
 const model = { providerID: "grok-cli", id: "acp-test" };
 
@@ -53,7 +51,7 @@ async function start(record, folder) {
   return started.json;
 }
 
-test("a session started in a folder no project holds is a chat in that folder, and makes no project", { skip, timeout: 60000 }, async t => {
+test("a session started in a folder no project holds is a chat in that folder, and makes no project", { timeout: 60000 }, async t => {
   const { here, beside, projects } = await computer(t, "plain-folder");
   const app = path.join(beside, "app");
   fs.mkdirSync(app);
@@ -73,7 +71,7 @@ test("a session started in a folder no project holds is a chat in that folder, a
   assert.deepEqual((await kept(record)).map(each => each.directory), [app], "no project was made");
 });
 
-test("a session in a worktree of a project is that project's, wherever the worktree sits", { skip, timeout: 60000 }, async t => {
+test("a session in a worktree of a project is that project's, wherever the worktree sits", { timeout: 60000 }, async t => {
   const { here, beside, repository, worktree, projects } = await computer(t, "project-worktree");
   const app = repository(path.join(beside, "app"));
   // (Another project's folder, longer named, that the worktree happens to sit in.)
@@ -88,7 +86,7 @@ test("a session in a worktree of a project is that project's, wherever the workt
   assert.deepEqual([facts.kind, facts.project], ["project", app]);
 });
 
-test("a worktree of a repository no project holds is a chat, not the project whose folder it sits in", { skip, timeout: 60000 }, async t => {
+test("a worktree of a repository no project holds is a chat, not the project whose folder it sits in", { timeout: 60000 }, async t => {
   const { here, beside, repository, worktree, projects } = await computer(t, "loose-worktree");
   const library = repository(path.join(beside, "library"));
   const app = path.join(beside, "app");
@@ -103,7 +101,7 @@ test("a worktree of a repository no project holds is a chat, not the project who
   assert.deepEqual((await kept(record)).map(each => each.directory), [app]);
 });
 
-test("make_project adds an existing folder as it is, nothing made in it", { skip, timeout: 60000 }, async t => {
+test("make_project adds an existing folder as it is, nothing made in it", { timeout: 60000 }, async t => {
   const { here, env, beside, repository } = await computer(t, "existing-folder");
   const garden = path.join(beside, "garden");
   write(path.join(garden, "notes.md"), "mine\n");
@@ -130,7 +128,7 @@ test("make_project adds an existing folder as it is, nothing made in it", { skip
   assert.match(clone.json.message, /with files in it\. Leave out clone to add it as it is\./);
 });
 
-test("projects sessions' starts added for folders now gone are taken off once; the rest are kept", { skip, timeout: 90000 }, async t => {
+test("projects sessions' starts added for folders now gone are taken off once; the rest are kept", { timeout: 90000 }, async t => {
   const { here, beside, projects } = await computer(t, "tidy-once");
   const temp = path.join(here.home, "tmp", "sol");
   const at = name => path.join(beside, name);
@@ -165,7 +163,7 @@ test("projects sessions' starts added for folders now gone are taken off once; t
   assert.ok((await kept(record)).some(each => each.directory === late.directory), "the tidy ran once");
 });
 
-test("an unreadable project list is kept until it is restored", { skip }, async t => {
+test("an unreadable project list is kept until it is restored", async t => {
   const { here, beside, projects } = await computer(t, "damaged-projects");
   const folder = path.join(beside, "mine");
   const record = await here.start().ready();

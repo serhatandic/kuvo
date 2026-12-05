@@ -11,7 +11,7 @@ import {bench} from "./bench.mjs";
 
 const sha=data=>createHash("sha256").update(data).digest("hex");
 const headers={"x-kuvo-from":"app"};
-const opts={skip:boxBinary().typescript,timeout:45000};
+const opts={timeout:45000};
 async function fixture(t,name) {
   const {computer}=await bench(t);
   const here=await computer(name);
@@ -123,7 +123,7 @@ test("only an unfinished journal tail is discarded and old versions remain reada
 
 // The strict index replay on upgrade must finish before the resident's
 // 120-second trial ends, even if one output has thousands of saved versions.
-test("a large Outputs journal replays before the resident trial deadline", { skip: boxBinary().typescript, timeout: 100000 }, async t => {
+test("a large Outputs journal replays before the resident trial deadline", { timeout: 100000 }, async t => {
   const { computer } = await bench(t);
   const system = process.platform === "win32" ? path.join(process.env.SystemRoot, "System32") : "/usr/bin:/bin";
   const here = await computer("Long Outputs history", boxBinary(), () => ({

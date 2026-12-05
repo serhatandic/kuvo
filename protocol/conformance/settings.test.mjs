@@ -1,4 +1,4 @@
-// The actual settings routes, with a private home and the same stored records on both boxes.
+// The actual settings routes, with a private home and stored records.
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
@@ -18,9 +18,8 @@ const row = (page, id) => page.groups.flatMap(g => g.rows).find(r => r.id === id
 // (The Rust box has no engine: OpenCode is a coding agent that starts on first use, and Settings
 // reads what's on disk without starting it. The pinned one is installed where it's given, so a
 // start would be possible.)
-const rust = !boxBinary().typescript;
-const settingsFile = rust ? "box/kuvo-settings-v1.json" : "box/opencode.json";
-test("computer settings migrate once and changing them leaves OpenCode's file alone", { skip: !rust }, async t => {
+const settingsFile = "box/kuvo-settings-v1.json";
+test("computer settings migrate once and changing them leaves OpenCode's file alone", async t => {
   const { computer } = await bench(t);
   const box = await computer("Settings move");
   const legacy = path.join(box.home,"config/opencode/opencode.json");
@@ -42,7 +41,7 @@ test("computer settings migrate once and changing them leaves OpenCode's file al
   assert.deepEqual(later.json.permissions,first.json.permissions);
 });
 
-test("corrupt legacy computer settings are refused until repaired", {skip: !rust}, async t => {
+test("corrupt legacy computer settings are refused until repaired", async t => {
   const {computer}=await bench(t);
   const box=await computer("Unreadable settings");
   const legacy=path.join(box.home,"config/opencode/opencode.json");
@@ -61,7 +60,7 @@ test("corrupt legacy computer settings are refused until repaired", {skip: !rust
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 function installOpenCode(box) {
-  if (!rust || !pinned) return;
+  if (!pinned) return;
   const root = path.dirname(box.env.HOME);
   installNativeOpenCode(root, box.home, pinned);
   Object.assign(box.env, openCodeEnv(root, box.env));
@@ -95,7 +94,7 @@ const kept = (box, id) => JSON.parse(readFileSync(path.join(box.home,"agents","s
 const keptAll = box => { const root=path.join(box.home,"agents","sessions"); return existsSync(root) ? readdirSync(root).filter(id=>existsSync(path.join(root,id,"session.json"))).map(id=>kept(box,id)) : []; };
 const rev = fields => createHash("sha256").update(JSON.stringify(fields)).digest("base64url").slice(0,16);
 
-test("your instructions for every session: kept as given, refused when stale or too long, and taken out when emptied", { skip: !rust && "The Rust box keeps them." }, async t => {
+test("your instructions for every session: kept as given, refused when stale or too long, and taken out when emptied", async t => {
   const { computer } = await bench(t);
   const box = await computer("Instructions");
   const ask = box.connect(await box.start().ready());
@@ -124,7 +123,7 @@ test("your instructions for every session: kept as given, refused when stale or 
   assert.ok(!existsSync(file), "Emptied, they're still kept.");
 });
 
-test("your instructions changed on a member are the setup's: the main computer keeps them and both computers' agents have them", { timeout: 90000, skip: !rust && "The Rust box keeps them." }, async t => {
+test("your instructions changed on a member are the setup's: the main computer keeps them and both computers' agents have them", { timeout: 90000 }, async t => {
   const { computer, leases } = await bench(t);
   const studio = await computer("Studio");
   const lab = await computer("Lab");
@@ -169,7 +168,7 @@ async function joined(t, options) {
   return { studio, lab, main, member };
 }
 
-test("another computer's Permissions and Accounts remain its own; subagents are shared", { timeout: 120000, skip: !rust && "The Rust box's pages." }, async t => {
+test("another computer's Permissions and Accounts remain its own; subagents are shared", { timeout: 120000 }, async t => {
   const { studio, lab, main, member } = await joined(t);
   const library = row((await member("GET", "kuvo/settings/agents")).json, "agents");
   const made = await perform(member,"agents",library,"add",{...opening(library,"add"),name:"Reviewer",description:"Reviews changes on Lab."});
@@ -200,7 +199,7 @@ test("another computer's Permissions and Accounts remain its own; subagents are 
 // last model list came from a signed-in provider, the other's from only OpenCode's free models.
 // Neither has local provider configuration.
 test("Add a Provider lists the same providers on two computers with different kept model lists", {
-  timeout: 120000, skip: !rust && "The Rust box's kept lists."
+  timeout: 120000
 }, async t => {
   const { computer } = await bench(t);
   const pin = JSON.parse(readFileSync(new URL("../../box/resources/shared/engine-pin.json", import.meta.url), "utf8"));
@@ -377,7 +376,7 @@ http.createServer((req, res) => {
   }
 });
 
-test("Your Servers are each computer's own: one added on another computer is there, not here", { timeout: 120000, skip: !rust && "The Rust box's page." }, async t => {
+test("Your Servers are each computer's own: one added on another computer is there, not here", { timeout: 120000 }, async t => {
   const { studio, lab, main, member } = await joined(t);
   for (const each of [studio, lab]) write(path.join(each.home, settingsFile), "{}");
   const list = row((await member("GET", "kuvo/settings/mcp")).json, "servers");
@@ -392,7 +391,7 @@ test("Your Servers are each computer's own: one added on another computer is the
   assert.equal(JSON.parse(readFileSync(path.join(studio.home, settingsFile), "utf8")).mcp, undefined);
 });
 
-test("news on another computer is told by that computer, for the bell: once, and not by this one", { timeout: 120000, skip: !rust && "The Rust box's coding agents." }, async t => {
+test("news on another computer is told by that computer, for the bell: once, and not by this one", { timeout: 120000 }, async t => {
   const { lab, main, member } = await joined(t, { agents: true });
   const session = "ses_labNews";
   lab.agents.seed(session, { directory: lab.home });
@@ -408,7 +407,7 @@ test("news on another computer is told by that computer, for the bell: once, and
   assert.ok(!here.json.notices.some(n => n.notice.data?.session === session), "Studio tells only its own news");
 });
 
-test("the analytics switch turned off on a member is off for the setup: the main computer keeps it", { timeout: 90000, skip: !rust && "The Rust box keeps it for the setup." }, async t => {
+test("the analytics switch turned off on a member is off for the setup: the main computer keeps it", { timeout: 90000 }, async t => {
   const { computer, leases } = await bench(t);
   const studio = await computer("Studio");
   const lab = await computer("Lab");
@@ -475,7 +474,7 @@ async function newsSetup(t, oldMain) {
 }
 
 for (const fromMember of [false, true]) {
-  test(`What's New seen on the ${fromMember ? "member" : "main"} is not shown on the other computer`, { timeout: 90000, skip: !rust }, async t => {
+  test(`What's New seen on the ${fromMember ? "member" : "main"} is not shown on the other computer`, { timeout: 90000 }, async t => {
     const { studio, lab, main, member, mainResident, resident, read, seen } = await newsSetup(t);
     assert.equal(await read(main), true);
     assert.equal(await read(member), true);
@@ -492,7 +491,7 @@ for (const fromMember of [false, true]) {
 }
 
 const olderNewsMain = process.env.KUVO_CONFORMANCE_WHATS_NEW_OLD_MAIN;
-test("What's New seen on a member stays seen there with an older main", { timeout: 90000, skip: !rust || !olderNewsMain }, async t => {
+test("What's New seen on a member stays seen there with an older main", { timeout: 90000, skip: !olderNewsMain }, async t => {
   const { studio, lab, main, member, mainResident, resident, read, seen, version } = await newsSetup(t, boxBinary(olderNewsMain));
   assert.equal(await read(member), true);
   await seen(member);
@@ -508,7 +507,7 @@ test("What's New seen on a member stays seen there with an older main", { timeou
   await until(async () => !await read(upgraded), "The earlier acknowledgment did not reach the updated main.", 60000, 250);
 });
 
-test("new sessions: the agent and thinking level kept here, and the mode they start in picked on Permissions and kept with the approvals", { skip: !rust && "The Rust box keeps them." }, async t => {
+test("new sessions: the agent and thinking level kept here, and the mode they start in picked on Permissions and kept with the approvals", async t => {
   const { computer } = await bench(t);
   const box = await computer("NewSessions");
   const ask = box.connect(await box.start().ready());
@@ -535,7 +534,7 @@ test("new sessions: the agent and thinking level kept here, and the mode they st
   assert.ok(!existsSync(path.join(box.home, "box", "new-sessions.json")), "Nothing chosen, nothing kept.");
 });
 
-test("Advanced: the logs opened on the computer itself, diagnostics to copy, and Reset to Defaults for this computer's own", { skip: !rust && "The Rust box has it." }, async t => {
+test("Advanced: the logs opened on the computer itself, diagnostics to copy, and Reset to Defaults for this computer's own", async t => {
   const { computer } = await bench(t);
   const box = await computer("Advanced");
   const ask = box.connect(await box.start().ready());
@@ -568,7 +567,7 @@ test("Advanced: the logs opened on the computer itself, diagnostics to copy, and
   assert.deepEqual([approval.last, approval.fullAccess], [undefined, true]);
 });
 
-test("a search finds this computer's sections by their words, and the rows and list items on its pages", { skip: !rust && "The Rust box searches." }, async t => {
+test("a search finds this computer's sections by their words, and the rows and list items on its pages", async t => {
   const { computer } = await bench(t);
   const box = await computer("Search");
   write(path.join(box.home, settingsFile), JSON.stringify({ agents: { Reviewer: { description: "Reviews changes before they merge.", mode: "subagent" } } }));
@@ -610,15 +609,13 @@ test("settings lists sections and keeps the conversation threshold with its own 
   const record = await box.start().ready();
   const ask = box.connect(record);
   const features=(await ask("GET","kuvo/info")).json.features;
-  for (const feature of ["settings","settings.vault",...(rust?[]:["auto.lists"])]) assert.ok(features.includes(feature));
+  for (const feature of ["settings","settings.vault"]) assert.ok(features.includes(feature));
   const index = await ask("GET","kuvo/settings");
   assert.equal(index.status,200,index.text);
   // (Rust: the Activity Card its own section, MCP drawn in Marketplace rather than listed.)
-  assert.deepEqual(index.json.sections.map(s => s.id),["clock",...(rust?["instructions","activity"]:[]),"conversations","permissions","browser","computer","git","worktrees","storage","archived",...(rust?["new-sessions"]:[]),"agents","vault",...(rust?[]:["mcp","custom-auto"]),...(rust?["advanced"]:[])]);
-  if (rust) {
-    // Each says the computer's tab it's drawn on; none for the setup's or what's drawn elsewhere.
-    assert.deepEqual(Object.fromEntries(index.json.sections.map(s=>[s.id,s.tab??null])),{clock:null,instructions:null,activity:null,conversations:"agents",permissions:"permissions",browser:"browser",computer:"overview",git:"projects",worktrees:"projects",storage:"storage",archived:null,"new-sessions":"agents",agents:"agents",vault:"vault",advanced:"advanced"});
-  }
+  assert.deepEqual(index.json.sections.map(s => s.id),["clock","instructions","activity","conversations","permissions","browser","computer","git","worktrees","storage","archived","new-sessions","agents","vault","advanced"]);
+  // Each says the computer's tab it's drawn on; none for the setup's or what's drawn elsewhere.
+  assert.deepEqual(Object.fromEntries(index.json.sections.map(s=>[s.id,s.tab??null])),{clock:null,instructions:null,activity:null,conversations:"agents",permissions:"permissions",browser:"browser",computer:"overview",git:"projects",worktrees:"projects",storage:"storage",archived:null,"new-sessions":"agents",agents:"agents",vault:"vault",advanced:"advanced"});
   const shown = await ask("GET","kuvo/settings/conversations");
   assert.equal(shown.status,200,shown.text);
   const at = row(shown.json,"compaction");
@@ -640,7 +637,7 @@ test("settings lists sections and keeps the conversation threshold with its own 
   assert.equal(absent.json.message,"This computer has no settings by that name.");
 });
 
-test("the activity card shows what's live and Outputs until you choose, and keeps each choice", {skip:boxBinary().typescript}, async t => {
+test("the activity card shows what's live and Outputs until you choose, and keeps each choice", async t => {
   const { computer } = await bench(t);
   const box = await computer("Settings");
   const record = await box.start().ready();
@@ -673,7 +670,7 @@ test("the activity card shows what's live and Outputs until you choose, and keep
   assert.equal(row(again.json,"activity-outputs").value,false);
 });
 
-test("the activity card's sections chosen on one computer show on another in the same setup", {skip:boxBinary().typescript, timeout:120000}, async t => {
+test("the activity card's sections chosen on one computer show on another in the same setup", {timeout:120000}, async t => {
   const { computer, leases } = await bench(t);
   const studio = await computer("CardStudio"), lab = await computer("CardLab");
   const main = studio.connect(await studio.start().ready());
@@ -806,10 +803,9 @@ test("Permissions keeps a rule without rewriting an unrelated rule, and refuses 
   const shown = await ask("GET","kuvo/settings/permissions");
   assert.equal(shown.status,200,shown.text);
   // (Rust: Full Access is a mode the first row offers once it's confirmed here, not a row of its own.)
-  const full = row(shown.json,rust?"default-mode":"full-access");
-  if (rust) assert.ok(!full.choices.some(choice=>choice.id==="fullAccess"));
-  else assert.equal(full.value,false);
-  const denied = await ask("PATCH","kuvo/settings/permissions",{row:full.id,was:full.revision,value:rust?"fullAccess":true});
+  const full = row(shown.json,"default-mode");
+  assert.ok(!full.choices.some(choice=>choice.id==="fullAccess"));
+  const denied = await ask("PATCH","kuvo/settings/permissions",{row:full.id,was:full.revision,value:"fullAccess"});
   assert.ok([400,403].includes(denied.status),denied.text);
   const edit = row(shown.json,"when-edit");
   const saved = await ask("PATCH","kuvo/settings/permissions",{row:edit.id,was:edit.revision,value:"deny"});
@@ -818,8 +814,8 @@ test("Permissions keeps a rule without rewriting an unrelated rule, and refuses 
   assert.deepEqual((await ask("GET","kuvo/config")).json.permissions,[{action:"edit",resource:"*",effect:"deny"},prior]);
 });
 
-// The user's 0.8 scope changed after the TypeScript reference: Rust omits Auto everywhere.
-test("a saved Auto session reads as Ask First without changing its saved mode", {skip:boxBinary().typescript}, async t => {
+// The user's 0.8 scope: Auto is left out everywhere.
+test("a saved Auto session reads as Ask First without changing its saved mode", async t => {
   const { computer } = await bench(t, { agents: true });
   const box = await computer("Auto postponed");
   write(path.join(box.home,"box","approval.json"),'{"last":"auto","fullAccess":false}');
@@ -833,13 +829,11 @@ test("a saved Auto session reads as Ask First without changing its saved mode", 
   assert.deepEqual(here.json.options.agents.map(o=>o.approval),["askFirst","acceptEdits","fullAccess"]);
   const settings=await ask("GET","kuvo/settings/permissions");
   assert.equal(settings.status,200,settings.text);
-  if (!boxBinary().typescript) {
-    const index = await ask("GET","kuvo/settings");
-    assert.equal(index.status, 200, index.text);
-    assert.doesNotMatch(JSON.stringify(index.json.sections.find(s => s.id === "permissions")), /sandbox/i);
-    assert.doesNotMatch(JSON.stringify(here.json.options), /sandbox/i);
-    assert.doesNotMatch(JSON.stringify(settings.json), /sandbox/i);
-  }
+  const index = await ask("GET","kuvo/settings");
+  assert.equal(index.status, 200, index.text);
+  assert.doesNotMatch(JSON.stringify(index.json.sections.find(s => s.id === "permissions")), /sandbox/i);
+  assert.doesNotMatch(JSON.stringify(here.json.options), /sandbox/i);
+  assert.doesNotMatch(JSON.stringify(settings.json), /sandbox/i);
   assert.equal(row(settings.json,"default-mode").value,"askFirst");
   assert.equal(settings.json.groups.some(g=>["sandbox","allowed"].includes(g.id)),false);
   assert.equal(settings.json.groups.flatMap(g=>g.rows).some(r=>r.id.startsWith("auto-held-")),false);
@@ -892,12 +886,6 @@ test("MCP forms check and save a remote server, with independent timeout changes
   assert.equal(server.value,true);
   assert.deepEqual((await ask("GET","kuvo/config")).json.mcp.servers["Example-Server"],{type:"remote",oauth:false,url:"https://mcp.example.test/mcp",codemode:false});
   // (Rust has no timeouts to set: the engine's own stand.)
-  if (!rust) {
-    const timeout=row(shown.json,"timeout-startup");
-    const saved=await ask("PATCH","kuvo/settings/mcp",{row:timeout.id,was:timeout.revision,value:1234});
-    assert.equal(saved.status,200,saved.text);
-    assert.equal(row(saved.json,"timeout-startup").value,1234);
-  }
   const off=await ask("PATCH","kuvo/settings/mcp",{row:server.id,was:server.revision,value:false});
   assert.equal(off.status,200,off.text);
   assert.equal(row(off.json,"servers").items.find(i=>i.id===server.id).value,false);
@@ -912,12 +900,10 @@ test("Storage measures files by category and only the recorded outside worktree"
   write(path.join(tree,"work"),Buffer.alloc(120000,9));
   write(path.join(outside,"mine","unrelated"),Buffer.alloc(3000000,3));
   write(path.join(box.home,"box","worktrees.json"),JSON.stringify({worktrees:[{root:tree,project:outside,branch:"topic"}]}));
-  if (rust) {
-    // (A coding agent's session as the Rust box keeps it, and logs: Kuvo's and the engine's.)
-    write(path.join(box.home,"agents","sessions","ses_sized","messages.json"),Buffer.alloc(200000,5));
-    write(path.join(box.home,"run","sized.log"),Buffer.alloc(90000,4));
-    write(path.join(box.home,"data","opencode","log","engine.log"),Buffer.alloc(80000,6));
-  }
+  // (A coding agent's session as the Rust box keeps it, and logs: Kuvo's and the engine's.)
+  write(path.join(box.home,"agents","sessions","ses_sized","messages.json"),Buffer.alloc(200000,5));
+  write(path.join(box.home,"run","sized.log"),Buffer.alloc(90000,4));
+  write(path.join(box.home,"data","opencode","log","engine.log"),Buffer.alloc(80000,6));
   const ask=box.connect(await box.start().ready());
   const page=await until(async()=>{
     const reply=await ask("GET","kuvo/settings/storage");
@@ -925,15 +911,13 @@ test("Storage measures files by category and only the recorded outside worktree"
     return row(reply.json,"used")?.parts && reply.json;
   },"Storage did not measure its files.");
   const used=row(page,"used");
-  assert.deepEqual(used.parts.map(p=>p.id),["sessions","worktrees","made","browser",...(rust?["logs"]:[]),"other"]);
-  if (rust) {
-    const logs=used.parts.find(p=>p.id==="logs").value;
-    assert.ok(logs>=170000 && logs<400000,`logs: ${logs}`);
-    assert.ok(used.parts.find(p=>p.id==="sessions").value>=200000);
-    // Each counted once: the parts make the whole.
-    const outsideBytes=page.groups.flatMap(g=>g.rows).filter(r=>r.id.startsWith("worktree-folder-")).reduce((sum,r)=>sum+r.value,0);
-    assert.equal(used.parts.reduce((sum,p)=>sum+p.value,0),row(page,"home-folder").value+outsideBytes);
-  }
+  assert.deepEqual(used.parts.map(p=>p.id),["sessions","worktrees","made","browser","logs","other"]);
+  const logs=used.parts.find(p=>p.id==="logs").value;
+  assert.ok(logs>=170000 && logs<400000,`logs: ${logs}`);
+  assert.ok(used.parts.find(p=>p.id==="sessions").value>=200000);
+  // Each counted once: the parts make the whole.
+  const outsideBytes=page.groups.flatMap(g=>g.rows).filter(r=>r.id.startsWith("worktree-folder-")).reduce((sum,r)=>sum+r.value,0);
+  assert.equal(used.parts.reduce((sum,p)=>sum+p.value,0),row(page,"home-folder").value+outsideBytes);
   assert.ok(used.parts.find(p=>p.id==="browser").value>=150000);
   assert.ok(used.parts.find(p=>p.id==="worktrees").value>=120000);
   const folder=row(page,"worktree-folder-0");
@@ -1003,7 +987,7 @@ test("Agents keeps independent custom records and refuses invalid or stale forms
   const page=await ask("GET","kuvo/settings/agents");
   assert.equal(page.status,200,page.text);
   const list=row(page.json,"agents");
-  assert.equal(list.items.some(r=>r.id==="agent-build"),!rust);
+  assert.equal(list.items.some(r=>r.id==="agent-build"),false);
   const values=opening(list,"add");
   const invalid=await perform(ask,"agents",list,"add",{...values,name:"Reviewer"},undefined,true);
   assert.equal(invalid.status,200,invalid.text);
@@ -1011,14 +995,14 @@ test("Agents keeps independent custom records and refuses invalid or stale forms
   const made=await perform(ask,"agents",list,"add",{...values,name:"Bug Hunter",description:"Finds bugs.",system:"Report the findings."});
   assert.equal(made.status,200,made.text);
   assert.ok(item(made.json,"agent-Bug Hunter"));
-  const saved=rust?{agents:JSON.parse(readFileSync(path.join(box.home,"box/subagents-v1.json"),"utf8"))}:JSON.parse(readFileSync(path.join(box.home,settingsFile),"utf8"));
+  const saved={agents:JSON.parse(readFileSync(path.join(box.home,"box/subagents-v1.json"),"utf8"))};
   assert.equal(saved.agents["Bug Hunter"].description,"Finds bugs.");
   assert.equal(saved.agents.Reviewer.unknown,42);
   const imported=item(made.json,"claude-fixture-reviewer");
   assert.ok(imported);
   const brought=await perform(ask,"agents",imported,"import");
   assert.equal(brought.status,200,brought.text);
-  const kept=rust?{agents:JSON.parse(readFileSync(path.join(box.home,"box/subagents-v1.json"),"utf8"))}:JSON.parse(readFileSync(path.join(box.home,settingsFile),"utf8"));
+  const kept={agents:JSON.parse(readFileSync(path.join(box.home,"box/subagents-v1.json"),"utf8"))};
   assert.deepEqual(kept.agents["fixture-reviewer"],{mode:"subagent",description:"Checks findings.",system:"Review the findings."});
   const original=item(made.json,"agent-Bug Hunter");
   const edit=await perform(ask,"agents",original,"edit",{...opening(original,"edit"),description:"Finds issues."});
@@ -1041,9 +1025,6 @@ test("Vault Settings forms never return values and edits keep the empty secret u
   write(linkFile,JSON.stringify({ ...JSON.parse(readFileSync(linkFile,"utf8")), id, macs:[mac],
     macSigns:{[mac]:signing.publicKey.export({type:"spki",format:"der"}).subarray(-32).toString("base64url")} }));
   const ask=box.connect(await box.start().ready());
-  const at=Date.now(),nonce=randomBytes(20).toString("base64url");
-  const proof=sign(null,Buffer.from(`kuvo-vault-key\0${id}\0${at}\0${nonce}`),signing.privateKey).toString("base64url");
-  if(boxBinary().typescript) assert.equal((await ask("POST","kuvo/vault/key",{mac,at,nonce,proof})).status,200);
   const header={"x-kuvo-from":"app"};
   const secret=randomBytes(24).toString("base64url");
   const page=await ask("GET","kuvo/settings/vault",undefined,header);
@@ -1069,7 +1050,7 @@ test("Vault Settings forms never return values and edits keep the empty secret u
   assert.ok(!untrusted.text.includes(secret));
   // The signed request is bound to this exact outer route, not to a nested
   // vault read. Its authority is usable only during the admitted request.
-  if (!boxBinary().typescript) {
+  {
     const pause=row(saved.json,"pause");
     const route="kuvo/settings/vault";
     const body={row:"pause",was:pause.revision,value:true};
@@ -1167,7 +1148,7 @@ test("a paired device's change to an archived conversation on another computer i
 // A tiny MCP server over stdio: it answers starting up and lists no tools.
 const sampleServer=`let rest="";process.stdin.on("data",d=>{rest+=d;let at;while((at=rest.indexOf("\\n"))>=0){const line=rest.slice(0,at);rest=rest.slice(at+1);if(!line.trim())continue;const m=JSON.parse(line);if(m.id===undefined)continue;const result=m.method==="initialize"?{protocolVersion:m.params?.protocolVersion??"2024-11-05",capabilities:{tools:{}},serverInfo:{name:"sample",version:"1"}}:m.method==="tools/list"?{tools:[]}:{};process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:m.id,result})+"\\n");}});`;
 
-test("MCP shows how a server is doing while OpenCode runs, and no status otherwise", {timeout:90000,skip:(!rust&&"The reference's engine always runs: the case below covers it.")||(!pinned&&"Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode.")}, async t => {
+test("MCP shows how a server is doing while OpenCode runs, and no status otherwise", {timeout:90000,skip:!pinned&&"Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode."}, async t => {
   const {computer}=await bench(t);
   const box=await computer("Live MCP");
   const script=path.join(box.home,"sample-mcp.cjs");
@@ -1200,7 +1181,6 @@ test("MCP shows how a server is doing while OpenCode runs, and no status otherwi
 // Your Servers' sign-ins (#5310), made by the box itself (#991): to a stand-in server on the web
 // that you sign in to (oauth-mcp.mjs); the browser is the test's. OpenCode is "installed" as a
 // program that only leaves a mark if anything starts it, which nothing may.
-const signInSkip = !rust && "The Rust box's page; the reference's sign-in is its stand-in engine's.";
 function markingOpenCode(home) {
   const pin = JSON.parse(readFileSync(new URL("../../box/resources/shared/engine-pin.json", import.meta.url), "utf8"));
   const program = path.join(home, "engine", pin.version, "opencode");
@@ -1234,7 +1214,7 @@ async function signingBox(t, name) {
   return {box,server,ask,page,act,add,shown,noOpenCode};
 }
 
-test("adding a server on the web that asks for a sign-in starts it: its page opens, and once signed in its tools are there", {timeout:120000,skip:signInSkip}, async t => {
+test("adding a server on the web that asks for a sign-in starts it: its page opens, and once signed in its tools are there", {timeout:120000}, async t => {
   const {box,server,ask,add,shown,noOpenCode}=await signingBox(t,"MCP Sign In");
   const added=await add();
   assert.equal(added.status,200,added.text);
@@ -1275,7 +1255,7 @@ test("adding a server on the web that asks for a sign-in starts it: its page ope
   assert.ok(!readFileSync(kept,"utf8").includes(token));
 });
 
-test("a sign-in turned down on its page, or cancelled, leaves Sign In on the server's row, and signing in then connects it", {timeout:150000,skip:signInSkip}, async t => {
+test("a sign-in turned down on its page, or cancelled, leaves Sign In on the server's row, and signing in then connects it", {timeout:150000}, async t => {
   const {server,act,add,shown,noOpenCode}=await signingBox(t,"MCP Sign In Again");
   const flow=item((await add()).json,"server-Cloudflare-MCP").flow;
   await fetch(await server.browse(flow.opens,{deny:true}));
@@ -1324,19 +1304,9 @@ test("Agents and MCP read the running engine's catalog rather than inventing una
   assert.deepEqual(model.choices.map(c=>c.id),["","lab/fast"]);
   const mcp=await ask("GET","kuvo/settings/mcp");
   assert.equal(mcp.status,200,mcp.text);
-  if (rust) {
-    // (OpenCode isn't running: its models as kept, the server as configured, with no status.)
-    assert.deepEqual(allRows(mcp.json).find(r=>r.title==="sample").badge,undefined,mcp.text);
-    await noOpenCodeServer(box, started.child.pid);
-    return;
-  }
-  assert.ok(allRows(mcp.json).some(r=>r.title==="sample" && r.badge?.words==="Connected"),mcp.text);
-  if (!boxBinary().typescript) {
-    const catalogReads=()=>box.engine.asked.filter(r=>r.method==="GET"&&r.path==="/api/model").length;
-    const initial=catalogReads();
-    await ask("GET","kuvo/settings/agents");
-    assert.equal(catalogReads(),initial,"the pages share the existing model catalog cache");
-  }
+  // (OpenCode isn't running: its models as kept, the server as configured, with no status.)
+  assert.deepEqual(allRows(mcp.json).find(r=>r.title==="sample").badge,undefined,mcp.text);
+  await noOpenCodeServer(box, started.child.pid);
 });
 
 test("Permissions changes serialize per row, keep unrelated rows and follow the old route", async t => {
@@ -1369,7 +1339,7 @@ test("Permissions changes serialize per row, keep unrelated rows and follow the 
 });
 
 // The user's pick, 2026-11-29: keep a Mac awake while agents work, on This Computer's page.
-test("This Computer keeps a Mac awake while agents work, as you set it there", {skip:boxBinary().typescript || process.platform !== "darwin"}, async t => {
+test("This Computer keeps a Mac awake while agents work, as you set it there", {skip:process.platform !== "darwin"}, async t => {
   const {computer}=await bench(t);
   const box=await computer("Awake");
   // (A Mac's home, as Kuvo Code makes it.)
@@ -1398,7 +1368,7 @@ test("This Computer keeps a Mac awake while agents work, as you set it there", {
 });
 
 // The user's pick, 2026-11-29: Stop Kuvo Here… on a computer's Overview, as Kuvo Helper stops it.
-test("This Computer offers to stop Kuvo on a Mac, saying what stops and what stays, through Kuvo Helper's stop", {skip:boxBinary().typescript || process.platform !== "darwin"}, async t => {
+test("This Computer offers to stop Kuvo on a Mac, saying what stops and what stays, through Kuvo Helper's stop", {skip:process.platform !== "darwin"}, async t => {
   const {computer}=await bench(t);
   const box=await computer("Stops");
   // (A Mac's home, as Kuvo Code makes it.)
@@ -1442,7 +1412,7 @@ test("This Computer uses the added computer's update and device state", async t 
   assert.ok(row(page,"version"));
 });
 
-test("reading catalog-backed Settings pages does not start an absent OpenCode", {skip:boxBinary().typescript}, async t => {
+test("reading catalog-backed Settings pages does not start an absent OpenCode", async t => {
   const {computer}=await bench(t);
   const box=await computer("Cold Settings");
   write(path.join(box.home,settingsFile),'{}');
@@ -1486,8 +1456,7 @@ test("MCP lists your servers with how each is doing, and Try Again connects a fa
   box.engine.mcpServers=[{name:"files",status:{status:"failed",error:"spawn serve ENOENT"}},{name:"tracker",status:{status:"needs_auth"}}];
   // (Rust: drawn in Marketplace, so not in Settings' list.)
   const listed=(await ask("GET","kuvo/settings")).json.sections.find(s=>s.id==="mcp");
-  if (rust) assert.equal(listed,undefined);
-  else assert.deepEqual([listed.title,listed.group,listed.icon],["MCP Servers","Agents & Tools","sliders"]);
+  assert.equal(listed,undefined);
   const shown=await page();
   const servers=row(shown,"servers");
   assert.deepEqual(servers.items.map(i=>i.id),["server-files","server-tracker"]);
@@ -1496,7 +1465,7 @@ test("MCP lists your servers with how each is doing, and Try Again connects a fa
   assert.deepEqual([servers.add.id,servers.add.title,servers.add.form.title,servers.add.form.submit],["add","Add Server…","Add Server","Add Server"]);
   const files=item(shown,"server-files");
   assert.deepEqual([files.kind,files.value,files.can,files.line],["switch",true,true,'sh -c "serve files"']);
-  if (rust) {
+  {
     // As the settings have them, how each is doing only while OpenCode runs: none started for it, no warning.
     assert.equal(files.badge,undefined);
     assert.equal(files.notice,undefined);
@@ -1601,7 +1570,7 @@ test("MCP Add Server checks as it's typed, fills in a pasted setup, refuses with
   assert.deepEqual([item(added.json,"server-docs").value,item(added.json,"server-docs").line],[true,"npx -y docs-server ~/Docs"]);
 });
 
-test("a server that turned its sign-in down for an agent offers Sign In on its row while OpenCode isn't running", {skip:!rust&&"The Rust box's record of it; the reference's engine always runs."}, async t => {
+test("a server that turned its sign-in down for an agent offers Sign In on its row while OpenCode isn't running", async t => {
   const {box,ask}=await mcpBox(t,"MCP Turned Down");
   // (As the tools relay keeps it: OpenCode's name for the sign-in, and when it was turned down.)
   const integration="mcp_"+createHash("sha1").update("tracker\0https://tracker.example.com/mcp").digest("hex").slice(0,16);
@@ -1615,7 +1584,7 @@ test("a server that turned its sign-in down for an agent offers Sign In on its r
   await noOpenCodeServer(box, box.pid);
 });
 
-test("a server added whose sign-in can't be started says so and leaves Sign In on its row; one that can't be reached asks for none; no OpenCode is started for either", {skip:!rust&&"The Rust box's own sign-in; the reference's engine always runs."}, async t => {
+test("a server added whose sign-in can't be started says so and leaves Sign In on its row; one that can't be reached asks for none; no OpenCode is started for either", async t => {
   const {computer}=await bench(t);
   const box=await computer("MCP Sign-In Not Started");
   write(path.join(box.home,settingsFile),JSON.stringify({mcp:{servers:{}}}));
@@ -1694,7 +1663,7 @@ const agentsBox=async(t,name,settings=agentSettings,{app=true}={})=>{
   box.pid=started.child.pid;
   const ask=(method,route,body)=>plain(method,route,body,headers);
   const page=async()=>{const r=await ask("GET","kuvo/settings/agents");assert.equal(r.status,200,r.text);return r.json;};
-  const config=()=>rust?{agents:JSON.parse(readFileSync(path.join(box.home,"box/subagents-v1.json"),"utf8"))}:JSON.parse(readFileSync(path.join(box.home,settingsFile),"utf8"));
+  const config=()=>({agents:JSON.parse(readFileSync(path.join(box.home,"box/subagents-v1.json"),"utf8"))});
   const change=(r,value,was=r.revision)=>ask("PATCH","kuvo/settings/agents",{row:r.id,value,was});
   const check=(r,id,values)=>perform(ask,"agents",r,id,values,headers,true);
   const submit=(r,id,values)=>perform(ask,"agents",r,id,values,headers);
@@ -1708,40 +1677,11 @@ test("Agents lists the built-in agents, then yours, each with how it's used, and
   assert.deepEqual([listed.title,listed.group,listed.icon],["Agents","Agents & Tools","bot"]);
   const shown=await page();
   const agents=row(shown,"agents");
-  if (rust) {
-    assert.deepEqual(agents.items.map(i=>i.title),["reviewer"]);
-    assert.equal(item(shown,"agent-reviewer").line,"A subagent · Reviews changes");
-    assert.deepEqual(item(shown,"agent-reviewer").actions.map(a=>a.id),["edit","delete"]);
-    assert.deepEqual(field(item(shown,"agent-reviewer"),"edit","model").choices.map(c=>c.id),["","lab/fast","lab/big"]);
-    await noOpenCodeServer(box, box.pid);
-    return;
-  }
-  assert.deepEqual(agents.items.map(i=>i.title),["Build","Plan","General","Explore","reviewer"]);
-  assert.deepEqual([agents.add.id,agents.add.title,agents.add.form.title,agents.add.form.submit],["add","New Agent…","New Agent","Create Agent"]);
-  const build=item(shown,"agent-build");
-  assert.deepEqual([build.kind,build.value,build.can,build.line],["switch",true,true,"A mode · The default agent: it can change files and run commands."]);
-  assert.deepEqual(build.actions.map(a=>a.title),["Edit…"]);
-  const plan=item(shown,"agent-plan");
-  assert.deepEqual(plan.badge,{words:"Changed",tone:"quiet"});
-  assert.deepEqual(plan.actions.map(a=>a.title),["Edit…","Reset to Built-In…"]);
-  assert.deepEqual([plan.actions[1].style,plan.actions[1].confirm.title,plan.actions[1].confirm.button],["destructive","Reset Plan to how it's built in?","Reset"]);
-  const reviewer=item(shown,"agent-reviewer");
-  assert.equal(reviewer.line,"A mode and a subagent · Reviews changes");
-  assert.deepEqual([reviewer.actions[1].id,reviewer.actions[1].title,reviewer.actions[1].confirm],["delete","Delete Agent…",
-    {title:"Delete reviewer?",body:`It's removed from ${process.platform==="darwin"?"this Mac":"this computer"}'s settings.`,button:"Delete"}]);
-  assert.equal(shown.notes,undefined);
-  if (rust) {
-    // OpenCode isn't running, and isn't started: the agents as its settings have them, its models as kept.
-    assert.deepEqual(field(item(shown,"agent-reviewer"),"edit","model").choices.map(c=>c.id),["","lab/fast","lab/big"]);
-    await noOpenCodeServer(box, box.pid);
-    return;
-  }
-  await box.engine.close();
-  const down=await page();
-  assert.deepEqual(row(down,"agents").items.map(i=>i.id),["agent-build","agent-plan","agent-general","agent-explore","agent-reviewer"]);
-  assert.equal(down.notes[0].tone,"warning");
-  assert.match(down.notes[0].words,/isn’t answering/);
-  assert.deepEqual(field(item(down,"agent-reviewer"),"edit","model").choices.map(c=>c.id),[""]);
+  assert.deepEqual(agents.items.map(i=>i.title),["reviewer"]);
+  assert.equal(item(shown,"agent-reviewer").line,"A subagent · Reviews changes");
+  assert.deepEqual(item(shown,"agent-reviewer").actions.map(a=>a.id),["edit","delete"]);
+  assert.deepEqual(field(item(shown,"agent-reviewer"),"edit","model").choices.map(c=>c.id),["","lab/fast","lab/big"]);
+  await noOpenCodeServer(box, box.pid);
 });
 
 test("Agents turns one off and on through the engine's settings, and one turned off stops being where sessions start", async t => {
@@ -1753,11 +1693,6 @@ test("Agents turns one off and on through the engine's settings, and one turned 
   assert.equal((await change(item(await page(),"agent-reviewer"),false,"old")).status,409);
   shown=(await change(item(shown,"agent-reviewer"),true)).json;
   assert.equal(config().agents.reviewer.disabled,undefined);
-  if (rust) return;
-  assert.equal((await change(item(await page(),"agent-explore"),false)).status,200);
-  assert.deepEqual(config().agents.explore,{disabled:true});
-  assert.equal((await change(item(await page(),"agent-explore"),true)).status,200);
-  assert.equal(config().agents.explore,undefined);
 });
 
 test("Agents New Agent checks as it's typed, refuses with the same words, and makes an agent the engine reads", async t => {
@@ -1765,11 +1700,11 @@ test("Agents New Agent checks as it's typed, refuses with the same words, and ma
   const agents=row(await page(),"agents");
   const opened=opening(agents,"add");
   assert.deepEqual(action(agents,"add").form.fields.map(f=>[f.id,f.kind]),[
-    ["name","text"],...(rust?[]:[["mode","choice"]]),["description","lines"],["model","choice"],["system","lines"],
+    ["name","text"],["description","lines"],["model","choice"],["system","lines"],
     ["may-edit","choice"],["may-shell","choice"],["may-read","choice"],["may-external_directory","choice"],
     ["may-webfetch","choice"],["may-websearch","choice"],["may-subagent","choice"],["may-skill","choice"],
     ["allowed","lines"],["asks","lines"],["never","lines"]]);
-  assert.equal(opened.mode,rust?undefined:"subagent");
+  assert.equal(opened.mode,undefined);
   assert.deepEqual(field(agents,"add","model").choices.map(c=>c.id),["","lab/fast","lab/big"]);
   const external=field(agents,"add","may-external_directory");
   assert.deepEqual([external.value,external.choices],["ask",[{id:"allow",title:"Allow"},{id:"ask",title:"Ask First (Default)"},{id:"deny",title:"Don't Allow"}]]);
@@ -1777,7 +1712,6 @@ test("Agents New Agent checks as it's typed, refuses with the same words, and ma
   let checked=(await check(agents,"add",{...opened,name:"Bug  Hunter!"})).json;
   assert.equal(checked.ready,true,JSON.stringify(checked));
   assert.ok(has(checked,"name","It'll be called Bug Hunter.","quiet"),JSON.stringify(checked));
-  if (!rust) assert.ok(has(checked,"mode",/another agent hands it part of the work/,"quiet"));
   checked=(await check(agents,"add",{...opened,name:"Reviewer"})).json;
   assert.equal(checked.ready,false);
   assert.ok(has(checked,"name","There's an agent called Reviewer already.","warning"));
@@ -1806,26 +1740,16 @@ test("Agents New Agent checks as it's typed, refuses with the same words, and ma
 });
 
 test("Agents Edit saves what changed, keeps what it doesn't show, writes nothing for what's built in, and is stale after", async t => {
-  const {page,config,submit,field}=await agentsBox(t,"Agents Edit");
+  const {page,config,submit}=await agentsBox(t,"Agents Edit");
   const reviewer=item(await page(),"agent-reviewer");
   const values=opening(reviewer,"edit");
-  assert.deepEqual([values.mode,values["may-edit"],values.allowed,values.asks,values.never],[rust?undefined:"all","deny","Run commands: git diff *","",""]);
+  assert.deepEqual([values.mode,values["may-edit"],values.allowed,values.asks,values.never],[undefined,"deny","Run commands: git diff *","",""]);
   const saved=await submit(reviewer,"edit",{...values,mode:"subagent","may-edit":"allow",asks:"Edit files: *.lock"});
   assert.equal(saved.status,200,saved.text);
   assert.deepEqual(config().agents.reviewer,{mode:"subagent",description:"Reviews changes\nand says what's wrong",steps:12,
     permissions:[{action:"shell",resource:"git diff *",effect:"allow"},{action:"edit",resource:"*.lock",effect:"ask"}]});
   assert.equal(config().default_agent,undefined);
   assert.equal((await submit(reviewer,"edit",values)).status,409);
-  if (rust) return;
-  const plan=item(saved.json,"agent-plan");
-  const opened=opening(plan,"edit");
-  assert.deepEqual([opened.mode,opened.system,opened["may-edit"]],["primary","Plan in short steps.","deny"]);
-  assert.deepEqual(field(plan,"edit","may-edit").choices[2],{id:"deny",title:"Don't Allow (Default)"});
-  assert.equal((await submit(plan,"edit",opened)).status,200);
-  assert.deepEqual(config().agents.plan,{system:"Plan in short steps."});
-  const again=item(await page(),"agent-plan");
-  assert.equal((await submit(again,"edit",{...opening(again,"edit"),system:"  "})).status,200);
-  assert.equal(config().agents.plan,undefined);
 });
 
 test("Agents leaves permissions in an order its form can't show, a model written as an object, and one only turned off", async t => {
@@ -1846,13 +1770,13 @@ test("Agents leaves permissions in an order its form can't show, a model written
   assert.equal((await submit(object,"edit",opening(object,"edit"))).status,200);
   assert.deepEqual(config().agents.object.model,{providerID:"lab",modelID:"big"});
   const shown=(await change(item(await page(),"agent-bare"),true)).json;
-  assert.deepEqual(config().agents.bare,rust?{mode:"subagent"}:{disabled:false});
+  assert.deepEqual(config().agents.bare,{mode:"subagent"});
   assert.equal(item(shown,"agent-bare").value,true);
 });
 
 test("Agents Reset and Delete take the settings out; agents that aren't an object are left alone and said so", async t => {
   const {box,ask,page,config,submit}=await agentsBox(t,"Agents Reset");
-  if (rust) {
+  {
     const shown=(await submit(item(await page(),"agent-reviewer"),"delete")).json;
     assert.deepEqual(config().agents,{});
     assert.equal(item(shown,"agent-reviewer"),undefined);
@@ -1870,20 +1794,13 @@ test("Agents Reset and Delete take the settings out; agents that aren't an objec
   assert.deepEqual(config().agents.title,{model:"lab/fast"});
   assert.equal(item(shown,"agent-reviewer"),undefined);
   write(path.join(box.home,settingsFile),JSON.stringify({agents:["not","an","object"]}));
-  if (rust) {
-    const before=readFileSync(path.join(box.home,settingsFile),"utf8");
-    const unread=await page();
-    assert.deepEqual(unread.groups,[]);
-    assert.equal(unread.notes[0].tone,"warning");
-    assert.match(unread.notes[0].words,/Couldn't read settings/);
-    assert.equal((await ask("PATCH","kuvo/config",{changes:[{path:["agents"],value:{}}]})).status,409);
-    assert.equal(readFileSync(path.join(box.home,settingsFile),"utf8"),before);
-  } else {
-    const odd=await page();
-    assert.equal(row(odd,"agents").add,undefined);
-    assert.match(item(odd,"agent-build").can.why,/aren't in a form Kuvo can change/);
-    assert.equal(odd.notes[0].tone,"warning");
-  }
+  const before=readFileSync(path.join(box.home,settingsFile),"utf8");
+  const unread=await page();
+  assert.deepEqual(unread.groups,[]);
+  assert.equal(unread.notes[0].tone,"warning");
+  assert.match(unread.notes[0].words,/Couldn't read settings/);
+  assert.equal((await ask("PATCH","kuvo/config",{changes:[{path:["agents"],value:{}}]})).status,409);
+  assert.equal(readFileSync(path.join(box.home,settingsFile),"utf8"),before);
 });
 
 test("Agents offers Claude Code's agents, and one by a built-in one's name comes over beside it", async t => {
@@ -1898,8 +1815,7 @@ test("Agents offers Claude Code's agents, and one by a built-in one's name comes
   const after=(await submit(security,"import")).json;
   assert.deepEqual(config().agents["security-auditor"],{mode:"subagent",description:"Checks for security problems",system:"Look for injection."});
   // (Rust: one imported is among your agents, so it leaves the card rather than staying with nothing to do.)
-  if (rust) assert.equal(item(after,"claude-security-auditor"),undefined);
-  else assert.deepEqual([item(after,"claude-security-auditor").kind,item(after,"claude-security-auditor").value],["status","Imported"]);
+  assert.equal(item(after,"claude-security-auditor"),undefined);
   assert.equal(item(after,"claude-plan-claude").title,"plan");
   assert.equal(item(after,"agent-security-auditor").line,"A subagent · Checks for security problems");
 });
@@ -1948,16 +1864,10 @@ test("Skills lists editable skills, refuses a name taken in the check's words, a
   assert.equal(JSON.parse(config()).unrelated,true);
   config({permissions:"handwritten"});
   const before=config();
-  if (rust) {
-    const unread=await page();
-    assert.deepEqual(unread.groups,[]);
-    assert.equal(unread.notes[0].tone,"warning");
-    assert.equal((await ask("PATCH","kuvo/config",{changes:[{path:["permissions"],value:[]}]})).status,409);
-  } else {
-    const held=item(await page(),"skill-release");
-    assert.ok(held.can.why);
-    assert.equal((await change(held,true)).status,403);
-  }
+  const unread=await page();
+  assert.deepEqual(unread.groups,[]);
+  assert.equal(unread.notes[0].tone,"warning");
+  assert.equal((await ask("PATCH","kuvo/config",{changes:[{path:["permissions"],value:[]}]})).status,409);
   assert.equal(config(),before);
 });
 
@@ -2020,14 +1930,13 @@ test("Skills lists the engine's own with search, deleted ones with theirs, and s
   // (OpenCode's built-in skills show while it runs; the Rust box doesn't start it for the page: the
   // skills an agent finds by itself are read from their folders.)
   const account=box.env.HOME??box.env.USERPROFILE;
-  if (rust) for (let i=0;i<7;i++) write(path.join(account,".agents","skills",`found-${i}`,"SKILL.md"),skillText(`Found ${i}`,`Use found ${i}`,"Text"));
+  for (let i=0;i<7;i++) write(path.join(account,".agents","skills",`found-${i}`,"SKILL.md"),skillText(`Found ${i}`,`Use found ${i}`,"Text"));
   const shown=await page();
   const list=row(shown,"skills");
   assert.equal(list.search.placeholder,"Search skills");
   const found=item(shown,"skill-found-0");
   assert.deepEqual([found.title,found.line],["Found 0","Use found 0"]);
-  if (!rust) assert.deepEqual(found.badge,{words:"Built in",tone:"quiet"});
-  if (rust) await noOpenCodeServer(box, box.pid);
+  await noOpenCodeServer(box, box.pid);
   for (let i=0;i<7;i++) {
     const name=`deleted-${i}`;
     assert.equal((await ask("PUT",`kuvo/skills/${name}`,{text:skillText(name,"For testing","Text"),new:true})).status,200);
@@ -2156,13 +2065,13 @@ test("Storage Refresh measures again, saying so at once", async t => {
   await until(async()=>row(await page(),"used").parts?.find(p=>p.id==="browser").value>=400000,"Refresh did not measure again.");
 });
 
-// Settings › Vault, on a machine's own vault made with a client's signed key request.
+// Settings › Vault, on a machine's own vault.
 const VAULT_SECRET="hunter2-correct-horse";
 const vaultHere=process.platform==="darwin"?"this Mac":"this computer";
 const CONFIRMS={"x-kuvo-from":"app","x-kuvo-confirms-you":"1"};
 const vaultBox=async(t,name,{env,bots={}}={})=>{
   const {computer}=await bench(t);
-  const {randomBytes,generateKeyPairSync,sign}=await import("node:crypto");
+  const {randomBytes,generateKeyPairSync}=await import("node:crypto");
   const box=await computer(name,boxBinary(),env);
   const signing=generateKeyPairSync("ed25519");
   const mac=randomBytes(32).toString("base64url"),id=randomBytes(12).toString("hex");
@@ -2180,16 +2089,8 @@ const vaultBox=async(t,name,{env,bots={}}={})=>{
   const v={box,client:{"x-kuvo-from":"app"}};
   v.record=()=>record;
   v.ask=(method,route,body,headers=v.client)=>plain(method,route,body,headers);
-  v.make=async()=>{
-    if(!boxBinary().typescript) return;
-    const at=Date.now(),nonce=randomBytes(20).toString("base64url");
-    const proof=sign(null,Buffer.from(`kuvo-vault-key\0${id}\0${at}\0${nonce}`),signing.privateKey).toString("base64url");
-    const made=await v.ask("POST","kuvo/vault/key",{mac,at,nonce,proof});
-    assert.equal(made.status,200,made.text);
-    return made.json.key;
-  };
   v.add=async item=>{const r=await v.ask("POST","kuvo/vault/items",item);assert.equal(r.status,200,r.text);return r.json.item;};
-  v.github=async()=>{await v.make();return v.add({kind:"login",name:"GitHub",sites:["github.com"],username:"octo",values:{password:VAULT_SECRET},signInOnly:true});};
+  v.github=async()=>v.add({kind:"login",name:"GitHub",sites:["github.com"],username:"octo",values:{password:VAULT_SECRET},signInOnly:true});
   v.page=async()=>{const r=await v.ask("GET","kuvo/settings/vault");assert.equal(r.status,200,r.text);assert.ok(!r.text.includes(VAULT_SECRET));return r.json;};
   v.act=(r,id,values,was=action(r,id)?.form?.revision??r.revision)=>v.ask("POST",`kuvo/settings/vault/${encodeURIComponent(r.id)}/${id}`,{was,...(values===undefined?{}:{values})});
   v.check=(r,id,values)=>v.ask("POST",`kuvo/settings/vault/${encodeURIComponent(r.id)}/${id}/check`,{was:action(r,id).form.revision,values});
@@ -2208,34 +2109,21 @@ test("Vault before there's one says where its first item is added, then lists it
   assert.deepEqual([listed.title,listed.group,listed.icon],["Vault","Agents & Tools","shield"]);
   let shown=await v.page();
   let items=row(shown,"items");
-  if (boxBinary().typescript) {
-    assert.deepEqual([items.kind,items.items,items.empty],["list",[],"Nothing yet. Add a sign-in, a key, a file or a note for your agents to use."]);
-  } else {
-    assert.deepEqual([items.title,items.items],["Website Sign-ins",[]]);
-    assert.deepEqual([row(shown,"ssh-keys").title,row(shown,"ssh-keys").items],["SSH Keys",[]]);
-  }
-  if(boxBinary().typescript) assert.equal(items.add.can.why,`There’s no vault on ${vaultHere} yet. This app can’t make one: it doesn’t keep the key that unlocks a vault after its computer restarts.`);
-  else assert.ok(items.add.can === undefined || items.add.can === true);
+  assert.deepEqual([items.title,items.items],["Website Sign-ins",[]]);
+  assert.deepEqual([row(shown,"ssh-keys").title,row(shown,"ssh-keys").items],["SSH Keys",[]]);
+  assert.ok(items.add.can === undefined || items.add.can === true);
   assert.equal(row(shown,"pause"),undefined);
-  if(boxBinary().typescript) assert.equal((await v.act(items,"add",{kind:"note",name:"Contact",text:"Call me maybe"})).status,403);
   const github=await v.github();
   assert.equal((await v.ask("POST","kuvo/vault/grants",{item:github.id,who:{bot:"bot_scout"},how:"own"},CONFIRMS)).status,200);
   await v.add({kind:"key",name:"App Store",sites:[],values:{value:"key-value-1",issuer_id:"issuer-1"}});
   await v.add({kind:"note",name:"Contact",values:{text:"a note to read"},readable:true});
   shown=await v.page();
   items=row(shown,"items");
-  if (boxBinary().typescript) {
-    assert.deepEqual(items.items.map(i=>[i.title,i.line,i.badge?.words??null]),[
-      ["App Store","API Key · issuer_id, value",null],["Contact","Note · Bots may read it",null],["GitHub","Sign-in · octo · github.com","On its own"]]);
-    assert.deepEqual(items.items[2].actions.map(a=>a.title),["Edit…","Who Can Use It…","Delete…"]);
-    assert.match(shown.groups.find(g=>g.id==="items").note,/encrypted, with a key only the Kuvo that made it keeps/);
-  } else {
-    assert.deepEqual(items.items.map(i=>i.title),["GitHub"]);
-    assert.match(items.items[0].line,/My bots/);
-    assert.match(items.items[0].line,/Scout/);
-    assert.deepEqual(row(shown,"other-items").items.map(i=>i.title),["App Store","Contact"]);
-    assert.match(shown.notes.at(-1).words,/vault’s key is kept in .*’s own safe store\./);
-  }
+  assert.deepEqual(items.items.map(i=>i.title),["GitHub"]);
+  assert.match(items.items[0].line,/My bots/);
+  assert.match(items.items[0].line,/Scout/);
+  assert.deepEqual(row(shown,"other-items").items.map(i=>i.title),["App Store","Contact"]);
+  assert.match(shown.notes.at(-1).words,/vault’s key is kept in .*’s own safe store\./);
   const pause=row(shown,"pause");
   assert.deepEqual([pause.kind,pause.value,pause.can],["switch",false,true]);
   for (const secret of ["key-value-1","issuer-1","a note to read"]) assert.ok(!JSON.stringify(shown).includes(secret));
@@ -2248,9 +2136,6 @@ test("Vault Add Item checks without the values themselves, refuses in the same w
   const v=await vaultBox(t,"Vault Add");
   await v.github();
   const items=row(await v.page(),"items");
-  if (boxBinary().typescript) assert.deepEqual(action(items,"add").form.fields.map(f=>[f.id,f.kind,f.shown?.is??null]),[
-    ["kind","choice",null],["name","text",null],["site","text",["login"]],["username","text",["login"]],["password","secret",["login"]],["signInOnly","switch",["login"]],
-    ["hosts","text",["key"]],["value","secret",["key"]],["more","pairs",["key"]],["file","file",["file"]],["text","secret",["note"]],["readable","switch",["note"]]]);
   const open=opened(items,"add");
   const has=(c,id,words,tone)=>c.fields.some(f=>f.id===id&&f.words===words&&f.tone===tone);
   let checked=(await v.check(items,"add",{...open,name:"github",site:"github.com",password:masked("abc")})).json;
@@ -2272,7 +2157,7 @@ test("Vault Add Item checks without the values themselves, refuses in the same w
   assert.deepEqual([linear.kind,linear.sites,linear.username,linear.fields,linear.signInOnly],["login",["linear.app"],"me",["password"],true]);
   assert.deepEqual((await v.ask("POST",`kuvo/vault/items/${linear.id}/same`,{values:{password:VAULT_SECRET}})).json,{same:true});
   assert.ok(!JSON.stringify(await v.activity()).includes(VAULT_SECRET));
-  if (!boxBinary().typescript) {
+  {
     const keys=row(await v.page(),"ssh-keys");
     assert.equal(action(keys,"add").form.fields.find(f=>f.id==="private_key").checkSecret,true);
     const invalid=await v.check(keys,"add",{...opened(keys,"add"),name:"Bad SSH",keySource:"paste",private_key:"not a key"});
@@ -2323,7 +2208,7 @@ test("Vault Edit opens empty for each value, saves only what changed, goes stale
   let r=item(await v.page(),`item-${github.id}`);
   const password=action(r,"edit").form.fields.find(f=>f.id==="password");
   assert.deepEqual(password,{id:"password",title:"Password",kind:"secret",placeholder:"Unchanged",shows:{route:`kuvo/vault/items/${github.id}/values`,field:"password"}});
-  assert.deepEqual(action(r,"edit").form.fields.map(f=>f.id),["name","site","username","password","signInOnly",...(!boxBinary().typescript?["onlyHere"]:[])]);
+  assert.deepEqual(action(r,"edit").form.fields.map(f=>f.id),["name","site","username","password","signInOnly","onlyHere"]);
   const shown=await v.ask("GET",password.shows.route);
   assert.equal(shown.json.values.password,VAULT_SECRET);
   const count=JSON.stringify(await v.activity()).length;
@@ -2363,17 +2248,14 @@ test("Vault Edit opens empty for each value, saves only what changed, goes stale
 test("Vault Who Can Use It takes access away from any client and gives more only from one that makes sure it's you", async t => {
   const v=await vaultBox(t,"Vault Who",{bots:{bot_scout:"Scout",bot_ranger:"Ranger"}});
   const github=await v.github();
-  assert.equal((await v.ask("POST","kuvo/vault/grants",{item:github.id,who:{bot:"bot_scout"},how:"ask",...(!boxBinary().typescript?{replaceScope:true}:{})},CONFIRMS)).status,200);
+  assert.equal((await v.ask("POST","kuvo/vault/grants",{item:github.id,who:{bot:"bot_scout"},how:"ask",replaceScope:true},CONFIRMS)).status,200);
   const why="This needs Touch ID or your Mac’s password. Update Kuvo to do it here.";
   let r=item(await v.page(),`item-${github.id}`);
   let who=action(r,"who").form;
   assert.deepEqual(who.fields.filter(f=>f.kind==="choice"&&f.id!=="bots").map(f=>[f.id,f.value,f.choices.map(c=>c.id),f.can?.why??null]),[
     ["bot-bot_scout","ask",["ask","no"],null],["everyone","no",["no"],why],["add-bot","none",["none","bot_ranger"],why]]);
-  if (boxBinary().typescript) assert.equal(who.note,"Only on github.com. Agents never see the password: Kuvo fills it in.");
-  else {
-    assert.match(who.note,/No Separate Rule removes a rule; the broader permissions still apply/);
-    assert.equal(who.fields.find(f=>f.id==="bot-bot_scout").choices.find(c=>c.id==="no").title,"No Separate Rule");
-  }
+  assert.match(who.note,/No Separate Rule removes a rule; the broader permissions still apply/);
+  assert.equal(who.fields.find(f=>f.id==="bot-bot_scout").choices.find(c=>c.id==="no").title,"No Separate Rule");
   assert.equal((await v.act(r,"who",{...opened(r,"who"),"bot-bot_scout":"own"})).json.message,why);
   assert.equal((await v.act(r,"who",{...opened(r,"who"),"add-bot":"bot_ranger"})).status,403);
   const grants=async()=>(await v.ask("GET","kuvo/vault/grants")).json.grants;
@@ -2389,25 +2271,22 @@ test("Vault Who Can Use It takes access away from any client and gives more only
   assert.deepEqual(who.fields.find(f=>f.id==="add-bot").choices.map(c=>c.title),["No One Else","Ranger","Scout"]);
   assert.equal((await v.act(r,"who",{...opened(r,"who"),"add-bot":"bot_scout"})).status,200);
   r=item(await v.page(),`item-${github.id}`);
-  if (boxBinary().typescript) assert.deepEqual(r.badge,{words:"Asks",tone:"quiet"});
-  else assert.match(r.line,/Scout \(asks each time\)/);
+  assert.match(r.line,/Scout \(asks each time\)/);
   assert.equal((await v.act(r,"who",{...opened(r,"who"),"bot-bot_scout":"own"})).status,200);
   assert.deepEqual((await grants()).map(g=>[g.who,g.how]),[[{bot:"bot_scout"},"own"]]);
   r=item(await v.page(),`item-${github.id}`);
   assert.equal((await v.act(r,"who",{everyone:"always"})).status,400);
-  if (!boxBinary().typescript) {
-    r=item(await v.page(),`item-${github.id}`);
-    assert.equal(opened(r,"who").paused,false);
-    let paused=await v.act(r,"who",{...opened(r,"who"),paused:true});
-    assert.equal(paused.status,200,paused.text);
-    r=item(paused.json,`item-${github.id}`);
-    assert.equal(r.badge.words,"Paused");
-    assert.equal(opened(r,"who").paused,true);
-    assert.equal((await v.act(r,"who",{...opened(r,"who"),paused:false})).status,200);
-  }
+  r=item(await v.page(),`item-${github.id}`);
+  assert.equal(opened(r,"who").paused,false);
+  let paused=await v.act(r,"who",{...opened(r,"who"),paused:true});
+  assert.equal(paused.status,200,paused.text);
+  r=item(paused.json,`item-${github.id}`);
+  assert.equal(r.badge.words,"Paused");
+  assert.equal(opened(r,"who").paused,true);
+  assert.equal((await v.act(r,"who",{...opened(r,"who"),paused:false})).status,200);
 });
 
-test("Vault removing an Ask rule that would reveal an Own permission requires confirmation", {skip:boxBinary().typescript}, async t => {
+test("Vault removing an Ask rule that would reveal an Own permission requires confirmation", async t => {
   const v=await vaultBox(t,"Vault Inherited Permission",{bots:{bot_scout:"Scout"}});
   const github=await v.github();
   assert.equal((await v.ask("POST","kuvo/vault/grants",{item:github.id,who:{bot:"bot_scout"},how:"ask"},CONFIRMS)).status,200);
@@ -2475,16 +2354,14 @@ test("Vault locked after a restart says so and shows nothing; a request that isn
   }
   const outside=(await v.ask("GET","kuvo/settings/vault",undefined,{})).json;
   assert.deepEqual(outside.groups,[]);
-  // (Named as this computer goes by: TypeScript says its host name, Rust its name in the setup.)
+  // (Named as this computer goes by: its name in the setup.)
   assert.match(outside.notes[0].words,/^Only Kuvo on your devices can open .+’s vault\.$/);
-  if(!boxBinary().typescript) rmSync(path.join(v.box.home,"box/vault/test-system-key"));
+  rmSync(path.join(v.box.home,"box/vault/test-system-key"));
   await v.restart();
   v.client={"x-kuvo-from":"app"};
   const locked=await v.page();
   assert.deepEqual(locked.groups,[]);
-  const why = boxBinary().typescript
-    ? "’s vault is locked since it started again, so its agents can’t use it. Unlocking it takes the key it was made with, which this app doesn’t keep."
-    : "’s vault is locked. Its older key is needed once, or the computer’s safe store isn’t available. The saved items haven’t been removed.";
+  const why = "’s vault is locked. Its older key is needed once, or the computer’s safe store isn’t available. The saved items haven’t been removed.";
   assert.deepEqual(locked.notes,[{words:vaultHere[0].toUpperCase()+vaultHere.slice(1)+why,tone:"warning"}]);
 });
 
@@ -2536,38 +2413,24 @@ const permissionsBox=async(t,name)=>{
   return {box,record,ask,page,change,rules,file,approval,kept};
 };
 
-test("Permissions Full Access can't be turned on here and says why; once confirmed it's a mode new sessions can start in (TypeScript: it turns off as kuvo/approval does); other computers keep the old route's file", async t => {
+test("Permissions Full Access can't be turned on here and says why; once confirmed it's a mode new sessions can start in; other computers keep the old route's file", async t => {
   const {ask,page,change,kept,approval}=await permissionsBox(t,"Full Access");
   // (Rust: Full Access is one of the modes new sessions start in, on the first row, once it's confirmed in a conversation.)
-  const off=row(await page(),rust?"default-mode":"full-access");
-  if (rust) {
-    assert.equal(row(await page(),"full-access"),undefined);
-    assert.deepEqual([off.kind,off.value,off.choices.map(c=>c.id)],["choice","askFirst",["askFirst","acceptEdits"]]);
-    assert.match(off.line,/mode menu/);
-    assert.equal((await change(off,"fullAccess")).status,400);
-  } else {
-    assert.deepEqual([off.kind,off.value],["switch",false]);
-    assert.match(off.can.why,/pick Full Access in its mode menu/);
-    const refused=await change(off,true);
-    assert.equal(refused.status,403);
-    assert.equal(refused.json.message,off.can.why);
-  }
+  const off=row(await page(),"default-mode");
+  assert.equal(row(await page(),"full-access"),undefined);
+  assert.deepEqual([off.kind,off.value,off.choices.map(c=>c.id)],["choice","askFirst",["askFirst","acceptEdits"]]);
+  assert.match(off.line,/mode menu/);
+  assert.equal((await change(off,"fullAccess")).status,400);
   assert.equal((await ask("GET","kuvo/approval")).json.fullAccess,false);
   await ask("PATCH","kuvo/approval",{fullAccess:true});
   await ask("PATCH","kuvo/approval",{fullAccess:false});
-  const byRoute=kept();
   await ask("PATCH","kuvo/approval",{fullAccess:true});
-  if (rust) {
+  {
     const on=row(await page(),"default-mode");
     assert.ok(on.choices.some(c=>c.id==="fullAccess"),"Offered once it's confirmed.");
     const picked=await change(on,"fullAccess");
     assert.equal(picked.status,200,picked.text);
     assert.equal((await ask("GET","kuvo/approval")).json.default,"fullAccess");
-  } else {
-    const on=row(await page(),"full-access");
-    assert.deepEqual([on.value,on.can,on.confirm.button],[true,true,"Turn Off"]);
-    assert.equal((await change(on,false)).status,200);
-    assert.equal(kept(),byRoute);
   }
   rmSync(approval,{force:true});
   await ask("PATCH","kuvo/approval",{otherComputers:false});
@@ -2611,17 +2474,10 @@ test("Permissions writes each choice as a rule for everything, keeps the others,
   assert.deepEqual(rules(),[{action:"edit",resource:"*",effect:"ask"},{action:"shell",resource:"*",effect:"ask"}]);
   rules({shell:"ask"});
   const unlistedPage=await page();
-  if (rust) {
-    assert.deepEqual(unlistedPage.groups.map(group=>group.id),["approval"]);
-    assert.equal(unlistedPage.notes[0].tone,"warning");
-    assert.match(unlistedPage.notes[0].words,/Couldn't read settings/);
-    assert.equal((await ask("PATCH","kuvo/config",{changes:[{path:["permissions"],value:[]}]})).status,409);
-  } else {
-    const unlisted=row(unlistedPage,"when-shell");
-    assert.deepEqual([unlisted.kind,unlisted.value],["status","Set in Its Settings File"]);
-    assert.match(unlistedPage.groups.find(g=>g.id==="when").note,/aren't a list of rules/);
-    assert.equal((await change(unlisted,"deny")).status,403);
-  }
+  assert.deepEqual(unlistedPage.groups.map(group=>group.id),["approval"]);
+  assert.equal(unlistedPage.notes[0].tone,"warning");
+  assert.match(unlistedPage.notes[0].words,/Couldn't read settings/);
+  assert.equal((await ask("PATCH","kuvo/config",{changes:[{path:["permissions"],value:[]}]})).status,409);
   assert.deepEqual(rules(),{shell:"ask"});
 });
 
@@ -2712,16 +2568,10 @@ test("Git follows the page, kuvo/config and the one-time move, and leaves settin
   } finally { events.close(); }
   write(file,JSON.stringify({branch_prefix:false}));
   const before=readFileSync(file,"utf8");
-  if (rust) {
-    const unread=await page();
-    assert.deepEqual(unread.groups,[]);
-    assert.equal(unread.notes[0].tone,"warning");
-    assert.equal((await ask("PATCH","kuvo/config",{changes:[{path:["branch_prefix"],value:"feature/"}]})).status,409);
-  } else {
-    const prefix=row(await page(),"branch-prefix");
-    assert.match(prefix.can.why,/other than text/);
-    assert.equal((await change(prefix,"feature/")).status,403);
-  }
+  const unread=await page();
+  assert.deepEqual(unread.groups,[]);
+  assert.equal(unread.notes[0].tone,"warning");
+  assert.equal((await ask("PATCH","kuvo/config",{changes:[{path:["branch_prefix"],value:"feature/"}]})).status,409);
   assert.equal(readFileSync(file,"utf8"),before);
   write(file,"{broken");
   const shown=await page();
@@ -2790,7 +2640,7 @@ test("Browser: a site said Never to is offered again by its row's Offer Again, a
   assert.equal((await ask("POST", "kuvo/settings/browser/search-engine/offer-again", { was: item(after.json, "search-engine")?.revision })).status, 404);
 });
 
-test("a computer's own page says Kuvo is running while its engine waits to be needed", { skip: !rust && "The TypeScript box reads its engine's record." }, async t => {
+test("a computer's own page says Kuvo is running while its engine waits to be needed", async t => {
   const { computer } = await bench(t);
   const box = await computer("Running");
   const ask = box.connect(await box.start().ready());
@@ -2803,7 +2653,7 @@ test("a computer's own page says Kuvo is running while its engine waits to be ne
   assert.equal(state.tone, undefined);
 });
 
-test("an unreadable approval file refuses a change without replacing it", { skip: !rust && "Rust approvals." }, async t => {
+test("an unreadable approval file refuses a change without replacing it", async t => {
   const { computer } = await bench(t);
   const box = await computer("Approvals");
   const ask = box.connect(await box.start().ready());
@@ -2832,7 +2682,7 @@ test("an unreadable approval file refuses a change without replacing it", { skip
 
 // OpenCode itself is the external boundary here. Its stand-in sends malformed
 // OAuth answers over HTTP; the resident, routing and sign-in projection are real.
-test("a provider's missing sign-in page is refused without losing the box", { skip: !rust || process.platform === "win32" }, async t => {
+test("a provider's missing sign-in page is refused without losing the box", { skip: process.platform === "win32" }, async t => {
   const { computer } = await bench(t);
   const box = await computer("MissingSignInPage");
   const pin = JSON.parse(readFileSync(new URL("../../box/resources/shared/engine-pin.json", import.meta.url), "utf8"));
@@ -2867,7 +2717,7 @@ http.createServer((req, res) => {
   }
 });
 
-test("unreadable worktree settings never show a raw Rust error", { skip: !rust }, async t => {
+test("unreadable worktree settings never show a raw Rust error", async t => {
   const { computer } = await bench(t);
   const box = await computer("Unreadable worktrees");
   write(path.join(box.home, settingsFile), "{}");
@@ -2878,7 +2728,7 @@ test("unreadable worktree settings never show a raw Rust error", { skip: !rust }
   assert.deepEqual(page.json.notes, [{ words: "It isn't plain JSON, so Kuvo Code leaves it alone. (Comments aren't supported here.)", tone: "warning" }]);
 });
 
-test("Kuvo imports its subagents once without starting OpenCode, and shares them with every computer", {skip: !rust, timeout: 120000}, async t => {
+test("Kuvo imports its subagents once without starting OpenCode, and shares them with every computer", {timeout: 120000}, async t => {
   const {computer, leases} = await bench(t);
   const studio = await computer("Studio");
   const lab = await computer("Lab");
@@ -2944,7 +2794,7 @@ test("Kuvo imports its subagents once without starting OpenCode, and shares them
   } finally { events.close(); }
 });
 
-test("adding a personality refuses a malformed standalone library", { skip: !rust }, async t=>{
+test("adding a personality refuses a malformed standalone library", async t=>{
   const {computer}=await bench(t);
   const here=await computer("StrictPersonalities");
   mkdirSync(path.join(path.dirname(here.home),".kuvo-code-adding"));
@@ -2959,7 +2809,7 @@ test("adding a personality refuses a malformed standalone library", { skip: !rus
   assert.equal(readFileSync(file,"utf8"),kept);
 });
 
-test("auto archive age is off by default and follows setup settings on each owner", {skip: !rust, timeout:120000}, async t => {
+test("auto archive age is off by default and follows setup settings on each owner", {timeout:120000}, async t => {
   const {computer, leases} = await bench(t, {agents:true});
   const main = await computer("Archive Studio"), other = await computer("Archive Lab");
   const route = "kuvo/agents/api/kuvo/usage/settings";

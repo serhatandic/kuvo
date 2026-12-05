@@ -26,8 +26,8 @@ function bot({ home, engine, agents }, id, name) {
   write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id, name, look: { color: "sky", shape: "gem", face: "wink" }, created: at, updated: at }));
   write(path.join(folder, "session"), session(id));
   write(path.join(folder, "MEMORY.md"), `# ${name}'s memory\n`);
-  // (Its conversation where that computer keeps conversations: the Rust box's coding agents, the
-  // reference's engine.)
+  // (Its conversation where that computer keeps conversations: the Rust box's coding agents, an
+  // older release's engine.)
   if (agents) agents.seed(session(id), { title: name, directory: folder });
   else engine.sessions.push(sessionOf({ id: session(id), title: name, directory: folder }));
 }
@@ -77,15 +77,13 @@ test("an edit to a bot whose computer is away is held, listed, and taken there o
   assert.equal(far.waiting, true);
   assert.ok(fs.existsSync(path.join(lab.home, "run", "bots-held", "bot_far1.json")));
 
-  if (!boxBinary().typescript) {
-    const file = path.join(lab.home, "run", "bots-held", "bot_far1.json");
-    const original = fs.readFileSync(file);
-    write(file, "{ broken");
-    const refused = await ask("PATCH", "kuvo/bots/bot_far1", { name: "Lost pending edit" });
-    assert.equal(refused.status, 503, refused.text);
-    assert.equal(fs.readFileSync(file, "utf8"), "{ broken");
-    write(file, original);
-  }
+  const file = path.join(lab.home, "run", "bots-held", "bot_far1.json");
+  const original = fs.readFileSync(file);
+  write(file, "{ broken");
+  const refused = await ask("PATCH", "kuvo/bots/bot_far1", { name: "Lost pending edit" });
+  assert.equal(refused.status, 503, refused.text);
+  assert.equal(fs.readFileSync(file, "utf8"), "{ broken");
+  write(file, original);
 
   // Back: Studio takes it, and Lab lets it go.
   studioBox = studio.start();
@@ -137,7 +135,7 @@ async function heldPair(t) {
   return { studio, lab, labBox, ask };
 }
 
-test("a held bot edit waits when its recipient can't read its edit receipts", { timeout: 180000, skip: boxBinary().typescript }, async t => {
+test("a held bot edit waits when its recipient can't read its edit receipts", { timeout: 180000 }, async t => {
   const { studio, ask } = await heldPair(t);
 
   const edit = await ask("PATCH", "kuvo/bots/bot_far1", { name: "Far Two" });
@@ -161,7 +159,7 @@ test("a held bot edit waits when its recipient can't read its edit receipts", { 
   await until(async () => (await listed(ask)).held?.length === 0, "Lab still held the change.", 30000);
 });
 
-test("a refused held bot edit isn't discarded before its refusal can be kept", { timeout: 120000, skip: boxBinary().typescript }, async t => {
+test("a refused held bot edit isn't discarded before its refusal can be kept", { timeout: 120000 }, async t => {
   const { studio, lab, labBox, ask } = await heldPair(t);
   assert.equal((await ask("PATCH", "kuvo/bots/bot_far1", { personality: "preset.nothing-like-it" })).status, 202);
   const held = path.join(lab.home, "run", "bots-held", "bot_far1.json");

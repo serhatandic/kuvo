@@ -37,8 +37,7 @@ async function approveAny(listener, route, approved) {
 }
 
 test("a real Codex turn on GPT-6-Luna goes on across a Rust release switch, in the same app-server", {
-  skip: (!(program && signIn) && "Set KUVO_CONFORMANCE_CODEX and KUVO_CONFORMANCE_CODEX_AUTH.")
-    || (binary.typescript && "A Rust-to-Rust release switch uses the Rust holder and resident."),
+  skip: !(program && signIn) && "Set KUVO_CONFORMANCE_CODEX and KUVO_CONFORMANCE_CODEX_AUTH.",
   timeout: 420000,
 }, async () => {
   const root = fs.realpathSync(scratch());

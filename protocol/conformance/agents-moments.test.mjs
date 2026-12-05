@@ -6,13 +6,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { boxBinary, request, until } from "./adapter.mjs";
+import { request, until } from "./adapter.mjs";
 import { headers, result, scriptedClaude, streams, toolResult } from "./claude.mjs";
 
-const reference = boxBinary().typescript;
-// (Written from the reference's rules, `link/lists/rule.ts`: its own bridge doesn't run these
-// stand-in turns here, so the cases run against the Rust box only.)
-const skip = reference ? "Rust only: the reference's bridge doesn't run these stand-in turns." : false;
+// (Written from the TypeScript box's rules, `link/lists/rule.ts`.)
 const box = {};
 const bot = id => path.join(box.claude.home, "bots", "bot_moments", "workspace", id);
 const project = id => path.join(box.claude.home, "projects", id);
@@ -21,7 +18,6 @@ const sessions = {
 };
 
 before(async () => {
-  if (skip) return;
   box.claude = await scriptedClaude();
   for (const [id, folder] of Object.entries(sessions)) {
     fs.mkdirSync(folder(id), { recursive: true });
@@ -41,7 +37,7 @@ const row = (id, wanted, why) => until(async () => {
 const words = text => streams("$UUID", [{ type: "text", text }]);
 const limited = { type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour", resetsAt: Math.floor(Date.now() / 1000) + 3600 } };
 
-test("a bot's turn that stopped on a usage limit says so until it runs again", { skip, timeout: 90000 }, async () => {
+test("a bot's turn that stopped on a usage limit says so until it runs again", { timeout: 90000 }, async () => {
   const id = "ses_botLimit";
   box.claude.script("Do the work", [...words("Starting."), limited, result(["$UUID"], "error_during_execution")]);
   box.claude.script("Try again", [...words("Done."), result(["$UUID"])]);
@@ -55,7 +51,7 @@ test("a bot's turn that stopped on a usage limit says so until it runs again", {
   await row(id, facts => facts.blocked === undefined && !facts.running, "It stayed blocked after it ran again.");
 });
 
-test("a bot's turn that failed on an error says it stopped on an error", { skip, timeout: 90000 }, async () => {
+test("a bot's turn that failed on an error says it stopped on an error", { timeout: 90000 }, async () => {
   const id = "ses_botError";
   box.claude.script("Break it", [...words("Trying."), result(["$UUID"], "error_during_execution", { errors: ["Something broke."] })]);
   await box.claude.prompt(id, "Break it");
@@ -64,7 +60,7 @@ test("a bot's turn that failed on an error says it stopped on an error", { skip,
   assert.equal(stopped.blocked, "error", JSON.stringify(stopped));
 });
 
-test("a bot's turn a wake-up began says it's waking while it runs", { skip, timeout: 90000 }, async () => {
+test("a bot's turn a wake-up began says it's waking while it runs", { timeout: 90000 }, async () => {
   const id = "ses_botWake";
   box.claude.script("[Wake-up] check the build", [...words("Checking."), { until: "wake-ends" }, ...words("Fine."), result(["$UUID"])]);
   await box.claude.prompt(id, "[Wake-up] check the build");
@@ -77,8 +73,8 @@ test("a bot's turn a wake-up began says it's waking while it runs", { skip, time
   await row(id, facts => !facts.running && facts.wakeTurn === undefined, "It still said it was waking after its turn.");
 });
 
-// (The reference heard retries from its own OpenCode engine only; here every agent's count.)
-test("a bot's turn that retries a while is blocked while it retries, and not once it goes on", { skip, timeout: 90000 }, async () => {
+// (Every agent's retries count.)
+test("a bot's turn that retries a while is blocked while it retries, and not once it goes on", { timeout: 90000 }, async () => {
   const id = "ses_botRetry";
   const retry = attempt => ({ type: "system", subtype: "api_retry", attempt, max_retries: 10, error_status: 529, error: "overloaded" });
   box.claude.script("Keep trying", [retry(1), retry(2), { until: "retry-ends" }, ...words("Through."), { until: "answer-ends" }, result(["$UUID"])]);
@@ -95,7 +91,7 @@ test("a bot's turn that retries a while is blocked while it retries, and not onc
   await box.claude.idles(id, 1);
 });
 
-test("a conversation whose turn is over while its subagent works is at work only through it", { skip, timeout: 90000 }, async () => {
+test("a conversation whose turn is over while its subagent works is at work only through it", { timeout: 90000 }, async () => {
   const id = "ses_parentOnly";
   const call = "toolu_reviewer";
   box.claude.script("Delegate it", [
@@ -118,7 +114,7 @@ test("a conversation whose turn is over while its subagent works is at work only
   }
 });
 
-test("a Claude plan reset releases a starter's waiting letters and clears the limit banner", { skip, timeout: 90000 }, async t => {
+test("a Claude plan reset releases a starter's waiting letters and clears the limit banner", { timeout: 90000 }, async t => {
   const claude = await scriptedClaude();
   t.after(() => claude.close());
   const id = "ses_resetPlan", starter = "ses_resetLead";
@@ -161,7 +157,7 @@ test("a Claude plan reset releases a starter's waiting letters and clears the li
   assert.equal(after.line, undefined);
 });
 
-test("a fresh accepted reading releases an unknown-reset Claude plan stop, but an old reading does not", { skip, timeout: 90000 }, async t => {
+test("a fresh accepted reading releases an unknown-reset Claude plan stop, but an old reading does not", { timeout: 90000 }, async t => {
   const claude = await scriptedClaude({ signedIn: true });
   t.after(() => claude.close());
   const own = claude.env.CLAUDE_CONFIG_DIR ??= path.join(claude.env.HOME, "claude-config");
@@ -207,7 +203,7 @@ test("a fresh accepted reading releases an unknown-reset Claude plan stop, but a
   assert.equal((await queue()).paused, false);
 });
 
-test("a Claude error that prints the reset clock time supplies that time to the queue", { skip, timeout: 60000 }, async t => {
+test("a Claude error that prints the reset clock time supplies that time to the queue", { timeout: 60000 }, async t => {
   const claude = await scriptedClaude();
   t.after(() => claude.close());
   const id = "ses_printedReset";

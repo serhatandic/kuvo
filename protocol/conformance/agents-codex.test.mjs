@@ -16,7 +16,6 @@ import { provider, scriptedCodex, seedCodexAuth, seedCodexSession, standInCodex 
 const headers = { "x-kuvo-from": "app" };
 const picker = "kuvo/models/offered?refresh=1";
 const oauth = `kuvo/agents/api/integration/${provider}/connect/oauth`;
-const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 
 const offered = async (listener) => {
   const answer = await request(listener, "GET", picker, undefined, headers, 45000);
@@ -38,8 +37,8 @@ async function withCodex(fixture, check, prepare = () => {}) {
   }
 }
 
-describe("Codex's account and models", { skip }, () => {
-  test("opening the app reads the signed-in account and cached models without starting Codex", { timeout: 60000, skip: boxBinary().typescript }, async () => {
+describe("Codex's account and models", () => {
+  test("opening the app reads the signed-in account and cached models without starting Codex", { timeout: 60000 }, async () => {
     await withCodex({}, async (codex) => {
       const answer = await request(codex.listener, "GET", "kuvo/models/offered", undefined, headers);
       assert.equal(answer.status, 200, answer.text);
@@ -77,8 +76,7 @@ describe("Codex's account and models", { skip }, () => {
     });
   });
 
-  // (The reference also starts one to read the account, so its starts for each ask differ.)
-  test("a model list that was never kept and a Codex that won't start leave the picker answering, and it lists once Codex starts", { timeout: 60000, skip: boxBinary().typescript }, async () => {
+  test("a model list that was never kept and a Codex that won't start leave the picker answering, and it lists once Codex starts", { timeout: 60000 }, async () => {
     await withCodex({}, async (codex) => {
       // The fresh setup's welcome bot may already have tried to choose a model
       // before the resident published its routes. Count the picker asks from here.
@@ -96,7 +94,7 @@ describe("Codex's account and models", { skip }, () => {
     }, (codex) => write(path.join(codex.root, "codex-refuses-initialize"), ""));
   });
 
-  test("a temporary model-list failure drops the old list and confirms a new list on retry", { timeout: 60000, skip: boxBinary().typescript }, async () => {
+  test("a temporary model-list failure drops the old list and confirms a new list on retry", { timeout: 60000 }, async () => {
     await withCodex({}, async codex => {
       assert.deepEqual(ids(await listed(codex.listener, passive)), ["gpt-test", "gpt-mini"]);
       const gate = path.join(codex.root, "codex-refuses-models");
@@ -132,8 +130,7 @@ describe("Codex's account and models", { skip }, () => {
       const cache = path.join(codex.root, ".codex", "models_cache.json");
       write(cache, "{}");
       const models = await offered(codex.listener);
-      // (The reference removes Codex's cache each time a picker asks to look again; Kuvo leaves it.)
-      if (!codex.binary.typescript) assert.ok(fs.existsSync(cache), "Opening a picker removed Codex's cache");
+      assert.ok(fs.existsSync(cache), "Opening a picker removed Codex's cache");
       // (One it hides from its picker is listed too, as Codex still runs it.)
       assert.deepEqual(models.map((model) => model.id), ["gpt-test", "gpt-mini"]);
       assertMatch(models[0], { name: "GPT Test" });
@@ -147,7 +144,7 @@ describe("Codex's account and models", { skip }, () => {
     }, seedModelSession);
   });
 
-  test("the definitive catalog survives a restart without starting another app-server", { timeout:60000, skip:boxBinary().typescript }, async () => {
+  test("the definitive catalog survives a restart without starting another app-server", { timeout:60000 }, async () => {
     await withCodex({}, async codex => {
       await startForModels(codex);
       const before = await offered(codex.listener);
@@ -174,8 +171,7 @@ describe("Codex's account and models", { skip }, () => {
     }, seedModelSession);
   });
 
-  // (The reference leaves the row out with the stand-in Codex, whose list it doesn't take as whole.)
-  test("a model gone from its list is named as it was listed, not by its id", { timeout: 60000, skip: boxBinary().typescript }, async () => {
+  test("a model gone from its list is named as it was listed, not by its id", { timeout: 60000 }, async () => {
     const id = "ses_codex_gone_model";
     await withCodex({}, async (codex) => {
       await startForModels(codex);
@@ -199,8 +195,7 @@ describe("Codex's account and models", { skip }, () => {
   test("a signed-out Codex offers no models", { timeout: 60000 }, async () => {
     await withCodex({ signedIn: false }, async (codex) => {
       assert.deepEqual(await offered(codex.listener), []);
-      // (The reference starts its app-server to read the account.)
-      if (!codex.binary.typescript) assert.equal(launches(codex), 0, "A signed-out Codex was started to list");
+      assert.equal(launches(codex), 0, "A signed-out Codex was started to list");
     });
   });
 
@@ -254,7 +249,6 @@ describe("Codex's account and models", { skip }, () => {
 
   // Signed in or out in a terminal (`codex login`, `codex logout`): the box sees it without a
   // restart, well inside the half minute it keeps an answer, and without a picker asking again.
-  const outside = boxBinary().typescript && "The reference asks its long-running Codex, which sees an outside sign-in only once it starts again.";
   const account = async (listener) => {
     const rows = await request(listener, "GET", "kuvo/agents/api/integration", undefined, headers);
     assert.equal(rows.status, 200, rows.text);
@@ -262,7 +256,7 @@ describe("Codex's account and models", { skip }, () => {
   };
   const seen = (check, why) => until(check, why, 8000, 100);
 
-  test("signed in outside Kuvo: the account and its models are there without restarting", { timeout: 60000, skip: outside }, async () => {
+  test("signed in outside Kuvo: the account and its models are there without restarting", { timeout: 60000 }, async () => {
     await withCodex({ signedIn: false }, async (codex) => {
       assert.equal(await account(codex.listener), undefined);
       assert.deepEqual(ids(await listed(codex.listener, passive)), []);
@@ -272,7 +266,7 @@ describe("Codex's account and models", { skip }, () => {
     });
   });
 
-  test("signed out outside Kuvo: it's seen as signed out, and offers no models", { timeout: 60000, skip: outside }, async () => {
+  test("signed out outside Kuvo: it's seen as signed out, and offers no models", { timeout: 60000 }, async () => {
     await withCodex({}, async (codex) => {
       assert.equal(await account(codex.listener), "you@example.test · ChatGPT Pro");
       for (const file of ["auth.json", "fixture-auth.json"]) fs.rmSync(path.join(codex.root, ".codex", file));
@@ -281,7 +275,7 @@ describe("Codex's account and models", { skip }, () => {
     });
   });
 
-  test("another sign-in outside Kuvo while it works: the turn ends on its app-server, and the next starts a new one", { timeout: 60000, skip: outside }, async () => {
+  test("another sign-in outside Kuvo while it works: the turn ends on its app-server, and the next starts a new one", { timeout: 60000 }, async () => {
     const id = "ses_codex_outside_001";
     await withCodex({}, async (codex) => {
       codex.script("hold on", [{ until: "codex-turn-go" }, item("item/completed", { type: "agentMessage", id: "a1", text: "Done on the first." })]);
@@ -312,7 +306,6 @@ function resident(fixture = {}) {
   const pool = { plain: [], ask: [], kept: [], started: [], botWork: [] };
   const box = {};
   before(async () => {
-    if (skip) return;
     box.codex = await scriptedCodex(fixture);
     for (const [kind, permissions] of [["plain"], ["ask", askFirst]]) {
       for (let index = 1; index <= 36; index++) {
@@ -371,7 +364,7 @@ function resident(fixture = {}) {
 const item = (method, value) => [method, { item: value }];
 const id_of = (words) => words.replace(/\W+/g, "-");
 
-describe("Codex as its own installer lays it out", { skip: skip || (process.platform === "win32" && "Its installer's links are Unix's.") }, () => {
+describe("Codex as its own installer lays it out", { skip: process.platform === "win32" && "Its installer's links are Unix's." }, () => {
   // 11-29: Kuvo ran a copy of `bin/codex` alone, and every command failed for want of the
   // `codex-code-mode-host` beside it.
   test("a message gets its answer, run with every program its package has beside it, and again after a restart", { timeout: 90000 }, async () => {
@@ -402,7 +395,7 @@ describe("Codex as its own installer lays it out", { skip: skip || (process.plat
 // A running turn keeps its confirmed rows in SQLite's WAL. Reopening the
 // database or losing the resident must not lose them; the end of a turn can
 // checkpoint the accumulated changes rather than every small saved step.
-test("confirmed running tool steps survive a resident crash without per-step checkpoints", { timeout: 60000, skip: skip || boxBinary().typescript }, async () => {
+test("confirmed running tool steps survive a resident crash without per-step checkpoints", { timeout: 60000 }, async () => {
   const { DatabaseSync } = await import("node:sqlite");
   const id = "ses_checkpoint_progress";
   const codex = await scriptedCodex();
@@ -442,7 +435,7 @@ test("confirmed running tool steps survive a resident crash without per-step che
   } finally { await codex.close(); }
 });
 
-describe("Codex's turns", { skip }, () => {
+describe("Codex's turns", () => {
   const box = resident();
 
   test("its thinking and words show once as they stream, a command with what it printed and how it ended, a change with each file's lines, and what it says after them as a step of its own", { timeout: 60000 }, async () => {
@@ -543,7 +536,6 @@ describe("Codex's turns", { skip }, () => {
     const answer = await request(box.codex.listener, "POST", box.codex.route(id) + "/prompt", { id: message, text: "also check b", delivery: "steer" }, headers, 20000);
     assert.equal(answer.status, 200, answer.text);
     const steered = await until(() => box.codex.sent("turn/steer").find((each) => each.params.clientUserMessageId === message), "The message never went into its turn.");
-    // (The reference adds its phone note to a message not from the desktop link: 7.3's.)
     assert.ok(steered.params.input[0].text.startsWith("also check b"), steered.params.input[0].text);
     box.codex.go("steered-in");
     const rows = await box.codex.idles(id);
@@ -551,7 +543,7 @@ describe("Codex's turns", { skip }, () => {
   });
 });
 
-describe("Codex, more of what it does", { skip }, () => {
+describe("Codex, more of what it does", () => {
   const box = resident();
   const begun = (id) => until(() => box.codex.sent("turn/start").some((message) => message.params.input[0].text.includes(`go ${id}`)), "Codex never started.");
 
@@ -562,9 +554,8 @@ describe("Codex, more of what it does", { skip }, () => {
       .then((answer) => answer.json?.notices?.find((entry) => entry.notice.thread === id));
     const entry = await until(told, "Its reply was never news.", 20000, 100);
     assertMatch(entry.notice, { title: "Codex fixture", body: "Fixed the login page.", category: "finished", data: { session: id } });
-    // (A machine's box tells its news too, for its clients to show: not only a Mac's. The reference
-    // says so only when its keeper started it, as on a real machine, which this fixture doesn't.)
-    if (!boxBinary().typescript) assert.equal((await request(box.codex.listener, "GET", "kuvo/notices", undefined, headers, 20000)).json.telling, true);
+    // (A machine's box tells its news too, for its clients to show: not only a Mac's.)
+    assert.equal((await request(box.codex.listener, "GET", "kuvo/notices", undefined, headers, 20000)).json.telling, true);
   });
 
   test("summarizing when you ask: Codex is asked with its own request, no turn of words, and the row shows it with no reply", { timeout: 60000 }, async () => {
@@ -765,7 +756,7 @@ describe("Codex, more of what it does", { skip }, () => {
   });
 });
 
-describe("Codex's cards, modes, context and summaries", { skip }, () => {
+describe("Codex's cards, modes, context and summaries", () => {
   const box = resident();
   const change = (path, diff) => ({ path, kind: { type: "update" }, diff });
   const asking = (id) => item("item/completed", { type: "agentMessage", id, text: "One question.", questions: [{ title: "Which?", options: ["A", "B"] }] });
@@ -954,7 +945,7 @@ describe("Codex's cards, modes, context and summaries", { skip }, () => {
   });
 });
 
-describe("Commands Codex leaves running in a background terminal", { skip }, () => {
+describe("Commands Codex leaves running in a background terminal", () => {
   const box = resident();
   const command = (id, line) => item("item/started", { type: "commandExecution", id, command: line });
   const work = async (id) => (await box.codex.work()).sessions?.[id];
@@ -991,7 +982,7 @@ describe("Commands Codex leaves running in a background terminal", { skip }, () 
     await box.codex.stopBackground(id);
     await until(async () => !(await work(id)), "What it left running stayed listed.", 20000, 100);
     const thread = box.codex.agentState(id).codexThread;
-    // (The reference cleans its thread's terminals; Rust ends each command through Codex.)
+    // (The box ends each command through Codex.)
     const ended = [...box.codex.sent("thread/backgroundTerminals/terminate"), ...box.codex.sent("thread/backgroundTerminals/clean")];
     assert.ok(ended.some((message) => message.params.threadId === thread), "Codex was never told to end it.");
     assert.equal(box.codex.sent("turn/start").filter((message) => message.params.threadId === thread).length, 1);
@@ -1125,7 +1116,7 @@ describe("Commands Codex leaves running in a background terminal", { skip }, () 
   });
 });
 
-test("a reply kept from before its citations were read shows as one does now: the file it made shown, and no directive", { timeout: 60000, skip }, async () => {
+test("a reply kept from before its citations were read shows as one does now: the file it made shown, and no directive", { timeout: 60000 }, async () => {
   const id = "ses_codex_cited";
   const pdf = "/w/output/moon.pdf";
   const words = `Created the field note: one page.\n\n:codex-file-citation{path="${pdf}" purpose="output"}\n\nIt follows :codex-file-citation{path="/w/notes.md" purpose="source"}.`;
@@ -1155,7 +1146,7 @@ test("a reply kept from before its citations were read shows as one does now: th
 
 // What another computer reads of a long conversation from its owner (its kept page while this one
 // is away): its 40 newest messages, then the 40 before the oldest of those, read a page at a time.
-test("a long conversation's owner page is its newest 40 messages, and each page before it", { timeout: 60000, skip: skip || (boxBinary().typescript && "The frozen reference pages it its own way") }, async () => {
+test("a long conversation's owner page is its newest 40 messages, and each page before it", { timeout: 60000 }, async () => {
   const id = "ses_codex_pages";
   const named = n => `msg_${String(n).padStart(4, "0")}`;
   // (Its last turn ended: one that hadn't is closed as the box starts.)
@@ -1187,7 +1178,7 @@ test("a long conversation's owner page is its newest 40 messages, and each page 
   });
 });
 
-test("a new session starts on this computer's agent for new sessions, at its thinking level; a model named stays as named", { timeout: 60000, skip: skip || (boxBinary().typescript && "The Rust box keeps them.") }, async () => {
+test("a new session starts on this computer's agent for new sessions, at its thinking level; a model named stays as named", { timeout: 60000 }, async () => {
   await withCodex({}, async (codex) => {
     const starting = async (query = "") => {
       const answer = await request(codex.listener, "GET", `kuvo/models/offered${query}`, undefined, headers);
@@ -1205,7 +1196,7 @@ test("a new session starts on this computer's agent for new sessions, at its thi
   });
 });
 
-test("your instructions for every session are a new thread's developer instructions", { timeout: 90000, skip: skip || (boxBinary().typescript && "The Rust box keeps them.") }, async () => {
+test("your instructions for every session are a new thread's developer instructions", { timeout: 90000 }, async () => {
   const id = "ses_codex_yours";
   await withCodex({}, async (codex) => {
     await codex.prompt(id, "first");
@@ -1218,7 +1209,7 @@ test("your instructions for every session are a new thread's developer instructi
   });
 });
 
-test("its folder changed: the thread it goes on with is told what changed, once; unchanged, nothing extra", { timeout: 90000, skip }, async () => {
+test("its folder changed: the thread it goes on with is told what changed, once; unchanged, nothing extra", { timeout: 90000 }, async () => {
   const id = "ses_codex_told";
   await withCodex({}, async (codex) => {
     const said = () => codex.sent("turn/start").map((message) => message.params.input[0].text.replace(/\n\n<from-phone>[\s\S]*<\/from-phone>$/, ""));
@@ -1255,7 +1246,7 @@ test("its folder changed: the thread it goes on with is told what changed, once;
 });
 
 for (const restart of [false, true]) {
-  test(`a Codex steer with a lost acknowledgement is reconciled${restart ? " after the resident starts again" : " without another turn"}`, { timeout: 120000, skip }, async () => {
+  test(`a Codex steer with a lost acknowledgement is reconciled${restart ? " after the resident starts again" : " without another turn"}`, { timeout: 120000 }, async () => {
     const id = restart ? "ses_codex_lostack_r" : "ses_codex_lostack";
     await withCodex({}, async (codex) => {
       const ready = "Ready for a steer.";
@@ -1289,7 +1280,7 @@ for (const restart of [false, true]) {
   });
 }
 
-test("its account removed while it works (Settings › Accounts): the turn ends as stopped, without Stop", { timeout: 60000, skip }, async () => {
+test("its account removed while it works (Settings › Accounts): the turn ends as stopped, without Stop", { timeout: 60000 }, async () => {
   const id = "ses_codex_removed";
   const added = `${provider}@work`;
   await withCodex({}, async (codex) => {
@@ -1310,7 +1301,7 @@ test("its account removed while it works (Settings › Accounts): the turn ends 
   });
 });
 
-test("a model whose account you signed out of says so, and keeps nothing waiting", { timeout: 60000, skip }, async () => {
+test("a model whose account you signed out of says so, and keeps nothing waiting", { timeout: 60000 }, async () => {
   const id = "ses_codex_signedout";
   await withCodex({ signedIn: false }, async (codex) => {
     await codex.prompt(id, `go ${id}`);
@@ -1320,7 +1311,7 @@ test("a model whose account you signed out of says so, and keeps nothing waiting
   }, (codex) => codex.seed(id, { directory: codex.root }));
 });
 
-test("a session whose folder was deleted says so plainly, and Codex isn't asked", { timeout: 60000, skip: skip || (boxBinary().typescript && "The reference fails on its own files' path (Work Queue #5054).") }, async () => {
+test("a session whose folder was deleted says so plainly, and Codex isn't asked", { timeout: 60000 }, async () => {
   const id = "ses_codex_folder_gone";
   let folder;
   await withCodex({}, async (codex) => {
@@ -1336,7 +1327,7 @@ test("a session whose folder was deleted says so plainly, and Codex isn't asked"
   });
 });
 
-test("signed out while it works: Codex is told to sign out, and the turn on it ends as Codex stopped", { timeout: 60000, skip }, async () => {
+test("signed out while it works: Codex is told to sign out, and the turn on it ends as Codex stopped", { timeout: 60000 }, async () => {
   const id = "ses_codex_signout";
   await withCodex({}, async (codex) => {
     codex.script(`go ${id}`, [item("item/started", { type: "commandExecution", id: "c1", command: "sleep 100" }), "stop"]);
@@ -1350,7 +1341,7 @@ test("signed out while it works: Codex is told to sign out, and the turn on it e
   }, (codex) => codex.seed(id, { directory: codex.root }));
 });
 
-describe("Codex that won't start", { skip }, () => {
+describe("Codex that won't start", () => {
   const running = (pid) => {
     try {
       process.kill(pid, 0);
@@ -1384,7 +1375,6 @@ describe("Codex that won't start", { skip }, () => {
     await withCodex({}, async (codex) => {
       await codex.prompt(id, "Hello.");
       const [pid] = await until(() => started(codex).length && started(codex), "Codex was never started.");
-      // (The reference answers with the start it cut short: "The agent stopped".)
       await request(codex.listener, "POST", `kuvo/agents/api/integration/${provider}/disconnect`, {}, headers, 20000);
       // Its start fails as it's stopped, long before the 30 s it's given to answer.
       await until(() => !running(pid), "The Codex stopped while starting was left running.", 5000);
@@ -1396,7 +1386,7 @@ describe("Codex that won't start", { skip }, () => {
   });
 });
 
-test("an app-server its resident left as it was starting, never initialized, is stopped by the next rather than taken up", { timeout: 60000, skip: boxBinary().typescript ? "The reference doesn't mark an app-server it hasn't initialized." : skip }, async () => {
+test("an app-server its resident left as it was starting, never initialized, is stopped by the next rather than taken up", { timeout: 60000 }, async () => {
   const id = "ses_codex_orphan";
   await withCodex({}, async (codex) => {
     await codex.prompt(id, "Hello.");
@@ -1416,7 +1406,7 @@ test("an app-server its resident left as it was starting, never initialized, is 
   });
 });
 
-describe("What Codex asks, turned down, typed over and told again", { skip }, () => {
+describe("What Codex asks, turned down, typed over and told again", () => {
   const box = resident();
   const leftIt = "Leave it for now.";
   /** Its question (request_user_input_async): accepted at once, the turn going on. */
@@ -1426,7 +1416,7 @@ describe("What Codex asks, turned down, typed over and told again", { skip }, ()
   ];
   const answered = (n) => [item("item/completed", { type: "agentMessage", id: `a-${n}`, text: "Writing it in Turkish." })];
   const thread = (id) => box.codex.agentState(id)?.codexThread;
-  /** Words as Codex was sent them, without the reference's phone note or the session's name. */
+  /** Words as Codex was sent them, without a phone note or the session's name. */
   const words = (id, text) => text.replace(/\n\n<from-phone>[\s\S]*<\/from-phone>$/, "").replace(` ${id}`, "");
   const starts = (id) => box.codex.sent("turn/start").filter((message) => message.params.threadId === thread(id)).map((message) => words(id, message.params.input[0].text));
   const steered = (id) => box.codex.sent("turn/steer").filter((message) => message.params.threadId === thread(id)).map((message) => words(id, message.params.input[0].text));
@@ -1642,8 +1632,8 @@ describe("What Codex asks, turned down, typed over and told again", { skip }, ()
     assert.equal(told.length, 3, JSON.stringify(told));
     assert.equal(told[0], "Turkish");
     assert.ok(told[1].includes("Turkish"));
-    // (The reference tells the new sleep its answer as it was, or again as it was told, as the refusal
-    // and the new sleep reach it: either carries it.)
+    // (The new sleep is told its answer as it was, or again as it was told, as the refusal and the
+    // new sleep reach it: either carries it.)
     assert.ok(told[2].includes("Turkish"));
     assert.deepEqual(starts(id), ["go"]);
   });
@@ -1798,7 +1788,7 @@ describe("What Codex asks, turned down, typed over and told again", { skip }, ()
   });
 });
 
-describe("Codex in the session's modes, and MCP asks", { skip }, () => {
+describe("Codex in the session's modes, and MCP asks", () => {
   const box = resident();
   const mcpAsk = (item, server, tool) => ({ ask: ["mcpServer/elicitation/request", { itemId: item, serverName: server, message: `Allow the ${server} MCP server to run tool "${tool}"?`, mode: "form", requestedSchema: { type: "object", properties: {} }, _meta: { codex_approval_kind: "mcp_tool_call", tool_name: tool } }] });
 
@@ -1825,7 +1815,7 @@ describe("Codex in the session's modes, and MCP asks", { skip }, () => {
     await box.codex.idles(id);
   });
 
-  test("Ask First still asks about an integration call on Kuvo's shared MCP server", { timeout: 60000, skip: boxBinary().typescript }, async () => {
+  test("Ask First still asks about an integration call on Kuvo's shared MCP server", { timeout: 60000 }, async () => {
     const { id } = await box.begin([
       mcpAsk("integration-named", "kuvo", "integration_docs__write_page"),
       mcpAsk("integration-generic", "kuvo", "integration_call"),
@@ -1891,7 +1881,7 @@ async function assertHolderAfterTurn(home, initial) {
   }
 }
 
-test("a resident safely releases an adopted Codex holder from before launch settings were recorded", { timeout: 60000, skip: boxBinary().typescript }, async () => {
+test("a resident safely releases an adopted Codex holder from before launch settings were recorded", { timeout: 60000 }, async () => {
   const binary = boxBinary();
   const root = scratch();
   const home = path.join(root, "box");
@@ -1944,7 +1934,7 @@ test("a resident safely releases an adopted Codex holder from before launch sett
 // matching case is covered by the same-binary run instead.
 for (const scenario of ["quiet", "running", "matching"]) test(
   `an adopted Codex server with ${scenario === "matching" ? "matching launch settings stays running" : "different launch settings stops " + (scenario === "quiet" ? "when already quiet" : "after its running turn")}`,
-  { timeout: 90000, skip: boxBinary().typescript || (scenario === "matching" && !!process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN) }, async () => {
+  { timeout: 90000, skip: scenario === "matching" && !!process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN }, async () => {
     const binary = boxBinary(), root = scratch(), home = path.join(root, "box"), relay = await localRelay();
     const session = "ses_launch_settings", route = "kuvo/agents/api/session/" + session;
     let keeper; const residents = [];
@@ -2016,10 +2006,6 @@ for (const scenario of ["quiet", "running", "matching"]) test(
 for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex background terminals before releasing an outdated server" : "the Rust keeper keeps a Codex turn across a release switch: the same app-server finishes it, and what it asked is asked once more and answered once",
   { timeout: 90000 }, async (t) => {
     const binary = boxBinary();
-    if (binary.typescript) {
-      t.skip("A Rust-to-Rust release switch uses the Rust holder and resident.");
-      return;
-    }
     const root = scratch();
     const home = path.join(root, "box");
     const relay = await localRelay();
@@ -2160,7 +2146,6 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex
 
 test("a running Codex child and its parent keep the same native turns through a resident replacement", {timeout:120000},async t=>{
   const binary=boxBinary();
-  if(binary.typescript){t.skip("Rust-to-Rust updates use the Rust holder; the one TypeScript migration may end running turns.");return;}
   const root=scratch(),home=path.join(root,"box"),relay=await localRelay();
   const parent="ses_childKept",native="native-kept-child",route="kuvo/agents/api/session/"+parent;
   let keeper;const residents=[];
@@ -2216,7 +2201,6 @@ test("a running Codex child and its parent keep the same native turns through a 
 
 test("a Codex child outliving its parent keeps running through a resident replacement", {timeout:120000},async t=>{
   const binary=boxBinary();
-  if(binary.typescript){t.skip("Rust-to-Rust updates use the Rust holder; the one TypeScript migration may end running turns.");return;}
   const root=scratch(),home=path.join(root,"box"),relay=await localRelay();
   const parent="ses_idleChildKept",native="native-idle-kept-child",route="kuvo/agents/api/session/"+parent;
   let keeper;const residents=[];
@@ -2274,7 +2258,6 @@ test("a Codex child outliving its parent keeps running through a resident replac
 });
 test("a Codex background child keeps its pending ask and remembered permission through a resident replacement", {timeout:120000},async t=>{
   const binary=boxBinary();
-  if(binary.typescript){t.skip("Rust-to-Rust updates use the Rust holder; the one TypeScript migration may end running turns.");return;}
   const root=scratch(),home=path.join(root,"box"),relay=await localRelay();
   const parent="ses_idleChildAskKept",native="native-idle-kept-child",route="kuvo/agents/api/session/"+parent;
   let keeper;const residents=[];
@@ -2340,7 +2323,7 @@ test("a Codex background child keeps its pending ask and remembered permission t
 
 // Corrupt data must not be replaced with a new conversation and an empty queue.
 test("a prompt cannot overwrite an unreadable coding-agent record", {
-  timeout: 60000, skip: boxBinary().typescript && "The Rust resident refuses unreadable conversation data.",
+  timeout: 60000,
 }, async () => {
   const id = "ses_unreadable_agent";
   const corrupt = '{"threads":{"codex-cli":{"state":{"codexThread":"thr_old"}}}';
@@ -2359,7 +2342,7 @@ test("a prompt cannot overwrite an unreadable coding-agent record", {
 });
 
 test("a restored unreadable queue still settles its uncertain handoff", {
-  timeout: 60000, skip: boxBinary().typescript && "The Rust resident reconciles the saved receipts.",
+  timeout: 60000,
 }, async () => {
   const id = "ses_unreadable_receipt";
   const message = "msg_uncertain_receipt";
@@ -2399,7 +2382,7 @@ for (const [field, record] of [
   ["inbox", { inbox: { lost: "waiting message" } }],
 ]) {
   test(`a prompt refuses parseable corruption in the saved agent's ${field}`, {
-    timeout: 60000, skip: boxBinary().typescript && "The Rust resident refuses unreadable conversation data.",
+    timeout: 60000,
   }, async () => {
     const id = "ses_malformed_state";
     const corrupt = JSON.stringify(record);
@@ -2420,7 +2403,7 @@ for (const [field, record] of [
 
 test("a prompt refuses an agent record whose symlink target cannot be read", {
   timeout: 60000,
-  skip: boxBinary().typescript || process.platform === "win32" ? "Creating a Unix symlink requires no special permissions." : false,
+  skip: process.platform === "win32" ? "Creating a Unix symlink requires no special permissions." : false,
 }, async () => {
   const id = "ses_dangling_agent";
   const file = codex => path.join(codex.home, "agents/sessions", id, "agent.json");
@@ -2440,7 +2423,7 @@ test("a prompt refuses an agent record whose symlink target cannot be read", {
 // Codex 0.172 uses absolute thread/revert; the older app-server uses thread/rollback.
 // The maker's stand-in records its actual retained context at the next turn, not just calls.
 for (const [mode, action] of [["paginated", "edit"], ["legacy", "undo"], ["unsupported", "edit"], ["legacy", "crash"], ["paginated", "mixed"]]) {
-  test(`Codex ${mode}: ${action} keeps only the context before the cut`, { skip: boxBinary().typescript, timeout: 120000 }, async () => {
+  test(`Codex ${mode}: ${action} keeps only the context before the cut`, { timeout: 120000 }, async () => {
     const codex = await scriptedCodex();
     const id = "ses_nativeRewind";
     try {
@@ -2544,7 +2527,7 @@ for (const [mode, action] of [["paginated", "edit"], ["legacy", "undo"], ["unsup
 
 // The scripted app-server sees only Kuvo's enabled skills; the account's own
 // configuration is retained, and a switch takes effect on the next turn.
-test("Codex receives Kuvo skills, with a switch taking effect without a new app-server", {timeout:60000, skip:boxBinary().typescript}, async () => {
+test("Codex receives Kuvo skills, with a switch taking effect without a new app-server", {timeout:60000}, async () => {
   const id = "ses_codex_skills";
   await withCodex({}, async codex => {
     const turn = async (words, count) => {

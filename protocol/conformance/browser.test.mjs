@@ -4,18 +4,13 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { bench as benchOf } from "./bench.mjs";
-import { boxBinary } from "./adapter.mjs";
-import { sessionOf } from "./engine.mjs";
 
-// A conversation here as the box keeps one: a coding agent's on the Rust box (which has no engine
-// place), the engine's on the reference.
-const rust = !boxBinary().typescript;
+// A conversation here as the box keeps one: a coding agent's.
 const stableList = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json";
 const downloads = source => source.asked.filter(address => address !== stableList);
-const bench = t => benchOf(t, { agents: rust });
+const bench = t => benchOf(t, { agents: true });
 function conversation(box, fields) {
-  if (rust) box.agents.seed(fields.id, { title: fields.title, directory: fields.directory });
-  else box.engine.sessions.push(sessionOf(fields));
+  box.agents.seed(fields.id, { title: fields.title, directory: fields.directory });
 }
 
 test("browser settings keep independent preferences and validate edits", async t => {
@@ -127,30 +122,20 @@ test("show tools say what they showed without opening the browser", async t => {
 });
 
 test("the tool server lists browser and show tools and answers an attributed show call", { timeout: 30000 }, async t => {
-  const { computer,relay } = await bench(t);
+  const { computer } = await bench(t);
   const box = await computer("Tools");
-  const { boxBinary, launch, write, typescriptRuntime } = await import("./adapter.mjs");
+  const { boxBinary, launch, write } = await import("./adapter.mjs");
   const { createInterface } = await import("node:readline");
-  const fs = await import("node:fs");
   const binary = boxBinary();
   const folder = path.join(box.home,"work");
   const file = path.join(folder,"report.txt");
   write(file,"a report");
   conversation(box,{id:"ses_show",title:"Show",directory:folder});
-  if (binary.typescript) {
-    fs.mkdirSync(path.join(box.home,"bin"),{recursive:true});
-    fs.copyFileSync(binary.file,path.join(box.home,"bin","kuvo-link.js"));
-  }
   const resident = box.connect(await box.start().ready());
   assert.equal((await resident("GET","kuvo/info")).status,200);
   let client;
-  if (binary.typescript) {
-    const script = path.join(path.dirname(binary.file),"kuvo-browser.js");
-    client = launch(typescriptRuntime(),["--no-env-file",script,"mcp"],{...box.env,KUVO_HOME:box.home,KUVO_TEST_RELAY:relay.url,KUVO_RELAY_URL:relay.url,BUN_BE_BUN:"1"},box.home,"pipe");
-  } else {
-    const record = JSON.parse(readFileSync(path.join(box.home,"run","agents","relay.json"),"utf8"));
-    client = launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,KUVO_TOOL_RELAY:`http://127.0.0.1:${record.port}/mcp`,KUVO_TOOL_RELAY_KEY:`Bearer ${record.keys["@engine"]}`,KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
-  }
+  const record = JSON.parse(readFileSync(path.join(box.home,"run","agents","relay.json"),"utf8"));
+  client = launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,KUVO_TOOL_RELAY:`http://127.0.0.1:${record.port}/mcp`,KUVO_TOOL_RELAY_KEY:`Bearer ${record.keys["@engine"]}`,KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
   t.after(()=>client.stop());
   const lines = createInterface({input:client.child.stdout})[Symbol.asyncIterator]();
   let id = 0;
@@ -179,11 +164,11 @@ test("the tool server lists browser and show tools and answers an attributed sho
   await client.exited;
 });
 
-// The same pinned source fixture as the TypeScript browser-install scenarios.
+// A pinned browser source fixture.
 async function installation(t, answer = null) {
   const {makeZip,makeRpm,served,startSource}=await import("./stand-ins/browser-source-stand-in.mjs");
   const fs=await import("node:fs");
-  const {boxBinary,write,until}=await import("./adapter.mjs");
+  const {write,until}=await import("./adapter.mjs");
   const arch=process.arch==="arm64"?"aarch64":"x86_64";
   const windows=process.platform==="win32";
   const zip=makeZip([{name:windows?"chrome-win64/chrome.exe":"chrome-linux64/chrome",data:"#!/bin/sh\nexit 99\n",mode:0o755,deflate:true},{name:windows?"chrome-win64/LICENSE":"chrome-linux64/LICENSE",data:"chrome"}]);
@@ -205,9 +190,6 @@ async function installation(t, answer = null) {
     return {KUVO_BROWSER_SOURCE:source.url,KUVO_BROWSER_PINS:pin,KUVO_BROWSER_SYSTEM:windows?"win32":"linux"};
   });
   const ask=box.connect(await box.start().ready());
-  // The reference starts this from the shell keeper before the resident; its
-  // direct resident fixture requests it over the route instead.
-  if(boxBinary().typescript) assert.equal((await ask("POST","kuvo/browser",{})).status,202);
   const state=async()=>{const answer=await ask("GET","kuvo/browser");assert.equal(answer.status,200,answer.text);return answer.json;};
   const ready=()=>until(async()=>{const status=await state();return status.state==="ready"&&status;},"The browser wasn't installed",30000);
   return {box,ask,state,ready,source,fs,zip,until};
@@ -268,7 +250,6 @@ test("a different checksum is refused before the browser is unpacked",{timeout:6
 test("an interrupted download can be asked for again and is published once",{timeout:60000},async t=>{
   const http=await import("node:http");
   const {once}=await import("node:events");
-  const {boxBinary}=await import("./adapter.mjs");
   let ranges=[],zipRequests=0, interrupt;
   const {box,ask,state,ready,fs,until}=await installation(t,async files=>{
     const server=http.createServer((request,response)=>{
@@ -304,7 +285,7 @@ test("an interrupted download can be asked for again and is published once",{tim
   assert.equal((await ask("POST","kuvo/browser",{now:true})).status,202);
   assert.equal((await ready()).installed,"155.0.0.1");
   assert.equal(zipRequests,2);
-  if(!boxBinary().typescript) assert.equal(ranges.length,1,"The second transfer resumed instead of starting over");
+  assert.equal(ranges.length,1,"The second transfer resumed instead of starting over");
   assert.ok(fs.existsSync(path.join(installedBuild(fs,path.join(box.home,"browser")),process.platform==="win32"?"chrome.exe":"chrome")));
 });
 
@@ -321,22 +302,13 @@ test("a failed first browser download reports why and observes its retry time",{
   assert.equal(downloads(source).length,count,"The download is not retried during backoff");
 });
 
-async function browserMcp(box, record, relay) {
-  const { boxBinary, launch, typescriptRuntime } = await import("./adapter.mjs");
+async function browserMcp(box) {
+  const { boxBinary, launch } = await import("./adapter.mjs");
   const { createInterface } = await import("node:readline");
   const fs = await import("node:fs");
   const binary=boxBinary();
-  let client;
-  if(binary.typescript){
-    fs.mkdirSync(path.join(box.home,"bin"),{recursive:true});
-    fs.copyFileSync(binary.file,path.join(box.home,"bin","kuvo-link.js"));
-    const browser=path.join(path.dirname(binary.file),"kuvo-browser.js");
-    fs.copyFileSync(browser,path.join(box.home,"bin","kuvo-browser.js"));
-    client=launch(typescriptRuntime(),["--no-env-file",browser,"mcp"],{...box.env,KUVO_HOME:box.home,KUVO_TEST_RELAY:relay.url,KUVO_RELAY_URL:relay.url,BUN_BE_BUN:"1"},box.home,"pipe");
-  }else{
-    const relay=JSON.parse(fs.readFileSync(path.join(box.home,"run","agents","relay.json"),"utf8"));
-    client=launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,KUVO_TOOL_RELAY:`http://127.0.0.1:${relay.port}/mcp`,KUVO_TOOL_RELAY_KEY:`Bearer ${relay.keys["@engine"]}`,KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
-  }
+  const tools=JSON.parse(fs.readFileSync(path.join(box.home,"run","agents","relay.json"),"utf8"));
+  const client=launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,KUVO_TOOL_RELAY:`http://127.0.0.1:${tools.port}/mcp`,KUVO_TOOL_RELAY_KEY:`Bearer ${tools.keys["@engine"]}`,KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
   const lines=createInterface({input:client.child.stdout})[Symbol.asyncIterator]();let next=0;
   async function mcp(method,params={},onProgress){const id=++next;client.child.stdin.write(JSON.stringify({jsonrpc:"2.0",id,method,params})+"\n");for(;;){const line=await lines.next();assert.ok(!line.done,client.log());const answer=JSON.parse(line.value);if(answer.method==="notifications/progress"){assert.ok(onProgress,line.value);onProgress(answer.params);continue;}assert.equal(answer.id,id,line.value);assert.ok(answer.result,line.value);return answer.result;}}
   await mcp("initialize",{protocolVersion:"2025-06-18"});
@@ -358,7 +330,7 @@ async function webPage(t,requests=[]){
 // temporary files and every user setting it sees live in the scratch home.
 const chromeBuild=process.env.KUVO_CONFORMANCE_CHROME_BUILD;
 test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and streams its view",{timeout:180000,skip:!chromeBuild},async t=>{
-  const {computer,relay}=await bench(t);const fs=await import("node:fs");const {write,until,boxBinary}=await import("./adapter.mjs");
+  const {computer}=await bench(t);const fs=await import("node:fs");const {write,until}=await import("./adapter.mjs");
   const pageRequests=[],url=await webPage(t,pageRequests);
   const box=await computer("Chrome",undefined,()=>({KUVO_BROWSER_IDLE:"15",KUVO_BROWSER_TAB_IDLE:"3600"}));
   const work=path.join(box.home,"work"),upload=path.join(work,"local.txt"),pdf=path.join(work,"page.pdf");
@@ -375,7 +347,7 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
     }
     const list=cp.execFileSync("/bin/ps",["-axww","-o","command="],{encoding:"utf8"});return list.split("\n").filter(line=>line.includes(`--user-data-dir=${path.join(box.home,"browser","profile")}`)).length;};
   assert.equal(await processes(),0,"opening the resident leaves Chrome stopped");
-  const mcp=await browserMcp(box,record,relay);
+  const mcp=await browserMcp(box);
   assert.equal(await processes(),0,"listing tools leaves Chrome stopped");
   let view,problem,browsing=0;
   try{
@@ -412,13 +384,12 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
     // The real ask route receives synthetic credentials. Neither secret is
     // part of the model-facing reply or numbered snapshot.
     const username=indexOf(page,/name="username"/),password=indexOf(page,/name="password"/);
-    if(rust) await box.agents.holdTurn("ses_browser",{name:"browser_sign_in",callId:"call_browser_signin",args:{username,password}});
-    else box.engine.messages.set("ses_browser", [{id:"msg_browser",content:[{type:"tool",name:"browser_sign_in",callID:"call_browser_signin",state:{status:"running",input:{username,password}}}]}]);
+    await box.agents.holdTurn("ses_browser",{name:"browser_sign_in",callId:"call_browser_signin",args:{username,password}});
     const signIn=mcp.call("browser_sign_in",{username,password});
     const signAsk=await Promise.race([signIn.then(result=>{throw new Error("Sign-in returned before an ask: "+JSON.stringify(result));}),until(async()=>{const result=await ask("GET","kuvo/asks");return result.json?.asks?.find(a=>a.kind==="signIn");},()=>{const file=path.join(box.home,"run","browser-asks.json");const asks=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,"utf8")).asks.map(a=>a.kind):[];return "No sign-in ask; disk asks: "+JSON.stringify(asks)+"; MCP: "+mcp.client.log();},45000)]);
     assert.equal((await ask("POST",`kuvo/asks/${signAsk.id}`,{answer:"signIn",username:"fixture-user",password:"fixture-secret"})).status,200);
     page=said(await signIn);assert.match(page,/Filled .*for/);assert.doesNotMatch(page,/fixture-secret|fixture-user/);
-    if(rust) await box.agents.finishTurn("ses_browser");
+    await box.agents.finishTurn("ses_browser");
     const code=mcp.call("browser_ask_code",{index:indexOf(page,/name="code"/),prompt:"Fixture code"});
     const codeAsk=await until(async()=>{const result=await ask("GET","kuvo/asks");return result.json?.asks?.find(a=>a.kind==="code");},"No code ask",20000);
     assert.equal((await ask("POST",`kuvo/asks/${codeAsk.id}`,{answer:"code",code:"123456"})).status,200);
@@ -468,7 +439,7 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
     assert.equal((await view.until(m=>m.method==="Kuvo.viewport"&&m.params.targetId===target&&m.params.by==="viewer"&&m.params.width===480)).params.height,320);
     const history=await ask("GET","kuvo/browser/history");assert.equal(history.status,200);assert.ok(history.json.sites.some(s=>s.host===new URL(url).host));
     await view.close();view=null;
-    write(path.join(box.home,boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"),"{}");
+    write(path.join(box.home,"box/kuvo-settings-v1.json"),"{}");
     write(path.join(box.home,"bin","integrations.json"),JSON.stringify({integrations:[{id:"fixture",title:"Fixture",summary:"Local fixture",kind:"Social",symbol:"at",site:url,how:"In the browser",way:"browser",signInCookie:{domain:"localhost",name:"fixture_login"}}]}));
     const signedIn=async()=>{const result=await ask("GET","kuvo/integrations");assert.equal(result.status,200,result.text);return result.json.integrations.find(i=>i.id==="fixture")?.siteSignedIn;};
     await mcp.call("browser_navigate",{url:url+"/cookie"});
@@ -508,7 +479,7 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
 });
 
 test("a site asking for a passkey is reported to tools, viewers and asks until the page leaves",{timeout:90000,skip:!chromeBuild},async t=>{
-  const {computer,relay}=await bench(t),fs=await import("node:fs");
+  const {computer}=await bench(t),fs=await import("node:fs");
   const {write,until}=await import("./adapter.mjs");
   const url=await webPage(t);
   const box=await computer("Passkeys",undefined,()=>({KUVO_BROWSER_IDLE:"15"}));
@@ -518,7 +489,7 @@ test("a site asking for a passkey is reported to tools, viewers and asks until t
   fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
   const record=await box.start().ready(),ask=box.connect(record);
   await ask("GET","kuvo/info");
-  const mcp=await browserMcp(box,record,relay);
+  const mcp=await browserMcp(box);
   let view,later;
   try{
     let page=said(await mcp.call("browser_navigate",{url:url+"/login"}));
@@ -583,14 +554,10 @@ test("a cold browser view opens Chrome and restores the page after the resident 
   fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});
   fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
   const binary=boxBinary();
-  if(binary.typescript){
-    fs.mkdirSync(path.join(box.home,"bin"),{recursive:true});
-    for(const file of ["kuvo-link.js","kuvo-browser.js"])fs.copyFileSync(path.join(path.dirname(binary.file),file),path.join(box.home,"bin",file));
-  }
   let resident,keeper,releases,record,view;
   const pid=path.join(box.home,"run","browser.pid");
   try{
-  if(process.platform==="win32"&&!binary.typescript){
+  if(process.platform==="win32"){
     // Windows cannot deliver SIGTERM to the resident: its real keeper asks
     // the supervised worker to finish before switching releases.
     const {twoReleases,keptListener}=await import("./claude.mjs");
@@ -637,15 +604,15 @@ test("a cold browser view opens Chrome and restores the page after the resident 
 });
 
 test("personal panel tabs stay separate from agent tabs and can be rediscovered after disconnect",
-  {timeout:90000,skip:!rust||!chromeBuild},async t=>{
-  const {computer,relay}=await bench(t),fs=await import("node:fs"),{until}=await import("./adapter.mjs");
+  {timeout:90000,skip:!chromeBuild},async t=>{
+  const {computer}=await bench(t),fs=await import("node:fs"),{until}=await import("./adapter.mjs");
   const box=await computer("Panel tabs",undefined,()=>({KUVO_BROWSER_IDLE:"5"}));
   conversation(box,{id:"ses_browser", title:"Browser", directory:box.home});
   fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});
   fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
   const resident=box.start(),record=await resident.ready(),ask=box.connect(record);
   await ask("GET","kuvo/info");
-  const mcp=await browserMcp(box,record,relay);
+  const mcp=await browserMcp(box);
   const url=await webPage(t);
   let first,second,discovery;
   try {
@@ -801,17 +768,15 @@ test("a Mac opens only its registered browser app, once, and forwards the browse
   assert.equal(starts,1);
   assert.equal((await ask("POST","kuvo/box/app/open",{gone:"older-fixture-token"},mac)).status,200);
   assert.equal(starts,1,"A stale report cannot retire a newer registration");
-  const mcp=await browserMcp(box,record,relay);
+  const mcp=await browserMcp(box);
   try{
     assert.equal(said(await mcp.call("browser_snapshot")),"Fixture Mac browser");assert.equal(calls,1);
-    if(rust){
-      ambiguous=true;
-      const result=await mcp.call("browser_snapshot");
-      assert.equal(result.isError,true);
-      assert.equal(calls,2,"An ambiguous app result must not be replayed");
-      assert.ok(!fs.existsSync(path.join(box.home,"run","browser.pid")));
-      ambiguous=false;
-    }
+    ambiguous=true;
+    const result=await mcp.call("browser_snapshot");
+    assert.equal(result.isError,true);
+    assert.equal(calls,2,"An ambiguous app result must not be replayed");
+    assert.ok(!fs.existsSync(path.join(box.home,"run","browser.pid")));
+    ambiguous=false;
   }finally{await mcp.close();}
   assert.equal((await ask("POST","kuvo/box/app",{updating:true},app)).status,200);
   const waiting=ask("POST","kuvo/box/app/open",{},mac);
@@ -832,7 +797,7 @@ test("a Mac opens only its registered browser app, once, and forwards the browse
   assert.equal((await ask("POST","kuvo/box/app",{tools},app)).status,200);
   assert.equal((await ask("POST","kuvo/box/app/open",{},mac)).status,200);
   assert.equal(starts,2);
-  assert.equal((await ask("GET","kuvo/browser/view")).status,rust?426:404);
+  assert.equal((await ask("GET","kuvo/browser/view")).status,426);
   assert.ok(!fs.existsSync(path.join(box.home,"run","browser.pid")));
   }catch(error){t.diagnostic(child.log());throw error;}
 });
@@ -862,20 +827,14 @@ test("a Mac reports browser availability through the relay without starting Chro
   const ask=box.connect(await box.start().ready());
   assert.equal((await ask("GET","kuvo/info")).status,200);
   const desktop=await relayDesktop(t,relay,box,ask,randomBytes(32),401,"Browser viewer",{relaySecret:secret});
-  if(!rust){
-    const refused=await desktop.refusedSocket("kuvo/browser/view");
-    assert.equal(refused.status,502);
-    assert.match(refused.text,/no browser of its own/);
-  }else{
-    const socket=await desktop.socket("kuvo/browser/view");
-    try{
-      assert.equal(socket.status,101);
-      const message=JSON.parse((await socket.next()).text);
-      assert.equal(message.method,"Kuvo.error");
-      assert.equal(message.params.kind,"failed");
-      assert.match(message.params.message,/Only a machine's own Kuvo Code folder/);
-    }finally{socket.close();}
-  }
+  const socket=await desktop.socket("kuvo/browser/view");
+  try{
+    assert.equal(socket.status,101);
+    const message=JSON.parse((await socket.next()).text);
+    assert.equal(message.method,"Kuvo.error");
+    assert.equal(message.params.kind,"failed");
+    assert.match(message.params.message,/Only a machine's own Kuvo Code folder/);
+  }finally{socket.close();}
   assert.ok(!existsSync(path.join(box.home,"run","browser.pid")));
 });
 
@@ -1010,7 +969,7 @@ async function macBrowserDownload(t, {older=false, corrupt=false, stale=false, k
     const body=Buffer.from(files.get(address));body[0]^=1;return {status:200,body};
   });
   t.after(()=>{release?.();return source.close();});
-  const {computer,relay}=await bench(t);
+  const {computer}=await bench(t);
   const box=await computer("Mac Chrome",undefined,folder=>{
     const pin=path.join(folder,"pins.json");write(pin,JSON.stringify(pins));
     return {OPENCODE_PASSWORD:"fixture-local-password",KUVO_TEST_NO_PEERS:"1",KUVO_BROWSER_SOURCE:source.url,KUVO_BROWSER_PINS:pin,KUVO_BROWSER_SYSTEM:"darwin",...(retryMs?{KUVO_TEST_BROWSER_RETRY_MS:String(retryMs)}:{})};
@@ -1032,11 +991,11 @@ async function macBrowserDownload(t, {older=false, corrupt=false, stale=false, k
   conversation(box,{id:"ses_browser",title:"Browser",directory:box.home});
   const record=await box.start().ready(),ask=box.connect(record);
   const info=await ask("GET","kuvo/info");
-  const mcp=await browserMcp(box,record,relay);
+  const mcp=await browserMcp(box);
   return {box,ask,info,mcp,url,source,fs,executable,record,requests,release};
 }
 
-for(const older of [false,true])test(older?"a Mac upgrades its older browser in the background":"a fresh Mac prepares its browser before first use",{timeout:90000,skip:!rust||process.platform!=="darwin"},async t=>{
+for(const older of [false,true])test(older?"a Mac upgrades its older browser in the background":"a fresh Mac prepares its browser before first use",{timeout:90000,skip:process.platform!=="darwin"},async t=>{
   const {box,ask,info,mcp,url,source,fs,executable,record,requests}=await macBrowserDownload(t,{older});
   const {until}=await import("./adapter.mjs");
   try{
@@ -1075,7 +1034,7 @@ for(const older of [false,true])test(older?"a Mac upgrades its older browser in 
   }finally{await mcp.close();}
 });
 
-test("first use joins the background browser download",{timeout:90000,skip:!rust||process.platform!=="darwin"},async t=>{
+test("first use joins the background browser download",{timeout:90000,skip:process.platform!=="darwin"},async t=>{
   const {ask,mcp,url,source,release,fs,box}=await macBrowserDownload(t,{hold:true});
   const {until}=await import("./adapter.mjs");
   try{
@@ -1095,7 +1054,7 @@ test("first use joins the background browser download",{timeout:90000,skip:!rust
   }finally{release();await mcp.close();}
 });
 
-for(const onUse of [false,true])test(onUse?"first use retries a failed background download":"a failed background download retries automatically after backoff",{timeout:90000,skip:!rust||process.platform!=="darwin"},async t=>{
+for(const onUse of [false,true])test(onUse?"first use retries a failed background download":"a failed background download retries automatically after backoff",{timeout:90000,skip:process.platform!=="darwin"},async t=>{
   const {ask,mcp,url,source}=await macBrowserDownload(t,{offline:true,...(!onUse?{retryMs:10000}:{})});
   const {until}=await import("./adapter.mjs");
   try{
@@ -1110,7 +1069,7 @@ for(const onUse of [false,true])test(onUse?"first use retries a failed backgroun
   }finally{await mcp.close();}
 });
 
-test("a fresh Mac with too little disk space fetches no browser archive",{timeout:90000,skip:!rust||process.platform!=="darwin"},async t=>{
+test("a fresh Mac with too little disk space fetches no browser archive",{timeout:90000,skip:process.platform!=="darwin"},async t=>{
   const {ask,mcp,source,fs,box}=await macBrowserDownload(t,{lowDisk:true});
   const {until}=await import("./adapter.mjs");
   try{
@@ -1121,7 +1080,7 @@ test("a fresh Mac with too little disk space fetches no browser archive",{timeou
   }finally{await mcp.close();}
 });
 
-test("a Mac refuses a changed browser checksum",{timeout:90000,skip:!rust||process.platform!=="darwin"},async t=>{
+test("a Mac refuses a changed browser checksum",{timeout:90000,skip:process.platform!=="darwin"},async t=>{
   const {box,ask,mcp,url,source,fs}=await macBrowserDownload(t,{corrupt:true});
   try{
     const result=await mcp.call("browser_navigate",{url});
@@ -1133,7 +1092,7 @@ test("a Mac refuses a changed browser checksum",{timeout:90000,skip:!rust||proce
   }finally{await mcp.close();}
 });
 
-test("a Mac keeps its older browser working if the new download fails",{timeout:90000,skip:!rust||process.platform!=="darwin"},async t=>{
+test("a Mac keeps its older browser working if the new download fails",{timeout:90000,skip:process.platform!=="darwin"},async t=>{
   const {box,ask,mcp,url,source,fs}=await macBrowserDownload(t,{older:true,corrupt:true});
   const {until}=await import("./adapter.mjs");
   try{
@@ -1148,7 +1107,7 @@ test("a Mac keeps its older browser working if the new download fails",{timeout:
   }finally{await mcp.close();}
 });
 
-test("a Mac with a retired app browser registration uses its own Chrome",{timeout:90000,skip:!rust||process.platform!=="darwin"},async t=>{
+test("a Mac with a retired app browser registration uses its own Chrome",{timeout:90000,skip:process.platform!=="darwin"},async t=>{
   const {mcp,url,source}=await macBrowserDownload(t,{stale:true});
   try{
     assert.match(said(await mcp.call("browser_navigate",{url})),/Local browser fixture/);
@@ -1157,7 +1116,7 @@ test("a Mac with a retired app browser registration uses its own Chrome",{timeou
 });
 
 
-test("a Mac recorded as a machine prepares the new pin and can browse",{timeout:90000,skip:!rust||process.platform!=="darwin"},async t=>{
+test("a Mac recorded as a machine prepares the new pin and can browse",{timeout:90000,skip:process.platform!=="darwin"},async t=>{
   const {box,ask,mcp,url,source,fs}=await macBrowserDownload(t,{older:true,kind:"machine"});
   const {until}=await import("./adapter.mjs");
   try{
@@ -1282,7 +1241,7 @@ async function stableBrowser(t,{outcome="success",older=false,holdList=false,leg
     return null;
   });
   t.after(()=>{release?.();return source.close();});
-  const {computer,relay}=await bench(t);
+  const {computer}=await bench(t);
   const box=await computer("Stable Chrome",undefined,folder=>{
     const pin=path.join(folder,"pins.json");write(pin,JSON.stringify(pins));
     return {OPENCODE_PASSWORD:"fixture-local-password",KUVO_TEST_NO_PEERS:"1",KUVO_BROWSER_SOURCE:source.url,KUVO_BROWSER_PINS:pin,KUVO_BROWSER_SYSTEM:system,KUVO_BROWSER_IDLE:"1"};
@@ -1311,7 +1270,7 @@ async function stableBrowser(t,{outcome="success",older=false,holdList=false,leg
   conversation(box,{id:"ses_browser",title:"Browser",directory:box.home});
   const resident=box.start(),record=await resident.ready(),ask=box.connect(record);
   assert.equal((await ask("GET","kuvo/info")).status,200);
-  const mcp=await browserMcp(box,record,relay);
+  const mcp=await browserMcp(box);
   const status=async()=>{const reply=await ask("GET","kuvo/browser");assert.equal(reply.status,200);return reply.json;};
   const current=()=>installedBuild(fs,browser);
   const launchLog=path.join(browser,"home","launch-fixture.jsonl");
@@ -1323,7 +1282,7 @@ async function stableBrowser(t,{outcome="success",older=false,holdList=false,leg
 }
 
 // Windows has no shell/Node executable fixture for Chrome's sandboxed pipe.
-const stableCases={timeout:90000,skip:!rust||process.platform==="win32"};
+const stableCases={timeout:90000,skip:process.platform==="win32"};
 
 test("the live box browser fills a named vault sign-in and offers saved names on an ask",stableCases,async t=>{
   const fixture=await stableBrowser(t,{holdList:true,vaultMachine:true});
@@ -1503,7 +1462,7 @@ test("a Stable switch preserves a legacy current directory as the previous build
 });
 
 test("a macOS Stable archive logs a failed strict ad-hoc seal check but accepts verified download bytes",
-  {...stableCases,skip:!rust||process.platform!=="darwin"},async t=>{
+  {...stableCases,skip:process.platform!=="darwin"},async t=>{
     const {mcp,url,source,current,launches,staged,checked,asleep,status,stableUrl,resident}=await stableBrowser(t,{outcome:"badSeal"});
     try{
       const candidate=await staged();await checked();
@@ -1519,7 +1478,7 @@ test("a macOS Stable archive logs a failed strict ad-hoc seal check but accepts 
 
 // The two residents and their authenticated relay socket are real. Only the
 // Chrome DevTools pipe is scripted, to keep navigation pending deterministically.
-const remoteBrowserCases = {timeout: 60000, skip: !rust || process.platform === "win32"};
+const remoteBrowserCases = {timeout: 60000, skip: process.platform === "win32"};
 async function remoteBrowser(t) {
   const fs = await import("node:fs");
   const http = await import("node:http");
@@ -1737,30 +1696,28 @@ test("live-view user password offers are private, bound to the site, and save on
   assert.equal(newItem.name,"Panel saved by hand");
   assert.deepEqual((await ask("POST","kuvo/vault/items/"+newItem.id+"/same",{values:{password:manual}},header)).json,{same:true});
   assert.ok((await action("Kuvo.passwordSave",{promptId:save.id,name:"Duplicate replay"})).error);
-  if (!boxBinary().typescript) {
-    assert.equal(save.neverTitle,"Never for This Site");
-    assert.ok((await action("Kuvo.go",{input:url+"/panel-signin?never"})).result);
-    const use=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;
-    assert.ok((await action("Kuvo.passwordDismiss",{promptId:use.id,never:true})).error);
-    assert.ok((await action("Kuvo.passwordDismiss",{promptId:use.id})).result);
-    assert.ok((await action("Kuvo.input",{kind:"text",text:manual})).result);
-    assert.ok((await action("Kuvo.input",{kind:"key",type:"rawKeyDown",key:"Enter",text:"\r"})).result);
-    const never=(await view.until(m=>m.method==="Kuvo.passwordSaveOffer")).params;
-    const originalItems=(await ask("GET","kuvo/vault",undefined,header)).json.items.map(i=>i.id).sort();
-    assert.ok((await action("Kuvo.passwordDismiss",{promptId:never.id,never:true})).result);
-    assert.ok((await action("Kuvo.passwordDismiss",{promptId:never.id,never:true})).error);
-    const settings=await ask("GET","kuvo/browser/settings");
-    assert.ok(settings.json.never.includes("localhost"));
-    assert.equal(settings.json.offersToSave,true);
-    assert.ok((await action("Kuvo.go",{input:url+"/panel-disabled"})).result);
-    const suppressed=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;
-    assert.ok((await action("Kuvo.passwordDismiss",{promptId:suppressed.id})).result);
-    assert.ok((await action("Kuvo.input",{kind:"text",text:manual})).result);
-    assert.ok((await action("Kuvo.input",{kind:"key",type:"rawKeyDown",key:"Enter",text:"\r"})).result);
-    assert.ok(!view.has(m=>m.method==="Kuvo.passwordSaveOffer"));
-    assert.deepEqual((await ask("GET","kuvo/vault",undefined,header)).json.items.map(i=>i.id).sort(),originalItems);
-    assert.equal((await ask("DELETE","kuvo/browser/settings/never/localhost")).status,200);
-  }
+  assert.equal(save.neverTitle,"Never for This Site");
+  assert.ok((await action("Kuvo.go",{input:url+"/panel-signin?never"})).result);
+  const use=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;
+  assert.ok((await action("Kuvo.passwordDismiss",{promptId:use.id,never:true})).error);
+  assert.ok((await action("Kuvo.passwordDismiss",{promptId:use.id})).result);
+  assert.ok((await action("Kuvo.input",{kind:"text",text:manual})).result);
+  assert.ok((await action("Kuvo.input",{kind:"key",type:"rawKeyDown",key:"Enter",text:"\r"})).result);
+  const never=(await view.until(m=>m.method==="Kuvo.passwordSaveOffer")).params;
+  const originalItems=(await ask("GET","kuvo/vault",undefined,header)).json.items.map(i=>i.id).sort();
+  assert.ok((await action("Kuvo.passwordDismiss",{promptId:never.id,never:true})).result);
+  assert.ok((await action("Kuvo.passwordDismiss",{promptId:never.id,never:true})).error);
+  const settings=await ask("GET","kuvo/browser/settings");
+  assert.ok(settings.json.never.includes("localhost"));
+  assert.equal(settings.json.offersToSave,true);
+  assert.ok((await action("Kuvo.go",{input:url+"/panel-disabled"})).result);
+  const suppressed=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;
+  assert.ok((await action("Kuvo.passwordDismiss",{promptId:suppressed.id})).result);
+  assert.ok((await action("Kuvo.input",{kind:"text",text:manual})).result);
+  assert.ok((await action("Kuvo.input",{kind:"key",type:"rawKeyDown",key:"Enter",text:"\r"})).result);
+  assert.ok(!view.has(m=>m.method==="Kuvo.passwordSaveOffer"));
+  assert.deepEqual((await ask("GET","kuvo/vault",undefined,header)).json.items.map(i=>i.id).sort(),originalItems);
+  assert.equal((await ask("DELETE","kuvo/browser/settings/never/localhost")).status,200);
   assert.equal((await ask("PATCH","kuvo/browser/settings",{offersToSave:false})).status,200);
   assert.ok((await action("Kuvo.go",{input:url+"/panel-disabled"})).result);
   const disabled=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;

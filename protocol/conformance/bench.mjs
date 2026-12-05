@@ -11,7 +11,7 @@ import { standInEngine } from "./engine.mjs";
 
 /**
  * With `agents`, each computer's conversations run on the scripted Grok (`acp.mjs`): `computer.agents`
- * seeds and scripts them, and the reference's bridge runs beside its resident.
+ * seeds and scripts them, and an older release's bridge runs beside its resident.
  */
 export async function bench(t, { handover = false, orderedMessages = false, presenceEvents = false, agents: withAgents = false } = {}) {
   const binary = boxBinary();
@@ -54,7 +54,7 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
       write(path.join(home, "folder-version.json"), '{"version":23}\n');
       write(path.join(home, "run", "engine.json"), JSON.stringify(engine.record));
       write(path.join(home, "run", "link.json"), JSON.stringify({ phones: [], name }));
-      // (The reference's bridge keeps its agents across resident restarts, as it does at home.)
+      // (An older release's bridge keeps its agents across resident restarts, as it does at home.)
       let bridge;
       const keepBridge = async runWith => {
         if (!agents || !runWith.typescript || bridge) return;
@@ -135,8 +135,8 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
 }
 
 
-// Seed the sign-ins in the store each implementation actually reads. Keep the
-// HTTP reference's list as well, including on a switch or sign-out.
+// Seed the sign-ins in the store the box reads. Keep the stand-in engine's HTTP list as well
+// (an older release reads that), including on a switch or sign-out.
 export function setEngineCredentials(box, credentials) {
   box.engine.credentials = credentials;
   const folder = path.join(box.home, "data", "opencode");

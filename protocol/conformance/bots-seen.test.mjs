@@ -6,18 +6,17 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { boxBinary, request, until, write } from "./adapter.mjs";
+import { request, until, write } from "./adapter.mjs";
 import { provider as claude, scriptedClaude } from "./claude.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
-const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 
-test("a bot seen is no longer new, its own conversation read, and stays so after its computer restarts", { timeout: 120000, skip }, async () => {
+test("a bot seen is no longer new, its own conversation read, and stays so after its computer restarts", { timeout: 120000 }, async () => {
   const harness = await scriptedClaude({});
   try {
     write(path.join(harness.home, "bin", "bot-words.json"), fs.readFileSync(words));
-    if (!boxBinary().typescript) write(path.join(harness.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
+    write(path.join(harness.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
     let listener = await harness.start();
     const ask = (method, route, body) => request(listener, method, route, body, headers, 45000);
     const model = { providerID: claude, id: "opus" };

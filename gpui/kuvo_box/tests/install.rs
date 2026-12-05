@@ -224,7 +224,7 @@ fn nothing_the_app_was_started_with_reaches_the_installer() {
 
 /// Run only by the test above, in a process started with `KUVO_*` variables.
 #[test]
-#[ignore]
+#[ignore = "run only by the test above, in a process started with KUVO_* variables"]
 fn started_with_kuvo_variables() {
     let Some(executable) = std::env::var_os("KUVO_TEST_P5_BUNDLE") else { return };
     assert!(std::env::var_os("KUVO_HOME").is_some());

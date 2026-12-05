@@ -9,11 +9,9 @@ import { answerSessionAsk, askFirst, assertCommandCard, assertMatch, headers, ho
 import { agentsOn, providers, scriptedAcp } from "./acp.mjs";
 
 const provider = providers.grok;
-const typescript = boxBinary().typescript;
-const skip = typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 const words = (text) => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
 
-test("the Rust keeper keeps a Grok turn across a release switch", { timeout: 90000, skip: typescript }, async () => {
+test("the Rust keeper keeps a Grok turn across a release switch", { timeout: 90000 }, async () => {
   const binary = boxBinary();
   const root = scratch();
   const home = path.join(root, "box");
@@ -74,7 +72,7 @@ test("the Rust keeper keeps a Grok turn across a release switch", { timeout: 900
   }
 });
 
-test("opening the app reads Grok's account and models without starting Grok", { timeout: 60000, skip: typescript && "The reference asks `grok models`." }, async t => {
+test("opening the app reads Grok's account and models without starting Grok", { timeout: 60000 }, async t => {
   const acp = await scriptedAcp({ names: ["grok"], agy: false });
   t.after(() => acp.close());
   const directory = path.join(acp.home, "projects", "cold");
@@ -92,11 +90,10 @@ test("opening the app reads Grok's account and models without starting Grok", { 
   assert.equal(acp.heard().filter((line) => line.argv).length, 0, "Listing started Grok");
 });
 
-describe("Grok", { skip }, () => {
+describe("Grok", () => {
   let acp;
   const pool = { plain: [], ask: [] };
   before(async () => {
-    if (skip) return;
     acp = await scriptedAcp({ names: ["grok"], agy: false });
     // Conversations on Grok: Approve All (plain), or asking first.
     for (const [kind, permissions] of [["plain"], ["ask", askFirst]]) {
@@ -127,7 +124,7 @@ describe("Grok", { skip }, () => {
     return id;
   }
 
-  test("opening the app reads Grok's account and models without starting Grok", { timeout: 60000, skip: typescript && "The reference asks `grok models`." }, async () => {
+  test("opening the app reads Grok's account and models without starting Grok", { timeout: 60000 }, async () => {
     const accounts = await request(acp.listener, "GET", "kuvo/agents/api/integration", undefined, headers);
     assert.equal(accounts.status, 200, accounts.text);
     const row = accounts.json.data.find((each) => each.id === provider);
@@ -138,7 +135,7 @@ describe("Grok", { skip }, () => {
     assert.equal(acp.heard().filter((line) => line.argv).length, 0, "Listing started Grok");
   });
 
-  test("your instructions for every session go with a new conversation's first message", { timeout: 60000, skip: typescript && "The Rust box keeps them." }, async () => {
+  test("your instructions for every session go with a new conversation's first message", { timeout: 60000 }, async () => {
     const remove = yourInstructions(acp.home, "Answer in Turkish, always.");
     try {
       const id = await begin([words("Done.")]);
@@ -169,7 +166,7 @@ describe("Grok", { skip }, () => {
     assert.equal(idles(rows).at(-1).outcome ?? "succeeded", "succeeded");
   });
 
-  test("two conversations on the account share one Grok", { timeout: 60000, skip: typescript && "The reference starts one Grok for each conversation." }, async () => {
+  test("two conversations on the account share one Grok", { timeout: 60000 }, async () => {
     const before = acp.started("grok").length;
     const first = await begin();
     await acp.idles(first);
@@ -309,7 +306,7 @@ describe("Grok", { skip }, () => {
 for (const [name, provider] of [["grok", providers.grok], ["agy", providers.agy]]) {
   test(`ACP (${name}) never sends the next prompt using an unsaved native ID`, {
     timeout: 60000,
-    skip: typescript || process.platform === "win32" || process.getuid?.() === 0
+    skip: process.platform === "win32" || process.getuid?.() === 0
       ? "The Rust adapter's Unix read-only-folder fault requires an unprivileged process." : false,
   }, async (t) => {
     const acp = await scriptedAcp({ names: [name], grok: name === "grok", agy: name === "agy" });

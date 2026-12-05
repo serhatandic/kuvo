@@ -33,13 +33,12 @@ test("a non-default provider from a large catalogue can be added, used in a conv
   const work = path.join(root, "work");
   privateHome(home);
   fs.mkdirSync(work, { recursive: true });
-  let box, relay, worker, endpoint, terminal;
+  let box, relay, endpoint, terminal;
   t.after(async () => {
-    const pid = !binary.typescript && opencodePid(home);
+    const pid = opencodePid(home);
     await box?.stop();
     if (pid) await stopPids([pid]);
     await stopFixtureHolders(home);
-    await worker?.stop();
     await terminal?.stop();
     await relay?.close();
     await endpoint?.close();
@@ -59,28 +58,14 @@ test("a non-default provider from a large catalogue can be added, used in a conv
   }))));
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "box", "opencode.json"), "{}\n");
-  const version = "2.2.6";
-  const program = installOpenCode(root, home, pinned, { legacy: binary.typescript });
-  const env = { ...openCodeEnv(root, isolatedEnv(root), binary.typescript), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_MODELS_PATH: catalogue,
+  const program = installOpenCode(root, home, pinned);
+  const env = { ...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_MODELS_PATH: catalogue,
     // Use the existing test-only idle duration: a real conversation otherwise keeps its server
     // for fifteen minutes after a turn, longer than this scenario needs to wait.
     KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_AGENT_IDLE_MS: "1500",
   };
   relay = await localRelay();
-  if (binary.typescript) {
-    const reserve = net.createServer();
-    await new Promise(resolve => reserve.listen(0, "127.0.0.1", resolve));
-    const port = reserve.address().port;
-    await new Promise(resolve => reserve.close(resolve));
-    const password = "scratch-engine";
-    const dirs = Object.fromEntries(["data", "config", "state", "cache"].map(sub => [`XDG_${sub.toUpperCase()}_HOME`, path.join(home, sub)]));
-    for (const folder of [...Object.values(dirs), path.join(home, "workspace")]) fs.mkdirSync(folder, { recursive: true });
-    worker = launch(program, ["serve", "--port", String(port), "--hostname", "127.0.0.1"],
-      { ...env, ...dirs, OPENCODE_PASSWORD: password, OPENCODE_SERVER_PASSWORD: password }, path.join(home, "workspace"));
-    await until(async () => (await request({ port, password }, "GET", "api/session?limit=1").catch(() => null))?.status === 200, "Reference OpenCode to start", 30000);
-    write(path.join(home, "run", "engine.json"), JSON.stringify({ port, password, pid: worker.child.pid, version }));
-  }
-  box = process.platform === "win32" && !binary.typescript
+  box = process.platform === "win32"
     ? await keptOpenCode({ binary, home, env, relay })
     : startBox({ binary, home, env, relay });
   const listener = await box.ready();
@@ -97,8 +82,7 @@ test("a non-default provider from a large catalogue can be added, used in a conv
     const row = rows.find(row => row.id === model.providerID);
     return row?.state === state && row;
   }, () => `Provider never became ${state}: ${JSON.stringify(seen)}
-${box.log()}
-${worker?.log() ?? ""}`, 30000, 200);
+${box.log()}`, 30000, 200);
   const before = await account("signedOut");
   assert.equal(before.section, "addProvider");
   assert.ok(before.actions.some(action => action.id === "signIn"));
@@ -117,7 +101,7 @@ ${worker?.log() ?? ""}`, 30000, 200);
   assert.ok(!added.text.includes(fakeKey), "Adding a key must not return the secret.");
   assert.equal((await account("signedIn")).section, "providers");
   // OpenCode owns this credential. Inspect only the scratch database, never return a secret.
-  const db = new DatabaseSync(openCodeDatabase(root, home, binary.typescript), { readOnly: true });
+  const db = new DatabaseSync(openCodeDatabase(root, home), { readOnly: true });
   try {
     const rows = db.prepare("SELECT value FROM credential WHERE integration_id = ? AND active = 1").all(model.providerID);
     assert.equal(rows.length, 1);
@@ -149,63 +133,57 @@ ${worker?.log() ?? ""}`, 30000, 200);
   // A separately running copy of the terminal's OpenCode reads the same store,
   // using its own API rather than writing SQLite. Keep it alive while the box
   // disconnects, parks its server, and starts again.
-  let terminalCall;
-  if (!binary.typescript) {
-    const reserve = net.createServer();
-    await new Promise(resolve => reserve.listen(0, "127.0.0.1", resolve));
-    const port = reserve.address().port;
-    await new Promise(resolve => reserve.close(resolve));
-    const password = "scratch-terminal";
-    terminal = launch(program, ["serve", "--port", String(port), "--hostname", "127.0.0.1"],
-      { ...env, XDG_DATA_HOME: path.dirname(path.dirname(openCodeDatabase(root, home))),
-        XDG_CONFIG_HOME: path.join(root, "account", ".config"), XDG_CACHE_HOME: path.join(root, "terminal-cache"),
-        OPENCODE_PASSWORD: password, OPENCODE_SERVER_PASSWORD: password }, work);
-    const record = { port, password };
-    terminalCall = (method, route, body) => request(record, method, route, body);
-    await until(async () => (await terminalCall("GET", "api/integration").catch(() => null))?.json?.data?.some(row => row.id === model.providerID),
-      () => "The terminal OpenCode did not load its providers. " + terminal.log(), 30000);
-    const terminalKeys = async () => (await terminalCall("GET", "api/credential")).json?.data?.filter(row => row.integrationID === model.providerID);
-    await until(async () => (await terminalKeys())?.some(row => row.active && row.value?.key === fakeKey),
-      "The terminal did not see the key added in Kuvo.", 30000);
-  }
+  const reserve = net.createServer();
+  await new Promise(resolve => reserve.listen(0, "127.0.0.1", resolve));
+  const port = reserve.address().port;
+  await new Promise(resolve => reserve.close(resolve));
+  const password = "scratch-terminal";
+  terminal = launch(program, ["serve", "--port", String(port), "--hostname", "127.0.0.1"],
+    { ...env, XDG_DATA_HOME: path.dirname(path.dirname(openCodeDatabase(root, home))),
+      XDG_CONFIG_HOME: path.join(root, "account", ".config"), XDG_CACHE_HOME: path.join(root, "terminal-cache"),
+      OPENCODE_PASSWORD: password, OPENCODE_SERVER_PASSWORD: password }, work);
+  const record = { port, password };
+  const terminalCall = (method, route, body) => request(record, method, route, body);
+  await until(async () => (await terminalCall("GET", "api/integration").catch(() => null))?.json?.data?.some(row => row.id === model.providerID),
+    () => "The terminal OpenCode did not load its providers. " + terminal.log(), 30000);
+  const terminalKeys = async () => (await terminalCall("GET", "api/credential")).json?.data?.filter(row => row.integrationID === model.providerID);
+  await until(async () => (await terminalKeys())?.some(row => row.active && row.value?.key === fakeKey),
+    "The terminal did not see the key added in Kuvo.", 30000);
   const removed = await call("POST", `kuvo/accounts/${model.providerID}/forget`, {});
   assert.equal(removed.status, 200, removed.text);
   assert.equal((await account("signedOut")).section, "addProvider");
   await until(async () => !(await pick()), "The disconnected provider's model stayed in the picker.", 30000, 200);
-  const after = new DatabaseSync(openCodeDatabase(root, home, binary.typescript), { readOnly: true });
+  const after = new DatabaseSync(openCodeDatabase(root, home), { readOnly: true });
   try {
     assert.equal(after.prepare("SELECT count(*) AS count FROM credential WHERE integration_id = ?").get(model.providerID).count, 0);
   } finally { after.close(); }
-  if (!binary.typescript) {
-    const empty = await offered();
-    if (!empty.known.engine) {
-      const providers = await call("GET", "api/provider");
-      const models = await call("GET", "api/model");
-      const fallback = await call("GET", "api/model/default");
-      assert.fail(`A confirmed empty picker must not keep its previous models (server: ${providers.json?.data?.length} providers, ${models.json?.data?.length} models; default status ${fallback.status} body ${JSON.stringify(fallback.json)}).`);
-    }
-    await until(() => !opencodePid(home), "OpenCode didn't stop after the last use.", 45000, 200);
-    const kept = await offered();
-    assert.equal(kept.known.engine, true, "The empty list must still be known when OpenCode stops.");
-    assert.ok(!kept.models.some(row => row.providerID === model.providerID), "The disconnected model returned when OpenCode stopped.");
-    // A terminal sign-in must be usable in Kuvo without pasting the key again,
-    // including directly from the kept picker while the conversation server is parked.
-    const terminalKeys = async () => (await terminalCall("GET", "api/credential")).json?.data?.filter(row => row.integrationID === model.providerID);
-    assert.deepEqual(await terminalKeys(), [], "The terminal should see the disconnect from Kuvo.");
-    const connected = await terminalCall("POST", "api/credential", {
-      integrationID: model.providerID, label: "Terminal fixture key", value: { type: "key", key: fakeKey }, activate: true,
-    });
-    assert.ok(connected.status < 300, String(connected.status));
-    const terminalKey = await until(async () => (await terminalKeys())?.find(row => row.active),
-      "The terminal's new key was not kept.");
-    await until(pick, "The externally added key's model never reached the picker.", 30000, 200);
-    assert.equal((await account("signedIn")).section, "providers");
-    // The terminal disconnects while Kuvo is running. Both observe the same mutation.
-    const removedThere = await terminalCall("DELETE", `api/credential/${encodeURIComponent(terminalKey.id)}`);
-    assert.ok(removedThere.status < 300, String(removedThere.status));
-    assert.equal((await account("signedOut")).section, "addProvider");
-    await until(async () => !(await pick()), "The terminal's disconnect did not reach the picker.", 30000, 200);
-    assert.deepEqual(await terminalKeys(), []);
-    assert.ok(!fs.existsSync(openCodeDatabase(root, home, true)), "Fresh Kuvo sign-ins created a private database.");
+  const empty = await offered();
+  if (!empty.known.engine) {
+    const providers = await call("GET", "api/provider");
+    const models = await call("GET", "api/model");
+    const fallback = await call("GET", "api/model/default");
+    assert.fail(`A confirmed empty picker must not keep its previous models (server: ${providers.json?.data?.length} providers, ${models.json?.data?.length} models; default status ${fallback.status} body ${JSON.stringify(fallback.json)}).`);
   }
+  await until(() => !opencodePid(home), "OpenCode didn't stop after the last use.", 45000, 200);
+  const kept = await offered();
+  assert.equal(kept.known.engine, true, "The empty list must still be known when OpenCode stops.");
+  assert.ok(!kept.models.some(row => row.providerID === model.providerID), "The disconnected model returned when OpenCode stopped.");
+  // A terminal sign-in must be usable in Kuvo without pasting the key again,
+  // including directly from the kept picker while the conversation server is parked.
+  assert.deepEqual(await terminalKeys(), [], "The terminal should see the disconnect from Kuvo.");
+  const connected = await terminalCall("POST", "api/credential", {
+    integrationID: model.providerID, label: "Terminal fixture key", value: { type: "key", key: fakeKey }, activate: true,
+  });
+  assert.ok(connected.status < 300, String(connected.status));
+  const terminalKey = await until(async () => (await terminalKeys())?.find(row => row.active),
+    "The terminal's new key was not kept.");
+  await until(pick, "The externally added key's model never reached the picker.", 30000, 200);
+  assert.equal((await account("signedIn")).section, "providers");
+  // The terminal disconnects while Kuvo is running. Both observe the same mutation.
+  const removedThere = await terminalCall("DELETE", `api/credential/${encodeURIComponent(terminalKey.id)}`);
+  assert.ok(removedThere.status < 300, String(removedThere.status));
+  assert.equal((await account("signedOut")).section, "addProvider");
+  await until(async () => !(await pick()), "The terminal's disconnect did not reach the picker.", 30000, 200);
+  assert.deepEqual(await terminalKeys(), []);
+  assert.ok(!fs.existsSync(openCodeDatabase(root, home, true)), "Fresh Kuvo sign-ins created a private database.");
 });

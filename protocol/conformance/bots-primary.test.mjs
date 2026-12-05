@@ -4,11 +4,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { boxBinary, readJSON, until, write, openLine } from "./adapter.mjs";
+import { readJSON, until, write, openLine } from "./adapter.mjs";
 import { bench, setEngineCredentials } from "./bench.mjs";
 import { seedGrokAuth } from "./acp.mjs";
 
-const skip = boxBinary().typescript && "The frozen reference predates the welcome bot.";
 const kit = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
 const headers = { "x-kuvo-from": "app" };
 
@@ -44,7 +43,7 @@ function assertCoordinator(text) {
 }
 
 
-test("a fresh setup has its greeting before sign-in, and restarting or deleting it never makes another", { skip, timeout: 180000 }, async t => {
+test("a fresh setup has its greeting before sign-in, and restarting or deleting it never makes another", { timeout: 180000 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const a = await computer("Studio");
   // The CLI is installed but not signed in; its account is the fixture's scratch home.
@@ -143,7 +142,7 @@ test("a fresh setup has its greeting before sign-in, and restarting or deleting 
   assert.ok(!fs.existsSync(path.join(a.home, "bots", bot.id)));
 });
 
-test("joining a second computer shares the existing welcome bot and advances its checklist", { skip, timeout: 180000 }, async t => {
+test("joining a second computer shares the existing welcome bot and advances its checklist", { timeout: 180000 }, async t => {
   const { computer, leases } = await bench(t, { agents: true });
   const a = await computer("Studio");
   const b = await computer("Lab");
@@ -253,7 +252,7 @@ test("joining a second computer shares the existing welcome bot and advances its
 });
 
 for (const [used, brokenJob] of [[false, false], [true, false], [true, true]]) {
-  test(`joining a standalone computer ${brokenJob ? "keeps serving when its former Chief's job is unreadable" : used ? "keeps a used welcome bot as ordinary" : "drops its unused welcome bot"}`, { skip, timeout: 180000 }, async t => {
+  test(`joining a standalone computer ${brokenJob ? "keeps serving when its former Chief's job is unreadable" : used ? "keeps a used welcome bot as ordinary" : "drops its unused welcome bot"}`, { timeout: 180000 }, async t => {
     const { computer, leases } = await bench(t, { agents: true });
     const a = await computer("Studio");
     const b = await computer("Lab");

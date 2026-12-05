@@ -1,5 +1,5 @@
 // Library and Artifacts conformance (rust-box.md row 5.5a):
-// Both boxes (TS and Rust) answer the same routes, bytes, diffs, streams, and format refusals.
+// The box answers the routes, bytes, diffs, streams, and format refusals.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -16,7 +16,6 @@ const artId = filePath => "art_" + sha256(filePath).slice(0, 24);
 const libId = filePath => "lib_" + sha256(filePath).slice(0, 24);
 
 test("an unused artifact store and empty background inventory do not write files", { timeout: 30000 }, async t => {
-  if (boxBinary().typescript) return t.skip("The Rust resident opens the artifact store on first use.");
   const { computer } = await bench(t);
   const box = await computer("Unused artifacts");
   const ask = box.connect(await box.start().ready());
@@ -390,7 +389,7 @@ test("artifact version binary bytes come back whole over route command", async t
   await box.start().ready();
   const binary = boxBinary();
   const env = { ...isolatedEnv(path.dirname(box.home)), KUVO_SANDBOX: "off" };
-  const command = boxCommand(binary, box.home, env, bench_.relay, binary.typescript ? ["box", "route"] : ["route"], {}, "pipe");
+  const command = boxCommand(binary, box.home, env, bench_.relay, ["route"], {}, "pipe");
   let out = "";
   command.child.stdout?.on("data", chunk => { out += chunk; });
   command.child.stdin.end(JSON.stringify({ method: "GET", path: `kuvo/artifacts/${id}/versions/1` }));
@@ -560,24 +559,16 @@ test("merged Library and Outputs views include away peers' kept copies and pendi
 
   const outFrame = frames.find(f => f.t === "outputs");
   assert.ok(outFrame, `missing outputs frame in ${line.text}`);
-  if (boxBinary().typescript) {
-    assert.equal(outFrame.d.artifacts.length, 1);
-    assert.equal(outFrame.d.artifacts[0].name, "delegated.txt");
-    assert.equal(outFrame.d.artifacts[0].computer.id, member.key);
-    assert.equal(outFrame.d.artifacts[0].away, true);
-    assert.equal(typeof outFrame.d.artifacts[0].lastSeen, "number");
-  } else {
-    // Another computer's outputs are asked of it, never copied (#5206): Lab, away, lists none,
-    // and is named, since the conversation it delegated to is on it.
-    assert.deepEqual(outFrame.d.artifacts, []);
-    assert.equal(outFrame.d.total, undefined, "an away computer makes the exact total unknown");
-    assert.equal(outFrame.d.imageTotal, undefined);
-    const lab = outFrame.d.computers.find(c => c.id === member.key);
-    assert.deepEqual(lab, { id: member.key, name: member.name, state: "away", message: `${member.name} didn’t answer, so its outputs aren’t included.` });
-  }
+  // Another computer's outputs are asked of it, never copied (#5206): Lab, away, lists none,
+  // and is named, since the conversation it delegated to is on it.
+  assert.deepEqual(outFrame.d.artifacts, []);
+  assert.equal(outFrame.d.total, undefined, "an away computer makes the exact total unknown");
+  assert.equal(outFrame.d.imageTotal, undefined);
+  const lab = outFrame.d.computers.find(c => c.id === member.key);
+  assert.deepEqual(lab, { id: member.key, name: member.name, state: "away", message: `${member.name} didn’t answer, so its outputs aren’t included.` });
 });
 
-test("an output change doesn't republish an unchanged Library to another computer", {timeout:30000, skip:boxBinary().typescript}, async t => {
+test("an output change doesn't republish an unchanged Library to another computer", {timeout:30000}, async t => {
   const {computer,relay}=await bench(t);
   const sender=await computer("Studio"), receiver=await computer("Lab");
   const {main,member}=seedPeerSetup(sender.home,relay.url,1,2);
@@ -609,7 +600,7 @@ test("an output change doesn't republish an unchanged Library to another compute
   await until(()=>copy("library-v1.json")?.items?.find(item=>item.id===libId(loose))?.there===false,"The disappeared file was never reflected in the peer Library.");
 });
 
-test("Marketplace migrations remove old owned MCP projections, not independent servers", {timeout:30000,skip:boxBinary().typescript}, async t => {
+test("Marketplace migrations remove old owned MCP projections, not independent servers", {timeout:30000}, async t => {
   const {computer}=await bench(t);
   const box=await computer("MarketplaceWatch");
   const config=path.join(box.home,"box/kuvo-settings-v1.json");
@@ -638,12 +629,12 @@ test("Marketplace migrations remove old owned MCP projections, not independent s
   assert.match(index["marketplace-docs-mcp"].url,/^http:\/\/127\.0\.0\.1:\d+\/marketplace\/mcp\/docs-mcp$/);
 });
 
-test("marketplace, programs and mcp catalog routes match across boxes", async t => {
+test("marketplace, programs and mcp catalog routes list what the computer's catalogs hold", async t => {
   const { computer } = await bench(t);
   const box = await computer("MarketBox");
   mkdirSync(path.join(box.home, "box"), { recursive: true });
   mkdirSync(path.join(box.home, "bin"), { recursive: true });
-  writeFileSync(path.join(box.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), "{}\n");
+  writeFileSync(path.join(box.home, "box/kuvo-settings-v1.json"), "{}\n");
   writeFileSync(path.join(box.home, "bin", "mcp-catalog.json"), JSON.stringify({
     servers: [
       { id: "context7", title: "Context7", summary: "Docs", access: "open", settings: { type: "remote", url: "https://c7.example/mcp" } },
@@ -688,7 +679,7 @@ test("marketplace, programs and mcp catalog routes match across boxes", async t 
     const offered = catalog.apps.filter(a => a.auth !== "broker");
     const offeredAgents = catalog.agents.filter(a => a.apps.every(id => offered.some(app => app.id === id)));
     // The Rust Marketplace also lists local MCP servers, including context7 added above.
-    const localCount = boxBinary().typescript ? 0 : 1;
+    const localCount = 1;
     assert.deepEqual([apps.count, agents.count, skills.count], [
       offered.length + localCount, offeredAgents.length, catalog.skills.length,
     ]);
@@ -696,9 +687,7 @@ test("marketplace, programs and mcp catalog routes match across boxes", async t 
       apps.items.filter(a => a.origin === "catalog").map(a => a.id).sort(),
       offered.map(a => a.id).sort(),
     );
-    if (!boxBinary().typescript) {
-      assert.deepEqual(apps.items.filter(a => a.kind === "local").map(a => a.server), ["context7"]);
-    }
+    assert.deepEqual(apps.items.filter(a => a.kind === "local").map(a => a.server), ["context7"]);
     assert.ok(apps.items.some(a => a.id === "github" && a.logo === "kuvo/marketplace/apps/github/logo"));
     assert.ok(!apps.items.some(a => a.id === "slack"));
 
@@ -712,19 +701,15 @@ test("marketplace, programs and mcp catalog routes match across boxes", async t 
     });
     assert.equal(cust.status, 200);
     assert.equal(cust.json.id, "docs-mcp");
-    const config = path.join(box.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json");
+    const config = path.join(box.home, "box/kuvo-settings-v1.json");
     const cfg1 = JSON.parse(readFileSync(config, "utf8"));
     const index = path.join(box.home,"box/marketplace/mcp-tools-v1.json");
-    if (boxBinary().typescript) {
-      assert.equal(cfg1.mcp.servers["marketplace-docs-mcp"].url, "https://docs.example.com/mcp");
-    } else {
-      assert.equal(cfg1.mcp?.servers?.["marketplace-docs-mcp"], undefined);
-      assert.match(JSON.parse(readFileSync(index, "utf8"))["marketplace-docs-mcp"].url,/^http:\/\/127\.0\.0\.1:\d+\/marketplace\/mcp\/docs-mcp$/);
-    }
+    assert.equal(cfg1.mcp?.servers?.["marketplace-docs-mcp"], undefined);
+    assert.match(JSON.parse(readFileSync(index, "utf8"))["marketplace-docs-mcp"].url,/^http:\/\/127\.0\.0\.1:\d+\/marketplace\/mcp\/docs-mcp$/);
     assert.equal((await appAsk("DELETE", "kuvo/marketplace/apps/docs-mcp")).status, 200);
     const cfg2 = JSON.parse(readFileSync(config, "utf8"));
     assert.equal(cfg2.mcp?.servers?.["marketplace-docs-mcp"], undefined);
-    if (!boxBinary().typescript) assert.deepEqual(JSON.parse(readFileSync(index, "utf8")), {});
+    assert.deepEqual(JSON.parse(readFileSync(index, "utf8")), {});
 
     // Create -> toggle enabled -> edit -> delete -> restore skill
     assert.equal((await appAsk("POST", "kuvo/marketplace/skills/create", {
@@ -752,7 +737,7 @@ test("marketplace, programs and mcp catalog routes match across boxes", async t 
   });
 });
 
-test("Marketplace lists only Kuvo skills, and explicitly adding an agent's skill leaves its original untouched", { skip: boxBinary().typescript && "The frozen reference lists other tools' skills." }, async t => {
+test("Marketplace lists only Kuvo skills, and explicitly adding an agent's skill leaves its original untouched", async t => {
   const { computer } = await bench(t);
   const box = await computer("SkillImport");
   mkdirSync(path.join(box.home, "box"), { recursive: true });
@@ -790,7 +775,7 @@ test("Marketplace lists only Kuvo skills, and explicitly adding an agent's skill
   assert.equal(readFileSync(path.join(source, "guide.txt"), "utf8"), "Keep these bytes.");
 });
 
-test("Marketplace refuses to change skills through a linked store parent", { skip: boxBinary().typescript && "Rust protects skill store ancestors." }, async t => {
+test("Marketplace refuses to change skills through a linked store parent", async t => {
   const {computer}=await bench(t);
   const box=await computer("SkillStoreAlias");
   const account=box.env.HOME ?? box.env.USERPROFILE;
@@ -814,7 +799,7 @@ test("Marketplace refuses to change skills through a linked store parent", { ski
   assert.equal(readFileSync(path.join(source,"SKILL.md"),"utf8"),text);
 });
 
-test("Add to Kuvo reads from the current added-agent account layout", { skip: boxBinary().typescript && "Rust-only explicit import." }, async t => {
+test("Add to Kuvo reads from the current added-agent account layout", async t => {
   const {computer}=await bench(t);
   const box=await computer("ManagedSkillImport");
   const account=path.join(box.home,"agents","codex","accounts","work");
@@ -834,7 +819,7 @@ test("Add to Kuvo reads from the current added-agent account layout", { skip: bo
   assert.equal(readFileSync(path.join(folder,"SKILL.md"),"utf8"),text);
 });
 
-test("Marketplace neither lists nor changes another tool’s project skills", { skip: boxBinary().typescript && "The reference allowed removing external folders." }, async t => {
+test("Marketplace neither lists nor changes another tool’s project skills", async t => {
   const { computer } = await bench(t);
   const box = await computer("ProjectSkill");
   const account = box.env.HOME ?? box.env.USERPROFILE;
@@ -862,11 +847,11 @@ test("Marketplace neither lists nor changes another tool’s project skills", { 
   assert.equal(readFileSync(path.join(box.home,"config/opencode/skills/project-test/SKILL.md"),"utf8"),text);
 });
 
-test("Marketplace's Restore never brings a skill back beside another tool's skill of its name", { skip: boxBinary().typescript && "The reference asks only a running OpenCode, which this bench doesn't run." }, async t => {
+test("Marketplace's Restore never brings a skill back beside another tool's skill of its name", async t => {
   const { computer } = await bench(t);
   const box = await computer("SkillRestore");
   mkdirSync(path.join(box.home, "box"), { recursive: true });
-  writeFileSync(path.join(box.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), "{}\n");
+  writeFileSync(path.join(box.home, "box/kuvo-settings-v1.json"), "{}\n");
   // A folder skill put in Recently Deleted, and another tool's skill of the same name.
   const entry = `notes-${Math.floor(Date.now() / 1000)}`;
   const away = path.join(box.home, "trash", "skills", entry);
@@ -888,7 +873,7 @@ test("Marketplace never edits a folder skill that came from GitHub", async t => 
   const { computer } = await bench(t);
   const box = await computer("SkillEdit");
   mkdirSync(path.join(box.home, "box"), { recursive: true });
-  writeFileSync(path.join(box.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), "{}\n");
+  writeFileSync(path.join(box.home, "box/kuvo-settings-v1.json"), "{}\n");
   const folder = path.join(box.home, "config", "opencode", "skills", "notes");
   mkdirSync(folder, { recursive: true });
   const text = "---\nname: notes\ndescription: Take notes\n---\nWrite it down.\n";
@@ -946,7 +931,6 @@ test("Remove from Library hides an item on the computer that keeps it", { timeou
 });
 
 test("an unreadable Library index never reclaims confirmed image copies", {timeout: 30000}, async t => {
-  if (boxBinary().typescript) return t.skip("The frozen reference has the same ambiguous-index behaviour.");
   const {computer} = await bench(t);
   const box = await computer("Broken Library index");
   const library = path.join(box.home,"library");
@@ -965,7 +949,7 @@ test("an unreadable Library index never reclaims confirmed image copies", {timeo
 
 // The outputs answer still pages all kinds by default. Asking for images must find them even
 // behind a full page of newer documents, and merge the answer of the computer that made them.
-test("recent pictures are not buried by newer documents on either computer", {timeout:60000, skip:boxBinary().typescript}, async t => {
+test("recent pictures are not buried by newer documents on either computer", {timeout:60000}, async t => {
   const {computer, relay} = await bench(t);
   const a = await computer("PicturesA"), b = await computer("PicturesB");
   const {main, member} = seedPeerSetup(a.home, relay.url, 1, 2);
@@ -1019,7 +1003,7 @@ test("recent pictures are not buried by newer documents on either computer", {ti
 
 // Use the previous Rust executable for the older computer, not a mock of its output route.
 test("recent pictures include matching rows from an older computer's page", {
-  timeout:60000, skip:boxBinary().typescript || !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN
+  timeout:60000, skip:!process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN
 }, async t => {
   const {computer, relay} = await bench(t);
   const a = await computer("PicturesNew");
@@ -1050,7 +1034,7 @@ test("recent pictures include matching rows from an older computer's page", {
   assert.equal(pics.json.imageTotal,2);
 });
 
-test("conversation outputs count and page past hundreds of pasted pictures", {timeout:60000, skip:boxBinary().typescript}, async t => {
+test("conversation outputs count and page past hundreds of pasted pictures", {timeout:60000}, async t => {
   const {computer} = await bench(t,{agents:true});
   const box = await computer("Long outputs");
   box.agents.seed("ses_long",{directory:box.home});

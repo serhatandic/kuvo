@@ -293,7 +293,7 @@ function cutMoveMail(relay, opens, source, destination, main, member) {
 }
 
 // The old engine command passthrough was removed; its held-conversation prompt and queue fence remains.
-test("a held move fences agent prompt and queue writes after a restart", { timeout: 120000, skip: boxBinary().typescript && process.platform === "win32" }, async t => {
+test("a held move fences agent prompt and queue writes after a restart", { timeout: 120000 }, async t => {
   const codex = await scriptedCodex();
   t.after(() => codex.close());
   const id = "ses_heldWrite";
@@ -809,7 +809,7 @@ async function moveRetired(computer, id, logs, wait = 20000) {
 }
 
 test("a Codex conversation brings its native rollout and portable rows to another computer", {
-  timeout: 180000, skip: boxBinary().typescript && process.platform === "win32",
+  timeout: 180000,
 }, async t => {
   const { computer, relay } = await conformanceBench(t, { agents: true });
   const configure = folder => {
@@ -898,7 +898,7 @@ test("a Codex conversation brings its native rollout and portable rows to anothe
 });
 
 test("an agent without portable native files starts from the carried transcript and attachment", {
-  timeout: 120000, skip: boxBinary().typescript && process.platform === "win32",
+  timeout: 120000,
 }, async t => {
   const { computer, relay } = await conformanceBench(t, { agents: true });
   const source = await computer("handover-source"), target = await computer("handover-target");
@@ -949,7 +949,7 @@ test("an agent without portable native files starts from the carried transcript 
 });
 
 test("a Claude Code chat carries its native files and merges shared memory beside existing memory", {
-  timeout: 120000, skip: boxBinary().typescript && process.platform === "win32",
+  timeout: 120000,
 }, async t => {
   const { computer, relay } = await conformanceBench(t, { agents: true });
   const binary = boxBinary();
@@ -1007,7 +1007,7 @@ test("a Claude Code chat carries its native files and merges shared memory besid
 });
 
 test("a move leaves another session's native conversation and the source untouched", {
-  timeout: 120000, skip: boxBinary().typescript && process.platform === "win32",
+  timeout: 120000,
 },async t=>{
   const {computer,relay}=await conformanceBench(t,{agents:true});
   const binary=boxBinary(),configure=folder=>{
@@ -1038,7 +1038,7 @@ test("a move leaves another session's native conversation and the source untouch
 });
 
 test("a native conversation keeps its paused path-only queued attachment on the destination", {
-  timeout: 120000, skip: boxBinary().typescript && process.platform === "win32",
+  timeout: 120000,
 }, async t => {
   const { computer, relay } = await conformanceBench(t, { agents: true });
   const source = await computer("native-queue-source"), target = await computer("native-queue-target");
@@ -1075,7 +1075,7 @@ test("a native conversation keeps its paused path-only queued attachment on the 
 });
 
 test("a bot moves its workspace, memory and native conversation as one held family", {
-  timeout: 180000, skip: boxBinary().typescript && process.platform === "win32",
+  timeout: 180000,
 }, async t => {
   const { computer, relay } = await conformanceBench(t, { agents: true });
   const binary = boxBinary();
@@ -1109,13 +1109,9 @@ test("a bot moves its workspace, memory and native conversation as one held fami
   write(path.join(project(source,workspace),native+".jsonl"),own);
   const srcProcess=source.start(),targetProcess=target.start();
   const [src,dest]=await Promise.all([srcProcess.ready(),targetProcess.ready()]);
-  // The reference's peer record is the readiness seam. Rust also projects a separate public move view.
-  if(binary.typescript){
-    await until(()=>{try{return readJSON(path.join(source.home,"run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers");}catch{return false;}},"The source did not hear from the destination",15000);
-  }else{
-    let firstPlaces;
-    await until(async()=>{firstPlaces=await request(src,"GET",`kuvo/moves/places?kind=bot&id=${bot}`);return firstPlaces.status===200&&firstPlaces.json.places.some(place=>place.key===member.key&&place.ok);},()=>["The source did not see the destination's move capability.",firstPlaces?.text,srcProcess.log(),targetProcess.log()].join("\n"),15000);
-  }
+  // The source's public move view says when the destination is ready.
+  let firstPlaces;
+  await until(async()=>{firstPlaces=await request(src,"GET",`kuvo/moves/places?kind=bot&id=${bot}`);return firstPlaces.status===200&&firstPlaces.json.places.some(place=>place.key===member.key&&place.ok);},()=>["The source did not see the destination's move capability.",firstPlaces?.text,srcProcess.log(),targetProcess.log()].join("\n"),15000);
   // A project-owned bot cannot leave its project's computer.
   const description = path.join(folder,"bot.json");
   const previous = readJSON(description);
@@ -1177,7 +1173,7 @@ test("a bot moves its workspace, memory and native conversation as one held fami
 });
 
 test("a resident keeps the saved draft pending while a recovered move holds its session", {
-  timeout: 45000, skip: binary.typescript && "The standalone draft outbox is the Rust session worker",
+  timeout: 45000,
 }, async t => {
   const { computer } = await agentBench(t);
   const here = await computer("held-draft");
@@ -2769,7 +2765,7 @@ test("a moved conversation's submitted-message receipt stays with its original i
 });
 
 test("a cold move receipt index resumes its bounded scan after a restart", {
-  timeout: 90000, skip: binary.typescript && "The TypeScript reference checks its cold index in owner-mutations.test.js",
+  timeout: 90000,
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("move-receipt-index"), there = await computer("move-index-destination");
@@ -2950,7 +2946,7 @@ test("an older incoming copy without import proof stays held after a drop", {
   assert.ok((await request(resident, "GET", "kuvo/moves")).json.away.includes(session));
 });
 
-for (const reverse of binary.typescript ? [false] : [false, true]) {
+for (const reverse of [false, true]) {
   test(`a live chat, a held queue, and letters ${reverse ? "move back" : "move to the other computer"}`, { timeout: 360000 }, async t => {
     const { computer, relay } = await agentBench(t);
     const source = await computer("live-source");
@@ -2958,7 +2954,7 @@ for (const reverse of binary.typescript ? [false] : [false, true]) {
     const { main, member } = seedPeerSetup(source.home, relay.url, reverse ? 2 : 1);
     seedPeerSetup(destination.home, relay.url, reverse ? 1 : 2);
     const [from, to] = reverse ? [member, main] : [main, member];
-    const cuts = !binary.typescript && !reverse && fs.existsSync(wireFixture)
+    const cuts = !reverse && fs.existsSync(wireFixture)
       ? cutMoveMail(relay, (await testMail(t, boxBinary(wireFixture))).openOneWay, source, destination, from, to) : null;
     if (cuts) t.after(() => cuts.close());
     const job = "ses_liveChat", child = "ses_liveChild", waiting = "msg_pausedMessage";
@@ -3056,7 +3052,7 @@ for (const reverse of binary.typescript ? [false] : [false, true]) {
     write(path.join(source.home, "run/outbox/sending/liveLetter.json"), JSON.stringify({ to: job, text, at: Date.now(), peer: from.key, wait: false }));
     await until(async () => (await agentUsers(destination, job)).some(each => each.text?.includes(text)), "The letter never reached the moved chat", 17000);
     assert.equal((await agentUsers(destination, job)).filter(each => each.text?.includes(text)).length, 1);
-    if (!binary.typescript && !reverse) {
+    if (!reverse) {
       const left = path.join(source.home, "run/moves/left.json");
       const backup = readJSON(left).find(each => each.id === id);
       assert.ok(fs.existsSync(backup.trash));
@@ -3143,7 +3139,7 @@ test("a computer that predates moves is listed as needing an update and refuses 
 });
 
 test("a computer still starting its move worker asks to try again, not update", {
-  timeout: 35000, skip: boxBinary().typescript && "Rust peer startup announcement",
+  timeout: 35000,
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("starting-move-source");
@@ -3521,17 +3517,6 @@ test("a chat's wake-up folder stays held until its new computer owns it", {
   assert.equal(fs.readFileSync(path.join(folder, "wake.txt"), "utf8"), wake);
   assert.equal(fs.readFileSync(path.join(folder, "directory"), "utf8"), sourceChats);
 
-  if (binary.typescript) {
-    // The TS outbox uses the local agent publication when a stale peer is
-    // recorded on the letter. Wait for the returned conversation to be listed.
-    const published = path.join(here.home, "run/agents.json");
-    await until(() => {
-      try {
-        return readJSON(published).local?.includes(session);
-      } catch { return false; }
-    }, () => "The source did not publish its returned conversation\n"
-      + (fs.existsSync(published) ? fs.readFileSync(published, "utf8") : "(no local publication)") + "\n" + logs(), 35000);
-  }
   const letter = "ltr_returnedOwner", tool = path.join(here.home, "run/replies", letter);
   let mailed = 0;
   t.after(relay.intercept(from, to, packet => {
@@ -4225,7 +4210,7 @@ test("a refused letter becomes one queued note to the conversation that sent it"
   const rows = await prompts();
   assert.equal(rows[0].text, `[Not delivered] ${line}: ${member.name} said "That conversation doesn't take messages."`);
   assert.deepEqual(rows[0].metadata.kuvo.note, { from: "Your other computers", line });
-  if (!boxBinary().typescript) assert.deepEqual(rows[0].metadata.kuvo.sendResult, {
+  assert.deepEqual(rows[0].metadata.kuvo.sendResult, {
     outcome: "failed", target: "that chat", words: "It wasn't delivered.",
   });
   assert.ok(!fs.existsSync(file));
@@ -4359,17 +4344,15 @@ test("an answer left by a tool reaches the new owner once", {
 });
 
 test("a paused queue moves with its messages in order and resumes the first one", {
-  timeout: 65000, skip: (!boxBinary().typescript && process.platform === "win32" && "The native write gate uses a Unix FIFO") || (!fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture"),
+  timeout: 65000, skip: (process.platform === "win32" && "The native write gate uses a Unix FIFO") || (!fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture"),
 }, async t => {
-  const typescript = boxBinary().typescript;
-  const { computer, relay } = await (typescript ? bench(t) : agentBench(t));
+  const { computer, relay } = await agentBench(t);
   const here = await computer("paused-queue-source"), there = await computer("paused-queue-destination");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const session = "ses_pausedQueueMove", directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
-  if (typescript) here.engine.sessions.push(sessionOf({ id: session, title: "Paused queue", directory }));
-  else here.agents.seed(session, { title: "Paused queue", directory });
+  here.agents.seed(session, { title: "Paused queue", directory });
   const first = "msg_pausedQueueFirst", second = "msg_pausedQueueSecond";
   const heading = "The build is green.", next = "Then read the notes.";
   const queue = "kuvo/sessions/" + session + "/queue";
@@ -4395,38 +4378,31 @@ test("a paused queue moves with its messages in order and resumes the first one"
     delayed.push(packet);
     return true;
   }));
-  const entered = Promise.withResolvers(), resumeWrite = Promise.withResolvers();
-  t.after(() => resumeWrite.resolve());
   const draft = {
     id: second, text: next, before: "msg_notPresent",
     files: [{ name: "notes.txt", uri: "data:text/plain;base64,RG9jcyBmaXJzdC4=" }],
   };
   const blocked = path.join(here.home, "run/waiting", second + ".json");
   let writer;
-  if (!typescript) {
-    // Leave a real prompt claim whose queue write failed. The retry checks
-    // that message ID in the engine after admission.
-    fs.mkdirSync(blocked, { recursive: true });
-    const failed = await request(a, "POST", queue + "/add", draft);
-    assert.equal(failed.status, 500, failed.text);
-    assert.deepEqual(failed.json, { message: "This computer couldn’t save the message. Try sending it again." });
-    fs.rmdirSync(blocked);
-    // Hold the real queue file's read after the request has registered its
-    // durable write admission. A pipe reader cannot finish until we supply
-    // the old file's bytes and close our end.
-    const made = spawnSync("mkfifo", [blocked], { encoding: "utf8", timeout: 5000 });
-    assert.equal(made.status, 0, made.stderr);
-    t.after(() => {
-      if (writer !== undefined) { try { fs.closeSync(writer); } catch {} }
-    });
-  } else {
-    const engineRead = `/api/session/${session}/inbox`;
-    here.engine.holdQueueRead = { path: engineRead, entered: entered.resolve, finish: resumeWrite.promise };
-  }
+  // Leave a real prompt claim whose queue write failed. The retry checks
+  // that message ID in the engine after admission.
+  fs.mkdirSync(blocked, { recursive: true });
+  const failed = await request(a, "POST", queue + "/add", draft);
+  assert.equal(failed.status, 500, failed.text);
+  assert.deepEqual(failed.json, { message: "This computer couldn’t save the message. Try sending it again." });
+  fs.rmdirSync(blocked);
+  // Hold the real queue file's read after the request has registered its
+  // durable write admission. A pipe reader cannot finish until we supply
+  // the old file's bytes and close our end.
+  const made = spawnSync("mkfifo", [blocked], { encoding: "utf8", timeout: 5000 });
+  assert.equal(made.status, 0, made.stderr);
+  t.after(() => {
+    if (writer !== undefined) { try { fs.closeSync(writer); } catch {} }
+  });
   let finishedWrite = false;
   const pending = request(a, "POST", queue + "/add", draft)
     .then(response => { finishedWrite = true; return response; });
-  const gate = typescript ? entered.promise : until(() => {
+  const gate = until(() => {
     try {
       writer = fs.openSync(blocked, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
       return true;
@@ -4442,19 +4418,14 @@ test("a paused queue moves with its messages in order and resumes the first one"
   }, "The source did not hold the conversation");
   const late = request(a, "POST", queue + "/add", { id: "msg_queueTooLate", text: "Keep this on the source." });
   // A real admission marker exists while the native file read is outstanding.
-  if (!typescript) {
-    assert.ok(fs.readdirSync(path.join(here.home, "run/move-prompt-writes")).some(name => name.startsWith(createHash("sha256").update(session).digest("hex") + "-")));
-  }
+  assert.ok(fs.readdirSync(path.join(here.home, "run/move-prompt-writes")).some(name => name.startsWith(createHash("sha256").update(session).digest("hex") + "-")));
   assert.equal(finishedWrite, false, "The admitted queue write was not held at its read");
   assert.equal(offeredEarly, false, "The source offered a copy before the admitted write finished");
   released = true;
-  if (typescript) resumeWrite.resolve();
-  else {
-    fs.unlinkSync(blocked);
-    fs.writeSync(writer, JSON.stringify({ id: second, text: next, delivery: "queue" }));
-    fs.closeSync(writer);
-    writer = undefined;
-  }
+  fs.unlinkSync(blocked);
+  fs.writeSync(writer, JSON.stringify({ id: second, text: next, delivery: "queue" }));
+  fs.closeSync(writer);
+  writer = undefined;
   const [kept, rejected] = await Promise.all([pending, late]);
   assert.equal(kept.json?.waits, true, kept.text);
   assert.equal(rejected.status, 409, rejected.text);
@@ -4471,25 +4442,15 @@ test("a paused queue moves with its messages in order and resumes the first one"
   const saved = readJSON(path.join(there.home, "run/waiting", second + ".json"));
   assert.ok(saved.text.includes(path.join(there.home, "attachments")));
   assert.ok(!saved.text.includes(path.join(here.home, "attachments")));
-  if (typescript) {
-    assert.ok(!there.engine.messages.get(session)?.length);
-    there.engine.runAfterPrompt = first;
-  } else {
-    assert.deepEqual(await agentUsers(there, session), []);
-    there.agents.script("[Letter] " + heading, [{ until: "first-resumed" }]);
-  }
+  assert.deepEqual(await agentUsers(there, session), []);
+  there.agents.script("[Letter] " + heading, [{ until: "first-resumed" }]);
   const resumed = await request(b, "POST", queue + "/resume", {});
   assert.equal(resumed.status, 200, resumed.text);
-  if (typescript) {
-    await until(() => there.engine.messages.get(session)?.some(message => message.id === first), "The first held message did not resume");
-    assert.deepEqual(there.engine.messages.get(session).map(message => message.text), ["[Letter] " + heading]);
-  } else {
-    await until(async () => (await agentUsers(there, session)).some(message => message.id === first), "The first held message did not resume");
-    assert.deepEqual((await agentUsers(there, session)).map(message => message.text), ["[Letter] " + heading]);
-  }
+  await until(async () => (await agentUsers(there, session)).some(message => message.id === first), "The first held message did not resume");
+  assert.deepEqual((await agentUsers(there, session)).map(message => message.text), ["[Letter] " + heading]);
   const after = await request(b, "GET", queue);
   assert.deepEqual(after.json?.waiting?.map(item => item.id), [second]);
-  if (!typescript) there.agents.go("first-resumed");
+  there.agents.go("first-resumed");
 });
 
 test("a paused agent inbox moves in delivery order with its file", { timeout: 65000 }, async t => {
@@ -4783,7 +4744,7 @@ test("both residents create and clear the same peer reach files", {
 });
 
 test("a native rollout written after packing is offered again with the new bytes", {
-  timeout: 180000, skip: !fs.existsSync(wireFixture) || (boxBinary().typescript && process.platform === "win32"),
+  timeout: 180000, skip: !fs.existsSync(wireFixture),
 }, async t => {
   const { computer, relay } = await conformanceBench(t, { agents: true });
   const configure = folder => {
@@ -4828,7 +4789,7 @@ test("a native rollout written after packing is offered again with the new bytes
 });
 
 test("a native conversation with the same portable ID on its destination is left on both computers", {
-  timeout: 120000,skip:boxBinary().typescript&&process.platform==="win32",
+  timeout: 120000,
 },async t=>{
   const {computer,relay}=await conformanceBench(t,{agents:true});
   const source=await computer("native-twin-source"),target=await computer("native-twin-target");
@@ -4857,7 +4818,7 @@ test("a native conversation with the same portable ID on its destination is left
 });
 
 test("a bot on a managed Claude account moves to the signed-in personal account with its native conversation", {
-  timeout:180000,skip:boxBinary().typescript&&process.platform==="win32",
+  timeout:180000,
 },async t=>{
   const {computer,relay}=await conformanceBench(t,{agents:true});
   const binary=boxBinary();
@@ -4901,7 +4862,7 @@ test("a bot on a managed Claude account moves to the signed-in personal account 
 });
 
 test("a native bot with a transcript over 100 MB goes whole after its relay disconnects", {
-  timeout:600000,skip:boxBinary().typescript&&process.platform==="win32",
+  timeout:600000,
 },async t=>{
   const {computer,relay}=await conformanceBench(t,{agents:true});
   const binary=boxBinary();
@@ -4953,7 +4914,7 @@ test("a native bot with a transcript over 100 MB goes whole after its relay disc
 });
 
 test("native move backups expire their unshared side directory and memory, keeping another conversation’s files", {
-  timeout:90000,skip:!fs.existsSync(wireFixture)||(boxBinary().typescript&&process.platform==="win32"),
+  timeout:90000,skip:!fs.existsSync(wireFixture),
 },async t=>{
   const {computer,relay}=await conformanceBench(t,{agents:true});
   const binary=boxBinary();
@@ -4993,7 +4954,7 @@ test("native move backups expire their unshared side directory and memory, keepi
   assert.equal(fs.readFileSync(path.join(memory,"MEMORY.md"),"utf8"),"Still shared.\n");
 });
 
-test("the move question names each coding agent's native conversation as retained or starting over", {timeout:90000,skip:boxBinary().typescript&&process.platform==="win32"},async t=>{
+test("the move question names each coding agent's native conversation as retained or starting over", {timeout:90000},async t=>{
   const {computer,relay}=await conformanceBench(t,{agents:true});
   const binary=boxBinary(),configure=folder=>claudeEnvironment(binary,path.join(folder,"box"),isolatedEnv(folder),{turns:true});
   const source=await computer("native-inventory-source",binary,configure),target=await computer("native-inventory-target",binary,configure);
@@ -5006,7 +4967,7 @@ test("the move question names each coding agent's native conversation as retaine
   ];
   // OpenCode's old engine conversation place is gone on Rust; its portable transcript remains,
   // but the native maker starts a new conversation here, like the other non-carried makers.
-  if(!binary.typescript)models.push(["opencode-go","deepseek-v4.1-flash",{startsOver:"OpenCode"}]);
+  models.push(["opencode-go","deepseek-v4.1-flash",{startsOver:"OpenCode"}]);
   for(const [provider,id] of models){
     const session="ses_inventory"+provider.replace(/[^a-z]/g,"");
     seedClaudeSession(source.home,session,{directory,model:id});const header=path.join(source.home,"agents/sessions",session,"session.json");
@@ -5027,7 +4988,7 @@ test("the move question names each coding agent's native conversation as retaine
   }
 });
 for (const change of [{title:"Renamed on the way"},{metadata:{"kuvo.archived":true}}]) test(`a native conversation refuses ${change.title?"rename":"archive"} while its move holds it, then accepts it on the destination`, {
-  timeout: 180000, skip: !fs.existsSync(wireFixture) || (boxBinary().typescript && process.platform === "win32"),
+  timeout: 180000, skip: !fs.existsSync(wireFixture),
 }, async t => {
   const { computer, relay } = await conformanceBench(t, { agents: true });
   const configure = folder => {
@@ -5080,7 +5041,7 @@ for (const change of [{title:"Renamed on the way"},{metadata:{"kuvo.archived":tr
 
 
 for(const quiet of [false,true])test(quiet?"a move keeps Claude's default when its source has not resolved it":"a move keeps Claude's default when the destination account cannot run the concrete model",{
- timeout:120000,skip:boxBinary().typescript&&process.platform==="win32",
+ timeout:120000,
 },async t=>{
  const {computer,relay}=await conformanceBench(t,{agents:true});const binary=boxBinary();
  const sourceCatalog=quiet?[]:undefined;
@@ -5093,8 +5054,8 @@ for(const quiet of [false,true])test(quiet?"a move keeps Claude's default when i
  if(!quiet)seedClaudeSession(source.home,warm,{directory:chats,model:"default"});
  const a=source.start(),b=target.start();const [src,dest]=await Promise.all([a.ready(),b.ready()]);
  const prime=async (listener,model,missing)=>{
-   if(!binary.typescript){const r=await request(listener,"POST",`kuvo/agents/api/session/${warm}/prompt`,{id:"msg_aliasCatalog",text:"Hello."},agentHeaders,45000);assert.equal(r.status,200,r.text);
-     await until(async()=>{const rows=await request(listener,"GET",`kuvo/agents/api/session/${warm}/message?order=asc`,undefined,agentHeaders);return rows.json?.data?.some(row=>row.type==="idle");},"The catalog warm-up did not end.",45000);}
+   const r=await request(listener,"POST",`kuvo/agents/api/session/${warm}/prompt`,{id:"msg_aliasCatalog",text:"Hello."},agentHeaders,45000);assert.equal(r.status,200,r.text);
+   await until(async()=>{const rows=await request(listener,"GET",`kuvo/agents/api/session/${warm}/message?order=asc`,undefined,agentHeaders);return rows.json?.data?.some(row=>row.type==="idle");},"The catalog warm-up did not end.",45000);
    await until(async()=>{const r=await request(listener,"GET","kuvo/models/offered?refresh=1",undefined,agentHeaders,45000);const models=r.json?.models?.filter(row=>row.providerID==="claude-code")??[];return models.some(row=>row.id===model&&!row.provisional)&&(!missing||!models.some(row=>row.id===missing));},"The actual catalog was not ready.",45000);
  };
  await prime(dest,"sonnet","opus");if(!quiet)await prime(src,"opus");
@@ -5110,9 +5071,6 @@ test("queue and wake-up changes reach the owner after a conversation moves", { t
   const source = await computer("old-owner"), destination = await computer("new-owner");
   const { member, save } = seedPeerSetup(source.home, relay.url);
   seedPeerSetup(destination.home, relay.url, 2);
-  if (boxBinary().typescript) {
-    write(path.join(destination.home, "bin", "kuvo-wake"), fs.readFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url)), { mode: 0o755 });
-  }
   const id = "ses_forwardChanges";
   save("run/moves/moved.json", [{ session: id, key: member.key, at: Date.now(), formatVersion: 0 }]);
   const directory = path.join(destination.home, "chats");

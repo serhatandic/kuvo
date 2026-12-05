@@ -380,7 +380,7 @@ fn mcp_catalog_filters_unknown_access_and_mcp_setup_parses_all_readme_formats() 
     let added: Value = serde_json::from_str(&fs::read_to_string(&cfg_file).unwrap()).unwrap();
     assert_eq!(added["mcp"]["servers"]["context7"]["codemode"], false);
 
-    // mcp-setup.test.ts scenarios
+    // A server's setup pasted as its documentation gives it.
     let gh = server_setup(r#"{ "mcpServers": { "github": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"], "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "<YOUR_TOKEN>" } } } }"#).unwrap();
     assert_eq!(gh.name.as_deref(), Some("github"));
     assert_eq!(gh.command, vec!["npx", "-y", "@modelcontextprotocol/server-github"]);

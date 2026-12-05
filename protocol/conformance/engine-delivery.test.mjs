@@ -4,16 +4,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import fs from "node:fs";
 import path from "node:path";
-import { boxBinary, openLine, readJSON, relayAddress, request, until } from "./adapter.mjs";
+import { openLine, readJSON, relayAddress, request, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
 
 const headers = { "x-kuvo-from": "app" };
-const earlierBox = boxBinary().typescript;
 const notSent = "Not sent yet · waiting to reach Owner";
-const saysNotSent = text => earlierBox
-  ? text?.endsWith("isn’t answering · your messages will go when it’s back")
-  : text === notSent;
+const saysNotSent = text => text === notSent;
 const words = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
 /** How many of the agent's prompts had `text`. */
 const heard = (agents, text) => agents.prompts().filter(prompt => prompt.includes(text)).length;
@@ -208,7 +205,7 @@ test("a conversation followed while its computer goes away says so, and stops sa
   const draft = { id: "msg_whileAway", text: "Written while away", message: {} };
   assert.equal((await two.primary("POST", `${route}?computer=${two.key}`, draft, headers)).status, 202);
   const unsent = await said(saysNotSent, "the message said not sent");
-  if (!earlierBox) assert.equal(unsent.items.find(item => item.id === draft.id)?.deliveryLine, notSent);
+  assert.equal(unsent.items.find(item => item.id === draft.id)?.deliveryLine, notSent);
   await two.startOwner();
   await said(text => !text, "its computer back");
 });
@@ -233,7 +230,7 @@ test("taking back a draft waiting for its away computer keeps its recovery copy 
     const snapshot = (await two.primary("GET", `${route}?computer=${two.key}`, undefined, headers)).json;
     return saysNotSent(snapshot?.deliveryLine) && snapshot;
   }, "The waiting draft never said it was not sent yet.", 30000, 200);
-  if (!earlierBox) assert.equal(unsent.items.find(item => item.id === draft.id)?.deliveryLine, notSent);
+  assert.equal(unsent.items.find(item => item.id === draft.id)?.deliveryLine, notSent);
   const editing = `${route}/${draft.id}`;
   const removed = { removed: { id: draft.id, words: draft.quotedText, draft: draft.quotedText, files, receipt: "edit-1" } };
   const takeBack = () => two.primary("DELETE", `${editing}?computer=${two.key}&receipt=edit-1`, undefined, headers);
@@ -344,8 +341,7 @@ test("four messages to an awake computer are taken there within seconds", { time
 // computer restarting is), and that computer is back within seconds, its bot at work: what waits
 // here for it goes as soon as it's heard, not after the try begun while it was out of reach has
 // run out its wait, holding up every message waiting here meanwhile.
-const frozen = boxBinary().typescript && "The TypeScript box is frozen: it, too, waits out a try its computer can't get.";
-test("a message for a computer this one took for away goes as soon as that computer is heard again", { skip: frozen, timeout: 90000 }, async t => {
+test("a message for a computer this one took for away goes as soon as that computer is heard again", { timeout: 90000 }, async t => {
   const session = "ses_seemedAway";
   const two = await pair(t, session, { "Keep working": [words("On it"), { until: "turn-go" }, words("Done")] });
   const send = sender(two, session);
@@ -373,7 +369,7 @@ test("a message for a computer this one took for away goes as soon as that compu
 // A reachable owner may not have sent a fresh copy of its lists yet. Hold all owner-to-sender
 // packets (including replies) after the owner reconnects so only an active delivery retry can
 // get the message to its agent. Release the replies once the delivery itself is proven.
-test("an earlier unreachable answer does not hold a message for a computer now answering", { skip: frozen, timeout: 90000 }, async t => {
+test("an earlier unreachable answer does not hold a message for a computer now answering", { timeout: 90000 }, async t => {
   const session = "ses_staleReach";
   const two = await pair(t, session);
   const send = sender(two, session);
@@ -406,7 +402,7 @@ test("an earlier unreachable answer does not hold a message for a computer now a
 // connectivity while the sender is frozen. Both conversations must receive all their drafts
 // within the same few seconds, even with the old reconnect delay still outstanding.
 test("all waiting messages in every conversation go when their sending computer resumes", {
-  skip: frozen || process.platform === "win32" && "Native Windows has no SIGSTOP/SIGCONT.", timeout: 120000,
+  skip: process.platform === "win32" && "Native Windows has no SIGSTOP/SIGCONT.", timeout: 120000,
 }, async t => {
   const lanes = ["First", "Second"].map(name => ({ name, session: "ses_resume" + name }));
   const steps = Object.fromEntries(lanes.map(({ name }) =>
@@ -469,7 +465,7 @@ test("all waiting messages in every conversation go when their sending computer 
 // The relay's TCP connection can remain open as a computer sleeps. If the box was halfway
 // through a handoff when it stopped, the lane must not wait out the old try after resuming.
 test("resuming interrupts a stale in-flight handoff and sends its whole queue", {
-  skip: frozen || process.platform === "win32" && "Native Windows has no SIGSTOP/SIGCONT.", timeout: 90000,
+  skip: process.platform === "win32" && "Native Windows has no SIGSTOP/SIGCONT.", timeout: 90000,
 }, async t => {
   const session = "ses_resumeInFlight";
   const two = await pair(t, session, { "Keep working": [words("On it"), { until: "turn-go" }, words("Done")] });
@@ -684,7 +680,7 @@ async function heardAfter(Owner) {
 // the change waits for the try's answer, the message arrived, so it's its computer's now, and the
 // listing computer says it isn't waiting here (the app then asks that computer's queue).
 for (const change of ["take back", "edit"]) {
-  test(`${change === "take back" ? "taking back" : "editing"} a message while it's on its way to a computer asleep waits for it, and it's that computer's`, { skip: frozen, timeout: 120000 }, async t => {
+  test(`${change === "take back" ? "taking back" : "editing"} a message while it's on its way to a computer asleep waits for it, and it's that computer's`, { timeout: 120000 }, async t => {
     const { primary, listingHome, owners: { Owner } } = await fleet(t, { Owner: { session: "ses_racingThere" } });
     const ask = changing(primary, Owner, change, "msg_racing");
     Owner.freeze();
@@ -706,7 +702,7 @@ for (const change of ["take back", "edit"]) {
 
 // Its try waited out its answer while that computer slept: the message may be there, and only
 // that computer can say, once it's back. Until then the listing computer says it waits for it.
-test("taking back a message whose try a computer asleep never answered waits for that computer", { skip: frozen, timeout: 120000 }, async t => {
+test("taking back a message whose try a computer asleep never answered waits for that computer", { timeout: 120000 }, async t => {
   const { primary, listingHome, owners: { Owner } } = await fleet(t, { Owner: { session: "ses_racingThere" } });
   const ask = changing(primary, Owner, "take back", "msg_racing");
   Owner.freeze();
@@ -716,20 +712,18 @@ test("taking back a message whose try a computer asleep never answered waits for
     await tryOut(listingHome, "msg_racing");
     // (Its try's wait for an answer is 12 s.)
     await outFor(13500);
-    if (!earlierBox) {
-      const snapshot = await primary("GET", `${Owner.route}?computer=${Owner.key}`, undefined, headers);
-      const unconfirmed = "Waiting for Owner to confirm delivery";
-      assert.equal(snapshot.status, 200, snapshot.text);
-      assert.equal(snapshot.json.deliveryLine, unconfirmed);
-      assert.equal(snapshot.json.items.find(item => item.id === "msg_racing")?.deliveryLine, unconfirmed);
-      // A second message, not tried yet, must not be confused with the one whose answer was lost.
-      await Owner.send("msg_stillHere", "Still waiting here");
-      const mixed = await primary("GET", `${Owner.route}?computer=${Owner.key}`, undefined, headers);
-      assert.equal(mixed.status, 200, mixed.text);
-      assert.equal(mixed.json.deliveryLine, notSent);
-      assert.deepEqual(mixed.json.items.map(item => [item.id, item.deliveryLine]),
-        [["msg_racing", unconfirmed], ["msg_stillHere", notSent]]);
-    }
+    const snapshot = await primary("GET", `${Owner.route}?computer=${Owner.key}`, undefined, headers);
+    const unconfirmed = "Waiting for Owner to confirm delivery";
+    assert.equal(snapshot.status, 200, snapshot.text);
+    assert.equal(snapshot.json.deliveryLine, unconfirmed);
+    assert.equal(snapshot.json.items.find(item => item.id === "msg_racing")?.deliveryLine, unconfirmed);
+    // A second message, not tried yet, must not be confused with the one whose answer was lost.
+    await Owner.send("msg_stillHere", "Still waiting here");
+    const mixed = await primary("GET", `${Owner.route}?computer=${Owner.key}`, undefined, headers);
+    assert.equal(mixed.status, 200, mixed.text);
+    assert.equal(mixed.json.deliveryLine, notSent);
+    assert.deepEqual(mixed.json.items.map(item => [item.id, item.deliveryLine]),
+      [["msg_racing", unconfirmed], ["msg_stillHere", notSent]]);
     first = await ask();
   } finally {
     Owner.wake();
@@ -746,7 +740,7 @@ test("taking back a message whose try a computer asleep never answered waits for
 // got back (the relay says it's gone): the try failed after it went, so the message may be there.
 // An edit isn't made here (the agent has the words first written); it waits for that computer,
 // which settles it once it's back (#5271).
-test("a message whose computer went away after taking it, before it answered, isn't edited here", { skip: frozen, timeout: 120000 }, async t => {
+test("a message whose computer went away after taking it, before it answered, isn't edited here", { timeout: 120000 }, async t => {
   const { primary, listingHome, relay, owners: { Owner } } = await fleet(t, { Owner: { session: "ses_wentAway" } }, { presenceEvents: true });
   const ask = changing(primary, Owner, "edit", "msg_racing");
   const owner = addressOf(Owner.home);
@@ -776,7 +770,7 @@ test("a message whose computer went away after taking it, before it answered, is
 });
 
 test("a draft's pasted parts reach its conversation on another computer, past what it replies to", {
-  skip: earlierBox && "Pasted parts are kept by the Rust box only.", timeout: 90000,
+  timeout: 90000,
 }, async t => {
   const session = "ses_pastedThere";
   const two = await pair(t, session);

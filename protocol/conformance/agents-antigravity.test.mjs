@@ -11,8 +11,6 @@ import { providers, scriptedAcp, standInAcp, seedAgyAuth, seedAcpSession } from 
 
 const provider = providers.agy;
 const oauth = `kuvo/agents/api/integration/${provider}/connect/oauth`;
-const typescript = boxBinary().typescript;
-const skip = typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 const words = (text) => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
 
 const offered = async (listener) => {
@@ -40,7 +38,7 @@ async function withAgy(options, check, prepare = () => {}) {
   }
 }
 
-describe("Antigravity's account", { skip }, () => {
+describe("Antigravity's account", () => {
   test("its account and models come from its home, without starting agy", { timeout: 60000 }, async () => {
     await withAgy({}, async (acp) => {
       const row = await account(acp.listener);
@@ -69,7 +67,7 @@ describe("Antigravity's account", { skip }, () => {
     });
   });
 
-  test("signing in where agy isn't installed says so, with what to do", { timeout: 60000, skip: typescript && "The reference turns the reason into a generic line (Work Queue #992)." }, async () => {
+  test("signing in where agy isn't installed says so, with what to do", { timeout: 60000 }, async () => {
     await withAgy({ names: [], agy: false }, async (acp) => {
       const started = await request(acp.listener, "POST", oauth, { methodID: "oauth-personal" }, headers, 20000);
       assert.ok(started.status >= 400, started.text);
@@ -88,7 +86,7 @@ describe("Antigravity's account", { skip }, () => {
     write(path.join(root, "profile", "antigravity-acp", "acp_token.json"), JSON.stringify({ token: { refresh_token: token } }));
   };
 
-  test("an account signed in before agy, with agy missing, says to install agy, without offering an update", { timeout: 60000, skip: typescript && "The reference still asks to update (Work Queue #992)." }, async () => {
+  test("an account signed in before agy, with agy missing, says to install agy, without offering an update", { timeout: 60000 }, async () => {
     await withAgy({ names: [], agy: false }, async (acp) => {
       const said = (await account(acp.listener)).metadata.message;
       assert.doesNotMatch(said, /update/i);
@@ -96,7 +94,7 @@ describe("Antigravity's account", { skip }, () => {
     }, earlier("fixture-refresh"));
   });
 
-  test("an account signed in before agy, with agy here, is signed in once agy takes that sign-in: no Google page", { timeout: 90000, skip: typescript && "The reference still asks to update (Work Queue #992)." }, async () => {
+  test("an account signed in before agy, with agy here, is signed in once agy takes that sign-in: no Google page", { timeout: 90000 }, async () => {
     await withAgy({ agy: false }, async (acp) => {
       const before = await account(acp.listener);
       assert.doesNotMatch(before.metadata.message, /update/i);
@@ -114,7 +112,7 @@ describe("Antigravity's account", { skip }, () => {
     }, earlier("accepted-legacy"));
   });
 
-  test("an account signed in before agy that agy won't take signs in on Google's page, as any", { timeout: 90000, skip: typescript && "The reference still asks to update (Work Queue #992)." }, async () => {
+  test("an account signed in before agy that agy won't take signs in on Google's page, as any", { timeout: 90000 }, async () => {
     await withAgy({ agy: false }, async (acp) => {
       const started = await request(acp.listener, "POST", oauth, { methodID: "oauth-personal" }, headers, 20000);
       assert.equal(started.status, 200, started.text);
@@ -128,7 +126,7 @@ describe("Antigravity's account", { skip }, () => {
   });
 });
 
-describe("Antigravity's sign-in as it runs", { skip }, () => {
+describe("Antigravity's sign-in as it runs", () => {
   const id = "ses_agy_sign_in";
   const seeded = (acp) => acp.seed(id, provider, { directory: acp.home });
   const goesOn = async (acp, steps) => {
@@ -174,7 +172,7 @@ describe("Antigravity's sign-in as it runs", { skip }, () => {
   });
 });
 
-describe("Antigravity's thinking levels", { skip }, () => {
+describe("Antigravity's thinking levels", () => {
   test("each model's levels, as agy lists them, are offered and kept with its models; the one picked is set once, as the conversation starts", { timeout: 90000 }, async () => {
     const id = "ses_agy_levels";
     await withAgy({}, async (acp) => {
@@ -195,11 +193,10 @@ describe("Antigravity's thinking levels", { skip }, () => {
   });
 });
 
-describe("Antigravity's turns", { skip }, () => {
+describe("Antigravity's turns", () => {
   let acp;
   const pool = { plain: [], ask: [] };
   before(async () => {
-    if (skip) return;
     acp = await scriptedAcp({ names: ["agy"], grok: false });
     for (const [kind, permissions] of [["plain"], ["ask", askFirst]]) {
       for (let index = 1; index <= 6; index++) {
@@ -222,7 +219,7 @@ describe("Antigravity's turns", { skip }, () => {
     return session;
   }
 
-  test("your instructions for every session go with a new conversation's first message", { timeout: 60000, skip: typescript && "The Rust box keeps them." }, async () => {
+  test("your instructions for every session go with a new conversation's first message", { timeout: 60000 }, async () => {
     const remove = yourInstructions(acp.home, "Answer in Turkish, always.");
     try {
       const id = (await begin([words("Done.")])).id;
@@ -271,7 +268,7 @@ describe("Antigravity's turns", { skip }, () => {
   // (#5237: with no turn under way, a file it wrote through Kuvo was written unchecked, so in Ask
   // First a write between turns was never asked. Between turns it goes by the last turn's rules,
   // with no one to ask: what they'd ask about is refused, what they let go goes.)
-  for (const ask of [true, false]) test(`a file it writes through Kuvo between turns goes by the last turn's rules: ${ask ? "Ask First refuses it" : "Approve All writes it"}`, { timeout: 60000, skip: typescript && ask && "The reference writes it unchecked (#5237); the TypeScript box is frozen." }, async () => {
+  for (const ask of [true, false]) test(`a file it writes through Kuvo between turns goes by the last turn's rules: ${ask ? "Ask First refuses it" : "Approve All writes it"}`, { timeout: 60000 }, async () => {
     const gate = `between-write-${ask}`;
     const session = pool[ask ? "ask" : "plain"][0];
     const file = path.join(session.directory, "between.txt");
@@ -293,7 +290,7 @@ describe("Antigravity's turns", { skip }, () => {
 
   // (The same for a file it has Kuvo read between turns: one outside its project was read whatever
   // your rules said, which ask about it even in Approve All. One in its project is still read.)
-  for (const ask of [true, false]) test(`a file it reads through Kuvo between turns goes by the last turn's rules: ${ask ? "Ask First refuses one outside its project" : "Approve All reads one in its project"}`, { timeout: 60000, skip: typescript && ask && "The reference reads it unchecked (#5237); the TypeScript box is frozen." }, async () => {
+  for (const ask of [true, false]) test(`a file it reads through Kuvo between turns goes by the last turn's rules: ${ask ? "Ask First refuses one outside its project" : "Approve All reads one in its project"}`, { timeout: 60000 }, async () => {
     const gate = `between-read-${ask}`;
     const session = pool[ask ? "ask" : "plain"][0];
     // (Beside Kuvo's own folder, not in it: that one's never read, whatever your settings.)
@@ -325,7 +322,7 @@ describe("Antigravity's turns", { skip }, () => {
 });
 
 test("Antigravity's record children and parent finish once through a resident replacement", {timeout:120000}, async t => {
-  const binary=boxBinary();if(binary.typescript){t.skip("The keeper's turn adoption is Rust-to-Rust.");return;}
+  const binary=boxBinary();
   const root=scratch(), home=path.join(root,"box"), relay=await localRelay();
   const parent="ses_agyRecordKept",childNative="fixture-kept-child",route="kuvo/agents/api/session/"+parent;
   let keeper;const residents=[];
@@ -334,7 +331,7 @@ test("Antigravity's record children and parent finish once through a resident re
     const system=process.platform==="win32"?[path.join(base.SystemRoot,"System32"),path.dirname(binary.file)]:["/usr/bin:/bin"];
     const env={...base,KUVO_TEST_PATH_ONLY:"1",KUVO_SANDBOX:"off",KUVO_ACP_ROOT:base.HOME,PATH:[bin,...system].join(path.delimiter)};
     write(path.join(home,"folder-version.json"),'{"version":23}\n');
-    write(path.join(home,boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"),"{}\n");
+    write(path.join(home,"box/kuvo-settings-v1.json"),"{}\n");
     seedAgyAuth(home);seedAcpSession(home,parent,providers.agy);
     const chunk=text=>({update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}});
     write(path.join(base.HOME,"acp-script.json"),JSON.stringify({"Keep a worker":[chunk("Worker starting."),{until:"agy-after-tool"},chunk("Parent continuing."),{until:"agy-finish-parent"},chunk("Parent done.")]}));

@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { boxBinary, firstTold, isolatedEnv, openLine, readJSON, request, until, write } from "./adapter.mjs";
+import { firstTold, isolatedEnv, openLine, readJSON, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
 
@@ -58,7 +58,7 @@ async function queueItems(record, id) {
     line.close();
   }
 }
-/** A conversation's rows ending in a finished turn at `at` (else the reference's agents call its last turn cut short). */
+/** A conversation's rows ending in a finished turn at `at`. */
 const finished = at => [{ type: "user", text: "Earlier.", time: { created: at } }, { type: "idle", outcome: "succeeded", time: { created: at } }];
 /** Its rows from the user, once there are `count`. */
 async function userRows(here, record, id, count) {
@@ -99,11 +99,11 @@ test("send distinguishes your text from a replay", { timeout: 45000 }, async t =
   const saved = written.text.split("\n").find(line => line.endsWith(path.sep + "a.png"));
   assert.equal(fs.readFileSync(saved, "utf8"), "png");
   await until(() => here.agents.prompts().length === 3, "Its messages never all reached the agent.", 20000);
-  assert.deepEqual(here.agents.prompts().map((text, index) => index || boxBinary().typescript ? text.split("\n")[0] : text), [firstTold(body.words), letter.split("\n")[0], letter.split("\n")[0]]);
+  assert.deepEqual(here.agents.prompts().map((text, index) => index ? text.split("\n")[0] : text), [firstTold(body.words), letter.split("\n")[0], letter.split("\n")[0]]);
 });
 
 test("a message's pasted parts are kept with it, of the words it keeps", {
-  skip: boxBinary().typescript && "Pasted parts are kept by the Rust box only.", timeout: 45000,
+  timeout: 45000,
 }, async t => {
   const target = "ses_pasted";
   const { here, record } = await onAgents(t, "engine-pasted", [target]);
@@ -308,7 +308,7 @@ test("session note writers share older lock paths and remove only stale locks", 
   assert.equal(fs.existsSync(live), false);
 });
 
-test("deleted conversations let go of attachments unless a branch still shows them", { timeout: 45000, skip: boxBinary().typescript }, async t => {
+test("deleted conversations let go of attachments unless a branch still shows them", { timeout: 45000 }, async t => {
   const original = "ses_attachmentOwner", branch = "ses_attachmentBranch", other = "ses_attachmentOther";
   const { here } = await onAgents(t, "attachment-retention", [original, other], { start: false });
   const stored = id => path.join(here.home, "attachments", id, "copy", "notes.txt");
@@ -337,7 +337,7 @@ test("deleted conversations let go of attachments unless a branch still shows th
   assert.equal(fs.existsSync(stored(original)), false, "the original's files go when its last reference is deleted");
 });
 
-test("OpenCode's older parts and the saved copy both keep attachments visible", { timeout: 45000, skip: boxBinary().typescript }, async t => {
+test("OpenCode's older parts and the saved copy both keep attachments visible", { timeout: 45000 }, async t => {
   const branch = "ses_overlap", deleted = "ses_deleteTrigger", previous = "ses_previous";
   const { here } = await onAgents(t, "attachment-retention-opencode", [branch, deleted], { start: false });
   const original = path.join(here.home, "attachments", previous, "notes.txt");
@@ -365,7 +365,7 @@ test("OpenCode's older parts and the saved copy both keep attachments visible", 
   assert.equal(fs.existsSync(removed), false);
 });
 
-test("unreadable conversation data keeps attachments until it can be accounted for", { timeout: 45000, skip: boxBinary().typescript }, async t => {
+test("unreadable conversation data keeps attachments until it can be accounted for", { timeout: 45000 }, async t => {
   const owner = "ses_unreadableOwner", heldOwner = "ses_unreadableHeldOwner";
   const { here } = await onAgents(t, "attachment-retention-unreadable", [owner, heldOwner], { start: false });
   const unknown = path.join(here.home, "attachments", "ses_maybeReferenced", "notes.txt");
@@ -457,9 +457,7 @@ async function busyOnAgents(t, name, id, options) {
   return { here, record, box };
 }
 
-// (The reference doesn't mark a held steer in an agent's line, nor name its rows' files.)
-const heldUnmarked = boxBinary().typescript && "The reference neither marks a held steer in a coding agent's line nor names the files on its queue rows.";
-test("a stopped queue shows messages in order and Edit returns carried and retained files", { timeout: 45000, skip: heldUnmarked }, async t => {
+test("a stopped queue shows messages in order and Edit returns carried and retained files", { timeout: 45000 }, async t => {
   const session = "ses_editFiles";
   const { record: resident } = await busyOnAgents(t, "queue-edit-files", session);
   const id = "msg_editFiles";
@@ -513,9 +511,8 @@ test("a stopped queue shows messages in order and Edit returns carried and retai
   }
 });
 
-// (The reference's queue rows name their files only: clients drew pills for their pictures, #5155.)
-const unaddressed = boxBinary().typescript && "The reference's queue rows name their files but don't give their addresses.";
-test("queue rows give the address of each file kept on the computer, so a picture shows as one", { timeout: 45000, skip: unaddressed }, async t => {
+// (Queue rows once named their files only: clients drew pills for their pictures, #5155.)
+test("queue rows give the address of each file kept on the computer, so a picture shows as one", { timeout: 45000 }, async t => {
   const session = "ses_rowFiles";
   const { here, record: resident } = await busyOnAgents(t, "queue-row-files", session);
   const route = `kuvo/sessions/${session}`;
@@ -738,7 +735,7 @@ test("after a failure only your own message to steer opens the queue again", { t
   await until(() => here.agents.prompts().some(text => text.includes("Try with the new model.")), "Your steer never reached the agent.", 20000);
 });
 
-test("Stop holds a steer ahead of the queue until Resume", { timeout: 45000, skip: heldUnmarked }, async t => {
+test("Stop holds a steer ahead of the queue until Resume", { timeout: 45000 }, async t => {
   const session = "ses_stopOrder";
   const { here, record } = await busyOnAgents(t, "stop-inbox-order", session);
   const base = `kuvo/sessions/${session}`;
@@ -781,7 +778,7 @@ test("the global queue line starts with a snapshot and reports holds and resumes
   assert.deepEqual((await frames.next()).value, { queues: {} });
 });
 
-test("a paused queue stays paused when its last message is taken back", { timeout: 45000, skip: heldUnmarked }, async t => {
+test("a paused queue stays paused when its last message is taken back", { timeout: 45000 }, async t => {
   const session = "ses_pausedEmpty";
   const item = "msg_theLast";
   const { here, record } = await busyOnAgents(t, "paused-empty-queue", session);
@@ -874,7 +871,7 @@ test("Stop on an empty queue keeps two later messages waiting and releases them 
   }
 });
 
-test("Steer releases only one held message and starts a saved draft when selected", { timeout: 45000, skip: heldUnmarked }, async t => {
+test("Steer releases only one held message and starts a saved draft when selected", { timeout: 45000 }, async t => {
   const session = "ses_steerHeld";
   const { here } = await onAgents(t, "steer-held-queue", [session], { start: false });
   here.agents.script("Keep busy", [said("Working"), { until: "busy-done" }]);
@@ -1246,12 +1243,12 @@ test("session list cursors carry changes and tombstones, then read whole after a
   assert.equal(newest.full, true);
   assert.deepEqual(Object.keys(newest.sessions).sort(), [gone, kept]);
   const savedList = path.join(here.home, "run", "lists", "sessions.json");
-  // (Once kept whole: the reference keeps it first while its agents' list is pending.)
+  // (Once kept whole.)
   await until(() => {
     try { const book = readJSON(savedList); return !book.pending?.length && book.sessions?.[gone] && book.sessions?.[kept]; } catch { return false; }
   }, "the resident to retain its inventory", 20000, 50);
   const keptBytes = fs.readFileSync(savedList, "utf8");
-  const routeArgs = boxBinary().typescript ? ["box", "route"] : ["route"];
+  const routeArgs = ["route"];
   for (let reads = 0; reads < 2; reads++) {
     const requestPath = `kuvo/sessions/list?since=${encodeURIComponent(newest.at)}`;
     const routed = await here.command(routeArgs, JSON.stringify({ method: "GET", path: requestPath }));
@@ -1295,21 +1292,19 @@ test("session list cursors carry changes and tombstones, then read whole after a
     assert.deepEqual(Object.keys(whole.sessions), [kept]);
     assert.equal(whole.gone, undefined);
   }
-  if (!boxBinary().typescript) {
-    // The current resident keeps changes and tombstones without replacing its
-    // whole rollback seed. Wait for the durable revision, not a wall-clock sleep.
-    const revision = Number(removed.at.split(".").at(-1));
-    const index = path.join(here.home, "run", "lists", "sessions-v1.sqlite");
-    await until(() => {
-      if (readJSON(savedList).seq >= revision) return true;
-      if (!fs.existsSync(index)) return false;
-      const db = new DatabaseSync(index, { readOnly: true });
-      try {
-        return JSON.parse(db.prepare("SELECT facts FROM seed WHERE id=1").get()?.facts ?? "{}").seq >= revision;
-      } finally { db.close(); }
-    }, "the renamed conversation and removal to be kept");
-    assert.equal(fs.readFileSync(savedList, "utf8"), keptBytes, "changing one conversation must not replace every conversation's saved list");
-  }
+  // The current resident keeps changes and tombstones without replacing its
+  // whole rollback seed. Wait for the durable revision, not a wall-clock sleep.
+  const revision = Number(removed.at.split(".").at(-1));
+  const index = path.join(here.home, "run", "lists", "sessions-v1.sqlite");
+  await until(() => {
+    if (readJSON(savedList).seq >= revision) return true;
+    if (!fs.existsSync(index)) return false;
+    const db = new DatabaseSync(index, { readOnly: true });
+    try {
+      return JSON.parse(db.prepare("SELECT facts FROM seed WHERE id=1").get()?.facts ?? "{}").seq >= revision;
+    } finally { db.close(); }
+  }, "the renamed conversation and removal to be kept");
+  assert.equal(fs.readFileSync(savedList, "utf8"), keptBytes, "changing one conversation must not replace every conversation's saved list");
   await first.stop();
   record = await here.start().ready();
   const added = await request(record, "POST", "kuvo/sessions", { title: "Since restart", folder: here.home, model: { providerID: "grok-cli", id: "acp-test" } }, desktop);
@@ -1354,8 +1349,8 @@ test("a project file change refiles the saved inventory", { timeout: 45000 }, as
   const before = await until(async () => {
     const reply = await request(record, "GET", "kuvo/sessions/list", undefined, desktop);
     const found = reply.json?.sessions?.[session];
-    // (A folder no project holds is a chat's until one does; the frozen reference made it a project of its own.)
-    const unheld = boxBinary().typescript ? found?.project === tree : found?.kind === "chat" && found.project === undefined;
+    // (A folder no project holds is a chat's until one does.)
+    const unheld = found?.kind === "chat" && found.project === undefined;
     return unheld && reply.json;
   }, "the initial project filing", 20000, 100);
   write(projects + ".next", list([tree]));
@@ -1496,7 +1491,7 @@ test("a stopped queue replays its send and protects an undone message from an ol
   assert.deepEqual(here.agents.prompts(), []);
 });
 
-test("Undo restores a message between its neighbors in the agent's line when the queue is paused", { timeout: 60000, skip: heldUnmarked }, async t => {
+test("Undo restores a message between its neighbors in the agent's line when the queue is paused", { timeout: 60000 }, async t => {
   const session = "ses_undoOrder";
   const { here, record } = await busyOnAgents(t, "queue-undo-order", session);
   const route = `kuvo/sessions/${session}/queue`;
@@ -1517,7 +1512,7 @@ test("Undo restores a message between its neighbors in the agent's line when the
   assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy"), "msg_a", "msg_b", "msg_c"]);
 });
 
-test("Undo keeps a held draft first with its full text, author and display words", { timeout: 60000, skip: heldUnmarked }, async t => {
+test("Undo keeps a held draft first with its full text, author and display words", { timeout: 60000 }, async t => {
   const session = "ses_undoFirstHeld";
   const { here, record } = await busyOnAgents(t, "undo-first-held", session);
   const id = "msg_mine";
@@ -1573,7 +1568,7 @@ test("assistant tool steps carry the same words on message pages", { timeout: 45
   const cases = fixture.cases.filter(entry => entry.message.type === "assistant" && settled(entry)).map((entry, index) => {
     const id = `msg_words${index}`;
     // (The native box types every finished Kuvo send; one saved without a result reads as sent.)
-    const sent = step => !boxBinary().typescript && ["kuvo_send_message", "kuvo-browser_send_message"].includes(step.name) && step.state?.status === "completed"
+    const sent = step => ["kuvo_send_message", "kuvo-browser_send_message"].includes(step.name) && step.state?.status === "completed"
       ? { ...step, sendResult: { outcome: "sent", target: step.state.input.to, words: "Sent." } } : step;
     return { ...entry, message: { ...entry.message, id }, read: { ...entry.read, id, ...(entry.read.content && { content: entry.read.content.map(sent) }) } };
   });
@@ -1586,14 +1581,12 @@ test("assistant tool steps carry the same words on message pages", { timeout: 45
     ["Read Mira’s conversation", "Reading Mira’s conversation"],
     ["Added “Fix the sign-in” to the Work Queue", "Adding “Fix the sign-in” to the Work Queue"],
     ["Ran a command with vault values", "Running a command with vault values"],
-    boxBinary().typescript ? ["Asked to run a command outside the sandbox", "Asking to run a command outside the sandbox"] : ["Asked to run a command", "Asking to run a command"],
+    ["Asked to run a command", "Asking to run a command"],
     ["Jira and Confluence · List issues", "Jira and Confluence · List issues"],
   ];
-  if (!boxBinary().typescript) {
-    const stop = { ...call("functions.TaskStop", {}), state: { status: "completed", input: {}, metadata: { task_type: "local_agent" } } };
-    extra.push(stop);
-    expected.push(["Stopped a subagent", "Stopping a subagent"]);
-  }
+  const stop = { ...call("functions.TaskStop", {}), state: { status: "completed", input: {}, metadata: { task_type: "local_agent" } } };
+  extra.push(stop);
+  expected.push(["Stopped a subagent", "Stopping a subagent"]);
   cases.push({ name: "tool catalogs and the longest configured prefix", message: { type: "assistant", id: "msg_extra", content: extra },
     read: { type: "assistant", id: "msg_extra", content: extra.map((step, index) => ({ ...step, title: expected[index][0], doing: expected[index][1] })) } });
   const failures = [
@@ -1646,10 +1639,7 @@ test("a conversation's summary is titled on its message page", { timeout: 45000 
 
 // (A released 0.7 Mac's raw prompt with inline attachments is agents-opencode's: on the pinned
 // OpenCode, the one server both boxes pass it on to.)
-// (The reference keeps the moves' and transcripts' files only for its engine's conversations: a send
-// to a coding agent's expires them too, and its engine's went with the engine place.)
-const expiresAll = boxBinary().typescript && "The reference's send to a coding agent expires moves' and transcripts' files too.";
-test("attachment expiry leaves fresh files and files retained for moves and transcripts", { timeout: 45000, skip: expiresAll }, async t => {
+test("attachment expiry leaves fresh files and files retained for moves and transcripts", { timeout: 45000 }, async t => {
   const session = "ses_now";
   const { here } = await onAgents(t, "agent-attachment-expiry", [session, "ses_old", "ses_move", "ses_transcript"], { start: false });
   const attachments = path.join(here.home, "attachments");
@@ -1672,8 +1662,7 @@ test("attachment expiry leaves fresh files and files retained for moves and tran
 });
 
 for (const takes of [true, false]) {
-  const keepsPaths = takes && boxBinary().typescript && "The reference keeps every picture sent to a coding agent as a file on disk.";
-  test(`a picture goes to an agent that ${takes ? "takes pictures as a picture" : "doesn't take them as its path"}`, { timeout: 45000, skip: keepsPaths }, async t => {
+  test(`a picture goes to an agent that ${takes ? "takes pictures as a picture" : "doesn't take them as its path"}`, { timeout: 45000 }, async t => {
     const session = "ses_picture";
     const { here } = await onAgents(t, "agent-pictures", [session], { start: false });
     if (takes) here.agents.can({ promptCapabilities: { image: true } });
@@ -1700,9 +1689,8 @@ for (const takes of [true, false]) {
   });
 }
 
-// (The reference keeps a picture as a path for an agent that didn't say it takes pictures; the Rust box hands it over.)
-const picturesAsPaths = boxBinary().typescript && "The reference keeps a picture sent to a coding agent as a file on disk rather than handing it over.";
-test("a send keeps what the user wrote and the parts that went with it", { timeout: 60000, skip: picturesAsPaths }, async t => {
+// (A picture goes to an agent as one, even one that didn't say it takes pictures.)
+test("a send keeps what the user wrote and the parts that went with it", { timeout: 60000 }, async t => {
   const id = "ses_sendParts";
   const others = [...new Set(vectors.compose.map(row => row.excluding).filter(Boolean))];
   const { here, record } = await onAgents(t, "engine-parts", [id, ...others]);
@@ -1747,11 +1735,9 @@ test("a send keeps what the user wrote and the parts that went with it", { timeo
 
 test("the line shows a reordered queue and its selected message goes first without cutting off work", { timeout: 60000 }, async t => {
   const id = "ses_reorder";
-  // The frozen reference used cancellation. The Rust resident waits for this
-  // prompt to end naturally before passing the selected message to Grok.
-  const reference = boxBinary().typescript;
+  // The resident waits for this prompt to end naturally before passing the selected message to Grok.
   const { here } = await onAgents(t, "engine-reorder", [[id, { title: "Reorder" }]], { start: false });
-  here.agents.script("Keep busy", [said("Working"), reference ? "hang" : { until: "busy-done" }, said("Finished naturally")]);
+  here.agents.script("Keep busy", [said("Working"), { until: "busy-done" }, said("Finished naturally")]);
   const record = await here.start().ready();
   assert.equal((await request(record, "POST", `kuvo/sessions/${id}/send`, { id: "msg_keepBusy", words: "Keep busy", delivery: "steer" }, desktop)).status, 200);
   await until(() => here.agents.prompts().length === 1, "Its turn never started.", 20000);
@@ -1781,13 +1767,11 @@ test("the line shows a reordered queue and its selected message goes first witho
     assert.equal(now.status, 200, now.text);
     assert.equal(now.json.paused, false);
     assert.deepEqual(now.json.waiting.map(row => [row.id, row.from, row.text]), [[letter.id, "Ada", letter.words]]);
-    if (!reference) {
-      assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy")]);
-      assert.equal(here.agents.sent("session/cancel").length, 0);
-      here.agents.go("busy-done");
-    }
+    assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy")]);
+    assert.equal(here.agents.sent("session/cancel").length, 0);
+    here.agents.go("busy-done");
     await until(() => here.agents.prompts().includes("msg_C"), "Send Now never reached the agent.", 20000);
-    assert.equal(here.agents.sent("session/cancel").length, reference ? 1 : 0);
+    assert.equal(here.agents.sent("session/cancel").length, 0);
     assert.equal(here.agents.prompts()[1], "msg_C");
     assert.equal((await call("POST", at + "/queue/msg_missing/now")).status, 404);
   } finally {
@@ -1811,7 +1795,7 @@ test("a removal requested before a send reaches a busy conversation holds that m
   assert.deepEqual(here.agents.sent("session/cancel"), []);
 });
 
-test("opening a conversation reads it where it lives, a coding agent's", { timeout: 60000, skip: boxBinary().typescript ? "The reference has no route that reads one conversation; its clients posted the engine's view themselves (#983)." : undefined }, async t => {
+test("opening a conversation reads it where it lives, a coding agent's", { timeout: 60000 }, async t => {
   // (Every conversation here is a coding agent's: there's no engine to read one on.)
   const agent = "ses_agentRead";
   const { here } = await onAgents(t, "engine-session-read", [agent], { start: false });
@@ -1845,7 +1829,7 @@ test("seeing a bot whose conversation is a coding agent's reads that conversatio
   await until(async () => (await facts())?.unread === undefined, "its conversation to be read", 20000, 100);
 });
 
-test("a bot’s own wake-up turn with nothing for you is read for you as it ends", { timeout: 60000, skip: boxBinary().typescript ? "The reference leaves a bot’s own wake-up turns unread, its bot Done (#983)." : undefined }, async t => {
+test("a bot’s own wake-up turn with nothing for you is read for you as it ends", { timeout: 60000 }, async t => {
   // (On the coding agents: the bot's conversation is one of theirs, its turn begun by a wake-up.)
   const bot = "bot_waker", own = "ses_waker";
   const { here } = await onAgents(t, "engine-bot-wake-read", [], { start: false });
@@ -1869,7 +1853,7 @@ test("a bot’s own wake-up turn with nothing for you is read for you as it ends
 });
 
 test("a starter's letter after a usage reset starts work and the list is no longer blocked", {
-  timeout: 60000, skip: boxBinary().typescript && "The reference does not release this expired stop.",
+  timeout: 60000,
 }, async t => {
   const session = "ses_resetLetter", starter = "ses_resetStarter";
   const { here, record } = await onAgents(t, "queue-reset-letter", [
@@ -1904,7 +1888,7 @@ test("a starter's letter after a usage reset starts work and the list is no long
 });
 
 test("durability: a committed queue revision wins over an interrupted compatibility copy", {
-  skip: boxBinary().typescript, timeout: 45000,
+  timeout: 45000,
 }, async t => {
   const session = "ses_queueRevision";
   const id = "msg_queueRevision";
@@ -1926,7 +1910,7 @@ test("durability: a committed queue revision wins over an interrupted compatibil
 });
 
 test("durability: an uncertain native handoff is shown and only an explicit Send Now retries it", {
-  skip: boxBinary().typescript, timeout: 45000,
+  timeout: 45000,
 }, async t => {
   const session = "ses_uncertainSteer";
   const id = "msg_uncertainSteer";
@@ -1948,7 +1932,7 @@ test("durability: an uncertain native handoff is shown and only an explicit Send
 });
 
 test("durability: a saved Send Now intent is taken after restart without another request", {
-  skip: boxBinary().typescript, timeout: 45000,
+  timeout: 45000,
 }, async t => {
   const session = "ses_savedNow";
   const id = "msg_savedNow";
@@ -1962,7 +1946,7 @@ test("durability: a saved Send Now intent is taken after restart without another
 });
 
 test("durability: the committed hold wins over the agent's stale selection marker after restart", {
-  skip: boxBinary().typescript, timeout: 45000,
+  timeout: 45000,
 }, async t => {
   const session = "ses_committedHold";
   const id = "msg_committedHold";
@@ -1984,7 +1968,7 @@ test("durability: the committed hold wins over the agent's stale selection marke
 });
 
 test("durability: a Send Now staged in the transcript but not handed to its adapter goes after restart", {
-  skip: boxBinary().typescript, timeout: 45000,
+  timeout: 45000,
 }, async t => {
   const session = "ses_stagedSend";
   const id = "msg_stagedSend";
@@ -2001,7 +1985,7 @@ test("durability: a Send Now staged in the transcript but not handed to its adap
 });
 
 test("durability: when a native steer already appears in the transcript its uncertain line retires", {
-  skip: boxBinary().typescript, timeout: 45000,
+  timeout: 45000,
 }, async t => {
   const session = "ses_settledSteer";
   const id = "msg_settledSteer";

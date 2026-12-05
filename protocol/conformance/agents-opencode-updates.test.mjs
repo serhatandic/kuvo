@@ -1,6 +1,5 @@
 // An OpenCode turn through a box update: the box being replaced leaves OpenCode's server running,
-// and the next one takes the turn up on it, its words and its asks, as the app shows it. Rust to
-// Rust only: the reference runs OpenCode as its engine, whose turns its own updates carry.
+// and the next one takes the turn up on it, its words and its asks, as the app shows it.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -26,10 +25,6 @@ for (const mode of ["tool", "ask", "older"]) test({
   older: "an OpenCode turn on an earlier box's other OpenCode finishes there, and the next turn has this box's",
 }[mode], { skip: skip || (mode === "older" && !other && "Supply the other archived OpenCode release."), timeout: 120000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript) {
-    t.skip("A Rust-to-Rust release switch uses the Rust resident.");
-    return;
-  }
   const asking = mode === "ask", older = mode === "older";
   const root = fs.realpathSync(scratch());
   const home = path.join(root, "box");
@@ -50,7 +45,7 @@ for (const mode of ["tool", "ask", "older"]) test({
       : [pinned, pinned];
     if (older) assert.notEqual(version(initial), version(updated), "Provide different OpenCode archives for the upgrade rehearsal.");
     const program = installOpenCode(root, home, initial, { copy: older });
-    write(openCodeConfig(root, home, false), JSON.stringify(standInSettings(model.url)));
+    write(openCodeConfig(root), JSON.stringify(standInSettings(model.url)));
     write(path.join(home, "box", "opencode.json"), "{}\n");
     write(path.join(home, "box", "approval.json"), '{"fullAccess":true,"last":"askFirst","since":10}');
     // (Asked about first, or run at once with full access and long enough that the box is

@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { boxBinary, until, write } from "./adapter.mjs";
+import { until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { feedOf, first, rest, whole, wordsGrow } from "./agent-feed.mjs";
 import { result, scriptedClaude, streams, toolResult } from "./claude.mjs";
@@ -18,7 +18,6 @@ import { providers, scriptedAcp } from "./acp.mjs";
 import { scriptedCodex } from "./codex.mjs";
 import { scriptedCursor } from "./cursor.mjs";
 
-const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 /** Prompts `text` on `fixture`'s conversation `id` and checks the words grow, with the feed open first. */
 async function promptAndWatch(fixture, id, text, gate) {
   const feed = await feedOf(fixture.listener, id);
@@ -54,11 +53,10 @@ async function promptAndRun(fixture, id, text, gate) {
   }
 }
 
-describe("Codex's reply on the feed", { skip }, () => {
+describe("Codex's reply on the feed", () => {
   let codex;
   const item = (method, value) => [method, { item: value }];
   before(async () => {
-    if (skip) return;
     codex = await scriptedCodex();
     for (const id of ["ses_stream_words", "ses_stream_tools", "ses_stream_output"]) codex.seed(id);
     await codex.start();
@@ -132,11 +130,10 @@ describe("Codex's reply on the feed", { skip }, () => {
   });
 });
 
-describe("Claude Code's reply on the feed", { skip }, () => {
+describe("Claude Code's reply on the feed", () => {
   let claude;
   const folder = (id) => path.join(claude.home, "projects", id);
   before(async () => {
-    if (skip) return;
     claude = await scriptedClaude();
     for (const id of ["ses_stream_claude_words", "ses_stream_claude_summary"]) {
       write(path.join(folder(id), ".keep"), "");
@@ -181,11 +178,10 @@ describe("Claude Code's reply on the feed", { skip }, () => {
   });
 });
 
-describe("Grok's and Antigravity's replies on the feed", { skip }, () => {
+describe("Grok's and Antigravity's replies on the feed", () => {
   let acp;
   const words = (text) => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
   before(async () => {
-    if (skip) return;
     acp = await scriptedAcp({ names: ["grok", "agy"] });
     for (const [id, provider] of [["ses_stream_grok", providers.grok], ["ses_stream_agy", providers.agy], ["ses_output_grok", providers.grok], ["ses_output_agy", providers.agy]]) {
       const directory = path.join(acp.home, "projects", id);
@@ -219,12 +215,11 @@ describe("Grok's and Antigravity's replies on the feed", { skip }, () => {
   }
 });
 
-describe("Cursor's reply on the feed", { skip }, () => {
+describe("Cursor's reply on the feed", () => {
   let cursor;
   const id = "ses_stream_cursor";
   const running = "ses_output_cursor";
   before(async () => {
-    if (skip) return;
     cursor = await scriptedCursor({ signedIn: true });
     for (const each of [id, running]) {
       const directory = path.join(cursor.home, "projects", each);
@@ -264,7 +259,7 @@ describe("Cursor's reply on the feed", { skip }, () => {
 // Two computers joined as a real setup: the conversation on Owner, its agent there; the app on
 // Listing follows it as it does one on another computer (`kuvo/peer-session/<owner>/<id>/events`,
 // on Listing's line) and sends to it through Listing's box.
-test("a conversation on another of your computers streams its words to the app on this one, as they're written", { skip, timeout: 120000 }, async (t) => {
+test("a conversation on another of your computers streams its words to the app on this one, as they're written", { timeout: 120000 }, async (t) => {
   const session = "ses_streamElsewhere";
   const { computer, leases } = await bench(t, { agents: true });
   const listing = await computer("Listing");

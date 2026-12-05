@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, readJSON, until } from "./adapter.mjs";
+import { readJSON, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 
@@ -11,7 +11,7 @@ const fromMac = { "x-kuvo-from": "mac" };
 const CHANGED = "The main computer changed. Refresh your setup and try again.";
 
 test("the handover sheet reads plain words, never a raw error, when the main computer can't change", {
-  timeout: 120000, skip: boxBinary().typescript && "The reference words these through its forwarding; these are the Rust box's own.",
+  timeout: 120000,
 }, async t => {
   const { computer, leases, relay } = await bench(t);
   const studio = await computer("Studio");
@@ -76,7 +76,7 @@ test("a handover or welcome with a body that doesn't say what it needs is refuse
 });
 
 test("a member cannot ask to change the main computer without the relay", {
-  timeout: 30000, skip: boxBinary().typescript && "Rust handover uses live authority mail.",
+  timeout: 30000,
 }, async t => {
   const { computer, relay } = await bench(t);
   const lab = await computer("Lab");
@@ -89,7 +89,7 @@ test("a member cannot ask to change the main computer without the relay", {
 });
 
 test("a chosen computer confirming with a changed signing key is refused at once", {
-  timeout: 30000, skip: boxBinary().typescript && "Rust authority mail checks the confirmation.",
+  timeout: 30000,
 }, async t => {
   const { computer, relay, leases } = await bench(t);
   const studio = await computer("Studio");

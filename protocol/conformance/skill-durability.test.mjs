@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, request, until, write } from "./adapter.mjs";
+import { request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
-const opts = { timeout: 45000, skip: boxBinary().typescript && "The frozen reference has no skill move recovery." };
+const opts = { timeout: 45000 };
 const app = {"x-kuvo-from": "app"};
 
 test("a restart settles a managed skill swap and a previously published archive copy", opts, async t => {

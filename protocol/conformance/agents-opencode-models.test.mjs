@@ -1,23 +1,20 @@
 // What the app shows of OpenCode's models (the picker, a conversation's readiness, Settings'
-// keys and Refresh Models), on the pinned OpenCode with labelled stand-in providers. The reference
-// reads them from its engine; the Rust box from the OpenCode agent, without starting OpenCode
-// just to list them (its first start fills the list). These cases assert only what the app reads.
+// keys and Refresh Models), on the pinned OpenCode with labelled stand-in providers. The box reads
+// them from the OpenCode agent, without starting OpenCode just to list them (its first start fills
+// the list). These cases assert only what the app reads.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
-import net from "node:net";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { stopFixtureHolders } from "./claude.mjs";
-import { boxBinary, isolatedEnv, launch, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
-import { installOpenCode, openCodeEnv, openCodeConfig, openCodeProgram, STAND_IN, standInModel, standInSettings, opencodePid, opencodeExitDump, keptOpenCode, assertOpenCodeStopped } from "./opencode-model.mjs";
+import { boxBinary, isolatedEnv, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { installOpenCode, openCodeEnv, openCodeConfig, STAND_IN, standInModel, standInSettings, opencodePid, opencodeExitDump, keptOpenCode, assertOpenCodeStopped } from "./opencode-model.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
-const version = "2.2.6";
 const headers = { "x-kuvo-from": "app" };
 const binary = boxBinary();
-const skip = (!pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode (used in place).")
-  || (binary.typescript && process.platform === "win32" && "The reference runs on Unix.");
+const skip = !pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode (used in place).";
 
 /** OpenCode's settings: the stand-in, a zero-priced provider, one named only by its id, and a signed-out default. */
 function settingsFor(url) {
@@ -32,25 +29,11 @@ function settingsFor(url) {
 }
 
 describe("OpenCode's models", { skip }, () => {
-  let root, home, work, other, model, relay, box, listener, worker, env, providerName;
+  let root, home, work, other, model, relay, box, listener, env, providerName;
 
-  /** The box (and, for the reference, its engine) on `home`. */
+  /** The box on `home`. */
   async function serve(final = false) {
-    const program = openCodeProgram(root, home, binary.typescript);
-    if (binary.typescript) {
-      const reserve = net.createServer();
-      await new Promise(resolve => reserve.listen(0, "127.0.0.1", resolve));
-      const port = reserve.address().port;
-      await new Promise(resolve => reserve.close(resolve));
-      const password = "scratch-engine";
-      const dirs = Object.fromEntries(["data", "config", "state", "cache"].map(sub => [`XDG_${sub.toUpperCase()}_HOME`, path.join(home, sub)]));
-      for (const folder of [...Object.values(dirs), path.join(home, "workspace")]) fs.mkdirSync(folder, { recursive: true });
-      worker = launch(program, ["serve", "--port", String(port), "--hostname", "127.0.0.1"],
-        { ...env, ...dirs, OPENCODE_PASSWORD: password, OPENCODE_SERVER_PASSWORD: password }, path.join(home, "workspace"));
-      await until(async () => (await request({ port, password }, "GET", "api/session?limit=1").catch(() => null))?.status === 200, "The reference's engine", 30000);
-      write(path.join(home, "run", "engine.json"), JSON.stringify({ port, password, pid: worker.child.pid, version }));
-    }
-    box = final && process.platform === "win32" && !binary.typescript
+    box = final && process.platform === "win32"
       ? await keptOpenCode({ binary, home, env, relay })
       : startBox({ binary, home, env, relay });
     listener = await box.ready();
@@ -59,9 +42,6 @@ describe("OpenCode's models", { skip }, () => {
   async function stop() {
     await box?.stop();
     await stopFixtureHolders(home);
-    await worker?.stop?.();
-    worker = null;
-    fs.rmSync(path.join(home, "run", "engine.json"), { force: true });
   }
 
   before(async () => {
@@ -72,16 +52,16 @@ describe("OpenCode's models", { skip }, () => {
     privateHome(home);
     for (const folder of [work, other]) fs.mkdirSync(folder, { recursive: true });
     write(path.join(home, "folder-version.json"), '{"version":23}\n');
-    const program = installOpenCode(root, home, pinned, { legacy: binary.typescript });
+    const program = installOpenCode(root, home, pinned);
     model = await standInModel([]);
-    write(openCodeConfig(root, home, binary.typescript), JSON.stringify(settingsFor(model.url)));
+    write(openCodeConfig(root), JSON.stringify(settingsFor(model.url)));
     write(path.join(home, "box", "opencode.json"), "{}\n");
     // A project with a provider of its own.
     write(path.join(home, "box", "projects.json"), JSON.stringify({ projects: [{ directory: work, name: "Work" }] }));
     write(path.join(work, "opencode.json"), JSON.stringify({ provider: { workshop: {
       npm: "@ai-sdk/openai-compatible", name: "Workshop", options: { baseURL: model.url, apiKey: "stand-in" }, models: { bench: { name: "Bench" } },
     } } }));
-    env = { ...openCodeEnv(root, isolatedEnv(root), binary.typescript), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
+    env = { ...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
     // v2.4.4's provider/opencode.ts no longer overrides the catalogue's
     // OpenCode name with the former OpenCode Console integration name.
     const nativeVersion = execFileSync(program, ["--version"], { env, cwd: root, encoding: "utf8" }).trim();
@@ -97,14 +77,14 @@ describe("OpenCode's models", { skip }, () => {
   });
 
   after(async () => {
-    const pid = home && !binary.typescript ? opencodePid(home) : undefined;
+    const pid = home ? opencodePid(home) : undefined;
     if (home) await stop();
     const exits = root ? opencodeExitDump(root, pid) : "";
     await relay?.close();
     await model?.close();
     if (process.platform === "win32" && exits) {
       console.log(exits);
-      if (!binary.typescript) assertOpenCodeStopped(exits);
+      assertOpenCodeStopped(exits);
     }
     if (root) {
       try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
@@ -148,7 +128,7 @@ describe("OpenCode's models", { skip }, () => {
     assert.deepEqual((await offered("?provider=gateway&model=effort&variant=high")).starting, { providerID: "gateway", id: "effort", variant: "high" });
   });
 
-  test("the default thinking level is reported for OpenCode without selecting it", { timeout: 60000, skip: binary.typescript }, async () => {
+  test("the default thinking level is reported for OpenCode without selecting it", { timeout: 60000 }, async () => {
     const state = await readiness({ providerID: "gateway", id: "effort" }, true);
     assert.equal(state.model.variant, undefined);
     assert.equal(state.effectiveEffort, "default");
@@ -169,23 +149,23 @@ describe("OpenCode's models", { skip }, () => {
 
   test("a conversation's model says what it needs: a key, with a plan's hint, or a sign-in", { timeout: 90000 }, async () => {
     assert.deepEqual(await readiness({ providerID: "openai", id: "gpt-5.5" }), {
-      model: { providerID: "openai", id: "gpt-5.5" }, runs: false, missing: "key", ...(!binary.typescript && { provider: "codex" }), account: { id: "openai", name: "OpenAI" },
+      model: { providerID: "openai", id: "gpt-5.5" }, runs: false, missing: "key", provider: "codex", account: { id: "openai", name: "OpenAI" },
       plan: { name: "ChatGPT", agent: "Codex", provider: "codex-cli" },
       refusal: "gpt-5.5 needs an OpenAI key: add one, or choose another model (with a ChatGPT plan, one under Codex).",
       action: { do: "addKey", label: "Add Key", help: "Add an OpenAI key (with a ChatGPT plan, choose a model under Codex instead)" },
     });
     assert.deepEqual(await readiness({ providerID: "anthropic", id: "claude-opus-4-5" }), {
-      model: { providerID: "anthropic", id: "claude-opus-4-5" }, runs: false, missing: "key", ...(!binary.typescript && { provider: "claude" }), account: { id: "anthropic", name: "Anthropic" },
+      model: { providerID: "anthropic", id: "claude-opus-4-5" }, runs: false, missing: "key", provider: "claude", account: { id: "anthropic", name: "Anthropic" },
       refusal: "claude-opus-4-5 needs an Anthropic key: add one, or choose another model.",
       action: { do: "addKey", label: "Add Key", help: "Add an Anthropic key" },
     });
     assert.deepEqual(await readiness({ providerID: "github-copilot", id: "gpt-5.5" }), {
-      model: { providerID: "github-copilot", id: "gpt-5.5" }, runs: false, missing: "signIn", ...(!binary.typescript && { provider: "copilot" }), account: { id: "github-copilot", name: "GitHub Copilot" },
+      model: { providerID: "github-copilot", id: "gpt-5.5" }, runs: false, missing: "signIn", provider: "copilot", account: { id: "github-copilot", name: "GitHub Copilot" },
       refusal: "gpt-5.5 needs a sign-in to GitHub Copilot: sign in, or choose another model.",
       action: { do: "signIn", label: "Sign In", help: "Sign in to GitHub Copilot" },
     });
     assert.deepEqual(await readiness({ providerID: "opencode", id: "claude-opus-4-5" }), {
-      model: { providerID: "opencode", id: "claude-opus-4-5" }, runs: false, missing: "signIn", ...(!binary.typescript && { provider: "opencode" }), account: { id: "opencode", name: providerName },
+      model: { providerID: "opencode", id: "claude-opus-4-5" }, runs: false, missing: "signIn", provider: "opencode", account: { id: "opencode", name: providerName },
       refusal: `claude-opus-4-5 needs a sign-in to ${providerName}: sign in, or choose another model.`,
       action: { do: "signIn", label: "Sign In", help: `Sign in to ${providerName}` },
     });
@@ -197,7 +177,7 @@ describe("OpenCode's models", { skip }, () => {
       refusal: "gone-now is no longer among gateway’s models: choose another model.", choose: true,
       action: { do: "choose", label: "Choose a Model", help: "Choose another model" },
     });
-    assert.deepEqual(await readiness({ providerID: "freebie", id: "zero" }), { model: { providerID: "freebie", id: "zero" }, name: "Zero", runs: true, ...(!binary.typescript && { effectiveEffort: "default" }) });
+    assert.deepEqual(await readiness({ providerID: "freebie", id: "zero" }), { model: { providerID: "freebie", id: "zero" }, name: "Zero", runs: true, effectiveEffort: "default" });
   });
 
   test("Refresh Models lists what it can refresh and says why it can't refresh the rest", { timeout: 60000 }, async () => {
@@ -271,7 +251,7 @@ describe("OpenCode's models", { skip }, () => {
     await stop();
     const settings = settingsFor(model.url);
     settings.provider.freebie.models = { later: { name: "Later" } };
-    write(openCodeConfig(root, home, binary.typescript), JSON.stringify(settings));
+    write(openCodeConfig(root), JSON.stringify(settings));
     await serve(true);
     // (Its list is read again once OpenCode next runs, as for a turn here: nothing starts it for a
     // list it keeps.)

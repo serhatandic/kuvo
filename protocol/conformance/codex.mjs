@@ -1,12 +1,12 @@
-// A scripted `codex app-server` (JSON-RPC on its pipes, as Codex 0.17x speaks it) that both
-// residents run, and the harness its cases share.
+// A scripted `codex app-server` (JSON-RPC on its pipes, as Codex 0.17x speaks it) that the
+// resident runs, and the harness its cases share.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import {
   boxBinary, isolatedEnv, localRelay, privateHome, readJSON, releasedStart, request, scratch, startBox, until, write,
 } from "./adapter.mjs";
-import { headers, settingsEngine, startClaudeBridge, stopFixtureHolders, transcript } from "./claude.mjs";
+import { headers, stopFixtureHolders, transcript } from "./claude.mjs";
 
 export const provider = "codex-cli";
 
@@ -541,7 +541,7 @@ export function seedCodexSession(home, id, { directory = home, model = "gpt-test
   if (state) write(path.join(home, "agents/sessions", id, "agent.json"), JSON.stringify({ threads: { [provider]: { state } } }));
 }
 
-/** One resident (and, for the reference, its bridge) on the scripted Codex. */
+/** One resident on the scripted Codex. */
 export async function scriptedCodex(fixture = {}) {
   const binary = boxBinary();
   const root = scratch();
@@ -556,35 +556,30 @@ export async function scriptedCodex(fixture = {}) {
   const env = fixture.released ? releasedStart(home, given) : given;
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "box", "opencode.json"), "{}\n");
-  const engine = binary.typescript ? await settingsEngine(home) : undefined;
   const heardFile = path.join(base.HOME, "codex-heard.jsonl");
   const scripts = {};
-  let bridge, resident, listener;
+  let resident, listener;
   const codex = {
     binary, home, env, root: base.HOME,
     get listener() { return listener; },
     async start() {
-      bridge = await startClaudeBridge(binary, home, env, { engine });
       resident = startBox({ binary, home, env, relay });
       listener = await resident.ready();
       return listener;
     },
     async stop() {
       await resident?.stop();
-      await bridge?.stop();
-      resident = bridge = undefined;
+      resident = undefined;
     },
     async crash() {
       resident.child.kill("SIGKILL");
       await resident.exited;
-      await bridge?.stop();
-      resident = bridge = undefined;
+      resident = undefined;
     },
     async close() {
       await codex.stop();
       await stopFixtureHolders(home);
       await relay.close();
-      await engine?.close();
       // Every Codex the boxes started has ended (each is gone with its holder): a folder one still
       // runs in can't be deleted on Windows.
       const alive = (pid) => {
@@ -607,7 +602,7 @@ export async function scriptedCodex(fixture = {}) {
         throw new Error(`${error.message}\nheld: ${records.join(" ")}\nlifecycle:\n${lifecycle}\nleft: ${fs.existsSync(hold) ? fs.readdirSync(hold).join(" ") : "-"}`, { cause: error });
       }
     },
-    log: () => [resident?.log(), bridge?.log()].filter(Boolean).join("\n"),
+    log: () => resident?.log() ?? "",
     script(text, steps) {
       scripts[text] = steps;
       write(path.join(base.HOME, "codex-script.json"), JSON.stringify(scripts));

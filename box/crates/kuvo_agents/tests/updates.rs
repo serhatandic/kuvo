@@ -1,8 +1,7 @@
 //! Through a resident update: the turns an earlier resident's agents went on
 //! with, taken up by the next with what they were asking and what you
 //! approved; the rest closed, and what waited behind them kept. Real
-//! sessions, store and asks; a scripted agent. The first three cases port
-//! the bridge's `held-resume.test.ts`.
+//! sessions, store and asks; a scripted agent.
 
 use kuvo_agents::{
     account_check::{AccountStatus, CheckFailure},
@@ -386,7 +385,7 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
     panic!("timed out: {what}");
 }
 
-// held-resume.test.ts: "a take-up that fails keeps what was shown of the
+// "a take-up that fails keeps what was shown of the
 // turn, its tool closed, and stops the agent"
 #[tokio::test]
 async fn a_take_up_that_fails_keeps_what_was_shown_closes_its_tool_and_lets_the_agent_go() {
@@ -420,7 +419,7 @@ async fn a_take_up_that_fails_keeps_what_was_shown_closes_its_tool_and_lets_the_
     .await;
 }
 
-// held-resume.test.ts: "a take-up that goes through makes the turn again
+// "a take-up that goes through makes the turn again
 // from the agent's lines, once"
 #[tokio::test]
 async fn a_take_up_that_goes_through_makes_the_turn_again_from_the_agents_lines_once() {
@@ -438,7 +437,7 @@ async fn a_take_up_that_goes_through_makes_the_turn_again_from_the_agents_lines_
     assert!(case.script.lock().unwrap().let_go.is_empty());
 }
 
-// held-resume.test.ts: "a checkpoint without its holder cannot block
+// "a checkpoint without its holder cannot block
 // approvals for the session"
 #[tokio::test]
 async fn a_handover_without_its_held_agent_cannot_hold_up_the_conversations_approvals() {
@@ -540,7 +539,7 @@ async fn a_turn_taken_up_shows_its_ask_again_once_and_keeps_what_you_approved() 
     assert_eq!(again.kind(), std::io::ErrorKind::NotFound);
 }
 
-// sessions.test.ts 8: "the bridge stopping keeps what waits for the next,
+// "the bridge stopping keeps what waits for the next,
 // which sends it once, in order"
 #[tokio::test]
 async fn what_waits_behind_a_turn_that_wont_go_on_goes_once_in_order_after_the_update() {

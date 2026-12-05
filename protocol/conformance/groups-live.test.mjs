@@ -14,7 +14,7 @@ const credentials=process.env.KUVO_CONFORMANCE_CLAUDE_CREDENTIALS, account=proce
 const auth=process.env.KUVO_CONFORMANCE_CODEX_AUTH, cache=process.env.KUVO_CONFORMANCE_CODEX_CACHE;
 
 test("a live group hears from Claude Code on Haiku and Codex on GPT-6-Luna",{timeout:300000,
-  skip:(!claude||!codex||!credentials||!account||!auth||!cache)?"Set the isolated live Claude and Codex inputs.":binary.typescript?"The live proof uses the Rust resident.":process.platform==="win32"?"The live launcher is on Unix.":false,
+  skip:(!claude||!codex||!credentials||!account||!auth||!cache)?"Set the isolated live Claude and Codex inputs.":process.platform==="win32"?"The live launcher is on Unix.":false,
 },async()=>{
   // Do not use a copied account whose access token is about to expire.
   const claudeBytes=fs.readFileSync(credentials),codexBytes=fs.readFileSync(auth);

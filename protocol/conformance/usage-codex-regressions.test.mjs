@@ -23,7 +23,6 @@ const read = async call => {
 };
 
 test('Codex provenance: two accounts cannot share an unattributed native quota log', {timeout:60000}, async t => {
-  if (boxBinary().typescript) return t.skip('Rust Codex account proof and native reader.');
   const codex = await scriptedCodex({signedIn:false});
   t.after(() => codex.close());
   const own = path.join(codex.root,'.codex');
@@ -75,7 +74,6 @@ test('Codex provenance: two accounts cannot share an unattributed native quota l
 });
 
 test('Codex provenance: a reading on a named account keeps its name even if another signed-in account has no reading', async t => {
-  if (boxBinary().typescript) return t.skip('Rust card projection.');
   const codex = await scriptedCodex({signedIn:false});
   t.after(()=>codex.close());
   const own=path.join(codex.root,'.codex'),work=path.join(codex.home,'agents','codex','accounts','work');
@@ -95,7 +93,6 @@ test('Codex provenance: a reading on a named account keeps its name even if anot
 });
 
 test('Codex provenance: old peer mail without a maker identity cannot add a 100% circle', {timeout:90000}, async t => {
-  if(boxBinary().typescript)return t.skip('Rust account proof on retained peer mail.');
   const {computer,leases}=await bench(t);
   const isolated=folder=>{
     const env=isolatedEnv(folder),bin=standInCodex(env.HOME,{signedIn:false});
@@ -128,7 +125,6 @@ test('Codex provenance: old peer mail without a maker identity cannot add a 100%
 });
 
 test('Codex provenance: a fresh maker read and previous matching weekly evidence can correct a false empty peer window', {timeout:90000}, async t => {
-  if(boxBinary().typescript)return t.skip('Rust accepted shared-window evidence.');
   const {computer,leases}=await bench(t);
   const isolated=folder=>{
     const env=isolatedEnv(folder),bin=standInCodex(env.HOME,{signedIn:false});
@@ -177,7 +173,6 @@ test('Codex provenance: a fresh maker read and previous matching weekly evidence
 });
 
 test('Codex usage: two computers show the fresh weekly reading instead of a stale empty week', {timeout:90000}, async t => {
-  if(boxBinary().typescript)return t.skip('Rust accepted account snapshots.');
   const {computer,leases}=await bench(t);
   const isolated=folder=>{
     const env=isolatedEnv(folder),bin=standInCodex(env.HOME,{signedIn:false});
@@ -216,7 +211,6 @@ test('Codex usage: two computers show the fresh weekly reading instead of a stal
 });
 
 test('Codex provenance: a retained unproven turn reading is withdrawn on upgrade with multiple accounts', async t=>{
-  if(boxBinary().typescript)return t.skip('Rust cache upgrade proof.');
   const codex=await scriptedCodex({signedIn:false});
   t.after(()=>codex.close());
   const own=path.join(codex.root,'.codex'),work=path.join(codex.home,'agents','codex','accounts','work');
@@ -240,7 +234,6 @@ test('Codex provenance: a retained unproven turn reading is withdrawn on upgrade
 });
 
 test('Codex provenance: a previously accepted Rust log cannot represent one of two account homes after restart', async t=>{
-  if(boxBinary().typescript)return t.skip('Rust cache upgrade proof.');
   const codex=await scriptedCodex({signedIn:false});
   t.after(()=>codex.close());
   const own=path.join(codex.root,'.codex'),work=path.join(codex.home,'agents','codex','accounts','work');
@@ -270,7 +263,6 @@ test('Codex provenance: a previously accepted Rust log cannot represent one of t
 });
 
 test('duplicate sign-ins on a peer cannot hide the latest maker reading', {timeout:90000}, async t => {
-  if(boxBinary().typescript)return t.skip('Rust keeps one accepted trail for each maker account.');
   const {computer,leases}=await bench(t);
   const isolated=folder=>{
     const env=isolatedEnv(folder),bin=standInCodex(env.HOME,{signedIn:false});

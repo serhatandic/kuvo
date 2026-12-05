@@ -47,7 +47,6 @@ async function read(frames) {
 
 async function withHolder(t, settings, scenario) {
   const binary = boxBinary();
-  assert.ok(!binary.typescript, "Use the native box holder.");
   const root = scratch();
   const folder = path.join(root, "run", "agents", "hold");
   const sockets = [];
@@ -293,7 +292,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     replacement.send({ i: "next" });
     assert.deepEqual(await replacement.read(), { s: 65, o: "next turn" });
     const trimmed=readFileSync(journalPath);
-    const retainedBudget = boxBinary().typescript ? 5_200_000 : 512_000;
+    const retainedBudget = 512_000;
     assert.ok(trimmed.byteLength < retainedBudget, JSON.stringify({bytes:trimmed.byteLength,first:trimmed.subarray(0,40).toString(),last:trimmed.subarray(-40).toString()}));
     await finish(replacement);
 }));
@@ -325,7 +324,7 @@ test("an orphaned agent closes its stdin and leaves no record or journal",
 }));
 
 test("a finished holder keeps private evidence of its last journal and the sessions it carried",
-  { timeout: 15000, skip: boxBinary().typescript && "The reference removes its journals." },
+  { timeout: 15000 },
   t => withHolder(t, {}, async ({ connect, folder, holder }) => {
     const evidenceFolder = path.join(folder, "evidence");
     // Older diagnostic copies must not grow without limit.
@@ -371,7 +370,7 @@ test("a finished holder keeps private evidence of its last journal and the sessi
 }));
 
 test("a holder asked to stop refuses a replacement controller while the agent is still exiting",
-  { timeout: 15000, skip: boxBinary().typescript && "The reference has no holder stop request file." },
+  { timeout: 15000 },
   t => withHolder(t, {
     agent: `
 import { writeFileSync, watch } from "node:fs";

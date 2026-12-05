@@ -1,23 +1,19 @@
 // Bots on one of OpenCode's models (PROTOCOL.md, `kuvo/bots`), on the pinned OpenCode with a
 // labelled stand-in model: made from a template, waiting, their conversation marked as the bot's,
-// and told who they are and where they run (on a Mac, and on a machine). The reference makes them
-// on its engine; the Rust box on the OpenCode agent. These cases assert what the app reads and what
-// the model hears.
+// and told who they are and where they run (on a Mac, and on a machine), on the OpenCode agent.
+// These cases assert what the app reads and what the model hears.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import net from "node:net";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { stopFixtureHolders } from "./claude.mjs";
-import { boxBinary, isolatedEnv, launch, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { boxBinary, isolatedEnv, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
 import { installOpenCode, openCodeEnv, openCodeConfig, STAND_IN, standInModel, standInSettings } from "./opencode-model.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
-const version = "2.2.6";
 const headers = { "x-kuvo-from": "app" };
 const binary = boxBinary();
-const skip = (!pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode (used in place).")
-  || (binary.typescript && process.platform === "win32" && "The reference runs on Unix.");
+const skip = !pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode (used in place).";
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
 
 for (const [where, mac, told] of [
@@ -25,7 +21,7 @@ for (const [where, mac, told] of [
   ["a Mac", true, "You run on this Mac."],
 ]) {
   describe(`Bots on OpenCode's models, on ${where}`, { skip }, () => {
-    let root, home, model, relay, box, listener, worker;
+    let root, home, model, relay, box, listener;
     const script = [];
 
     before(async () => {
@@ -33,27 +29,14 @@ for (const [where, mac, told] of [
       home = path.join(root, "box");
       privateHome(home);
       write(path.join(home, "folder-version.json"), '{"version":23}\n');
-      const program = installOpenCode(root, home, pinned, { legacy: binary.typescript });
+      installOpenCode(root, home, pinned);
       model = await standInModel(script);
-      write(openCodeConfig(root, home, binary.typescript), JSON.stringify(standInSettings(model.url)));
+      write(openCodeConfig(root), JSON.stringify(standInSettings(model.url)));
       write(path.join(home, "box", "opencode.json"), "{}\n");
       write(path.join(home, "bin", "bot-words.json"), fs.readFileSync(words));
       if (mac) write(path.join(home, "box", "kind"), "mac\n");
-      const env = { ...openCodeEnv(root, isolatedEnv(root), binary.typescript), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
+      const env = { ...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
       relay = await localRelay();
-      if (binary.typescript) {
-        const reserve = net.createServer();
-        await new Promise(resolve => reserve.listen(0, "127.0.0.1", resolve));
-        const port = reserve.address().port;
-        await new Promise(resolve => reserve.close(resolve));
-        const password = mac ? "conformance-local" : "scratch-engine";
-        const dirs = Object.fromEntries(["data", "config", "state", "cache"].map(sub => [`XDG_${sub.toUpperCase()}_HOME`, path.join(home, sub)]));
-        for (const folder of [...Object.values(dirs), path.join(home, "workspace")]) fs.mkdirSync(folder, { recursive: true });
-        worker = launch(program, ["serve", "--port", String(port), "--hostname", "127.0.0.1"],
-          { ...env, ...dirs, OPENCODE_PASSWORD: password, OPENCODE_SERVER_PASSWORD: password }, path.join(home, "workspace"));
-        await until(async () => (await request({ port, password }, "GET", "api/session?limit=1").catch(() => null))?.status === 200, "The reference's engine", 30000);
-        write(path.join(home, "run", "engine.json"), JSON.stringify({ port, password, pid: worker.child.pid, version }));
-      }
       box = startBox({ binary, home, env, relay, mac });
       listener = await box.ready();
     });
@@ -61,7 +44,6 @@ for (const [where, mac, told] of [
     after(async () => {
       await box?.stop();
       if (home) await stopFixtureHolders(home);
-      await worker?.stop?.();
       await relay?.close();
       await model?.close();
       if (root) fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
@@ -91,8 +73,8 @@ for (const [where, mac, told] of [
       await until(async () => (found = await call("GET", `kuvo/sessions/${bot.session}/location`)).status !== 503,
         () => `Its location never answered: ${found?.text}`, 30000, 200);
       const at = JSON.stringify(found.json).includes("agents") ? "kuvo/agents/" : "";
-      // (The Rust box makes it on the OpenCode agent; the reference on its engine.)
-      if (!binary.typescript) assert.equal(at, "kuvo/agents/", found.text);
+      // (The box makes it on the OpenCode agent.)
+      assert.equal(at, "kuvo/agents/", found.text);
       const header = await call("GET", `${at}api/session/${bot.session}`);
       assert.equal(header.status, 200, header.text);
       assert.equal((header.json.data ?? header.json).metadata?.kuvo?.bot, bot.id);

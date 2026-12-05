@@ -1,26 +1,23 @@
 // OpenCode conversations as the app reaches them (`kuvo/sessions`, its asks, and the messages under
-// the prefix `location` names), on the pinned OpenCode with a labelled stand-in model. The reference
-// box runs them on its engine; the Rust box on the OpenCode agent (on `opencode serve`). Both must give
-// the app the same: these cases assert only what it reads.
+// the prefix `location` names), on the pinned OpenCode with a labelled stand-in model. The box runs
+// them on the OpenCode agent (on `opencode serve`); these cases assert only what the app reads.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import net from "node:net";
 import path from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
-import { startClaudeBridge, stopFixtureHolders } from "./claude.mjs";
-import { boxBinary, isolatedEnv, launch, localRelay, privateHome, releasedStart, request, scratch, startBox, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
+import { stopFixtureHolders } from "./claude.mjs";
+import { boxBinary, isolatedEnv, localRelay, privateHome, releasedStart, request, scratch, startBox, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 import { feedOf, first, rest, wordsGrow } from "./agent-feed.mjs";
 import { installOpenCode, openCodeEnv, openCodeConfig, STAND_IN, standInModel, standInSettings, opencodePid, opencodeExitDump, keptOpenCode, assertOpenCodeStopped } from "./opencode-model.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
-const version = "2.2.6";
 const headers = { "x-kuvo-from": "app" };
 const skip = !pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode (used in place).";
 
 describe("OpenCode conversations", { skip }, () => {
   const binary = boxBinary();
-  let root, home, work, model, relay, box, listener, engine, worker, nativeVersion;
+  let root, home, work, model, relay, box, listener, nativeVersion;
   const script = [];
 
   before(async () => {
@@ -31,52 +28,36 @@ describe("OpenCode conversations", { skip }, () => {
     privateHome(home);
     fs.mkdirSync(work, { recursive: true });
     write(path.join(home, "folder-version.json"), '{"version":23}\n');
-    const program = installOpenCode(root, home, pinned, { legacy: binary.typescript });
+    const program = installOpenCode(root, home, pinned);
     model = await standInModel(script);
-    write(openCodeConfig(root, home, binary.typescript), JSON.stringify(standInSettings(model.url)));
+    write(openCodeConfig(root), JSON.stringify(standInSettings(model.url)));
     write(path.join(home, "box", "opencode.json"), "{}\n");
     if (process.platform !== "win32") {
       fs.mkdirSync(path.join(home, "bin"), { recursive: true });
       fs.copyFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url), path.join(home, "bin", "kuvo-wake"));
       fs.chmodSync(path.join(home, "bin", "kuvo-wake"), 0o755);
     }
-    const plain = { ...openCodeEnv(root, isolatedEnv(root), binary.typescript), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
+    const plain = { ...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
     nativeVersion = execFileSync(program, ["--version"], { env: plain, cwd: root, encoding: "utf8" }).trim();
-    // The Rust box as a released one starts (the reference's engine, as its own start gives it).
-    const env = binary.typescript || process.platform === "win32" ? plain : releasedStart(home, plain);
+    // The box as a released one starts.
+    const env = process.platform === "win32" ? plain : releasedStart(home, plain);
     relay = await localRelay();
-    if (binary.typescript) {
-      // The reference's engine, as its box runs it: the same program, settings and data.
-      const reserve = net.createServer();
-      await new Promise(resolve => reserve.listen(0, "127.0.0.1", resolve));
-      const port = reserve.address().port;
-      await new Promise(resolve => reserve.close(resolve));
-      const password = "scratch-engine";
-      const dirs = Object.fromEntries(["data", "config", "state", "cache"].map(sub => [`XDG_${sub.toUpperCase()}_HOME`, path.join(home, sub)]));
-      for (const folder of [...Object.values(dirs), path.join(home, "workspace")]) fs.mkdirSync(folder, { recursive: true });
-      worker = launch(program, ["serve", "--port", String(port), "--hostname", "127.0.0.1"],
-        { ...env, ...dirs, OPENCODE_PASSWORD: password, OPENCODE_SERVER_PASSWORD: password }, path.join(home, "workspace"));
-      engine = { port, password };
-      await until(async () => (await request(engine, "GET", "api/session?limit=1").catch(() => null))?.status === 200, "The reference's engine", 30000);
-      write(path.join(home, "run", "engine.json"), JSON.stringify({ port, password, pid: worker.child.pid, version }));
-    }
-    box = process.platform === "win32" && !binary.typescript
+    box = process.platform === "win32"
       ? await keptOpenCode({ binary, home, env, relay })
       : startBox({ binary, home, env, relay });
     listener = await box.ready();
   });
 
   after(async () => {
-    const pid = home && !binary.typescript ? opencodePid(home) : undefined;
+    const pid = home ? opencodePid(home) : undefined;
     await box?.stop();
     const exits = root ? opencodeExitDump(root, pid) : "";
     if (home) await stopFixtureHolders(home);
-    await worker?.stop?.();
     await relay?.close();
     await model?.close();
     if (process.platform === "win32" && exits) {
       console.log(exits);
-      if (!binary.typescript) assertOpenCodeStopped(exits);
+      assertOpenCodeStopped(exits);
     }
     if (root) {
       try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
@@ -145,10 +126,10 @@ describe("OpenCode conversations", { skip }, () => {
     assert.equal(read.status, 200, read.text);
     return read.json;
   };
-  const engineStarted = () => fs.existsSync(path.join(home, "run", "engine.json")) && !binary.typescript;
+  const engineStarted = () => fs.existsSync(path.join(home, "run", "engine.json"));
 
   test("where OpenCode never ran, the picker offers it as an agent not yet listed, and nothing starts it", {
-    timeout: 60000, skip: binary.typescript && "The reference starts OpenCode to list its models.",
+    timeout: 60000,
   }, async () => {
     const answer = await offered();
     const own = answer.models.filter(model => model.providerID === "opencode-agent");
@@ -158,43 +139,37 @@ describe("OpenCode conversations", { skip }, () => {
   });
 
   test("a new conversation's turn streams its words", { timeout: 90000 }, async () => {
-    if (!binary.typescript) {
-      const old = openCodeConfig(root, home);
-      const before = fs.readFileSync(old, "utf8");
-      const changed = await call("PATCH", "kuvo/config", { changes: [
-        { path: ["branch_prefix"], value: "kuvo-only/" },
-        { path: ["permissions"], value: [{action:"shell", resource:"printf projection-marker", effect:"deny"}] },
-        { path: ["mcp","servers","test-off"], value: {type:"local", command:["unused"], disabled:true} },
-      ]});
-      assert.equal(changed.status, 200, changed.text);
-      assert.equal(fs.readFileSync(old, "utf8"), before, "Kuvo's edit must not touch OpenCode yet.");
-      // Retain the native file to check that even launch cannot write it.
-      write(path.join(root, "native-config-before.json"), before);
-    }
+    const old = openCodeConfig(root);
+    const before = fs.readFileSync(old, "utf8");
+    const changed = await call("PATCH", "kuvo/config", { changes: [
+      { path: ["branch_prefix"], value: "kuvo-only/" },
+      { path: ["permissions"], value: [{action:"shell", resource:"printf projection-marker", effect:"deny"}] },
+      { path: ["mcp","servers","test-off"], value: {type:"local", command:["unused"], disabled:true} },
+    ]});
+    assert.equal(changed.status, 200, changed.text);
+    assert.equal(fs.readFileSync(old, "utf8"), before, "Kuvo's edit must not touch OpenCode yet.");
+    // Retain the native file to check that even launch cannot write it.
+    write(path.join(root, "native-config-before.json"), before);
     script.push({ text: "Hello from the stand-in." });
     const id = await begin();
     await send(id, "Say hello.");
     const rows = await answered(id, "Hello from the stand-in.");
-    if (!binary.typescript) {
-      const running = JSON.parse(fs.readFileSync(path.join(home, "run/agents/opencode/server.json"), "utf8"));
-      assert.equal(running.version, nativeVersion.replace("opencode v", ""));
-      assert.ok(!fs.existsSync(path.join(home, "engine")), "A native install must not need a pinned copy.");
-      assert.ok(fs.existsSync(path.join(home, "run/agents/programs/opencode")), "OpenCode should use the common program store.");
-    }
+    const running = JSON.parse(fs.readFileSync(path.join(home, "run/agents/opencode/server.json"), "utf8"));
+    assert.equal(running.version, nativeVersion.replace("opencode v", ""));
+    assert.ok(!fs.existsSync(path.join(home, "engine")), "A native install must not need a pinned copy.");
+    assert.ok(fs.existsSync(path.join(home, "run/agents/programs/opencode")), "OpenCode should use the common program store.");
     const user = rows.find(row => role(row) === "user");
     assert.ok(user, "Its message isn't there.");
-    if (!binary.typescript) {
-      const projected = JSON.parse(fs.readFileSync(path.join(home, "config/opencode/opencode.json"), "utf8"));
-      assert.equal(fs.readFileSync(openCodeConfig(root, home), "utf8"), fs.readFileSync(path.join(root, "native-config-before.json"), "utf8"), "Launching Kuvo must not modify native settings.");
-      assert.equal(projected.branch_prefix, undefined);
-      assert.deepEqual(projected.permissions, [{action:"shell", resource:"printf projection-marker", effect:"deny"}]);
-      assert.deepEqual(projected.mcp.servers["test-off"], {type:"local", command:["unused"], disabled:true});
-    }
+    const projected = JSON.parse(fs.readFileSync(path.join(home, "config/opencode/opencode.json"), "utf8"));
+    assert.equal(fs.readFileSync(openCodeConfig(root), "utf8"), fs.readFileSync(path.join(root, "native-config-before.json"), "utf8"), "Launching Kuvo must not modify native settings.");
+    assert.equal(projected.branch_prefix, undefined);
+    assert.deepEqual(projected.permissions, [{action:"shell", resource:"printf projection-marker", effect:"deny"}]);
+    assert.deepEqual(projected.mcp.servers["test-off"], {type:"local", command:["unused"], disabled:true});
 
   });
 
   test("OpenCode sees enabled Kuvo skills and not switched-off skills", {
-    timeout: 90000, skip: binary.typescript && "The Rust box refreshes its native server.",
+    timeout: 90000,
   }, async () => {
     const skills = path.join(home, "config/opencode/skills");
     const enabled = "kuvo-visible-fixture", disabled = "kuvo-hidden-fixture";
@@ -232,7 +207,7 @@ describe("OpenCode conversations", { skip }, () => {
   });
 
   test("OpenCode receives Kuvo's subagents and a deleted one no longer appears", {
-    timeout: 90000, skip: binary.typescript && "The Rust box owns subagents."
+    timeout: 90000
   }, async () => {
     const name = "review-fixture";
     const role = {mode:"subagent",description:"Review the result.",system:"Explain what changed.",model:"codex-cli/gpt-5"};
@@ -274,13 +249,13 @@ describe("OpenCode conversations", { skip }, () => {
     const feed = await feedOf(listener, id, `${await prefix(id)}api/event`);
     try {
       await send(id, "Say hello slowly.");
-      await wordsGrow(feed, () => model.open("opencode-rest"), { exact: !binary.typescript });
+      await wordsGrow(feed, () => model.open("opencode-rest"), { exact: true });
     } finally {
       feed.close();
     }
   });
 
-  test("your instructions for every session are in what its model is asked", { timeout: 90000, skip: binary.typescript && "The Rust box keeps them." }, async () => {
+  test("your instructions for every session are in what its model is asked", { timeout: 90000 }, async () => {
     const remove = yourInstructions(home, "Answer in Turkish, always.");
     try {
       script.push({ text: "Tamam." });
@@ -295,7 +270,7 @@ describe("OpenCode conversations", { skip }, () => {
   });
 
   test("once a conversation ran, the picker and its accounts list what OpenCode offered it, and still don't start it", {
-    timeout: 60000, skip: binary.typescript && "The reference starts OpenCode to list its models.",
+    timeout: 60000,
   }, async () => {
     const answer = await offered();
     const listed = answer.models.filter(model => model.side !== "agents").map(model => `${model.providerID}/${model.id}`);
@@ -311,7 +286,7 @@ describe("OpenCode conversations", { skip }, () => {
   // 11-29: Kuvo's tools failed for every agent on installs, while boxes started without a released
   // start's environment passed.
   test("its model's call to Kuvo's tools is answered, on a box started as a released one is", {
-    timeout: 90000, skip: (binary.typescript || process.platform === "win32") && "The Rust box, as a Unix release starts it.",
+    timeout: 90000, skip: (process.platform === "win32") && "The Rust box, as a Unix release starts it.",
   }, async () => {
     script.push(
       { tools: [{ name: "kuvo_list_wake_ups", args: {} }] },
@@ -354,7 +329,7 @@ describe("OpenCode conversations", { skip }, () => {
     : (message.content ?? []).map(part => part.text ?? "").join("");
 
   test("Edit and resend: OpenCode sees only the kept history and the new words", {
-    timeout: 120000, skip: binary.typescript,
+    timeout: 120000,
   }, async () => {
     execFileSync("git", ["-C", work, "init", "-q"], { env: isolatedEnv(root) });
     const file = path.join(work, "edit-undo.txt");
@@ -430,7 +405,7 @@ describe("OpenCode conversations", { skip }, () => {
   });
 
   test("a queued message edited in its place goes once, as edited", {
-    timeout: 90000, skip: binary.typescript && "Edit in place (queue.edit) came after the TypeScript box was frozen.",
+    timeout: 90000,
   }, async () => {
     script.push({ wait: "edit", text: "First done." }, { text: "Heard the edit." });
     const id = await begin();
@@ -449,7 +424,7 @@ describe("OpenCode conversations", { skip }, () => {
   });
 
   test("a letter to OpenCode reaches it at its next step, without stopping the one it's on", {
-    timeout: 90000, skip: binary.typescript && "The reference delivers it the same way but doesn't say how (no delivery in its answer), and it's frozen.",
+    timeout: 90000,
   }, async () => {
     script.push({ wait: "letter", text: "Still working." }, messages => ({
       text: JSON.stringify(messages).includes("A letter now.") ? "Heard letter." : "Missing letter.",
@@ -469,7 +444,7 @@ describe("OpenCode conversations", { skip }, () => {
   });
 
   test("a next-step steer to OpenCode is delivered when its tool finishes, not at the end of its turn", {
-    timeout: 90000, skip: binary.typescript && "The Rust box now handles the ACP tool boundary.",
+    timeout: 90000,
   }, async () => {
     const afterTool = messages => JSON.stringify(messages).includes("Next step message.")
       ? { text: "Heard next step." } : { hang: true };
@@ -576,7 +551,7 @@ describe("OpenCode conversations", { skip }, () => {
   // OpenCode has one MCP server key and supplies the native child session ID.
   // Unlike a per-conversation key, this must match the child's own live block.
   test("a native OpenCode subagent reads and changes the parent queue with its approval", {
-    timeout:90000, skip: binary.typescript && "Rust native tool relay."
+    timeout:90000
   }, async () => {
     const id = await begin({approval:"askFirst"});
     const made = await call("POST","kuvo/work-queue/items",{owner:id,title:"Parent queue work",operation:"opencode-child-queue"});
@@ -627,7 +602,7 @@ describe("OpenCode conversations", { skip }, () => {
     try {
     await send(id,"Start a child and wait.");
     let lastList;
-    const child=await until(async()=>{const list=await call("GET","kuvo/sessions/list");lastList=list.json;return Object.entries(list.json.sessions??{}).find(([,row])=>row.parent===id&&(binary.typescript||row.running))?.[0];},()=>["The active child was not on the list.",JSON.stringify({at:lastList?.at,pending:lastList?.pending,listed:Object.keys(lastList?.sessions??{}).length,parent:lastList?.sessions?.[id],children:Object.entries(lastList?.sessions??{}).filter(([,row])=>row.parent),modelRequests:model.requests.length,stopped:model.stopped}),box.log()].join("\n"),30000);
+    const child=await until(async()=>{const list=await call("GET","kuvo/sessions/list");lastList=list.json;return Object.entries(list.json.sessions??{}).find(([,row])=>row.parent===id&&(row.running))?.[0];},()=>["The active child was not on the list.",JSON.stringify({at:lastList?.at,pending:lastList?.pending,listed:Object.keys(lastList?.sessions??{}).length,parent:lastList?.sessions?.[id],children:Object.entries(lastList?.sessions??{}).filter(([,row])=>row.parent),modelRequests:model.requests.length,stopped:model.stopped}),box.log()].join("\n"),30000);
     await until(()=>model.requests.some(asked=>asked.tools?.length&&JSON.stringify(asked.messages).includes("Wait here.")),"The child's native request never arrived",30000);
     if (nativeVersion === "opencode v2.4.4") {
       await answered(id, "While the child works.");
@@ -641,17 +616,17 @@ describe("OpenCode conversations", { skip }, () => {
     }
     const listed=await call("GET","kuvo/sessions/list");
     assert.deepEqual(Object.entries(listed.json.sessions).filter(([,row])=>row.parent===id).map(([key])=>key),[child]);
-    if (!binary.typescript) assert.ok(listed.json.sessions[child].running, "The live child was marked ended.");
+    assert.ok(listed.json.sessions[child].running, "The live child was marked ended.");
     const stop=await call("POST",`kuvo/sessions/${child}/stop`);assert.equal(stop.status,200,stop.text);
     await until(()=>model.stopped>before,"The native child's request wasn't interrupted",30000);
     await answered(id,"I continued after the child.");
-    const rows=await messages(child);if(!binary.typescript)assert.equal(rows.at(-1).outcome,"interrupted");
+    const rows=await messages(child);assert.equal(rows.at(-1).outcome,"interrupted");
     ended=true;
     } catch(error) {
       // Only fixture data; never include the native server's credentials.
       const direct=await call("GET",`kuvo/agents/api/session/${id}/message?order=asc&limit=30`,undefined,2000).then(reply=>reply.json).catch(failure=>({error:failure.message}));
       let native;
-      if(!binary.typescript) try {
+      try {
         const record=JSON.parse(fs.readFileSync(path.join(home,"run/agents/opencode/server.json"),"utf8"));
         const auth="Basic "+Buffer.from("opencode:"+record.password).toString("base64");
         const read=route=>fetch(`http://127.0.0.1:${record.port}/${route}`,{headers:{authorization:auth},signal:AbortSignal.timeout(2000)}).then(reply=>reply.json());
@@ -664,7 +639,7 @@ describe("OpenCode conversations", { skip }, () => {
   });
 
   test("Stop on an idle native OpenCode parent stops its background child too", {
-    timeout: 120000, skip: binary.typescript,
+    timeout: 120000,
   }, async () => {
     const stopped = model.stopped;
     script.push(
@@ -700,7 +675,7 @@ describe("OpenCode conversations", { skip }, () => {
   });
 
   test("a follow-up to an OpenCode child keeps both replies in the same child conversation", {
-    timeout: 120000, skip: binary.typescript,
+    timeout: 120000,
   }, async () => {
     const follow = messages => {
       const report = messages.find(row => (row.role === "tool" || row.role === "user")
@@ -747,9 +722,7 @@ describe("OpenCode conversations", { skip }, () => {
     const listed = (await call("GET", `kuvo/wakes/${id}`)).json;
     assert.deepEqual(listed.wakes.map(wake => wake.note), ["Look again.", "From the app."]);
     // (Kept as a coding agent's, so its round never starts OpenCode's server.)
-    if (!binary.typescript) {
-      assert.equal(fs.readFileSync(path.join(home, "wakes", id, "via"), "utf8").trim(), "bridge");
-    }
+    assert.equal(fs.readFileSync(path.join(home, "wakes", id, "via"), "utf8").trim(), "bridge");
     script.push({ text: "Woke up." });
     const now = await call("POST", `kuvo/wakes/${id}/now`, { wake: listed.wakes[0].id });
     assert.equal(now.status, 200, now.text);

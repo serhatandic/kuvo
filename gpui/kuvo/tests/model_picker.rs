@@ -198,7 +198,7 @@ fn the_composers_row_is_under_its_box_on_one_line(cx: &mut TestAppContext) {
 /// run on purpose, `--ignored --nocapture`, and its numbers reported): opening to its first frame
 /// drawn, a keystroke's search, an arrow's step, and a frame while scrolling.
 #[gpui::test]
-#[ignore]
+#[ignore = "a measurement, run by hand with --ignored --nocapture"]
 fn timings(cx: &mut TestAppContext) {
     use std::time::{Duration, Instant};
     for count in [600usize, 2000] {
