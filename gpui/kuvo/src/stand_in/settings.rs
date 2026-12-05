@@ -341,7 +341,7 @@ fn path_part(part: &str) -> String {
 impl Settings {
     /// The anonymous usage switch as `kuvo/analytics` answers it (sending, unless its note is unshown).
     fn analytics(&self) -> Value {
-        let mut said = json!({ "enabled": !self.analytics_off, "noted": !self.analytics_unnoted, "sending": !self.analytics_off && !self.analytics_unnoted, "setupWide": true, "log": "/tmp/kuvo-stand-in/analytics.jsonl" });
+        let mut said = json!({ "enabled": !self.analytics_off, "noted": !self.analytics_unnoted, "noteDue": !self.analytics_off && self.analytics_unnoted, "sending": !self.analytics_off && !self.analytics_unnoted, "setupWide": true, "log": "/tmp/kuvo-stand-in/analytics.jsonl", "list": "https://kuvo.run/privacy#usage-data", "note": { "title": "Anonymous usage data", "words": "Kuvo shares anonymous usage counts, never your prompts, code or files.", "more": "Learn more →", "keepOn": "Keep On", "turnOff": "Turn Off", "closesAfterMs": 120_000 } });
         if self.analytics_unnoted {
             said["why"] = json!("notShown");
         }
@@ -729,13 +729,19 @@ impl Settings {
             }
             ("GET", ["kuvo", "config"]) => (200, self.config.clone()),
             ("GET", ["kuvo", "analytics"]) => (200, self.analytics()),
-            ("PUT", ["kuvo", "analytics"]) => match body["enabled"].as_bool() {
-                Some(enabled) => {
-                    self.analytics_off = !enabled;
+            ("PUT", ["kuvo", "analytics"]) => match (body["enabled"].as_bool(), body["noted"] == json!(true)) {
+                (None, false) => (400, json!({ "message": "Say whether analytics are on, or that the note was shown." })),
+                (enabled, noted) => {
+                    if let Some(enabled) = enabled {
+                        self.analytics_off = !enabled;
+                    }
+                    if noted {
+                        self.analytics_unnoted = false;
+                    }
                     (200, self.analytics())
                 }
-                None => (400, json!({ "message": "Say enabled: true or false." })),
             },
+            ("POST", ["kuvo", "analytics", "events"]) => (202, json!({ "taken": body["events"].as_array().map_or(0, Vec::len) })),
             ("PATCH", ["kuvo", "config"]) => {
                 for change in body["changes"].as_array().cloned().unwrap_or_default() {
                     let path: Vec<String> = change["path"].as_array().map(|parts| parts.iter().filter_map(|part| part.as_str().map(str::to_owned)).collect()).unwrap_or_default();

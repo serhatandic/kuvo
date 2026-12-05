@@ -99,6 +99,15 @@ pub struct Status {
     pub identity: Option<Identity>,
 }
 
+impl Status {
+    /// Whether the app should show the first-launch note now: it hasn't been shown for the
+    /// setup, analytics are on, and this computer would send once it is. Never where nothing
+    /// would be sent anyway (turned off, `DO_NOT_TRACK`, CI, a development build, unreadable).
+    pub fn note_due(&self) -> bool {
+        self.enabled && self.why == Some(Why::NotShown)
+    }
+}
+
 /// Where and whether this build sends, from its environment.
 #[derive(Clone, Debug)]
 pub struct Config {

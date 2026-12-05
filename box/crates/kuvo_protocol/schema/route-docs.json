@@ -420,7 +420,7 @@
     },
     "GET kuvo/analytics": {
       "area": "box",
-      "description": "The analytics switch, and whether this computer sends (docs/telemetry.md lists what)."
+      "description": "The analytics switch, and whether this computer sends (docs/telemetry.md lists what). `noteDue`: the app shows the first-launch note now (not shown for the setup yet, analytics on, and this computer would send), then says so with `PUT` `noted`. `list`: where the note's link goes (what's sent, in plain words); `note`: its words, and how long it stays while looked at before it closes by itself (`closesAfterMs`; sharing stays on, `noted`)."
     },
     "PUT kuvo/analytics": {
       "area": "box",

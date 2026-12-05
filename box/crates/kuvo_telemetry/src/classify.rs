@@ -1,7 +1,7 @@
 //! What the box knows, put into the list's words. Each reads its input here, on the computer,
 //! and gives back only a word of a fixed list: the input itself never leaves.
 
-use crate::catalog::{Agent, Cause, IntegrationName, Provider, ToolKind};
+use crate::catalog::{Agent, Cause, IntegrationName, NotificationKind, Provider, ToolKind};
 
 pub fn agent(name: &str) -> Option<Agent> {
     name.parse().ok()
@@ -26,6 +26,19 @@ pub fn provider(id: &str) -> Provider {
         other => other,
     };
     known.parse().unwrap_or(Provider::Custom)
+}
+
+/// A notice by its category (PROTOCOL.md, "Notifications"): what it was, when it was sent and
+/// when you click it (the box names it in the notice's `data.analyticsKind` for the app).
+pub fn notification(category: &str) -> NotificationKind {
+    match category {
+        "finished" => NotificationKind::TurnDone,
+        "permission" | "blocked" => NotificationKind::NeedsYou,
+        "question" | "ask" => NotificationKind::Ask,
+        "usage" => NotificationKind::Limit,
+        "report" => NotificationKind::Bot,
+        _ => NotificationKind::Other,
+    }
 }
 
 /// A tool by the name the box gives its calls.
