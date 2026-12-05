@@ -13,12 +13,15 @@ const headers = { "x-kuvo-from": "app" };
 test("agent accounts open a legacy index and keep the original account when another is removed",
   { timeout: 60000 }, t => {
     const original = { kind: "codex", id: "saved", label: "Earlier" };
+    const another = { kind: "codex", id: "other", label: "Another" };
     return withAgentFixture(t, home => {
       const index = path.join(home, "agents", "accounts.json");
-      const earlier = path.join(home, "agents", "codex", "accounts", "saved");
-      mkdirSync(earlier, { recursive: true });
-      write(index, JSON.stringify([original]));
-      write(path.join(earlier, "fixture"), "keep this");
+      for (const { id } of [original, another]) {
+        const folder = path.join(home, "agents", "codex", "accounts", id);
+        mkdirSync(folder, { recursive: true });
+        write(path.join(folder, "fixture"), "keep this");
+      }
+      write(index, JSON.stringify([original, another]));
     }, async (listener, home) => {
       const index = path.join(home, "agents", "accounts.json");
       const earlier = path.join(home, "agents", "codex", "accounts", "saved");
@@ -34,13 +37,19 @@ test("agent accounts open a legacy index and keep the original account when anot
       assert.match(create.json.data.providerID, /^codex-cli@[a-f\d]{8}$/);
       const id = create.json.data.providerID.split("@")[1];
       const folder = path.join(home, "agents", "codex", "accounts", id);
-      assert.ok(existsSync(folder));
-      assert.deepEqual(readJSON(index), [{ formatVersion: 1 }, original, { kind: "codex", id, label: "Work" }]);
+      // (An account being added waits for its sign-in in a folder of its own: the index gets it
+      // only once that sign-in is accepted, and isn't written before, #271.)
+      assert.equal(readFileSync(path.join(folder, ".pending-sign-in"), "utf8"), `codex-cli@${id}`);
+      assert.deepEqual(readJSON(index), [original, another]);
       const rename = await ask("PATCH", `${accounts}/codex-cli%40saved`, { label: " New label " });
       assert.deepEqual([rename.status, rename.json], [200, {}]);
       const remove = await ask("DELETE", `${accounts}/codex-cli%40${id}`);
       assert.deepEqual([remove.status, remove.json], [200, {}]);
       assert.equal(existsSync(folder), false);
+      // (A saved account removed from the legacy index: only its own folder goes.)
+      const removeSaved = await ask("DELETE", `${accounts}/codex-cli%40other`);
+      assert.deepEqual([removeSaved.status, removeSaved.json], [200, {}]);
+      assert.equal(existsSync(path.join(home, "agents", "codex", "accounts", "other")), false);
       assert.ok(existsSync(path.join(earlier, "fixture")));
       const kept = readJSON(index);
       assert.deepEqual(kept, [{ formatVersion: 1 }, { ...original, label: "New label" }]);
