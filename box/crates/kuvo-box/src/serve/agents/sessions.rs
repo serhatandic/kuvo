@@ -1240,7 +1240,11 @@ impl TranscriptQuery {
 /// what they ask, as it's asked (`permission.asked`, a question's `form.created`). Events the feed
 /// itself fell behind on are said missed, for every listener to read again what it follows.
 fn feed_events(runs: &SessionRuns, store: SessionStore) -> AgentEventHub {
-    let hub = AgentEventHub::after(runs.said_before());
+    let noted = runs.turn_ends();
+    let hub = AgentEventHub::after(runs.said_before()).with_ends(Arc::new(move || {
+        let now = noted.now();
+        kuvo_engine::TurnEnds { reach: now.reach, last: now.last }
+    }));
     let mut line = runs.events();
     let mut pending = runs.asks().pending();
     let mut known: BTreeSet<AskKey> = pending.borrow().keys().cloned().collect();

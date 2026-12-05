@@ -1017,6 +1017,26 @@ impl SessionStore {
     fn folder(&self, id: &str) -> Option<PathBuf> {
         valid_id(id).then(|| self.root.join(id))
     }
+
+    /// Whether another writer holds the conversation now (its lock taken): a change to it would
+    /// wait.
+    pub(crate) async fn busy(&self, id: &str) -> bool {
+        if !valid_id(id) {
+            return false;
+        }
+        let lock = self.root.join(format!(".{id}.lock"));
+        let tried = tokio::task::spawn_blocking(move || OwnedLock::acquire(&lock, Duration::ZERO)).await;
+        matches!(tried, Ok(Err(error)) if error.kind() == ErrorKind::WouldBlock)
+    }
+
+    /// Once no other writer holds the conversation (or a while on, if one keeps it).
+    pub(crate) async fn until_free(&self, id: &str) {
+        if !valid_id(id) {
+            return;
+        }
+        let lock = self.root.join(format!(".{id}.lock"));
+        let _ = tokio::task::spawn_blocking(move || OwnedLock::acquire(&lock, Duration::from_secs(30))).await;
+    }
 }
 
 /// A moved chat's project-folder instructions are derived from its committed
