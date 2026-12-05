@@ -281,6 +281,168 @@ fn a_wal_snapshot_restores_committed_history_without_engine_signins_or_inbox() {
 }
 
 #[test]
+fn native_opencode_backup_contains_current_owned_history_not_terminal_data() {
+    use rusqlite::Connection;
+    use serde_json::json;
+    let scratch = tempfile::tempdir().unwrap();
+    let home = directory(scratch.path(), "source");
+    let replacement = directory(scratch.path(), "replacement");
+    let disk = directory(scratch.path(), "disk");
+    let native_dir = directory(scratch.path(), "terminal");
+    let native_path = native_dir.join("opencode.db");
+
+    // The private engine database remains for rollback, but must no longer
+    // supply the live backup. The shared native database owns newer history.
+    let old = Connection::open(directory(&home, "data/opencode").join("opencode.db")).unwrap();
+    old.execute_batch("CREATE TABLE session_v2(id TEXT PRIMARY KEY, title TEXT);
+        INSERT INTO session_v2 VALUES('ses_migrated','stale private history');").unwrap();
+    let native = Connection::open(&native_path).unwrap();
+    native.execute_batch(r#"
+        PRAGMA journal_mode=WAL;
+        PRAGMA wal_autocheckpoint=0;
+        CREATE TABLE migration(id TEXT PRIMARY KEY,time_completed INTEGER NOT NULL);
+        CREATE TABLE project(id TEXT PRIMARY KEY, worktree TEXT, vcs TEXT, name TEXT, time_created INTEGER,
+          time_updated INTEGER, time_initialized INTEGER, time_active INTEGER, time_archived INTEGER,
+          sandboxes TEXT, commands TEXT);
+        CREATE TABLE session_v2(id TEXT PRIMARY KEY, project_id TEXT REFERENCES project(id), workspace_id TEXT,
+          parent_id TEXT, fork_session_id TEXT, fork_boundary TEXT, slug TEXT, directory TEXT, path TEXT, title TEXT,
+          version TEXT, share_url TEXT, summary_additions INTEGER, summary_deletions INTEGER, summary_files INTEGER,
+          summary_diffs TEXT, metadata TEXT, cost REAL, tokens_input INTEGER, tokens_output INTEGER,
+          tokens_reasoning INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER, revert TEXT,
+          permission TEXT, agent TEXT, model TEXT, time_created INTEGER, time_updated INTEGER, time_busy INTEGER,
+          time_idle INTEGER, time_viewed INTEGER, idle_outcome TEXT, time_compacting INTEGER, time_archived INTEGER,
+          time_suspended INTEGER, resume_attempts INTEGER);
+        CREATE TABLE session_message(id TEXT PRIMARY KEY,session_id TEXT REFERENCES session_v2(id) ON DELETE CASCADE,
+          type TEXT,seq INTEGER,time_created INTEGER,time_updated INTEGER,data TEXT);
+        CREATE TABLE session_part(message_id TEXT REFERENCES session_message(id) ON DELETE CASCADE, session_id TEXT REFERENCES session_v2(id) ON DELETE CASCADE,
+          ordinal INTEGER,type TEXT,call_id TEXT,time_created INTEGER,time_updated INTEGER,data TEXT);
+        CREATE TABLE blob(hash TEXT PRIMARY KEY,mime TEXT,bytes INTEGER,width INTEGER,height INTEGER,data BLOB,time_created INTEGER);
+        CREATE TABLE blob_ref(session_id TEXT REFERENCES session_v2(id) ON DELETE CASCADE,message_id TEXT,
+          hash TEXT REFERENCES blob(hash),seq INTEGER);
+        CREATE TABLE credential(value TEXT);
+        CREATE TABLE account(access_token TEXT);
+        CREATE TABLE kv(key TEXT,value TEXT);
+        CREATE TABLE session_inbox(session_id TEXT,payload TEXT);
+        CREATE TABLE instruction_state(session_id TEXT,epoch_start INTEGER,through_seq INTEGER,initial_values TEXT,current_values TEXT);
+        CREATE TABLE instruction_blob(hash TEXT,value TEXT);
+        INSERT INTO migration VALUES('fixture-version',1);
+        INSERT INTO project(id,worktree,name,sandboxes,commands) VALUES
+          ('project_owned','/work','Shared project','["/terminal-only"]','terminal command'),
+          ('project_other','/terminal-private','Terminal only','[]','secret command');
+        INSERT INTO session_v2(id,project_id,title,parent_id,permission,share_url) VALUES
+          ('ses_migrated','project_owned','latest migrated history',NULL,'temporary approval','private share token'),
+          ('ses_child','project_owned','owned child','ses_migrated',NULL,NULL),
+          ('ses_native','project_owned','new agent history',NULL,NULL,NULL),
+          ('ses_native_child','project_owned','owned adapter child','ses_native',NULL,NULL),
+          ('ses_removed','project_owned','already deleted in Kuvo',NULL,NULL,NULL),
+          ('ses_terminal','project_owned','terminal conversation sharing project',NULL,NULL,NULL),
+          ('ses_terminal_child','project_owned','terminal child of Kuvo parent','ses_migrated',NULL,NULL),
+          ('ses_grok','project_other','unrelated ACP native identifier',NULL,NULL,NULL);
+        INSERT INTO session_message(id,session_id,type,data) VALUES
+          ('msg_kept','ses_migrated','user','{"text":"latest message"}'),
+          ('msg_child','ses_child','assistant','{"text":"child message"}'),
+          ('msg_new','ses_native','assistant','{"text":"new message"}'),
+          ('msg_terminal','ses_terminal','user','{"text":"private terminal message"}'),
+          ('msg_grok','ses_grok','user','{"text":"not OpenCode-owned"}');
+        INSERT INTO session_part(message_id,session_id,ordinal,type,data) VALUES
+          ('msg_new','ses_native',0,'text','{"text":"owned part"}'),
+          ('msg_terminal','ses_terminal',0,'text','{"text":"private part"}');
+        INSERT INTO blob VALUES ('owned-blob','image/png',2,1,1,X'1122',0),
+          ('terminal-blob','image/png',2,1,1,X'3344',0);
+        INSERT INTO blob_ref VALUES ('ses_native','msg_new','owned-blob',1),
+          ('ses_terminal','msg_terminal','terminal-blob',1);
+        INSERT INTO credential VALUES ('fixture-secret-native-key');
+        INSERT INTO account VALUES ('fixture-secret-native-access-token');
+        INSERT INTO kv VALUES ('other','fixture terminal settings');
+        INSERT INTO session_inbox VALUES ('ses_native','pending native turn');
+        INSERT INTO instruction_state VALUES ('ses_native',0,1,'{"source":"owned-hash"}','{}');
+        INSERT INTO instruction_blob VALUES ('owned-hash','"owned instruction"'),('terminal-hash','"terminal instruction"');
+    "#).unwrap();
+    write(&home, "data/opencode-native-migration.json", &serde_json::to_vec(&json!({
+        "version": 1, "complete": true, "source": home.join("data/opencode/opencode.db"),
+        "database": native_path, "sessions": ["ses_migrated", "ses_child"],
+    })).unwrap());
+    write(&home, "agents/sessions/ses_kuvo/agent.json",
+        br#"{"threads":{"opencode-agent":{"state":{"opencodeSession":"ses_native"}}}}"#);
+    write(&home, "agents/sessions/ses_native_child/session.json",
+        br#"{"formatVersion":1,"id":"ses_native_child","parentID":"ses_kuvo","metadata":{"kuvoSubagent":true,"kuvoAgent":"opencode"}}"#);
+    write(&home, "data/opencode-removed-sessions/ses_removed", b"");
+    write(&home, "agents/sessions/ses_removed_local/agent.json",
+        br#"{"threads":{"opencode-agent":{"state":{"opencodeSession":"ses_removed"}}}}"#);
+    write(&home, "agents/sessions/ses_removed_local/messages.json", br#"["must not return"]"#);
+    write(&home, "agents/sessions/ses_grok_agent/agent.json",
+        br#"{"threads":{"grok-cli":{"state":{"acpSession":"ses_grok"}}}}"#);
+
+    let source = Source::generate().unwrap();
+    let key = RecoveryKey::generate().unwrap();
+    let id = PointId::generate(Reason::Wipe, AT).unwrap();
+    let store = DiskStore::open(&disk, &home, &source).unwrap();
+    service(&home).export(&store, &source, &key, &id, AT, &authority()).unwrap();
+    assert_eq!(native.query_row("SELECT count(*) FROM session_v2", [], |row| row.get::<_, i64>(0)).unwrap(), 8);
+    assert_eq!(native.query_row("SELECT count(*) FROM credential", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(old.query_row("SELECT title FROM session_v2", [], |row| row.get::<_, String>(0)).unwrap(), "stale private history");
+
+    // Restore through the real backup service as a replacement which has not
+    // cut over yet. The local migration marker is not portable; it will use
+    // this private archive as the source for its own one-way import.
+    service(&replacement).restore(&store, &source, &key, &id, &authority()).unwrap();
+    assert!(!replacement.join("data/opencode-native-migration.json").exists());
+    assert!(!replacement.join("agents/sessions/ses_removed_local").exists());
+    let restored = Connection::open(replacement.join("data/opencode/opencode.db")).unwrap();
+    let list = |sql: &str| restored.prepare(sql).unwrap().query_map([], |row| row.get::<_, String>(0))
+        .unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+    assert_eq!(list("SELECT id FROM session_v2 ORDER BY id"), ["ses_child", "ses_migrated", "ses_native", "ses_native_child"]);
+    assert_eq!(list("SELECT title FROM session_v2 WHERE id='ses_migrated'"), ["latest migrated history"]);
+    assert_eq!(list("SELECT id FROM session_message ORDER BY id"), ["msg_child", "msg_kept", "msg_new"]);
+    assert_eq!(list("SELECT message_id FROM session_part"), ["msg_new"]);
+    assert_eq!(list("SELECT hash FROM blob"), ["owned-blob"]);
+    assert_eq!(list("SELECT hash FROM instruction_blob"), ["owned-hash"]);
+    assert_eq!(list("SELECT id FROM project"), ["project_owned"]);
+    assert_eq!(list("SELECT sandboxes FROM project"), ["[]"]);
+    assert_eq!(restored.query_row("SELECT count(*) FROM session_v2 WHERE permission IS NOT NULL OR share_url IS NOT NULL", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    for table in ["credential","account","kv","session_inbox"] {
+        assert_eq!(restored.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    // A moved Kuvo session can have a different native ID. A restore fence
+    // must scrub its native data too, not only hold its agent record.
+    struct Moved;
+    impl kuvo_setup::backup::Authority for Moved {
+        fn capture(&self, source: Source, point: kuvo_setup::backup::RestorePoint)
+            -> kuvo_setup::backup::Result<kuvo_setup::backup::Manifest> {
+            kuvo_setup::backup::Authority::capture(&authority(), source, point)
+        }
+        fn authorize_restore(&self, manifest: &kuvo_setup::backup::Manifest) -> kuvo_setup::backup::Result<()> {
+            kuvo_setup::backup::Authority::authorize_restore(&authority(), manifest)
+        }
+        fn fenced_sessions(&self, _: &kuvo_setup::backup::Manifest) -> kuvo_setup::backup::Result<Vec<String>> {
+            Ok(vec!["ses_kuvo".into()])
+        }
+        fn restore_entry(&self, _: &kuvo_setup::backup::Manifest, name: &str, _: &Path) -> kuvo_setup::backup::Result<bool> {
+            Ok(!name.starts_with("agents/sessions/ses_kuvo/"))
+        }
+    }
+    let moved = directory(scratch.path(), "moved-replacement");
+    service(&moved).restore(&store, &source, &key, &id, &Moved).unwrap();
+    let moved_db = Connection::open(moved.join("data/opencode/opencode.db")).unwrap();
+    assert_eq!(moved_db.query_row("SELECT count(*) FROM session_v2 WHERE id='ses_native'", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(moved_db.query_row("SELECT count(*) FROM blob", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(moved_db.query_row("SELECT count(*) FROM instruction_blob", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+
+    // If the replacement already has a live native store, restore must never
+    // overwrite it, or install an ignored private database and claim success.
+    let live = directory(scratch.path(), "live-replacement");
+    write(&live, "data/opencode-native-migration.json", &serde_json::to_vec(&json!({
+        "version": 1, "complete": true, "database": native_path, "sessions": [],
+    })).unwrap());
+    let recovery = service(&live).restore(&store, &source, &key, &id, &authority()).unwrap();
+    assert!(recovery.unavailable.iter().any(|item| item.entry == "engine/opencode.db"));
+    assert!(!live.join("data/opencode/opencode.db").exists());
+    assert!(live.join("backup/recovered").join(id.to_string()).join("engine/opencode.db").is_file());
+    assert_eq!(native.query_row("SELECT count(*) FROM credential", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+}
+
+#[test]
 fn restore_reopens_external_attachments_and_group_recaps_and_reports_pruned_versions() {
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};

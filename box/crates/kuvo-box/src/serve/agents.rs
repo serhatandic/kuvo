@@ -141,7 +141,7 @@ pub(crate) fn opencode_server(
     env: kuvo_os::platform::Environment,
     relay: Option<&kuvo_agents::tool_relay::ToolRelay>,
 ) -> Option<kuvo_agents::opencode::Server> {
-    let program = kuvo_engine::agent_program(home, env)
+    let program = kuvo_agents::opencode::agent_program(home, env)
         .map(|(executable, env)| kuvo_agents::opencode::OpenCodeProgram { executable, env })
         .inspect_err(|error| eprintln!("Kuvo could not prepare OpenCode: {error}"))
         .ok()?;
@@ -168,6 +168,10 @@ impl OpenCodePort {
 }
 
 impl kuvo_engine::OpenCodeServer for OpenCodePort {
+    // Reading Accounts is not an installation request. The agent can still
+    // prepare an old private user's installation when they continue a chat.
+    fn installed(&self) -> bool { self.0.executable().is_file() }
+
     fn running(&self) -> Call<'_, Option<kuvo_engine::ServerUse>> {
         Box::pin(async { self.0.use_running().await.map(Self::port) })
     }

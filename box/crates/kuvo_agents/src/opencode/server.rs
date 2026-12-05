@@ -55,6 +55,8 @@ pub struct Record {
     /// terminal process or continue an interrupted sign-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     native_executable: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    database: Option<PathBuf>,
 }
 
 impl Record {
@@ -230,6 +232,7 @@ struct Inner {
     /// A pre-cutover, credentials-only server. Its staged program stays leased
     /// for the life of this service. A separate record enables crash cleanup.
     native_sign_ins: Option<NativeOwnership>,
+    legacy_private: bool,
     /// Where Kuvo's tools are, given to it as one of its MCP servers when it starts.
     relay: Plain<Option<crate::tool_relay::ToolRelay>>,
     client: reqwest::Client,
@@ -238,7 +241,7 @@ struct Inner {
 }
 
 struct NativeOwnership {
-    _program: crate::program_updates::store::Staged,
+    _program: Option<crate::program_updates::store::Staged>,
     _lock: fs::File,
 }
 
@@ -264,6 +267,7 @@ struct Running {
     feed: Option<tokio::task::AbortHandle>,
     /// An earlier box's, of another OpenCode than this box's.
     older: bool,
+    _lease: Option<crate::program_updates::store::Lease>,
 }
 
 enum Process {
@@ -389,6 +393,7 @@ impl Use {
                 ssh_registration: None,
                 skills: None,
                 native_executable: None,
+                database: None,
             },
         }
     }
@@ -466,8 +471,32 @@ impl Server {
 
     /// `root`: the box's home, where the program and its folders are.
     pub fn new(root: &Path, program: OpenCodeProgram) -> Self {
-        let client = reqwest::Client::builder().no_proxy().build().unwrap_or_default();
-        Self::new_with_program(root, program, None, client)
+        let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap_or_default();
+        Self::new_with_program(root, program, None, false, "run/agents/opencode", client)
+    }
+
+    /// Explicit old runtime used for historical cutover rehearsals, never selected
+    /// as a fallback by the resident.
+    pub fn legacy_private(root: &Path, program: OpenCodeProgram) -> Self {
+        let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap_or_default();
+        Self::new_with_program(root, program, None, true, "run/agents/opencode", client)
+    }
+
+    /// A credential/session transfer service with its own process record.
+    pub(super) fn migration_service(root: &Path, name: &'static str, program: OpenCodeProgram) -> io::Result<Self> {
+        let folder = match name {
+            "private" => "run/agents/opencode-migration-private",
+            "native" => "run/agents/opencode-migration-native",
+            _ => return Err(io::Error::other("Unknown OpenCode migration service.")),
+        };
+        let dir = root.join(folder);
+        kuvo_store::files::private_folder(&dir)?;
+        let lock = kuvo_store::locks::try_file_lock(&dir.join("service.lock"))?;
+        let client = reqwest::Client::builder().no_proxy()
+            .redirect(reqwest::redirect::Policy::none()).build().map_err(io::Error::other)?;
+        Ok(Self::new_with_program(root, program, Some(NativeOwnership {
+            _program: None, _lock: lock,
+        }), true, folder, client))
     }
 
     pub(super) fn native_sign_ins(
@@ -483,27 +512,26 @@ impl Server {
         let client = reqwest::Client::builder().no_proxy()
             .redirect(reqwest::redirect::Policy::none()).build().map_err(io::Error::other)?;
         Ok(Self::new_with_program(root, program, Some(NativeOwnership {
-            _program: staged,
+            _program: Some(staged),
             _lock: lock,
-        }), client))
+        }), false, "run/agents/opencode-sign-ins", client))
     }
 
     fn new_with_program(
         root: &Path,
         program: OpenCodeProgram,
         native_sign_ins: Option<NativeOwnership>,
+        legacy_private: bool,
+        folder: &str,
         client: reqwest::Client,
     ) -> Self {
         let (events, _) = broadcast::channel(1024);
         Self(Arc::new(Inner {
-            folder: root.join(if native_sign_ins.is_some() {
-                "run/agents/opencode-sign-ins"
-            } else {
-                "run/agents/opencode"
-            }),
+            folder: root.join(folder),
             root: root.to_owned(),
             program,
             native_sign_ins,
+            legacy_private,
             relay: Plain::new(None),
             client,
             state: Mutex::new(State::default()),
@@ -522,6 +550,12 @@ impl Server {
 
     pub fn executable(&self) -> PathBuf {
         self.0.executable()
+    }
+
+    /// Installed on PATH, or an existing private-install user awaiting the
+    /// one-time official installation and migration.
+    pub fn installed(&self) -> bool {
+        self.executable().is_file() || self.0.has_private_install()
     }
 
     /// Its events, from now on.
@@ -582,6 +616,21 @@ impl Server {
         };
         let mut state = self.0.state.lock().await;
         self.0.adopt(&mut state).await;
+        // Don't admit another turn to the private database after cutover
+        // begins. Existing turns, asks and receipt recovery still use the
+        // adopted server; wait outside the start gate until those settle.
+        while wanted.is_some() && state.running.as_ref().is_some_and(|running| running.older) {
+            if state.users == 0
+                && self.0.native_busy(state.running.as_ref().expect("running")).await == Some(false)
+            {
+                self.0.stop_running(&mut state).await;
+                break;
+            }
+            drop(state);
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            state = self.0.state.lock().await;
+            self.0.adopt(&mut state).await;
+        }
         if let (Some(agents), Some(running)) = (&wanted, &state.running)
             && (starts_again(&running.record.agents, agents, state.users)
                 || (running.record.skills != skills && state.users == 0))
@@ -591,10 +640,9 @@ impl Server {
             self.0.stop_running(&mut state).await;
         }
         // (An earlier box's of another version, with nothing on it: a new turn has the current one.)
-        if wanted.is_some()
-            && state.users == 0
-            && state.threads == 0
+        if state.users == 0
             && let Some(running) = state.running.as_ref()
+            && (state.threads == 0 || running.older)
             && self.0.older(running)
             && self.0.native_busy(running).await == Some(false)
         {
@@ -641,7 +689,7 @@ impl Server {
     /// so a new server cannot open the same data halfway through the export.
     pub(crate) async fn with_export_program<T, F, Fut>(&self, read: F) -> io::Result<Option<T>>
     where
-        F: FnOnce(PathBuf) -> Fut,
+        F: FnOnce(OpenCodeProgram) -> Fut,
         Fut: std::future::Future<Output = io::Result<T>>,
     {
         let mut state = self.0.state.lock().await;
@@ -651,33 +699,38 @@ impl Server {
                 return Err(io::Error::other("The running OpenCode version cannot be read."));
             }
             let name = if cfg!(windows) { "opencode.exe" } else { "opencode" };
-            let executable = self.0.root.join("engine").join(&record.version).join(name);
+            let executable = record.native_executable.clone()
+                .unwrap_or_else(|| self.0.root.join("engine").join(&record.version).join(name));
             if !executable.is_file() {
                 return Err(io::Error::other("The running OpenCode executable cannot be found."));
+            }
+            let mut env = if record.native_executable.is_some() {
+                kuvo_store::opencode::native_sign_in_environment(&self.0.root,
+                    crate::login_path::opencode_environment(self.0.program.env.clone()))?
+            } else {
+                kuvo_store::opencode::private_environment(&self.0.root, self.0.program.env.clone())?
+            };
+            if let Some(path) = record.database.as_ref() {
+                env.insert("OPENCODE_DB".into(), path.as_os_str().to_owned());
             }
             state.users += 1;
             state.epoch += 1;
             let _used = Use { server: self.clone(), record, held: true };
             drop(state);
-            return read(executable).await.map(Some);
+            return read(OpenCodeProgram { executable, env }).await.map(Some);
         }
-        let executable = self.0.executable();
-        if !executable.is_file() {
+        if self.0.legacy_private {
+            let executable = self.0.executable();
+            if !executable.is_file() { return Ok(None); }
+            return read(OpenCodeProgram { executable, env: self.0.program.env.clone() }).await.map(Some);
+        }
+        if !self.0.executable().is_file() {
             return Ok(None);
         }
-        let result = read(executable).await;
+        let (_, staged, env) = self.0.prepare_live().await?;
+        let result = read(OpenCodeProgram { executable: staged.executable.clone(), env }).await;
         drop(state);
         result.map(Some)
-    }
-
-    /// The shared updater has published a version. Only retire unused releases
-    /// after taking up any server a previous resident left running.
-    pub(super) async fn prune_if_stopped(&self) {
-        let mut state = self.0.state.lock().await;
-        self.0.adopt(&mut state).await;
-        if state.running.is_none() {
-            crate::program_updates::retire_opencode_releases(&self.0.root);
-        }
     }
 
     /// Its process now, for tests and measurements.
@@ -702,11 +755,12 @@ impl Inner {
     }
 
     fn executable(&self) -> PathBuf {
-        if self.native_sign_ins.is_some() {
+        if self.native_sign_ins.is_some() || self.legacy_private {
             return self.program.executable.clone();
         }
-        kuvo_store::home::opencode_executable(&self.root)
-            .unwrap_or_else(|| self.program.executable.clone())
+        crate::program_updates::opencode_definition(&self.root)
+            .map(|found| found.executable)
+            .unwrap_or_else(|| self.root.join("run/agents/opencode/uninstalled"))
     }
 
     fn record_file(&self) -> PathBuf {
@@ -732,20 +786,26 @@ impl Inner {
             let _ = fs::remove_file(self.record_file());
             return;
         };
-        let executable = self.executable();
-        // (An earlier box's, of another installed version, is taken up too: it finishes the turns it
-        // runs, and goes once nothing uses it.)
-        let older = std::cell::Cell::new(false);
+        let legacy = record.native_executable.is_none();
+        let name = if cfg!(windows) { "opencode.exe" } else { "opencode" };
+        let expected = if let Some(path) = record.native_executable.as_ref() {
+            let root = crate::program_updates::store::program_root(&self.root, "opencode");
+            if !path.starts_with(&root) { return; }
+            path.clone()
+        } else {
+            if !record.version.split('.').all(|part| part.parse::<u64>().is_ok()) {
+                return;
+            }
+            self.root.join("engine").join(&record.version).join(name)
+        };
+        let expected = if self.legacy_private && legacy { self.program.executable.clone() } else { expected };
         let opened = AdoptedProcess::open(
-            record.pid,
-            Some(&record.start_identity),
-            |exe| {
-                let other = !same_file(exe, &executable) && versioned_here(exe, &executable);
-                older.set(other);
-                other || same_file(exe, &executable)
-            },
+            record.pid, Some(&record.start_identity),
+            |exe| exe == expected || same_file(exe, &expected),
             Some(&record.recovery_name()),
         );
+        let lease = record.native_executable.as_ref()
+            .and_then(|path| crate::program_updates::store::Lease::acquire_for_executable(path));
         match opened {
             Ok(Some(process)) => {
                 self.announce(&record);
@@ -754,7 +814,8 @@ impl Inner {
                     record,
                     process: Process::Adopted(process),
                     feed: Some(feed),
-                    older: older.get(),
+                    older: legacy && !self.legacy_private,
+                    _lease: lease,
                 });
                 state.epoch += 1;
                 // (Its settings name the relay for the servers the box signs in to: the relay is
@@ -768,24 +829,70 @@ impl Inner {
                     self.plan_stop(state.epoch);
                 }
             }
-            _ => {
+            _ if record.identity().state() == ProcessState::Stale => {
                 #[cfg(unix)]
                 retire_ssh(&self.root, &record);
                 let _ = fs::remove_file(self.record_file());
             }
+            _ => {}
         }
     }
 
-    async fn start(self: &Arc<Self>, agents: Option<Value>, skills: Option<String>) -> io::Result<Running> {
+    fn has_private_install(&self) -> bool {
+        kuvo_store::home::native_opencode(&self.root).is_none()
+            && (kuvo_store::home::opencode_executable(&self.root).is_some()
+                || kuvo_store::home::opencode_database(&self.root).is_file()
+                || self.root.join("data/opencode/auth.json").is_file())
+    }
+
+    async fn prepare_live(&self) -> io::Result<(String, crate::program_updates::store::Staged, kuvo_os::platform::Environment)> {
+        // Do not make a one-way store cutover in an unconfirmed Kuvo release.
+        // The keeper stops a rejected resident before removing its previous
+        // selection; an accepted resident can proceed as soon as it is removed.
+        if kuvo_store::home::read_native_opencode(&self.root)?.is_none() {
+            let previous = self.root.join("run/previous");
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+            while previous.try_exists()? {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(io::Error::new(io::ErrorKind::WouldBlock,
+                        "Kuvo is finishing its update. Try OpenCode again in a moment."));
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+
+        if crate::program_updates::opencode_definition(&self.root).is_none()
+            && self.has_private_install()
+        {
+            let result = crate::program_updates::install_computer_opencode(&self.root).await;
+            if !result.installed { return Err(io::Error::other(result.message.unwrap_or_else(|| "OpenCode couldn't be installed.".into()))); }
+        }
+        let (version, staged) = crate::program_updates::prepare_computer_opencode(&self.root).await?;
+        let private = kuvo_store::opencode::private_environment(&self.root, self.program.env.clone())?;
+        let native = kuvo_store::opencode::native_sign_in_environment(&self.root,
+            crate::login_path::opencode_environment(self.program.env.clone()))?;
+        Box::pin(super::migration::migrate(&self.root, &staged.executable, &private, &native)).await?;
+        Ok((version, staged, native))
+    }
+
+    fn start(self: &Arc<Self>, agents: Option<Value>, skills: Option<String>) -> futures_util::future::BoxFuture<'_, io::Result<Running>> {
+        Box::pin(async move {
         if self.native_sign_ins.is_some() {
             self.retire_native_record().await?;
+        } else if self.record_file().is_file() {
+            return Err(io::Error::other("The previous OpenCode server could not be recovered safely."));
         }
-        let executable = self.executable();
+        let live = !self.legacy_private && self.native_sign_ins.is_none();
+        let (executable, version, staged, mut env) = if live {
+            let (version, staged, native) = self.prepare_live().await?;
+            (staged.executable.clone(), version, Some(staged), native)
+        } else {
+            let executable = self.executable();
+            let version = executable.parent().and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            (executable, version, None, self.program.env.clone())
+        };
         if !executable.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "Kuvo Code hasn't set OpenCode up on this computer yet.",
-            ));
+            return Err(io::Error::new(io::ErrorKind::NotFound, "OpenCode isn't installed on this computer."));
         }
         let root = self.root.clone();
         let agents = if self.native_sign_ins.is_some() {
@@ -809,7 +916,6 @@ impl Inner {
         let mut token = [0; 24];
         getrandom::fill(&mut token).map_err(io::Error::other)?;
         let password = format!("kuvo-{}", hex::encode(token));
-        let mut env = self.program.env.clone();
         crate::login_path::apply(&mut env);
         // The shared program updater owns versioned downloads; OpenCode must not replace itself.
         env.insert("OPENCODE_DISABLE_AUTOUPDATE".into(), "1".into());
@@ -823,7 +929,7 @@ impl Inner {
             // No conversations, Kuvo tools or skills on the sign-in service.
             serde_json::json!({"permission": {"*": "deny"}})
         } else {
-            self.config(agents.as_ref()).await
+            self.config(agents.as_ref(), &env).await?
         };
         env.insert("OPENCODE_CONFIG_CONTENT".into(), config.to_string().into());
         #[cfg(unix)]
@@ -841,6 +947,7 @@ impl Inner {
                 Some(PendingSsh { home: self.root.clone(), id, keep: false })
             } else { None }
         };
+        let database = if live { Some(kuvo_store::opencode::native_database(&self.root, &env)?) } else { None };
         let mut spawn = Spawn::new(executable.clone(), env);
         spawn.priority = Priority::Background;
         let workspace = self.root.join("workspace");
@@ -881,7 +988,7 @@ impl Inner {
             pid: identity.pid,
             port,
             password,
-            version: executable.parent().and_then(|folder| folder.file_name()).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+            version,
             start_identity: identity.start_identity,
             agents,
             #[cfg(unix)]
@@ -889,7 +996,8 @@ impl Inner {
             #[cfg(not(unix))]
             ssh_registration: None,
             skills,
-            native_executable: self.native_sign_ins.as_ref().map(|_| executable.clone()),
+            native_executable: (live || self.native_sign_ins.is_some()).then(|| executable.clone()),
+            database,
         };
         // Kept at once: a replacement box either takes up its conversation
         // server or, for sign-ins, retires the interrupted owned process.
@@ -925,11 +1033,14 @@ impl Inner {
         // Only conversation servers need the session feed. The sign-in service
         // reads provider state afresh and must not subscribe to terminal history.
         let feed = self.native_sign_ins.is_none().then(|| self.clone().follow(record.clone()));
+        let lease = staged.as_ref().and_then(|program| crate::program_updates::store::Lease::acquire_for_executable(&program.executable));
         Ok(Running {
             record,
             process: Process::Spawned(child),
             feed,
             older: false,
+            _lease: lease,
+        })
         })
     }
 
@@ -946,6 +1057,8 @@ impl Inner {
         let record: Record = serde_json::from_slice(&bytes)?;
         let executable = record.native_executable.as_ref().filter(|path| {
             path.starts_with(crate::program_updates::store::program_root(&self.root, "opencode"))
+                || (self.legacy_private && (*path == &self.program.executable
+                    || path.starts_with(self.root.join("engine"))))
         }).ok_or_else(|| io::Error::other("The previous OpenCode sign-in process couldn't be verified."))?;
         if record.identity().state() != ProcessState::Stale {
             let process = AdoptedProcess::open(
@@ -964,13 +1077,19 @@ impl Inner {
 
     /// Its settings for the box's conversations: it asks before the tools Ask First is about (the
     /// box answers by the conversation's rules), and Kuvo's tools are one of its MCP servers.
-    async fn config(&self, agents: Option<&Value>) -> Value {
-        let mut config = serde_json::json!({"permission": super::asks()});
+    async fn config(&self, agents: Option<&Value>, env: &kuvo_os::platform::Environment) -> io::Result<Value> {
+        let mut config = if self.legacy_private { serde_json::json!({}) } else { kuvo_store::settings::opencode_overlay(&self.root, env)? };
+        if !config["permission"].is_object() {
+            config["permission"] = serde_json::json!({});
+        }
+        for (name, ask) in super::ASKS {
+            config["permission"][name] = Value::String(ask.into());
+        }
         // Older installations may keep Kuvo's skill store beside the current
         // home. OpenCode's XDG_CONFIG_HOME is contained in this home, so name
         // that configured store as an additional native location.
         let skills = kuvo_store::skills::store(&self.root);
-        if skills != self.root.join("config/opencode/skills")
+        if (!self.legacy_private || skills != self.root.join("config/opencode/skills"))
             && kuvo_store::skills::plain_store_root(&self.root, &skills)
             && let Ok(settings) = kuvo_store::settings::value_async(
                 &self.root, kuvo_store::settings::is_mac(&self.root)
@@ -998,7 +1117,7 @@ impl Inner {
         if let (Some(tools), Ok(program)) = (tools, std::env::current_exe()) {
             let timeout = tools.timeout.as_millis();
             // (Its settings keep MCP servers under `mcp.servers`, as `opencode mcp add` writes them.)
-            config["mcp"] = serde_json::json!({"servers": {crate::tool_relay::TOOL_SERVER_NAME: {
+            config["mcp"]["servers"][crate::tool_relay::TOOL_SERVER_NAME] = serde_json::json!({
                 "type": "local", "command": [program, "mcp"], "codemode": false,
                 "environment": {
                     "KUVO_TOOL_RELAY": tools.url,
@@ -1006,7 +1125,7 @@ impl Inner {
                     "KUVO_TOOL_TIMEOUT": timeout.to_string(),
                 },
                 "timeout": {"execution": timeout},
-            }}});
+            });
         }
         // The servers the box signs in to, through the relay with the box's sign-ins: OpenCode
         // doesn't sign in to them itself.
@@ -1017,7 +1136,7 @@ impl Inner {
                 "timeout": {"execution": server.timeout.as_millis()},
             });
         }
-        config
+        Ok(config)
     }
 
     /// Released clients can still send a raw OpenCode turn through the compatibility
@@ -1069,7 +1188,8 @@ impl Inner {
         if self.native_sign_ins.is_some() {
             return false;
         }
-        running.older || kuvo_store::home::opencode_executable(&self.root).as_deref().and_then(Path::parent).and_then(|folder| folder.file_name()).is_some_and(|name| name != std::ffi::OsStr::new(&running.record.version))
+        running.older || running.record.native_executable.as_ref().is_some_and(|path|
+            crate::program_updates::store::is_outdated_executable(&self.root, "opencode", path))
     }
 
     fn plan_stop(self: &Arc<Self>, epoch: u64) {
@@ -1115,13 +1235,11 @@ impl Inner {
         if let Some(feed) = &running.feed { feed.abort(); }
         let stopped = tokio::task::spawn_blocking(move || running.process.stop()).await;
         let stopped = matches!(stopped, Ok(Ok(())));
-        if self.native_sign_ins.is_none() && stopped {
-            crate::program_updates::retire_opencode_releases(&self.root);
-        }
-        if self.native_sign_ins.is_none() {
-            let _ = fs::remove_file(self.record_file());
-        } else if stopped {
+        if stopped {
             let _ = kuvo_store::files::remove_file_synced(&self.record_file());
+        }
+        if stopped {
+            crate::program_updates::store::sweep_program(&crate::program_updates::store::program_root(&self.root, "opencode"));
         }
         let mut event = Event::own(Kind::Exited);
         // This is an explicit server stop (normally only when idle). The active
@@ -1266,14 +1384,6 @@ fn parse(frame: &[u8]) -> Option<Event> {
         name,
         data,
     })
-}
-
-/// Another OpenCode in the same engine folder as `executable` (`engine/<version>/opencode`):
-/// an earlier box's release.
-fn versioned_here(found: &Path, executable: &Path) -> bool {
-    let root = |file: &Path| file.parent()?.parent().map(Path::to_owned);
-    found.file_name() == executable.file_name()
-        && matches!((root(found), root(executable)), (Some(found), Some(expected)) if same_file(&found, &expected))
 }
 
 fn same_file(found: &Path, expected: &Path) -> bool {

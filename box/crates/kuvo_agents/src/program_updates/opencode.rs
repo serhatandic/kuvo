@@ -1,11 +1,7 @@
-//! The terminal's own OpenCode. Maintenance is separate from the private conversation
-//! server until the shared store and migration slices are ready.
+//! The terminal’s own OpenCode.
 
 use super::*;
 
-/// Slice 1 rollout switch. False restores the previous private-program Accounts/install
-/// path. Neither setting changes the private server's executable or data paths.
-pub const COMPUTER_OPENCODE_MAINTENANCE: bool = true;
 pub const MINIMUM: &str = "2.2.6";
 const PACKAGE: &str = "@opencode/cli";
 pub const OPENCODE_INSTALL: &str = if cfg!(windows) {
@@ -24,12 +20,11 @@ pub(super) fn definition() -> Option<Definition> {
             markers: vec!["/.opencode/bin/".into(), "\\.opencode\\bin\\".into()],
             dist_tag: None,
         }),
-        release_root: None,
     })
 }
 
 pub(super) fn is_computer(definition: &Definition) -> bool {
-    definition.name == "OpenCode" && definition.release_root.is_none()
+    definition.name == "OpenCode"
 }
 
 /// The first slice only checks the CLI surface, without starting a server or reading
@@ -123,6 +118,78 @@ pub(super) async fn compatibility(
     (None, false)
 }
 
+/// Check the v2 HTTP surface on an isolated disposable account before the
+/// selected executable gets access to a native database. No credentials or
+/// project settings are inherited, and no mutation routes are called.
+pub(super) async fn probe_api(executable: &Path, folder: &Path) -> io::Result<()> {
+    use std::net::{TcpListener, Ipv4Addr};
+    files::private_folder(folder)?;
+    let scratch = tempfile::tempdir_in(folder)?;
+    let mut env = crate::login_path::environment();
+    env.retain(|name, _| ["PATH", "PATHEXT", "SystemRoot", "WINDIR", "COMSPEC"].iter()
+        .any(|key| name.eq_ignore_ascii_case(std::ffi::OsStr::new(key))));
+    for key in ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+        "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR"] {
+        env.insert(key.into(), scratch.path().as_os_str().to_owned());
+    }
+    let mut secret = [0u8; 24];
+    getrandom::fill(&mut secret).map_err(io::Error::other)?;
+    let password = hex::encode(secret);
+    for key in ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"] {
+        env.insert(key.into(), password.clone().into());
+    }
+    for key in ["OPENCODE_USERNAME", "OPENCODE_SERVER_USERNAME"] {
+        env.insert(key.into(), "opencode".into());
+    }
+    for key in ["OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_MODELS_FETCH"] {
+        env.insert(key.into(), "1".into());
+    }
+    env.insert("OPENCODE_DB".into(), ":memory:".into());
+    env.insert("OPENCODE_CONFIG_CONTENT".into(), r#"{"permission":{"*":"deny"}}"#.into());
+    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?.port();
+    let mut spawn = Spawn::new(executable, env);
+    spawn.args = ["serve", "--hostname", "127.0.0.1", "--port", &port.to_string()]
+        .map(OsString::from).into();
+    spawn.cwd = Some(scratch.path().to_owned());
+    spawn.priority = kuvo_os::process::Priority::Background;
+    let mut child = spawn.spawn()?;
+    let result = async {
+        let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(10)).build().map_err(io::Error::other)?;
+        let request = |path: &str| client.get(format!("http://127.0.0.1:{port}/{path}"))
+            .basic_auth("opencode", Some(&password));
+        let incompatible = || io::Error::other("OpenCode doesn't provide the compatible HTTP interface. Update OpenCode.");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            if request("api/session?limit=1").timeout(Duration::from_secs(1)).send().await
+                .is_ok_and(|response| response.status().is_success()) { break; }
+            if child.has_exited()? || tokio::time::Instant::now() >= deadline { return Err(incompatible()); }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        for path in ["api/session?limit=1", "api/credential", "api/integration", "api/provider", "api/model"] {
+            let answer = request(path).send().await.map_err(|_| incompatible())?
+                .error_for_status().map_err(|_| incompatible())?.json::<serde_json::Value>().await.map_err(|_| incompatible())?;
+            if !answer["data"].is_array() { return Err(incompatible()); }
+        }
+        let schema = request("openapi.json").send().await.map_err(|_| incompatible())?
+            .error_for_status().map_err(|_| incompatible())?.json::<serde_json::Value>().await.map_err(|_| incompatible())?;
+        for (path, method) in [
+            ("/api/experimental/session/import", "post"),
+            ("/api/experimental/session/{sessionID}/export", "get")
+        ] {
+            if !schema["paths"][path][method].is_object() { return Err(incompatible()); }
+        }
+        let events = request("api/event").send().await.map_err(|_| incompatible())?;
+        if !events.status().is_success() || !events.headers().get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()).is_some_and(|value| value.starts_with("text/event-stream")) {
+            return Err(incompatible());
+        }
+        Ok(())
+    }.await;
+    let _ = tokio::task::spawn_blocking(move || child.stop(Duration::ZERO, |_| {})).await;
+    result
+}
+
 pub(super) fn upgrade_from_v1(
     definition: &Definition,
     installed: Option<&str>,
@@ -193,18 +260,6 @@ pub async fn install_computer_opencode(home: &Path) -> InstallResult {
         }
     }
 
-    // Keep the current conversation runtime usable until history and credentials
-    // can move together. Use exactly the existing private provisioning path.
-    if kuvo_store::home::opencode_executable(home).is_none() {
-        let private = super::install_opencode(home).await;
-        if !private.installed {
-            return InstallResult {
-                installed: false,
-                version: result.version,
-                message: private.message,
-            };
-        }
-    }
     result
 }
 

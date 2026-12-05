@@ -1,5 +1,5 @@
 //! Database snapshots and recovery run against private copies.
-use std::{fs::File, io::Write, path::Path, time::Duration};
+use std::{collections::BTreeSet, fs::File, io::Write, path::Path, time::Duration};
 
 use kuvo_store::sqlite::{open_for_move, open_index};
 use serde_json::Value;
@@ -17,6 +17,176 @@ pub(super) fn snapshot(path: &Path, copy: &Path) -> Result<()> {
         .execute("VACUUM INTO ?1", [copy])
         .map_err(|_| Error::Message("Could not take a consistent database snapshot."))?;
     Ok(())
+}
+
+/// Materialize the portable private-engine schema with only Kuvo's current
+/// history. The shared native database is opened read-only and never copied.
+/// Tables unrelated to history (including credentials, accounts, caches,
+/// permissions, and native automations) retain their schema but no rows.
+pub(super) fn snapshot_native_engine(
+    path: &Path,
+    copy: &Path,
+    owned: &BTreeSet<String>,
+) -> Result<()> {
+    let capture = || -> Result<()> {
+        use rusqlite::{Connection, OpenFlags};
+        // The maker's source is a separate read-only attached database in one
+        // read transaction. Only selected data ever enters the scratch file.
+        let mut out = Connection::open_with_flags(copy,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_URI)?;
+        out.busy_timeout(BUSY)?;
+        out.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=OFF; PRAGMA secure_delete=ON;")?;
+        let conventional = kuvo_os::platform::windows_conventional_path(path);
+        let mut source = reqwest::Url::from_file_path(conventional.as_deref().unwrap_or(path))
+            .map_err(|_| Error::Message("Invalid OpenCode database path."))?;
+        source.query_pairs_mut().append_pair("mode", "ro");
+        out.execute("ATTACH DATABASE ?1 AS native", [source.as_str()])?;
+        let tx = out.transaction()?;
+
+        // These are the two tested v2 schema families. Refuse an unknown
+        // schema rather than silently lose history or include a new store.
+        const KNOWN: &[&str] = &[
+            "account", "account_state", "automation", "blob", "blob_ref", "blob_v2",
+            "control_account", "credential", "event", "event_sequence", "instruction_blob",
+            "instruction_entry", "instruction_state", "job", "kv", "machine", "migration",
+            "permission", "project", "project_directory", "schedule", "session_inbox",
+            "session_message", "session_part", "session_v2", "space", "workspace", "worktree",
+        ];
+        let schema = tx.prepare(
+            "SELECT type, name, tbl_name, sql FROM native.sqlite_schema
+             WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
+             ORDER BY CASE WHEN type='table' THEN 0 ELSE 1 END, name"
+        )?.query_map([], |row| Ok((
+            row.get::<_, String>(0)?, row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?, row.get::<_, String>(3)?,
+        )))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut tables = BTreeSet::new();
+        for (kind, name, table, sql) in schema {
+            let prefix = sql.trim_start().to_ascii_lowercase();
+            if !KNOWN.contains(&table.as_str())
+                || !(kind == "table" && name == table && prefix.starts_with("create table ")
+                    || kind == "index" && (prefix.starts_with("create index ") || prefix.starts_with("create unique index ")))
+                || sql.contains(';')
+            {
+                return Err(Error::Message("Unsupported OpenCode backup schema."));
+            }
+            tx.execute(&sql, [])?;
+            if kind == "table" { tables.insert(name); }
+        }
+        if !["migration", "project", "session_v2", "session_message", "session_part",
+            "blob", "blob_ref"].iter().all(|name| tables.contains(*name))
+        {
+            return Err(Error::Message("Unsupported OpenCode backup schema."));
+        }
+
+        // Row-bearing tables are intentionally checked separately from the
+        // schema allowlist. Unknown fields might introduce secrets or require
+        // additional dependency rows; neither belongs in a guessed backup.
+        fn columns(db: &rusqlite::Connection, table: &str, expected: &str) -> Result<()> {
+            let actual = db.prepare("SELECT name FROM pragma_table_info(?1, 'native')")?
+                .query_map([table], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+            if actual.iter().map(String::as_str).collect::<BTreeSet<_>>()
+                != expected.split_whitespace().collect::<BTreeSet<_>>() {
+                return Err(Error::Message("Unsupported OpenCode conversation columns."));
+            }
+            Ok(())
+        }
+        for (table, fields) in [
+            ("session_v2", "id project_id workspace_id parent_id fork_session_id fork_boundary slug directory path title version share_url summary_additions summary_deletions summary_files summary_diffs metadata cost tokens_input tokens_output tokens_reasoning tokens_cache_read tokens_cache_write revert permission agent model time_created time_updated time_busy time_idle time_viewed idle_outcome time_compacting time_archived time_suspended resume_attempts"),
+            ("session_message", "id session_id type seq time_created time_updated data"),
+            ("session_part", "message_id session_id ordinal type call_id time_created time_updated data"),
+            ("blob_ref", "session_id message_id hash seq"),
+            ("blob", "hash mime bytes width height data time_created"),
+            ("instruction_entry", "session_id key value removed time_created time_updated"),
+            ("instruction_state", "session_id epoch_start through_seq initial_values current_values"),
+            ("instruction_blob", "hash value"),
+        ] {
+            if tables.contains(table) { columns(&tx, table, fields)?; }
+        }
+
+        tx.execute_batch("CREATE TEMP TABLE own(id TEXT PRIMARY KEY);")?;
+        {
+            let mut insert = tx.prepare("INSERT INTO own VALUES (?1)")?;
+            for id in owned { insert.execute([id])?; }
+        }
+        // A terminal can independently fork or create a child of a Kuvo
+        // session. Parent links do not confer ownership: only saved IDs do.
+        tx.execute_batch(
+            "INSERT INTO main.migration SELECT id,time_completed FROM native.migration;
+             INSERT INTO main.project
+               (id,worktree,vcs,name,time_created,time_updated,time_initialized,time_active,time_archived,sandboxes)
+               SELECT id,worktree,vcs,name,time_created,time_updated,time_initialized,time_active,time_archived,'[]'
+               FROM native.project WHERE id IN
+                 (SELECT project_id FROM native.session_v2 WHERE id IN (SELECT id FROM own));
+             INSERT INTO main.session_v2
+               SELECT * FROM native.session_v2 WHERE id IN (SELECT id FROM own);
+             UPDATE main.session_v2 SET permission=NULL, share_url=NULL, workspace_id=NULL,
+               time_busy=CASE WHEN time_idle IS NOT NULL THEN min(time_busy,time_idle) ELSE NULL END,
+               time_compacting=NULL,time_suspended=NULL;
+             UPDATE main.session_v2 SET parent_id=NULL WHERE parent_id NOT IN (SELECT id FROM main.session_v2);
+             UPDATE main.session_v2 SET fork_session_id=NULL,fork_boundary=NULL
+               WHERE fork_session_id NOT IN (SELECT id FROM main.session_v2);
+             INSERT INTO main.session_message
+               SELECT * FROM native.session_message WHERE session_id IN (SELECT id FROM main.session_v2);
+             INSERT INTO main.session_part
+               SELECT * FROM native.session_part WHERE session_id IN (SELECT id FROM main.session_v2);
+             INSERT INTO main.blob_ref
+               SELECT * FROM native.blob_ref WHERE session_id IN (SELECT id FROM main.session_v2);
+             INSERT INTO main.blob
+               SELECT * FROM native.blob WHERE hash IN (SELECT hash FROM main.blob_ref);"
+        )?;
+        // The new global blob API stores its bytes outside SQLite. It is not
+        // the inline media used by session exports. Do not silently claim a
+        // complete backup where an owned session references these files.
+        if tables.contains("blob_v2") && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM native.blob_v2 WHERE session_id IN (SELECT id FROM main.session_v2))",
+            [], |row| row.get::<_, bool>(0),
+        )? {
+            return Err(Error::Message("OpenCode has conversation files that cannot yet be included in this backup."));
+        }
+        if tables.contains("event_sequence") {
+            tx.execute_batch("INSERT INTO main.event_sequence (aggregate_id,seq,owner_id)
+                SELECT aggregate_id,seq,NULL FROM native.event_sequence
+                WHERE aggregate_id IN (SELECT id FROM main.session_v2);")?;
+        }
+        for (table, fields) in [
+            ("project_directory", "project_id,directory,type,strategy,time_created"),
+            ("worktree", "project_id,directory,strategy,time_created"),
+        ] {
+            if tables.contains(table) {
+                tx.execute_batch(&format!("INSERT INTO main.{table} ({fields})
+                    SELECT {fields} FROM native.{table} AS folder WHERE EXISTS
+                      (SELECT 1 FROM main.session_v2 AS session
+                       WHERE session.project_id=folder.project_id AND session.directory=folder.directory);"))?;
+            }
+        }
+        if tables.contains("instruction_entry") {
+            tx.execute_batch("INSERT INTO main.instruction_entry SELECT * FROM native.instruction_entry
+                WHERE session_id IN (SELECT id FROM main.session_v2);")?;
+        }
+        if tables.contains("instruction_state") && tables.contains("instruction_blob") {
+            tx.execute_batch(
+                "INSERT INTO main.instruction_state SELECT * FROM native.instruction_state
+                   WHERE session_id IN (SELECT id FROM main.session_v2);
+                 INSERT INTO main.instruction_blob SELECT * FROM native.instruction_blob WHERE hash IN
+                   (SELECT values_.value FROM main.instruction_state, json_each(initial_values) AS values_
+                    UNION
+                    SELECT values_.value FROM main.instruction_state, json_each(current_values) AS values_);"
+            )?;
+        }
+        if tx.prepare("PRAGMA main.foreign_key_check")?.exists([])? {
+            return Err(Error::Message("OpenCode's saved conversation references are incomplete."));
+        }
+        tx.commit()?;
+        Ok(())
+    };
+    // SQLite diagnostic text may contain part of the maker's history or schema.
+    capture().map_err(|error| match error {
+        // Fixed diagnostic messages are safe to preserve.
+        Error::Message(_) => error,
+        _ => Error::Message("Could not take a scoped OpenCode conversation backup."),
+    })
 }
 
 pub(super) fn scrub_engine(path: &Path, restoring: bool, moved: &[String]) -> Result<()> {
@@ -52,6 +222,35 @@ pub(super) fn scrub_engine(path: &Path, restoring: bool, moved: &[String]) -> Re
                         delete.execute([id])?;
                     }
                 }
+            }
+            // Native IDs in v2 may have independent aggregate and instruction
+            // data. A fenced conversation must not survive in those stores.
+            let has = |table: &str, field: &str| -> rusqlite::Result<bool> {
+                tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+                    [table, field], |row| row.get(0))
+            };
+            for (table, field) in [
+                ("event_sequence", "aggregate_id"), ("event", "aggregate_id"),
+                ("instruction_entry", "session_id"), ("instruction_state", "session_id"),
+                ("session_message", "session_id"), ("session_part", "session_id"),
+                ("blob_ref", "session_id"), ("blob_v2", "session_id"),
+            ] {
+                if has(table, field)? {
+                    let mut delete = tx.prepare(&format!("DELETE FROM {table} WHERE {field} = ?1"))?;
+                    for id in moved { delete.execute([id])?; }
+                }
+            }
+            if has("session_v2", "parent_id")? {
+                tx.execute("UPDATE session_v2 SET parent_id=NULL WHERE parent_id NOT IN (SELECT id FROM session_v2)", [])?;
+            }
+            if has("blob", "hash")? && has("blob_ref", "hash")? {
+                tx.execute("DELETE FROM blob WHERE hash NOT IN (SELECT hash FROM blob_ref)", [])?;
+            }
+            if has("instruction_blob", "hash")? && has("instruction_state", "initial_values")?
+                && has("instruction_state", "current_values")? {
+                tx.execute("DELETE FROM instruction_blob WHERE hash NOT IN (
+                    SELECT value FROM instruction_state,json_each(initial_values)
+                    UNION SELECT value FROM instruction_state,json_each(current_values))", [])?;
             }
         }
         tx.commit()?;

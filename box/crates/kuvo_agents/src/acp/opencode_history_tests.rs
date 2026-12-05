@@ -151,3 +151,73 @@ async fn released_opencode_conversations_are_available_before_the_schema_migrati
         1794773547760_i64
     );
 }
+
+#[tokio::test]
+async fn moved_native_history_stays_retired_until_a_new_local_agent_slot_owns_it() {
+    let home = home_with_two();
+    let store = SessionStore::new(home.path().join("agents/sessions"));
+    let history = OpenCodeHistory::new(home.path(), None, store.clone());
+    let database = home.path().join("data/opencode/opencode.db");
+    std::fs::write(home.path().join("data/opencode-native-migration.json"), json!({
+        "version":1, "complete":true, "database":database, "sessions":["ses_old"]
+    }).to_string()).unwrap();
+    let header = history.header("ses_old").await.unwrap().unwrap();
+    let state = json!({"acpSession":"ses_old"}).as_object().unwrap().clone();
+    store.create(header.clone()).await.unwrap();
+    store.save_imported_state("ses_old", AgentKind::OpenCode.provider(), state.clone()).await.unwrap();
+    assert!(store.retire_moved("ses_old").await.unwrap());
+    assert!(history.all().await.unwrap().is_empty());
+    assert!(history.header("ses_old").await.unwrap().is_none());
+    assert!(history.header("ses_child").await.unwrap().is_none());
+    // The terminal's database was not modified, and a returned move with an
+    // explicit local slot may re-establish ownership without reviving the
+    // historical raw list receipt.
+    let db = Connection::open(&database).unwrap();
+    assert_eq!(db.query_row("SELECT count(*) FROM session_v2", [], |row| row.get::<_,i64>(0)).unwrap(), 2);
+    drop(db);
+    store.create(header).await.unwrap();
+    store.save_imported_state("ses_old", AgentKind::OpenCode.provider(), state).await.unwrap();
+    assert!(history.native_ids().await.unwrap().contains("ses_old"));
+    assert!(history.header("ses_old").await.unwrap().is_some());
+    assert!(history.all().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn moved_native_retirement_waits_for_the_shared_deletion_lock() {
+    let home = home_with_two();
+    let root = home.path().join("agents/sessions");
+    let store = SessionStore::new(root.clone());
+    let history = OpenCodeHistory::new(home.path(), None, store.clone());
+    let database = home.path().join("data/opencode/opencode.db");
+    std::fs::write(home.path().join("data/opencode-native-migration.json"), json!({
+        "version":1, "complete":true, "database":database, "sessions":["ses_old"]
+    }).to_string()).unwrap();
+    let header = history.header("ses_old").await.unwrap().unwrap();
+    let state = json!({"acpSession":"ses_old"}).as_object().unwrap().clone();
+    store.create(header.clone()).await.unwrap();
+    store.save_imported_state("ses_old", AgentKind::OpenCode.provider(), state.clone()).await.unwrap();
+    let mut other = header;
+    other.insert("id".into(), json!("ses_other"));
+    store.create(other).await.unwrap();
+    store.save_imported_state("ses_other", AgentKind::OpenCode.provider(), state).await.unwrap();
+
+    // Hold the same lock used by explicit deletion. Wait for either the
+    // pending-lock marker or premature completion, not an arbitrary delay.
+    let lock = kuvo_store::locks::OwnedLock::acquire(&root.join(".native-delete.lock"), std::time::Duration::from_secs(1)).unwrap();
+    let moving = store.clone();
+    let retiring = tokio::spawn(async move { moving.retire_moved("ses_old").await });
+    let waiting = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if retiring.is_finished() { return false; }
+            if std::fs::read_dir(&root).unwrap().any(|entry| {
+                entry.unwrap().file_name().to_string_lossy().starts_with(".native-delete.lock.pending-")
+            }) { return true; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await;
+    drop(lock);
+    assert!(retiring.await.unwrap().unwrap());
+    assert_eq!(waiting.unwrap(), true, "move retirement bypassed the deletion lock");
+    assert!(store.retire_moved("ses_other").await.unwrap());
+    assert!(history.header("ses_old").await.unwrap().is_none());
+}

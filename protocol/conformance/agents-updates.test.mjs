@@ -1018,7 +1018,7 @@ for (const { label, name, providerId, program, grokNative } of [
   });
 }
 
-/** Maker's registry with both independent terminal updates and the former private runtime. */
+/** Maker's registry: only the terminal installation may download a release. */
 async function opencodeRegistry(box, good, initial) {
   const { createHash } = await import("node:crypto");
   const { execFileSync } = await import("node:child_process");
@@ -1043,8 +1043,8 @@ async function opencodeRegistry(box, good, initial) {
 // The maker's shell installer, the terminal's executable and npm are stand-ins. The
 // resident must discover the new login PATH, not its private conversation executable.
 for (const alreadyPrivate of [true,false]) test(alreadyPrivate
-  ? "OpenCode installs on PATH, checks compatibility and updates independently of the private engine"
-  : "a fresh OpenCode Install provisions both the terminal program and private conversation runtime", {
+  ? "OpenCode installs on PATH, checks compatibility and leaves the retained private engine alone"
+  : "a fresh OpenCode Install provisions only the terminal program", {
   skip: boxBinary().typescript || process.platform === "win32",
   timeout: 90000,
 }, async () => {
@@ -1098,8 +1098,8 @@ INSTALL
     const result = (await ask("POST", "kuvo/agents/api/integration/opencode-agent/install", {})).data;
     assert.equal(result.version, "2.2.5");
     assert.equal(result.installed,true);
-    assert.equal(fs.existsSync(privateProgram),true,"The existing private runtime is ready before Install returns.");
-    assert.equal(npm.said.downloads,alreadyPrivate ? 0 : 1);
+    assert.equal(fs.existsSync(privateProgram),alreadyPrivate,"Install never provisions a private runtime.");
+    assert.equal(npm.said.downloads,0);
     assert.equal(fs.existsSync(program), true, "The installer put OpenCode in the user's PATH.");
     await row(true);
     await until(async () => (await row()).latestVersion === "2.4.4", "OpenCode's newest didn't arrive.");
@@ -1136,7 +1136,8 @@ INSTALL
     await row(true);
     await until(async () => (await row()).version === "2.4.7", "An unchanged executable stayed unchecked after recovery.");
     assert.equal((await row()).message, undefined);
-    assert.equal(fs.readFileSync(privateProgram,"utf8"),good("2.2.6"),"The conversation engine was not updated.");
+    if (alreadyPrivate) assert.equal(fs.readFileSync(privateProgram,"utf8"),good("2.2.6"),"The retained historical program was not updated.");
+    else assert.equal(fs.existsSync(privateProgram),false);
     npm.said.latest = "2.4.8";
     await row(true);
     const available = async () => (await ask("GET",updates+"/notices")).data.notices.some(each => each.id === "opencode-available-2.4.8");
@@ -1152,9 +1153,9 @@ INSTALL
 });
 
 // This tests the resident's startup check, not an Accounts page read. A fresh
-// Kuvo home with a terminal-discovered OpenCode gets the existing private download
-// as plumbing, while notices and staged binaries concern the terminal version.
-test("a PATH-only OpenCode gets private conversation plumbing and background notices", {
+// Kuvo home with a terminal-discovered OpenCode leases only that program
+// and receives the common background update notices.
+test("a PATH-only OpenCode gets leases and background notices without a private download", {
   skip: boxBinary().typescript || process.platform === "win32",
   timeout: 90000,
 }, async () => {
@@ -1184,8 +1185,8 @@ esac
       return answer.json.data.notices.filter(each => each.program === "opencode");
     };
     await until(async () => (await notices()).some(each => each.id === "opencode-available-2.4.4"), "No background OpenCode update notice.");
-    await until(() => fs.existsSync(privateProgram), "The private conversation program wasn't provisioned.",30000);
-    assert.equal(npm.said.downloads,1);
+    assert.equal(fs.existsSync(privateProgram),false);
+    assert.equal(npm.said.downloads,0);
     const staged = path.join(box.home,"run","agents","programs","opencode");
     const current = fs.readFileSync(path.join(staged,"current"),"utf8").trim();
     assert.equal(fs.readFileSync(path.join(staged,current,"opencode"),"utf8"),good("2.2.6"));
@@ -1216,7 +1217,7 @@ esac
     } else {
       assert.equal(fs.existsSync(path.join(staged,current)),false,"An unused staged predecessor is cleaned up.");
     }
-    assert.equal(npm.said.downloads,1,"The private runtime was not updated.");
+    assert.equal(npm.said.downloads,0,"No private runtime was downloaded.");
     // The automatic setting uses the same startup checker and owning updater.
     await box.stop();
     const latest = npm.said.latest = "2.4.5";
@@ -1233,8 +1234,8 @@ esac
     listener = await box.start();
     await until(() => fs.readFileSync(program,"utf8") === good(latest),"Background automatic update did not run.",30000);
     await until(async () => (await notices()).some(each => each.id === "opencode-updated-2.4.5"), "Automatic update didn't publish its notice.");
-    assert.equal(fs.readFileSync(privateProgram,"utf8"),good("2.2.6"));
-    assert.equal(npm.said.downloads,1);
+    assert.equal(fs.existsSync(privateProgram),false);
+    assert.equal(npm.said.downloads,0);
   } finally {
     await lease?.stop();
     await box.close();
@@ -1347,8 +1348,8 @@ public class Program {
     assert.deepEqual(install.json.data,{installed:true,version:"2.2.6"});
     assert.equal(fs.existsSync(program),true);
     assert.equal(execFileSync(program,["--version"],{env:box.env}).toString().trim(),"2.2.6");
-    assert.equal(fs.existsSync(path.join(box.home,"engine","2.2.6","opencode.exe")),true);
-    assert.equal(downloads,2,"The native program and old private plumbing are separate installs.");
+    assert.equal(fs.existsSync(path.join(box.home,"engine","2.2.6","opencode.exe")),false);
+    assert.equal(downloads,1,"Only the terminal program is installed.");
   } finally {
     await box.close();
     if (npm) await new Promise(resolve=>npm.close(resolve));

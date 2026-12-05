@@ -5,11 +5,12 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { boxBinary, readJSON, until } from "./adapter.mjs";
+import { boxBinary, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { installOpenCode, openCodeEnv } from "./opencode-model.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
-const pin = readJSON(new URL("../../box/resources/shared/engine-pin.json", import.meta.url));
+
 const skip = (boxBinary().typescript && "The reference runs its engine for the first run.")
   || (!pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode.");
 
@@ -36,11 +37,11 @@ function walk(pid, rows) {
 test("a fresh computer is ready for its first run with OpenCode installed and none started", { timeout: 60000, skip }, async t => {
   const { computer } = await bench(t, { agents: true });
   const lab = await computer("Fresh");
-  const program = path.join(lab.home, "engine", pin.version, process.platform === "win32" ? "opencode.exe" : "opencode");
-  fs.mkdirSync(path.dirname(program), { recursive: true });
-  // (Windows links only with a privilege: a copy there.)
-  if (process.platform === "win32") fs.copyFileSync(fs.realpathSync(pinned), program);
-  else fs.symlinkSync(fs.realpathSync(pinned), program);
+  const root = path.dirname(lab.env.HOME);
+  installOpenCode(root, lab.home, pinned);
+  Object.assign(lab.env, openCodeEnv(root, lab.env));
+  // Neither install nor setup readiness should create a private engine.
+  assert.equal(fs.existsSync(path.join(lab.home, "engine")), false);
   // (The stand-in engine's record isn't this box's: it runs no engine.)
   fs.rmSync(path.join(lab.home, "run", "engine.json"), { force: true });
   const started = lab.start();

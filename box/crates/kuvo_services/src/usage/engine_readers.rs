@@ -453,7 +453,11 @@ pub async fn kept_credentials(home: std::path::PathBuf) -> Result<Option<Value>,
             .filter(|value| !value.is_empty())
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| home.join("data/opencode"));
-        super::engine_index::credentials(&root).map_err(|error| error.to_string())
+        if let Some(native) = kuvo_store::home::read_native_opencode(&home).map_err(|error| error.to_string())? {
+            super::engine_index::credentials_in(vec![native.database], None)
+        } else {
+            super::engine_index::credentials(&root)
+        }.map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())?

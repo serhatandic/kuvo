@@ -10,7 +10,7 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { stopFixtureHolders } from "./claude.mjs";
 import { boxBinary, isolatedEnv, launch, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
-import { STAND_IN, standInModel, standInSettings } from "./opencode-model.mjs";
+import { installOpenCode, openCodeEnv, openCodeConfig, STAND_IN, standInModel, standInSettings } from "./opencode-model.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 const version = "2.2.6";
@@ -33,16 +33,13 @@ for (const [where, mac, told] of [
       home = path.join(root, "box");
       privateHome(home);
       write(path.join(home, "folder-version.json"), '{"version":23}\n');
-      const program = path.join(home, "engine", version, process.platform === "win32" ? "opencode.exe" : "opencode");
-      fs.mkdirSync(path.dirname(program), { recursive: true });
-      if (process.platform === "win32") fs.copyFileSync(fs.realpathSync(pinned), program);
-      else fs.symlinkSync(fs.realpathSync(pinned), program);
+      const program = installOpenCode(root, home, pinned, { legacy: binary.typescript });
       model = await standInModel(script);
-      write(path.join(home, "config", "opencode", "opencode.json"), JSON.stringify(standInSettings(model.url)));
+      write(openCodeConfig(root, home, binary.typescript), JSON.stringify(standInSettings(model.url)));
       write(path.join(home, "box", "opencode.json"), "{}\n");
       write(path.join(home, "bin", "bot-words.json"), fs.readFileSync(words));
       if (mac) write(path.join(home, "box", "kind"), "mac\n");
-      const env = { ...isolatedEnv(root), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
+      const env = { ...openCodeEnv(root, isolatedEnv(root), binary.typescript), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
       relay = await localRelay();
       if (binary.typescript) {
         const reserve = net.createServer();

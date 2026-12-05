@@ -13,9 +13,10 @@
 pub mod notices;
 pub mod store;
 mod versions;
+#[cfg(windows)]
 mod releases;
 mod opencode;
-pub use opencode::{COMPUTER_OPENCODE_MAINTENANCE, OPENCODE_INSTALL, install_computer_opencode};
+pub use opencode::{OPENCODE_INSTALL, install_computer_opencode};
 
 use std::{
     collections::HashMap,
@@ -52,8 +53,6 @@ pub struct Definition {
     pub npm_package: Option<String>,
     /// The agent's own updater (`codex update`), and how to tell its own installer put it there.
     pub native: Option<Native>,
-    /// Contained, independently downloaded native releases (rather than an external installer).
-    pub release_root: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -72,6 +71,19 @@ impl Native {
             .iter()
             .any(|marker| path.contains(marker.as_str()))
     }
+}
+
+fn with_api_status(definition: &Definition, folder: &Path, stamp: &FileStamp, mut value: Maintenance) -> Maintenance {
+    // The launch gate's isolated HTTP result is separate from the ordinary
+    // version/installer cache. A failed check is visible in Accounts but a
+    // later launch can retry it without needing a special version hold.
+    if opencode::is_computer(definition) && value.compatibility.is_none()
+        && std::fs::read(check_file(&folder.join("api-failure"), &definition.executable)).ok()
+            .and_then(|bytes| serde_json::from_slice::<FileStamp>(&bytes).ok()).as_ref() == Some(stamp)
+    {
+        value.compatibility = Some("OpenCode's compatible HTTP interface couldn't be checked. Update OpenCode or try again.".into());
+    }
+    value
 }
 
 /// What you have, the newest, and how to update.
@@ -165,6 +177,9 @@ pub(crate) fn file_stamp(path: &Path) -> Option<FileStamp> {
 
 #[derive(Serialize, Deserialize)]
 struct Checked {
+    // Revision 1 probes the agent itself, not the old keeper's Bun mode.
+    #[serde(default)]
+    probe_revision: u8,
     file: FileStamp,
     at: u64,
     value: Maintenance,
@@ -184,11 +199,11 @@ fn check_file(folder: &Path, executable: &Path) -> PathBuf {
 /// An already-read executable version, without starting the program or checking its maker.
 pub fn kept_installed_version(executable: &Path, folder: &Path) -> Option<String> {
     let stamp = file_stamp(executable)?;
-    let before: Checked =
-        serde_json::from_slice(&std::fs::read(check_file(folder, executable)).ok()?).ok()?;
-    (before.file == stamp)
-        .then_some(before.value.installed)
-        .flatten()
+    [check_file(folder, executable), check_file(&folder.join("launch"), executable)].into_iter()
+        .find_map(|file| {
+            let before: Checked = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+            (before.file == stamp && before.probe_revision == 1).then_some(before.value.installed).flatten()
+        })
 }
 /// What you have, the newest, and how to update. The installed version is read only when its
 /// file changes. Remote checks are every four hours, or when the agents page explicitly asks for fresh data.
@@ -202,25 +217,19 @@ pub async fn maintenance(definition: &Definition, fresh: bool, folder: &Path) ->
     let previous = std::fs::read(&file)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Checked>(&bytes).ok());
-    let same = previous.as_ref().filter(|before| before.file == stamp);
+    let same = previous.as_ref().filter(|before| before.file == stamp && before.probe_revision == 1);
     if !fresh
         && let Some(before) = same
         && now_ms().saturating_sub(before.at) < CHECKED_FOR.as_millis() as u64
     {
-        return before.value.clone();
+        return with_api_status(definition, folder, &stamp, before.value.clone());
     }
     let computer_opencode = opencode::is_computer(definition);
     let installed = async {
         if let Some(before) = same.filter(|before| !computer_opencode || before.value.installed.is_some()) {
             return before.value.installed.clone();
         }
-        if definition.release_root.is_some() {
-            // The downloader verifies the version before publishing the versioned
-            // folder. A routine update check need not launch OpenCode at all.
-            definition.executable.parent()?.file_name()?.to_str().map(str::to_owned)
-        } else {
-            installed_version(&definition.executable).await
-        }
+        installed_version(&definition.executable).await
     };
     let (installed, updater) = tokio::join!(installed, resolve_updater(definition));
     // Homebrew's own newest, or none known: npm's may not have reached it.
@@ -258,7 +267,8 @@ pub async fn maintenance(definition: &Definition, fresh: bool, folder: &Path) ->
     // If an installer raced this check, a later request must read the new executable.
     if file_stamp(&definition.executable).as_ref() == Some(&stamp) {
         if let Ok(bytes) = serde_json::to_vec(&Checked {
-            file: stamp,
+            probe_revision: 1,
+            file: stamp.clone(),
             at: now_ms(),
             value: value.clone(),
             retry_probe,
@@ -266,7 +276,7 @@ pub async fn maintenance(definition: &Definition, fresh: bool, folder: &Path) ->
             let _ = tokio::task::spawn_blocking(move || files::write_atomic(&file, &bytes)).await;
         }
     }
-    value
+    with_api_status(definition, folder, &stamp, value)
 }
 
 /// What a program says it is (`--version`).
@@ -340,13 +350,6 @@ struct Updater {
 }
 
 async fn resolve_updater(definition: &Definition) -> Updater {
-    if definition.release_root.is_some() {
-        return Updater {
-            command: Some(vec!["managed-release".into()]),
-            shown: Some(format!("Update {}", definition.name)),
-            ..Updater::default()
-        };
-    }
     let executable = &definition.executable;
     let real = std::fs::canonicalize(executable).unwrap_or_else(|_| executable.clone());
     let name = shown_name(executable);
@@ -513,6 +516,10 @@ async fn run(
     timeout: Duration,
 ) -> Option<Ran> {
     let mut environment: kuvo_os::platform::Environment = crate::login_path::environment();
+    // Older keepers use the OpenCode binary as Bun for their own scripts.
+    // A computer-owned agent must run as itself, even inside that resident.
+    environment.retain(|name, _| !["BUN_BE_BUN", "BUN_RUNTIME_TRANSPILER_CACHE_PATH"]
+        .iter().any(|key| name.eq_ignore_ascii_case(std::ffi::OsStr::new(key))));
     for (name, value) in env {
         if cfg!(windows) {
             environment.retain(|key, _| !key.eq_ignore_ascii_case(std::ffi::OsStr::new(name)));
@@ -622,19 +629,6 @@ pub async fn update(
             ))
         };
     };
-    if let Some(root) = &definition.release_root {
-        if !before.is_outdated() {
-            return if before.installed.is_some() && before.latest.is_some() {
-                UpdateResult { updated: false, version: before.installed, target: before.latest, message: None }
-            } else { UpdateResult::failed("The newest release couldn't be checked.") };
-        }
-        let Some(package) = &definition.npm_package else { return UpdateResult::failed("No release source."); };
-        let Some(version) = before.latest.as_deref() else { return UpdateResult::failed("No release version."); };
-        return match releases::download(root, package, version).await {
-            Ok(_) => UpdateResult { updated: true, version: Some(version.to_owned()), target: before.latest, message: None },
-            Err(error) => UpdateResult { updated: false, version: before.installed, target: before.latest, message: Some(error.to_string()) },
-        };
-    }
     let args: Vec<OsString> = command[1..].iter().map(OsString::from).collect();
     // (Run where Kuvo keeps its scratch, as you'd run it: none of your projects.)
     let _ = files::private_folder(temporary);
@@ -1075,41 +1069,67 @@ impl Program for crate::roster::Entry {
 #[cfg(test)]
 mod tests;
 
-/// The same program install/update gate, with a native release managed inside Kuvo's folders.
+
+/// The computer's own OpenCode (no fallback to a private runtime).
+pub fn opencode_definition(_home: &Path) -> Option<Definition> {
+    opencode::definition()
+}
+
+/// Install on PATH. Former callers of the private installer now use the same
+/// installer as Accounts.
 pub async fn install_opencode(home: &Path) -> InstallResult {
-    let one = one_at_a_time("OpenCode");
-    let _one = one.lock().await;
-    if let Some(path) = kuvo_store::home::opencode_executable(home) {
-        let version = installed_version(&path).await;
-        let message = version.is_none().then(|| "OpenCode’s installed program didn’t report a version.".into());
-        return InstallResult { installed: version.is_some(), version, message };
-    }
-    let result = async {
-        let package = releases::opencode_package().ok_or_else(|| io::Error::other("OpenCode has no release for this computer."))?;
-        let version = npm_latest(&package, true, None).await.ok_or_else(|| io::Error::other("OpenCode's newest release couldn't be checked."))?;
-        releases::download(&home.join("engine"), &package, &version).await?;
-        Ok::<_, io::Error>(version)
-    }.await;
-    match result {
-        Ok(version) => InstallResult { installed: true, version: Some(version), message: None },
-        Err(error) => InstallResult { installed: false, version: None, message: Some(error.to_string()) },
-    }
+    install_computer_opencode(home).await
 }
 
-pub fn opencode_definition(home: &Path) -> Option<Definition> {
-    if COMPUTER_OPENCODE_MAINTENANCE {
-        return opencode::definition();
+/// Check and lease the exact compatible executable from PATH. No network
+/// update check is needed to start a conversation.
+pub async fn prepare_computer_opencode(home: &Path) -> io::Result<(String, store::Staged)> {
+    let found = opencode_definition(home)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "OpenCode isn't installed on this computer."))?;
+    let stamp = file_stamp(&found.executable).ok_or_else(|| io::Error::other("OpenCode disappeared."))?;
+    let folder = home.join("run/agents/program-cache");
+    let launch_file = check_file(&folder.join("launch"), &found.executable);
+    let gate = one_at_a_time(&format!("launch:{}", launch_file.display()));
+    let _gate = gate.lock().await;
+    let cached = [check_file(&folder, &found.executable), launch_file.clone()].into_iter()
+        .find_map(|file| std::fs::read(file).ok()
+            .and_then(|bytes| serde_json::from_slice::<Checked>(&bytes).ok())
+            .filter(|entry| entry.file == stamp && entry.probe_revision == 1 && !entry.retry_probe));
+    let (version, compatibility) = if let Some(cached) = cached {
+        (cached.value.installed, cached.value.compatibility)
+    } else {
+        let version = installed_version(&found.executable).await;
+        let (compatibility, retry_probe) = opencode::compatibility(&found.executable, version.as_deref(), &folder).await;
+        if !retry_probe && file_stamp(&found.executable).as_ref() == Some(&stamp) {
+            let checked = Checked {
+                probe_revision: 1,
+                file: stamp.clone(), at: now_ms(), retry_probe,
+                value: Maintenance { installed: version.clone(), compatibility: compatibility.clone(), ..Default::default() },
+            };
+            if let Ok(bytes) = serde_json::to_vec(&checked) {
+                let _ = files::write_atomic(&launch_file, &bytes);
+            }
+        }
+        (version, compatibility)
+    };
+    if let Some(message) = compatibility { return Err(io::Error::other(message)); }
+    let version = version.ok_or_else(|| io::Error::other("OpenCode didn't report a version."))?;
+    let api_file = check_file(&folder.join("api"), &found.executable);
+    let probed = std::fs::read(&api_file).ok()
+        .and_then(|bytes| serde_json::from_slice::<FileStamp>(&bytes).ok()).as_ref() == Some(&stamp);
+    let api_stamp = stamp.clone();
+    let failed = check_file(&folder.join("api-failure"), &found.executable);
+    let root = home.to_owned();
+    let staged = tokio::task::spawn_blocking(move || {
+        store::prepare_checked(&root, "opencode", &found.executable, found.npm_package.as_deref(), &stamp)
+    }).await??;
+    if !probed {
+        if let Err(error) = opencode::probe_api(&staged.executable, &folder).await {
+            files::write_atomic(&failed, &serde_json::to_vec(&api_stamp)?)?;
+            return Err(error);
+        }
+        files::write_atomic(&api_file, &serde_json::to_vec(&api_stamp)?)?;
+        files::remove_file_synced(&failed)?;
     }
-    Some(Definition {
-        name: "OpenCode".into(),
-        executable: kuvo_store::home::opencode_executable(home)?,
-        npm_package: releases::opencode_package(),
-        native: None,
-        release_root: Some(home.join("engine")),
-    })
-}
-
-/// Called only after OpenCode's one server is known to be idle or stopped.
-pub(crate) fn retire_opencode_releases(home: &Path) {
-    releases::retire(&home.join("engine"));
+    Ok((version, staged))
 }

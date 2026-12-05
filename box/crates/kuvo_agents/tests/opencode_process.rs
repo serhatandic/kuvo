@@ -30,7 +30,7 @@ async fn opencode_reports_an_exit_to_the_active_feed() {
         .map(|name| (name.into(), root.as_os_str().into()))
         .chain([("FIXTURE_ROOT".into(), root.as_os_str().into())])
         .collect();
-    let server = Server::new(
+    let server = Server::legacy_private(
         root,
         OpenCodeProgram {
             executable: launcher,
