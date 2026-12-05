@@ -33,6 +33,8 @@ pub const FEATURES: &[&str] = &[
     "line.merged-notices",
     crate::setup_lists::ARCHIVE_FEATURE,
     "line.merged-sessions",
+    // (`kuvo/setup/sessions/list/events?changes=rows`: only the rows changed, #5346.)
+    "line.merged-sessions.changes",
     "line.merged-waiting",
     "line.setup-lists",
     "line.pending-computers",
@@ -96,12 +98,9 @@ pub fn register(
         |view, now| Some(view.sessions(now)),
         None,
     );
-    follow::<get_kuvo_setup_sessions_list_events::Spec>(
-        registry,
-        &peers,
-        View::sidebar,
-        Some(ENGINE_NOT_READY),
-    );
+    // (Each follower keeps the list, and is told what changed; with `changes=rows`, only the
+    // rows changed, #5346.)
+    follow_merged::<get_kuvo_setup_sessions_list_events::Spec>(registry, &peers, Some(ENGINE_NOT_READY), false, sidebar_line);
     follow::<get_kuvo_setup_waiting_events::Spec>(
         registry,
         &peers,
@@ -120,12 +119,12 @@ pub fn register(
         |view, now| Some(view.runs_on(now)),
         None,
     );
-    follow::<get_kuvo_setup_waiting_counts_events::Spec>(
-        registry,
-        &peers,
-        View::waiting_counts,
-        None,
-    );
+    follow_merged::<get_kuvo_setup_waiting_counts_events::Spec>(registry, &peers, None, true, |merged, view, now, _| {
+        match merged.next(view, now) {
+            lists::Next::Unlisted => None,
+            _ => merged.waiting_counts(view, now),
+        }
+    });
     follow::<get_kuvo_setup_notices_events::Spec>(
         registry,
         &peers,
@@ -274,6 +273,78 @@ pub(crate) fn follow<R>(
     <R as JsonStatus<200>>::Body: Clone + PartialEq + Send + 'static,
 {
     follow_with_changes::<R>(registry, peers, snapshot, refuse_initial, None, None);
+}
+
+/// The merged list's line for one follower (`lists::MergedList`): the list whole the first time,
+/// then each time it changed, whole or (`only_changes`) only the rows changed.
+fn sidebar_line(merged: &mut lists::MergedList, view: &View, now: Millis, only_changes: bool) -> Option<lists::SidebarLine> {
+    match merged.next(view, now) {
+        lists::Next::Unlisted | lists::Next::Same => None,
+        lists::Next::Changed { sessions, gone } if only_changes => merged.changed_line(sessions, gone),
+        lists::Next::Whole | lists::Next::Changed { .. } => merged.line().cloned(),
+    }
+}
+
+/// Follow what's made from the merged list, each follower keeping its own (`lists::MergedList`):
+/// a change of this computer's rows alone is applied row by row, not made whole again (#5346).
+/// `line` says what a follower is told next, if anything; `same_again`: a line the same as the one
+/// before isn't told again.
+fn follow_merged<R>(
+    registry: &mut Registry,
+    peers: &Reader,
+    refuse_initial: Option<&'static str>,
+    same_again: bool,
+    line: fn(&mut lists::MergedList, &View, Millis, bool) -> Option<<R as JsonStatus<200>>::Body>,
+) where
+    R: JsonStatus<200> + kuvo_protocol::RouteSpec<Body = ()> + 'static,
+    <R as JsonStatus<200>>::Body: Clone + PartialEq + Send + 'static,
+{
+    let peers = peers.clone();
+    registry.register::<R, _, _>(Access::Any, move |call| {
+        let only_changes = query(&call.request.path, "changes").as_deref() == Some("rows");
+        let mut merged = lists::MergedList::default();
+        let first = line(&mut merged, &peers.view(), peers.now(), only_changes);
+        let answer = if let (None, Some(message)) = (&first, refuse_initial) {
+            Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, message))
+        } else {
+            let states = stream::unfold(
+                (peers.clone(), merged, first, None),
+                move |(mut peers, mut merged, mut first, mut before)| async move {
+                    loop {
+                        let next = match first.take() {
+                            Some(first) => Some(first),
+                            None => {
+                                // (As `follow_with_changes` waits: for the view, or the clock.)
+                                let now = peers.now();
+                                let due = peers.view().next_shown_change(now)
+                                    .map(|at| std::time::Duration::from_millis(at.saturating_sub(now).max(1) as u64));
+                                tokio::select! {
+                                    result = peers.changed() => if result.is_err() { return None; },
+                                    () = async {
+                                        match due {
+                                            Some(due) => timer_fires::sleep(Timer::PeersFollow, due).await,
+                                            None => std::future::pending().await,
+                                        }
+                                    } => {},
+                                }
+                                line(&mut merged, &peers.view(), peers.now(), only_changes)
+                            }
+                        };
+                        let Some(next) = next else {
+                            continue;
+                        };
+                        if same_again && before.as_ref() == Some(&next) {
+                            continue;
+                        }
+                        before = same_again.then(|| next.clone());
+                        return Some((JsonLine::<R, 200>::new(next), (peers, merged, first, before)));
+                    }
+                },
+            );
+            Ok(RouteReply::ndjson::<200>(states))
+        };
+        std::future::ready(answer)
+    });
 }
 
 fn follow_with_changes<R>(

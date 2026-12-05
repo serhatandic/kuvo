@@ -503,7 +503,7 @@ impl View {
 
     /// What `key` (one of your other computers) last told this box of its agents.
     /// The most recent complete list (including accepted delta mail) of a peer.
-    pub fn peer_sessions(&self, key: &ComputerKey) -> Option<&[lists::Session]> {
+    pub fn peer_sessions(&self, key: &ComputerKey) -> Option<&[Arc<lists::Session>]> {
         Some(&self.lists.get(key)?.value.sessions)
     }
 

@@ -11,7 +11,7 @@ pub(super) struct Delta {
     pub base: Millis,
     pub at: Millis,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    sessions: Vec<Session>,
+    sessions: Vec<Arc<Session>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     gone: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -32,28 +32,53 @@ pub(super) struct Delta {
     pull_reason: Option<String>,
 }
 
+/// The rows of `after` not in `before` as they are (a row still shared is the same one), and the
+/// ids `before` has that `after` hasn't. Lists made here are in the order of their ids, and are
+/// walked together: rows shared aren't compared, nor looked up (#5346).
+fn changed_rows(before: &[Arc<Session>], after: &[Arc<Session>]) -> (Vec<Arc<Session>>, Vec<String>) {
+    let same = |old: &Arc<Session>, new: &Arc<Session>| Arc::ptr_eq(old, new) || old == new;
+    if !(before.is_sorted_by(|a, b| a.id < b.id) && after.is_sorted_by(|a, b| a.id < b.id)) {
+        let old: BTreeMap<_, _> = before.iter().map(|row| (row.id.as_str(), row)).collect();
+        let new: BTreeSet<_> = after.iter().map(|row| row.id.as_str()).collect();
+        return (
+            after.iter().filter(|row| old.get(row.id.as_str()).is_none_or(|old| !same(old, row))).cloned().collect(),
+            old.keys().filter(|id| !new.contains(*id)).map(|id| (*id).to_owned()).collect(),
+        );
+    }
+    let (mut changed, mut gone) = (Vec::new(), Vec::new());
+    let (mut old, mut new) = (before.iter().peekable(), after.iter().peekable());
+    loop {
+        match (old.peek(), new.peek()) {
+            (None, None) => break,
+            (Some(was), Some(now)) if was.id == now.id => {
+                if !same(was, now) {
+                    changed.push(Arc::clone(now));
+                }
+                old.next();
+                new.next();
+            }
+            (Some(was), now) if now.is_none_or(|now| was.id < now.id) => {
+                gone.push(was.id.clone());
+                old.next();
+            }
+            (_, Some(now)) => {
+                changed.push(Arc::clone(now));
+                new.next();
+            }
+            (Some(_), None) => unreachable!("handled above"),
+        }
+    }
+    (changed, gone)
+}
+
 impl Delta {
     pub fn between(before: &Lists, after: &Lists, base: Millis, at: Millis) -> Self {
-        let old: BTreeMap<_, _> = before
-            .sessions
-            .iter()
-            .map(|row| (row.id.as_str(), row))
-            .collect();
-        let new: BTreeSet<_> = after.sessions.iter().map(|row| row.id.as_str()).collect();
+        let (sessions, gone) = changed_rows(&before.sessions, &after.sessions);
         Self {
             base,
             at,
-            sessions: after
-                .sessions
-                .iter()
-                .filter(|row| old.get(row.id.as_str()).copied() != Some(*row))
-                .cloned()
-                .collect(),
-            gone: old
-                .keys()
-                .filter(|id| !new.contains(*id))
-                .map(|id| (*id).to_owned())
-                .collect(),
+            sessions,
+            gone,
             projects: (before.projects != after.projects).then(|| after.projects.clone()),
             waiting: (before.waiting != after.waiting).then(|| after.waiting.clone()),
             queues: (before.queues != after.queues).then(|| after.queues.clone()),
@@ -371,7 +396,7 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let initial = inventory();
         let mut changed = initial.clone();
-        changed.sessions[123].facts.title = Some("A changed conversation".into());
+        Arc::make_mut(&mut changed.sessions[123]).facts.title = Some("A changed conversation".into());
         let delta = Delta::between(&initial, &changed, 10, 11);
         let whole_bytes = serde_json::to_vec(&initial).unwrap().len();
         let delta_bytes = serde_json::to_vec(&delta).unwrap().len();
@@ -445,7 +470,7 @@ mod tests {
         let mut next = changed.clone();
         next.sessions.remove(1000);
         let mut newest = next.clone();
-        newest.sessions[1].facts.title = Some("After the missing change".into());
+        Arc::make_mut(&mut newest.sessions[1]).facts.title = Some("After the missing change".into());
         let skipped = Delta::between(&next, &newest, 12, 13);
         assert_eq!(
             take(
@@ -478,7 +503,7 @@ mod tests {
         // Losing power during append leaves at most an unacknowledged torn
         // tail. The next accepted append truncates it, even after restart.
         let mut latest = newest.clone();
-        latest.sessions[1].facts.title = Some("After reboot".into());
+        Arc::make_mut(&mut latest.sessions[1]).facts.title = Some("After reboot".into());
         let entry = Delta::between(&newest, &latest, 14, 15);
         let path = copy_path(scratch.path(), &key, JOURNAL_FILE);
         fs::write(&path, b"{torn").unwrap();
