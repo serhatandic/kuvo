@@ -2,7 +2,7 @@
 //! app-server starts under a holder.
 
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
@@ -518,22 +518,54 @@ pub(crate) fn fingerprint(secret: &str) -> String {
     hex::encode(Sha256::digest(secret.as_bytes()))[..16].to_owned()
 }
 
-/// An added account's Codex folder: your own Codex's settings, instructions, skills and history in
-/// it as links, but its own sign-in and its own list of models.
+/// What an added account shares with your own Codex: settings, instructions, skills and the like,
+/// your history and conversations (with the locks that guard writing them), and the installed
+/// program. Only these, by name: everything else in a Codex folder is that folder's own, above all
+/// its databases (`state_5.sqlite` and their `-wal`/`-shm`), sign-ins (its own and MCP servers'),
+/// locks, logs, caches, memories and scratch. Codex adds and renumbers those as it goes, so a list
+/// of what not to share would miss the next one, and a database next to another's write-ahead log
+/// is corrupted.
+const SHARED: [&str; 17] = [
+    "config.toml",
+    "AGENTS.md",
+    "AGENTS.override.md",
+    "hooks.json",
+    "prompts",
+    "skills",
+    "rules",
+    "agents",
+    "plugins",
+    "themes",
+    "history.jsonl",
+    "sessions",
+    "archived_sessions",
+    // The locks for writing a conversation, with the conversations they guard.
+    "thread-writer-locks",
+    // Images it made, which its conversations name by path.
+    "generated_images",
+    "packages",
+    "bin",
+];
+
+/// An added account's Codex folder: links to what it shares with yours (`SHARED`), and its own
+/// everything else. Any other link in it goes: one an earlier box made to your databases, their
+/// logs, locks or sign-in, or one to what's gone. Its own files are never touched.
 fn shadow_home(home: &Path, own: &Path) {
-    const KEPT: [&str; 2] = ["auth.json", "models_cache.json"];
+    use kuvo_os::files;
+    // A folder that turns out to be yours is left alone: its links are your own.
+    if let (Ok(home), Ok(own)) = (fs::canonicalize(home), fs::canonicalize(own))
+        && home == own
+    {
+        return;
+    }
     if kuvo_store::files::private_folder(home).is_err() {
         return;
     }
-    let wanted: Vec<_> = fs::read_dir(own)
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|entry| entry.file_name())
-                .filter(|name| !KEPT.iter().any(|kept| name == kept))
-                .collect()
-        })
-        .unwrap_or_default();
+    let wanted: Vec<OsString> = SHARED
+        .iter()
+        .map(OsString::from)
+        .filter(|name| fs::symlink_metadata(own.join(name)).is_ok())
+        .collect();
     for name in &wanted {
         let link = home.join(name);
         let target = own.join(name);
@@ -542,35 +574,21 @@ fn shadow_home(home: &Path, own: &Path) {
                 if fs::read_link(&link).is_ok_and(|to| to == target) {
                     continue;
                 }
-                let _ = fs::remove_file(&link);
+                let _ = files::remove_link(&link);
             }
             // Something of its own there already: kept.
             Ok(_) => continue,
             Err(_) => {}
         }
-        let _ = symlink(&target, &link);
+        let _ = files::symlink(&target, &link, target.is_dir());
     }
-    // Links to what's gone from yours: gone too.
+    // Links to anything else: gone.
     for entry in fs::read_dir(home).into_iter().flatten().flatten() {
         if entry.file_type().is_ok_and(|kind| kind.is_symlink())
             && !wanted.contains(&entry.file_name())
         {
-            let _ = fs::remove_file(entry.path());
+            let _ = files::remove_link(&entry.path());
         }
-    }
-}
-
-#[cfg(unix)]
-fn symlink(target: &Path, link: &Path) -> io::Result<()> {
-    std::os::unix::fs::symlink(target, link)
-}
-
-#[cfg(windows)]
-fn symlink(target: &Path, link: &Path) -> io::Result<()> {
-    if target.is_dir() {
-        std::os::windows::fs::symlink_dir(target, link)
-    } else {
-        std::os::windows::fs::symlink_file(target, link)
     }
 }
 
@@ -659,6 +677,163 @@ mod tests {
                 .as_deref(),
             Some("file")
         );
+    }
+
+    /// A Codex folder as Codex leaves it: settings, instructions and skills next to its
+    /// databases, their logs, a lock, logs and a (fixture) sign-in.
+    #[cfg(unix)]
+    fn your_codex(folder: &Path) {
+        fs::create_dir_all(folder.join("skills/review")).unwrap();
+        fs::create_dir_all(folder.join("log")).unwrap();
+        fs::write(folder.join("config.toml"), "model = \"fixture\"\n").unwrap();
+        fs::write(folder.join("AGENTS.md"), "Be brief.\n").unwrap();
+        fs::write(folder.join("skills/review/SKILL.md"), "fixture\n").unwrap();
+        for name in [
+            "state_5.sqlite",
+            "state_5.sqlite-wal",
+            "state_5.sqlite-shm",
+            "logs_2.sqlite",
+            ".sqlite-maintenance.lock",
+            "auth.json",
+            "auth.lock",
+            "models_cache.json",
+        ] {
+            fs::write(folder.join(name), "yours").unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    fn entries(folder: &Path) -> Vec<(String, Option<PathBuf>)> {
+        let mut found: Vec<_> = fs::read_dir(folder)
+            .unwrap()
+            .flatten()
+            .map(|entry| {
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    fs::read_link(entry.path()).ok(),
+                )
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_added_account_links_only_what_it_shares_never_databases_locks_or_its_sign_in() {
+        let root = tempfile::tempdir().unwrap();
+        let (yours, home) = (root.path().join("codex"), root.path().join("account"));
+        your_codex(&yours);
+
+        shadow_home(&home, &yours);
+
+        assert_eq!(
+            entries(&home),
+            ["AGENTS.md", "config.toml", "skills"]
+                .map(|name| (name.to_owned(), Some(yours.join(name))))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_earlier_accounts_links_to_databases_and_dangling_links_go_but_its_own_files_stay() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let (yours, home) = (root.path().join("codex"), root.path().join("account"));
+        your_codex(&yours);
+        fs::create_dir_all(&home).unwrap();
+        // As a box left it on a Linux server: its own database, the write-ahead log and shared
+        // memory of yours beside it (one of them gone), and other links to databases and locks.
+        fs::write(home.join("state_5.sqlite"), "its own").unwrap();
+        fs::write(home.join("auth.json"), "its own").unwrap();
+        for name in [
+            "state_5.sqlite-wal",
+            "logs_2.sqlite",
+            ".sqlite-maintenance.lock",
+            "auth.lock",
+            "log",
+        ] {
+            symlink(yours.join(name), home.join(name)).unwrap();
+        }
+        for name in [
+            "goals_1.sqlite-shm",
+            "queue_1.sqlite-wal",
+            "memories_1.sqlite",
+        ] {
+            symlink(yours.join(name), home.join(name)).unwrap();
+        }
+        fs::remove_file(yours.join("state_5.sqlite-shm")).unwrap();
+        symlink(
+            yours.join("state_5.sqlite-shm"),
+            home.join("state_5.sqlite-shm"),
+        )
+        .unwrap();
+
+        shadow_home(&home, &yours);
+
+        assert_eq!(
+            entries(&home),
+            [
+                ("AGENTS.md", Some(yours.join("AGENTS.md"))),
+                ("auth.json", None),
+                ("config.toml", Some(yours.join("config.toml"))),
+                ("skills", Some(yours.join("skills"))),
+                ("state_5.sqlite", None),
+            ]
+            .map(|(name, link)| (name.to_owned(), link))
+        );
+        assert_eq!(fs::read(home.join("state_5.sqlite")).unwrap(), b"its own");
+        assert_eq!(fs::read(home.join("auth.json")).unwrap(), b"its own");
+        // Yours is untouched.
+        for name in [
+            "state_5.sqlite",
+            "state_5.sqlite-wal",
+            "logs_2.sqlite",
+            "auth.lock",
+        ] {
+            assert_eq!(fs::read(yours.join(name)).unwrap(), b"yours");
+        }
+        assert!(yours.join("log").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_is_still_right_is_kept_and_its_own_settings_win() {
+        use std::os::unix::fs::{MetadataExt, symlink};
+        let root = tempfile::tempdir().unwrap();
+        let (yours, home) = (root.path().join("codex"), root.path().join("account"));
+        your_codex(&yours);
+        fs::create_dir_all(&home).unwrap();
+        symlink(yours.join("skills"), home.join("skills")).unwrap();
+        symlink(root.path().join("elsewhere"), home.join("AGENTS.md")).unwrap();
+        fs::write(home.join("config.toml"), "its own").unwrap();
+        let kept = fs::symlink_metadata(home.join("skills")).unwrap().ino();
+
+        shadow_home(&home, &yours);
+
+        assert_eq!(
+            fs::symlink_metadata(home.join("skills")).unwrap().ino(),
+            kept
+        );
+        assert_eq!(
+            fs::read_link(home.join("AGENTS.md")).unwrap(),
+            yours.join("AGENTS.md")
+        );
+        assert_eq!(fs::read(home.join("config.toml")).unwrap(), b"its own");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_is_your_own_codex_keeps_its_links() {
+        let root = tempfile::tempdir().unwrap();
+        let yours = root.path().join("codex");
+        your_codex(&yours);
+        std::os::unix::fs::symlink(root.path().join("notes"), yours.join("memories")).unwrap();
+        let before = entries(&yours);
+
+        shadow_home(&yours, &yours);
+
+        assert_eq!(entries(&yours), before);
     }
 
     #[tokio::test]
