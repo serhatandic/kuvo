@@ -3,7 +3,12 @@
 //! followed session's starter was told and when the box last heard of any (`told.json`), and which
 //! sessions you stopped (`stopped.json`). Each under its lock, shared with the TS box.
 
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use kuvo_store::locks::{OnBusy, StaleLock};
 use serde::{Deserialize, Serialize};
@@ -150,16 +155,86 @@ fn read(file: &std::path::Path) -> Option<Value> {
     kuvo_store::files::text_of(file).and_then(|text| serde_json::from_str(&text).ok())
 }
 
+/// Which turns' ends (by their place in the turns' order, `kuvo_agents::sequence`) the watcher
+/// has heard and finished with: until where it's done with every one, kept in `told.json` as
+/// `heard` for the look back after a restart to start from.
+#[derive(Debug, Default)]
+pub struct Hearing {
+    /// The last end it heard in order (or that was said before it began listening).
+    last: Option<u64>,
+    /// Those heard and still being looked at.
+    under_way: BTreeSet<u64>,
+    /// Some went unheard after this: not done with past it until a look back has looked at them.
+    limit: Option<u64>,
+    /// How many times some went unheard.
+    gaps: u64,
+}
+
+impl Hearing {
+    /// Listening from after `sequence`.
+    pub fn begin(&mut self, sequence: u64) {
+        self.last = Some(self.last.map_or(sequence, |last| last.max(sequence)));
+    }
+
+    /// An end heard, to be looked at.
+    pub fn heard(&mut self, sequence: u64) {
+        self.begin(sequence);
+        self.under_way.insert(sequence);
+    }
+
+    pub fn done(&mut self, sequence: u64) {
+        self.under_way.remove(&sequence);
+    }
+
+    /// Some went unheard after `heard` (the last end heard in order).
+    pub fn missed(&mut self, heard: u64) {
+        self.limit = Some(self.limit.map_or(heard, |limit| limit.min(heard)));
+        self.gaps += 1;
+    }
+
+    /// Which gap the last was, for a look back starting now.
+    pub fn gaps(&self) -> u64 {
+        self.gaps
+    }
+
+    /// A look back that started after gap `gaps` looked at everything: done with what went unheard,
+    /// unless more did since it started. Whether it was the last.
+    pub fn looked(&mut self, gaps: u64) -> bool {
+        let last = self.gaps == gaps;
+        if last {
+            self.limit = None;
+        }
+        last
+    }
+
+    /// Until where every end heard has been looked at: before the first still under way, and not
+    /// past what went unheard and isn't looked at yet.
+    pub fn done_until(&self) -> Option<u64> {
+        let last = self.last?;
+        let done = self.under_way.first().map_or(last, |first| first.saturating_sub(1).min(last));
+        Some(self.limit.map_or(done, |limit| done.min(limit)))
+    }
+}
+
+/// Until where in the turns' order `told` has heard of every end: none before a look back set it,
+/// or once another box (an older release) moved `since` on without it.
+pub fn heard_of(told: &Value) -> Option<u64> {
+    told["heard"].as_u64().filter(|_| told["heardSince"] == told["since"])
+}
+
 /// The watcher's files.
 #[derive(Clone)]
 pub struct Kept {
     folder: PathBuf,
+    /// The watcher's own: none heard for another's.
+    pub hearing: Arc<Mutex<Hearing>>,
 }
 
 impl Kept {
     pub fn new(run: &std::path::Path) -> Self {
         Self {
             folder: run.join("work"),
+            hearing: Arc::default(),
         }
     }
 
@@ -382,7 +457,8 @@ impl Kept {
     }
 
     /// What's been told, as `change` leaves it; with `from`, the box has heard of everything of its
-    /// place until `until`. The latest few hundred sessions are kept.
+    /// place until `until`, and of the engine's turns' ends until where its watcher is done with
+    /// them (`heard`, once a look back has set it). The latest few hundred sessions are kept.
     pub fn change_told(&self, change: impl FnOnce(&mut Value), from: Option<&str>, until: u64) {
         self.locked(".wakes.lock-told", || {
             let mut told = self
@@ -391,6 +467,13 @@ impl Kept {
             if !told["sessions"].is_object() {
                 told["sessions"] = json!({});
             }
+            let heard = heard_of(&told);
+            if let (Some(ENGINE), Some(heard)) = (from, heard) {
+                if let Some(done) = self.hearing.lock().expect("hearing").done_until() {
+                    told["heard"] = json!(heard.max(done));
+                }
+            }
+            let was = told["heard"].clone();
             change(&mut told);
             let since = told["since"].as_u64().unwrap_or(0);
             match from {
@@ -408,6 +491,15 @@ impl Kept {
                     told["sinces"][place] = json!(was.max(until));
                 }
                 None => {}
+            }
+            // Kept with the time it goes with, as long as it holds (`heard_of`).
+            let told_object = told.as_object_mut().expect("told");
+            if told_object.get("heard").is_some_and(Value::is_u64) && (heard.is_some() || told_object["heard"] != was) {
+                let since = told_object.get("since").cloned().unwrap_or_default();
+                told_object.insert("heardSince".into(), since);
+            } else {
+                told_object.shift_remove("heard");
+                told_object.shift_remove("heardSince");
             }
             let sessions = told["sessions"].as_object_mut().expect("sessions");
             drop_oldest(sessions);
@@ -635,6 +727,57 @@ mod tests {
         let was = kept.session_told("ses_one");
         assert_eq!(was.request_at, Some(70));
         assert!(was.request_told.is_some_and(|at| at >= 70), "{:?}", was.request_told);
+    }
+
+    // What's told moves on in the turns' order only past the ends the watcher is done with: one
+    // still being looked at holds it before that end, so a restart looks at it again. Not before a
+    // look back has set where it is in the order (an upgraded box's first look is by time).
+    #[test]
+    fn what_is_told_moves_on_only_past_the_ends_looked_at() {
+        let run = tempfile::tempdir().unwrap();
+        let kept = Kept::new(run.path());
+        let heard = || kept.told().unwrap()["heard"].as_u64();
+        kept.hearing.lock().unwrap().begin(4);
+        kept.change_told(|_| {}, Some(ENGINE), 100);
+        assert_eq!(heard(), None, "set by a look back first");
+        kept.change_told(|told| told["heard"] = json!(2), None, 100);
+        let ending = |sequence| kept.hearing.lock().unwrap().heard(sequence);
+        ending(5);
+        ending(6);
+        kept.hearing.lock().unwrap().done(6);
+        kept.change_told(|_| {}, Some(ENGINE), 200);
+        assert_eq!(heard(), Some(4), "5 still being looked at");
+        kept.change_told(|_| {}, None, 300);
+        kept.hearing.lock().unwrap().done(5);
+        kept.change_told(|_| {}, None, 300);
+        assert_eq!(heard(), Some(4), "only as the engine's place moves");
+        kept.change_told(|_| {}, Some(ENGINE), 400);
+        assert_eq!(heard(), Some(6));
+        kept.change_told(|told| told["heard"] = json!(9), None, 500);
+        kept.change_told(|_| {}, Some(ENGINE), 600);
+        assert_eq!(heard(), Some(9), "never back");
+        // Some went unheard after 10: not past it, though later ones are done, until the look
+        // back for that gap (and none after it) is over.
+        kept.hearing.lock().unwrap().missed(10);
+        let gap = kept.hearing.lock().unwrap().gaps();
+        ending(12);
+        kept.hearing.lock().unwrap().done(12);
+        kept.change_told(|_| {}, Some(ENGINE), 700);
+        assert_eq!(heard(), Some(10));
+        kept.hearing.lock().unwrap().missed(11);
+        let next = kept.hearing.lock().unwrap().gaps();
+        assert!(!kept.hearing.lock().unwrap().looked(gap), "another gap since");
+        kept.change_told(|_| {}, Some(ENGINE), 800);
+        assert_eq!(heard(), Some(10));
+        assert!(kept.hearing.lock().unwrap().looked(next));
+        kept.change_told(|_| {}, Some(ENGINE), 900);
+        assert_eq!(heard(), Some(12));
+        // An older release moved its time on without it: no longer trusted, and let go of.
+        let mut told = kept.told().unwrap();
+        told["since"] = json!(5_000);
+        kept.write("told.json", &told);
+        kept.change_told(|_| {}, Some(ENGINE), 6_000);
+        assert_eq!(heard(), None);
     }
 
     #[test]

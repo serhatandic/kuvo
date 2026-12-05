@@ -106,6 +106,22 @@ impl Drop for Over {
     }
 }
 
+/// A turn's end heard, being looked at: done with as it's dropped (`told::Hearing`).
+struct Ending(Kept, u64);
+
+impl Ending {
+    fn heard(kept: &Kept, sequence: u64) -> Self {
+        kept.hearing.lock().expect("hearing").heard(sequence);
+        Self(kept.clone(), sequence)
+    }
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        self.0.hearing.lock().expect("hearing").done(self.1);
+    }
+}
+
 /// The work watcher: what's gathered for each conversation, sent one message at a time.
 #[derive(Clone)]
 pub struct Watcher {
@@ -202,9 +218,18 @@ impl Watcher {
         for starter in self.kept().waiting().keys() {
             self.soon(starter, GATHER);
         }
+        let listening = events.as_ref().map(kuvo_engine::AgentEvents::heard_until);
+        if let Some(listening) = listening {
+            self.kept().hearing.lock().expect("hearing").begin(listening.sequence);
+        }
         // A box with nothing told yet has heard of everything until now.
         if before.is_none() {
-            self.kept().change_told(|_| {}, Some(ENGINE), now());
+            let heard = |told: &mut Value| {
+                if let Some(listening) = listening {
+                    told["heard"] = json!(listening.sequence);
+                }
+            };
+            self.kept().change_told(heard, Some(ENGINE), now());
         }
         let look_again = self.catch_up(before);
         self.follow_left_running();
@@ -223,19 +248,25 @@ impl Watcher {
                         }
                     } => match event {
                         Ok(event) => {
+                            // (A turn's end is done with once it's been looked at.)
+                            let end = event.sequence.map(|sequence| Ending::heard(self.kept(), sequence));
                             let event = Arc::new(EngineEvent {
                                 kind: event.kind.to_owned(),
                                 data: event.data,
                                 location: Value::Null,
                             });
                             let watcher = self.clone();
-                            tokio::spawn(async move { watcher.heard(event).await });
+                            tokio::spawn(async move {
+                                watcher.heard(event).await;
+                                drop(end);
+                            });
                         }
                         // Some went unheard (finishes and asks among them): what happened
                         // since it last heard everything is read from the sessions themselves, as
                         // after a restart; until then, what it hears doesn't move that time on.
                         Err(kuvo_engine::NotHeard::Missed) => {
-                            let heard = events.as_ref().map_or(0, kuvo_engine::AgentEvents::heard_until);
+                            let heard = events.as_ref().map(kuvo_engine::AgentEvents::heard_until).unwrap_or_default();
+                            self.kept().hearing.lock().expect("hearing").missed(heard.sequence);
                             self.inner.caught.store(false, Ordering::Relaxed);
                             let _ = look_again.try_send(catchup::from_heard(self.kept().told(), heard));
                         }

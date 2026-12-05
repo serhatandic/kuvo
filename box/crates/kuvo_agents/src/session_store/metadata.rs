@@ -412,6 +412,24 @@ impl SessionStore {
         .await
     }
 
+    /// Where its turn ended in the turns' order (`crate::sequence`), as `time.sequence`. False when
+    /// it isn't here.
+    /// (Only its header, so also while a message edit is being settled.)
+    pub(crate) async fn stamp_sequence(&self, id: &str, sequence: u64) -> io::Result<bool> {
+        let session = id.to_owned();
+        self.mutate_during_edit(id, move |folder| {
+            let mut header = read_header(folder, &session)?
+                .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "The coding-agent session is gone."))?
+                .into_fields();
+            let time = header.entry("time").or_insert_with(|| Value::Object(Map::new()));
+            if let Some(time) = time.as_object_mut() {
+                time.insert("sequence".into(), sequence.into());
+            }
+            files::write_atomic(&folder.join("session.json"), &serde_json::to_vec(&FORMAT.encode(header))?)
+        })
+        .await
+    }
+
     /// Keep how much a conversation's model holds, as its agent's list says, until a turn says:
     /// only while it has none and still runs on `model` (a turn or a model change since wins).
     pub async fn keep_listed_window(&self, id: &str, model: Value, window: u64) -> io::Result<()> {

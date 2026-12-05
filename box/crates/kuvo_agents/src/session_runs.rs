@@ -239,6 +239,7 @@ pub struct SessionRuns {
     parents: watch::Receiver<Arc<BTreeSet<String>>>,
     events: broadcast::Sender<InboxEvent>,
     restoring: Arc<update::Restorings>,
+    said_before: u64,
 }
 
 impl SessionRuns {
@@ -334,6 +335,8 @@ impl SessionRuns {
             }
         });
         let (events, _) = broadcast::channel(1024);
+        let sequence = crate::sequence::Sequence::open(home.join("run/agents/sequence"));
+        let said_before = sequence.said_before();
         let asks = store.ask_book();
         update::restore_allowances(&update, &store, &asks);
         store.set_child_settings(Settings {
@@ -354,6 +357,7 @@ impl SessionRuns {
                 location,
             },
             events: events.clone(),
+            sequence: Arc::new(tokio::sync::Mutex::new(sequence)),
             commands: commands.downgrade(),
         };
         tokio::spawn(service.run(requests, update));
@@ -367,6 +371,7 @@ impl SessionRuns {
             parents: parent_watch,
             events,
             restoring,
+            said_before,
         }
     }
 
@@ -454,6 +459,12 @@ impl SessionRuns {
             }
             decision = sink.permission(ask) => Ok(decision? != Decision::Reject && !cancel.is_cancelled()),
         }
+    }
+
+    /// The last place in the turns' order (`crate::sequence`) that may have been said before this
+    /// resident started: every end it says comes after.
+    pub fn said_before(&self) -> u64 {
+        self.said_before
     }
 
     /// The line's changes, as clients are told them.
@@ -1022,6 +1033,9 @@ struct Service {
     identities: watch::Sender<Arc<BTreeSet<String>>>,
     settings: Settings,
     events: broadcast::Sender<InboxEvent>,
+    /// The turns' ends, in order: each stamped on its conversation, then said (by this actor
+    /// only, one at a time).
+    sequence: Arc<tokio::sync::Mutex<crate::sequence::Sequence>>,
     commands: mpsc::WeakSender<Command>,
     restoring: Arc<update::Restorings>,
 }
@@ -1778,11 +1792,16 @@ impl Service {
                 }))
             }
         };
+        // Stamped where it ended before it's said, one end at a time: whoever missed the saying
+        // finds it by its number (`crate::sequence`).
+        let sequence = self.sequence.lock().await.next().await;
+        self.stamp(session, sequence).await;
         let _ = self.events.send(InboxEvent::Ended {
             session: session.to_owned(),
             outcome: outcome.clone(),
             stopped,
             resuming,
+            sequence,
         });
         let exited = !stopped && matches!(outcome, Some(Outcome::AgentExited(_)));
         let succeeded = !stopped && matches!(outcome, Some(Outcome::Succeeded));
@@ -1799,6 +1818,23 @@ impl Service {
         }
         self.advance(state, session, Some(succeeded)).await;
         self.emit_idle(state, session);
+    }
+
+    /// Where `session`'s turn ended in the turns' order, stamped on it; tried twice, as a
+    /// client's write can hold its header a moment (each try waits a second at most for it, and
+    /// every conversation's commands wait meanwhile). (One never stamped is found by a look back
+    /// only by its time, written after what was told.)
+    async fn stamp(&self, session: &str, sequence: u64) {
+        for tried in 1..=2 {
+            match self.store.stamp_sequence(session, sequence).await {
+                Ok(_) => return,
+                Err(error) if error.kind() == ErrorKind::NotFound => return,
+                Err(error) if tried == 2 => {
+                    eprintln!("Kuvo could not note where coding-agent session {session} ended: {error}");
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
     }
 
     fn arm_idle(&self, state: &mut State, session: &str) {

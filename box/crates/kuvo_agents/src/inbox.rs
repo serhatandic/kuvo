@@ -313,6 +313,9 @@ pub enum InboxEvent {
         outcome: Option<crate::session::Outcome>,
         stopped: bool,
         resuming: bool,
+        /// Its place in the turns' order (`crate::sequence`), as stamped on its conversation
+        /// before this was said.
+        sequence: u64,
     },
     /// Nothing runs, and what was to go has gone.
     Idle {
@@ -330,6 +333,14 @@ impl InboxEvent {
     /// A piece of words as they stream, which only a client showing them wants.
     pub fn is_delta(&self) -> bool {
         matches!(self, Self::Told { told, .. } if told.is_delta())
+    }
+
+    /// Its place in the turns' order (`crate::sequence`): a turn's end has one.
+    pub fn sequence(&self) -> Option<u64> {
+        match self {
+            Self::Ended { sequence, .. } => Some(*sequence),
+            _ => None,
+        }
     }
 
     /// The event in the engine's words: its session, kind and data, as the
@@ -393,6 +404,7 @@ impl InboxEvent {
                 outcome,
                 stopped,
                 resuming,
+                ..
             } => match outcome {
                 _ if *resuming => (
                     session,

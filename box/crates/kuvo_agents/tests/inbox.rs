@@ -529,6 +529,56 @@ async fn after_a_turn_that_ends_on_its_own_the_next_one_goes() {
     assert!(case.inbox(&id).await.is_empty());
 }
 
+// Each turn's end is stamped on its conversation before it's said, with the number it's said with,
+// one after another in the turns' order; a resident that starts again goes on past them. Whoever
+// missed the saying finds each by its number (#5287).
+#[tokio::test]
+async fn each_turns_end_is_stamped_on_its_conversation_before_its_said_in_order() {
+    let mut case = Case::new().await;
+    let sessions = [case.create("ses_order_one"), case.create("ses_order_two")];
+    let mut events = case.runs.events();
+    let mut said = Vec::new();
+    let stamped = |case: &Case, id: String| {
+        let store = case.store.clone();
+        async move {
+            let header = store.read(&id).await.unwrap().unwrap().into_fields();
+            header["time"]["sequence"].as_u64()
+        }
+    };
+    for (turn, id) in sessions.iter().chain(&sessions).enumerate() {
+        case.send(id, &format!("turn {turn}"), Delivery::Steer).await;
+        let (session, sequence) = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let event = events.recv().await.unwrap();
+                if let (InboxEvent::Ended { session, .. }, Some(sequence)) = (&event, event.sequence()) {
+                    break (session.clone(), sequence);
+                }
+            }
+        })
+        .await
+        .expect("the turn ended");
+        assert_eq!(&session, id);
+        assert_eq!(stamped(&case, session).await, Some(sequence), "stamped before it was said");
+        said.push(sequence);
+        case.settled(id, turn / 2 + 1).await;
+    }
+    assert!(said.is_sorted() && said.windows(2).all(|pair| pair[0] < pair[1]), "{said:?}");
+    case.restart().await;
+    let mut events = case.runs.events();
+    case.send(&sessions[0], "after a restart", Delivery::Steer).await;
+    let after = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(sequence) = events.recv().await.unwrap().sequence() {
+                break sequence;
+            }
+        }
+    })
+    .await
+    .expect("the turn ended");
+    assert!(after > *said.last().unwrap(), "{after} after {said:?}");
+    assert_eq!(stamped(&case, sessions[0].clone()).await, Some(after));
+}
+
 // "Stop holds what waits; steering it starts it"
 #[tokio::test]
 async fn stop_holds_what_waits_and_steering_it_starts_it() {

@@ -274,7 +274,7 @@ async fn a_message_leaving_the_line_after_it_was_said_delivered_has_the_queues_r
     });
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
     let delivered = json!({ "sessionID": SESSION, "inboxID": "msg_afterRun" });
-    agents.events.send(crate::AgentEvent { session: SESSION.into(), kind: "session.inbox.delivered", data: delivered });
+    agents.events.send(crate::AgentEvent { session: SESSION.into(), kind: "session.inbox.delivered", data: delivered, sequence: None });
     tokio::time::sleep(Duration::from_millis(100)).await;
     let mut queues = engine.queues.changes();
     queues.borrow_and_update();
