@@ -1,5 +1,6 @@
-//! A conversation hears of the sessions it started (PROTOCOL.md, "Work"): as one finishes, fails or
-//! asks for something, the box writes to it, as a wake-up does, so it never checks on them. Those
+//! A conversation hears of the sessions it started (PROTOCOL.md, "Work"): as one finishes what it
+//! asked of it (once for each request, `turns::Request`), fails or asks for something, the box
+//! writes to it, as a wake-up does, so it never checks on them. Those
 //! that come close together go as one message, kept in `run/work/wakes.json` until they're sent,
 //! so none is lost to the box starting again; `run/work/told.json` says what each starter was
 //! told. Each changes its bot's work, for clients to read again.
@@ -44,6 +45,9 @@ pub const GATHER: Duration = Duration::from_secs(4);
 const ARCHIVED_FOR: u64 = 7 * 86_400_000;
 // How long what a conversation no one here runs now would hear is kept.
 const NOTE_MEMORY: u64 = 30 * 86_400_000;
+// How long a finish waits while its session's conversation can't be read, before it's told without
+// its report.
+const UNREAD_MOST: u64 = 30 * 60_000;
 pub(super) const EVENTS: &[&str] = &[
     "session.inbox.delivered",
     "session.execution.started",
@@ -130,6 +134,8 @@ struct Inner {
     looking: Mutex<HashSet<String>>,
     // Finishes that waited, being looked at now (once at a time each).
     settling: Mutex<HashSet<String>>,
+    // A session's finish looked at one look at a time, each after the one before.
+    finishing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     // A bot's sessions nobody is told of, shown to their bot once what they left running is over.
     // Whether what happened while the box was down has been looked at: until then, what it hears
     // doesn't move when it last heard of everything.
@@ -178,6 +184,7 @@ impl Watcher {
             holding: Mutex::default(),
             looking: Mutex::default(),
             settling: Mutex::default(),
+            finishing: Mutex::default(),
             caught: AtomicBool::new(false),
             over: AtomicBool::new(false),
             stopped: tokio_util::sync::CancellationToken::new(),
@@ -723,9 +730,11 @@ impl Watcher {
         }
     }
 
-    /// A turn of a session that started by someone's asking ended well. Told to who started it, if
-    /// it's news and nothing it left running still goes on; while that does, held, and looked at as
-    /// it ends. `known`: its last reply, if it's read.
+    /// A turn of a session someone started ended well. Its starter hears once for each request of
+    /// theirs (`turns::Request`): when the session is done with it and nothing it left running
+    /// holds it (held meanwhile, and looked at again as that ends, however long it takes), with
+    /// the request's report. Turns it begins by itself after that, or before, are told nothing of
+    /// their own. `known`: its last reply, if it's read. One look at a session at a time.
     async fn finish(
         &self,
         engine: &BotEngine,
@@ -734,9 +743,29 @@ impl Watcher {
         known: Option<LastReply>,
     ) {
         let id = session["id"].as_str().unwrap_or_default();
-        let at = now();
-        // (As its engine says it last changed, before its reply is read: what it wrote by then.)
-        let upto = session["time"]["updated"].as_f64().map(|at| at as u64);
+        let gate = {
+            let mut finishing = self.inner.finishing.lock().expect("finishing");
+            finishing.entry(id.to_owned()).or_default().clone()
+        };
+        {
+            let _one = gate.lock().await;
+            self.finish_now(engine, session, starter, known).await;
+        }
+        drop(gate);
+        let mut finishing = self.inner.finishing.lock().expect("finishing");
+        if finishing.get(id).is_some_and(|gate| Arc::strong_count(gate) == 1) {
+            finishing.remove(id);
+        }
+    }
+
+    async fn finish_now(
+        &self,
+        engine: &BotEngine,
+        session: &Value,
+        starter: &str,
+        known: Option<LastReply>,
+    ) {
+        let id = session["id"].as_str().unwrap_or_default();
         let last = match known {
             Some(known) => Some(known),
             None => turns::last_reply(engine, id).await,
@@ -750,135 +779,87 @@ impl Watcher {
             self.kept().let_go_of(id);
             return self.note_told(id, only(reply));
         }
-        // Its reply unread (the engine slow), and at work again by now: told as that turn ends.
-        if last.is_none() && Self::at_work(engine, id).await {
+        let waited = self.kept().waited(id);
+        let was = self.kept().session_told(id);
+        let request = match &last {
+            Some(last) => turns::request_of(engine, id, starter, last, &was).await,
+            None => None,
+        };
+        // Its conversation unread (the engine slow), or a turn under way that has its request's
+        // message but no end yet: told as that turn ends, and looked at again meanwhile. One
+        // unread for long is told without its report rather than not at all.
+        let unread_long = last.is_none()
+            && waited
+                .as_ref()
+                .is_some_and(|waited| now().saturating_sub(waited.at) > UNREAD_MOST);
+        let under_way = last.as_ref().is_some_and(|last| last.under_way)
+            || request.as_ref().is_some_and(|request| !request.ended);
+        if (last.is_none() && !unread_long) || under_way {
+            if !Self::at_work(engine, id).await || waited.is_some() {
+                let since = waited.as_ref().map_or(now(), |waited| waited.at);
+                let (asked, order) = match (&waited, &request) {
+                    (Some(waited), _) => (waited.asked, waited.asked_order.clone()),
+                    (None, Some(request)) => (request.at, request.order.clone()),
+                    (None, None) => (None, None),
+                };
+                self.wait_for(id, since, asked, order);
+            }
             return;
         }
-        // What it left running, as its coding agent says (`kuvo_agents::background`).
-        let still = background::Running::left_by(engine, id).await;
-        let waited = self.kept().waited(id);
-        // A turn the user had with it is theirs: nothing to tell, unless a turn its starter asked
-        // for waits on what it left running. That waits on as it did, and then its starter hears
-        // it's done, though not the user's answer as its report.
+        // A request not answered yet; or, with none of the starter's to be found, a finish that
+        // waited on what it left running (it isn't left unsaid). Anything else is told nothing.
+        let request = request.filter(|request| {
+            !was.answered(&request.id, request.at, waited.is_some())
+        });
+        if request.is_none() && waited.is_none() {
+            return self.note_told(id, only(reply));
+        }
+        // A turn the user had with it is theirs: nothing to tell, unless a finish of the request
+        // waits on what it left running. That waits on as it did, and is then told with its report.
         let yours = last
             .as_ref()
             .is_some_and(|last| last.began.kind == BeganBy::You);
         if yours && waited.is_none() {
             return self.note_told(id, only(reply));
         }
-        // (Someone's question isn't held up by what was running before they asked: a dev server.)
-        let began = last
-            .as_ref()
-            .map(|last| &last.began)
-            .filter(|began| began.kind == BeganBy::Asked);
-        let (asked, order) = match (&waited, yours) {
-            (Some(waited), true) => (waited.asked, waited.asked_order.clone()),
-            _ => (
-                began.and_then(|began| began.at),
-                began.and_then(|began| began.order.clone()),
-            ),
+        // What it left running, as its coding agent says (`kuvo_agents::background`), since the
+        // first of the requests it answers was written, or since the finish began waiting for an
+        // earlier one: a message of the lead's meanwhile doesn't let go of what that waits on.
+        // (What was running before doesn't hold it up: a dev server.)
+        let still = background::Running::left_by(engine, id).await;
+        let (asked, order) = match (&waited, &request) {
+            (Some(waited), _) => (waited.asked, waited.asked_order.clone()),
+            (None, Some(request)) => (request.at, request.order.clone()),
+            (None, None) => (None, None),
         };
-        let was = self.kept().session_told(id);
-        if held::holds(still.as_ref(), asked, order.as_ref()) {
-            // Its turn's end is told now, whole, as one that isn't finished: its finish waits for
-            // what it left running.
-            if let Some(last) = last
-                .as_ref()
-                .filter(|last| !yours && turns::is_news(&was, last))
-            {
-                let rows = turns::newest(engine, id, 6).await.unwrap_or_default();
-                let left = still
-                    .as_ref()
-                    .map(background::Running::words)
-                    .unwrap_or_default();
-                let line = self.work().still_working_line(
-                    session,
-                    turns::final_message(turns::latest_turn(&rows)),
-                    &left,
-                );
-                self.tell(starter, line, false);
-                let said = (!last.text.is_empty()).then(|| turns::hashed(&last.text));
-                self.note_told(
-                    id,
-                    Note {
-                        reply: reply.clone(),
-                        at: Some(at),
-                        said,
-                        early: Some(true),
-                        upto: upto.max(last.at),
-                        ..Note::default()
-                    },
-                );
-            }
-            let since = waited.as_ref().map_or(at, |waited| waited.at);
+        if !unread_long && held::holds(still.as_ref(), asked, order.as_ref()) {
+            let since = waited.as_ref().map_or(now(), |waited| waited.at);
             return self.wait_for(id, since, asked, order);
         }
         self.kept().let_go_of(id);
-        if let Some(last) = last
+        let serving = still
             .as_ref()
-            .filter(|last| !yours && !turns::is_news(&was, last))
-        {
-            // Its turn's end was told as it ended; what it left running is done now.
-            if waited.is_some() {
-                self.tell(starter, self.work().left_done_line(session), false);
-                if let Some(bot) = works_for(session) {
-                    self.work().records.note_oversight(bot, id, "finished");
-                }
-            }
-            return self.note_told(id, only(last.id.clone()));
-        }
-        let line = if yours {
-            self.work().done_since_line(session)
-        } else {
-            let rows = turns::newest(engine, id, 6).await.unwrap_or_default();
-            let serving = still
+            .map(background::Running::services_words)
+            .unwrap_or_default();
+        let report = match &request {
+            Some(request) => request.report(),
+            None => last
                 .as_ref()
-                .map(background::Running::services_words)
-                .unwrap_or_default();
-            self.work().finished_line(
-                session,
-                turns::final_message(turns::latest_turn(&rows)),
-                &serving,
-            )
+                .and_then(|last| turns::final_message(turns::latest_turn(&last.whole))),
         };
-        let seen = upto.max(last.as_ref().and_then(|last| last.at));
-        // Told meanwhile by another look at the same finish.
-        let told = self.kept().session_told(id);
-        if reply.is_some() && told.reply == reply {
-            return self.note_told(id, only(reply));
-        }
-        if (reply.is_none() || told.unread)
-            && seen.is_some_and(|seen| told.upto.is_some_and(|upto| seen <= upto))
-        {
-            if reply.is_some() {
-                self.note_told(id, only(reply));
-            }
-            return;
-        }
+        let line = self.work().finished_line(session, report, &serving);
         // (Its starter hears of it only this way: send_message doesn't reach it.)
         self.tell(starter, line, false);
         // One of a bot's sessions done: for clients to show it seeing that, once, as it's told.
         if let Some(bot) = works_for(session) {
             self.work().records.note_oversight(bot, id, "finished");
         }
-        let said = last.as_ref().map(|last| {
-            if last.text.is_empty() {
-                String::new()
-            } else {
-                turns::hashed(&last.text)
-            }
-        });
-        let early = Some(still.is_some() || waited.is_some());
-        let unread = reply.is_none();
         self.note_told(
             id,
             Note {
                 reply,
-                at: Some(at),
-                said,
-                early,
-                upto: seen,
-                unread,
+                at: Some(now()),
+                request: request.map(|request| request.id),
                 ..Note::default()
             },
         );
@@ -928,6 +909,9 @@ impl Watcher {
         let line = self.failed_line_of(engine, session, error).await;
         self.kept().let_go_of(id);
         self.tell(starter, line, false);
+        // (Its failure answers the request it worked on: what it does by itself after that isn't
+        // told as its finish.)
+        let request = self.request_now(engine, id, starter, last.as_ref()).await;
         self.note_told(
             id,
             Note {
@@ -935,9 +919,23 @@ impl Watcher {
                 at: Some(at),
                 turn,
                 failure: Some(failure),
+                request: request.map(|request| request.id),
                 ..Note::default()
             },
         );
+    }
+
+    /// The id of the request of `starter`'s that `session` works on now, as its conversation
+    /// `last` says: what a failure or a stop told of it answers.
+    pub(super) async fn request_now(
+        &self,
+        engine: &BotEngine,
+        session: &str,
+        starter: &str,
+        last: Option<&LastReply>,
+    ) -> Option<turns::Request> {
+        let was = self.kept().session_told(session);
+        turns::request_of(engine, session, starter, last?, &was).await
     }
 
     /// A failed session's line: why, in its engine's words (the event's own, else read from its
