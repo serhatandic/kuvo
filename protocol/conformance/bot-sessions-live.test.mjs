@@ -1,7 +1,7 @@
 // A real bot and two real sessions it starts, on OpenCode Go through the OpenCode agent, in a temp
 // home with only a non-renewing OpenCode Go key (copied in for the run) and the pinned OpenCode:
 // one asks its bot a question of two parts with its question tool and is answered part by part,
-// the other reports; each turn's end reaches the bot whole, and a message to the bot isn't sent.
+// the other reports; its report reaches the bot whole, once, and a message to the bot isn't sent.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import net from "node:net";
@@ -97,7 +97,7 @@ test("a real bot and two real sessions it starts talk through Kuvo: a question i
       const answered = await tool("answer_ask", { session: asker, ask: id, reason: "Live check", answer });
       log.push(`answered: ${answered.text}`);
     }
-    const askerDone = await until(async () => (await wakes(asker)).find(text => /^\[Session (finished|failed|still working)\]/.test(text)), "The asker's turn's end never reached its bot.", 480000, 2000).catch(async error => {
+    const askerDone = await until(async () => (await wakes(asker)).find(text => /^\[Session (finished|failed)\]/.test(text)), "The asker's turn's end never reached its bot.", 480000, 2000).catch(async error => {
       log.push(`bot rows: ${JSON.stringify((await rows(bot.session)).slice(-6)).slice(-5000)}`);
       log.push(`bot queue: ${(await call("GET", `kuvo/sessions/${bot.session}/queue`)).text.slice(0, 3000)}`);
       const kept = path.join(home, "run", "work", "wakes.json");

@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A bot or conversation hears once from each session it starts, for each thing it asks: “finished” comes when the session is done and nothing it left running (a build, a subagent) still goes, with its report, even if it ended with a short word after that. It's no longer woken with “still working”, nor again and again as the session carries on by itself after its background work ends. Questions still reach it at once.
 - A coding agent can be removed from a computer, from its ••• menu in Accounts: every account of it is signed out there, the program Kuvo Code installed for it is removed (one you installed yourself stays, and the sheet says where), and it's listed under Add a Coding Agent until you add it back. Its conversations stay, to read; one opened offers adding it back.
 - A message an agent sent whose delivery couldn't be confirmed says so, in a quiet line under it once it's opened.
 - Mark All as Read reaches every computer that isn't away, including one with only group chats or whose conversations are still loading.
@@ -45,7 +46,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo Code reaches your other computers through the relay, including coding agent updates. SSH is only for computer setup and recovery; Try Again reconnects when the relay comes back.
 - OpenCode provider sign-in waits for the providers to load, and keys added for standard providers in OpenCode’s terminal sign-in become available in Accounts and the model picker.
 
-- A bot woken by one of its sessions’ news (one still working, say) shows what woke it as a quiet line, and each turn it was woken for is a reply of its own instead of joining the reply before it.
+- A bot woken by one of its sessions’ news shows what woke it as a quiet line, and each turn it was woken for is a reply of its own instead of joining the reply before it.
 - A conversation whose model can’t run on its computer says so on its model button (“opus not signed in here”), and the model picker says why above the models that can, with Sign In opening that computer’s Accounts.
 - An agent’s update in Notifications always says where it stands: Updating… until it ends in Updated or in why it couldn’t, with Try Again, whichever app started it. Every row names its computer, and an updated row no longer repeats the version its title says.
 - Open conversations and their side panels keep their connection to the right computer when its connection changes, without needing to open the conversation again.

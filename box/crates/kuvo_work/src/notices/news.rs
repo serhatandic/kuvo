@@ -229,6 +229,7 @@ pub enum Began {
     Unknown,
 }
 
+// ("still working" came only from older boxes: still read, in conversations that have it.)
 static SESSION_NEWS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"^\[Session (?:finished|still working|failed|asks|stopped)\] ""#)
         .expect("a pattern")
