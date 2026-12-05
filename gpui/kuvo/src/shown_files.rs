@@ -1,4 +1,4 @@
-//! Files the agent shows in a conversation (`kuvo-browser_show_file`), drawn in the Flow layout:
+//! Files the agent shows in a conversation (`kuvo_show_file`), drawn in the Flow layout:
 //! pictures at their own shape with nothing around them (`pictures::flow`: one as large as the
 //! conversation allows, several sharing a row), each caption under it, other files as compact horizontal cards (type badge, name,
 //! `kind · size`, Open, and Preview for text files), missing files as calm dashed tombstones with

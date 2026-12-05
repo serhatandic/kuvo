@@ -9,12 +9,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::tools::ToolServer;
 
-pub(super) const INSTRUCTION: &str = "When the user asks how to use Kuvo itself (a setting, a button, bots, computers, or a shortcut), call kuvo_help with their question before answering (use English search terms for the English app labels, and reply in their language). Specify the desktop platform when known; the agent's computer might not be the one showing the app. Use the versioned app paths and setup facts it returns, not the website or guesses. Only give navigation labels verified by the map; the guide may describe older locations, so never use guide-only labels as steps. If the version or setup is unknown, or the evidence is incomplete, say so rather than inventing steps.";
-
 pub(super) fn definition() -> Value {
     json!({
         "name": "kuvo_help",
-        "description": "Find how to use Kuvo: exact app paths, offline guide excerpts and relevant setup facts. Read-only; does not open or change anything.",
+        "description": "How to use Kuvo itself: exact app paths, guide excerpts and setup facts for the user's question, asked in English with the desktop platform if known. Give only the paths it verifies; if it's unsure, say so.",
         "inputSchema": {"type":"object", "required":["question"], "properties":{
             "question":{"type":"string","description":"The user's question about using Kuvo."},
             "platform":{"type":"string","enum":["mac","linux","windows"],"description":"Operating system of the desktop app the user is asking about, if known."},

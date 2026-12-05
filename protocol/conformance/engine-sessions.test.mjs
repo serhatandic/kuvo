@@ -1573,7 +1573,7 @@ test("assistant tool steps carry the same words on message pages", { timeout: 45
   const cases = fixture.cases.filter(entry => entry.message.type === "assistant" && settled(entry)).map((entry, index) => {
     const id = `msg_words${index}`;
     // (The native box types every finished Kuvo send; one saved without a result reads as sent.)
-    const sent = step => !boxBinary().typescript && step.name === "kuvo-browser_send_message" && step.state?.status === "completed"
+    const sent = step => !boxBinary().typescript && ["kuvo_send_message", "kuvo-browser_send_message"].includes(step.name) && step.state?.status === "completed"
       ? { ...step, sendResult: { outcome: "sent", target: step.state.input.to, words: "Sent." } } : step;
     return { ...entry, message: { ...entry.message, id }, read: { ...entry.read, id, ...(entry.read.content && { content: entry.read.content.map(sent) }) } };
   });

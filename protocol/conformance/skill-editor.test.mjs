@@ -168,7 +168,7 @@ test("the agent streams a draft, Stop revokes its tool, Undo restores the editor
   const agentTool = async phrase => {
     const prompt = await until(()=>agents.prompts().find(p=>p.includes(phrase)),"The agent never received its drafting brief");
     const token = prompt.match(/token ([a-f0-9-]{36})/)[1];
-    const server = agents.sent("session/new").at(-1).params.mcpServers.find(s=>s.name==="kuvo-browser");
+    const server = agents.sent("session/new").at(-1).params.mcpServers.find(s=>s.name==="kuvo");
     const pairs = values => Array.isArray(values)?Object.fromEntries(values.map(h=>[h.name,h.value])):values??{};
     const configured = server.url ? {url:server.url,headers:pairs(server.headers??server.http_headers)}
       : {command:server.command,args:server.args??[],env:{...here.env,...pairs(server.env)}};

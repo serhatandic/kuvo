@@ -31,7 +31,7 @@ pub fn provider(id: &str) -> Provider {
 /// A tool by the name the box gives its calls.
 pub fn tool(name: &str) -> ToolKind {
     let name = name.to_ascii_lowercase();
-    if name.starts_with("kuvo-browser") || name.starts_with("browser_") {
+    if name.starts_with("kuvo-browser") || name.starts_with("kuvo_browser_") || name.starts_with("browser_") {
         return ToolKind::Browser;
     }
     if name.starts_with("kuvo_") || name.starts_with("kuvo-") {
@@ -66,7 +66,7 @@ pub fn integration(name: &str) -> IntegrationName {
     match name {
         "google_calendar" | "gcal" | "calendar" => IntegrationName::GoogleCalendar,
         "google_drive" | "gdrive" | "drive" => IntegrationName::GoogleDrive,
-        "kuvo_browser" => IntegrationName::Kuvo,
+        "kuvo" | "kuvo_browser" => IntegrationName::Kuvo,
         other => other.parse().unwrap_or(IntegrationName::Custom),
     }
 }

@@ -304,3 +304,16 @@ async fn reads_existing_block_settings_in_order_and_leaves_the_files_in_place() 
     );
     assert_eq!(fs::read(&repo).unwrap(), project);
 }
+
+#[test]
+fn a_rule_saved_for_kuvos_tools_by_their_old_name_still_holds_for_them() {
+    let mut policy = Policy::new(PathBuf::from("project"), Some(Vec::new()));
+    policy.session_rules = vec![
+        Rule::new("kuvo-browser_browser_upload", "*", Effect::Deny),
+        Rule::new("kuvo-browser_watch_for_change", "*", Effect::Ask),
+    ];
+    assert_eq!(check(&policy, &ask("kuvo_browser_upload", "*"), false, |_| false), Some(Decision::Deny));
+    assert_eq!(check(&policy, &ask("kuvo-browser_browser_upload", "*"), false, |_| false), Some(Decision::Deny));
+    assert_eq!(check(&policy, &ask("kuvo_watch_for_change", "*"), false, |_| false), Some(Decision::Ask));
+    assert_eq!(check(&policy, &ask("other_browser_upload", "*"), false, |_| false), None);
+}

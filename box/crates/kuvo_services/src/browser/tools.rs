@@ -13,7 +13,12 @@ use tokio_util::sync::CancellationToken;
 #[serde(rename_all = "camelCase")]
 struct Definitions {
     tools: Vec<Value>,
+    /// The routing guide's lines for every session, then a plain session's or a bot's, then the
+    /// rules that cross tools.
     instructions: String,
+    routes_plain: String,
+    routes_bot: String,
+    rules: String,
     vault_instructions: String,
 }
 
@@ -23,12 +28,31 @@ pub(crate) struct VaultBrowserFill {
     pub session_bound: bool,
 }
 
+/// Tools only a bot is offered: it keeps a job, comes back on its own, and looks after the
+/// sessions and projects it makes. A plain session still starts sessions (and reads the models and
+/// projects to start them with), answers them, and lists or cancels wake-ups it already has.
+pub const BOT_ONLY: &[&str] = &[
+    "set_job",
+    "notify_user",
+    "schedule_wake_up",
+    "watch_for_change",
+    "stop_session",
+    "compact_session",
+    "make_project",
+];
+
+/// Whether a conversation is a bot's (or works for one, as its subagent does).
+pub trait BotSessions: Send + Sync {
+    fn is_bot<'a>(&'a self, session: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+}
+
 pub struct ToolServer {
     definitions: Definitions,
     dispatcher: OnceLock<WeakDispatcher>,
     browser: OnceLock<super::manager::Browser>,
     skill_editor: OnceLock<Arc<crate::marketplace::routes::skill_editor::Editor>>,
     marketplace: OnceLock<std::sync::Weak<crate::marketplace::routes::MarketplaceService>>,
+    bots: OnceLock<Arc<dyn BotSessions>>,
     home: PathBuf,
     mac: bool,
     version: String,
@@ -39,48 +63,6 @@ impl Definitions {
         let mut definitions: Self =
             serde_json::from_str(include_str!("../../../../resources/browser/config.json"))
                 .map_err(io::Error::other)?;
-        // COMPAT (2026-11-30): the generated definitions also serve the frozen
-        // TypeScript box. The Rust box owns its supported approval modes.
-        if let Some(start) = definitions
-            .tools
-            .iter_mut()
-            .find(|tool| tool["name"] == "start_session")
-        {
-            start["inputSchema"]["properties"]["approval"] = json!({
-                "type": "string",
-                "description": "askFirst asks before edits or commands, acceptEdits edits on its own and asks before commands, fullAccess asks nothing. Yours by default, and never more than yours. Auto isn't available in this version.",
-                "enum": ["askFirst", "acceptEdits", "auto", "fullAccess"]
-            });
-        }
-        if let Some(reset) = definitions
-            .tools
-            .iter_mut()
-            .find(|tool| tool["name"] == "use_limit_reset")
-        {
-            reset["description"] = json!(
-                "Use one of an account's rate-limit resets (Codex's reset credits, Claude's reset grants) to refill its limits now, when work can't wait for the limit to start over. Only for an account plan_limits lists with resets. The user approves each use on a card in this conversation (unless they already chose Always Allow for that account). If they haven't answered in ten minutes the ask expires, without using a reset. Set withdraw to true to take back a pending request for the account from this conversation."
-            );
-            reset["inputSchema"]["properties"]["withdraw"] = json!({
-                "type": "boolean",
-                "description": "True to withdraw this conversation's pending reset ask for the account without spending a reset."
-            });
-        }
-        // The shared instructions still serve the frozen TypeScript box.
-        // Keep the plain-choice advice, but not the unsupported ways to draw content.
-        definitions.instructions = definitions.instructions.replace(
-            "show_widget draws your HTML live in the conversation, for when seeing or trying something (a chart of real numbers, options side by side, a value to tune) beats reading it; ask a plain choice with your question tool, and draw a diagram as a ```mermaid block in your reply.",
-            "Ask a plain choice with your question tool.",
-        );
-        // The frozen TypeScript server keeps its web guide. The native server
-        // advertises and answers offline help for all its agent adapters.
-        let start = definitions.instructions.find("When the user asks how to do something in Kuvo Code itself")
-            .ok_or_else(|| io::Error::other("missing old help instruction"))?;
-        let end = definitions.instructions[start..].find(" A service the user connected")
-            .ok_or_else(|| io::Error::other("missing end of old help instruction"))? + start;
-        definitions.instructions.replace_range(start..end, super::help::INSTRUCTION);
-        definitions.instructions = definitions.instructions
-            .replace("the Mac app the user talks to you in", "the desktop app the user talks to you in")
-            .replace("Marketplace › Apps", "Marketplace › Integrations");
         definitions.tools.push(super::help::definition());
         Ok(definitions)
     }
@@ -104,6 +86,7 @@ impl ToolServer {
             browser: OnceLock::new(),
             skill_editor: OnceLock::new(),
             marketplace: OnceLock::new(),
+            bots: OnceLock::new(),
             home,
             mac,
             version,
@@ -118,6 +101,11 @@ impl ToolServer {
     }
     pub fn set_marketplace(&self, marketplace: &std::sync::Arc<crate::marketplace::routes::MarketplaceService>) {
         let _ = self.marketplace.set(std::sync::Arc::downgrade(marketplace));
+    }
+    /// How to tell a bot's conversation, to offer bot-only tools to bots alone. Until it's set,
+    /// every conversation is offered every tool.
+    pub fn set_bots(&self, bots: Arc<dyn BotSessions>) {
+        let _ = self.bots.set(bots);
     }
     pub(super) fn help_desktop_version(&self) -> Option<String> {
         crate::mac_app::read(&self.home.join("run"))?.desktop_version
@@ -194,32 +182,35 @@ impl ToolServer {
                 .to_owned(),
         )
     }
-    async fn tool_list(&self, cancel: CancellationToken) -> (Vec<Value>, String) {
-        let ((vault, _), (queue, queue_note)) = tokio::join!(
+    async fn tool_list(&self, session: Option<&str>, cancel: CancellationToken) -> (Vec<Value>, String) {
+        let ((vault, _), (queue, _)) = tokio::join!(
             self.list("kuvo/vault/tools", cancel.clone()),
             self.list("kuvo/work-queue/tools", cancel)
         );
+        // Decided once, as the conversation starts: a bot stays a bot. A server shared by
+        // several conversations (the engine's) can't tell, so it offers every tool.
+        let bot = match (session, self.bots.get()) {
+            (Some(session), Some(bots)) => bots.is_bot(session).await,
+            _ => true,
+        };
         let mut tools = self.definitions.tools.clone();
         // Offer show_widget again when the desktop app can draw widgets in chat.
         tools.retain(|t| t["name"] != "show_widget");
-        let mut note = self.definitions.instructions.clone();
-        let legacy_command = vault.iter().any(|t| t["name"] == "vault_run");
-        if !legacy_command {
-            tools.retain(|t| t["name"] != "browser_fill");
+        if !bot {
+            tools.retain(|t| !t["name"].as_str().is_some_and(|name| BOT_ONLY.contains(&name)));
         }
+        let routes = if bot { &self.definitions.routes_bot } else { &self.definitions.routes_plain };
+        let mut note = format!("{}{routes}{}", self.definitions.instructions, self.definitions.rules);
         if vault.is_empty() {
             if let Some(sign_in) = tools.iter_mut().find(|t| t["name"] == "browser_sign_in")
                 && let Some(fields) = sign_in["inputSchema"]["properties"].as_object_mut()
             {
                 fields.remove("item");
             }
-        } else if legacy_command {
-            note.push_str(&self.definitions.vault_instructions);
         } else {
-            note.push_str("
-Use vault_items to see your website sign-ins and SSH keys. Use browser_sign_in with a saved item's name on its own site; SSH and Git use Kuvo's SSH agent where available. If SSH refuses a scoped key, vault_items can explain why. Ask for a missing item with vault_ask. You never receive the secret.");
+            note.push('\n');
+            note.push_str(&self.definitions.vault_instructions);
         }
-        note.push_str(&queue_note);
         tools.extend(vault);
         tools.extend(queue);
         if self.skill_editor.get().is_some() { tools.push(crate::marketplace::routes::skill_editor::Editor::tool_definition()); }
@@ -589,7 +580,7 @@ impl NativeTools for ToolServer {
             let params = &message["params"];
             let result = match message["method"].as_str().unwrap_or_default() {
                 "initialize" => {
-                    let note = if self.exclusive(session) { "Write the unsaved skill with skill_draft.".into() } else { self.tool_list(cancel).await.1 };
+                    let note = if self.exclusive(session) { "Write the unsaved skill with skill_draft.".into() } else { self.tool_list(session, cancel).await.1 };
                     let wanted = params["protocolVersion"].as_str().unwrap_or_default();
                     let version = if ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
                         .contains(&wanted)
@@ -598,11 +589,11 @@ impl NativeTools for ToolServer {
                     } else {
                         "2025-06-18"
                     };
-                    json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"kuvo-browser","title":"Kuvo Code browser","version":self.version},"instructions":note})
+                    json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":kuvo_store::own_tools::SERVER,"title":"Kuvo","version":self.version},"instructions":note})
                 }
                 "ping" => json!({}),
                 "tools/list" if self.exclusive(session) => json!({"tools":[crate::marketplace::routes::skill_editor::Editor::tool_definition()]}),
-                "tools/list" => json!({"tools":self.tool_list(cancel).await.0}),
+                "tools/list" => json!({"tools":self.tool_list(session, cancel).await.0}),
                 "tools/call" => {
                     self.call(session, session_bound, params, cancel, progress)
                         .await

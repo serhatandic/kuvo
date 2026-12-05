@@ -328,6 +328,7 @@ async fn integrations_upgrade_updates_pinned_packages_migrates_official_and_resp
             "todoist": { "type": "local", "command": ["kuvo-npx", "@doist/todoist-mcp@1.0.0"], "environment": { "TODOIST_API_KEY": format!("{{env:{todoist_key}}}") }, "disabled": true },
             "figma": { "type": "local", "command": ["kuvo-npx", "figma-developer-mcp@0.6.0", "--stdio"], "environment": { "FIGMA_API_KEY": format!("{{file:{}/{figma_key}}}", config.keys_named) } },
             "mine": { "type": "local", "command": ["npx", "mine"] },
+            "kuvo": { "type": "local", "command": ["kuvo"] },
             "kuvo-browser": { "type": "local", "command": ["kuvo-browser"] },
         } }
     })).unwrap()).unwrap();
@@ -352,7 +353,8 @@ async fn integrations_upgrade_updates_pinned_packages_migrates_official_and_resp
     assert_eq!(servers["todoist"]["environment"]["TODOIST_API_KEY"], format!("{{file:{}/{todoist_key}}}", config.keys_named));
     assert_eq!(servers["figma"]["type"], "remote");
     assert_eq!(servers["mine"]["codemode"], false);
-    assert!(servers["kuvo-browser"].get("codemode").is_none());
+    assert!(servers["kuvo"].get("codemode").is_none());
+    assert!(!servers.contains_key("kuvo-browser"), "the tools' entry by their old name is gone");
 }
 
 #[test]
@@ -511,12 +513,14 @@ async fn one_field_integration_check_add_and_remove() {
     assert_eq!(checked["computer"], "here");
     assert_eq!(checked["id"], "local:here:filesystem");
     assert_eq!(checked["nameTaken"], false);
-    let (status, reserved) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
-        "input":"kuvo-browser", "check":true
-    }))).await;
-    assert_eq!(status, 200);
-    assert_eq!(reserved["kind"], "local");
-    assert_eq!(reserved["nameTaken"], true);
+    for own in ["kuvo", "kuvo-browser"] {
+        let (status, reserved) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+            "input":own, "check":true
+        }))).await;
+        assert_eq!(status, 200);
+        assert_eq!(reserved["kind"], "local");
+        assert_eq!(reserved["nameTaken"], true, "{own}");
+    }
     let settings = ConfigPaths::for_home(&tmp.path().join("box"), false);
     assert!(matches!(settings.read_settings(), SettingsRead::Ok(m) if m.get("mcp").is_none()));
     let (_, browse) = dispatch_json(&disp, Method::GET, "kuvo/marketplace", None).await;

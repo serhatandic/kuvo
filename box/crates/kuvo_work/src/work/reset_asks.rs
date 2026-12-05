@@ -195,7 +195,7 @@ impl ResetAsks {
             },
             () = tokio::time::sleep_until(until) => {
                 if self.take(&id, None).is_some() {
-                    ("The reset ask expired. No reset was used.".into(), true)
+                    (format!("The user didn't answer in {} minutes, so the reset ask expired. No reset was used.", wait.as_secs().div_ceil(60)), true)
                 } else {
                     // The user answered just before expiry. Once claimed, the answer owns it.
                     heard.await.unwrap_or_else(|_| gone())

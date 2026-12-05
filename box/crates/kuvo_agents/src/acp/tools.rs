@@ -237,7 +237,7 @@ pub(crate) fn kuvo_tool(call: &Call, known: &KnownTools) -> (String, Value) {
     let plain = |name: &str| {
         !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || (name.starts_with("integration_") && b == b'-'))
     };
-    if server.and_then(Value::as_str) == Some(TOOL_SERVER_NAME)
+    if server.and_then(Value::as_str).is_some_and(|server| [TOOL_SERVER_NAME, kuvo_store::own_tools::OLD_SERVER].contains(&server))
         && let Some(tool) = tool.filter(|tool| plain(tool))
         && (tool.starts_with("integration_") || known.has(tool) != Some(false))
     {
@@ -246,7 +246,7 @@ pub(crate) fn kuvo_tool(call: &Call, known: &KnownTools) -> (String, Value) {
     if let Some(name) = [Some(title), tool]
         .into_iter()
         .flatten()
-        .find_map(server_prefixed)
+        .find_map(|text| server_prefixed(text, known))
         && (name.starts_with("integration_") || known.has(&name) != Some(false))
     {
         return (format!("{TOOL_SERVER_NAME}_{name}"), args);
@@ -278,24 +278,30 @@ pub(crate) fn kuvo_tool(call: &Call, known: &KnownTools) -> (String, Value) {
     (name.into(), raw.clone())
 }
 
-/// A tool of Kuvo Code's server named with it: `kuvo-browser/show_widget`, `mcp__kuvo-browser__…`,
-/// `Tool: kuvo-browser.show_widget`.
-fn server_prefixed(text: &str) -> Option<String> {
-    let text = text.trim();
-    let lower = text.to_ascii_lowercase();
-    let at = lower.rfind(TOOL_SERVER_NAME)?;
-    let before = &lower[..at];
-    let before = before.strip_suffix("mcp__").unwrap_or(before);
-    if !(before.is_empty() || before.ends_with([' ', ':', '\t'])) {
-        return None;
-    }
-    let rest = &lower[at + TOOL_SERVER_NAME.len()..];
-    let rest = ["__", "/", ".", ":", "_"]
-        .iter()
-        .find_map(|sep| rest.strip_prefix(sep))?;
-    let name = rest.trim_end();
-    (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || (name.starts_with("integration_") && b == b'-')))
-        .then(|| name.into())
+/// A tool of Kuvo Code's server named with it: `kuvo/show_widget`, `mcp__kuvo__…`,
+/// `Tool: kuvo.show_widget`, or with the server's old name (`kuvo-browser`). "kuvo" is a common
+/// word in paths (`Read kuvo/README`), so it names a tool that way only when it's one Kuvo has;
+/// as `mcp__kuvo__…` always.
+fn server_prefixed(text: &str, known: &KnownTools) -> Option<String> {
+    let lower = text.trim().to_ascii_lowercase();
+    [kuvo_store::own_tools::OLD_SERVER, TOOL_SERVER_NAME].into_iter().find_map(|server| {
+        lower.match_indices(server).find_map(|(at, _)| {
+            let before = &lower[..at];
+            let qualified = before.ends_with("mcp__");
+            let before = before.strip_suffix("mcp__").unwrap_or(before);
+            if !(before.is_empty() || before.ends_with([' ', ':', '\t'])) {
+                return None;
+            }
+            let rest = &lower[at + server.len()..];
+            let rest = ["__", "/", ".", ":", "_"]
+                .iter()
+                .find_map(|sep| rest.strip_prefix(sep))?;
+            let name = rest.trim_end();
+            let valid = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || (name.starts_with("integration_") && b == b'-'));
+            let named = server != TOOL_SERVER_NAME || qualified || known.has(name) == Some(true);
+            (valid && named).then(|| name.into())
+        })
+    })
 }
 
 /// A title that is only a tool's name, after "Running", "Tool:" or "Calling".
@@ -347,7 +353,7 @@ pub(crate) fn permission_action(call: &Call, name: &str) -> String {
 
 /// Whether Kuvo Code knows the kind of access an ask is for.
 pub(crate) fn classified(action: &str) -> bool {
-    if let Some(tool) = action.strip_prefix(&format!("{TOOL_SERVER_NAME}_")) {
+    if let Some(tool) = kuvo_store::own_tools::tool(action) {
         return !tool.starts_with("integration_") || tool == "integration_list";
     }
     CLASSIFIED.contains(&action)
@@ -602,24 +608,32 @@ mod tests {
     #[test]
     fn kuvo_tools_go_by_the_apps_name_with_their_own_arguments() {
         let none = KnownTools::default();
-        let wrapped = call(
-            json!({"kind":"other","title":"UseTool","rawInput":{"variant":"UseTool","server":"kuvo-browser","tool_name":"show_widget","tool_input":{"html":"<b>"}}}),
-        );
-        assert_eq!(
-            kuvo_tool(&wrapped, &none),
-            ("kuvo-browser_show_widget".into(), json!({"html":"<b>"}))
-        );
-        let prefixed = call(
-            json!({"kind":"other","title":"mcp__kuvo-browser__notify_user","rawInput":{"text":"hi"}}),
-        );
-        assert_eq!(
-            kuvo_tool(&prefixed, &none),
-            ("kuvo-browser_notify_user".into(), json!({"text":"hi"}))
-        );
+        // (By the server's name now, or as older boxes and past steps name it.)
+        for server in ["kuvo", "kuvo-browser"] {
+            let wrapped = call(
+                json!({"kind":"other","title":"UseTool","rawInput":{"variant":"UseTool","server":server,"tool_name":"show_widget","tool_input":{"html":"<b>"}}}),
+            );
+            assert_eq!(
+                kuvo_tool(&wrapped, &none),
+                ("kuvo_show_widget".into(), json!({"html":"<b>"}))
+            );
+            let prefixed = call(
+                json!({"kind":"other","title":format!("mcp__{server}__notify_user"),"rawInput":{"text":"hi"}}),
+            );
+            assert_eq!(
+                kuvo_tool(&prefixed, &none),
+                ("kuvo_notify_user".into(), json!({"text":"hi"}))
+            );
+        }
+        let help = call(json!({"kind":"other","title":"Tool: kuvo.kuvo_help","rawInput":{"question":"?"}}));
+        assert_eq!(kuvo_tool(&help, &KnownTools::of(&[("kuvo_help", &["question"])])).0, "kuvo_kuvo_help");
+        // (A path with the word in it isn't one of Kuvo's tools.)
+        let read = call(json!({"kind":"other","title":"Read kuvo/readme","rawInput":{}}));
+        assert_ne!(kuvo_tool(&read, &none).0, "kuvo_readme");
         let known = KnownTools::of(&[("show_widget", &["html"])]);
         let titled =
             call(json!({"kind":"other","title":"Running show_widget","rawInput":{"html":"x"}}));
-        assert_eq!(kuvo_tool(&titled, &known).0, "kuvo-browser_show_widget");
+        assert_eq!(kuvo_tool(&titled, &known).0, "kuvo_show_widget");
         // (An agent's own tool by the same name, with other arguments, stays its own.)
         let own =
             call(json!({"kind":"other","title":"Running show_widget","rawInput":{"other":1}}));
@@ -637,7 +651,7 @@ mod tests {
         assert_eq!(resources(&edit), ["/a", "/b"]);
         assert_eq!(refused_what("edit", &resources(&edit)), "editing /a, /b");
         assert_eq!(refused_what("shell", &["*".into()]), "running that command");
-        assert!(classified("kuvo-browser_show_widget") && !classified("mystery"));
+        assert!(classified("kuvo_show_widget") && classified("kuvo-browser_show_widget") && !classified("mystery"));
     }
 
     #[test]

@@ -164,7 +164,7 @@ test("the tool server lists browser and show tools and answers an attributed sho
     return message.result;
   }
   const started = await ask("initialize",{protocolVersion:"2025-06-18"});
-  assert.equal(started.serverInfo.name,"kuvo-browser");
+  assert.equal(started.serverInfo.name,"kuvo");
   assert.equal(started.protocolVersion,"2025-06-18");
   const {tools} = await ask("tools/list");
   for (const name of ["browser_navigate","browser_snapshot","browser_click","browser_ask_code","show_file","show_in_panel","show_widget","mark_final","list_agents"]) {

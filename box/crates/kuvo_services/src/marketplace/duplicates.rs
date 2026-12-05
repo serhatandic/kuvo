@@ -37,7 +37,7 @@ impl MarketplaceService {
             .flatten()
             .filter(|(name, entry)| {
                 !name.starts_with("marketplace-")
-                    && name.as_str() != "kuvo-browser"
+                    && ![kuvo_store::own_tools::SERVER, kuvo_store::own_tools::OLD_SERVER].contains(&name.as_str())
                     && !managed.iter().any(|i| i.id == **name)
                     && custom::local_id(&format!("local:here:{name}")).is_some()
                     && entry["type"] == "remote"

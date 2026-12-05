@@ -69,11 +69,9 @@ pub fn is_engine_tool(name: &str) -> bool {
     )
 }
 
-/// Strips the `kuvo-browser_` (or `kuvo_`) MCP prefix when matching known Kuvo tools.
+/// Strips the `kuvo_` (or older `kuvo-browser_`) MCP prefix when matching known Kuvo tools.
 fn kuvo_tool_name(name: &str) -> &str {
-    name.strip_prefix("kuvo-browser_")
-        .or_else(|| name.strip_prefix("kuvo_"))
-        .unwrap_or(name)
+    kuvo_box::own_tools::tool(name).unwrap_or(name)
 }
 
 /// Whether `name` is Kuvo's inter-agent `send_message` tool, which renders as a standalone
@@ -190,7 +188,7 @@ pub fn present(
     told: Told,
     now_ms: f64,
 ) -> Option<Presentation> {
-    if is_engine_tool(name) || name == "kuvo-browser_show_file" {
+    if is_engine_tool(name) || kuvo_box::own_tools::is(name, "show_file") {
         return None;
     }
     let input = state.get("input").unwrap_or(&Value::Null);
@@ -225,7 +223,7 @@ pub fn queue_item(name: &str, state: &Value, told: Told) -> Option<u64> {
 
 /// Human-only details shown when a non-engine tool step is opened.
 pub fn note(name: &str, state: &Value) -> Option<Note> {
-    if is_engine_tool(name) || name == "kuvo-browser_show_file" {
+    if is_engine_tool(name) || kuvo_box::own_tools::is(name, "show_file") {
         return None;
     }
     let status = state.get("status").and_then(Value::as_str).unwrap_or("");

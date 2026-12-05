@@ -27,17 +27,17 @@
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_browser_save_pdf",
+        "action" : "kuvo_browser_save_pdf",
         "effect" : "ask",
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_browser_upload",
+        "action" : "kuvo_browser_upload",
         "effect" : "ask",
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_watch_for_change",
+        "action" : "kuvo_watch_for_change",
         "effect" : "ask",
         "resource" : "*"
       },
@@ -75,17 +75,17 @@
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_browser_save_pdf",
+        "action" : "kuvo_browser_save_pdf",
         "effect" : "ask",
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_browser_upload",
+        "action" : "kuvo_browser_upload",
         "effect" : "ask",
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_watch_for_change",
+        "action" : "kuvo_watch_for_change",
         "effect" : "ask",
         "resource" : "*"
       },
@@ -127,17 +127,17 @@
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_browser_save_pdf",
+        "action" : "kuvo_browser_save_pdf",
         "effect" : "ask",
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_browser_upload",
+        "action" : "kuvo_browser_upload",
         "effect" : "ask",
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_watch_for_change",
+        "action" : "kuvo_watch_for_change",
         "effect" : "ask",
         "resource" : "*"
       },
@@ -175,17 +175,17 @@
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_browser_save_pdf",
+        "action" : "kuvo_browser_save_pdf",
         "effect" : "ask",
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_browser_upload",
+        "action" : "kuvo_browser_upload",
         "effect" : "ask",
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_watch_for_change",
+        "action" : "kuvo_watch_for_change",
         "effect" : "ask",
         "resource" : "*"
       },
@@ -246,17 +246,17 @@
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_browser_save_pdf",
+        "action" : "kuvo_browser_save_pdf",
         "effect" : "ask",
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_browser_upload",
+        "action" : "kuvo_browser_upload",
         "effect" : "ask",
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_watch_for_change",
+        "action" : "kuvo_watch_for_change",
         "effect" : "ask",
         "resource" : "*"
       },
@@ -299,17 +299,17 @@
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_browser_save_pdf",
+        "action" : "kuvo_browser_save_pdf",
         "effect" : "ask",
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_browser_upload",
+        "action" : "kuvo_browser_upload",
         "effect" : "ask",
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_watch_for_change",
+        "action" : "kuvo_watch_for_change",
         "effect" : "ask",
         "resource" : "*"
       },
@@ -365,17 +365,17 @@
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_browser_save_pdf",
+        "action" : "kuvo_browser_save_pdf",
         "effect" : "ask",
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_browser_upload",
+        "action" : "kuvo_browser_upload",
         "effect" : "ask",
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_watch_for_change",
+        "action" : "kuvo_watch_for_change",
         "effect" : "ask",
         "resource" : "*"
       },
@@ -413,17 +413,17 @@
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_browser_save_pdf",
+        "action" : "kuvo_browser_save_pdf",
         "effect" : "ask",
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_browser_upload",
+        "action" : "kuvo_browser_upload",
         "effect" : "ask",
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_watch_for_change",
+        "action" : "kuvo_watch_for_change",
         "effect" : "ask",
         "resource" : "*"
       },
@@ -474,17 +474,17 @@
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_browser_save_pdf",
+        "action" : "kuvo_browser_save_pdf",
         "effect" : "ask",
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_browser_upload",
+        "action" : "kuvo_browser_upload",
         "effect" : "ask",
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_watch_for_change",
+        "action" : "kuvo_watch_for_change",
         "effect" : "ask",
         "resource" : "*"
       },
@@ -522,17 +522,17 @@
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_browser_save_pdf",
+        "action" : "kuvo_browser_save_pdf",
         "effect" : "ask",
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_browser_upload",
+        "action" : "kuvo_browser_upload",
         "effect" : "ask",
         "resource" : "*"
       },
       {
-        "action" : "kuvo-browser_watch_for_change",
+        "action" : "kuvo_watch_for_change",
         "effect" : "ask",
         "resource" : "*"
       },
