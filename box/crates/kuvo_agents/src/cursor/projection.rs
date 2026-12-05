@@ -6,14 +6,13 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     file_change::{file_change, patch_change},
+    output_tail::{OUTPUT_LIMIT, last_chars},
     pictures::{picture_data, picture_file},
     session::{
         Limit, LimitScope, Outcome, TextKind, ToolOutput, ToolState, TurnError, TurnEvent,
         TurnResult, Usage,
     },
 };
-
-const OUTPUT_LIMIT: usize = 30_000;
 
 #[derive(Default)]
 pub struct Projection {
@@ -136,13 +135,14 @@ impl Projection {
                 if chunk.is_empty() {
                     return events;
                 }
-                let clipped = tail_chars(
+                let clipped = last_chars(
                     &format!(
                         "{}{chunk}",
                         self.output.get(&id).map(String::as_str).unwrap_or("")
                     ),
                     OUTPUT_LIMIT,
-                );
+                )
+                .to_owned();
                 self.output.insert(id.clone(), clipped.clone());
                 let input = self
                     .tool_inputs
@@ -515,14 +515,15 @@ pub fn tool_result(
                 .into_iter()
                 .flatten()
                 .collect();
-            let out = tail_chars(
+            let out = last_chars(
                 &if parts.is_empty() {
                     streamed.unwrap_or("").to_owned()
                 } else {
                     parts.join("\n")
                 },
                 OUTPUT_LIMIT,
-            );
+            )
+            .to_owned();
             meta.insert("output".into(), json!(out));
             meta.insert("exit".into(), json!(v["exitCode"].as_i64().unwrap_or(0)));
             (txt(out), meta)
@@ -701,14 +702,6 @@ fn arr(v: &Value) -> impl Iterator<Item = &Value> {
 }
 fn head_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
-}
-fn tail_chars(s: &str, max: usize) -> String {
-    let n = s.chars().count();
-    if n <= max {
-        s.to_owned()
-    } else {
-        s.chars().skip(n - max).collect()
-    }
 }
 
 #[cfg(test)]

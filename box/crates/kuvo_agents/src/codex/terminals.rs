@@ -12,10 +12,11 @@ use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::projection::{OUTPUT_LIMIT, tail, unwrap_shell};
+use super::projection::unwrap_shell;
 use crate::background::{
     AT_WORK_LIMIT, Background, CommandSource, Helper, Printed, WorkOrder, now,
 };
+use crate::output_tail::{OUTPUT_LIMIT, keep_last_chars, last_chars};
 
 /// Command starts kept for commands not listed yet.
 const STARTS_KEPT: usize = 200;
@@ -197,7 +198,7 @@ impl Terminals {
                 let printed = outputs.entry(id.to_owned()).or_default();
                 let total = all.len() as u64;
                 if total >= printed.total {
-                    printed.output = tail(all, OUTPUT_LIMIT).to_owned();
+                    printed.output = last_chars(all, OUTPUT_LIMIT).to_owned();
                     printed.total = total;
                     self.background.note_output();
                 }
@@ -213,7 +214,7 @@ impl Terminals {
                 let mut outputs = lock(&self.outputs);
                 let printed = outputs.entry(id.to_owned()).or_default();
                 printed.output.push_str(delta);
-                printed.output = tail(&printed.output, OUTPUT_LIMIT).to_owned();
+                keep_last_chars(&mut printed.output, OUTPUT_LIMIT);
                 printed.total += delta.len() as u64;
                 self.background.note_output();
             }

@@ -528,6 +528,24 @@ describe("Codex's turns", () => {
     assertMatch(toolCalls(rows)[0], { name: "shell", state: { status: "error" } });
   });
 
+  test("Stop on a command that printed: it keeps the last it showed, with stopped as its state (#5594)", { timeout: 60000 }, async () => {
+    const printed = "1 passed\n2 passed\n";
+    const { id } = await box.begin([
+      item("item/started", { type: "commandExecution", id: "c1", command: "npm test" }),
+      ["item/commandExecution/outputDelta", { itemId: "c1", delta: printed }],
+      "stop",
+    ]);
+    await until(async () => toolCalls(await box.codex.rows(id))[0]?.state.metadata?.output === printed, "Its output never showed while it ran.");
+    await box.codex.interrupt(id);
+    const rows = await box.codex.idles(id);
+    assert.equal(idles(rows)[0].outcome, "interrupted");
+    assertMatch(toolCalls(rows)[0], {
+      name: "shell",
+      state: { status: "error", error: { type: "aborted" }, metadata: { output: printed } },
+      failure: { reason: "stopped", error: printed },
+    });
+  });
+
   test("a message sent while it works goes into its turn, with its own ID", { timeout: 60000 }, async () => {
     const { id } = await box.begin([{ until: "steered-in" }, item("item/completed", { type: "agentMessage", id: "m1", text: "Heard you." })]);
     await until(async () => box.codex.sent("turn/start").some((message) => message.params.input[0].text.includes(`go ${id}`)), "Codex never started.");
