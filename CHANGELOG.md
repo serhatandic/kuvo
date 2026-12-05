@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- An added Codex account keeps its own databases, logs and locks instead of reaching into your own Codex's, which could stop it starting ("failed to open state DB") or damage its conversation list. It still shares your settings, instructions, skills, history and conversations, but not sign-ins: where there's no keyring, it signs in to MCP servers on its own.
 - A computer with thousands of conversations keeps its conversation list current for about what one with a few hundred spends, and the app is sent only the conversations that changed instead of the whole list each time.
 - A command's output shows as it prints: its step opens once it starts printing, to its last 12 lines and how many came before them, and stays open at the same height once it's done. Every command's output now folds to its last lines (searches still to their first), without colour codes, and a progress bar shows only its latest state.
 - A coding agent can be removed from a computer, from its ••• menu in Accounts: every account of it is signed out there, the program Kuvo Code installed for it is removed (one you installed yourself stays, and the sheet says where), and it's listed under Add a Coding Agent until you add it back. Its conversations stay, to read; one opened offers adding it back.
