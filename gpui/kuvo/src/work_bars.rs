@@ -60,9 +60,8 @@ pub struct WorkBars {
     /// What its box said of it at least once (or couldn't): the popover draws once all have.
     background_heard: bool,
     work_heard: bool,
-    /// Sessions at work for it (its subagents are counted apart, in `subagent_rows`).
+    /// Sessions at work for it (its subagents are counted apart, from the box's list of them).
     active_rows: Rc<[SessionRow]>,
-    subagent_rows: Rc<[SessionRow]>,
     recent_rows: Rc<[SessionRow]>,
     /// The client of this computer's box, which keeps the card's sections.
     nearest: BoxClient,
@@ -151,7 +150,6 @@ impl WorkBars {
             background_heard: false,
             work_heard: false,
             active_rows: Rc::from([]),
-            subagent_rows: Rc::from([]),
             recent_rows: Rc::from([]),
             nearest,
             work: None,
@@ -536,6 +534,8 @@ impl WorkBars {
         }
         // (Each row's mark is what its box says its model is from, in the same list: drawn as the
         // row first shows, never read after it. A bot's work, from an older box, says it there.)
+        // (Its subagents aren't sessions of its own: the Subagents row counts them, as the box lists
+        // them for the side panel's tab.)
         let (subagents, active): (Vec<_>, Vec<_>) = self.activity().sessions.iter().map(|row| {
             let provider = row.provider.clone();
             SessionRow { id: row.session.clone(), title: row.title.clone(), state: row.state, provider, computer: row.computer.clone(), subagent: row.subagent }
@@ -545,7 +545,6 @@ impl WorkBars {
             && !active.iter().chain(&subagents).any(|row| row.id == session.session))
             .map(SessionRow::from_work).collect::<Vec<_>>();
         self.active_rows = active.into();
-        self.subagent_rows = subagents.into();
         self.recent_rows = recent.into();
     }
 
@@ -1134,8 +1133,11 @@ impl ActivityCard {
             self.side = client.side_threads(&session).ok();
             self.side_heard = true;
         }
-        // Its subagents, at work and done, for the compact row that opens the side panel's tab.
-        if !self.shows(Section::Subagents, cx) || !client.gate().has(kuvo_box::subagents::SUBAGENTS) {
+        // Its subagents, at work and done, for the compact row that opens the side panel's tab: the
+        // list that tab reads. (Followed whatever the gate says now: read while its box starts
+        // again, it says nothing yet, and the row would never be followed. A box without the list
+        // turns it down, and the row isn't shown.)
+        if !self.shows(Section::Subagents, cx) {
             self._subagents = None;
         } else if live && self._subagents.is_none() {
             let follow = client.follow_subagents(&session);
@@ -1355,25 +1357,15 @@ impl ActivityCard {
     }
 
     /// Its subagents in one row, as Codex's: their marks and how many work, wait on you and are
-    /// done ("2 working · 6 done"), opening the side panel's Subagents tab. As its box lists them;
-    /// a box from before lists only those at work.
+    /// done ("2 working · 6 done"), opening the side panel's Subagents tab. Only as the box lists
+    /// them for that tab (`kuvo/work/subagents`), so the two never disagree (#5601); none until
+    /// it has.
     fn subagents(&self, bars: &WorkBars, cx: &Context<Self>) -> Option<AnyElement> {
         let c = cx.theme().colors.clone();
-        let mut marks: Vec<Option<String>> = Vec::new();
-        let (working, asking, done) = if let Some(list) = &self.subagents {
-            for provider in list.active.iter().map(|row| &row.provider).chain(list.done.iter().map(|row| &row.provider)) {
-                marks.push(provider.clone());
-            }
-            let asking = list.active.iter().filter(|row| row.asking).count();
-            (list.active.len() - asking, asking, list.done.len())
-        } else {
-            let rows = &bars.subagent_rows;
-            for row in rows.iter() {
-                marks.push(row.provider.clone());
-            }
-            let asking = rows.iter().filter(|row| row.state == WorkState::Asking).count();
-            (rows.len() - asking, asking, 0)
-        };
+        let list = self.subagents.as_ref()?;
+        let marks: Vec<Option<String>> = list.active.iter().map(|row| row.provider.clone()).chain(list.done.iter().map(|row| row.provider.clone())).collect();
+        let asking = list.active.iter().filter(|row| row.asking).count();
+        let (working, asking, done) = (list.active.len() - asking, asking, list.done.len());
         if working + asking + done == 0 {
             return None;
         }

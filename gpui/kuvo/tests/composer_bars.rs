@@ -327,6 +327,30 @@ fn subagents_show_in_one_row_with_their_marks_and_counts(cx: &mut TestAppContext
     assert!(shown(cx, "activity-subagents-label-6 done") && shown(cx, "activity-subagents-words-2 working"), "how many work in its heading, how many are done on its row");
 }
 
+/// The card's Subagents row counts what the side panel's Subagents tab lists, from the one list its
+/// box keeps, never Activity's other rows (#5601: a bot's card said "3 working", its other
+/// sessions' subagents, while the tab said "Active · 0"). The same while its box hasn't said yet
+/// that it has that list, as while it starts again after an update.
+#[gpui::test]
+fn the_cards_subagents_are_the_side_panels_and_no_others(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_lacks(&[kuvo_box::subagents::SUBAGENTS]);
+    // Activity has subagents at work under its bot's other sessions; none are this conversation's.
+    let others: Vec<_> = ["ses_w1sub", "ses_w2sub", "ses_w3sub"].iter().map(|id| json!({
+        "session": id, "title": "Review the change", "state": "working", "subagent": true, "provider": "claude",
+    })).collect();
+    stand_in.set_background("ses_signup", json!({ "commands": [], "subagents": [], "activity": { "working": 3, "asking": 0, "sessions": others } }), &[]);
+    stand_in.set_subagents_done("ses_signup", vec![json!({
+        "session": "ses_done", "title": "Read the logs", "started": NOW - 9_000., "ended": NOW - 1_000., "state": "finished", "provider": "claude",
+    })]);
+    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-subagents-label-1 done"), "the one done, as the tab lists it");
+    assert!(!shown(cx, "activity-subagents-words-3 working") && !shown(cx, "activity-subagents-label-3 working"), "none at work");
+    click(cx, "activity-subagents-row");
+    assert!(shown(cx, "subagent-ses_done") && !shown(cx, "subagent-ses_w1sub"), "the tab lists the same");
+}
+
 /// Activity lists what the conversation has besides its words (#5157): the pictures shown in it,
 /// each opening the image viewer among them, and its own wake-ups and watches (when, what, and
 /// Remove) though it isn't a bot's.
