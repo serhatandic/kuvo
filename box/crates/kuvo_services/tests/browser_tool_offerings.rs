@@ -59,6 +59,83 @@ async fn a_plain_session_is_offered_no_bot_only_tools_and_a_bot_is_offered_them_
     assert!(bot_words.contains("schedule_wake_up"), "{bot_words}");
     // (Claude Code cuts a server's instructions past 2,048 characters.)
     assert!(bot_words.chars().count() < 2048 && plain_words.chars().count() < 2048);
-    // A server shared by several conversations (the engine's) offers them all.
-    assert_eq!(offered(None).await.0, bot);
+    // A connection shared by several conversations (OpenCode's) lists them all, without what
+    // a bot's or a plain session's are for.
+    let (shared, shared_words, _) = offered(None).await;
+    assert_eq!(shared, bot);
+    assert!(!shared_words.contains("schedule_wake_up") && !shared_words.contains("suggest a bot"), "{shared_words}");
+}
+
+struct NoProgram;
+impl kuvo_agents::tool_relay::ToolSource for NoProgram {
+    fn tools(&self, _: &str) -> Option<kuvo_agents::tool_relay::Tools> { None }
+}
+
+// OpenCode reaches Kuvo's tools over one connection for all its sessions, which names no session
+// but each call's (`_meta`). It's listed every tool, and each session's own rules leave out what
+// its conversation isn't offered (`engine_offer`); every call is checked by the conversation
+// it names, and one naming none is a plain session's.
+#[tokio::test]
+async fn opencodes_shared_connection_gives_bot_only_tools_to_bots_alone() {
+    let home = tempfile::tempdir().unwrap();
+    let server = std::sync::Arc::new(ToolServer::new(home.path().to_owned(), false).unwrap());
+    server.set_bots(std::sync::Arc::new(Bots(&["ses_bot"])));
+    let relay = kuvo_agents::tool_relay::ToolRelay::new(None, std::sync::Arc::new(NoProgram)).unwrap();
+    relay.set_native(server);
+    let tools = relay.engine_tools().await.unwrap().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let send = async |method: &str, params: serde_json::Value| -> serde_json::Value {
+        client.post(&tools.url)
+            .header("Authorization", &tools.authorization)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .body(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string())
+            .send().await.unwrap()
+            .json().await.unwrap()
+    };
+    let listed = send("tools/list", json!({})).await;
+    let listed: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
+    for tool in kuvo_services::browser::tools::BOT_ONLY {
+        assert!(listed.contains(tool), "{tool} not listed on the shared connection");
+    }
+    // (What the bot's or the plain tools are for is each conversation's, not the connection's.)
+    let started = send("initialize", json!({})).await;
+    let words = started["result"]["instructions"].as_str().unwrap();
+    assert!(words.contains("show_file") && !words.contains("schedule_wake_up") && !words.contains("suggest a bot"), "{words}");
+    let named: Vec<String> = kuvo_services::browser::tools::BOT_ONLY.iter().map(|tool| format!("kuvo_{tool}")).collect();
+    let plain = relay.engine_offer("ses_plain").await.unwrap();
+    assert_eq!(plain.withheld, named);
+    assert!(plain.routes.contains("suggest a bot") && !plain.routes.contains("schedule_wake_up"), "{}", plain.routes);
+    let bot = relay.engine_offer("ses_bot").await.unwrap();
+    assert!(bot.withheld.is_empty());
+    assert!(bot.routes.contains("schedule_wake_up"), "{}", bot.routes);
+
+    let refused = "schedule_wake_up is a bot's tool, and this conversation isn't a bot's.";
+    let call = async |session: Option<&str>| {
+        let mut params = json!({"name": "schedule_wake_up", "arguments": {}});
+        if let Some(session) = session {
+            params["_meta"] = json!({"ai.opencode/sessionID": session});
+        }
+        let answer = send("tools/call", params).await;
+        answer["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned()
+    };
+    assert_eq!(call(Some("ses_plain")).await, refused);
+    assert_eq!(call(None).await, refused, "a call naming no session");
+    assert_ne!(call(Some("ses_bot")).await, refused);
+}
+
+#[tokio::test]
+async fn a_plain_session_calling_a_bot_only_tool_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let server = ToolServer::new(home.path().to_owned(), false).unwrap();
+    server.set_bots(std::sync::Arc::new(Bots(&["ses_bot"])));
+    let said = async |session: Option<&str>| {
+        let call = json!({"id":1,"method":"tools/call","params":{"name":"notify_user","arguments":{}}});
+        let answer = server.request(session, session.is_some(), call, CancellationToken::new(), None).await;
+        answer["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned()
+    };
+    let refused = "notify_user is a bot's tool, and this conversation isn't a bot's.";
+    assert_eq!(said(Some("ses_plain")).await, refused);
+    assert_eq!(said(None).await, refused);
+    assert_ne!(said(Some("ses_bot")).await, refused);
 }
