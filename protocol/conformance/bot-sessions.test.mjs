@@ -131,10 +131,18 @@ describe("a bot and the sessions it starts", { skip }, () => {
     assert.match(turnEnd, /its turn ended, and what it left running goes on \(`cargo build --release`\)\. You hear again when that's done\. Its last message:\nWaiting on the build\.$/);
     assert.ok(!wakes(session).some(text => text.startsWith("[Session finished]")), "called finished while its build ran");
     assert.match((await tool("list_sessions", {})).text, /its turn ended; waiting on what it left running: `cargo build --release`/);
-    // The build ends: now it's finished.
+    // Claude now continues on the background completion as its own turn. The
+    // bot receives the resulting report, not the old turn's completion-only note.
+    claude.script("Claude Code reported these background task notifications:", [
+      { until: "completion-report-ends" }, say("The build finished and its output was verified."), result(["$UUID"]),
+    ]);
     claude.go("long-build-ends");
+    await until(() => said().some(text => text.startsWith("Claude Code reported these background task notifications:") && text.includes('"task_id":"t_long"')),
+      "Claude never took the background completion.");
+    assert.ok(!wakes(session).some(text => text.startsWith("[Session finished]")), "called finished while its completion report ran");
+    claude.go("completion-report-ends");
     const done = await until(() => wakes(session).find(text => text.startsWith("[Session finished]")), "Its finish never came once the build ended.", 20000, 100);
-    assert.match(done, /What it left running is done\./);
+    assert.match(done, /The build finished and its output was verified\.$/);
     assert.doesNotMatch((await tool("list_sessions", {})).text, /waiting on what it left running/);
   });
 
@@ -589,7 +597,11 @@ test("a remote answer step names the computer that answered", { timeout: 120000,
 test("a starting bot's remote answer clears only its question from the bell on both computers", { timeout: 120000, skip }, async t => {
   const { bench } = await import("./bench.mjs");
   const { computer, leases } = await bench(t, { agents: true });
-  const studio = await computer("Studio"), lab = await computer("Lab");
+  // The scenario seeds one update notice below. Keep background version
+  // discovery away from the public registry, or new Grok releases add one
+  // notice per computer and make the exact bell count depend on today's npm.
+  const offlineRegistry = () => ({ KUVO_TEST_NPM_REGISTRY: "http://127.0.0.1:1" });
+  const studio = await computer("Studio", undefined, offlineRegistry), lab = await computer("Lab", undefined, offlineRegistry);
   const bot = path.join(studio.home, "bots", "bot_foreman");
   const directory = path.join(bot, "workspace");
   fs.mkdirSync(directory, { recursive: true });
@@ -661,7 +673,7 @@ test("a starting bot's remote answer clears only its question from the bell on b
     assert.equal(frame.unseenCount, frame.notices.filter(row => row.notice.data?.bell !== "0" && row.notice.data?.seen !== "1").length);
   }
   for (const frame of seen) {
-    assert.equal(frame.bellCount, 3);
+    assert.equal(frame.bellCount, 3, JSON.stringify(frame));
     assert.equal(frame.unseenCount, 2);
   }
   for (const frame of after) assert.equal(frame.bellCount, 2); // the other question and update

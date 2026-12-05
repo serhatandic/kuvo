@@ -170,17 +170,18 @@ function linger(spec) {
   require("node:child_process").spawn(process.execPath, [script, JSON.stringify({ ...spec, go, heard })],
     { stdio: ["ignore", "ignore", "inherit"], detached: process.platform !== "win32", windowsHide: true }).unref();
 }
-// How the next one for a conversation starts, when the test says (\`<root>/claude-start.json\`, taken once):
+// How the next one for a conversation starts, when the test says (\`<root>/claude-start.json\`, taken once unless repeat is set):
 // once \`until\` is there, leaving \`linger\` running, saying \`stderr\` and stopping with \`exit\`, before
 // it reads anything.
 const startFile = ${JSON.stringify(path.join(root, "claude-start.json"))};
 if (scriptedTurns && native && fs.existsSync(startFile)) {
   const start = JSON.parse(fs.readFileSync(startFile, "utf8"));
-  fs.rmSync(startFile);
+  if (!start.repeat) fs.rmSync(startFile);
   const go = start.until && require("node:path").join(${JSON.stringify(root)}, start.until);
   while (go && !fs.existsSync(go)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
   if (start.linger) linger(start.linger);
   if (start.stderr !== undefined) fs.writeSync(2, start.stderr);
+  hear({ startupExit: true, at: Date.now(), native, cwd: fs.realpathSync(process.cwd()), code: start.exit ?? 1 });
   process.exit(start.exit ?? 1);
 }
 let held, step = 0, playing = false, hookID, chosen;
