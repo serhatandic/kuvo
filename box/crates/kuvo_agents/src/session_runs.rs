@@ -130,6 +130,8 @@ enum Command {
         session: String,
         turn: String,
     },
+    /// A turn ended while its conversation was busy (`Service::after_end`): it's free now.
+    AfterEnd { session: String, wait: u64 },
     /// Uncertain handoffs looked at again.
     Reconciled {
         session: String,
@@ -240,6 +242,7 @@ pub struct SessionRuns {
     events: broadcast::Sender<InboxEvent>,
     restoring: Arc<update::Restorings>,
     said_before: u64,
+    turn_ends: crate::sequence::NotedEnds,
 }
 
 impl SessionRuns {
@@ -335,8 +338,9 @@ impl SessionRuns {
             }
         });
         let (events, _) = broadcast::channel(1024);
-        let sequence = crate::sequence::Sequence::open(home.join("run/agents/sequence"));
-        let said_before = sequence.said_before();
+        let ends = crate::sequence::TurnEnds::open(&home.join("run/agents"));
+        let said_before = ends.said_before();
+        let turn_ends = ends.noted();
         let asks = store.ask_book();
         update::restore_allowances(&update, &store, &asks);
         store.set_child_settings(Settings {
@@ -357,7 +361,7 @@ impl SessionRuns {
                 location,
             },
             events: events.clone(),
-            sequence: Arc::new(tokio::sync::Mutex::new(sequence)),
+            ends: Arc::new(tokio::sync::Mutex::new(ends)),
             commands: commands.downgrade(),
         };
         tokio::spawn(service.run(requests, update));
@@ -372,6 +376,7 @@ impl SessionRuns {
             events,
             restoring,
             said_before,
+            turn_ends,
         }
     }
 
@@ -465,6 +470,12 @@ impl SessionRuns {
     /// resident started: every end it says comes after.
     pub fn said_before(&self) -> u64 {
         self.said_before
+    }
+
+    /// The turns' ends noted on this computer, each before it was said: what a listener that
+    /// missed some looks back at.
+    pub fn turn_ends(&self) -> crate::sequence::NotedEnds {
+        self.turn_ends.clone()
     }
 
     /// The line's changes, as clients are told them.
@@ -1033,9 +1044,8 @@ struct Service {
     identities: watch::Sender<Arc<BTreeSet<String>>>,
     settings: Settings,
     events: broadcast::Sender<InboxEvent>,
-    /// The turns' ends, in order: each stamped on its conversation, then said (by this actor
-    /// only, one at a time).
-    sequence: Arc<tokio::sync::Mutex<crate::sequence::Sequence>>,
+    /// The turns' ends, in order: each noted, then said (by this actor only, one at a time).
+    ends: Arc<tokio::sync::Mutex<crate::sequence::TurnEnds>>,
     commands: mpsc::WeakSender<Command>,
     restoring: Arc<update::Restorings>,
 }
@@ -1065,6 +1075,12 @@ struct State {
     turns: JoinSet<(String, io::Result<Option<Outcome>>)>,
     /// Making way for the next resident: nothing more starts here.
     closing: bool,
+    /// Turns that ended while their conversation was busy: whether each succeeded, and which
+    /// wait it is (`AfterEnd`'s). What follows their end waits for the conversation
+    /// (`Service::after_end`).
+    after_ends: BTreeMap<String, (bool, u64)>,
+    /// The last wait given out.
+    after_end_waits: u64,
 }
 
 impl State {
@@ -1097,6 +1113,8 @@ impl Service {
             handover_waiting: Vec::new(),
             turns: JoinSet::new(),
             closing: false,
+            after_ends: BTreeMap::new(),
+            after_end_waits: 0,
         };
         for entry in self.agents.roster().all() {
             if let Ok(sessions) = entry.agent.open_sessions().await {
@@ -1534,12 +1552,22 @@ impl Service {
             Command::StepBoundary { session, turn } => {
                 self.step_boundary(state, &session, &turn).await
             }
+            // (One whose end was since followed, or replaced by a later end's, is let go of.)
+            Command::AfterEnd { session, wait } => {
+                if state.after_ends.get(&session).is_some_and(|(_, pending)| *pending == wait) {
+                    self.follow_end(state, &session).await;
+                }
+            }
             Command::Reconciled {
                 session,
                 retry,
                 remaining,
             } => self.reconciled(state, &session, retry, remaining).await,
             Command::HandOver { held, reply } => {
+                // (What follows an end still waiting goes first, as it would have at once.)
+                for session in state.after_ends.keys().cloned().collect::<Vec<_>>() {
+                    self.follow_end(state, &session).await;
+                }
                 if state.files.is_empty() {
                     let _ = reply.send(Ok(self.hand_over(state, &held).await));
                 } else {
@@ -1563,6 +1591,8 @@ impl Service {
         replay_from: u64,
     ) {
         state.disarm_idle(&session);
+        // (Its own end follows this turn.)
+        state.after_ends.remove(&session);
         let conversation = state.conversation(&session);
         conversation.opencode |= Provider::of_model(&input.model.provider)
             .is_some_and(|provider| provider.kind == crate::accounts::AgentKind::OpenCode);
@@ -1758,8 +1788,12 @@ impl Service {
                 let _ = reply.send(Ok(self.hand_over(state, &held).await));
             }
         }
-        self.advance(state, &session, None).await;
-        self.arm_idle(state, &session);
+        if state.after_ends.contains_key(&session) {
+            self.follow_end(state, &session).await;
+        } else {
+            self.advance(state, &session, None).await;
+            self.arm_idle(state, &session);
+        }
     }
 
     async fn turn_ended(
@@ -1792,10 +1826,11 @@ impl Service {
                 }))
             }
         };
-        // Stamped where it ended before it's said, one end at a time: whoever missed the saying
-        // finds it by its number (`crate::sequence`).
-        let sequence = self.sequence.lock().await.next().await;
-        self.stamp(session, sequence).await;
+        // Noted before it's said, one end at a time: whoever missed the saying finds it by its
+        // number (`crate::sequence`). In this computer's own list, which only this actor writes,
+        // not on the conversation: a client writing a conversation's header holds no turn's end,
+        // this one's or another's, and no number travels with a conversation (#5596).
+        let sequence = self.ends.lock().await.note(session).await;
         let _ = self.events.send(InboxEvent::Ended {
             session: session.to_owned(),
             outcome: outcome.clone(),
@@ -1816,24 +1851,43 @@ impl Service {
         for command in std::mem::take(&mut state.conversation(session).waiting_files) {
             self.handle(state, command).await;
         }
-        self.advance(state, session, Some(succeeded)).await;
-        self.emit_idle(state, session);
+        self.after_end(state, session, succeeded).await;
     }
 
-    /// Where `session`'s turn ended in the turns' order, stamped on it; tried twice, as a
-    /// client's write can hold its header a moment (each try waits a second at most for it, and
-    /// every conversation's commands wait meanwhile). (One never stamped is found by a look back
-    /// only by its time, written after what was told.)
-    async fn stamp(&self, session: &str, sequence: u64) {
-        for tried in 1..=2 {
-            match self.store.stamp_sequence(session, sequence).await {
-                Ok(_) => return,
-                Err(error) if error.kind() == ErrorKind::NotFound => return,
-                Err(error) if tried == 2 => {
-                    eprintln!("Kuvo could not note where coding-agent session {session} ended: {error}");
-                }
-                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+    /// What follows a turn's end: the next in its line, or its conversation idle. Not while a
+    /// client holds the conversation (writing it): the line can't be read until it's done, and
+    /// every conversation's commands, their turns' ends among them, would wait meanwhile (up to a
+    /// second). Then it follows once the conversation is free (`Command::AfterEnd`). (Looked at
+    /// just before: one taken in between waits, as before.)
+    /// Kept in `State::after_ends` meanwhile: followed once it's free, before a handover, or as a
+    /// change to its files ends; let go of if a turn starts in it first.
+    async fn after_end(&self, state: &mut State, session: &str, succeeded: bool) {
+        state.after_end_waits += 1;
+        let wait = state.after_end_waits;
+        state.after_ends.insert(session.to_owned(), (succeeded, wait));
+        if !self.store.busy(session).await {
+            self.follow_end(state, session).await;
+            return;
+        }
+        let (store, commands, session) = (self.store.clone(), self.commands.clone(), session.to_owned());
+        tokio::spawn(async move {
+            store.until_free(&session).await;
+            if let Some(commands) = commands.upgrade() {
+                let _ = commands.send(Command::AfterEnd { session, wait }).await;
             }
+        });
+    }
+
+    /// What follows a turn's end that's still waiting in `session`, if one is. Not while its files
+    /// change (a move): that follows it as it ends.
+    async fn follow_end(&self, state: &mut State, session: &str) {
+        if matches!(state.conversation(session).doing, Doing::Files) {
+            return;
+        }
+        let Some((succeeded, _)) = state.after_ends.remove(session) else { return };
+        if !state.conversation(session).retired {
+            self.advance(state, session, Some(succeeded)).await;
+            self.emit_idle(state, session);
         }
     }
 
