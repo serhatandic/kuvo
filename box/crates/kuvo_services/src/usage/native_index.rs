@@ -27,6 +27,20 @@ pub const KEEP_OWN: i64 = 40 * DAY;
 pub fn horizon(managed: bool) -> i64 {
     if managed { KEEP } else { KEEP_OWN }
 }
+/// Where the calls read from Kuvo's own logs have been let go up to (#5574): kept in the
+/// Insights state. A log is read back no further, and a turn begun before it is settled.
+pub const SETTLED: &str = "keep-calls-settled";
+/// Calls from Kuvo's own logs older than this are let go once their turns' records are read
+/// (#5574): the usage history reads 35 days, and no view reads calls at all.
+pub const KEEP_CALLS: i64 = KEEP_OWN;
+/// How far the calls of Kuvo's own logs have been let go, if they have.
+pub fn settled(db: &Connection) -> Result<Option<i64>> {
+    let body: Option<String> = db
+        .prepare_cached("SELECT body FROM state WHERE key=?")?
+        .query_row([SETTLED], |r| r.get(0))
+        .optional()?;
+    Ok(body.and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok()?.as_i64()))
+}
 const MAX_FILES: usize = 100_000;
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Root {
@@ -532,7 +546,10 @@ pub(super) fn fold_file(
             .ok()
             .zip(std::fs::canonicalize(home).ok())
             .is_some_and(|(path, home)| path.starts_with(home));
-    let since = now - horizon(managed);
+    // (Kuvo's own logs are read back no further than their calls are kept: settled turns
+    // aren't read from them again.)
+    let settled = if managed { settled(db)? } else { None };
+    let since = (now - horizon(managed)).max(settled.unwrap_or(i64::MIN));
     if maker_age(path, root.kind).is_some_and(|at| at < since) {
         return Ok(BTreeSet::new());
     }

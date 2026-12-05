@@ -1,9 +1,10 @@
 //! Insights keeps what its views read, and no more (#5499). The longest any view or route
 //! looks back is a year (the 365-day period, in any time zone), and the readers already
-//! ignore anything older than `KEEP`. Calls from coding agents run outside Kuvo are read only by
-//! the usage history (35 days), so they're kept `KEEP_OWN`. What has aged past these is let go a
-//! little at a time while the computer is quiet, and the space it frees is handed back once
-//! that's worth it.
+//! ignore anything older than `KEEP`. The coding agents' own calls are read by the usage history
+//! (35 days) and, for Kuvo's turns, into their records: they're kept `KEEP_CALLS`, and a turn begun
+//! before the calls let go is settled, its records kept as they were read (#5574). What has aged
+//! past these is let go a little at a time while the computer is quiet, records written before
+//! #5574 are slimmed (`slim`), and the space it frees is handed back once that's worth it.
 //!
 //! Nothing is rolled up: no view reads past these, so there are no totals to keep first.
 //! Each batch is one transaction, so a crash leaves the index as it was before the batch
@@ -13,7 +14,7 @@ use std::time::Duration;
 
 /// What's older than these no view or route reads, and no reader takes in again.
 pub(super) const KEEP: i64 = native_index::KEEP;
-pub(super) const KEEP_OWN: i64 = native_index::KEEP_OWN;
+pub(super) const KEEP_CALLS: i64 = native_index::KEEP_CALLS;
 /// Compaction is worth it once this share of the file is free pages...
 const FREE_SHARE: f64 = 0.3;
 
@@ -64,16 +65,12 @@ pub(super) struct Pass {
     pub(super) may_rebuild: bool,
 }
 
-/// How far the look through steps has got: it goes a range of rows at a time, so no step holds
-/// the index long (an index on their start would take seconds to build on a big file).
+/// How far the look through settled turns' steps has got: it goes a range of rows at a time, so
+/// no step holds the index long.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Steps {
-    /// The cutoff when the look began: what it found holds for calls older than this.
-    cutoff: Option<i64>,
     /// Rows up to this one have been looked at.
     after: i64,
-    /// The earliest start among those turns: their calls stay.
-    open: Option<i64>,
     done: bool,
 }
 
@@ -131,20 +128,55 @@ impl Service {
     pub(super) fn keep_step(&self, now: i64, pass: &mut Pass, bounds: Bounds) -> Result<Step> {
         let _gate = self.gate.lock().expect("insights gate");
         let mut db = self.open()?;
+        // (Still the index from before #5574: kept bounded as before, then moved to its new path.)
+        let older = !slims(&db);
+        if !older && let Err(error) = self.forget_older_index() {
+            eprintln!("Couldn't let go of Insights' older index: {error}");
+        }
+        let step = self.keep_index(&mut db, now, pass, bounds, older)?;
+        if older && step == Step::Done {
+            return self.move_index(db, pass);
+        }
+        Ok(step)
+    }
+
+    /// One step of keeping `db` bounded; on the `older` index (from before #5574) only what the
+    /// release before it did: the year's records let go, and the space handed back.
+    fn keep_index(
+        &self,
+        db: &mut Connection,
+        now: i64,
+        pass: &mut Pass,
+        bounds: Bounds,
+        older: bool,
+    ) -> Result<Step> {
         if !pass.compacting {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let worked = let_go(&tx, now, bounds.batch, &mut pass.steps)?;
+            let worked = let_go(&tx, now, bounds.batch, &mut pass.steps, older)?;
             tx.commit()?;
             if worked {
                 return Ok(Step::Worked);
             }
-            if !Pages::read(&db)?.due(bounds.floor) {
+            let pages = Pages::read(&db)?;
+            // (A file too small to rebuild when its bodies are slimmed never needs it: it grows
+            // with slim records from then on.)
+            if pages.bytes() < bounds.floor
+                && !older
+                && get(&db, SLIMMED)?.is_some_and(|walked| walked.is_null())
+                && get(&db, SLIM_REBUILT)?.is_none()
+            {
+                set(&db, SLIM_REBUILT, &json!(now))?;
+            }
+            if !pages.due(bounds.floor) && !slim_rebuild(&db, &pages, bounds.floor)? {
                 return Ok(Step::Done);
             }
             pass.compacting = true;
         }
         let pages = Pages::read(&db)?;
-        if pages.free == 0 {
+        // Once its bodies are slimmed, a big file is rebuilt once: the rows were made smaller
+        // where they were, which frees no page (#5574).
+        let slimmed = slim_rebuild(&db, &pages, bounds.floor)?;
+        if pages.free == 0 && !slimmed {
             // (Hands the WAL's space back too: compaction wrote its pages through it. A reader
             // still on an older snapshot holds it: tried again a few steps later.)
             let held: i64 = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
@@ -155,18 +187,19 @@ impl Service {
             pass.compacting = false;
             return Ok(Step::Done);
         }
-        if pages.incremental {
+        if pages.incremental && !slimmed {
             // (The pragma hands back one page per row it returns: all of them are read.)
             let mut vacuum = db.prepare(&format!("PRAGMA incremental_vacuum({})", bounds.pages))?;
             let mut pages = vacuum.query([])?;
             while pages.next()?.is_some() {}
         } else {
-            // Once per file made before #5499 (newer ones hand pages back from the start): a full
-            // rebuild switches it to handing pages back in steps, and leaves no free page. It
+            // Once per file made before #5499 (newer ones hand pages back from the start), and once
+            // its bodies are slimmed (#5574): a full rebuild switches it to handing pages back in
+            // steps, and leaves no free page. It
             // holds Insights while it runs, so it waits for a long quiet, and is recorded before
             // it starts so it never runs again, even if cut short. It needs room for a copy of
             // what's kept, and its log.
-            if get(&db, REBUILT)?.is_some() {
+            if get(&db, REBUILT)?.is_some() && !slimmed {
                 pass.compacting = false;
                 return Ok(Step::Done);
             }
@@ -182,9 +215,64 @@ impl Service {
                 return Ok(Step::Done);
             }
             set(&db, REBUILT, &json!(now))?;
+            if !older {
+                set(&db, SLIM_REBUILT, &json!(now))?;
+            }
             db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;")?;
         }
         Ok(Step::Worked)
+    }
+
+    /// Moves the index from before #5574 to its new path (`INDEX`), once: copied whole, it's read
+    /// and written there from then on, and its bodies slimmed there a batch at a time. The older
+    /// one is left as it was, for going back a version. The copy holds Insights while it's made
+    /// (as the one-time rebuild does: about half a minute for a gigabyte), so it waits for a long
+    /// quiet; it needs room for a copy. One cut short leaves the older index as the one in use,
+    /// and is made again.
+    fn move_index(&self, db: Connection, pass: &Pass) -> Result<Step> {
+        if !pass.may_rebuild {
+            return Ok(Step::Rebuild);
+        }
+        let folder = self.home.join("agents/usage");
+        let partial = folder.join(format!("{INDEX}.partial"));
+        if let Err(error) = std::fs::remove_file(&partial)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error.into());
+        }
+        let pages = Pages::read(&db)?;
+        let kept = ((pages.count - pages.free) * pages.size) as u64;
+        if kuvo_os::platform::available_space(&folder).unwrap_or(0) < 2 * kept {
+            eprintln!("Insights' usage database isn't moved to its new format: not enough free disk space.");
+            return Ok(Step::Done);
+        }
+        db.execute("VACUUM INTO ?", [partial.to_string_lossy()])?;
+        drop(db);
+        kuvo_store::files::sync_file_through(&partial, &self.home)?;
+        let index = folder.join(INDEX);
+        std::fs::rename(&partial, &index)?;
+        kuvo_store::files::sync_parent(&index)?;
+        Ok(Step::Worked)
+    }
+
+    /// The index from before #5574, once moved, is kept for going back a version while that's
+    /// still possible: until the release that moved it is confirmed (the keeper then lets go of
+    /// the one it would go back to, `run/previous`). Then it goes.
+    fn forget_older_index(&self) -> Result<()> {
+        if self.home.join("run/previous").exists() {
+            return Ok(());
+        }
+        let older = self.home.join("agents/usage").join(OLDER_INDEX);
+        for suffix in ["", "-wal", "-shm"] {
+            let mut path = older.clone().into_os_string();
+            path.push(suffix);
+            if let Err(error) = std::fs::remove_file(&path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(error.into());
+            }
+        }
+        Ok(())
     }
 
     /// Keeps the index bounded in the background: a pass a day, run only while the
@@ -270,6 +358,14 @@ impl Service {
     }
 }
 
+/// Whether the file is to be rebuilt once for its slimmed bodies: they're all slimmed, it's big
+/// enough, and it hasn't been rebuilt since (`SLIM_REBUILT`).
+fn slim_rebuild(db: &Connection, pages: &Pages, floor: i64) -> Result<bool> {
+    Ok(pages.bytes() >= floor
+        && get(db, SLIMMED)?.is_some_and(|walked| walked.is_null())
+        && get(db, SLIM_REBUILT)?.is_none())
+}
+
 /// Where SQLite writes a rebuild's temporary copy.
 fn sqlite_temp_folder() -> std::path::PathBuf {
     if cfg!(windows) {
@@ -286,12 +382,14 @@ fn sqlite_temp_folder() -> std::path::PathBuf {
 }
 
 /// Lets go of one batch of rows no view reads any more, each kind only once the kind before has
-/// none left: usage records (with their steps) older than a year, then (looking through steps a
-/// range at a time) steps left without one, then the coding agents' own calls (with their prices)
-/// older than a year, then those of agents run outside Kuvo older than `KEEP_OWN`. Returns
-/// whether there was anything to do.
-/// (A record and its step, or a call and its price, always go in the same transaction.)
-fn let_go(tx: &Connection, now: i64, batch: i64, steps: &mut Steps) -> Result<bool> {
+/// none left: usage records (with their steps) older than a year; then the coding agents' calls
+/// (with their prices) older than `KEEP_CALLS`, which settles the turns begun before them (their
+/// records stay as they were read, `native_index::SETTLED`); then (looking through steps a range at
+/// a time) the steps of settled turns; then, once, the bodies of records written before #5574 are
+/// slimmed (`slim`). Returns whether there was anything to do.
+/// (A record and its step, a call and its price, or calls and how far they've gone, always go in
+/// the same transaction.)
+fn let_go(tx: &Connection, now: i64, batch: i64, steps: &mut Steps, older: bool) -> Result<bool> {
     let cutoff = now - KEEP;
     // A record that hides a kept one (`supersedes` it) stays while that one is kept:
     // without it, the kept record would count again.
@@ -316,44 +414,17 @@ fn let_go(tx: &Connection, now: i64, batch: i64, steps: &mut Steps) -> Result<bo
         }
         return Ok(true);
     }
-    // A step whose turn began before the cutoff but ended after it keeps its record, and is
-    // read again from the agent's calls whenever its conversation changes: so the calls it's read
-    // from stay too (`native_index::candidates` reads a second either side of a step). Steps are
-    // looked through only when there are calls that old at all.
-    if !steps.done {
-        let old: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM native_call WHERE at<?)",
-            [cutoff - 1000],
-            |r| r.get(0),
-        )?;
-        if !old {
-            steps.done = true;
-        } else {
-            // (The whole look uses the cutoff it began with.)
-            let cutoff = *steps.cutoff.get_or_insert(cutoff);
-            let window = batch * 40;
-            let (last, seen, open): (Option<i64>, i64, Option<i64>) = tx.query_row(
-                "SELECT MAX(rowid),COUNT(*),MIN(CASE WHEN created<?3 AND EXISTS
-                   (SELECT 1 FROM event e WHERE e.key=w.key AND e.at>=?3) THEN created END)
-                 FROM (SELECT rowid,key,created FROM native_step WHERE rowid>?1 ORDER BY rowid LIMIT ?2) w",
-                params![steps.after, window, cutoff],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )?;
-            if let Some(last) = last {
-                tx.execute(
-                    "DELETE FROM native_step WHERE rowid>?1 AND rowid<=?2 AND created<?3
-                     AND NOT EXISTS (SELECT 1 FROM event e WHERE e.key=native_step.key AND e.at>=?3)",
-                    params![steps.after, last, cutoff],
-                )?;
-                steps.after = last;
-            }
-            steps.open = steps.open.into_iter().chain(open).min();
-            steps.done = seen < window;
-            return Ok(true);
-        }
+    // (The index from before #5574 is kept as the release before it kept it, so it's read the
+    // same going back.)
+    if older {
+        return Ok(false);
     }
-    let cutoff = steps.cutoff.unwrap_or(cutoff);
-    let calls_cutoff = steps.open.map_or(cutoff, |created| created.min(cutoff)) - 1000;
+    // The calls: a turn is read from its calls (`native_index::candidates`) only while none it
+    // could be read from has gone, so calls go with how far they've gone (`SETTLED`), and a turn
+    // begun before that is never read from them again. Its records were read while every call
+    // was there, and stay. (An outside call and its twin in a Kuvo log are copies of one call, at
+    // the same time: they go together.)
+    let calls_cutoff = now - KEEP_CALLS;
     let calls = {
         let mut query = tx.prepare_cached(
             "SELECT rowid,source,position,ordinal FROM native_call WHERE at<? ORDER BY at LIMIT ?",
@@ -369,66 +440,91 @@ fn let_go(tx: &Connection, now: i64, batch: i64, steps: &mut Steps) -> Result<bo
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
+    let settled = native_index::settled(tx)?;
     if !calls.is_empty() {
+        set(tx, native_index::SETTLED, &json!(settled.unwrap_or(i64::MIN).max(calls_cutoff)))?;
         forget_calls(tx, &calls)?;
         return Ok(true);
     }
-    // Outside calls are walked in time order, a window a step, from where the walk got to (kept
-    // with what it let go, so a pass after a restart, or the next day's, carries on from there
-    // rather than reading Kuvo's own year of calls again). An outside call with a twin in one of
-    // Kuvo's own logs (a conversation carried between them) stays as long as the twin: which of
-    // the two counts for a turn mustn't change. (It goes with the year's calls.)
-    let own_cutoff = now - KEEP_OWN;
-    // (Where the walk got to: the time and row of the last call it looked at.)
-    let (from, after) = get(tx, WALKED)?
-        .and_then(|v| Some((v[0].as_i64()?, v[1].as_i64()?)))
-        .unwrap_or((i64::MIN, i64::MIN));
-    if from >= own_cutoff {
+    // The steps of settled turns: never read again. Looked through a range of rows at a time, so
+    // no step holds the index long (an index on their start would take seconds to build on a
+    // big file).
+    if let Some(settled) = settled
+        && !steps.done
+    {
+        let window = batch * 40;
+        let (last, seen): (Option<i64>, i64) = tx.query_row(
+            "SELECT MAX(rowid),COUNT(*) FROM (SELECT rowid FROM native_step WHERE rowid>?1 ORDER BY rowid LIMIT ?2)",
+            params![steps.after, window],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let mut gone = 0;
+        if let Some(last) = last {
+            // (The same rule as `settled_turn`.)
+            gone = tx.execute(
+                "DELETE FROM native_step WHERE rowid>?1 AND rowid<=?2 AND created-1000<?3",
+                params![steps.after, last, settled],
+            )?;
+            steps.after = last;
+        }
+        steps.done = seen < window;
+        if gone > 0 || !steps.done {
+            return Ok(true);
+        }
+    }
+    slim_bodies(tx, batch * 4)
+}
+
+/// How far the slimming of bodies written before #5574 has got: the last row looked at, and how
+/// many it slimmed; `null` once done.
+const SLIMMED: &str = "keep-slimmed";
+/// The file was rebuilt once its bodies were slimmed (or there was nothing to give back).
+const SLIM_REBUILT: &str = "keep-slim-rebuilt";
+
+/// Slims a range of records' bodies written before #5574, from where the last range ended. Each
+/// is kept slim only if it rebuilds to the same text (`slim::slim`); records written since are
+/// slim already. Returns whether there was anything to do.
+fn slim_bodies(tx: &Connection, window: i64) -> Result<bool> {
+    let walked = get(tx, SLIMMED)?;
+    if walked.as_ref().is_some_and(Value::is_null) {
         return Ok(false);
     }
-    let window = {
-        let mut query = tx.prepare_cached(
-            "SELECT c.rowid,c.source,c.position,c.ordinal,c.at,CASE WHEN c.managed=0 THEN
-               NOT EXISTS (SELECT 1 FROM native_call twin WHERE twin.provider=c.provider AND twin.dedup=c.dedup AND twin.managed=1)
-               AND NOT EXISTS (SELECT 1 FROM native_call twin WHERE twin.provider=c.provider AND twin.message=c.message AND twin.managed=1)
-             ELSE 0 END
-             FROM native_call c WHERE c.at>=?1 AND (c.at>?1 OR c.rowid>?2) AND c.at<?3
-             ORDER BY c.at,c.rowid LIMIT ?4",
-        )?;
+    let after = walked.as_ref().and_then(|v| v[0].as_i64()).unwrap_or(i64::MIN);
+    let mut slimmed = walked.as_ref().and_then(|v| v[1].as_i64()).unwrap_or(0);
+    let rows = {
+        let mut query = tx.prepare_cached(&format!(
+            "SELECT rowid,{} FROM event WHERE rowid>? ORDER BY rowid LIMIT ?",
+            body_columns("event")
+        ))?;
         query
-            .query_map(params![from, after, own_cutoff, batch], |r| {
-                Ok((
-                    (
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, i64>(2)?,
-                        r.get::<_, i64>(3)?,
-                    ),
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, bool>(5)?,
-                ))
+            .query_map(params![after, window], |r| {
+                let body: String = r.get(1)?;
+                Ok((r.get::<_, i64>(0)?, body, slim::Mirror::read(r, 2)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
-    // (A full window ends where the next begins; one cut short is the end of the walk.)
-    let full = window.len() as i64 == batch;
-    let walked = match window.last() {
-        Some(((rowid, ..), at, _)) if full => json!([at, rowid]),
-        _ => json!([own_cutoff, i64::MIN]),
-    };
-    let own = window
-        .into_iter()
-        .filter(|(_, _, outside)| *outside)
-        .map(|(call, _, _)| call)
-        .collect::<Vec<_>>();
-    forget_calls(tx, &own)?;
-    set(tx, WALKED, &walked)?;
-    // (The cutoff moves with the clock: a walk that reached it and let nothing go is done.)
-    Ok(full || !own.is_empty())
+    let mut update = tx.prepare_cached("UPDATE event SET body=? WHERE rowid=?")?;
+    for (rowid, body, mirror) in &rows {
+        let kept = slim::slim(&slim::full(body, mirror), mirror);
+        if kept.len() < body.len() {
+            update.execute(params![kept, rowid])?;
+            slimmed += 1;
+        }
+    }
+    match rows.last() {
+        Some((last, ..)) if rows.len() as i64 == window => {
+            set(tx, SLIMMED, &json!([last, slimmed]))?;
+        }
+        _ => {
+            set(tx, SLIMMED, &Value::Null)?;
+            // (Nothing slimmed, nothing to give back: no rebuild.)
+            if slimmed == 0 {
+                set(tx, SLIM_REBUILT, &json!(true))?;
+            }
+        }
+    }
+    Ok(true)
 }
-
-/// How far the walk through outside calls has got (`let_go`).
-const WALKED: &str = "keep-outside-calls-walked";
 
 /// Calls, with their prices.
 fn forget_calls(tx: &Connection, calls: &[(i64, String, i64, i64)]) -> Result<u64> {

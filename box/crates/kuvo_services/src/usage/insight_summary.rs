@@ -456,7 +456,7 @@ impl Service {
         // see the last committed index, including peer pages already taken, while
         // the writers are still folding new records. One transaction keeps all
         // the groups and the trend on the same SQLite snapshot.
-        let path = self.home.join("agents/usage/insights.sqlite");
+        let path = index_path(&self.home);
         let empty_index = || -> Result<Connection> {
             // First run: the writer creates the durable database independently.
             let db = Connection::open_in_memory()?;
@@ -473,7 +473,12 @@ impl Service {
                 |row| row.get(0),
             )?;
             let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-            kuvo_store::format::check_version("Insights database", Some(&json!(version)), 0, 1)?;
+            kuvo_store::format::check_version(
+                "Insights database",
+                Some(&json!(version)),
+                0,
+                STEPS.len() as u32,
+            )?;
             if !has_events && version == 0 {
                 empty_index()?
             } else {

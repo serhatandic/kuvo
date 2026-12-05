@@ -37,6 +37,7 @@ const volatile = new Map([
   ["run/work/asks.json", { "asks/0/answered/at": "answer time", "asks/1/answered/at": "answer time" }],
   ["run/notices/teller", { "": "notice publisher PID" }],
   ["agents/usage/insights.sqlite/state/local", { scanned: "local index scan timestamp" }],
+  ["agents/usage/insights-2.sqlite/state/local", { scanned: "local index scan timestamp" }],
   ["updates/rehome/journal.json", { began: "move start time", clonedAt: "clone start time" }],
   ["updates/rehome/state.json", { movedAt: "move publication time" }],
 ]);
@@ -107,7 +108,7 @@ function normalise(value, name, home, enginePort, field = "") {
 // checks that the journal and its rebuildable shared-memory index paths exist.
 const insights = "agents/usage/insights.sqlite";
 const databases = new Set([
-  insights, "data/opencode/opencode.db", "artifacts/index-v1.sqlite",
+  insights, "agents/usage/insights-2.sqlite", "data/opencode/opencode.db", "artifacts/index-v1.sqlite",
   // Chrome uses an extensionless SQLite cookie database in either of these locations.
   "browser/profile/Default/Network/Cookies", "browser/profile/Default/Cookies",
 ]);
@@ -134,7 +135,7 @@ export function sqliteContents(file, home, { migrationClockAfter } = {}) {
             let body;
             try { body = JSON.parse(row.body); } catch {}
             if (body && typeof body === "object") {
-              row.body = JSON.stringify(normalise(body, insights + "/state/local", home));
+              row.body = JSON.stringify(normalise(body, path.relative(home, file).split(path.sep).join("/") + "/state/local", home));
             }
           }
           return JSON.stringify(row, (_, value) => typeof value === "bigint" ? { integer: String(value) }

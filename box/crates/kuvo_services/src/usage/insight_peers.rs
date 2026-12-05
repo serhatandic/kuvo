@@ -347,22 +347,23 @@ impl Service {
         let now = Timestamp::now().as_millisecond();
         let seen = scope.eligible();
         {
-            let mut query = tx.prepare(
-                "SELECT seq,body,received FROM event WHERE seq>? ORDER BY seq LIMIT 100",
-            )?;
+            let mut query = tx.prepare(&format!(
+                "SELECT seq,received,{} FROM event WHERE seq>? ORDER BY seq LIMIT 100",
+                body_columns("event")
+            ))?;
             let mut rows = query.query([start])?;
             let mut decoded = 0;
             let mut bytes = 0usize;
             let mut limited = false;
             while let Some(row) = rows.next()? {
                 let at_seq: u64 = row.get(0)?;
-                let body: String = row.get(1)?;
+                let body = body_of(row, 2)?;
                 let Ok(mut record) = serde_json::from_str::<Record>(&body) else {
                     next = at_seq;
                     decoded += 1;
                     continue;
                 };
-                record.observed_at = Some(row.get(2)?);
+                record.observed_at = Some(row.get(1)?);
                 if record.computer == self.alias() {
                     record.computer = self.own_key().into();
                     if let Some(a) = record.account.as_mut()
@@ -519,9 +520,12 @@ impl Service {
     ) -> Result<()> {
         let prior: Option<(String, Option<u64>, Option<String>, i64)> = db
             .query_row(
-                "SELECT body,seq,sender,received FROM event WHERE key=?",
+                &format!(
+                    "SELECT seq,sender,received,{} FROM event WHERE key=?",
+                    body_columns("event")
+                ),
                 [&record.key],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((body_of(r, 3)?, r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
         let first_seen = record
@@ -641,8 +645,28 @@ impl Service {
         } else {
             None
         };
+        let skills = serde_json::to_string(record.skills.as_deref().unwrap_or(&[]))?;
+        // (Kept without what its columns hold, from the very values written to them.)
+        let mirror = slim::Mirror::new(
+            Some(record.at),
+            [
+                Some(record.key.as_str()),
+                Some(record.session.as_str()),
+                Some(record.computer.as_str()),
+                Some(record.provider.as_str()),
+                record.bot.as_deref(),
+                record.bot_name.as_deref(),
+                record.title.as_deref(),
+                record.account.as_deref(),
+                record.model.as_deref(),
+                record.agent.as_deref(),
+                record.supersedes.as_deref(),
+            ],
+            skills.clone(),
+        );
+        let stored = stored(db, &serde_json::to_string(&body)?, &mirror);
         db.execute("INSERT OR REPLACE INTO event VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",params![
-            record.key,event_seq,source,received,record.at,record.session,record.computer,record.bot,record.bot_name,record.title,record.provider,record.account,record.model,record.agent,record.human,record.is_partial(),estimate_body(&body,pricing,now),count,input,cache,creation,output,serde_json::to_string(record.skills.as_deref().unwrap_or(&[]))?,serde_json::to_string(&body)?,record.supersedes,processed
+            record.key,event_seq,source,received,record.at,record.session,record.computer,record.bot,record.bot_name,record.title,record.provider,record.account,record.model,record.agent,record.human,record.is_partial(),estimate_body(&body,pricing,now),count,input,cache,creation,output,skills,stored,record.supersedes,processed
         ])?;
         Ok(())
     }
