@@ -236,7 +236,7 @@ pub(crate) fn library_handovers(sessions_dir: &Path, bots_dir: &Path) -> Vec<Han
         if !may_have_handovers(&session.folder) { continue; }
         let dir = session.directory.as_deref();
         let kuvo = session.metadata.as_ref().and_then(|m| m.get("kuvo"));
-        let seat = kuvo.and_then(|k| k.get("seat"));
+        let seat = kuvo_engine::old_seat::marked(kuvo.and_then(|k| k.get(kuvo_engine::old_seat::NOTE)));
         let bot = seat.and_then(|s| s.get("bot")).or_else(|| kuvo.and_then(|k| k.get("bot"))).and_then(Value::as_str).map(str::to_owned)
             .or_else(|| {
                 let first = strip_folder_prefix(dir?, &bots_str)?.split(std::path::MAIN_SEPARATOR).next()?;

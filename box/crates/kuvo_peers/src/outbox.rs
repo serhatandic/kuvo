@@ -112,7 +112,7 @@ pub struct Letter {
     pub note: Option<Map<String, Value>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refused: bool,
-    /// Older writers and later consumers (calls and seats) keep fields here.
+    /// Older writers and later consumers (calls and peer mail) keep fields here.
     #[serde(flatten)]
     pub other: Map<String, Value>,
 }
@@ -257,7 +257,7 @@ impl Outbox {
             Err(error) => return Err(error),
         };
         if let Some(mut letter) = letter {
-            if letter.other.contains_key("call") || letter.other.contains_key("seat") {
+            if letter.other.contains_key("call") || letter.other.contains_key(crate::parts::PEER_MAIL) {
                 return Ok(false);
             }
             if letter.read.is_some() {
@@ -297,7 +297,7 @@ impl Outbox {
                 Ok(None) | Err(Error::Json { .. }) => continue,
                 Err(error) => return Err(error),
             };
-            if letter.other.contains_key("call") || letter.other.contains_key("seat") {
+            if letter.other.contains_key("call") || letter.other.contains_key(crate::parts::PEER_MAIL) {
                 continue;
             }
             if expired(&letter, now) {
@@ -338,7 +338,7 @@ impl Outbox {
         {
             return Ok(None);
         }
-        if letter.other.contains_key("call") || letter.other.contains_key("seat") {
+        if letter.other.contains_key("call") || letter.other.contains_key(crate::parts::PEER_MAIL) {
             return Ok(None);
         }
         let outgoing = letter_mail(id, &letter, now)?;
@@ -367,7 +367,7 @@ impl Outbox {
         };
         if letter.sent_to.as_deref() != Some(keys::encode(from).as_str())
             || letter.other.contains_key("call")
-            || letter.other.contains_key("seat")
+            || letter.other.contains_key(crate::parts::PEER_MAIL)
         {
             return Ok(Settlement::Ignored);
         }

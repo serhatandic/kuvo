@@ -78,7 +78,7 @@ impl Session {
         };
         let why = if self.parent.as_ref().is_some_and(|id| !id.is_empty()) {
             "It’s a subagent’s, part of the conversation that started it: it goes with that one."
-        } else if marked("seat") {
+        } else if crate::old_seat::marked(self.notes().and_then(|notes| notes.get(crate::old_seat::NOTE))).is_some() {
             "It’s a bot’s seat in a group chat: change the group chat instead."
         } else if marked("engineFor") || marked("reviewPart") || marked("skillDraft") {
             "It’s part of another conversation’s work: it goes with that one."

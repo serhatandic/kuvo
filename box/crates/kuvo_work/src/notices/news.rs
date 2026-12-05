@@ -212,7 +212,7 @@ pub fn is_bot(session: &Value) -> bool {
 
 pub(crate) fn hidden_run(session: &Value) -> bool {
     let kuvo = &session["metadata"]["kuvo"];
-    ["engineFor", "seat", "reviewPart", "skillDraft"]
+    ["engineFor", kuvo_engine::old_seat::NOTE, "reviewPart", "skillDraft"]
         .iter()
         .any(|key| super::super::work::watch::truthy(&kuvo[*key]))
 }
