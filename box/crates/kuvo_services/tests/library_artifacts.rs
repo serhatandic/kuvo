@@ -10,7 +10,6 @@ use std::{
 };
 
 use http::{HeaderMap, Method, StatusCode};
-use http_body_util::BodyExt;
 use jiff::Timestamp;
 use kuvo_server::{Caller, DispatchRequest, Dispatcher, LineTiming, LocalOrigin, Registry, Transport};
 use kuvo_services::{
@@ -92,7 +91,7 @@ async fn call_route(
         None => bytes::Bytes::new(),
     };
     let req = DispatchRequest {
-        method,
+        method: method.clone(),
         path: path.to_owned(),
         headers: HeaderMap::new(),
         body: raw,
@@ -103,7 +102,7 @@ async fn call_route(
     };
     let reply = dispatcher.dispatch(req, CancellationToken::new()).await;
     let status = reply.status;
-    let collected = reply.body.collect().await.unwrap().to_bytes().to_vec();
+    let collected = reply.checked_body(method.as_str(), path).await.to_vec();
     let val = serde_json::from_slice(&collected).unwrap_or(Value::Null);
     (status, val, collected)
 }

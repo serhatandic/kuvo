@@ -16,6 +16,14 @@ use std::thread;
 
 use base64::Engine as _;
 use serde_json::Value;
+use kuvo_box::stand_in_contract::{answered_wrong, named, report, sent_wrong};
+use kuvo_box::transport::Request;
+
+fn check_answer(request: &Request, status: u16, body: &[u8]) {
+    if let Some(said) = answered_wrong(request, status, Some("application/json"), body) {
+        report(&named(request), said, true);
+    }
+}
 
 /// A request the stand-in was sent.
 #[derive(Debug, Clone)]
@@ -135,12 +143,16 @@ fn serve(connection: TcpStream, port: u16, password: &str, seen: &Mutex<Vec<Seen
     }
     let request = Seen { method, path, headers, body: (!body.is_empty()).then(|| serde_json::from_slice(&body).expect("a JSON body")) };
     seen.lock().unwrap().push(request.clone());
+    let asked = Request { method: request.method.clone(), path: request.path.clone(), headers: Vec::new(), body: request.body.clone() };
+    if let Some(said) = sent_wrong(&asked) {
+        report(&named(&asked), said, true);
+    }
     // The one line, carrying the stand-in's own followed routes as a box's does (PROTOCOL.md,
     // "The line"): each topic opened on this same server.
     if matches!(request.route(), "kuvo/line" | "kuvo/line/watch") {
-        let asked = kuvo_box::transport::Request { method: request.method.clone(), path: request.path.clone(), headers: Vec::new(), body: request.body.clone() };
         if request.route() == "kuvo/line/watch" {
             let answer = kuvo_box::line::by_routes::send(&asked).expect("a watch").expect("its answer");
+            check_answer(&asked, answer.status, &answer.body);
             let head = format!("HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", answer.status, answer.body.len());
             let _ = writer.write_all(head.as_bytes()).and_then(|_| writer.write_all(&answer.body));
             return;
@@ -154,6 +166,7 @@ fn serve(connection: TcpStream, port: u16, password: &str, seen: &Mutex<Vec<Seen
             return;
         }
         while let Ok(Some(line)) = kuvo_box::lines::next_line(&mut *stream.reader) {
+            check_answer(&asked, 200, line.as_bytes());
             let piece = format!("{line}\n");
             if writer.write_all(format!("{:x}\r\n{piece}\r\n", piece.len()).as_bytes()).and_then(|_| writer.flush()).is_err() {
                 break;
@@ -176,6 +189,7 @@ fn serve(connection: TcpStream, port: u16, password: &str, seen: &Mutex<Vec<Seen
                 let _ = writer.write_all(b"HTTP/1.1 102 Processing\r\n\r\n");
             }
             let body = serde_json::to_vec(&body).unwrap();
+            check_answer(&asked, status, &body);
             let head = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
             let _ = writer.write_all(head.as_bytes()).and_then(|_| writer.write_all(&body));
         }
@@ -186,6 +200,7 @@ fn serve(connection: TcpStream, port: u16, password: &str, seen: &Mutex<Vec<Seen
             }
             let sse = content_type == "text/event-stream";
             for line in lines {
+                check_answer(&asked, 200, line.as_bytes());
                 let piece = if sse { format!("data: {line}\n\n") } else { format!("{line}\n") };
                 let chunk = format!("{:x}\r\n{piece}\r\n", piece.len());
                 if writer.write_all(chunk.as_bytes()).and_then(|_| writer.flush()).is_err() {

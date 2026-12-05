@@ -4,7 +4,6 @@
 use std::{sync::Arc, time::Duration};
 
 use http::{HeaderMap, Method, StatusCode};
-use http_body_util::BodyExt;
 use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Refusal, Registry, Transport};
 use kuvo_wire::keys;
 use serde_json::{Value, json};
@@ -62,7 +61,7 @@ async fn a_start_naming_this_mac_by_its_key_is_taken_here_and_says_its_name() {
         )
         .await;
     let status = answer.status;
-    let bytes = answer.body.collect().await.unwrap().to_bytes();
+    let bytes = answer.checked_body("POST", "kuvo/sessions").await;
     let said: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     // Not sent elsewhere: this is the computer it names. Its project isn't there, said by its name.
     assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");

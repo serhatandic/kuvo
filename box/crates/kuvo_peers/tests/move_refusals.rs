@@ -101,12 +101,11 @@ impl MovesHere {
         path: &str,
         body: serde_json::Value,
     ) -> (http::StatusCode, serde_json::Value) {
-        use http_body_util::BodyExt;
         let reply = self
             .dispatcher
             .dispatch(
                 kuvo_server::DispatchRequest {
-                    method,
+                    method: method.clone(),
                     path: path.into(),
                     headers: http::HeaderMap::new(),
                     body: if body.is_null() {
@@ -122,8 +121,9 @@ impl MovesHere {
                 tokio_util::sync::CancellationToken::new(),
             )
             .await;
-        let bytes = reply.body.collect().await.unwrap().to_bytes();
-        (reply.status, serde_json::from_slice(&bytes).unwrap_or_default())
+        let status = reply.status;
+        let bytes = reply.checked_body(method.as_str(), path).await;
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
     }
 }
 

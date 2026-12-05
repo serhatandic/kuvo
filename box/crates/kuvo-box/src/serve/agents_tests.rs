@@ -3,7 +3,6 @@
 use super::*;
 use futures_util::future::BoxFuture;
 use http::{HeaderMap, Method, StatusCode};
-use http_body_util::BodyExt;
 use kuvo_agents::{
     account_check::{AccountStatus, CheckFailure},
     accounts::Account,
@@ -142,7 +141,7 @@ async fn request(
     let answer = dispatcher
         .dispatch(
             DispatchRequest {
-                method,
+                method: method.clone(),
                 path: path.into(),
                 headers: HeaderMap::new(),
                 body: body.to_string().into(),
@@ -154,8 +153,9 @@ async fn request(
             CancellationToken::new(),
         )
         .await;
-    let bytes = answer.body.collect().await.unwrap().to_bytes();
-    (answer.status, serde_json::from_slice(&bytes).unwrap())
+    let status = answer.status;
+    let bytes = answer.checked_body(method.as_str(), path).await;
+    (status, serde_json::from_slice(&bytes).unwrap())
 }
 
 #[tokio::test]

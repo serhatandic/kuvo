@@ -3,7 +3,6 @@
 
 use super::sessions::Inventory;
 use http::{HeaderMap, Method, StatusCode};
-use http_body_util::BodyExt;
 use kuvo_agents::session_store::SessionStore;
 use kuvo_engine::Engine;
 use kuvo_peers::{
@@ -134,7 +133,7 @@ async fn seeing_a_bot_reads_the_answer_even_before_the_list_hears_it_ended() {
         )
         .await;
     let status = answer.status;
-    let bytes = answer.body.collect().await.unwrap().to_bytes();
+    let bytes = answer.checked_body("POST", "kuvo/bots/bot_scout/seen").await;
     assert_eq!(
         status,
         StatusCode::OK,
