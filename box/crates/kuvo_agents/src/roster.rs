@@ -241,6 +241,12 @@ pub trait Agent: Adoption {
         })
     }
 
+    /// Start any read-only model discovery after the native sign-in has been accepted.
+    /// Must not wait for the model catalog itself.
+    fn discover_signed_in_models(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
     fn sign_in_with_key(&self, _key: String) -> AdapterCall<'_, ()> {
         Box::pin(async {
             Err(io::Error::new(

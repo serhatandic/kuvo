@@ -170,7 +170,9 @@ impl ResidentAgents {
             }
         };
         self.sign_in_changes.send_modify(|change| *change = change.wrapping_add(1));
-        if provisional { attempts.own_cancellation(&id); }
+        // The gate protects saved accounts too: Cancel must not return while
+        // their native credential writer can still outlive a subsequent Remove.
+        attempts.own_cancellation(&id);
         let completion = attempts.completion(provider, &id).expect("just tracked sign-in");
         drop(attempts);
         // The native program reports completion even if the sign-in sheet closes or the
@@ -185,7 +187,11 @@ impl ResidentAgents {
             let ended = tokio::select! {
                 ended = attempt.terminal() => ended.unwrap_or_else(|_| Status::Failed { message: "The sign-in ended before it finished. Try again.".into() }),
                 _ = completion.stop.cancelled() => {
-                    if provisional && attempt.cancel_and_wait().await.is_err() {
+                    let cancelled = attempt.cancel_and_wait().await;
+                    if let Err(error) = &cancelled {
+                        eprintln!("Could not confirm cancellation of {provider} sign-in: {error}");
+                    }
+                    if cancelled.is_err() && provisional {
                         // A staged adapter owns no user work. If native cancel
                         // wasn't confirmed, stop its credential writer before
                         // allowing the stage to be discarded or used again.
@@ -208,6 +214,12 @@ impl ResidentAgents {
                 Status::Pending { .. } => return,
                 status => status,
             };
+            if ended == Status::Complete {
+                // A newly added account is only probed after its identity was accepted and
+                // its directory committed. Reserve the catalog generation before releasing
+                // the credential gate, but let the read-only probe finish independently.
+                agent.discover_signed_in_models().await;
+            }
             let step = if ended == Status::Complete { kuvo_telemetry::catalog::SignInStep::Succeeded } else { kuvo_telemetry::catalog::SignInStep::Failed };
             crate::sign_in::signed_in(&provider, step, Some(method));
             drop(_gate);
