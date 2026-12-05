@@ -430,6 +430,11 @@ async fn a_take_up_that_goes_through_makes_the_turn_again_from_the_agents_lines_
     assert_eq!(texts(&rows), ["After the crash."]);
     assert_eq!(outcomes(&rows), [json!("succeeded")]);
     assert_eq!(rows.len(), 3, "{rows:#?}");
+    assert_eq!(rows[0]["time"]["created"], 10);
+    assert_eq!(
+        rows[1]["time"]["created"], 11,
+        "the replayed reply retains its original creation time"
+    );
     assert!(case.script.lock().unwrap().let_go.is_empty());
 }
 
@@ -466,6 +471,17 @@ async fn a_handover_without_its_held_agent_cannot_hold_up_the_conversations_appr
 #[tokio::test]
 async fn a_turn_taken_up_shows_its_ask_again_once_and_keeps_what_you_approved() {
     let case = Case::left_under_way(Recover::Asks).await;
+    let key = AskKey {
+        session: "ses_held".into(),
+        turn: TURN.into(),
+        id: "900".into(),
+    };
+    // The previous resident saw the ask at this fixed time.
+    std::fs::write(
+        case.root.join("agents/sessions/ses_held/ask-times.json"),
+        json!({ (key.client_id(false)): 12 }).to_string(),
+    )
+    .unwrap();
     let handover = Handover {
         sessions: BTreeMap::from([(
             "ses_held".into(),
@@ -488,11 +504,10 @@ async fn a_turn_taken_up_shows_its_ask_again_once_and_keeps_what_you_approved() 
     tokio::time::timeout(Duration::from_secs(5), runs.asks_restored("ses_held"))
         .await
         .expect("the ask came again");
-    let key = AskKey {
-        session: "ses_held".into(),
-        turn: TURN.into(),
-        id: "900".into(),
-    };
+    assert_eq!(
+        runs.asks().pending().borrow()[&key].at, 12,
+        "the replayed ask still shows when it first arrived"
+    );
     let shown = runs
         .asks()
         .pending()
