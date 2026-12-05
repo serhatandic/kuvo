@@ -406,6 +406,7 @@ impl Account {
                             && let Ok(answer) =
                                 serde_json::from_value::<Answer>(answer["answer"].clone())
                         {
+                            let answer = forwarded(&call, answer);
                             return if (self.setup)() == scope && self.owner() == Some(owner) {
                                 answer
                             } else {
@@ -880,15 +881,7 @@ impl Account {
                 return Answer::unavailable();
             };
             let saved = Session { token, session_id };
-            if kuvo_protocol::check_answer(
-                &call.method,
-                &call.path,
-                status,
-                "application/json",
-                &serde_json::to_vec(&value).unwrap_or_default(),
-            )
-            .is_err()
-            {
+            if kuvo_protocol::conform_answer(&call.method, &call.path, status, &mut value).is_err() {
                 return Answer::unavailable();
             }
             if !self.save_session(&file, &saved) {
@@ -917,15 +910,8 @@ impl Account {
         if call.method == "GET" && path.starts_with("holds/") {
             value = json!({"id":value["id"],"state":value["state"]});
         }
-        if kuvo_protocol::check_answer(
-            &call.method,
-            &call.path,
-            status,
-            "application/json",
-            &serde_json::to_vec(&value).unwrap_or_default(),
-        )
-        .is_err()
-        {
+        // The service may add fields: drop those the route doesn't list, keep checking the rest.
+        if kuvo_protocol::conform_answer(&call.method, &call.path, status, &mut value).is_err() {
             return Answer::unavailable();
         }
         if status == 200 && is_plan_change(&call.method, &call.path) {
@@ -1103,6 +1089,18 @@ fn account_message(reason: &str) -> &'static str {
     }
 }
 
+/// An answer the owning computer sent back. On another version it may list fields this one
+/// doesn't know: drop them, as from the service. One that doesn't fit is passed on as it came.
+fn forwarded(call: &Call, mut answer: Answer) -> Answer {
+    if answer.status < 400 {
+        let mut known = answer.value.clone();
+        if kuvo_protocol::conform_answer(&call.method, &call.path, answer.status, &mut known).is_ok() {
+            answer.value = known;
+        }
+    }
+    answer
+}
+
 fn is_plan_change(method: &str, path: &str) -> bool {
     method == "POST" && path.starts_with("kuvo/account/subscriptions/") && path.ends_with("/change")
 }
@@ -1214,8 +1212,25 @@ pub fn register(registry: &mut Registry, account: &Account) {
 
 #[cfg(test)]
 mod tests {
-    use super::{endpoint, refresh_after};
+    use super::{Answer, Call, endpoint, forwarded, refresh_after, rental_from_subscription};
+    use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn a_rented_computer_from_an_owner_on_a_newer_version_is_still_listed() {
+        let call = Call { method: "GET".into(), path: "kuvo/account/subscriptions".into(), body: None };
+        let sandbox = json!({"id":"sb_1","plan":"pro","billing":"monthly","state":"ready","pendingPlan":null,"pendingBilling":null,"overCapacity":false,"computerKey":null,"addedLater":"zone-1"});
+        let newer = json!({"subscriptions":[{"id":"sub_1","kind":"sandbox","status":"active","billing":"monthly","periodEnd":null,"sandbox":sandbox,"addedLater":true}]});
+        assert!(rental_from_subscription(&newer["subscriptions"][0]).is_none(), "the rental type is strict");
+        let answer = forwarded(&call, Answer { status: 200, value: newer });
+        let rental = rental_from_subscription(&answer.value["subscriptions"][0]).expect("listed");
+        assert_eq!((rental.id.as_str(), rental.subscription_id.as_str()), ("sb_1", "sub_1"));
+
+        // One that doesn't fit, and a refusal, are passed on as they came.
+        for (status, value) in [(200, json!({"subscriptions":[{"id":1,"addedLater":true}]})), (503, json!({"reason":"account_unavailable","addedLater":1}))] {
+            assert_eq!(forwarded(&call, Answer { status, value: value.clone() }).value, value);
+        }
+    }
 
     #[test]
     fn a_signed_out_setup_reads_its_rented_computers_seldom() {

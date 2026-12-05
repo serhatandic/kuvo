@@ -111,6 +111,52 @@ impl std::error::Error for AnswerError {
     }
 }
 
+/// The shape a route's answer must have, or None when the answer isn't checked.
+fn answer_shape(
+    method: &str,
+    path: &str,
+    status: u16,
+    content_type: &str,
+    empty: bool,
+) -> Result<Option<&'static Shape>, AnswerError> {
+    let path = path_without_query(path);
+    let known = route(method, path);
+    if known.is_none() && PASSED_ON.iter().any(|prefix| path.starts_with(prefix)) {
+        return Ok(None);
+    }
+    let is_json = content_type.starts_with("application/json");
+    if status >= 400 {
+        if !is_json {
+            return Ok(None);
+        }
+        return Ok(Some(
+            known
+                .and_then(|route| route.answer(status))
+                .unwrap_or(REFUSAL_SHAPE),
+        ));
+    }
+    let route = known.ok_or_else(|| AnswerError::UnknownRoute {
+        method: method.to_owned(),
+        path: path.to_owned(),
+    })?;
+    if method.eq_ignore_ascii_case("HEAD") && empty {
+        return Ok(None);
+    }
+    let shape = route
+        .answer(status)
+        .ok_or(AnswerError::UnexpectedStatus { route, status })?;
+    if matches!(shape, Shape::Primitive(Primitive::Bytes)) {
+        return Ok(None);
+    }
+    if !is_json {
+        return Err(AnswerError::ExpectedJson {
+            route,
+            content_type: content_type.to_owned(),
+        });
+    }
+    Ok(Some(shape))
+}
+
 /// Validate a route's raw answer using the exported contract.
 pub fn check_answer(
     method: &str,
@@ -119,43 +165,99 @@ pub fn check_answer(
     content_type: &str,
     body: &[u8],
 ) -> Result<(), AnswerError> {
-    let path = path_without_query(path);
-    let known = route(method, path);
-    if known.is_none() && PASSED_ON.iter().any(|prefix| path.starts_with(prefix)) {
+    let Some(shape) = answer_shape(method, path, status, content_type, body.is_empty())? else {
         return Ok(());
-    }
-    let is_json = content_type.starts_with("application/json");
-    let shape = if status >= 400 {
-        if !is_json {
-            return Ok(());
-        }
-        known
-            .and_then(|route| route.answer(status))
-            .unwrap_or(REFUSAL_SHAPE)
-    } else {
-        let route = known.ok_or_else(|| AnswerError::UnknownRoute {
-            method: method.to_owned(),
-            path: path.to_owned(),
-        })?;
-        if method.eq_ignore_ascii_case("HEAD") && body.is_empty() {
-            return Ok(());
-        }
-        let shape = route
-            .answer(status)
-            .ok_or(AnswerError::UnexpectedStatus { route, status })?;
-        if matches!(shape, Shape::Primitive(Primitive::Bytes)) {
-            return Ok(());
-        }
-        if !is_json {
-            return Err(AnswerError::ExpectedJson {
-                route,
-                content_type: content_type.to_owned(),
-            });
-        }
-        shape
     };
     let value = serde_json::from_slice(body).map_err(AnswerError::InvalidJson)?;
     check_shape(shape, Some(&value)).map_err(AnswerError::Shape)
+}
+
+/// Fit a JSON answer read from another service to the route's contract: drop the fields the
+/// contract doesn't list, at any depth, then check the rest as `check_answer` does. A service
+/// may add fields without breaking a box that doesn't know them yet; the fields the box knows
+/// keep their types, and required ones stay required.
+pub fn conform_answer(
+    method: &str,
+    path: &str,
+    status: u16,
+    value: &mut Value,
+) -> Result<(), AnswerError> {
+    match answer_shape(method, path, status, "application/json", false)? {
+        Some(shape) => conform_shape(shape, value).map_err(AnswerError::Shape),
+        None => Ok(()),
+    }
+}
+
+/// `check_shape`, after dropping the object fields the shape doesn't list. Of the alternatives
+/// of a union, one the value already matches exactly wins; otherwise the first that fits once
+/// its unlisted fields are dropped. So a union of objects where one alternative lists more of the
+/// same fields than an earlier one (`{a}` or `{a, b?}`) would lose `b`: order such alternatives
+/// widest first. The account routes' unions are an object or null, or sets of literals.
+pub fn conform_shape(shape: &Shape, value: &mut Value) -> Result<(), ShapeError> {
+    let Shape::Compound(compound) = shape else {
+        return check_shape(shape, Some(value));
+    };
+    match compound {
+        Compound::Literal(_) => check_shape(shape, Some(value)),
+        Compound::List(child) => {
+            let items = value
+                .as_array_mut()
+                .ok_or_else(|| ShapeError::new("must be an array"))?;
+            for (index, item) in items.iter_mut().enumerate() {
+                conform_shape(child.shape(), item)
+                    .map_err(|error| error.at(format!("[{index}]")))?;
+            }
+            Ok(())
+        }
+        Compound::Map(child) => {
+            let object = value
+                .as_object_mut()
+                .ok_or_else(|| ShapeError::new("must be an object"))?;
+            for (name, item) in object.iter_mut() {
+                conform_shape(child.shape(), item).map_err(|error| error.at(format!(".{name}")))?;
+            }
+            Ok(())
+        }
+        Compound::Object(fields) => {
+            let object = value
+                .as_object_mut()
+                .ok_or_else(|| ShapeError::new("must be an object"))?;
+            object.retain(|name, _| fields.0.iter().any(|field| field.name == name.as_str()));
+            for field in fields.0.iter() {
+                match object.get_mut(field.name.as_ref()) {
+                    Some(item) => conform_shape(field.shape.shape(), item),
+                    None if field.optional => Ok(()),
+                    None => Err(ShapeError::new("is missing")),
+                }
+                .map_err(|error| error.at(format!(".{}", field.name)))?;
+            }
+            Ok(())
+        }
+        Compound::OneOf(choices) => {
+            if choices
+                .iter()
+                .any(|choice| check_shape(choice.shape(), Some(value)).is_ok())
+            {
+                return Ok(());
+            }
+            let mut failures = Vec::new();
+            for choice in choices.iter() {
+                let mut candidate = value.clone();
+                match conform_shape(choice.shape(), &mut candidate) {
+                    Ok(()) => {
+                        *value = candidate;
+                        return Ok(());
+                    }
+                    Err(error) => failures.push(error),
+                }
+            }
+            let reasons: Vec<_> = failures.iter().map(ToString::to_string).collect();
+            Err(ShapeError::new(format!(
+                "matches none of its alternatives ({})",
+                reasons.join("; ")
+            )))
+        }
+    }
 }
 
 #[derive(Debug)]

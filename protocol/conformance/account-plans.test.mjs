@@ -170,6 +170,39 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   assert.equal(service.signIns, 1);
 });
 
+test("a field the account service adds later is dropped, and the ones the box knows still work", { timeout: 60000, skip: boxBinary().typescript }, async t => {
+  const service = await accountStandIn(t);
+  const { computer } = await bench(t);
+  const a = await computer("A", undefined, () => ({ KUVO_TEST_ACCOUNT_URL: service.url }));
+  const ask = a.connect(await a.start().ready());
+  service.extraFields(true);
+  const call = async (method, path, body, status = 200) => {
+    const res = await ask(method, "kuvo/account/" + path, body, { "x-kuvo-from": "mac" });
+    assert.equal(res.status, status, res.text);
+    assert.ok(!res.text.includes("addedLater"), res.text);
+    return res.json;
+  };
+  const prices = await call("GET", "availability");
+  assert.deepEqual([prices.sales, prices.plans[1].id, prices.plans[1].monthlyCents, prices.plans[1].cpus, prices.licence.yearlyCents], ["open", "pro", 4900, 4, 12000]);
+  const challenge = await call("POST", "signin/start", { email: "test@example.invalid" }, 202);
+  assert.equal((await call("POST", "signin/verify", { challengeId: challenge.challengeId, code: "ABCD1234" })).account.email, "test@example.invalid");
+  assert.equal((await call("GET", "me")).sessionId, "session-1");
+  assert.equal((await call("GET", "sessions")).sessions[0].current, true);
+  const hold = await call("POST", "holds", { plan: "pro", billing: "monthly" }, 201);
+  assert.equal(hold.plan, "pro");
+  service.pay(hold.id);
+  assert.equal((await call("GET", "holds/" + hold.id)).state, "paid");
+  const sub = (await call("GET", "subscriptions")).subscriptions[0];
+  assert.deepEqual([sub.kind, sub.sandbox.plan, sub.sandbox.region], ["sandbox", "pro", "test-region"]);
+  await until(async () => (await ask("GET", "kuvo/computers")).json.computers.some(row => row.sandbox?.id === "sandbox-1"), "the rented computer is listed");
+  assert.equal((await call("POST", "subscriptions/" + sub.id + "/change", { plan: "max", billing: "monthly" })).sandbox.plan, "max");
+  assert.equal((await call("GET", "licence")).via, "plan");
+  assert.equal((await call("POST", "waitlist", { plan: "starter" }, 202)).joined, true);
+  // A field the box needs is still required.
+  service.omit("monthlyCents", true);
+  assert.equal((await call("GET", "availability", undefined, 503)).reason, "account_unavailable");
+});
+
 test("an older main uses one capable member, then takes over the same account on update", {
   timeout: 90000,
   skip: boxBinary().typescript || !process.env.KUVO_TEST_OLDER_ACCOUNT_BOX,
