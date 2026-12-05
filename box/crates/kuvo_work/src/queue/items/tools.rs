@@ -379,6 +379,7 @@ impl Writer {
             let mut docs = std::collections::BTreeMap::new();
             if working {
                 writer.link_session(&all, &mut docs, &mut row, &caller.root, &who, now)?;
+                super::session_links::mark_on_it(&mut row, &caller.root);
                 append_event(&mut row, json!({"at":now,"by":who,"kind":"started"}));
             }
             let seen_words = seen_words(&issue.state);

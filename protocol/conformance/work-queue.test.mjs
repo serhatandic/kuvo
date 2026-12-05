@@ -2100,7 +2100,8 @@ test("an agent records work edits and only restores agent deletions", { timeout:
   assert.deepEqual(saved.updated.by, { session: session.id, name: session.title });
   // (A link names the computer its conversation is on: #5340.)
   const here = boxBinary().typescript ? {} : { computer: (await ask("GET", "kuvo/setup")).json.you.key };
-  assert.deepEqual(saved.sessions, [{ session: session.id, since: saved.updated.at, ...here }]);
+  // (It took the item up itself, so it's on it: #812.)
+  assert.deepEqual(saved.sessions, [{ session: session.id, since: saved.updated.at, onIt: true, ...here }]);
   assert.equal(saved.notes.at(-1).text, "Task picked up.");
   assert.deepEqual(saved.events.map(event => event.kind), ["moved", "started", "edited"]);
   assert.deepEqual(saved.events.at(-1).fields, ["body", "progress"]);
@@ -4745,7 +4746,8 @@ test("with automatic Work Queue use off, links do not set status; an agent can s
   const update=fields=>tool("queue_update",{item:second.number,...fields});
   assert.equal((await update({sessions:[worker.id]})).isError,false);
   items=await view();
-  assert.deepEqual([items["Only linked"].status,items["Only linked"].sessions.map(row=>row.working)],["todo",[true]]);
+  // (Linked by name, not taken up: it names the session without being at work, #812.)
+  assert.deepEqual([items["Only linked"].status,items["Only linked"].sessions.map(row=>row.working)],["todo",[false]]);
   assert.equal((await update({working:true})).text,`Changed #${second.number} "Only linked" (In progress, 1 session linked).`);
   assert.equal((await update({working:false})).text,`Changed #${second.number} "Only linked" (In progress).`);
   assert.equal((await update({working:true,status:"In review"})).text,`Changed #${second.number} "Only linked" (In review, 1 session linked).`);
@@ -5068,6 +5070,120 @@ test("the work history records the complete attributed sequence and a different 
   await call(lead,"queue_update",{item:neverStarted,sessions:[other.id]});
   await call(lead,"queue_update",{item:neverStarted,unlink:[other.id]});
   assert.deepEqual((await kinds(neverStarted)).map(event=>[event.kind,event.by]),[["edited",author],["edited",author]]);
+});
+
+// #812: a handed item showed "at work" whenever the session it was handed to worked on anything.
+// Real box and Work Queue; the sessions' turns are the scripted agent's.
+test("an item is at work only while a session works on it, not while the one it was handed to is busy elsewhere", { timeout: 65000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const studio = await computer("Studio");
+  const [lead, bot] = ["Lead", "Bot"].map(title => ({ id: "ses_AtWork" + title, title, location: { directory: studio.home }, time: { created: 1, updated: 2 } }));
+  seedSessions(studio, lead, bot);
+  const ask = studio.connect(await studio.start().ready());
+  await manualQueue(ask);
+  const call = async (who, name, args) => {
+    await studio.agents.holdTurn(who.id, { name, args });
+    const reply = await ask("POST", "kuvo/work-queue/tools", { name, session: who.id, arguments: args });
+    assert.equal(reply.status, 200, reply.text);
+    assert.equal(reply.json.isError, false, reply.text);
+    return reply.json.text;
+  };
+  const items = async () => {
+    const view = await ask("GET", "kuvo/work-queue?owner=all&glance=1");
+    assert.equal(view.status, 200, view.text);
+    return Object.fromEntries(view.json.items.map(row => [row.title, row]));
+  };
+  const links = async title => (await items())[title].sessions.map(row => [row.session, row.working]);
+  // (The lead keeps an item of its own: handing away a queue's only item leaves it unreadable for
+  // now, #5562.)
+  await call(lead, "queue_add", { title: "Lead's own work" });
+  await call(lead, "queue_add", { title: "Handed work" });
+  const handed = (await items())["Handed work"].id;
+  await call(lead, "queue_hand", { item: handed, to: bot.id });
+  await studio.agents.finishTurn(lead.id);
+
+  // Handed, and the bot idle: it names the bot, not at work.
+  assert.deepEqual(await links("Handed work"), [[bot.id, false]]);
+
+  // The bot busy on something else of its own: that is at work, the handed one still isn't.
+  await call(bot, "queue_add", { title: "Its own work", working: true });
+  await until(async () => (await links("Its own work"))[0]?.[1] === true, "The bot's own work never showed at work.", 30000);
+  assert.deepEqual(await links("Handed work"), [[bot.id, false]]);
+
+  // (Each call starts a new turn of the bot's: the session list can lag the turn a moment.)
+  const atWork = async (title, message) => {
+    await until(async () => (await links(title))[0]?.[1] === true, message, 30000);
+    assert.deepEqual(await links(title), [[bot.id, true]]);
+  };
+
+  // The bot takes the handed one up: at work while it works; working: false takes it off.
+  await call(bot, "queue_update", { item: handed, working: true });
+  await atWork("Handed work", "The handed work wasn't at work once the bot took it up.");
+  await call(bot, "queue_update", { item: handed, working: false });
+  assert.deepEqual(await links("Handed work"), []);
+
+  // Taken up again, then sent for review: linked, and not at work while the bot works on its own.
+  await call(bot, "queue_update", { item: handed, working: true });
+  await atWork("Handed work", "The handed work wasn't at work once the bot took it up again.");
+  await call(bot, "queue_update", { item: handed, status: "In review" });
+  await atWork("Its own work", "The bot's own work stopped showing at work.");
+  assert.deepEqual(await links("Handed work"), [[bot.id, false]]);
+
+  // Taken up once more, then the bot's turn ends: no longer at work, still linked.
+  await call(bot, "queue_update", { item: handed, working: true });
+  await atWork("Handed work", "The handed work wasn't at work once the bot took it up a third time.");
+  await studio.agents.finishTurn(bot.id);
+  await until(async () => (await links("Handed work"))[0]?.[1] === false, "The handed work stayed at work after the bot's turn ended.", 30000);
+  assert.deepEqual(await links("Handed work"), [[bot.id, false]]);
+
+  // Its own work, handed on to the lead: no longer at work for the bot while the bot works.
+  await call(bot, "queue_hand", { item: (await items())["Its own work"].id, to: lead.id });
+  assert.deepEqual((await links("Its own work")).find(([session]) => session === bot.id), [bot.id, false]);
+
+  // Canceled and reopened (its links go, its history stays), then linked to the bot again: a new
+  // link isn't at work for what the bot started on it before.
+  const app = { "x-kuvo-from": "app" };
+  for (const status of ["canceled", "todo"]) {
+    const moved = await ask("PATCH", "kuvo/work-queue/items/" + handed, { status }, app);
+    assert.equal(moved.status, 200, moved.text);
+  }
+  assert.deepEqual(await links("Handed work"), []);
+  await call(lead, "queue_update", { item: handed, sessions: [bot.id] });
+  await call(bot, "queue_update", { item: (await items())["Its own work"].id, working: true });
+  await until(async () => (await links("Its own work")).some(([session, working]) => session === bot.id && working), "The bot's own work never showed at work again.", 30000);
+  assert.deepEqual(await links("Handed work"), [[bot.id, false]]);
+});
+
+// #812: links kept before "at work" was said on the link (or by an older computer) read from the
+// item's history: its session's last word that it started. Real box; seeded queue file.
+test("a link kept before at work was said on it is at work only if its session last started on the item", { timeout: 65000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const studio = await computer("Studio");
+  const bot = { id: "ses_AtWorkOldBot", title: "Bot", location: { directory: studio.home }, time: { created: 1, updated: 2 } };
+  seedSessions(studio, bot);
+  const item = (id, title, event) => ({
+    id, title, status: "in-progress",
+    sessions: [{ session: bot.id, since: 200 }],
+    events: [{ at: 200, ...event }],
+    created: { at: 100, by: { user: true } },
+    updated: { at: 200, by: { user: true } },
+  });
+  write(path.join(studio.home, "run", "work-queue", "queues", "usr_you.json"), JSON.stringify({
+    formatVersion: 1, owner: "usr_you", items: [
+      item("wqi_oldtakenaaaaaaaaaaaa", "Taken up", { by: { session: bot.id, name: bot.title }, kind: "started" }),
+      item("wqi_oldhandedaaaaaaaaaaa", "Handed", { by: { user: true }, kind: "handed", from: "usr_you", to: bot.id }),
+    ],
+  }));
+  const ask = studio.connect(await studio.start().ready());
+  await manualQueue(ask);
+  const working = async () => {
+    const view = await ask("GET", "kuvo/work-queue?owner=all&glance=1");
+    assert.equal(view.status, 200, view.text);
+    return Object.fromEntries(view.json.items.map(row => [row.title, row.sessions.map(link => link.working)]));
+  };
+  await studio.agents.holdTurn(bot.id);
+  await until(async () => (await working())["Taken up"]?.[0] === true, "The item the bot last started on never showed at work.", 30000);
+  assert.deepEqual(await working(), { "Taken up": [true], "Handed": [false] });
 });
 
 test("a newer owner file saved during a resident edit is preserved unchanged", { timeout: 45000 }, async t => {

@@ -596,6 +596,35 @@ pub(super) fn number_aliases(item: &Item) -> Vec<Value> {
         .collect()
 }
 
+/// Whether a linked session is on the item itself: it said so (`working: true`) or it was started
+/// for it, and hasn't put it down since (In review, Waiting, handed on). Only then is the item at
+/// work while that session works; a handed or merely linked item names who it's for (#812).
+/// (A link kept before `onIt`, or by an older computer: its session's last word on the item was
+/// that it started, or it was started for the item since it was linked.)
+pub(super) fn on_it(item: &Item, link: &Value) -> bool {
+    if let Some(said) = link["onIt"].as_bool() {
+        return said;
+    }
+    let Some(session) = link["session"].as_str() else {
+        return false;
+    };
+    let since = link["since"].as_f64().unwrap_or_default();
+    let mut last = None;
+    for event in item.events.iter().rev() {
+        match event["kind"].as_str() {
+            Some("done") => break,
+            Some("linked") if event["to"] == session
+                && event["at"].as_f64().unwrap_or_default() >= since => return true,
+            Some(kind @ ("started" | "stopped")) if last.is_none()
+                && event["session"].as_str().or_else(|| event["by"]["session"].as_str()) == Some(session) => {
+                last = Some(kind);
+            }
+            _ => {}
+        }
+    }
+    last == Some("started")
+}
+
 pub(super) fn summary(
     item: &Item,
     today: Date,
@@ -610,7 +639,8 @@ pub(super) fn summary(
         "sessions": item.sessions.iter().filter_map(|link| {
             let id = link["session"].as_str()?;
             let mut row = json!({"session": id, "title": assignees.title(sessions, id),
-                "working": item.removed.is_none() && !status::closed(&item.status) && sessions.running(id)});
+                "working": item.removed.is_none() && !status::closed(&item.status) && on_it(item, link)
+                    && sessions.running(id)});
             // (Which computer the conversation is on: the main keeps links from every computer.)
             if let Some(computer) = link["computer"].as_str() {
                 row["computer"] = computer.into();
