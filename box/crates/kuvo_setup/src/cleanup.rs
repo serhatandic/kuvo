@@ -34,6 +34,25 @@ pub(crate) fn clear_with_copy_lock(files: &Files, _copy: &OwnedLock) -> io::Resu
     if std::env::var("KUVO_KEYS_ON_HOST").as_deref() == Ok("1") {
         return Err(io::Error::other("unlink needs the host's key helper"));
     }
+    clear_in(files, true)
+}
+
+/// The sign-ins kept in the folder, cleared by a removal (`leaving`) once the Keychain's and the
+/// keyring's items its accounts named have been signed out and nothing of Kuvo's runs.
+pub(crate) fn clear_stores(files: &Files) -> io::Result<()> {
+    let _copy = crate::seed::lock(files)?;
+    clear_in(files, false)?;
+    // (Antigravity's sign-ins are in its own profile, in the folder.)
+    let profile = files.path("agents/antigravity/profile");
+    if metadata(&profile)?.is_some() {
+        remove_tree_synced(&profile)?;
+    }
+    Ok(())
+}
+
+/// `mac_helper`: on a Mac, Claude Code's added accounts keep their sign-ins in the Keychain, which
+/// only a removal signs out first (`leaving`); a plain unlink refuses there, as it did.
+fn clear_in(files: &Files, mac_helper: bool) -> io::Result<()> {
     let root = files.path("").canonicalize()?;
     let engine = root.join("data/opencode");
     for entry in entries(&root, &engine)? {
@@ -58,7 +77,7 @@ pub(crate) fn clear_with_copy_lock(files: &Files, _copy: &OwnedLock) -> io::Resu
     let agents = root.join("agents");
     for each in ["claude", "codex", "grok", "cursor", "antigravity"] {
         let folder = agents.join(each);
-        if kuvo_os::platform::ON_MAC && each == "claude" && metadata(&folder)?.is_some() {
+        if mac_helper && kuvo_os::platform::ON_MAC && each == "claude" && metadata(&folder)?.is_some() {
             return Err(io::Error::other("unlink needs the Mac credential helper"));
         }
         clear_agent(&root, &folder, each == "claude")?;

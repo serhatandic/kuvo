@@ -82,8 +82,9 @@ pub struct Pick {
 /// Add a Computer… was picked under your computers: the window goes to the Computers area's.
 pub struct AddMachine;
 
-/// A place in Computers was asked for from Settings › Account: Plans (`plans`) or a sandbox's
-/// page (`computer:<key>`).
+/// A place in Computers was asked for from Settings: Plans (`plans`), a sandbox's page
+/// (`computer:<key>`), or from a computer's Advanced tab Remove Kuvo (`remove:<key>`) or a
+/// rented sandbox's Cancel Sandbox (`cancel-sandbox:<key>`).
 pub struct ShowInComputers(pub String);
 
 /// Marketplace › Apps › Your Servers was asked for, for the computer shown (its key; none: the
@@ -2308,6 +2309,13 @@ impl SettingsView {
                 kuvo_ui::links::open(&url, kuvo_ui::links::Place::Settings, cx);
                 // (Said to the window, which helps a permission along where that's what it is.)
                 cx.emit(Opened { address: url });
+            }
+            Act::RemoveKuvo | Act::CancelSandbox => {
+                // (The one Remove sheet, or a sandbox's Cancel, on the computer's page in Computers.)
+                let asked = if matches!(act, Act::RemoveKuvo) { "remove" } else { "cancel-sandbox" };
+                if let Some(key) = self.shown_computer().map(|computer| computer.key.clone()) {
+                    cx.emit(ShowInComputers(format!("{asked}:{key}")));
+                }
             }
             Act::Copy(text) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));

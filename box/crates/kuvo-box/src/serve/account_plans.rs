@@ -61,7 +61,7 @@ const LENIENT: &[kuvo_protocol::Lenient] = {
 };
 
 pub(super) fn is_rental(home: &Path) -> bool {
-    std::env::var_os("KUVO_RENTAL_ID").is_some() || home.join("run/rental-broker.json").is_file()
+    kuvo_setup::leaving::rented(home)
 }
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// The Kuvo Account service a release box talks to.

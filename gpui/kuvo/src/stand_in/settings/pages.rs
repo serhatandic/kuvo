@@ -274,7 +274,7 @@ impl Settings {
             "clock" => Some(self.clock(name)),
             "instructions" => Some(self.instructions_page()),
             "new-sessions" => Some(self.new_sessions_page()),
-            "advanced" => Some(Self::advanced_page(name, here)),
+            "advanced" => Some(Self::advanced_page(name, here, self.rented)),
             "permissions" => Some(self.permissions(name)),
             "browser" => Some(self.browser_page()),
             "computer" => Some(self.computer_page(name, here)),
@@ -302,7 +302,7 @@ impl Settings {
     }
 
     /// As a box describes it (`kuvo_services`' Advanced): logs opened here, diagnostics, reset.
-    fn advanced_page(name: &str, here: bool) -> Value {
+    fn advanced_page(name: &str, here: bool, rented: bool) -> Value {
         let opens = |id: &str, title: &str, address: &str| if here { json!({ "id": id, "title": title, "opens": address }) } else { json!({ "id": id, "title": title, "can": { "why": format!("Open it on {name} itself.") } }) };
         json!({ "id": "advanced", "title": "Advanced", "groups": [
             { "id": "files", "rows": [
@@ -312,6 +312,9 @@ impl Settings {
                 "actions": [{ "id": "copy", "title": "Copy Diagnostics", "copies": DIAGNOSTICS }] }))] },
             { "id": "reset", "title": "Reset", "rows": [row(json!({ "id": "reset", "title": "Reset to defaults", "line": "What these pages keep for this Mac alone goes back to how it starts.", "kind": "actions",
                 "actions": [{ "id": "reset", "title": "Reset to Defaults…", "style": "destructive", "confirm": { "title": "Reset this Mac’s settings to their defaults?", "body": "New sessions’ agent, thinking and mode, when conversations are summarized, Clean Up’s age and whether coding agents update themselves go back to how they start. Your sessions, sign-ins, keys, projects, worktrees and what’s the same on all your computers stay.", "button": "Reset" } }] }))] },
+            if rented { json!({ "id": "cancel-sandbox", "title": "Sandbox", "rows": [row(json!({ "id": "cancel-sandbox", "title": "Cancel Sandbox…", "line": "It keeps working until the end of what you paid for, then it and everything on it are deleted. You can export its data first.", "kind": "actions",
+                "actions": [{ "id": "cancel-sandbox", "title": "Cancel Sandbox…", "style": "destructive", "sheet": "cancel-sandbox" }] }))] }) } else { json!({ "id": "remove-kuvo", "title": "Remove Kuvo", "rows": [row(json!({ "id": "remove-kuvo", "title": format!("Take Kuvo off {}", if here { super::super::NAME } else { name }), "line": "Keep its data for a reinstall, or erase it all. Your project folders and your own coding agents are never touched.", "kind": "actions",
+                "actions": [{ "id": "remove-kuvo", "title": format!("Remove Kuvo from {}…", if here { super::super::NAME } else { name }), "style": "destructive", "sheet": "remove-kuvo" }] }))] }) },
         ] })
     }
 

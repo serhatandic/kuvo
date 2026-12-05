@@ -12,6 +12,7 @@ mod mcp_sign_in;
 mod new_sessions;
 mod pages;
 mod permissions;
+mod removal;
 mod search;
 mod sizes;
 mod skills;
@@ -38,7 +39,7 @@ use kit::*;
 
 /// The resident serves the pages, the vault's forms. Your Servers'
 /// sign-ins are its flows (`settings.flows`, advertised with the box's routes).
-pub const FEATURES: &[&str] = &["settings", "settings.vault", "claude-code"];
+pub const FEATURES: &[&str] = &["settings", "settings.vault", "claude-code", "remove-kuvo"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -149,6 +150,8 @@ struct Settings {
     measurement: Arc<sizes::Measurement>,
     /// Your Servers' sign-ins under way, and those that ended a moment ago.
     mcp_sign_ins: mcp_sign_in::SignIns,
+    /// Removing Kuvo from this computer, where it was asked (`removal.rs`).
+    removal: removal::Standing,
 }
 
 impl Settings {
@@ -720,11 +723,29 @@ pub fn register(
         changed: watch::channel(0).0,
         measurement: Arc::new(sizes::Measurement::default()),
         mcp_sign_ins: Default::default(),
+        removal: Default::default(),
     });
     // Old clients may still request the removed model-list API.
     routes.retire(
         |path| path == "kuvo/agents/api/kuvo/auto" || path.starts_with("kuvo/agents/api/kuvo/auto/"),
         "This model-list feature is no longer available.",
+    );
+    let state = settings.clone();
+    routes.register::<get_kuvo_removal::Spec, _, _>(Access::DesktopOrPaired, move |call| {
+        let ctx = Context::new(state.clone(), &call);
+        async move { Ok(RouteReply::json_as_kept::<200>(removal::describe(&ctx).await)) }
+    });
+    let state = settings.clone();
+    routes.register_decoded::<post_kuvo_removal::Spec, _, _, _>(
+        Access::DesktopOrPaired,
+        |bytes| decode_or(bytes, json!({})),
+        move |call| {
+            let ctx = Context::new(state.clone(), &call);
+            async move {
+                let given = body::<post_kuvo_removal::Spec>(&call.request.body, "Send the choice: keep or all.")?;
+                Ok(RouteReply::json_as_kept::<202>(removal::remove(&ctx, &given).await?))
+            }
+        },
     );
     let state = settings.clone();
     routes.register::<get_kuvo_settings::Spec, _, _>(Access::Any, move |call| {

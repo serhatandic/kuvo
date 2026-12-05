@@ -41,6 +41,6 @@ Open **Computers** (⌃4) and click **Add a Computer…** to add a Mac or Linux 
 
 ## Uninstall
 
-1. Open **Computers** and pick a computer. Click **Unlink…** (or **Remove…** for an older setup) at the foot of its page.
-2. Choose **Unlink** to take it out of your setup, or **Unlink + wipe** to also erase Kuvo, its sessions and its bots there, and confirm. For your last computer, choose **Wipe…** instead and confirm with **Wipe This Computer**.
+1. Open **Computers** and pick a computer. Click **Remove…** (or **Unlink…**) at the foot of its page, or **Remove Kuvo from** it on its **Advanced** tab in Settings.
+2. Choose **Remove Kuvo, Keep Data** to stop Kuvo for good and keep its folder for a reinstall, or **Remove Kuvo & All Data** to erase that too, and confirm. Your project folders, your coding agents and their own sign-ins always stay. A computer that's offline can be unlinked now; remove Kuvo from it once it's back. A rented sandbox is cancelled instead, with **Cancel Sandbox…** on its page.
 3. Quit Kuvo and move it from Applications to the Trash.

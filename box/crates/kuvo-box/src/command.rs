@@ -35,6 +35,8 @@ pub enum AtHome<'a> {
     Seed,
     /// A member's erase finishes (`wipe-member`).
     WipeMember,
+    /// Kuvo is removed from this computer, as its resident handed over (`remove-kuvo`).
+    RemoveKuvo,
     Uninstall {
         check: bool,
     },
@@ -301,6 +303,7 @@ impl<'a> Command<'a> {
             [Some("ssh-rollback-seed")] => home(H::SshSeed { rollback: true }),
             [Some("box"), Some("seed")] => home(H::Seed),
             [Some("wipe-member")] => home(H::WipeMember),
+            [Some("remove-kuvo")] => home(H::RemoveKuvo),
             [Some("serve")] => home(H::Serve {
                 helper: false,
                 supervised: false,
@@ -526,6 +529,7 @@ mod tests {
             ("ssh-enroll Studio", r#"AtHome(SshEnroll("Studio"))"#),
             ("box seed", "AtHome(Seed)"),
             ("wipe-member", "AtHome(WipeMember)"),
+            ("remove-kuvo", "AtHome(RemoveKuvo)"),
             ("uninstall", "AtHome(Uninstall { check: false })"),
             ("uninstall --check", "AtHome(Uninstall { check: true })"),
             (

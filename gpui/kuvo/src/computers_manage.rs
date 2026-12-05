@@ -7,8 +7,9 @@
 //! all.
 
 use gpui::{AnyElement, AppContext as _, Entity, Context, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px};
+use kuvo_box::BoxClient;
 use kuvo_box::accounts::said;
-use kuvo_box::areas::{Computer, ComputerRemoval, Removals};
+use kuvo_box::areas::{Computer, ComputerRemoval, RemovalSheet, RemovalStarted, Removals};
 use kuvo_box::setup::{SetupLeadershipReply, SetupOffer, SetupView};
 use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
@@ -17,7 +18,7 @@ use kuvo_ui::{
     theme::{radius, space},
 };
 
-use super::{ComputersEvent, ComputersView, Tone, standing, tile};
+use super::{ComputersEvent, ComputersView, Tone, What, standing, tile};
 
 /// A sheet over the page.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,6 +29,22 @@ pub enum Sheet {
     Remove { key: String, wipe: bool },
     /// Remove the only computer of your setup, as the box says it is: it's wiped.
     RemoveLast { key: String },
+    /// Remove Kuvo from a computer (#5111), as its own box describes it (`plan`, none while it's
+    /// read; its refusal to say): neither choice picked until one is, the box ticked to delete
+    /// uncommitted work where All Data would, and how it's going.
+    RemoveKuvo { key: String, plan: Option<Result<RemovalSheet, String>>, choice: Option<String>, discard: bool, stage: Stage },
+    /// A computer that's away: unlinked now, its files left alone, never wiped later.
+    UnlinkAway { key: String },
+}
+
+/// How Remove Kuvo stands, once asked.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stage {
+    Choosing,
+    /// The box took it, in its words; it's going.
+    Removing(RemovalStarted),
+    /// The computer stopped answering: it's done.
+    Done,
 }
 
 /// One computer a leadership sheet offers.
@@ -40,6 +57,14 @@ struct Candidate {
 /// What a computer's Kuvo answers (`features`): none where it didn't say.
 fn has(computer: &Computer, feature: &str) -> bool {
     computer.features.as_ref().is_some_and(|features| features.iter().any(|has| has == feature))
+}
+
+/// Remove Kuvo's button goes only with a choice picked that can be done, and, where All Data
+/// would delete uncommitted work, its box ticked.
+fn ready_to_remove(plan: &RemovalSheet, choice: Option<&str>, discard: bool) -> bool {
+    plan.why.is_none()
+        && choice.is_some_and(|choice| plan.choice(choice).is_some_and(|each| each.why.is_none()))
+        && (choice != Some("all") || plan.uncommitted.is_empty() || discard)
 }
 
 /// The words a removal comes to, as the box said how it stands: a title, more where there's more,
@@ -216,7 +241,27 @@ impl ComputersView {
 
     /// Remove…: the sheet for the removals the box allows, the last computer's where it says it's
     /// that (wiped); nothing where it allows none.
-    pub(super) fn open_removal(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub fn open_removal(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(computer) = self.listed(key) else { return };
+        // (A rented sandbox is cancelled, never removed: an older box may still offer Remove.)
+        if computer.sandbox.is_some() {
+            return self.cancel_sandbox(key, cx);
+        }
+        let away = !computer.here && computer.reach == "away";
+        // (A computer that's away is unlinked now and never left a wipe for later; one whose
+        // Kuvo describes its removal gets the one Remove sheet, from its own box.)
+        if away {
+            if self.removals(key).is_some_and(|removals| removals.unlinks()) {
+                self.sheet = Some(Sheet::UnlinkAway { key: key.to_owned() });
+                self.open_sheet(cx);
+            }
+            return;
+        }
+        if has(&computer, "remove-kuvo") {
+            self.sheet = Some(Sheet::RemoveKuvo { key: key.to_owned(), plan: None, choice: None, discard: false, stage: Stage::Choosing });
+            self.open_sheet(cx);
+            return self.read_removal(cx);
+        }
         let Some(removals) = self.removals(key) else { return };
         self.sheet = Some(if removals.last {
             Sheet::RemoveLast { key: key.to_owned() }
@@ -226,6 +271,120 @@ impl ComputersView {
             return;
         });
         self.open_sheet(cx);
+    }
+
+    /// The box of your computer `key`, as this window reaches it.
+    fn reach_box(&self, key: &str) -> Option<BoxClient> {
+        self.client.computer(&self.listed(key)?)
+    }
+
+    /// A rented sandbox's Cancel Sandbox, as its page offers it (asked first, its export on the
+    /// page once it ends); where its page offers none (a granted or ended plan), its page alone,
+    /// which says why.
+    pub fn cancel_sandbox(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(computer) = self.listed(key) else { return };
+        let (quiet, _) = self.quiet_actions(&computer, None);
+        if let Some(Ok(act)) = quiet.into_iter().find(|quiet| quiet.key == What::CancelSandbox.row()).map(|quiet| quiet.act) {
+            self.manage(act, cx);
+        }
+    }
+
+    /// The place in the sidebar that shows `key`'s page.
+    pub fn place_of(&self, key: &str) -> String {
+        if self.this().key == key { "this".into() } else { format!("computer:{key}") }
+    }
+
+    /// Reads what removing Kuvo from the computer of the sheet open does, from its own box.
+    fn read_removal(&mut self, cx: &mut Context<Self>) {
+        let Some(Sheet::RemoveKuvo { key, .. }) = &self.sheet else { return };
+        let key = key.clone();
+        let Some(client) = self.reach_box(&key) else {
+            return self.removal_read(&key, Err("This app doesn’t reach it now.".into()), cx);
+        };
+        let read = move || client.removal_sheet().map_err(|error| said(&error));
+        if !self.live {
+            let plan = read();
+            return self.removal_read(&key, plan, cx);
+        }
+        self.sheet_busy = Some(cx.spawn(async move |this, cx| {
+            let plan = cx.background_executor().spawn(async move { read() }).await;
+            this.update(cx, |this, cx| {
+                this.sheet_busy = None;
+                this.removal_read(&key, plan, cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn removal_read(&mut self, asked: &str, read: Result<RemovalSheet, String>, cx: &mut Context<Self>) {
+        if let Some(Sheet::RemoveKuvo { key, plan, .. }) = &mut self.sheet
+            && key == asked
+        {
+            *plan = Some(read);
+            cx.notify();
+        }
+    }
+
+    /// Asks the computer's box again, while its removal goes, until it stops answering (done) or
+    /// says it stopped (its words, the sheet open again to choose).
+    fn follow_removal(&mut self, key: String, cx: &mut Context<Self>) {
+        let Some(client) = self.reach_box(&key) else {
+            return self.removal_stopped("This app doesn’t reach it now, so how the removal goes can’t be shown. Look again once it’s back.".into(), cx);
+        };
+        self.sheet_busy = Some(cx.spawn(async move |this, cx| {
+            // (Done once the box said it was removing and then stopped answering, twice running:
+            // it left your setup, and Kuvo stopped there. Anything else ends with its words.)
+            let (mut seen, mut quiet, mut asked) = (false, 0, 0);
+            let outcome = loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                asked += 1;
+                let client = client.clone();
+                match cx.background_executor().spawn(async move { client.removal_sheet() }).await {
+                    Ok(plan) if plan.problem.is_some() => break Err(plan.problem.unwrap_or_default()),
+                    Ok(plan) if plan.state.as_deref() == Some("removing") => {
+                        seen = true;
+                        quiet = 0;
+                    }
+                    Ok(_) => break Err("It stopped removing Kuvo without saying why. Choose again to go on with it.".into()),
+                    Err(_) if seen => {
+                        quiet += 1;
+                        if quiet >= 2 {
+                            break Ok(());
+                        }
+                    }
+                    Err(error) => break Err(format!("It stopped answering before it said the removal had begun: {}", said(&error))),
+                }
+                // (Ten minutes at most: leaving the setup and a backup take a while, not longer.)
+                if asked > 400 {
+                    break Err("It hasn’t finished in ten minutes. Look again later.".into());
+                }
+            };
+            this.update(cx, |this, cx| match outcome {
+                Ok(()) => {
+                    if let Some(Sheet::RemoveKuvo { key: open, stage, .. }) = &mut this.sheet
+                        && *open == key
+                    {
+                        *stage = Stage::Done;
+                    }
+                    this.sheet_busy = None;
+                    cx.emit(ComputersEvent::ReadAgain);
+                    cx.notify();
+                }
+                Err(problem) => this.removal_stopped(problem, cx),
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Remove Kuvo's sheet back to its choices, closable, with what stopped it.
+    fn removal_stopped(&mut self, problem: String, cx: &mut Context<Self>) {
+        if let Some(Sheet::RemoveKuvo { stage, .. }) = &mut self.sheet {
+            *stage = Stage::Choosing;
+        }
+        self.sheet_busy = None;
+        self.sheet_problem = Some(problem);
+        cx.notify();
     }
 
     pub(super) fn open_lead(&mut self, sheet: Sheet, cx: &mut Context<Self>) {
@@ -269,6 +428,39 @@ impl ComputersView {
                 }, cx);
             }
             Sheet::Lead { picked: None, .. } => {}
+            Sheet::RemoveKuvo { key, plan: Some(Ok(plan)), choice: Some(choice), discard, stage: Stage::Choosing } => {
+                let all = choice == "all";
+                if all && !plan.uncommitted.is_empty() && !discard {
+                    return;
+                }
+                let Some(target) = self.reach_box(&key) else { return };
+                let count = (all && !plan.uncommitted.is_empty()).then_some(plan.uncommitted.len());
+                let work = move || target.remove_kuvo(&choice, count);
+                self.run_sheet(work, move |this, started: RemovalStarted, cx| {
+                    if let Some(Sheet::RemoveKuvo { stage, .. }) = &mut this.sheet {
+                        *stage = Stage::Removing(started);
+                    }
+                    if this.live {
+                        this.follow_removal(key.clone(), cx);
+                    }
+                    cx.notify();
+                }, cx);
+            }
+            Sheet::RemoveKuvo { stage: Stage::Done, .. } => self.close_sheet(cx),
+            Sheet::UnlinkAway { key } => {
+                let name = self.setup_name(&key);
+                let asked = key.clone();
+                let work = move || client.unlink_computer(&asked, false);
+                self.run_sheet(work, move |this, removal: ComputerRemoval, cx| {
+                    this.sheet = None;
+                    let (title, words, tone, _) = removal_words(&name, &removal);
+                    this.removed = Some((title, words, tone));
+                    this.read_setup(cx);
+                    cx.emit(ComputersEvent::ReadAgain);
+                    cx.emit(ComputersEvent::Select(None));
+                    this.rebuild(cx);
+                }, cx);
+            }
             Sheet::Remove { ref key, .. } | Sheet::RemoveLast { ref key } if !key.is_empty() => {
                 let key = key.clone();
                 let wipe = match &sheet { Sheet::Remove { wipe, .. } => *wipe, _ => true };
@@ -332,19 +524,21 @@ impl ComputersView {
             Sheet::Lead { picked } => self.lead_sheet(picked.clone(), cx),
             Sheet::Remove { key, wipe } => self.remove_sheet(key, *wipe, cx),
             Sheet::RemoveLast { key } => self.remove_last_sheet(key, cx),
+            Sheet::RemoveKuvo { key, plan, choice, discard, stage } => self.remove_kuvo_sheet(key, plan.as_ref(), choice.as_deref(), *discard, stage, cx),
+            Sheet::UnlinkAway { key } => self.unlink_away_sheet(key, cx),
         };
         let card = card
             .id("computers-sheet")
             .debug_selector(|| "computers-sheet".into())
             .track_focus(&self.sheet_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.sheet_busy.is_none() {
+                if event.keystroke.key == "escape" && this.sheet_busy.is_none() && !this.removing_now() {
                     this.close_sheet(cx);
                 }
             }))
             .into_any_element();
         let dismiss = crate::overlay::closing(cx, |this: &mut Self, _, cx| {
-            if this.sheet_busy.is_none() {
+            if this.sheet_busy.is_none() && !this.removing_now() {
                 this.close_sheet(cx);
             }
         });
@@ -468,12 +662,12 @@ impl ComputersView {
             .id("computers-sheet-card")
     }
 
-    /// Remove another computer: unlink it, or unlink and wipe it (now, or once it's back).
+    /// Remove another computer whose Kuvo doesn't describe its removal: unlink it, or unlink and
+    /// wipe it (one that's away has its own sheet: it's unlinked, never wiped later).
     fn remove_sheet(&self, key: &str, wipe: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let c = cx.theme().colors.clone();
         let computer = self.listed(key);
         let name = computer.as_ref().map(|computer| computer.name.clone()).unwrap_or_default();
-        let away = computer.as_ref().is_some_and(|computer| computer.reach == "away");
         let removals = self.removals(key).unwrap_or_default();
         let option = |id: &'static str, selected: bool, danger: bool, title: &'static str, body: String, wipe: bool, cx: &mut Context<Self>| {
             div()
@@ -500,21 +694,6 @@ impl ComputersView {
                 .child(div().flex_1().min_w_0().flex().flex_col().gap(space::S0_5).child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title)).child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(body)))
         };
         let wipe = (wipe && removals.wipes()) || !removals.unlinks();
-        let offline = (away && wipe).then(|| {
-            div()
-                .debug_selector(|| "remove-offline".into())
-                .px(space::S3)
-                .py(space::S2)
-                .rounded(radius::NAV)
-                .bg(c.warning.opacity(0.10))
-                .border_1()
-                .border_color(c.warning.opacity(0.35))
-                .flex()
-                .items_start()
-                .gap(space::S2)
-                .child(div().pt(px(2.)).child(Icon::new(IconName::Clock).size(IconSize::Nav).color(c.warning)))
-                .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text).child(format!("{name} is offline. It will be unlinked from your setup right now, and wiped automatically the next time it comes online.")))
-        });
         // (The main computer: the box says who takes its role first, in its own words.)
         let hand_over = removals.hand_over.clone().map(|words| {
             div()
@@ -533,16 +712,11 @@ impl ComputersView {
         });
         // (Each as the box allows it.)
         let unlink = removals.unlinks().then(|| option("remove-unlink", !wipe, false, "Unlink", format!("{name} leaves your setup. Its sessions and bots stay on it as its own standalone setup."), false, cx));
-        let wiping = removals.wipes().then(|| option("remove-wipe", wipe, true, "Unlink + wipe", format!("Removes {name} from your setup now and erases Kuvo there once it reconnects."), true, cx));
-        let label = match (wipe, away) {
-            (false, _) => "Unlink",
-            (true, true) => "Unlink & Queue Wipe",
-            (true, false) => "Unlink & Wipe",
-        };
+        let wiping = removals.wipes().then(|| option("remove-wipe", wipe, true, "Unlink + wipe", format!("Removes {name} from your setup now, then erases Kuvo there."), true, cx));
+        let label = if wipe { "Unlink & Wipe" } else { "Unlink" };
         self.sheet_frame(540., cx)
             .child(Self::heading(format!("Remove {name}"), String::new(), cx))
             .children(hand_over)
-            .children(offline)
             .child(div().flex().flex_col().gap(space::S2).children(unlink).children(wiping))
             .children(self.sheet_problem_view(cx))
             .child(self.sheet_foot(label.into(), true, true, cx))
@@ -574,6 +748,213 @@ impl ComputersView {
             .child(div().text_ui(TypeSize::Small).text_color(c.text_faint).child("After wiping, Kuvo will offer to reinstall cleanly on this computer."))
             .children(self.sheet_problem_view(cx))
             .child(self.sheet_foot("Wipe This Computer".into(), true, true, cx))
+            .id("computers-sheet-card")
+    }
+
+    /// Whether Remove Kuvo is going now (its sheet stays until it's done).
+    fn removing_now(&self) -> bool {
+        matches!(&self.sheet, Some(Sheet::RemoveKuvo { stage: Stage::Removing(_), .. }))
+    }
+
+    /// A callout in the sheet: an icon, and what's said beside it in its tone's colour.
+    fn callout(id: &'static str, icon: IconName, tone: gpui::Hsla, body: AnyElement, cx: &Context<Self>) -> AnyElement {
+        let c = &cx.theme().colors;
+        div()
+            .debug_selector(move || id.into())
+            .px(space::S3)
+            .py(space::S2)
+            .rounded(radius::NAV)
+            .bg(tone.opacity(0.10))
+            .border_1()
+            .border_color(tone.opacity(0.35))
+            .flex()
+            .items_start()
+            .gap(space::S2)
+            .text_ui(TypeSize::Small)
+            .text_color(c.text)
+            .child(div().pt(px(2.)).child(Icon::new(icon).size(IconSize::Nav).color(tone)))
+            .child(div().flex_1().min_w_0().child(body))
+            .into_any_element()
+    }
+
+    /// Remove Kuvo from a computer (#5111): its box's words, two choices with neither picked, the
+    /// uncommitted work All Data would delete (with the box to tick), and how it goes.
+    fn remove_kuvo_sheet(&self, key: &str, plan: Option<&Result<RemovalSheet, String>>, choice: Option<&str>, discard: bool, stage: &Stage, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let c = cx.theme().colors.clone();
+        let name = self.setup_name(key);
+        let frame = self.sheet_frame(560., cx);
+        let plan = match plan {
+            None => {
+                return frame
+                    .child(Self::heading(format!("Remove Kuvo from {name}"), String::new(), cx))
+                    .child(div().debug_selector(|| "remove-kuvo-reading".into()).flex().items_center().gap(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(kuvo_ui::small::spinner("remove-kuvo-spinner", IconSize::Nav, c.text_muted)).child(format!("Asking {name} what removing Kuvo does…")))
+                    .child(self.sheet_foot(format!("Remove Kuvo from {name}"), true, false, cx))
+                    .id("computers-sheet-card");
+            }
+            Some(Err(problem)) => {
+                return frame
+                    .child(Self::heading(format!("Remove Kuvo from {name}"), String::new(), cx))
+                    .child(Self::callout("remove-kuvo-unread", IconName::Warning, c.warning, div().child(format!("{name} couldn’t say what removing Kuvo does: {problem}")).into_any_element(), cx))
+                    .child(self.sheet_foot(format!("Remove Kuvo from {name}"), true, false, cx))
+                    .id("computers-sheet-card");
+            }
+            Some(Ok(plan)) => plan,
+        };
+        match stage {
+            Stage::Removing(started) => {
+                return frame
+                    .child(Self::heading(started.title.clone(), started.line.clone(), cx))
+                    .child(div().debug_selector(|| "remove-kuvo-removing".into()).flex().items_center().gap(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(kuvo_ui::small::spinner("remove-kuvo-spinner", IconSize::Nav, c.text_muted)).child("You can close this: Kuvo finishes removing itself on its own."))
+                    .id("computers-sheet-card");
+            }
+            Stage::Done => {
+                let words = plan.done(choice.unwrap_or("keep"));
+                let here = self.listed(key).is_some_and(|computer| computer.here) && self.this_mac;
+                let close = Button::new("computers-sheet-go", if here { "Quit Kuvo Code" } else { "Done" }).primary().on_click(cx.listener(move |this, _, _, cx| {
+                    if here {
+                        cx.quit();
+                    } else {
+                        this.close_sheet(cx);
+                        cx.emit(ComputersEvent::Select(None));
+                    }
+                }));
+                return frame
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(space::S3)
+                            .child(div().size(px(36.)).flex_none().rounded(radius::NAV).bg(c.success.opacity(0.12)).flex().items_center().justify_center().child(Icon::new(IconName::Check).size(IconSize::Medium).color(c.success)))
+                            .child(div().flex_1().min_w_0().child(Self::heading(words.title.clone(), words.line.clone(), cx))),
+                    )
+                    .child(div().pt(space::S1).flex().justify_end().child(div().debug_selector(|| "computers-sheet-go".into()).child(close)))
+                    .id("computers-sheet-card");
+            }
+            Stage::Choosing => {}
+        }
+        let blocked = plan.why.clone();
+        let main_moves = plan.main_moves.clone().map(|words| Self::callout("remove-kuvo-main", IconName::StarFilled, c.accent, div().child(words).into_any_element(), cx));
+        let option = |each: &kuvo_box::areas::RemovalChoice, cx: &mut Context<Self>| {
+            let selected = choice == Some(each.id.as_str());
+            let danger = each.id == "all";
+            let can = each.why.is_none() && blocked.is_none();
+            let id = each.id.clone();
+            let selector = format!("remove-kuvo-{}", each.id);
+            let tint = if danger { c.danger } else { c.accent };
+            div()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
+                .w_full()
+                .p(space::S3)
+                .rounded(radius::POPOVER)
+                .border_1()
+                .border_color(if selected { tint } else { c.border })
+                .bg(if selected { tint.opacity(0.06) } else { c.card })
+                .when(can, |d| d.cursor_pointer())
+                .when(!can, |d| d.opacity(0.6))
+                .flex()
+                .items_start()
+                .gap(space::S3)
+                .when(can, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(Sheet::RemoveKuvo { choice, .. }) = &mut this.sheet {
+                            *choice = Some(id.clone());
+                            this.sheet_problem = None;
+                            cx.notify();
+                        }
+                    }))
+                })
+                .child(div().pt(px(2.)).child(self.radio(selected, danger, cx)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(space::S0_5)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(space::S2)
+                                .child(div().flex_1().min_w_0().text_ui(TypeSize::Body).medium().text_color(c.text).child(each.title.clone()))
+                                .children(each.size.clone().map(|size| div().debug_selector(|| "remove-kuvo-size".into()).flex_none().text_ui(TypeSize::Small).text_color(c.text_muted).child(size))),
+                        )
+                        .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(each.line.clone()))
+                        .children(each.why.clone().map(|why| div().text_ui(TypeSize::Small).text_color(c.warning).child(why))),
+                )
+        };
+        let options: Vec<_> = plan.choices.iter().map(|each| option(each, cx)).collect();
+        let all = choice == Some("all");
+        let dirty = (!plan.uncommitted.is_empty()).then(|| {
+            let here = self.listed(key).is_some_and(|computer| computer.here) && self.this_mac;
+            let rows = plan.uncommitted.iter().enumerate().map(|(ix, tree)| {
+                let path = tree.path.clone();
+                let button = if here {
+                    Button::new(SharedString::from(format!("remove-kuvo-open-{ix}")), "Open Folder").size(ButtonSize::Small).on_click(move |_, _, cx| cx.reveal_path(std::path::Path::new(&path)))
+                } else {
+                    Button::new(SharedString::from(format!("remove-kuvo-copy-{ix}")), "Copy Path").size(ButtonSize::Small).on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone())))
+                };
+                div().flex().items_center().gap(space::S2).child(div().flex_1().min_w_0().truncate().child(tree.line.clone())).child(button)
+            });
+            let n = plan.uncommitted.len();
+            let title = format!("Uncommitted work in {n} {}", if n == 1 { "worktree" } else { "worktrees" });
+            let body = div()
+                .flex()
+                .flex_col()
+                .gap(space::S1_5)
+                .child(div().medium().child(title))
+                .children(rows)
+                .when(!all, |d| d.child(div().text_color(c.text_muted).child("Only Remove Kuvo & All Data deletes them.")))
+                .when(all, |d| {
+                    let words = plan.discard.clone().unwrap_or_default();
+                    d.child(
+                        div().pt(space::S1).debug_selector(|| "remove-kuvo-discard".into()).child(kuvo_ui::small::Checkbox::new("remove-kuvo-discard", discard).label(words).on_change({
+                            let view = cx.entity().downgrade();
+                            move |checked, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    if let Some(Sheet::RemoveKuvo { discard, .. }) = &mut this.sheet {
+                                        *discard = checked;
+                                        cx.notify();
+                                    }
+                                })
+                                .ok();
+                            }
+                        })),
+                    )
+                })
+                .into_any_element();
+            Self::callout("remove-kuvo-uncommitted", IconName::Warning, c.warning, body, cx)
+        });
+        let ready = ready_to_remove(plan, choice, discard);
+        frame
+            .child(Self::heading(plan.title.clone(), plan.line.clone(), cx))
+            .children(main_moves)
+            .children(blocked.map(|why| Self::callout("remove-kuvo-why", IconName::Warning, c.warning, div().child(why).into_any_element(), cx)))
+            .child(div().flex().flex_col().gap(space::S2).children(options))
+            .children(dirty)
+            .children(self.sheet_problem_view(cx))
+            .child(self.sheet_foot(plan.button.clone(), true, ready, cx))
+            .id("computers-sheet-card")
+    }
+
+    /// A computer that's away: unlinked from your setup now, its trust revoked, its files left
+    /// alone; it's never left a wipe to do later. In its lister's words (an older one gave none).
+    fn unlink_away_sheet(&self, key: &str, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let c = cx.theme().colors.clone();
+        let name = self.setup_name(key);
+        let words = self.removals(key).and_then(|removals| removals.away).unwrap_or_else(|| kuvo_box::areas::AwayRemoval {
+            title: format!("Remove Kuvo from {name}"),
+            line: format!("{name} is offline, so Kuvo can’t be removed from it now. It can leave your setup now: your computers stop trusting it at once, and its files stay as they are."),
+            note: format!("Once {name} is back online, remove Kuvo from it here to delete its files."),
+            button: format!("Unlink {name} Now"),
+        });
+        self.sheet_frame(560., cx)
+            .child(Self::heading(words.title.clone(), String::new(), cx))
+            .child(Self::callout("unlink-away-now", IconName::Info, c.text_muted, div().child(words.line.clone()).into_any_element(), cx))
+            .child(div().debug_selector(|| "unlink-away-files".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(words.note.clone()))
+            .children(self.sheet_problem_view(cx))
+            .child(self.sheet_foot(words.button.clone(), true, true, cx))
             .id("computers-sheet-card")
     }
 
@@ -636,6 +1017,8 @@ impl ComputersView {
             Sheet::Lead { .. } => "handover",
             Sheet::Remove { .. } => "remove",
             Sheet::RemoveLast { .. } => "remove-last",
+            Sheet::RemoveKuvo { .. } => "remove-kuvo",
+            Sheet::UnlinkAway { .. } => "unlink-away",
         })
     }
 
@@ -666,6 +1049,37 @@ impl ComputersView {
             *picked = wipe;
         }
         self.go(cx);
+    }
+
+    /// Picks a choice in Remove Kuvo's sheet, and ticks its box, as clicks do (tests and shots).
+    #[cfg(feature = "stand-in")]
+    pub fn pick_removal(&mut self, picked: &str, discard: bool, cx: &mut Context<Self>) {
+        if let Some(Sheet::RemoveKuvo { choice, discard: ticked, .. }) = &mut self.sheet {
+            *choice = Some(picked.to_owned());
+            *ticked = discard;
+        }
+        cx.notify();
+    }
+
+    /// Goes ahead with the sheet open, as its button does (tests and shots).
+    #[cfg(feature = "stand-in")]
+    pub fn press_sheet(&mut self, cx: &mut Context<Self>) {
+        self.go(cx);
+    }
+
+    /// Remove Kuvo's sheet as it ends: the computer stopped answering (tests and shots).
+    #[cfg(feature = "stand-in")]
+    pub fn removal_finished(&mut self, cx: &mut Context<Self>) {
+        if let Some(Sheet::RemoveKuvo { stage, .. }) = &mut self.sheet {
+            *stage = Stage::Done;
+        }
+        cx.notify();
+    }
+
+    /// Whether the sheet's button can be pressed now (tests).
+    pub fn sheet_ready(&self) -> Option<bool> {
+        let Some(Sheet::RemoveKuvo { plan: Some(Ok(plan)), choice, discard, stage: Stage::Choosing, .. }) = &self.sheet else { return None };
+        Some(ready_to_remove(plan, choice.as_deref(), *discard))
     }
 
     /// Opens Change Main Computer as its button does (shots).

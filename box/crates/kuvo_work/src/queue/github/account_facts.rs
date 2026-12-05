@@ -514,21 +514,23 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
             };
             actions.push(confirm("signOut", "Sign Out", format!("Sign out of {name}?"), message));
         }
-        // The agent itself, from this computer, in one line (#5569); one more only where its
-        // program stays because Kuvo Code didn't install it.
+        // The agent taken out of Kuvo Code on this computer (#993): what works without Kuvo Code
+        // stays (#5626), said only where it's so: its program, where it's on the computer, and
+        // its own sign-in, where it's signed in with the one the terminal shares.
         if !added && flag("removable") {
-            let program = meta.get("program").cloned().unwrap_or_default();
-            let stays = match program["path"].as_str().is_some_and(|path| !plain(&path.into()).is_empty())
-                && program["installedByKuvo"] != true
-            {
-                true => format!(" {name} itself stays installed; Kuvo Code didn’t install it."),
-                false => String::new(),
+            let installed = meta.get("program").and_then(|program| program["path"].as_str()).is_some_and(|path| !plain(&path.into()).is_empty());
+            let signed_in = !said.is_empty() && flag("signOutShared");
+            let stays = match (installed, signed_in) {
+                (true, true) => format!(" {name} itself stays installed and signed in, for use outside Kuvo Code."),
+                (true, false) => format!(" {name} itself stays installed, for use outside Kuvo Code."),
+                (false, true) => format!(" {name} stays signed in outside Kuvo Code."),
+                (false, false) => String::new(),
             };
             actions.push(confirm(
                 "remove",
                 "Remove",
-                format!("Remove {name} from {computer}?"),
-                format!("This removes {name} from {computer} altogether.{stays}"),
+                format!("Remove {name} from Kuvo Code on {computer}?"),
+                format!("{name} leaves Accounts and the model picker on {computer}; your sessions stay, to read.{stays}"),
             ));
         }
         if added {
@@ -672,26 +674,26 @@ mod tests {
         assert_eq!(choices[3]["service"], "grok");
     }
 
-    /// Remove on a coding agent's own row (#993): asked first, in one line (#5569), and one more
-    /// only where a program Kuvo Code didn't install stays; once removed, its row is listed last,
-    /// apart, with Add.
+    /// Remove on a coding agent's own row (#993): asked first, in one line (#5569) that says its
+    /// program and its own sign-in stay (#5626); once removed, its row is listed last, apart,
+    /// with Add.
     #[test]
     fn an_agent_is_removed_asked_first_and_listed_apart_to_add_back() {
         let agent = |id: &str, name: &str, metadata: Value| json!({ "id": id, "name": name, "methods": [{"type": "oauth", "id": "browser", "label": "Sign in"}], "connections": [{"type": "agent", "label": "sam@example.com", "method": "oauth"}], "metadata": metadata });
         let said = |account: &Value| state(account, &offered(account), true, None, "lokum", false);
         let remove = |account: &Value| said(account)["actions"].as_array().unwrap().iter().find(|action| action["id"] == "remove").cloned();
-        let ours = agent("grok-cli", "Grok", json!({"agent": "grok", "installed": true, "removable": true, "signsOut": true, "signOutShared": true, "program": {"path": "~/.local/bin/grok", "installedByKuvo": true}}));
+        let ours = agent("grok-cli", "Grok", json!({"agent": "grok", "installed": true, "removable": true, "signsOut": true, "signOutShared": true, "program": {"path": "~/.local/bin/grok"}}));
         let confirm = remove(&ours).expect("Remove")["confirm"].clone();
-        assert_eq!(confirm["title"], "Remove Grok from lokum?");
+        assert_eq!(confirm["title"], "Remove Grok from Kuvo Code on lokum?");
         assert_eq!(confirm["label"], "Remove");
-        assert_eq!(confirm["message"], "This removes Grok from lokum altogether.");
-        // Installed some other way, it stays, said in one more short line; none on the computer, nothing said.
-        let theirs = agent("claude-code", "Claude Code", json!({"agent": "claude", "installed": true, "removable": true, "program": {"path": "/opt/homebrew/bin/claude"}}));
-        let confirm = remove(&theirs).expect("Remove")["confirm"].clone();
-        assert_eq!(confirm["title"], "Remove Claude Code from lokum?");
-        assert_eq!(confirm["message"], "This removes Claude Code from lokum altogether. Claude Code itself stays installed; Kuvo Code didn’t install it.");
-        let none = agent("cursor-cli", "Cursor", json!({"agent": "cursor", "installed": true, "removable": true}));
-        assert_eq!(remove(&none).expect("Remove")["confirm"]["message"], "This removes Cursor from lokum altogether.");
+        assert_eq!(confirm["message"], "Grok leaves Accounts and the model picker on lokum; your sessions stay, to read. Grok itself stays installed and signed in, for use outside Kuvo Code.");
+        // Its sign-in isn't the terminal's (Antigravity's is in Kuvo Code's folder): only its
+        // program is said to stay.
+        let kept = agent("antigravity", "Antigravity", json!({"agent": "antigravity", "installed": true, "removable": true, "signsOut": true, "program": {"path": "~/.local/bin/agy"}}));
+        assert_eq!(remove(&kept).expect("Remove")["confirm"]["message"], "Antigravity leaves Accounts and the model picker on lokum; your sessions stay, to read. Antigravity itself stays installed, for use outside Kuvo Code.");
+        // None on the computer (Cursor's comes with Kuvo Code): nothing said to stay.
+        let none = agent("cursor", "Cursor", json!({"agent": "cursor", "installed": true, "removable": true}));
+        assert_eq!(remove(&none).expect("Remove")["confirm"]["message"], "Cursor leaves Accounts and the model picker on lokum; your sessions stay, to read.");
         // Not one you added (that's Remove Account), nor where the box doesn't say it can.
         let added = agent("claude-code@w0rk", "Claude Code · Work", json!({"agent": "claude", "installed": true, "removable": true, "accountID": "w0rk"}));
         assert_eq!(remove(&added).unwrap()["label"], "Remove Account");
