@@ -2,7 +2,7 @@
 //! another setup. A running resident keeps lock files and empty lists in these
 //! folders, so only kept numbers, items, labels and pending exchanges count.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, fs, io, time::SystemTime};
 
 use serde_json::Value;
 
@@ -44,24 +44,102 @@ fn numbers_in_use(files: &Files) -> Result<bool, Error> {
         || ["leases", "used", "given", "granted"].into_iter().any(filled))
 }
 
+/// Format 1 keeps an owner's rows in `<owner>.json` under `items`. Format 2 keeps
+/// only a header there (no `items`) and each row in `<owner>~<hex id>.json`. An
+/// item file counts only beside a format 2 header: under a format 1 one the old
+/// document is still authoritative (a conversion was interrupted), and one with
+/// no header at all belongs to no queue (it's set aside on the next edit).
+///
+/// The running box may write the folder meanwhile (converting it to format 2, or
+/// handing an item from one owner to another), and this check doesn't hold its
+/// lock: "no work" is answered only if no file changed during the scan.
 fn kept_items(files: &Files) -> Result<bool, Error> {
+    // (A change journaled but not yet written to the item files is kept work too.)
+    if files.read::<Value>(&format!("{QUEUE}/copy-transition.json"))?.is_some() {
+        return Ok(true);
+    }
     let folder = format!("{QUEUE}/queues");
-    for name in files.names(&folder)? {
-        if !name.ends_with(".json") {
+    let before = queue_stamp(files, &folder)?;
+    if kept_in(files, &folder)? {
+        return Ok(true);
+    }
+    if queue_stamp(files, &folder)? != before {
+        return Err(Error::Invalid("Work Queue store"));
+    }
+    Ok(false)
+}
+
+/// Each file's name and identity: a replaced or rewritten file has a new one.
+fn queue_stamp(files: &Files, folder: &str) -> Result<Vec<(String, u64, u64, Option<SystemTime>)>, Error> {
+    let mut stamp = Vec::new();
+    for name in files.names(folder)? {
+        let path = files.path(&format!("{folder}/{name}"));
+        match fs::symlink_metadata(&path) {
+            Ok(meta) => stamp.push((name, meta.len(), file_id(&meta), meta.modified().ok())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => stamp.push((name, 0, 0, None)),
+            Err(source) => return Err(Error::File { action: "reading", path, source }),
+        }
+    }
+    stamp.sort();
+    Ok(stamp)
+}
+
+#[cfg(unix)]
+fn file_id(meta: &fs::Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::ino(meta)
+}
+
+#[cfg(not(unix))]
+fn file_id(_: &fs::Metadata) -> u64 {
+    0
+}
+
+fn kept_in(files: &Files, folder: &str) -> Result<bool, Error> {
+    let mut headers = HashSet::new();
+    let mut item_files = Vec::new();
+    for name in files.names(folder)? {
+        let Some(stem) = name.strip_suffix(".json") else {
+            continue;
+        };
+        if let Some((owner, _)) = stem.split_once('~') {
+            item_files.push((owner.to_owned(), name.clone()));
             continue;
         }
         let Some(queue) = files.read::<Value>(&format!("{folder}/{name}"))? else {
             continue;
         };
-        let items = queue["items"]
-            .as_array()
-            .ok_or(Error::Invalid("Work Queue store"))?;
-        if items.iter().any(|item| item["id"].is_string()) {
+        if legacy_version(&queue) {
+            if holds_items(&queue)? {
+                return Ok(true);
+            }
+        } else if queue["formatVersion"] == 2 && queue.get("items").is_none() {
+            headers.insert(stem.to_owned());
+        } else {
+            return Err(Error::Invalid("Work Queue store"));
+        }
+    }
+    for (owner, name) in item_files {
+        if !headers.contains(&owner) {
+            continue;
+        }
+        if let Some(item) = files.read::<Value>(&format!("{folder}/{name}"))?
+            && holds_items(&item)?
+        {
             return Ok(true);
         }
-        if !items.is_empty() {
-            return Err(Error::Invalid("Work Queue item"));
-        }
+    }
+    Ok(false)
+}
+
+fn holds_items(queue: &Value) -> Result<bool, Error> {
+    let items = queue["items"]
+        .as_array()
+        .ok_or(Error::Invalid("Work Queue store"))?;
+    if items.iter().any(|item| item["id"].is_string()) {
+        return Ok(true);
+    }
+    if !items.is_empty() {
+        return Err(Error::Invalid("Work Queue item"));
     }
     Ok(false)
 }
@@ -174,4 +252,110 @@ fn background_work(files: &Files) -> Result<bool, Error> {
             })
         })
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const QUEUES: &str = "run/work-queue/queues";
+
+    fn home() -> (tempfile::TempDir, Files) {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::new(dir.path().to_path_buf());
+        std::fs::create_dir_all(files.path(QUEUES)).unwrap();
+        (dir, files)
+    }
+
+    fn put(files: &Files, name: &str, value: Value) {
+        std::fs::write(files.path(&format!("{QUEUES}/{name}")), value.to_string()).unwrap();
+    }
+
+    /// Saved as the box saves it: a header without rows, then one file per row.
+    fn header(files: &Files, owner: &str) {
+        put(files, &format!("{owner}.json"), json!({"formatVersion": 2, "owner": owner}));
+    }
+
+    fn item_file(files: &Files, owner: &str, id: &str) {
+        put(
+            files,
+            &format!("{owner}~{}.json", hex::encode(id)),
+            json!({"formatVersion": 1, "owner": owner,
+                   "items": [{"id": id, "owner": owner, "title": "Kept", "status": "todo"}]}),
+        );
+    }
+
+    #[test]
+    fn a_per_item_queue_with_only_empty_owners_keeps_no_work() {
+        let (_dir, files) = home();
+        header(&files, "usr_you");
+        header(&files, "ses_emptied");
+        assert!(!has_queue_or_session_work(&files, 0).unwrap());
+    }
+
+    #[test]
+    fn a_per_item_queue_with_an_item_keeps_work() {
+        let (_dir, files) = home();
+        header(&files, "ses_emptied");
+        header(&files, "usr_you");
+        item_file(&files, "usr_you", "wqi_aaaaaaaaaaaaaaaaaaaa");
+        assert!(has_queue_or_session_work(&files, 0).unwrap());
+    }
+
+    #[test]
+    fn an_ownerless_leftover_item_file_is_not_kept_work() {
+        let (_dir, files) = home();
+        header(&files, "usr_you");
+        // (Its owner's header is gone: the item lives on in the queue it was handed to.)
+        item_file(&files, "ses_gone", "wqi_bbbbbbbbbbbbbbbbbbbb");
+        assert!(!has_queue_or_session_work(&files, 0).unwrap());
+    }
+
+    #[test]
+    fn whole_file_queues_are_still_read() {
+        let (_dir, files) = home();
+        put(&files, "usr_you.json", json!({"formatVersion": 1, "owner": "usr_you", "items": []}));
+        put(&files, "ses_old.json", json!({"owner": "ses_old", "items": []}));
+        assert!(!has_queue_or_session_work(&files, 0).unwrap());
+
+        put(
+            &files,
+            "ses_old.json",
+            json!({"owner": "ses_old", "items": [{"id": "wqi_cccccccccccccccccccc", "title": "Kept"}]}),
+        );
+        assert!(has_queue_or_session_work(&files, 0).unwrap());
+    }
+
+    #[test]
+    fn rows_staged_under_a_whole_file_owner_are_not_read_twice_or_instead() {
+        let (_dir, files) = home();
+        // (An interrupted conversion: the old document is still the queue.)
+        put(&files, "usr_you.json", json!({"formatVersion": 1, "owner": "usr_you", "items": []}));
+        item_file(&files, "usr_you", "wqi_dddddddddddddddddddd");
+        assert!(!has_queue_or_session_work(&files, 0).unwrap());
+    }
+
+    #[test]
+    fn a_change_journaled_but_not_yet_written_is_kept_work() {
+        let (_dir, files) = home();
+        header(&files, "usr_you");
+        std::fs::write(
+            files.path("run/work-queue/copy-transition.json"),
+            json!({"OwnItems": {"patches": {"usr_you": {"put": [{"id": "wqi_eeeeeeeeeeeeeeeeeeee", "title": "Kept"}], "remove": []}}}}).to_string(),
+        )
+        .unwrap();
+        assert!(has_queue_or_session_work(&files, 0).unwrap());
+    }
+
+    #[test]
+    fn an_unreadable_owner_still_refuses_to_answer() {
+        let (_dir, files) = home();
+        put(&files, "usr_you.json", json!({"formatVersion": 2, "owner": "usr_you", "items": []}));
+        assert!(has_queue_or_session_work(&files, 0).is_err());
+        put(&files, "usr_you.json", json!({"formatVersion": 3, "owner": "usr_you"}));
+        assert!(has_queue_or_session_work(&files, 0).is_err());
+        put(&files, "usr_you.json", json!({"formatVersion": 1, "owner": "usr_you"}));
+        assert!(has_queue_or_session_work(&files, 0).is_err());
+    }
 }
