@@ -136,6 +136,18 @@ fn a_list_taken_line_by_line_ends_as_the_box_says() {
     let same: Line = serde_json::from_value(serde_json::json!({ "archivedGroups": [], "at": "3", "sessions": {}, "projects": case["expect"]["projects"] })).unwrap();
     assert!(!listing.take(same));
     assert_eq!(listing.at(), Some("3"));
+
+    // A row said again as it is, and one already gone said gone: nothing changed either.
+    let again: Line = serde_json::from_value(serde_json::json!({ "archivedGroups": [], "at": "4", "sessions": { changed.clone(): listing.sessions()[&changed] }, "gone": [gone.clone()], "projects": case["expect"]["projects"] })).unwrap();
+    assert!(!listing.take(again));
+    // A whole line as the list is: nothing; with one more: changed.
+    let mut all = serde_json::to_value(listing.sessions()).unwrap();
+    let whole: Line = serde_json::from_value(serde_json::json!({ "archivedGroups": [], "at": "5", "full": true, "sessions": all, "projects": case["expect"]["projects"] })).unwrap();
+    assert!(!listing.take(whole));
+    all[&gone] = serde_json::to_value(&sessions[&gone]).unwrap();
+    let whole: Line = serde_json::from_value(serde_json::json!({ "archivedGroups": [], "at": "6", "full": true, "sessions": all, "projects": case["expect"]["projects"] })).unwrap();
+    assert!(listing.take(whole));
+    assert!(listing.sessions().contains_key(&gone));
 }
 
 #[test]

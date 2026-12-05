@@ -16,7 +16,8 @@ pub(super) async fn follow(mut sessions: LocalSessions, computer: String) {
     let mut paths = BTreeSet::new();
     let mut roots = BTreeSet::new();
     loop {
-        let folders = sessions.pull_folders();
+        let listed = sessions.pull_folders();
+        let folders = &listed.folders;
         let distinct: BTreeSet<_> = folders.values().cloned().collect();
         let repositories: BTreeMap<_, _> = stream::iter(distinct)
             .map(|folder| async move {
@@ -94,11 +95,12 @@ pub(super) async fn follow(mut sessions: LocalSessions, computer: String) {
                     }
                 } => {
                     if changed.is_none() { ownership = None; }
-                    if sessions.pull_folders() != folders { break; }
+                    if sessions.pull_folders_changed(&listed) { break; }
                 },
                 changed = sessions.changed_beyond_moments() => {
                     if !changed { return; }
-                    if sessions.pull_folders() != folders { break; }
+                    // (From the rows changed since they were read, #5346.)
+                    if sessions.pull_folders_changed(&listed) { break; }
                 }
             }
         }

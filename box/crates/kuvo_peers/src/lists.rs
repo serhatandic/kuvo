@@ -138,7 +138,8 @@ pub struct BotActivity {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Lists {
-    pub sessions: Vec<Session>,
+    /// (In the order of their ids, each shared with the lists told before while it's the same.)
+    pub sessions: Vec<std::sync::Arc<Session>>,
     pub projects: Vec<Project>,
     pub waiting: Vec<Waiting>,
     pub queues: Vec<Queued>,
@@ -194,8 +195,9 @@ impl LocalSession {
 pub struct LocalList {
     pub epoch: String,
     pub seq: u64,
-    /// (Each row shared: a list followed again copies only the rows that changed.)
-    pub sessions: BTreeMap<String, std::sync::Arc<LocalSession>>,
+    /// (Each row shared, and the rows in runs shared: a list followed again copies only the runs
+    /// of rows that changed, #5346.)
+    pub sessions: kuvo_engine::Rows<String, std::sync::Arc<LocalSession>>,
     pub projects: BTreeMap<String, ProjectFacts>,
     #[serde(default)]
     pub gone: BTreeMap<String, serde_json::Value>,
@@ -437,28 +439,57 @@ impl Local {
             .is_some_and(|row| row.facts.away != Some(true))
     }
 
+    /// What this computer tells your others of its lists.
     pub fn publication(&self) -> Option<Lists> {
+        self.publication_after(None)
+    }
+
+    /// As `publication`, from `before` (a `Local` and what it told): only the rows changed since
+    /// are made again, the rest shared with it (#5346).
+    pub fn publication_after(&self, before: Option<(&Local, &Lists)>) -> Option<Lists> {
         let list = self.list.as_ref()?;
-        let sessions: Vec<_> = list
-            .sessions
-            .iter()
-            .filter(|(_, row)| row.facts.away != Some(true))
-            .map(|(id, row)| {
-                let actions = if self.ownership.frozen.contains(id) {
-                    vec![]
-                } else if matches!(row.facts.kind, Kind::Subagent | Kind::Hidden | Kind::Seat) {
-                    vec![SessionAction::Open]
-                } else {
-                    vec![SessionAction::Open, SessionAction::Manage]
-                };
-                Session {
-                    id: id.clone(),
-                    facts: row.facts.clone(),
-                    actions,
-                    has_run: row.has_run.then_some(true),
-                }
+        let session = |id: &String, row: &LocalSession| {
+            let actions = if self.ownership.frozen.contains(id) {
+                vec![]
+            } else if matches!(row.facts.kind, Kind::Subagent | Kind::Hidden | Kind::Seat) {
+                vec![SessionAction::Open]
+            } else {
+                vec![SessionAction::Open, SessionAction::Manage]
+            };
+            std::sync::Arc::new(Session {
+                id: id.clone(),
+                facts: row.facts.clone(),
+                actions,
+                has_run: row.has_run.then_some(true),
             })
-            .collect();
+        };
+        let told = |id: &String, row: &std::sync::Arc<LocalSession>| {
+            (row.facts.away != Some(true)).then(|| session(id, row))
+        };
+        let earlier = before.and_then(|(local, lists)| {
+            let previous = local.list.as_ref()?;
+            // (Told in the order of their ids, as they're made here.)
+            lists.sessions.is_sorted_by(|a, b| a.id < b.id).then_some((previous, &local.ownership.frozen, lists))
+        });
+        let sessions: Vec<_> = match earlier {
+            Some((previous, frozen, lists)) => {
+                let (changed, gone) = list.sessions.changed_since(&previous.sessions, std::sync::Arc::ptr_eq);
+                let mut touched: BTreeSet<&String> = changed.into_iter().map(|(id, _)| id).chain(gone).collect();
+                touched.extend(frozen.symmetric_difference(&self.ownership.frozen));
+                let mut sessions = Vec::with_capacity(lists.sessions.len() + touched.len());
+                let mut kept = lists.sessions.iter().peekable();
+                for id in touched {
+                    while let Some(row) = kept.next_if(|row| row.id < *id) {
+                        sessions.push(std::sync::Arc::clone(row));
+                    }
+                    kept.next_if(|row| row.id == *id);
+                    sessions.extend(list.sessions.get(id.as_str()).and_then(|row| told(id, row)));
+                }
+                sessions.extend(kept.cloned());
+                sessions
+            }
+            None => list.sessions.iter().filter_map(|(id, row)| told(id, row)).collect(),
+        };
         let asks: BTreeMap<_, _> = list
             .needs_you
             .iter()
@@ -587,6 +618,63 @@ fn default_ask() -> Ask {
         kind: GetKuvoSessionsListStatus200NeedsYouItemAsksKind::Other,
         summary: "waits on you".into(),
     }
+}
+
+/// A line of the merged list (`kuvo/setup/sessions/list/events`).
+pub type SidebarLine = routes::get_kuvo_setup_sessions_list_events::Status200;
+
+/// The merged list's line after `before`: the sessions changed since (`gone`: those that left),
+/// every other field whole; none when nothing changed. What a follower that asked for only what
+/// changed (`changes=rows`) is told when the list was made whole again (`merged::MergedList`).
+fn sidebar_changes(before: &SidebarLine, next: &SidebarLine) -> Option<SidebarLine> {
+    let SidebarLine {
+        pending_computers,
+        at,
+        full: _,
+        sessions,
+        gone: _,
+        projects,
+        project_order,
+        start_project,
+        archived_groups,
+        needs_you,
+        pending,
+        pull_reasons,
+        unread_sessions,
+    } = next;
+    let changed: BTreeMap<String, Facts> = sessions
+        .iter()
+        .filter(|(id, facts)| before.sessions.get(*id) != Some(*facts))
+        .map(|(id, facts)| (id.clone(), facts.clone()))
+        .collect();
+    let gone: Vec<String> = before.sessions.keys().filter(|id| !sessions.contains_key(*id)).cloned().collect();
+    let same = changed.is_empty()
+        && gone.is_empty()
+        && *pending_computers == before.pending_computers
+        && *at == before.at
+        && *projects == before.projects
+        && *project_order == before.project_order
+        && *start_project == before.start_project
+        && *archived_groups == before.archived_groups
+        && *needs_you == before.needs_you
+        && *pending == before.pending
+        && *pull_reasons == before.pull_reasons
+        && *unread_sessions == before.unread_sessions;
+    (!same).then(|| SidebarLine {
+        pending_computers: pending_computers.clone(),
+        at: at.clone(),
+        full: None,
+        sessions: changed,
+        gone: (!gone.is_empty()).then_some(gone),
+        projects: projects.clone(),
+        project_order: project_order.clone(),
+        start_project: start_project.clone(),
+        archived_groups: archived_groups.clone(),
+        needs_you: needs_you.clone(),
+        pending: pending.clone(),
+        pull_reasons: pull_reasons.clone(),
+        unread_sessions: unread_sessions.clone(),
+    })
 }
 
 #[derive(Clone)]
@@ -896,6 +984,13 @@ impl View {
         &self,
         now: Millis,
     ) -> Option<routes::get_kuvo_setup_sessions_list_events::Status200> {
+        self.sidebar_made(now).map(|made| made.line)
+    }
+
+    /// The merged list (`sidebar`), with what your other computers add to it beside this one's
+    /// rows, and this one's archived groups: what a follower keeps to apply a change of this
+    /// computer's rows alone (`merged::MergedList`).
+    fn sidebar_made(&self, now: Millis) -> Option<merged::Made> {
         let pending_computers = self.pending_lists();
         let local = self.roster.local();
         let local_list = self.local.list.as_ref();
@@ -924,6 +1019,8 @@ impl View {
             .map(|_| ordered_projects(&projects))
             .unwrap_or_default();
         let mut archived_groups = archived(&sessions, &projects);
+        let local_archived = archived_groups.clone();
+        let mut peers = merged::PeerParts::default();
         let mut needs: BTreeMap<_, _> = local_list
             .map(|list| {
                 list.needs_you.clone().unwrap_or_else(|| {
@@ -949,6 +1046,7 @@ impl View {
         for (lists, origin) in self.list_origins(now) {
             if let Some(reason) = &lists.pull_reason {
                 pull_reasons.insert(origin.computer.id.clone(), reason.clone());
+                peers.pull_reasons.insert(origin.computer.id.clone(), reason.clone());
             }
             let project_key = |folder: &str| format!("{}:{folder}", origin.computer.id);
             let mut remote = BTreeMap::new();
@@ -978,13 +1076,12 @@ impl View {
                     .get(&row.session)
                     .is_some_and(|facts| matches!(facts.kind, Kind::Chat | Kind::Project))
                 {
-                    needs.insert(
-                        row.session.clone(),
-                        NeedsYou {
-                            session: row.session.clone(),
-                            asks: row.asks.clone(),
-                        },
-                    );
+                    let need = NeedsYou {
+                        session: row.session.clone(),
+                        asks: row.asks.clone(),
+                    };
+                    peers.needs.push(need.clone());
+                    needs.insert(row.session.clone(), need);
                 }
             }
             let names = lists
@@ -1001,7 +1098,10 @@ impl View {
                 })
                 .collect();
             let remote_projects = peer_projects(&remote, names, &origin);
-            archived_groups.extend(archived(&remote, &remote_projects));
+            let remote_archived = archived(&remote, &remote_projects);
+            peers.archived.extend(remote_archived.iter().cloned());
+            archived_groups.extend(remote_archived);
+            peers.projects.extend(remote_projects.iter().map(|(key, facts)| (key.clone(), facts.clone())));
             projects.extend(remote_projects);
         }
         let mut needs_you: Vec<_> = needs.into_values().collect();
@@ -1023,7 +1123,7 @@ impl View {
             |id| sessions.get(id).map(unread_row),
             |id| sessions.get(id).is_some_and(|facts| facts.on.is_some() || !excluded.contains(id)),
         );
-        Some(routes::get_kuvo_setup_sessions_list_events::Status200 {
+        let line = routes::get_kuvo_setup_sessions_list_events::Status200 {
             unread_sessions: Some(unread.into_iter().map(|target| GetKuvoSessionsListStatus200UnreadSessionsItem {
                 session: target.session, root: target.root, project: target.project, unread: target.unread.into(),
             }).collect()),
@@ -1049,7 +1149,8 @@ impl View {
                 .filter(|pending| !pending.is_empty()),
             pending_computers: Some(pending_computers),
             pull_reasons: (!pull_reasons.is_empty()).then_some(pull_reasons),
-        })
+        };
+        Some(merged::Made { line, peers, local_archived })
     }
 
     pub fn waiting_counts(
@@ -1057,6 +1158,18 @@ impl View {
         now: Millis,
     ) -> Option<routes::get_kuvo_setup_waiting_counts::Status200> {
         let listing = self.sidebar(now)?;
+        let asked = listing.sessions.iter().filter(|(_, facts)| facts.asked.is_some()).map(|(id, _)| id.as_str()).collect();
+        Some(self.waiting_counts_of(&listing, &asked, now))
+    }
+
+    /// What waits on you (`waiting_counts`), from the merged list as it is (`listing`), and those
+    /// of its sessions that ask (`asked`): only they can wait.
+    pub(crate) fn waiting_counts_of(
+        &self,
+        listing: &SidebarLine,
+        asked: &BTreeSet<&str>,
+        now: Millis,
+    ) -> routes::get_kuvo_setup_waiting_counts::Status200 {
         // Each bot asking, with its own conversation.
         let mut bots = BTreeMap::new();
         if let Some(local) = &self.local.bots {
@@ -1084,9 +1197,9 @@ impl View {
                     .map(|(id, bot)| (id.clone(), &bot.session)),
             );
         }
-        let (asking, waiting): (BTreeSet<_>, Vec<_>) = listing
-            .sessions
+        let (asking, waiting): (BTreeSet<_>, Vec<_>) = asked
             .iter()
+            .filter_map(|id| listing.sessions.get_key_value(*id))
             .filter(|(_, facts)| waits(facts))
             .unzip();
         let counted: BTreeSet<_> = waiting
@@ -1123,8 +1236,9 @@ impl View {
             .count();
         let mut pending: BTreeMap<_, _> = listing
             .pending_computers
-            .into_iter()
+            .iter()
             .flatten()
+            .cloned()
             .chain(self.pending(BOT_FEATURE, |key| {
                 self.lists
                     .get(key)
@@ -1143,13 +1257,13 @@ impl View {
         // (Sessions counts chats and projects; a bot's own conversation asking is the bot's, under
         // Bots, and the dock counts each once.)
         let sessions = waiting.iter().filter(|facts| needs_you(facts)).count();
-        Some(routes::get_kuvo_setup_waiting_counts::Status200 {
+        routes::get_kuvo_setup_waiting_counts::Status200 {
             sessions: sessions.into(),
             bots: bots.len().into(),
             queue: queue.into(),
             dock: Some(dock.into()),
             pending_computers: Some(pending),
-        })
+        }
     }
 }
 
@@ -1372,6 +1486,9 @@ fn peer_projects(
         .collect()
 }
 
+mod merged;
+pub use merged::{MergedList, Next};
+
 #[cfg(test)]
 mod tests {
     use super::LocalSession;
@@ -1389,5 +1506,183 @@ mod tests {
         assert!(!row(serde_json::json!({ "turn": false })).turn_runs());
         assert!(row(serde_json::json!({ "turn": true })).turn_runs());
         assert!(row(serde_json::json!({})).turn_runs());
+    }
+
+    /// What this computer tells your others of its lists, made from what it told before, is what
+    /// it tells made whole: whatever changed (a title, one away or back, one moving, one gone or
+    /// come, a subagent's actions), and only the rows changed are made again (#5346).
+    #[test]
+    fn lists_told_from_the_ones_before_are_the_lists_made_whole() {
+        use super::{Local, LocalList};
+        use std::sync::Arc;
+        let chat = |title: &str, more: serde_json::Value| {
+            let mut facts = serde_json::json!({ "kind": "chat", "directory": "/work", "created": 1, "updated": 2, "title": title });
+            facts.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            Arc::new(serde_json::from_value::<LocalSession>(serde_json::json!({ "facts": facts, "hasRun": true })).unwrap())
+        };
+        let mut list = LocalList { epoch: "fixture".into(), seq: 1, needs_you: Some(vec![]), ..LocalList::default() };
+        for n in 0..300 {
+            list.sessions.insert(format!("ses_{n:04}"), chat(&format!("Conversation {n}"), serde_json::json!({})));
+        }
+        list.sessions.insert("ses_away".into(), chat("Away", serde_json::json!({ "away": true })));
+        let mut before = Local { list: Some(list), ..Local::default() };
+        let mut told = before.publication().unwrap();
+        let changes: [&dyn Fn(&mut Local); 6] = [
+            &|local| { local.list.as_mut().unwrap().sessions.insert("ses_0007".into(), chat("Renamed", serde_json::json!({}))); },
+            &|local| { local.list.as_mut().unwrap().sessions.insert("ses_0008".into(), chat("Gone away", serde_json::json!({ "away": true }))); },
+            &|local| { local.list.as_mut().unwrap().sessions.insert("ses_away".into(), chat("Back", serde_json::json!({}))); },
+            &|local| { local.ownership.frozen.insert("ses_0009".into()); },
+            &|local| {
+                let sessions = &mut local.list.as_mut().unwrap().sessions;
+                sessions.remove("ses_0010");
+                sessions.insert("ses_0300".into(), chat("Come", serde_json::json!({})));
+                sessions.insert("ses_0011".into(), chat("Helping", serde_json::json!({ "kind": "subagent", "parent": "ses_0001" })));
+            },
+            &|local| { local.ownership.frozen.remove("ses_0009"); },
+        ];
+        for change in changes {
+            let mut after = before.clone();
+            change(&mut after);
+            let made = after.publication_after(Some((&before, &told))).unwrap();
+            assert_eq!(made, after.publication().unwrap());
+            let again = made.sessions.iter().filter(|row| !told.sessions.iter().any(|was| Arc::ptr_eq(was, row))).count();
+            assert!(again <= 3, "{again} rows made again");
+            (before, told) = (after, made);
+        }
+    }
+}
+
+/// `LocalList::follow` on this computer's real list, in a scratch home, its conversations from a
+/// stand-in for the coding agents' store: a list followed from the one before it is the list read
+/// whole, and shares every row that didn't change with the one before.
+#[cfg(test)]
+mod follow_tests {
+    use std::{
+        collections::BTreeMap,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    use kuvo_engine::{AgentSessionRead, AgentSessionRow, AgentSessionSource, Engine, LocalSessions, SessionCatalog};
+    use serde_json::{Map, Value, json};
+
+    use super::LocalList;
+
+    /// The coding agents' conversations, by id.
+    #[derive(Default)]
+    struct Stand(Mutex<BTreeMap<String, Map<String, Value>>>);
+
+    impl Stand {
+        fn write(&self, id: &str, title: &str) {
+            let header = json!({
+                "id": id, "title": title, "location": {"directory": "/scratch/chat"},
+                "time": {"created": 1_700_000_000_000u64},
+            });
+            self.0.lock().unwrap().insert(id.to_owned(), header.as_object().unwrap().clone());
+        }
+
+        fn remove(&self, id: &str) {
+            self.0.lock().unwrap().remove(id);
+        }
+    }
+
+    impl AgentSessionSource for Stand {
+        fn inventory(&self) -> AgentSessionRead<'_> {
+            Box::pin(async move {
+                Ok(self.0.lock().unwrap().values().map(|header| AgentSessionRow { header: header.clone(), running: false }).collect())
+            })
+        }
+    }
+
+    /// The list once it says what `holds` asks of it.
+    async fn until(list: &mut LocalSessions, holds: impl Fn(&SessionCatalog) -> bool) -> SessionCatalog {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let catalog = list.catalog();
+                if catalog.is_listed() && catalog.pending().is_empty() && holds(&catalog) {
+                    return catalog;
+                }
+                assert!(list.changed().await, "the list stopped");
+            }
+        })
+        .await
+        .expect("the list said it")
+    }
+
+    /// Everything a list says, to compare.
+    fn said(list: &LocalList) -> String {
+        format!("{list:?}")
+    }
+
+    /// The rows of `list` that are another row than `before`'s (or that `before` hasn't).
+    fn made_again(before: &LocalList, list: &LocalList) -> Vec<String> {
+        list.sessions
+            .iter()
+            .filter(|(id, row)| before.sessions.get(id.as_str()).is_none_or(|was| !Arc::ptr_eq(was, row)))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_list_followed_again_is_the_list_read_whole_and_shares_the_rows_that_did_not_change() {
+        let home = tempfile::tempdir().unwrap();
+        let stand = Arc::new(Stand::default());
+        for n in 0..200 {
+            stand.write(&format!("ses_{n:04}"), &format!("Conversation {n}"));
+        }
+        let engine = Engine::new(home.path().to_owned(), Default::default())
+            .unwrap()
+            .with_agent_sessions(stand.clone());
+        let mut list = engine.register(&mut kuvo_server::Registry::new());
+        let whole = |catalog: &SessionCatalog| LocalList::follow(None, catalog).expect("the list is read");
+
+        let first = until(&mut list, |catalog| catalog.rows().count() == 200).await;
+        let followed = whole(&first);
+        assert_eq!(followed.sessions.len(), 200);
+        assert_eq!(followed.seq, first.revision().unwrap().seq);
+        // (Nothing changed since: the same list, every row shared.)
+        let again = LocalList::follow(Some(&followed), &first).unwrap();
+        assert_eq!(said(&again), said(&followed));
+        assert!(made_again(&followed, &again).is_empty());
+
+        // A title written again: that row alone is read again.
+        stand.write("ses_0007", "Conversation 7, renamed");
+        list.request_read_refresh();
+        let renamed = until(&mut list, |catalog| catalog.title("ses_0007") == Some("Conversation 7, renamed")).await;
+        let next = LocalList::follow(Some(&followed), &renamed).unwrap();
+        assert_eq!(said(&next), said(&whole(&renamed)));
+        assert_eq!(made_again(&followed, &next), ["ses_0007"]);
+        assert_eq!(next.sessions["ses_0007"].facts.title.as_deref(), Some("Conversation 7, renamed"));
+        // (The list it was followed from is as it was.)
+        assert_eq!(followed.sessions["ses_0007"].facts.title.as_deref(), Some("Conversation 7"));
+
+        // One gone and one come: the one gone is said gone, and only the one come is new.
+        stand.remove("ses_0003");
+        stand.write("ses_0500", "Conversation 500");
+        list.request_read_refresh();
+        let moved = until(&mut list, |catalog| catalog.row("ses_0500").is_some() && catalog.row("ses_0003").is_none()).await;
+        let after = LocalList::follow(Some(&next), &moved).unwrap();
+        assert_eq!(said(&after), said(&whole(&moved)));
+        assert_eq!(made_again(&next, &after), ["ses_0500"]);
+        assert!(!after.sessions.contains_key("ses_0003"));
+        assert!(after.gone.contains_key("ses_0003"));
+        // Back again: no longer gone.
+        stand.write("ses_0003", "Conversation 3");
+        list.request_read_refresh();
+        let back = until(&mut list, |catalog| catalog.row("ses_0003").is_some()).await;
+        let returned = LocalList::follow(Some(&after), &back).unwrap();
+        assert_eq!(said(&returned), said(&whole(&back)));
+        assert!(!returned.gone.contains_key("ses_0003"));
+
+        // A list from another run of it (another epoch), or one ahead of it, is read whole: none of
+        // its rows is taken as this list's.
+        for stranger in [
+            LocalList { epoch: "another run".into(), ..returned.clone() },
+            LocalList { seq: returned.seq + 1, ..returned.clone() },
+        ] {
+            let read = LocalList::follow(Some(&stranger), &back).unwrap();
+            assert_eq!(said(&read), said(&whole(&back)));
+            assert_eq!(made_again(&stranger, &read).len(), read.sessions.len());
+        }
     }
 }

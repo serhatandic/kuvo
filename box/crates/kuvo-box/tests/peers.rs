@@ -212,6 +212,39 @@ async fn request(
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 
+/// The merged list followed with only the rows changed (`changes=rows`), put together line by
+/// line as an app does, until it's the list as it is whole now (read anew after each line, so
+/// it's never behind the line): a row told wrong, or not told, never comes right, and the
+/// scenario runs out of time.
+async fn put_together(record: &Value, changes: &mut BufReader<TcpStream>, list: &mut Value) {
+    let besides = |list: &Value| {
+        let mut list = list.clone();
+        for field in ["full", "gone"] {
+            list.as_object_mut().unwrap().remove(field);
+        }
+        list
+    };
+    loop {
+        let (status, mut whole) = request_start(record, "GET", "kuvo/setup/sessions/list/events", None, false).await;
+        assert_eq!(status, 200);
+        if besides(list) == besides(&next_line(&mut whole).await) {
+            return;
+        }
+        let line = next_line(changes).await;
+        if line["full"] == true {
+            *list = line;
+            continue;
+        }
+        let mut sessions = list["sessions"].as_object().cloned().unwrap_or_default();
+        sessions.extend(line["sessions"].as_object().cloned().unwrap_or_default());
+        for id in line["gone"].as_array().into_iter().flatten() {
+            sessions.remove(id.as_str().unwrap());
+        }
+        *list = line;
+        list["sessions"] = Value::Object(sessions);
+    }
+}
+
 async fn next_line(reader: &mut BufReader<TcpStream>) -> Value {
     let mut line = String::new();
     assert_ne!(
@@ -848,6 +881,11 @@ async fn another_computers_session_is_in_the_first_state_after_restart_and_stays
         let (status, mut states) = request_start(&a_record, "GET", "kuvo/setup/sessions/list/events", None, false).await;
         assert_eq!(status, 200);
         assert_eq!(next_line(&mut states).await["pendingComputers"], pending);
+        // (And as an app follows it: only the rows changed, put together.)
+        let (status, mut changes) = request_start(&a_record, "GET", "kuvo/setup/sessions/list/events?changes=rows", None, false).await;
+        assert_eq!(status, 200);
+        let mut together = next_line(&mut changes).await;
+        assert_eq!(together["full"], true);
         for (route, field) in [
             ("kuvo/setup/sessions/events", "sessions"),
             ("kuvo/setup/waiting/events", "waiting"),
@@ -867,10 +905,12 @@ async fn another_computers_session_is_in_the_first_state_after_restart_and_stays
             if state["sessions"][SESSION]["computer"]["id"] == key {
                 assert_eq!(state["needsYou"][0]["asks"]["summary"], "asks for a choice");
                 assert_eq!(state["pendingComputers"], json!([]));
+                put_together(&a_record, &mut changes, &mut together).await;
                 break;
             }
         }
         drop(states);
+        drop(changes);
         let file = format!("run/peers/{key}/lists-v1.json");
         let copy = read(&a, &file);
         assert_eq!(copy["sessions"].as_array().unwrap().len(), 2);
@@ -890,6 +930,9 @@ async fn another_computers_session_is_in_the_first_state_after_restart_and_stays
         let (status, mut states) = request_start(&record, "GET", "kuvo/setup/sessions/list/events", None, false).await;
         assert_eq!(status, 200);
         let first = next_line(&mut states).await;
+        let (status, mut changes) = request_start(&record, "GET", "kuvo/setup/sessions/list/events?changes=rows", None, false).await;
+        assert_eq!(status, 200);
+        let mut together = next_line(&mut changes).await;
         assert_eq!(first["pendingComputers"], json!([]));
         assert_eq!(first["sessions"][SESSION]["on"], json!({
             "id":key,"name":"Computer 2","away":true,"lastSeen":old,"actions":[],
@@ -918,6 +961,7 @@ async fn another_computers_session_is_in_the_first_state_after_restart_and_stays
                 assert_eq!(state["sessions"][SESSION]["on"], json!({
                     "id":key,"name":"Computer 2","away":false,"actions":["open","manage"],
                 }));
+                put_together(&record, &mut changes, &mut together).await;
                 break;
             }
         }
@@ -1636,6 +1680,24 @@ fn busy_computer(home: &Path, conversations: usize, items: usize) {
     write(home, "run/work-queue/model.json", json!({"model": 2, "at": 1_795_000_000_000u64}));
 }
 
+/// Until `pid` spends under a tenth of a second of processor time in a second (two minutes at
+/// most): what it was doing, done.
+#[cfg(unix)]
+async fn until_quiet(pid: u32) {
+    let (mut last, mut quiet) = (cpu_seconds(pid), 0);
+    for _ in 0..120 {
+        time::sleep(Duration::from_secs(1)).await;
+        let now = cpu_seconds(pid);
+        // (Three quiet seconds in a row: work done in steps can pause for one.)
+        quiet = if now - last < 0.1 { quiet + 1 } else { 0 };
+        if quiet == 3 {
+            return;
+        }
+        last = now;
+    }
+    eprintln!("{pid} was still busy after two minutes: measured as it is");
+}
+
 /// What a computer shaped like the Mini spent (`busy_computer_measured`).
 #[cfg(unix)]
 struct Spent {
@@ -1710,18 +1772,51 @@ async fn busy_computer_measured(conversations: usize) -> Spent {
     });
     peer.sender.mail(host(1), announce(at)).await.unwrap();
     peer.sender.mail(host(1), mail(json!({"ask": "library-copy"}))).await.unwrap();
-    // The app: a conversation open, and the list.
-    let (status, mut open) = request_start(&record, "GET", "kuvo/work/background/ses_fixture0001/events", None, true).await;
-    assert_eq!(status, 200);
-    next_line(&mut open).await;
-    let (status, mut list) = request_start(&record, "GET", "kuvo/sessions/list/events", None, true).await;
-    assert_eq!(status, 200);
-    next_line(&mut list).await;
-    // (Settled: the first look at everything, the first copies told.)
+    // The app: a conversation open, the list as this computer has it and as all of them have it
+    // (only the rows changed, where this computer says them so), and what waits on you. Each read
+    // as it comes, as the app reads them: a line not read holds up the next.
+    let mut followed = Vec::new();
+    for path in [
+        "kuvo/work/background/ses_fixture0001/events",
+        "kuvo/sessions/list/events",
+        "kuvo/setup/sessions/list/events?changes=rows",
+        "kuvo/setup/waiting/counts/events",
+    ] {
+        let mut stream = None;
+        for _ in 0..100 {
+            let (status, reader) = request_start(&record, "GET", path, None, true).await;
+            if status == 200 {
+                stream = Some(reader);
+                break;
+            }
+            time::sleep(Duration::from_millis(200)).await;
+        }
+        let mut stream = stream.unwrap_or_else(|| panic!("{path} answered"));
+        next_line(&mut stream).await;
+        followed.push(tokio::spawn(async move {
+            let mut line = String::new();
+            while stream.read_line(&mut line).await.is_ok_and(|read| read > 0) {
+                line.clear();
+            }
+        }));
+    }
+    // (Settled: the first look at everything, the first copies told, and what a computer does as
+    // it starts (its Work Queue's files kept anew, its usage read) done, however long that takes
+    // on a busy computer: measured from then.)
     time::sleep(Duration::from_secs(15)).await;
-    let quiet = cpu_seconds(pid);
-    time::sleep(Duration::from_secs(5)).await;
-    let quiet = cpu_seconds(pid) - quiet;
+    until_quiet(pid).await;
+    // (Second by second: what it spends quiet is the middle second's, so a moment's work of
+    // its own doesn't count as quiet.)
+    let mut seconds = Vec::new();
+    for _ in 0..5 {
+        let then = cpu_seconds(pid);
+        time::sleep(Duration::from_secs(1)).await;
+        seconds.push(cpu_seconds(pid) - then);
+    }
+    let quiet: f64 = seconds.iter().sum();
+    seconds.sort_by(f64::total_cmp);
+    let quiet_second = seconds[2];
+    eprintln!("quiet, second by second: {seconds:.2?}");
     // Five seconds of mail that changes nothing here (its list again, as it was): the peers'
     // view isn't told again, and the conversation open in the app doesn't wake for it. It
     // woke for every one (#5276).
@@ -1766,25 +1861,20 @@ async fn busy_computer_measured(conversations: usize) -> Spent {
         time::sleep(Duration::from_millis(250)).await;
     }
     // (All the work the changes made, however long it takes: quiet again.)
-    let mut last = cpu_seconds(pid);
-    loop {
-        time::sleep(Duration::from_secs(1)).await;
-        let now = cpu_seconds(pid);
-        if now - last < 0.1 {
-            break;
-        }
-        last = now;
-    }
+    until_quiet(pid).await;
     let working = cpu_seconds(pid) - working;
-    let per_change = (working - quiet / 5.0 * began.elapsed().as_secs_f64()).max(0.0) / 20.0;
+    let per_change = (working - quiet_second * began.elapsed().as_secs_f64()).max(0.0) / 20.0;
     watching.abort();
     acknowledging.abort();
+    for reading in followed {
+        reading.abort();
+    }
     let peak = peak.load(std::sync::atomic::Ordering::Relaxed);
     eprintln!(
         "{conversations} conversations: processor time {quiet:.2}s over 5s quiet, {talking:.2}s over 10s of mail, {working:.2}s for 20 changes at work ({:.1} ms a change); at most {peak} MB",
         per_change * 1000.0,
     );
-    drop((open, list, resident));
+    drop(resident);
     Spent { quiet, talking, working, per_change, peak }
 }
 

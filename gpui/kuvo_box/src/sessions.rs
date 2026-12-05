@@ -402,6 +402,13 @@ pub const SETUP_LISTS: &str = "line.setup-lists";
 pub const MERGED_SESSIONS: &str = "line.merged-sessions";
 pub const MERGED_SESSIONS_ROUTE: &str = "kuvo/setup/sessions/list/events";
 
+/// Whether the merged list can say only what changed: each line after the first has only the
+/// sessions changed since the one before, rather than every one again.
+pub const MERGED_SESSIONS_CHANGES: &str = "line.merged-sessions.changes";
+
+/// The merged list, each line after the first with only the sessions changed.
+pub const MERGED_SESSIONS_CHANGES_ROUTE: &str = "kuvo/setup/sessions/list/events?changes=rows";
+
 fn start_project<'de, D: serde::Deserializer<'de>>(decoder: D) -> std::result::Result<Option<Option<String>>, D::Error> {
     Option::<String>::deserialize(decoder).map(Some)
 }
@@ -556,7 +563,16 @@ impl Listing {
     /// `line` taken in: a whole one in place of what was, else what changed. Whether anything did.
     pub fn take(&mut self, line: Line) -> bool {
         let was_read = self.at.is_some();
-        let before = (self.sessions.clone(), self.projects.clone(), std::mem::take(&mut self.pending), std::mem::take(&mut self.needs_you));
+        // (What changed, from the line's own rows: a line of a few rows doesn't copy and compare
+        // every session the list holds, #5346.)
+        let sessions_changed = if line.full == Some(true) {
+            self.sessions != line.sessions
+        } else {
+            line.sessions.iter().any(|(id, facts)| self.sessions.get(id) != Some(facts))
+                || line.gone.iter().flatten().any(|id| self.sessions.contains_key(id))
+        };
+        let projects_changed = self.projects != line.projects;
+        let before = (std::mem::take(&mut self.pending), std::mem::take(&mut self.needs_you));
         let archived_changed = self.archived_groups != line.archived_groups;
         let start_changed = self.start_project != line.start_project;
         let order_changed = self.project_order != line.project_order;
@@ -594,7 +610,7 @@ impl Listing {
         self.projects = line.projects;
         self.needs_you = line.needs_you;
         self.pending = line.pending.unwrap_or_default();
-        unread_changed || coverage_changed || archived_changed || start_changed || order_changed || !was_read || before.0 != self.sessions || before.1 != self.projects || before.2 != self.pending || before.3 != self.needs_you
+        unread_changed || coverage_changed || archived_changed || start_changed || order_changed || !was_read || sessions_changed || projects_changed || before.0 != self.pending || before.1 != self.needs_you
     }
 
     /// The sidebar a client draws from it ([`sidebar`]).
