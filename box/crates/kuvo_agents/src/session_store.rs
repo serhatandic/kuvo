@@ -279,7 +279,7 @@ impl SessionStore {
         let folder = root.join(&session);
         tokio::task::spawn_blocking(move || -> io::Result<u64> {
             let lock = folder.with_file_name(format!(".{session}.lock"));
-            let _guard = OwnedLock::acquire(&lock, Duration::from_secs(1))?;
+            let _guard = lock_conversation(&lock, &folder)?;
             if !folder.join("session.json").is_file() {
                 return Ok(now);
             }
@@ -556,7 +556,7 @@ impl SessionStore {
                 // Migrate before the new message is recorded: the old agent has seen the
                 // whole conversation as it stood, not the message about to be sent.
                 let lock = folder.with_file_name(format!(".{id}.lock"));
-                let _guard = OwnedLock::acquire(&lock, Duration::from_secs(1))?;
+                let _guard = lock_conversation(&lock, &folder)?;
                 let Some(header) = read_header(&folder, &id)? else {
                     return Ok(None);
                 };
@@ -997,7 +997,7 @@ impl SessionStore {
         let id = id.to_owned();
         let listed = self.listed.clone();
         tokio::task::spawn_blocking(move || {
-            let _guard = OwnedLock::acquire(&lock, Duration::from_secs(1))?;
+            let _guard = lock_conversation(&lock, &folder)?;
             if read_header(&folder, &id)?.is_none() {
                 return Ok(None);
             }
@@ -1626,6 +1626,8 @@ fn write_messages_retaining(
     let staging = (!destination.try_exists()?)
         .then(|| tempfile::tempdir_in(folder))
         .transpose()?;
+    // (A long array takes a while: a write meanwhile waits for it, `lock_conversation`.)
+    let _moving = (staging.is_some() && folder.join("messages.json").try_exists()?).then(|| MOVING_IN.begin(folder));
     let file = staging
         .as_ref()
         .map_or_else(|| destination.clone(), |dir| dir.path().join(TRANSCRIPT));
@@ -1802,6 +1804,80 @@ fn encoded_projection(body: &Value, view: projection::View) -> io::Result<Option
         .transpose()
 }
 
+/// The conversations whose array transcript is being moved into their database now, in this
+/// process, by folder. A long one takes seconds under the conversation's lock, longer than a write
+/// waits for that lock: a write then waits for the move to end instead of failing.
+static MOVING_IN: MovingIn = MovingIn {
+    folders: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+    ended: std::sync::Condvar::new(),
+};
+
+struct MovingIn {
+    /// Each folder moved in since this process started: how many moves of it are under way now,
+    /// and how many have begun.
+    folders: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (usize, u64)>>,
+    ended: std::sync::Condvar,
+}
+
+/// A move under way, until it's dropped.
+struct Moving(PathBuf);
+
+impl MovingIn {
+    fn folders(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<PathBuf, (usize, u64)>> {
+        self.folders.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn begin(&self, folder: &Path) -> Moving {
+        let mut folders = self.folders();
+        let (moving, begun) = folders.entry(folder.to_owned()).or_default();
+        *moving += 1;
+        *begun += 1;
+        Moving(folder.to_owned())
+    }
+
+    /// How many moves of `folder` had begun, and whether one is under way.
+    fn now(&self, folder: &Path) -> (u64, bool) {
+        self.folders().get(folder).map_or((0, false), |(moving, begun)| (*begun, *moving > 0))
+    }
+
+    /// Whether a move of `folder` may have held its lock since `then` was read (one under way
+    /// then, or now, or begun since): if one is under way now, once it's ended.
+    fn waited_out(&self, folder: &Path, then: (u64, bool)) -> bool {
+        let mut folders = self.folders();
+        let Some((moving, begun)) = folders.get(folder).copied() else { return false };
+        if moving > 0 {
+            folders = self
+                .ended
+                .wait_while(folders, |folders| folders.get(folder).is_some_and(|(moving, _)| *moving > 0))
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            drop(folders);
+            return true;
+        }
+        then.1 || begun != then.0
+    }
+}
+
+impl Drop for Moving {
+    fn drop(&mut self) {
+        if let Some((moving, _)) = MOVING_IN.folders().get_mut(&self.0) {
+            *moving = moving.saturating_sub(1);
+        }
+        MOVING_IN.ended.notify_all();
+    }
+}
+
+/// The conversation's `lock`, for a change to it in `folder`: waited for a second, as long as
+/// another change takes, or for as long as its array transcript is being moved into its database.
+fn lock_conversation(lock: &Path, folder: &Path) -> io::Result<OwnedLock> {
+    loop {
+        let then = MOVING_IN.now(folder);
+        match OwnedLock::acquire(lock, Duration::from_secs(1)) {
+            Err(error) if error.kind() == ErrorKind::WouldBlock && MOVING_IN.waited_out(folder, then) => {}
+            taken => return taken,
+        }
+    }
+}
+
 /// The array transcript in `folder` taken into its database, under the conversation's `lock`;
 /// false where the conversation is gone.
 fn adopt_legacy(
@@ -1943,5 +2019,39 @@ mod tests {
         let error = cut_threads(folder.path(), &header, &mut agent, &cut, None).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidData);
         assert_eq!(Value::Object(agent), saved);
+    }
+
+    // An older release's conversation, kept as one array, is moved into its database once, under
+    // its lock: a long one takes seconds. A message written to it meanwhile waits for the move and
+    // is kept after what was moved, not turned away after the lock's usual second.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_written_while_its_conversation_moves_in_waits_and_is_kept() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("ses_moving");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("session.json"), br#"{"id":"ses_moving"}"#).unwrap();
+        let rows: Vec<_> = (0..50).map(|n| json!({"id": format!("msg_{n:02}"), "type": "user", "text": format!("Message {n}")})).collect();
+        fs::write(folder.join("messages.json"), serde_json::to_vec(&rows).unwrap()).unwrap();
+        let store = SessionStore::new(temp.path().to_owned());
+
+        // The move, as a first read or write makes it, taking longer than a write waits for a lock.
+        let (lock, moved) = (temp.path().join(".ses_moving.lock"), folder.clone());
+        let (began, begun) = std::sync::mpsc::channel();
+        let mover = std::thread::spawn(move || {
+            let _held = OwnedLock::acquire(&lock, Duration::from_secs(1)).unwrap();
+            let _moving = MOVING_IN.begin(&moved);
+            began.send(()).unwrap();
+            write_messages_retaining(&moved, vec![], None, false).unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+        });
+        begun.recv().unwrap();
+        let written = store
+            .write_messages("ses_moving", vec![json!({"id": "msg_new", "type": "user", "text": "Written meanwhile"})])
+            .await;
+        mover.join().unwrap();
+        assert!(written.unwrap(), "the message is written once the move ends");
+        let page = store.message_page("ses_moving", None, 2, MessageOrder::NewestFirst).await.unwrap().unwrap();
+        let ids: Vec<_> = page.messages.iter().map(|row| row["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["msg_new", "msg_49"]);
     }
 }

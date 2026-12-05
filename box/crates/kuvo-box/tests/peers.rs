@@ -2629,6 +2629,9 @@ async fn a_rust_computer_switching_to_its_prepared_release_is_updating_not_away(
     a_restarting_peer(json!({"kuvo":"0.8.0-beta.54","switching":prepared}), false).await;
 }
 
+/// A message sent from the phone, as its words reach the agent.
+const PHONED: &str = "Hello\n\n<from-phone>\nThe user sent this from Kuvo Code on their iPhone.\n</from-phone>";
+
 /// A computer six restarting into a new release, as `computer` says its update; with `locations`,
 /// where its conversations are read from meanwhile.
 async fn a_restarting_peer(computer: Value, locations: bool) {
@@ -2649,6 +2652,12 @@ async fn a_restarting_peer(computer: Value, locations: bool) {
                 "location":{"directory":"/scratch"},
             }));
         }
+        write(home.path(), "agents/sessions/ses_here/messages.json", json!([
+            {"id":"msg_phone","type":"user","text":PHONED,"time":{"created":1}},
+            {"id":"msg_reply","type":"assistant","agent":"build","model":{"providerID":"codex-cli","id":"gpt"},
+                "content":[{"type":"text","text":"Hi."}],"time":{"created":2,"completed":3}},
+            {"id":"msg_idle","type":"idle","outcome":"succeeded","time":{"created":4}},
+        ]));
         write(home.path(), "run/lists/sessions.json", json!({
             "epoch":"here","seq":1,"floor":0,"gone":{},"projects":{},"sessions":{
                 "ses_here":{"seq":1,"place":"bridge","facts":{"kind":"chat","created":1,"updated":2,"directory":"/scratch"}},
@@ -2696,9 +2705,15 @@ async fn a_restarting_peer(computer: Value, locations: bool) {
         assert_eq!(first["computers"][1]["agents"], catalog["agents"]);
 
         let path = format!("kuvo/peer-session/{key}/{SESSION}/messages");
+        let away = json!({"computer":{"id":key,"name":"Computer 6"},"updating":true,"backAt":seen + 40_000});
         assert_eq!(request(&record, "GET", &path, None, true).await, (200, json!({
-            "data":messages,"away":{"computer":{"id":key,"name":"Computer 6"},"updating":true,"backAt":seen + 40_000},
+            "data":messages,"away":away,
         })));
+        // Opened in one answer, the same: its last copy, where it is, and that it's away.
+        let (status, opened) = request(&record, "GET", &format!("kuvo/sessions/{SESSION}/open?limit=100"), None, true).await;
+        assert_eq!(status, 200);
+        assert_eq!((&opened["data"], &opened["away"], &opened["on"]["id"]), (&messages, &away, &json!(key)));
+        assert_eq!((opened.get("place"), opened.get("running"), &opened["parts"]), (None, None, &json!([])));
 
         if !locations {
             return;
@@ -2714,6 +2729,14 @@ async fn a_restarting_peer(computer: Value, locations: bool) {
         })));
         let (status, here) = request(&record, "GET", &location("ses_here"), None, false).await;
         assert_eq!((status, here), (200, json!({"place":"agents","running":false})));
+        // One here, opened in one answer: where it runs, its newest page, and what your message
+        // on it is made of (sent from the phone), read by this box.
+        let (status, opened) = request(&record, "GET", "kuvo/sessions/ses_here/open?limit=100", None, false).await;
+        assert_eq!(status, 200, "{opened}");
+        assert_eq!((&opened["place"], &opened["running"], opened.get("on")), (&json!("agents"), &json!(false), None));
+        assert_eq!(opened["data"].as_array().map(|rows| rows.iter().map(|row| row["id"].clone()).collect::<Vec<_>>()),
+            Some(vec![json!("msg_idle"), json!("msg_reply"), json!("msg_phone")]));
+        assert_eq!(opened["parts"], json!([{"id":"msg_phone","text":PHONED,"parts":{"words":"Hello","phone":true}}]));
         let (status, moved) = request(&record, "GET", &location("ses_switched"), None, false).await;
         assert_eq!(status, 200);
         assert_eq!(moved["on"]["id"], key);

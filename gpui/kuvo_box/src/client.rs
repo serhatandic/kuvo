@@ -499,6 +499,14 @@ impl BoxClient {
         self.get(&location.message_route(session, messages::newest_route(place, session, limit)))
     }
 
+    /// The conversation opened in one answer (`kuvo/sessions/<id>/open`, where the box says
+    /// `sessions.open`): where it is, whether it runs, its newest `limit` messages and their parts.
+    /// Another computer's takes one trip there, not three in a row.
+    pub fn open_conversation(&self, session: &str, limit: usize) -> Result<messages::Opened> {
+        self.transport.open_intent();
+        self.get(&messages::open_route(session, limit))
+    }
+
     /// The conversation's newest `limit` messages, oldest first.
     pub fn messages(&self, session: &str, place: Where, limit: usize) -> Result<Vec<Message>> {
         self.transport.open_intent();
