@@ -424,6 +424,58 @@ test("a queue follower sees a saved change by another writer", { timeout: 30000 
     }
   }));
 
+// A label removal is committed first (the setup's accepted label list, or labels.json on a box
+// without a setup), then the label is taken off each item, a file each since #5521 (#5471). Killed
+// in between, the next start's first Work Queue round takes it off the items it was left on.
+test("a label removal cut short before its items is finished by the next start", { timeout: 60000 }, async () => {
+  const root = scratch();
+  const home = path.join(root, "box");
+  const queue = path.join(home, "run", "work-queue");
+  const queues = path.join(queue, "queues");
+  const binary = boxBinary();
+  const relay = await localRelay();
+  const app = { "x-kuvo-from": "app" };
+  let box;
+  const start = async () => {
+    box = startBox({ binary, home, env: isolatedEnv(root), relay, mac: true });
+    const resident = await box.ready();
+    return (method, route, body) => request(resident, method, route, body, app);
+  };
+  try {
+    privateHome(home);
+    write(path.join(home, "folder-version.json"), '{"version":23}\n');
+    let ask = await start();
+    const label = async name => {
+      const added = await ask("POST", "kuvo/work-queue/labels", { add: name });
+      assert.equal(added.status, 200, added.text);
+      return added.json.label.id;
+    };
+    const bug = await label("Bug"), kept = await label("Kept");
+    const ids = [];
+    for (const n of [1, 2, 3]) {
+      const made = await ask("POST", "kuvo/work-queue/items", { operation: `label-cut-${n}`, title: `Item ${n}`, labels: [bug, kept] });
+      assert.equal(made.status, 200, made.text);
+      ids.push(made.json.item.id);
+    }
+    await until(() => itemFilesReady(queue), "The queue did not move over to item files.", 20000);
+    const removed = await ask("POST", "kuvo/work-queue/labels", { remove: bug });
+    assert.equal(removed.status, 200, removed.text);
+    await box.stop();
+    // What a kill after the commit, before the last two item files, leaves.
+    for (const id of ids.slice(1)) editItem(queues, "usr_you", id, item => { item.labels = [bug, kept]; });
+    ask = await start();
+    await until(() => savedRows(queues, "usr_you").every(item => !item.labels.includes(bug)),
+      () => `The cut-short label removal was not finished at the next start: ${JSON.stringify(savedRows(queues, "usr_you").map(item => item.labels))}`, 20000);
+    assert.deepEqual(savedRows(queues, "usr_you").map(item => item.labels), [[kept], [kept], [kept]]);
+    const listed = await ask("GET", "kuvo/work-queue/labels");
+    assert.deepEqual(listed.json.labels.map(row => row.id), [kept]);
+  } finally {
+    await box?.stop();
+    await relay.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("labels can be renamed and removed without reusing a retired ID", { timeout: 30000 }, () =>
   withQueue(async (queue, start) => {
     const ask = await start();

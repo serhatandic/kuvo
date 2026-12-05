@@ -727,27 +727,50 @@ fn a_box_another_has_replaced_stops_without_another_write() {
     assert_eq!(fs::read_to_string(&epoch).unwrap(), "a newer box");
 }
 
+/// A rollback (going back to the release before a failed trial) killed after any of its steps,
+/// as `rollback` orders them: the next keeper finishes it, the earlier release selected and its
+/// trial's markers (`run/previous`, `run/keeper-rollback`) gone.
 #[test]
-fn a_keeper_finishes_a_rollback_that_was_decided_before_it_restarted() {
-    let computer = Computer::new();
-    computer.stage(INITIAL, "0.8.0-beta.1", true);
-    computer.stage(GOOD, "0.8.0-beta.2", true);
-    computer.control(&["select", INITIAL]);
-    computer.control(&["select", GOOD]);
-    // Flags left by a crash after deciding the rollback, before sealing the selector.
-    fs::write(computer.home.join("run/keeper-rollback"), GOOD).unwrap();
-    fs::write(computer.home.join("run/update-engine-hold.json"), "{}").unwrap();
-    let mut keeper = computer.keeper();
-    computer.ready(None);
-    assert_eq!(
-        fs::read_to_string(computer.home.join(SELECTOR)).unwrap(),
-        INITIAL
-    );
-    for file in ["keeper-rollback", "previous", "update-engine-hold.json"] {
-        assert!(!computer.home.join("run").join(file).exists(), "{file}");
+fn a_keeper_finishes_a_rollback_killed_at_any_step() {
+    // What each step of `rollback` has written when the keeper dies after it.
+    let cuts: [(&str, &[&str]); 4] = [
+        ("the decision", &[]),
+        ("the refusal", &["update-cannot"]),
+        ("the selector", &["update-cannot", "selector"]),
+        ("the trial's previous release", &["update-cannot", "selector", "no previous"]),
+    ];
+    for (cut, written) in cuts {
+        let computer = Computer::new();
+        computer.stage(INITIAL, "0.8.0-beta.1", true);
+        computer.stage(GOOD, "0.8.0-beta.2", true);
+        computer.control(&["select", INITIAL]);
+        computer.control(&["select", GOOD]);
+        let run = computer.home.join("run");
+        fs::write(run.join("keeper-rollback"), GOOD).unwrap();
+        fs::write(run.join("update-engine-hold.json"), "{}").unwrap();
+        if written.contains(&"update-cannot") {
+            fs::write(run.join("update-cannot"), "0.8.0-beta.2 refused\n").unwrap();
+        }
+        if written.contains(&"selector") {
+            fs::write(computer.home.join(SELECTOR), INITIAL).unwrap();
+        }
+        if written.contains(&"no previous") {
+            fs::remove_file(run.join("update-engine-hold.json")).unwrap();
+            fs::remove_file(run.join("previous")).unwrap();
+        }
+        let mut keeper = computer.keeper();
+        computer.ready(None);
+        assert_eq!(
+            fs::read_to_string(computer.home.join(SELECTOR)).unwrap(),
+            INITIAL,
+            "killed after {cut}"
+        );
+        for file in ["keeper-rollback", "previous", "update-engine-hold.json"] {
+            assert!(!run.join(file).exists(), "killed after {cut}: {file}");
+        }
+        computer.control(&["off"]);
+        Computer::wait_exit(&mut keeper);
     }
-    computer.control(&["off"]);
-    Computer::wait_exit(&mut keeper);
 }
 
 #[test]

@@ -134,10 +134,20 @@ impl Service {
             eprintln!("Couldn't let go of Insights' older index: {error}");
         }
         let step = self.keep_index(&mut db, now, pass, bounds, older)?;
-        if older && step == Step::Done {
+        // (Moved only once this release is confirmed: moved on trial, a rollback left the older
+        // index in use, and what it kept there was gone once a later release came back to the
+        // moved one.)
+        if older && step == Step::Done && !self.on_trial() {
             return self.move_index(db, pass);
         }
         Ok(step)
+    }
+
+    /// While this release can still be gone back from: the keeper keeps the release it would go
+    /// back to (`run/previous`), or is going back (`run/keeper-rollback`).
+    fn on_trial(&self) -> bool {
+        let run = self.home.join("run");
+        run.join("previous").exists() || run.join("keeper-rollback").exists()
     }
 
     /// One step of keeping `db` bounded; on the `older` index (from before #5574) only what the
@@ -223,9 +233,9 @@ impl Service {
         Ok(Step::Worked)
     }
 
-    /// Moves the index from before #5574 to its new path (`INDEX`), once: copied whole, it's read
-    /// and written there from then on, and its bodies slimmed there a batch at a time. The older
-    /// one is left as it was, for going back a version. The copy holds Insights while it's made
+    /// Moves the index from before #5574 to its new path (`INDEX`), once, after the release is
+    /// confirmed: copied whole, it's read and written there from then on, and its bodies slimmed
+    /// there a batch at a time. The older one is left as it was. The copy holds Insights while it's made
     /// (as the one-time rebuild does: about half a minute for a gigabyte), so it waits for a long
     /// quiet; it needs room for a copy. One cut short leaves the older index as the one in use,
     /// and is made again.
@@ -255,11 +265,10 @@ impl Service {
         Ok(Step::Worked)
     }
 
-    /// The index from before #5574, once moved, is kept for going back a version while that's
-    /// still possible: until the release that moved it is confirmed (the keeper then lets go of
-    /// the one it would go back to, `run/previous`). Then it goes.
+    /// The index from before #5574, once moved, goes; never while this release can still be gone
+    /// back from (`on_trial`), when the release it would go back to reads it.
     fn forget_older_index(&self) -> Result<()> {
-        if self.home.join("run/previous").exists() {
+        if self.on_trial() {
             return Ok(());
         }
         let older = self.home.join("agents/usage").join(OLDER_INDEX);
