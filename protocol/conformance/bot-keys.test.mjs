@@ -74,9 +74,9 @@ test("a bot's old keys of its own go as the box starts, and it's told while that
   // What each is told now.
   assert.equal((await ask("POST", "kuvo/bots/retell", {})).status, 200);
   await until(() => told(lab, "bot_scout1") && told(lab, "bot_broken1"), "Neither was told.", 30000, 100);
-  assert.match(told(lab, "bot_scout1"), /You used to have a key of your own for GitHub\. .* isn't connected there/s);
-  assert.match(told(lab, "bot_broken1"), /Your folder's settings file \(.*opencode\.json\) names a key of your own/);
-  assert.doesNotMatch(told(lab, "bot_broken1"), /You used to have a key of your own/);
+  assert.match(told(lab, "bot_scout1"), /Your own key for GitHub was removed: .* isn't connected there/s);
+  assert.match(told(lab, "bot_broken1"), /Your folder's settings file \(.*opencode\.json\) still names a key of your own/);
+  assert.doesNotMatch(told(lab, "bot_broken1"), /Your own key for/);
 });
 
 test("while an update is on trial nothing is taken away; an integration connected since is told no more", { timeout: 90000 }, async t => {
@@ -98,7 +98,7 @@ test("while an update is on trial nothing is taken away; an integration connecte
   assert.ok(fs.existsSync(key), "kept while the update is on trial");
   assert.match(JSON.parse(fs.readFileSync(path.join(scout, "workspace", ".opencode", "opencode.json"), "utf8")).mcp.servers.github.key, /__BOT_SCOUT1/);
   // GitHub is connected: only Linear is still said, and the note keeps only it.
-  assert.match(told(lab, "bot_scout1"), /You used to have a key of your own for Linear\./);
+  assert.match(told(lab, "bot_scout1"), /Your own key for Linear was removed/);
   assert.doesNotMatch(told(lab, "bot_scout1"), /GitHub\. /);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(scout, "keys-gone.json"), "utf8")), { integrations: ["linear"] });
 });

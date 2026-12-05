@@ -171,7 +171,7 @@ test("a started session promises a finished notice only to the conversation that
   assert.equal(work.status, 200, work.text);
   assert.deepEqual(work.json.wakes, ["finished"]);
   assert.deepEqual((await header(work.json.session)).metadata.kuvo.wake, ["finished"]);
-  assert.match(await heard("Review the files.", "Its task never reached its agent."), /They get your last reply when you finish/);
+  assert.match(await heard("Review the files.", "Its task never reached its agent."), /Your starter: your last reply reaches them/);
 
   const outside = await begin({ ...given, task: "Review the other files." });
   assert.equal(outside.status, 200, outside.text);

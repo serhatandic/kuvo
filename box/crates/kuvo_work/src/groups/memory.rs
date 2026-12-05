@@ -296,7 +296,7 @@ pub(super) fn remember(
     }
     all.sort_by(|a, b| b.time.cmp(&a.time));
     let mut text = format!(
-        "You also take part in group chats in Kuvo Code, with the user and other bots. What was said to you there, and what you answered, is in this conversation; the whole of each chat is in a file in \"{}\". Your chats are below, newest first. When the user mentions one of them, or something talked about there, read its file if this conversation doesn't have it. In a file, what's marked \"{}\" is what you said.\n",
+        "You also take part in group chats with the user and other bots. What was said to you there, and what you answered, is in this conversation. Your newest chats are below; the whole of each is in a file in \"{}\", to read when you need more than this conversation has. In a file, what's marked \"{}\" is what you said.\n",
         folder.display(),
         bot.name()
     );

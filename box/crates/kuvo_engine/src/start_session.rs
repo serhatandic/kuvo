@@ -684,8 +684,8 @@ async fn create_as(
             answer["wakes"] = json!(requested);
         }
         let heard = marked && requested.contains(&Wake::Finished);
-        // Told in its own instructions that its turn's end is its report, and how it asks: its
-        // starter's words never need to say it.
+        // Told in its own instructions that its report reaches its starter by itself, once a
+        // request, and how it asks.
         if heard {
             let starter = match (remote, local, parent.as_ref()) {
                 (Some(lead), ..) => Some((lead.name.clone(), lead.session.clone())),
@@ -708,9 +708,9 @@ async fn create_as(
             Some(lead) => {
                 // (Its lead is on another computer: it never waits on the answer here.)
                 let note = if heard {
-                    "They get your last reply when you finish.".to_owned()
+                    STARTER_HEARS.to_owned()
                 } else {
-                    format!("To answer, use send_message to {}.", lead.session)
+                    format!("{STARTER} To answer, use send_message to {}.", lead.session)
                 };
                 let mut text = format!("[Message from {} on {} · {}] ({note})\n\n{task}", lead.name, lead.computer, lead.session);
                 if let Some(bot) = lead.works.as_ref().and_then(|works| works["name"].as_str()) {
@@ -728,11 +728,11 @@ async fn create_as(
                     None => &parent.title,
                 };
                 let note = if wait {
-                    "They're waiting for your reply: just answer, in your words.".to_owned()
+                    format!("{STARTER} They're waiting for your reply: just answer, in your words.")
                 } else if marked && requested.contains(&Wake::Finished) {
-                    "They get your last reply when you finish.".to_owned()
+                    STARTER_HEARS.to_owned()
                 } else {
-                    format!("To answer, use send_message to {}.", parent.id)
+                    format!("{STARTER} To answer, use send_message to {}.", parent.id)
                 };
                 let text = format!("[Message from {title} · {}] ({note})\n\n{task}", parent.id);
                 match local.and_then(|lead| lead.works.as_ref()?["name"].as_str()) {
@@ -857,6 +857,11 @@ pub struct ParentLead {
 /// The key of what a session is told of who started it, in its own instructions.
 pub const STARTED: &str = "kuvo.started";
 
+/// How a started session's first message names who it's from: its starter, who can hand it work.
+const STARTER: &str = "Your starter.";
+/// …when its last reply reaches them by itself, as its instructions say.
+const STARTER_HEARS: &str = "Your starter: your last reply reaches them.";
+
 /// Whether a session on `provider`'s coding agent asks with a question tool of its agent's: every
 /// one but Cursor's, which has none (its questions come at its turn's end).
 pub fn asks_with_its_tool(provider: &str) -> bool {
@@ -864,20 +869,16 @@ pub fn asks_with_its_tool(provider: &str) -> bool {
 }
 
 /// What a session another conversation started (`name`, at `address`) is told in its own
-/// instructions, as Kuvo makes it work: its turn's end reaches its starter by itself, and how it
-/// asks its starter something.
+/// instructions, as Kuvo makes it work: its report reaches its starter by itself, once a request,
+/// and how it asks its starter something.
 pub fn started_instructions(name: &str, address: &str, provider: &str) -> String {
     let asks = if asks_with_its_tool(provider) {
-        format!(
-            "To ask {name} something, use your question tool, the one you'd ask the user with: it reaches {name} at once, even while something you started still runs, and {name}'s answer comes back to it."
-        )
+        "use your question tool, the one you'd ask the user with"
     } else {
-        format!(
-            "To ask {name} something, end your turn with the question: it reaches {name} whole, and the answer comes to you as a message."
-        )
+        "end your turn with the question"
     };
     format!(
-        "You were started by {name} (address {address}). Kuvo sends {name} your result by itself: each time your turn ends, your last message reaches {name} whole. So report by ending your turn with it, and only when your work is done; never send it with send_message, which doesn't reach {name}. {asks}"
+        "{name} (address {address}) started you and can hand you work. Your last message reaches {name} by itself, once for each of {name}'s requests: when your turn has ended and anything you started in the background has finished (a server left listening doesn't count). So report once, after your checks finish: no progress updates, and not with send_message, which doesn't reach {name}. To ask {name} something, {asks}."
     )
 }
 
@@ -886,18 +887,16 @@ pub fn started_instructions(name: &str, address: &str, provider: &str) -> String
 /// review.
 pub fn session_note(bot: &str, heard: bool, review: bool) -> String {
     let done = if review {
-        "review your work with reviewer subagents, fix what they find, and end with a short report as your last reply: what you did, what the reviewers found and how you fixed it, and anything left"
+        "review your work (with reviewer subagents, if you have them), fix what you find, and end with a short report: what you did, what the review found, and anything left"
     } else {
-        "end with a short report as your last reply: what you did, and anything left"
+        "end with a short report: what you did, and anything left"
     };
     let told = if heard {
-        format!("{bot} gets that reply when your turn ends.")
+        format!(" {bot} gets that report once you and anything you left running are done.")
     } else {
-        format!("{bot} reads that report.")
+        format!(" {bot} reads it here.")
     };
-    format!(
-        "You were started by {bot}, a bot coordinating this work. When you're done, {done}. {told}"
-    )
+    format!("{bot} is a bot coordinating this work. When you're done, {done}.{told}")
 }
 
 impl Engine {

@@ -31,6 +31,7 @@ const NAMED: Block = Block {
     opening: "<named-agents>",
     closing: "</named-agents>",
     headings: &[
+        "Agents the user named in this message, by their address. Read one's conversation (read_conversation) only when what the user asks needs what it knows or did, and write to it (send_message) only to ask it something or hand it work; when one is only mentioned, do neither:",
         "Agents the user named with & in this message, by their address. Read one's conversation with read_conversation only when what the user asks needs what it knows or did, and write to it with send_message only to ask it something or hand it work; when the user only mentions one, do neither:",
         "Agents the user named with & in this message. Read one's conversation with read_conversation, or write to it with send_message, by its address:",
     ],
@@ -272,7 +273,8 @@ pub(crate) fn read_parts(text: &str) -> Parts<'_> {
                 .iter()
                 .skip(1)
                 .filter_map(|line| {
-                    let line = line.strip_prefix("- &")?;
+                    // (`&` before names were written `@`.)
+                    let line = line.strip_prefix("- @").or_else(|| line.strip_prefix("- &"))?;
                     let open = line.find(" (ses_")?;
                     let name = &line[..open];
                     let (session, _) = line[open + 2..].split_once(')')?;
@@ -398,7 +400,7 @@ pub(crate) fn register(routes: &mut Registry) {
     });
 }
 
-const PHONE_NOTE: &str = "They read your reply on a small screen, and can't open file paths, links to files on the computer or Kuvo Code's side panel there. Keep your reply short and easy to read on a phone. To show them a file (a picture, a chart, a PDF, a document you made or found), use show_file: it puts the file in this conversation, where they see it.";
+const PHONE_NOTE: &str = "They read on a small screen and can't open file paths or the side panel there: keep your reply short, and use show_file to show them a file.";
 
 pub(crate) struct Message {
     pub text: String,

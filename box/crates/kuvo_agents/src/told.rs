@@ -3,6 +3,13 @@
 //! changed (it moved to another computer, its worktree or project's folders changed), the next
 //! message says what changed, once, ahead of yours.
 
+/// How every agent is told its instructions changed: then what holds now (whole, or what's new),
+/// and what no longer does.
+pub(crate) const CHANGED: &str =
+    "Kuvo Code changed your instructions. Where they differ from what you were told before, these hold:";
+const PART: &str = "Only what changed follows; the rest still holds.";
+const DROPPED: &str = "These no longer hold:";
+
 /// What to say ahead of a message, when the instructions are `now` and the conversation was told
 /// `before` (none: not known, so they're all said). Nothing when nothing changed.
 pub(crate) fn instructions_note(before: Option<&str>, now: &str) -> Option<String> {
@@ -14,7 +21,7 @@ pub(crate) fn instructions_note(before: Option<&str>, now: &str) -> Option<Strin
             return None;
         }
         return Some(format!(
-            "<system-reminder>\nKuvo Code's instructions for you, as they are now. Where they differ from what you were told before, these hold:\n\n{}\n</system-reminder>",
+            "<system-reminder>\n{CHANGED}\n\n{}\n</system-reminder>",
             now.trim()
         ));
     };
@@ -34,19 +41,14 @@ pub(crate) fn instructions_note(before: Option<&str>, now: &str) -> Option<Strin
     if added.is_empty() && removed.is_empty() {
         return None;
     }
-    let mut parts =
-        vec!["Kuvo Code changed your instructions since you were last told them.".to_owned()];
+    let mut parts = Vec::new();
     if !added.is_empty() {
-        parts.push(format!(
-            "Where they differ from what you were told before, this holds now:\n\n{}",
-            added.join("\n\n")
-        ));
+        parts.push(format!("{CHANGED} ({PART})\n\n{}", added.join("\n\n")));
+    } else {
+        parts.push(format!("Kuvo Code changed your instructions. {PART}"));
     }
     if !removed.is_empty() {
-        parts.push(format!(
-            "Replaced or taken out:\n\n{}",
-            removed.join("\n\n")
-        ));
+        parts.push(format!("{DROPPED}\n\n{}", removed.join("\n\n")));
     }
     Some(format!(
         "<system-reminder>\n{}\n</system-reminder>",
@@ -79,14 +81,16 @@ mod tests {
         let old = "You work in the worktree at /old.\n\nYou moved here.";
         let new = "You work in the worktree at /new.\n\nYou moved here.";
         let note = instructions_note(Some(old), new).unwrap();
-        assert!(note.contains("this holds now:\n\nYou work in the worktree at /new."));
-        assert!(note.contains("Replaced or taken out:\n\nYou work in the worktree at /old."));
+        assert!(note.contains(&format!("{CHANGED} ({PART})\n\nYou work in the worktree at /new.")));
+        let dropped = instructions_note(Some(old), "You moved here.").unwrap();
+        assert!(dropped.starts_with("<system-reminder>\nKuvo Code changed your instructions."), "{dropped}");
+        assert!(note.contains("These no longer hold:\n\nYou work in the worktree at /old."));
         assert_eq!(instructions_note(Some(new), new), None);
         assert_eq!(instructions_note(Some("a\n\nb"), "b\n\n\na"), None);
         assert!(
             instructions_note(None, "a")
                 .unwrap()
-                .contains("as they are now")
+                .contains(&format!("{CHANGED}\n\na"))
         );
         assert_eq!(instructions_note(None, " "), None);
     }

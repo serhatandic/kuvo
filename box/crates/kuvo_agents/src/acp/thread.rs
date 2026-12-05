@@ -970,9 +970,9 @@ impl Actor {
         {
             if !instructions.is_empty() {
                 let changed = if sent.as_ref().is_some_and(|sent| !sent.is_empty()) {
-                    "Your instructions from Kuvo Code changed. They're now:\n\n"
+                    format!("{}\n\n", crate::told::CHANGED)
                 } else {
-                    ""
+                    String::new()
                 };
                 text = format!("{changed}{instructions}\n\n{text}");
             }
