@@ -7,6 +7,19 @@ pub const SERVER: &str = "kuvo";
 /// The name before, read in past conversations' steps and from older boxes.
 pub const OLD_SERVER: &str = "kuvo-browser";
 
+/// Tools only a bot is offered: it keeps a job, comes back on its own, and looks after the
+/// sessions and projects it makes. A plain session still starts sessions (and reads the models and
+/// projects to start them with), answers them, and lists or cancels wake-ups it already has.
+pub const BOT_ONLY: &[&str] = &[
+    "set_job",
+    "notify_user",
+    "schedule_wake_up",
+    "watch_for_change",
+    "stop_session",
+    "compact_session",
+    "make_project",
+];
+
 /// The tool a step's name is, if it's one of Kuvo's own: `kuvo_send_message`,
 /// `mcp__kuvo__send_message`, or either with the old name.
 pub fn tool(name: &str) -> Option<&str> {
