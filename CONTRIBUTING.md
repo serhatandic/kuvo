@@ -73,7 +73,9 @@ restore 20 GiB of headroom. This is a cache bound between jobs, not a hard files
 other processes and a build in progress can consume space.
 
 The build scheduler gives desktop Rust (`rust`) and box Rust (`rust-box`) one slot
-each, and gives `mac-build` and `box` two slots each. `scripts/heavy.sh status` shows their holders and queues.
+each, and gives `mac-build` and `box` two slots each. Waiting jobs take turns in ticket order
+across checkouts, even if a busy computer delays a waiter. Dead waiters leave the queue.
+`scripts/heavy.sh status` shows their holders and queues.
 Set `KUVO_HEAVY_WAIT=0` to exit 75 if a job would wait, or
 `KUVO_HEAVY_PRIORITY=high` to move ahead of waiting normal-priority jobs. Jobs run at normal
 process priority; `KUVO_HEAVY_LOW=1` requests lower process priority.

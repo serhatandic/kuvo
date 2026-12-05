@@ -50,9 +50,9 @@
 # high ones that came before it). It never stops or holds up a job already running: it only gets the
 # next free slot. Whoever looks at the queue or changes it does so under its guard lock, one at a
 # time, and a slot given to a job is its claim until its `lockf` holds it, so no job that came later
-# slips in between (nor waits, told not to). A job that's gone (killed, even), or hasn't looked for
-# 30 seconds (stopped), leaves the line. Older copies of this helper (another checkout's) don't
-# queue: they wait on a slot's lock, as before, and take it the moment it frees, before the jobs in
+# slips in between (nor waits, told not to). A job that's gone (killed, even) leaves the line. A living
+# waiter keeps its place even when a busy computer delays its next look. Older copies of this
+# helper (another checkout's) don't queue: they wait on a slot's lock, as before, and take it the moment it frees, before the jobs in
 # line, which look once a second. The order holds among these.
 #
 # A job inside one that holds its kind's lock already (a test run its caller started with this
@@ -464,19 +464,20 @@ esac
 # The lane's queue: a folder of its own.
 #   <priority>-<number>-<pid>-<slots>  a job in line: 0 high, 1 normal; its number, in the order
 #                     jobs came; its process; the slots it may take (2: either, 1: slot 1 only).
-#                     It holds when the job last looked (each look, about once a second).
+#                     It holds when the job last looked (also read by older copies).
+#   identity-<ticket or claim>  the owner's process start time, when available
 #   sequence          the last number given
 #   claim-1, claim-2  the process a slot was just given to and when, until its `lockf` holds it
 #   guard             the lock whoever reads or changes the queue holds, for milliseconds
 QUEUE="$DIR/kuvo-code-heavy-$kind-$(id -u).queue"
 # Whose turn it is, run under the guard ($1 the queue, $2 and $3 the slots' locks, $4 this job's
 # entry or "new", $5 its priority, $6 its pid, $7 the slots it may take, $8 0 when it doesn't wait).
-# A slot given to this job in the last 30 seconds (its last look was cut short) is its own still; a
+# A slot given to this living job (its last look was cut short) is its own still; a
 # new job gets its entry (or finds the one it had, as it was). A job's look keeps its place; one
-# that's gone, or hasn't looked for 30 seconds (stopped, or its pid now another process's), leaves
-# the line, and comes back with its number when it looks again. A process is gone only when there's no such process: a
+# that's gone (or whose pid now belongs to another process) leaves the line. A slow look must
+# not let newer jobs overtake a living waiter. A process is gone only when there is no such process: a
 # sandbox may refuse to signal one that runs. A slot is free when its lock isn't held and no one has
-# a claim on it (one older than 30 seconds, on a lock no one holds, is none). The free slots go to the
+# a live claim on it. The free slots go to the
 # jobs in line in order, each to the first that may take it; a job that may take either takes slot
 # 1, or slot 2 when both are free and one that may take only slot 1 waits behind it. Prints "slot
 # <n>" when one is this job's (its claim written, its entry gone), else "wait <entry>", or, told not
@@ -490,11 +491,28 @@ now=$(date +%s)
 gone() {
     ! kill -0 "$1" 2>/dev/null && case "$(kill -0 "$1" 2>&1)" in *"No such process"*) true ;; *) false ;; esac
 }
+# A reused PID is not the original waiter. A sandbox may deny ps, in which
+# case conservatively keep the ticket until the process is gone.
+start_of() { ps -o lstart= -p "$1" 2>/dev/null | sed "s/^ *//;s/ *$//"; }
 number() {
     num=$1
     case "$num" in "" | *[!0-9]*) num=0 ;; esac
     while [ "${num#0}" != "$num" ]; do num=${num#0}; done
     num=${num:-0}
+}
+# Legacy entries have no identity; retain their old expiry rule. For new
+# ones check process identity, not the heartbeat, to decide whether to skip a job.
+stale_identity() {
+    if [ ! -f "identity-$1" ]; then
+        [ "$((now - $2))" -gt 30 ]
+        return
+    fi
+    started=$(cat "identity-$1")
+    process=$(ps -o stat= -o lstart= -p "$3" 2>/dev/null | sed "s/^ *//")
+    # A killed process may still exist as a zombie until its parent reaps it.
+    case "$process" in Z*) return 0 ;; esac
+    current=$(printf "%s\n" "$process" | sed "s/^[^ ]* *//;s/ *$//")
+    [ -n "$started" ] && [ -n "$current" ] && [ "$started" != "$current" ]
 }
 for n in 1 2; do
     owner=
@@ -502,16 +520,16 @@ for n in 1 2; do
     [ ! -f "claim-$n" ] || read -r owner since < "claim-$n" || true
     [ "$owner" = "$me" ] || continue
     number "$since"
-    if [ "$num" -gt 0 ] && [ $((now - num)) -le 30 ]; then
+    if [ "$num" -gt 0 ] && ! stale_identity "claim-$n" "$num" "$me"; then
         for entry in [01]-*; do
             rest=${entry#?-}
             owner=${rest#*-}
-            [ "${owner%-*}" != "$me" ] || rm -f "$entry"
+            [ "${owner%-*}" != "$me" ] || rm -f "$entry" "identity-$entry"
         done
         echo "slot $n"
         exit 0
     fi
-    rm -f "claim-$n"
+    rm -f "claim-$n" "identity-claim-$n"
 done
 last=0
 [ ! -f sequence ] || read -r last < sequence || true
@@ -526,8 +544,8 @@ for entry in [01]-*; do
     read -r seen < "$entry" || true
     number "$seen"
     seen=$num
-    if gone "$owner" || [ "$seen" = 0 ] || [ $((now - seen)) -gt 30 ]; then
-        rm -f "$entry"
+    if gone "$owner" || [ "$seen" = 0 ] || stale_identity "$entry" "$seen" "$owner"; then
+        rm -f "$entry" "identity-$entry"
     elif [ "$ticket" = new ] && [ "$owner" = "$me" ] && [ "${entry%%-*}" = "$priority" ] && [ "${entry##*-}" = "$slots" ]; then
         ticket=$entry
     fi
@@ -539,6 +557,13 @@ if [ "$ticket" = new ]; then
     echo "$last" > "sequence.$me" && mv -f "sequence.$me" sequence
     ticket=$(printf "%s-%012d-%s-%s" "$priority" "$last" "$me" "$slots")
 fi
+# Keep the old ticket contents readable by already-running copies of heavy.sh.
+# Clean up sidecars left by cancelled jobs or older queue readers.
+for identity in identity-[01]-*; do
+    [ -f "$identity" ] || continue
+    [ -f "${identity#identity-}" ] || rm -f "$identity"
+done
+[ -f "identity-$ticket" ] || start_of "$me" > "identity-$ticket"
 echo "$now" > "$ticket"
 free=
 for n in 1 2; do
@@ -552,10 +577,10 @@ for n in 1 2; do
         number "$since"
         since=$num
         if [ -n "$owner" ] && ! gone "$owner"; then
-            [ $((now - since)) -gt 30 ] || continue
+            stale_identity "claim-$n" "$since" "$owner" || continue
             lockf -ks -t 0 "$lock" true || continue
         fi
-        rm -f "claim-$n"
+        rm -f "claim-$n" "identity-claim-$n"
     fi
     lockf -ks -t 0 "$lock" true || continue
     # The Rust command may still be unwinding after its outer lockf was cancelled.
@@ -589,11 +614,12 @@ for entry in [01]-*; do
     fi
 done
 if [ -n "$mine" ]; then
+    start_of "$me" > "identity-claim-$mine"
     echo "$me $now" > "claim-$mine"
-    rm -f "$ticket"
+    rm -f "$ticket" "identity-$ticket"
     echo "slot $mine"
 elif [ "$waits" = 0 ]; then
-    rm -f "$ticket"
+    rm -f "$ticket" "identity-$ticket"
     if [ -n "$open" ]; then echo ahead; else echo busy; fi
 else
     echo "wait $ticket"
@@ -726,7 +752,7 @@ if [ -n "$TAKEN" ]; then
     claim="$QUEUE/claim-1"
     [ "$TAKEN" = "$LOCK" ] || claim="$QUEUE/claim-2"
     if [ -f "$claim" ] && read -r owner since < "$claim" 2>/dev/null && [ "$owner" = "$PPID" ]; then
-        rm -f "$claim"
+        rm -f "$claim" "$QUEUE/identity-${claim##*/}"
     fi
     unset KUVO_HEAVY_HOLDING
     if [ -n "$cargo_lane" ]; then
@@ -800,9 +826,9 @@ else
     # Its kind's turn, through the lane's queue (TURN, above): in line until a slot is its own,
     # then that slot's lock, which it holds as it runs.
     ticket=new
-    trap 'rm -f "$QUEUE/$ticket"; exit 129' HUP
-    trap 'rm -f "$QUEUE/$ticket"; exit 130' INT
-    trap 'rm -f "$QUEUE/$ticket"; exit 143' TERM
+    trap 'rm -f "$QUEUE/$ticket" "$QUEUE/identity-$ticket"; exit 129' HUP
+    trap 'rm -f "$QUEUE/$ticket" "$QUEUE/identity-$ticket"; exit 130' INT
+    trap 'rm -f "$QUEUE/$ticket" "$QUEUE/identity-$ticket"; exit 143' TERM
     said=
     failed=0
     while :; do
