@@ -68,6 +68,10 @@
   "line.rs:start GET route.clone()": "-",
   "marketplace.rs:marketplace GET &query.route()": "kuvo/marketplace",
   "marketplace.rs:marketplace_logo GET route": "kuvo/marketplace/apps/:id/logo",
+  "marketplace.rs:app_sign_in_on POST format!(\"{ROOT}/apps/{}/{}\", segment(id), segment(action))": "kuvo/marketplace/apps/:id/sign-in kuvo/marketplace/apps/:id/sign-in-again kuvo/marketplace/apps/:id/try-again kuvo/marketplace/apps/:id/sign-out",
+  "marketplace.rs:skill_editor GET &route": "kuvo/marketplace/skill-editor",
+  "marketplace.rs:check_skill_name GET &route": "kuvo/marketplace/skill-name",
+  "models.rs:session_model_reference GET &place.session_route(session, \"\")": "api/session/:id kuvo/agents/api/session/:id",
   "models.rs:follow_runs_on GET RUNS_ON_ROUTE.into()": "kuvo/setup/runs-on/events",
   "models.rs:runs_on_at_once GET RUNS_ON_ROUTE": "kuvo/setup/runs-on/events",
   "models.rs:offered_answer GET path": "kuvo/models/offered",
@@ -130,6 +134,8 @@
   "work_queue.rs:restore_work_item POST format!(\"{}/restore\", item_route(item))": "kuvo/work-queue/items/:item/restore",
   "work_queue.rs:set_work_item_relation PATCH item_route(item)": "kuvo/work-queue/items/:item",
   "work_queue.rs:change_work_item PATCH item_route(item)": "kuvo/work-queue/items/:item",
+  "work_queue.rs:edit_work_note PATCH item_route(item)": "kuvo/work-queue/items/:item",
+  "work_queue.rs:delete_work_note PATCH item_route(item)": "kuvo/work-queue/items/:item",
   "insights.rs:read GET &format!(\"{ROUTE}/summary{query}{recount}\")": "kuvo/agents/api/kuvo/insights/summary",
   "insights.rs:read GET &format!(\"{ROUTE}{query}\")": "kuvo/agents/api/kuvo/insights"
 }
