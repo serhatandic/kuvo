@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Insights' usage database takes about 40% less room on a busy computer: each record is kept without the details stored beside it already, and the coding agents' own calls are kept 40 days, as long as the usage history reads them. Every Insights and usage view shows the same numbers. It moves to a new file once, at a quiet time; the old one stays for going back a version until the update is confirmed.
 - The model picker of a conversation whose coding agent isn't signed in on its computer lists none of that agent's models: where they'd be, one line says so, naming the agent and the computer, with Sign In.
 - Signing out of a coding agent's own sign-in on a computer where another of its accounts stays signed in no longer leaves a full row of Sign In, Add Another Account and Update: Add Another Account moves to the signed-in account's ••• menu.
 - An added Codex account keeps its own databases, logs and locks instead of reaching into your own Codex's, which could stop it starting ("failed to open state DB") or damage its conversation list. It still shares your settings, instructions, skills, history and conversations, but not sign-ins: where there's no keyring, it signs in to MCP servers on its own.

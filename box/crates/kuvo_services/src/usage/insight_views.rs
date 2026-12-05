@@ -142,12 +142,12 @@ impl Service {
         let where_sql = &filter.clauses;
         match view {
             View::Detail => {
-                let mut query=db.prepare(&format!("SELECT body,cost,tokens FROM event WHERE {where_sql} AND human=0 ORDER BY at,key LIMIT 101 OFFSET {offset}"))?;
+                let mut query=db.prepare(&format!("SELECT cost,tokens,{} FROM event WHERE {where_sql} AND human=0 ORDER BY at,key LIMIT 101 OFFSET {offset}",body_columns("event")))?;
                 let rows = query.query_map(filter.args(), |row| {
                     Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, Option<f64>>(1)?,
-                        row.get::<_, Option<u64>>(2)?,
+                        body_of(row, 2)?,
+                        row.get::<_, Option<f64>>(0)?,
+                        row.get::<_, Option<u64>>(1)?,
                     ))
                 })?;
                 let mut calls = vec![];

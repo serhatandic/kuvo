@@ -150,6 +150,8 @@ impl Service {
         let mut failed = false;
         for path in files {
             let _gate = self.hold();
+            // (The index may have moved to its new path since it was opened, #5574.)
+            self.current(&mut db)?;
             let before = db.total_changes();
             let mut observations = self
                 .native_observations
@@ -183,6 +185,7 @@ impl Service {
         }
         {
             let _gate = self.hold();
+            self.current(&mut db)?;
             if !failed {
                 if dirty {
                     native_index::scanned(&db, root, now)?;
@@ -210,14 +213,14 @@ impl Service {
             let mut seq = get(&tx, "sequence")?.and_then(|v| v.as_u64()).unwrap_or(0);
             for session in affected {
                 let steps = {
-                    let mut query = tx.prepare_cached("SELECT n.provider,n.thread,n.created,e.body FROM native_step n JOIN event e ON n.key=e.key WHERE n.session=? ORDER BY n.created")?;
+                    let mut query = tx.prepare_cached(&format!("SELECT n.provider,n.thread,n.created,{} FROM native_step n JOIN event e ON n.key=e.key WHERE n.session=? ORDER BY n.created", body_columns("e")))?;
                     query
                         .query_map([session], |r| {
                             Ok((
                                 r.get::<_, String>(0)?,
                                 r.get::<_, String>(1)?,
                                 r.get::<_, i64>(2)?,
-                                r.get::<_, String>(3)?,
+                                body_of(r, 3)?,
                             ))
                         })?
                         .collect::<rusqlite::Result<Vec<_>>>()?
@@ -260,6 +263,11 @@ pub(super) fn reconcile_native_step(
     let key = body["key"].as_str().ok_or("missing portable usage key")?;
     let provider = body["provider"].as_str().ok_or("missing usage provider")?;
     let at = body["at"].as_i64().ok_or("missing usage time")?;
+    // A turn whose calls may have been let go is settled: its calls' records stay as they were
+    // read, and take only what the turn itself says now (a new title, say).
+    if settled_turn(db, created)? {
+        return carry_settled(db, seq, now, pricing, body, key);
+    }
     let mut active = BTreeSet::new();
     if let Some(thread) = thread {
         for (dedup, native) in native_index::candidates(
@@ -356,4 +364,58 @@ pub(super) fn reconcile_native_step(
         db.execute("DELETE FROM event WHERE key=? AND sender IS NULL", [&stale])?;
     }
     Ok(())
+}
+
+/// A settled turn's calls' records, read again as `reconcile_native_step` reads them, with what
+/// each call gave it taken from its own record rather than from the call (#5574).
+fn carry_settled(
+    db: &Connection,
+    seq: &mut u64,
+    now: i64,
+    pricing: &Pricing,
+    body: &Value,
+    key: &str,
+) -> Result<()> {
+    let records = {
+        let mut query = db.prepare_cached(&format!(
+            "SELECT tokens,processed,input,cache_read,cache_write,output,{} FROM event WHERE supersedes=? AND sender IS NULL",
+            body_columns("event")
+        ))?;
+        query
+            .query_map([key], |r| {
+                Ok((
+                    [r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?],
+                    body_of(r, 6)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<([Option<u64>; 6], String)>>>()?
+    };
+    for ([count, processed, input, cached, creation, output], record) in records {
+        let read: Value = serde_json::from_str(&record)?;
+        // (In the order, and with the fields, the call gave them.)
+        let mut actual = body.clone();
+        actual["key"] = read["key"].clone();
+        actual["call"] = read["call"].clone();
+        actual["supersedes"] = json!(key);
+        actual["nativeSession"] = read["nativeSession"].clone();
+        actual["at"] = read["at"].clone();
+        actual.as_object_mut().expect("object").remove("partial");
+        for field in ["model", "pricingModels", "tokens", "reportedTotal"] {
+            if let Some(value) = read.get(field) {
+                actual[field] = value.clone();
+            }
+        }
+        let cost = estimate_body(&actual, pricing, now);
+        save_event(
+            db, seq, now, actual, cost, count, processed, input, cached, creation, output,
+        )?;
+    }
+    Ok(())
+}
+
+/// Whether a turn begun at `created` is settled: the calls it's read from (from a second before
+/// it began, `native_index::candidates`) may have been let go (`keep::SETTLED`), so it isn't
+/// read from them again.
+pub(super) fn settled_turn(db: &Connection, created: i64) -> Result<bool> {
+    Ok(native_index::settled(db)?.is_some_and(|settled| created.saturating_sub(1000) < settled))
 }

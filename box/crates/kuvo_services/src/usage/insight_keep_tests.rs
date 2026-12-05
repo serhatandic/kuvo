@@ -1,5 +1,6 @@
 //! Insights kept bounded (#5499), on a real index in a scratch home: every view and route answers
-//! the same once usage older than a year is let go, including a turn that began before the cutoff;
+//! the same once usage older than a year is let go, including a turn that began before the cutoff,
+//! and once calls older than the usage history reads are let go, settling their turns (#5574);
 //! a pass stopped after any batch leaves the index whole and a later one finishes it; a pass waits
 //! while a turn runs; and the file is compacted only when enough of a big enough file is free.
 //! The clock is the test's; nothing of ours is a stand-in.
@@ -201,7 +202,8 @@ fn fixture_made(older: bool) -> Fixture {
     if older {
         let folder = home.path().join("agents/usage");
         std::fs::create_dir_all(&folder).unwrap();
-        Connection::open(folder.join("insights.sqlite"))
+        // (As one moved to its new path whole, #5574.)
+        Connection::open(folder.join(INDEX))
             .unwrap()
             .execute_batch("PRAGMA journal_mode=WAL;")
             .unwrap();
@@ -313,22 +315,28 @@ fn every_view_reads_the_same_once_usage_older_than_a_year_is_let_go() {
         )),
         0
     );
-    assert_eq!(fixture.count("SELECT COUNT(*) FROM native_step WHERE key='step-old'"), 0);
-    // The calls of the turns that ended inside the year stay, even those made before the cutoff,
-    // and so do the records of those calls; the long-gone ones don't.
-    assert_eq!(
-        fixture.count(&format!("SELECT COUNT(*) FROM native_call WHERE at<{}", fixture.cutoff())),
-        2
-    );
-    // Outside Kuvo, the usage history's 35 days are kept (and a little more), and the copy whose
-    // Kuvo twin is kept stays with it.
+    // The calls older than the usage history's 35 days (and a little more) go, Kuvo's own with
+    // the copy of one outside it, and so do the steps of the turns begun before them: those turns
+    // are settled. The records read from those calls stay.
     assert_eq!(
         fixture.count("SELECT COUNT(*) FROM native_call WHERE source='own'"),
         3
     );
-    assert_eq!(fixture.count("SELECT COUNT(*) FROM native_call WHERE source='copy'"), 1);
-    // When those turns' conversations change, their steps are read again from the calls kept,
-    // and still count the same.
+    assert_eq!(
+        fixture.count(&format!("SELECT COUNT(*) FROM native_call WHERE at<{}", fixture.now - KEEP_CALLS)),
+        0
+    );
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM native_step"), 0);
+    assert_eq!(
+        native_index::settled(&fixture.db()).unwrap(),
+        Some(fixture.now - KEEP_CALLS)
+    );
+    assert_eq!(
+        fixture.count("SELECT COUNT(*) FROM event WHERE supersedes IN ('step-open','step-early')"),
+        2
+    );
+    // When those turns' conversations change, they aren't read again from calls no longer
+    // there: they still count the same.
     fixture
         .service
         .reconcile_native(
@@ -337,6 +345,41 @@ fn every_view_reads_the_same_once_usage_older_than_a_year_is_let_go() {
         )
         .unwrap();
     assert_eq!(fixture.views(), before);
+    // A settled turn still takes what the turn itself says now: renamed, its call's record is too,
+    // and counts the same.
+    let (portable, created) = {
+        let db = fixture.db();
+        db.query_row(
+            &format!("SELECT {} FROM event WHERE key='step-open'", body_columns("event")),
+            [],
+            |r| body_of(r, 0),
+        )
+        .map(|body| (body, fixture.cutoff() - 2 * HOUR))
+        .unwrap()
+    };
+    let numbers = || -> (String, i64, Option<f64>, i64, Option<String>) {
+        fixture
+            .db()
+            .query_row(
+                "SELECT key,at,cost,tokens,title FROM event WHERE supersedes='step-open'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap()
+    };
+    let read = numbers();
+    {
+        let mut db = fixture.db();
+        let tx = db.transaction().unwrap();
+        let mut renamed: Value = serde_json::from_str(&portable).unwrap();
+        renamed["title"] = json!("Renamed");
+        let mut seq = get(&tx, "sequence").unwrap().and_then(|v| v.as_u64()).unwrap();
+        let pricing = fixture.service.pricing().unwrap();
+        reconcile_native_step(&tx, &mut seq, fixture.now, &pricing, &renamed, "claude-code", Some("thread-open"), created).unwrap();
+        tx.commit().unwrap();
+    }
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM event WHERE supersedes='step-open'"), 1);
+    assert_eq!(numbers(), (read.0, read.1, read.2, read.3, Some("Renamed".into())));
     // A second pass finds nothing more to do.
     let rows = fixture.rows();
     fixture.keep(Bounds::default());
@@ -369,8 +412,9 @@ fn a_pass_stopped_after_any_batch_leaves_every_view_the_same_and_a_later_pass_fi
         fixture.whole();
         stops += 1;
     }
-    // (Seven records, two calls from over a year ago, and one from outside Kuvo: one a batch.)
-    assert_eq!(stops, 10);
+    // (Seven records, seven calls older than the usage history reads, one a batch, and the
+    // settled turns' steps.)
+    assert_eq!(stops, 15);
     assert_eq!(fixture.count("SELECT COUNT(*) FROM native_call WHERE source='own'"), 3);
     // A batch cut off before it commits (the box killed mid-way) leaves nothing half done.
     let mut db = fixture.db();
@@ -378,7 +422,7 @@ fn a_pass_stopped_after_any_batch_leaves_every_view_the_same_and_a_later_pass_fi
     usage(&db, &mut 0, fixture.cutoff() - DAY, "late", "ses_old", "first", json!({}));
     {
         let tx = db.transaction().unwrap();
-        assert!(let_go(&tx, fixture.now, 10, &mut Default::default()).unwrap());
+        assert!(let_go(&tx, fixture.now, 10, &mut Default::default(), false).unwrap());
     }
     assert_eq!(fixture.count("SELECT COUNT(*) FROM event"), records + 1);
     assert_eq!(fixture.views(), before);
@@ -407,6 +451,7 @@ async fn an_outside_agents_log_is_read_back_only_as_far_as_the_usage_history_loo
         json!({"timestamp":at.to_string(),"sessionId":"thread","message":{"id":id,"model":"claude-opus-4-6","usage":{"input_tokens":10,"output_tokens":5}}})
     };
     let mut kept = vec![];
+    let mut kuvo_log = None;
     for managed in [false, true] {
         let logs = home.join(if managed { "agents/managed" } else { "outside" });
         std::fs::create_dir_all(&logs).unwrap();
@@ -418,6 +463,9 @@ async fn an_outside_agents_log_is_read_back_only_as_far_as_the_usage_history_loo
         root.managed = managed;
         let log = logs.join("thread.jsonl");
         std::fs::write(&log, format!("{}\n{}\n{}\n", line(100, "a"), line(39, "b"), line(5, "c"))).unwrap();
+        if managed {
+            kuvo_log = Some((root.clone(), log.clone()));
+        }
         service
             .fold_native(native_index::Change::Roster(vec![root.clone()]), &limits)
             .unwrap();
@@ -461,6 +509,25 @@ async fn an_outside_agents_log_is_read_back_only_as_far_as_the_usage_history_loo
         );
     }
     assert_eq!(kept, [vec!["stored", "b", "c"], vec!["a", "b", "c"]]);
+    // Once the calls older than the usage history reads have gone (#5574), Kuvo's own log is read
+    // back no further either: read whole again, it doesn't bring them back.
+    let mut pass = Pass::default();
+    while service.keep_step(now.as_millisecond(), &mut pass, Bounds::default()).unwrap() == Step::Worked {}
+    let (root, log) = kuvo_log.unwrap();
+    let text = std::fs::read_to_string(&log).unwrap();
+    std::fs::write(&log, "").unwrap();
+    service.fold_native_files(&root, vec![log.clone()], &limits, now.as_millisecond() + 3).unwrap();
+    std::fs::write(&log, text).unwrap();
+    service.fold_native_files(&root, vec![log], &limits, now.as_millisecond() + 4).unwrap();
+    let db = service.open().unwrap();
+    let mut query = db.prepare("SELECT message FROM native_call ORDER BY at,provider").unwrap();
+    let left = query
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    // (Only Kuvo's log is followed now: the roster above has only it.)
+    assert_eq!(left, ["b", "c"]);
 }
 
 /// Old usage at a real size: enough rows for the file to be worth compacting.
@@ -484,7 +551,7 @@ fn old_usage(fixture: &Fixture, rows: usize, days: i64) {
 }
 
 fn file(fixture: &Fixture) -> (u64, Pages) {
-    let path = fixture.service.home.join("agents/usage/insights.sqlite");
+    let path = index_path(&fixture.service.home);
     let db = fixture.db();
     db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
     (std::fs::metadata(path).unwrap().len(), Pages::read(&db).unwrap())
@@ -746,6 +813,295 @@ async fn a_rebuild_that_never_gets_its_quiet_waits_for_another_day() {
     assert_eq!(fixture.count(&format!("SELECT COUNT(*) FROM state WHERE key='{REBUILT}'")), 0);
 }
 
+/// Every record's body as it was written, by key, written back whole (as before #5574), with the
+/// slimming not yet begun.
+fn make_whole(fixture: &Fixture) -> BTreeMap<String, String> {
+    let db = fixture.db();
+    let rows = {
+        let mut query = db
+            .prepare(&format!("SELECT rowid,key,{} FROM event", body_columns("event")))
+            .unwrap();
+        query
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, body_of(r, 2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
+    for (rowid, _, body) in &rows {
+        db.execute("UPDATE event SET body=? WHERE rowid=?", params![body, rowid]).unwrap();
+    }
+    db.execute("DELETE FROM state WHERE key IN (?,?)", [SLIMMED, SLIM_REBUILT]).unwrap();
+    rows.into_iter().map(|(_, key, body)| (key, body)).collect()
+}
+
+/// Every record's body, rebuilt (as the views, peers and reconciling read it), by key.
+fn bodies(fixture: &Fixture) -> BTreeMap<String, String> {
+    let db = fixture.db();
+    let mut query = db
+        .prepare(&format!("SELECT key,{} FROM event", body_columns("event")))
+        .unwrap();
+    query
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, body_of(r, 1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+#[test]
+fn bodies_written_before_they_were_slimmed_are_slimmed_in_batches_and_read_the_same() {
+    let fixture = fixture();
+    // A month of usage at a real size, kept.
+    old_usage(&fixture, 1500, 30);
+    // Written since #5574, a body is kept without what its columns hold.
+    let stored: i64 = fixture.count("SELECT SUM(length(body)) FROM event");
+    let whole = make_whole(&fixture);
+    let written: i64 = fixture.count("SELECT SUM(length(body)) FROM event");
+    assert!(stored * 3 < written, "{stored} of {written}");
+    let before = fixture.views();
+    let (size, _) = file(&fixture);
+    // Slimmed a batch at a time, the box stopping after each (a new pass carries on), and every
+    // view reads the same all along.
+    let bounds = Bounds {
+        batch: 100,
+        floor: 1 << 20,
+        ..Bounds::default()
+    };
+    let mut steps = 0;
+    loop {
+        let mut pass = Pass {
+            may_rebuild: true,
+            ..Pass::default()
+        };
+        if fixture.service.keep_step(fixture.now, &mut pass, bounds).unwrap() == Step::Done {
+            break;
+        }
+        steps += 1;
+        if steps % 5 == 0 {
+            assert_eq!(fixture.views(), before, "after {steps} steps");
+        }
+        assert!(steps < 1000, "never finished");
+    }
+    assert_eq!(fixture.views(), before);
+    // Every body reads as it was written, and is kept slim.
+    let kept = bodies(&fixture);
+    assert_eq!(whole.len() - kept.len(), 7, "only the records older than a year went");
+    for (key, body) in &kept {
+        assert_eq!(&whole[key], body, "{key}");
+    }
+    assert_eq!(fixture.count("SELECT SUM(length(body)) FROM event") * 3 < written, true);
+    // The file was rebuilt once, to give the space back.
+    let (slimmed, pages) = file(&fixture);
+    assert!(slimmed < size * 2 / 3, "{size} → {slimmed}");
+    assert!(pages.incremental && pages.free == 0, "{pages:?}");
+    assert_eq!(fixture.count(&format!("SELECT COUNT(*) FROM state WHERE key='{SLIM_REBUILT}'")), 1);
+    assert_eq!(fixture.views(), before);
+}
+
+#[test]
+fn the_older_index_is_moved_to_its_new_path_once_and_kept_for_going_back_until_the_release_is_confirmed() {
+    let fixture = fixture();
+    old_usage(&fixture, 1500, 30);
+    let whole = make_whole(&fixture);
+    // An index from before #5574, its bodies whole, where an older box reads it.
+    let folder = fixture.service.home.join("agents/usage");
+    std::fs::rename(folder.join(INDEX), folder.join(OLDER_INDEX)).unwrap();
+    for suffix in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(folder.join(format!("{INDEX}{suffix}")));
+    }
+    assert_eq!(index_path(&fixture.service.home), folder.join(OLDER_INDEX));
+    let before = fixture.views();
+    // Written to while it's the one in use, it keeps whole bodies.
+    usage(
+        &fixture.db(),
+        &mut 0,
+        fixture.now - HOUR,
+        "on-the-older",
+        "ses_today",
+        "first",
+        json!({}),
+    );
+    let mut written = whole.clone();
+    written.extend(bodies(&fixture));
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM event WHERE body LIKE '%\"key\":0%'"), 0);
+    let before_written = fixture.views();
+    // A release that can still be gone back from: it moves at a long quiet, and leaves the older
+    // index as it was.
+    let previous = fixture.service.home.join("run/previous");
+    std::fs::create_dir_all(previous.parent().unwrap()).unwrap();
+    std::fs::write(&previous, "release").unwrap();
+    let older = |db: &Connection| -> String {
+        let mut digest = Sha256::new();
+        let mut query = db.prepare("SELECT key,body FROM event ORDER BY key").unwrap();
+        let mut rows = query.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            digest.update(row.get::<_, String>(0).unwrap());
+            digest.update(row.get::<_, String>(1).unwrap());
+        }
+        hex::encode(digest.finalize())
+    };
+    // (Kept bounded as before first, the year let go there; then the move waits for its quiet.)
+    let mut pass = Pass::default();
+    while fixture.service.keep_step(fixture.now, &mut pass, Bounds::default()).unwrap() == Step::Worked {}
+    assert_eq!(index_path(&fixture.service.home), folder.join(OLDER_INDEX));
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM event WHERE body LIKE '%\"key\":0%'"), 0);
+    let older_before = older(&Connection::open(folder.join(OLDER_INDEX)).unwrap());
+    fixture.keep(Bounds { floor: 1 << 20, ..Bounds::default() });
+    assert_eq!(index_path(&fixture.service.home), folder.join(INDEX));
+    assert_eq!(fixture.views(), before_written);
+    assert!(before != before_written);
+    for (key, body) in bodies(&fixture) {
+        assert_eq!(written[&key], body, "{key}");
+    }
+    assert!(fixture.count("SELECT COUNT(*) FROM event WHERE body LIKE '%\"key\":0%'") > 1000);
+    // Going back a version finds the older index as it was, and reads it.
+    let older_db = kuvo_store::sqlite::open_wal(
+        &folder.join(OLDER_INDEX),
+        kuvo_store::sqlite::INSIGHTS_BUSY,
+        "Insights database",
+        &[|db| db.execute_batch(SQL)],
+    )
+    .unwrap();
+    assert_eq!(older(&older_db), older_before);
+    drop(older_db);
+    // Once the release is confirmed, the older index goes.
+    std::fs::remove_file(&previous).unwrap();
+    fixture.keep(Bounds::default());
+    assert!(!folder.join(OLDER_INDEX).exists());
+    assert_eq!(fixture.views(), before_written);
+}
+
+/// The Mini's own index, copied (never the original), as #5574 slims it: every view and route,
+/// across periods, zones, filters and its busiest conversations, answers the same before and
+/// after, and every record's body reads as it was written. `INSIGHTS_SLIM_TEST_COPY` names a
+/// scratch home holding the copy at `agents/usage/insights.sqlite`, the index from before #5574:
+/// it's moved to its new path, and slimmed there.
+#[test]
+#[ignore = "needs a copy of a real index"]
+fn a_real_index_reads_the_same_once_slimmed() {
+    let home = std::path::PathBuf::from(std::env::var("INSIGHTS_SLIM_TEST_COPY").unwrap());
+    let path = home.join("agents/usage").join(OLDER_INDEX);
+    let (own, others, sessions, filters) = {
+        let db = Connection::open(&path).unwrap();
+        let list = |sql: &str| -> Vec<String> {
+            let mut query = db.prepare(sql).unwrap();
+            query.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+        };
+        let own = list("SELECT computer FROM event WHERE sender IS NULL GROUP BY computer ORDER BY COUNT(*) DESC LIMIT 1").remove(0);
+        let others = list("SELECT DISTINCT computer FROM event");
+        let sessions = list("SELECT session FROM event GROUP BY session ORDER BY COUNT(*) DESC LIMIT 6");
+        let mut filters = vec![];
+        for column in ["bot", "provider", "account"] {
+            for value in list(&format!("SELECT {column} FROM event WHERE {column} IS NOT NULL GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 2")) {
+                filters.push((column, value));
+            }
+        }
+        (own, others, sessions, filters)
+    };
+    let service = Service::new(home.clone(), "Mini".into(), own.clone(), "fixture");
+    for flag in [&service.caught_up, &service.native_ready, &service.engine_ready] {
+        flag.store(true, Ordering::Release);
+    }
+    service.scope.lock().unwrap().peers = others
+        .into_iter()
+        .filter(|key| *key != own)
+        .map(|key| (key.clone(), key))
+        .collect();
+    let views = || {
+        let ask = |pairs: &[(&str, &str)]| {
+            pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>()
+        };
+        let mut views = json!({});
+        for zone in ["Europe/Istanbul", "Asia/Kathmandu"] {
+            for period in ["7", "30", "90", "365"] {
+                let base = [("period", period), ("zone", zone)];
+                views[format!("overview {zone} {period}")] = service.view(ask(&base), View::Overview).unwrap();
+                for offset in ["0", "50"] {
+                    let mut page = ask(&base);
+                    page.insert("offset".into(), offset.into());
+                    views[format!("sessions {zone} {period} {offset}")] = service.view(page, View::Sessions).unwrap();
+                }
+                for session in sessions.iter().filter(|_| zone == "Asia/Kathmandu") {
+                    for offset in ["0", "100"] {
+                        let mut detail = ask(&base);
+                        detail.insert("session".into(), session.clone());
+                        detail.insert("offset".into(), offset.into());
+                        views[format!("detail {zone} {period} {session} {offset}")] =
+                            service.view(detail, View::Detail).unwrap();
+                    }
+                }
+                for (filter, value) in filters.iter().filter(|_| zone == "Asia/Kathmandu") {
+                    let mut narrowed = ask(&base);
+                    narrowed.insert(filter.to_string(), value.clone());
+                    views[format!("overview {zone} {period} {filter} {value}")] =
+                        service.view(narrowed, View::Overview).unwrap();
+                }
+                if period != "365" {
+                    let mut summary = service.summary(ask(&base)).unwrap();
+                    summary["data"].as_object_mut().unwrap().remove("asOf");
+                    views[format!("summary {zone} {period}")] = summary;
+                }
+            }
+        }
+        let db = service.open().unwrap();
+        let now = Timestamp::now().as_millisecond();
+        views["history"] = json!(format!("{:?}", crate::usage::history::own(&db, now, &BTreeMap::new()).unwrap()));
+        views
+    };
+    let every_body = || {
+        let db = service.open().unwrap();
+        let mut query = db.prepare(&format!("SELECT key,{} FROM event ORDER BY key", body_columns("event"))).unwrap();
+        let mut digest = Sha256::new();
+        let mut rows = query.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            digest.update(row.get::<_, String>(0).unwrap());
+            digest.update(body_of(row, 1).unwrap());
+        }
+        hex::encode(digest.finalize())
+    };
+    let measure = |label: &str| {
+        let db = service.open().unwrap();
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+        let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        eprintln!(
+            "{label}: file {} MB; {} records ({} B of bodies each), {} calls, {} steps",
+            std::fs::metadata(index_path(&home)).unwrap().len() >> 20,
+            count("SELECT COUNT(*) FROM event"),
+            count("SELECT CAST(COALESCE(AVG(length(body)),0) AS INTEGER) FROM event"),
+            count("SELECT COUNT(*) FROM native_call"),
+            count("SELECT COUNT(*) FROM native_step"),
+        );
+    };
+    let before = views();
+    let written = every_body();
+    measure("before");
+    if let Ok(out) = std::env::var("INSIGHTS_SLIM_TEST_VIEWS") {
+        std::fs::write(format!("{out}/before.json"), serde_json::to_vec_pretty(&before).unwrap()).unwrap();
+    }
+    let started = std::time::Instant::now();
+    let (mut steps, mut longest) = (0, Duration::ZERO);
+    let mut pass = Pass::default();
+    loop {
+        let at = std::time::Instant::now();
+        let step = service.keep_step(Timestamp::now().as_millisecond(), &mut pass, Bounds::default()).unwrap();
+        longest = longest.max(at.elapsed());
+        steps += 1;
+        match step {
+            Step::Done => break,
+            Step::Rebuild => pass.may_rebuild = true,
+            Step::Worked => {}
+        }
+    }
+    eprintln!("{steps} steps in {:?}; longest step {longest:?}", started.elapsed());
+    measure("after");
+    let after = views();
+    if let Ok(out) = std::env::var("INSIGHTS_SLIM_TEST_VIEWS") {
+        std::fs::write(format!("{out}/after.json"), serde_json::to_vec_pretty(&after).unwrap()).unwrap();
+    }
+    assert_eq!(every_body(), written);
+    assert!(after == before, "a view reads differently");
+    eprintln!("{} views and routes read the same", before.as_object().unwrap().len());
+}
+
 /// The Mini's own index, copied (never the original): before and after sizes and the time a
 /// pass takes. `INSIGHTS_KEEP_TEST_COPY` names a scratch home holding the copy at
 /// `agents/usage/insights.sqlite`; `INSIGHTS_KEEP_TEST_NOW` is the day to pretend it is.
@@ -755,7 +1111,7 @@ fn a_real_index_shrinks_in_small_steps() {
     let home = std::path::PathBuf::from(std::env::var("INSIGHTS_KEEP_TEST_COPY").unwrap());
     let now: i64 = std::env::var("INSIGHTS_KEEP_TEST_NOW").unwrap().parse().unwrap();
     let service = Service::new(home.clone(), "Mini".into(), "first".into(), "fixture");
-    let path = home.join("agents/usage/insights.sqlite");
+    let path = index_path(&home);
     let measure = |label: &str| {
         let db = service.open().unwrap();
         let pages = Pages::read(&db).unwrap();
