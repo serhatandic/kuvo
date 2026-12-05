@@ -10,6 +10,7 @@ mod native_sign_ins;
 mod migration;
 pub use migration::migrate;
 mod rewind;
+mod shell_output;
 pub mod server;
 mod thread;
 mod titles;
