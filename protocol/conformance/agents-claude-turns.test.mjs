@@ -1176,14 +1176,30 @@ describe("what Claude Code says as it stops", { skip }, () => {
   const box = resident();
   const windows = process.platform === "win32";
   const plain = "Claude Code process exited with code 1";
+  const carryOn = "Your previous step was interrupted when your process stopped. Carry on with the user's request and any added messages from where you left off; check what already happened before repeating any actions.";
   /** A message the next Claude Code stops before taking, having said `stderr`: how its turn ends. */
   async function stopsAsItStarts(id, stderr, more) {
     const turns = idles(await box.claude.rows(id)).length + 1;
-    box.claude.stopsAsItStarts(stderr, more);
+    const directory = fs.realpathSync(path.join(box.claude.home, "projects", id));
+    const starts = () => box.claude.heard().filter(line => line.startupExit && line.cwd === directory);
+    const before = starts().length;
+    // A single exited process is retried and no longer ends the logical turn.
+    // The user sees the startup diagnostic only if recovery keeps failing.
+    box.claude.stopsAsItStarts(stderr, { ...more, repeat: !boxBinary().typescript });
     const text = `go ${turns} ${id}`;
     box.claude.script(text, [result(["$UUID"])]);
-    await box.claude.prompt(id, text);
-    return idles(await box.claude.idles(id, turns))[turns - 1];
+    try {
+      await box.claude.prompt(id, text);
+      const rows = await box.claude.idles(id, turns);
+      assert.equal(idles(rows).length, turns, "Recovery must not create extra logical turns");
+      if (!boxBinary().typescript) {
+        assert.equal(starts().length - before, 4,
+          `One original start and three recovery attempts: ${JSON.stringify(starts().slice(before))}\n${box.claude.log()}`);
+      }
+      return idles(rows)[turns - 1];
+    } finally {
+      fs.rmSync(path.join(box.claude.env.HOME, "claude-start.json"), { force: true });
+    }
   }
   const said = async (id, stderr, more) => (await stopsAsItStarts(id, stderr, more)).error?.message;
 
@@ -1246,7 +1262,16 @@ describe("what Claude Code says as it stops", { skip }, () => {
       // (On Windows what Claude Code left running ends with it: nothing of it is left to speak.)
       if (!windows) await until(() => box.claude.heard().some(line => line.lingered), "What the old one left never spoke.");
       box.claude.go("new-goes");
-      assertMatch(await ended, { outcome: "failed", error: { message: plain } });
+      const terminal = await ended;
+      assertMatch(terminal, { outcome: "failed" });
+      const lifecycle = path.join(box.claude.home, "run", "agents", "hold", "lifecycle.log");
+      const exits = () => fs.existsSync(lifecycle)
+        ? fs.readFileSync(lifecycle, "utf8").split("\n").filter(line => line.includes('"child exited"') && line.includes(id))
+        : [];
+      assert.equal(terminal.error?.message, plain, [
+        JSON.stringify(box.claude.heard().filter(line => line.startupExit)),
+        ...exits(), box.claude.log(),
+      ].join("\n"));
     } finally {
       fs.rmSync(path.join(box.claude.home, "box", "conversation-compaction.json"), { force: true });
     }
@@ -1258,18 +1283,32 @@ describe("what Claude Code says as it stops", { skip }, () => {
     await box.claude.prompt(id, `first ${id}`);
     assertMatch(idles(await box.claude.idles(id, 1))[0], { outcome: "succeeded" });
     box.claude.script(`second ${id}`, [{ exit: 1 }]);
+    box.claude.script(carryOn, [{ exit: 1 }]);
     await box.claude.prompt(id, `second ${id}`);
     const ended = idles(await box.claude.idles(id, 2))[1];
-    assertMatch(ended, { outcome: "interrupted", reason: "agent-exit" });
-    assert.equal(ended.error, undefined);
+    if (boxBinary().typescript) {
+      assertMatch(ended, { outcome: "interrupted", reason: "agent-exit" });
+      assert.equal(ended.error, undefined);
+    } else {
+      assertMatch(ended, { outcome: "failed", error: { message: "The agent's process repeatedly stopped before finishing the turn." } });
+    }
   });
 
-  test("Claude Code quitting after it took your message stops the turn, with nothing failed to say", async () => {
+  test("Claude Code quitting after it took your message resumes the same turn without a failure", async () => {
     const { id } = box.next();
     box.claude.script(`go ${id}`, [{ stderr: "Error: out of memory\n    at run (cli.js:1:1)\n\nBun v1.3.14 (macOS arm64)\n", exit: 1 }]);
+    box.claude.script(carryOn, [...streams("$UUID", [{ type: "text", text: "Recovered and finished." }]), result(["$UUID"])]);
     await box.claude.prompt(id, `go ${id}`);
-    const ended = idles(await box.claude.idles(id, 1))[0];
-    assertMatch(ended, { outcome: "interrupted", reason: "agent-exit" });
+    const rows = await box.claude.idles(id, 1);
+    const ended = idles(rows)[0];
+    if (boxBinary().typescript) {
+      assertMatch(ended, { outcome: "interrupted", reason: "agent-exit" });
+    } else {
+      assertMatch(ended, { outcome: "succeeded" });
+      assert.equal(idles(rows).length, 1);
+      assert.equal(rows.filter(row => row.type === "user").length, 1);
+      assert.ok(texts(rows).includes("Recovered and finished."), JSON.stringify(rows));
+    }
     assert.equal(ended.error, undefined);
   });
 
@@ -1297,9 +1336,11 @@ describe("what Claude Code says as it stops", { skip }, () => {
   test("with its error output held open by what it left running: the failure doesn't wait for long, and leaves out a line still coming", async () => {
     const { id } = box.next();
     try {
-      const started = Date.now();
       assert.equal(await said(id, "a whole line\nhttps://me:hunt", { linger: { stderr: "er2@proxy\n", until: "held-goes" } }), `${plain}: a whole line`);
-      assert.ok(Date.now() - started < 8000);
+      // Recovery makes several attempts; the final one must still finish promptly
+      // without waiting indefinitely for the descendant's inherited stderr.
+      const last = box.claude.heard().findLast(line => line.startupExit);
+      assert.ok(last && Date.now() - last.at < 8000, JSON.stringify(last));
     } finally {
       box.claude.go("held-goes");
     }
