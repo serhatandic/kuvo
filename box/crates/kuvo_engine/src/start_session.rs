@@ -862,6 +862,45 @@ const STARTER: &str = "Your starter.";
 /// …when its last reply reaches them by itself, as its instructions say.
 const STARTER_HEARS: &str = "Your starter: your last reply reaches them.";
 
+/// Who started a session, as it's marked; none for one started by you.
+pub fn started_by(session: &Value) -> Option<&str> {
+    session["metadata"]["kuvo"]["startedBy"]
+        .as_str()
+        .filter(|by| !by.is_empty())
+}
+
+/// The conversation a session's report reaches by itself: who started it, where it's told of its
+/// finish. A message to it from the session isn't delivered: that's its one channel.
+pub fn reports_to(session: &Value) -> Option<&str> {
+    let wake = session["metadata"]["kuvo"]["wake"].as_array();
+    started_by(session).filter(|_| wake.is_some_and(|wake| wake.iter().any(|each| each == "finished")))
+}
+
+/// What a letter's header says of who wrote it (`from`) and how to answer, the same on every
+/// computer: the recipient's (`to`) starter, from the recipient's own marks, or Chief (`chief`: its bot
+/// here, or as the writer's computer announces it). `waiting`: the writer waits for the reply itself.
+pub fn letter_hint(from: &str, to: &Value, chief: bool, waiting: bool) -> String {
+    if from == "unknown" {
+        return "It can't be answered: who sent it isn't known.".to_owned();
+    }
+    let starter = started_by(to) == Some(from);
+    let hears = reports_to(to) == Some(from);
+    let answer = if waiting {
+        "They're waiting for your reply: just answer, in your words.".to_owned()
+    } else {
+        format!("To answer, use send_message to {from}.")
+    };
+    if hears && !waiting {
+        STARTER_HEARS.to_owned()
+    } else if starter {
+        format!("{STARTER} {answer}")
+    } else if chief {
+        format!("Chief, the user's main bot. {answer}")
+    } else {
+        answer
+    }
+}
+
 /// Whether a session on `provider`'s coding agent asks with a question tool of its agent's: every
 /// one but Cursor's, which has none (its questions come at its turn's end).
 pub fn asks_with_its_tool(provider: &str) -> bool {

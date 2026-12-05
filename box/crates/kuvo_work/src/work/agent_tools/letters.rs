@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use super::{Caller, Said, calls::name_of, refused, said, session_id};
 use crate::work::{
     Work,
-    watch::{is_archived, reports_to, started_by, tools::under},
+    watch::{is_archived, reports_to, tools::under},
 };
 
 /// How long a read by mail is waited for, and how much of it is taken.
@@ -189,7 +189,7 @@ impl Work {
         format!("{kind}, {place}{project}")
     }
 
-    /// The list, for an agent to read (not the one asking; the one that gets its turn's end,
+    /// The list, for an agent to read (not the one asking; the one its report reaches by itself,
     /// `starter`, marked so).
     pub(super) fn describe_agents(
         &self,
@@ -207,7 +207,7 @@ impl Work {
                     .map(|about| format!(": {about}"))
                     .unwrap_or_default();
                 let gets = if Some(agent.session.as_str()) == starter {
-                    " (gets your turn's end: end your turn to report, not send_message)"
+                    " (your starter: your last message reaches them by itself, once for each of their requests, when your turn has ended and anything you left running is done; report that way, not with send_message)"
                 } else {
                     ""
                 };
@@ -502,14 +502,15 @@ impl Work {
         let mut result = SendResult::sent(&target.name);
         let answer = match place {
             Place::Here(data) => {
-                // (Chief of this setup: a former one, kept after a join, is an ordinary bot.)
+                // (Chief of this setup: a former one, kept after a join, is an ordinary bot. On
+                // another computer, that one tells it from what this one announces.)
                 let setup = self.setup.setup_id();
                 let chief = caller.and_then(|caller| caller.bot.as_ref()).is_some_and(|bot| {
                     crate::bots::is_primary(&bot.id)
                         && setup.is_some()
                         && bot.field("primarySetup") == setup.as_deref()
                 });
-                let hint = letter_hint(from, &data, chief);
+                let hint = kuvo_engine::letter_hint(from, &data, chief, false);
                 let letter = format!("[Message from {sender} · {from}] ({hint})\n\n{words}");
                 let parts = kuvo_engine::parts_metadata(&letter);
                 let id = match got["message"].as_str().filter(|_| again) {
@@ -848,24 +849,6 @@ impl Work {
     }
 }
 
-/// What a letter's header says of who wrote it, where this computer can tell, and how to answer:
-/// its starter (whose last reply reaches them by itself, so no send_message to them), or Chief.
-fn letter_hint(from: &str, to: &Value, chief: bool) -> String {
-    if from == "unknown" {
-        return "It can't be answered: who sent it isn't known.".to_owned();
-    }
-    let answer = format!("To answer, use send_message to {from}.");
-    if reports_to(to) == Some(from) {
-        "Your starter: your last reply reaches them.".to_owned()
-    } else if started_by(to) == Some(from) {
-        format!("Your starter. {answer}")
-    } else if chief {
-        format!("Chief, the user's main bot. {answer}")
-    } else {
-        answer
-    }
-}
-
 /// What a session is told when it writes to its starter, which gets its turn's end instead.
 fn starter_words(name: &str, data: &Value) -> String {
     let provider = data["model"]["providerID"].as_str().unwrap_or_default();
@@ -891,24 +874,4 @@ fn named_reason(reason: &str, name: &str) -> String {
     reason
         .replacen("that conversation", name, 1)
         .replacen("That conversation", name, 1)
-}
-
-#[cfg(test)]
-mod hint_tests {
-    use super::letter_hint;
-    use serde_json::json;
-
-    #[test]
-    fn a_letters_header_says_who_wrote_it_where_this_computer_can_tell() {
-        let hears = json!({"metadata": {"kuvo": {"startedBy": "ses_lead", "wake": ["finished"]}}});
-        let started = json!({"metadata": {"kuvo": {"startedBy": "ses_lead"}}});
-        let other = json!({"metadata": {"kuvo": {}}});
-        // Its starter, whose last reply reaches it by itself: no send_message to it.
-        assert_eq!(letter_hint("ses_lead", &hears, false), "Your starter: your last reply reaches them.");
-        assert_eq!(letter_hint("ses_lead", &started, false), "Your starter. To answer, use send_message to ses_lead.");
-        assert_eq!(letter_hint("ses_chief", &other, true), "Chief, the user's main bot. To answer, use send_message to ses_chief.");
-        // A former Chief, or anyone else, is only named in the header.
-        assert_eq!(letter_hint("ses_any", &other, false), "To answer, use send_message to ses_any.");
-        assert_eq!(letter_hint("unknown", &hears, true), "It can't be answered: who sent it isn't known.");
-    }
 }

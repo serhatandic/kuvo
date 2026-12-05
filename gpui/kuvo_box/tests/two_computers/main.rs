@@ -667,6 +667,77 @@ fn a_message_written_while_b_is_away_says_not_sent_yet_until_b_is_back() {
     });
 }
 
+// MARK: A letter from a starter or Chief on another computer says so (#5589)
+
+/// Letters from A, left in A's outbox as send_message leaves them, reach conversations on B with
+/// the header marks one written on B would have: its starter's, told from the recipient's own marks
+/// (it reports to its starter by itself), and Chief's, told from the bots A announces. One from
+/// anyone else is only named.
+#[test]
+fn a_letter_from_a_starter_or_chief_on_a_is_marked_so_on_b() {
+    let two = TwoComputers::start();
+    let (lead, chief, someone) = ("ses_leadOnA", "ses_chiefOnA", "ses_someoneOnA");
+    let (started, plain) = ("ses_startedFromA", "ses_plainOnB");
+    for (session, title) in [(lead, "Lead"), (someone, "Someone")] {
+        two.agents("A", "agents.seed", json!([session, { "title": title, "directory": two.a.home }]));
+    }
+    // Chief of this setup, on A, as a fresh setup makes it.
+    let setup = two.app().setup_view().expect("A's setup").setup.expect("A is in a setup");
+    let id = "bot_primary0123456789abcdef0123";
+    let folder = two.a.home.join("bots").join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    let at = "2026-10-01T09:00:00Z";
+    let look = json!({ "color": "sky", "shape": "gem", "face": "wink" });
+    std::fs::write(folder.join("bot.json"), json!({ "kuvo": 1, "id": id, "name": "Chief", "job": "Your main bot", "look": look, "created": at, "updated": at, "primarySetup": setup }).to_string()).unwrap();
+    std::fs::write(folder.join("session"), chief).unwrap();
+    std::fs::write(folder.join("MEMORY.md"), "# Chief's memory\n").unwrap();
+    std::fs::write(folder.join("via"), "bridge").unwrap();
+    two.agents("A", "agents.seed", json!([chief, { "title": "Chief", "directory": folder, "metadata": { "kuvo": { "bot": id } } }]));
+    let marks = json!({ "kuvo": { "startedBy": lead, "wake": ["finished"] } });
+    two.agents("B", "agents.seed", json!([started, { "title": "Started", "directory": two.b.home, "metadata": marks }]));
+    two.agents("B", "agents.seed", json!([plain, { "title": "Plain", "directory": two.b.home }]));
+    let b = two.b_from_a();
+    for session in [started, plain] {
+        until("B to list its conversations", Duration::from_secs(30), || b.where_is(session).ok());
+    }
+    // (B tells who wrote a letter from what A announced: all three, Chief as Chief of the setup.)
+    let announced = two.b.home.join("run/peer-agents.json");
+    until("B to hear A's agents", Duration::from_secs(60), || {
+        let said: serde_json::Value = serde_json::from_slice(&std::fs::read(&announced).ok()?).ok()?;
+        let list = said[&two.a.key]["list"].as_array()?;
+        let row = |session: &str| list.iter().find(|row| row["session"] == session);
+        (row(lead).is_some() && row(someone).is_some() && row(chief)?["primarySetup"] == setup.as_str()).then_some(())
+    });
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let sending = two.a.home.join("run/outbox/sending");
+    std::fs::create_dir_all(&sending).unwrap();
+    for (id, from, to, text) in [
+        ("ltr_fromItsStarter", lead, started, "From your starter."),
+        ("ltr_fromChief", chief, plain, "From Chief."),
+        ("ltr_fromSomeone", someone, plain, "From someone."),
+    ] {
+        let letter = json!({ "from": from, "to": to, "text": text, "peer": two.b.key, "wait": false, "delivery": "now", "at": at });
+        std::fs::write(sending.join(format!("{id}.json")), letter.to_string()).unwrap();
+    }
+    let expected = [
+        format!("[Message from Lead · {lead}] (Your starter: your last reply reaches them.)\n\nFrom your starter."),
+        format!("[Message from Chief · {chief}] (Chief, the user's main bot. To answer, use send_message to {chief}.)\n\nFrom Chief."),
+        format!("[Message from Someone · {someone}] (To answer, use send_message to {someone}.)\n\nFrom someone."),
+    ];
+    let mut prompts = Vec::new();
+    until("the three letters to reach B's conversations", Duration::from_secs(90), || {
+        prompts = two.agents("B", "agents.prompts", json!([])).as_array().cloned().unwrap_or_default();
+        let has = |text: &str| prompts.iter().any(|prompt| prompt.as_str().is_some_and(|prompt| prompt.contains(text)));
+        ["From your starter.", "From Chief.", "From someone."].iter().all(|text| has(text)).then_some(())
+    });
+    for header in &expected {
+        assert!(
+            prompts.iter().any(|prompt| prompt.as_str().is_some_and(|prompt| prompt.contains(header.as_str()))),
+            "B's agent never read {header:?}: {prompts:?}"
+        );
+    }
+}
+
 // MARK: Nothing in another computer's Work Queue is cut (#5334)
 
 /// B kept 300 Done items labelled X and 2,000 open ones before the update. Once B has sent them to
