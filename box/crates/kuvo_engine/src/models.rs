@@ -1140,17 +1140,26 @@ async fn subagent_model(
             .map(str::to_owned)
     };
     let provider = own.as_ref().map(|own| own.provider.clone()).unwrap_or_default();
-    let fixed = |id: String, name: String| {
-        json!({ "model": { "providerID": provider, "id": id }, "name": name, "runs": true, "fixed": true })
+    let fixed = |id: String, name: String, observed: bool| {
+        let model = json!({ "providerID": provider, "id": id });
+        let mark = if observed {
+            crate::session_provider::resolve_session_provider(None, Some(&id), None)
+                .or_else(|| crate::session_provider::model_provider(&model))
+        } else {
+            crate::session_provider::model_provider(&model)
+        };
+        let mut row = json!({ "model": model, "name": name, "runs": true, "fixed": true });
+        if let Some(mark) = mark { row["provider"] = json!(mark); }
+        row
     };
     let named = |id: &str| crate::model_name::model_name(Some(id)).1;
     if let Some(ran) = said("ranOn") {
         let name = named(&ran);
-        return Some(fixed(ran, name));
+        return Some(fixed(ran, name, true));
     }
     if let Some(requested) = said("requestedModel") {
         let name = format!("{} (requested)", named(&requested));
-        return Some(fixed(requested, name));
+        return Some(fixed(requested, name, true));
     }
     let own = own?;
     // (Named as its agent lists it, else as it was last named here, else from its id.)
@@ -1171,7 +1180,7 @@ async fn subagent_model(
             names.get(&own).map_or_else(|| named(&own.id), str::to_owned)
         }
     };
-    Some(fixed(own.id, name))
+    Some(fixed(own.id, name, false))
 }
 
 /// What a coding agent's conversation's model is and needs: on one of the agents' own models, as
@@ -1241,7 +1250,17 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                     agent_readiness(engine, &id)
                         .await
                         .flatten()
-                        .map(|answer| (id, answer))
+                        .map(|mut answer| {
+                            let provider = crate::session_provider::resolve_session_provider(
+                                answer["model"]["providerID"].as_str().or(answer["plan"]["provider"].as_str()).or(answer["account"]["id"].as_str()),
+                                answer["model"]["id"].as_str(),
+                                answer["account"]["name"].as_str(),
+                            );
+                            if answer["provider"].is_null() {
+                                if let Some(provider) = provider { answer["provider"] = json!(provider); }
+                            }
+                            (id, answer)
+                        })
                 }
             }))
             .await;

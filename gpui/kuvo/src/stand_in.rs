@@ -3604,7 +3604,15 @@ impl StandIn {
                             told.insert(session.into(), said.clone());
                         }
                     } else if let Some(model) = state.models.get(session) {
-                        told.insert(session.into(), json!({ "model": model, "name": model_name(model), "runs": true }));
+                        let provider = match model["providerID"].as_str() {
+                            Some("anthropic" | "claude-code") => Some("claude"),
+                            Some("openai" | "codex-cli") => Some("codex"),
+                            Some("google") => Some("google"),
+                            _ => None,
+                        };
+                        let mut row = json!({ "model": model, "name": model_name(model), "runs": true });
+                        if let Some(provider) = provider { row["provider"] = json!(provider); }
+                        told.insert(session.into(), row);
                     }
                 }
                 answer(200, json!({ "sessions": told }))

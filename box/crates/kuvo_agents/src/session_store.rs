@@ -60,6 +60,8 @@ pub struct SessionHeader {
     id: String,
     /// Shared: a listing hands out the headers it keeps without copying each (#5263).
     fields: std::sync::Arc<Map<String, Value>>,
+    /// Only for old Auto choices: the last maker actually recorded in a listed transcript.
+    listed_model: Option<std::sync::Arc<Value>>,
 }
 
 impl SessionHeader {
@@ -88,6 +90,11 @@ impl SessionHeader {
     /// Its fields as kept, shared rather than copied: the same `Arc` while it's unchanged.
     pub fn shared_fields(&self) -> &std::sync::Arc<Map<String, Value>> {
         &self.fields
+    }
+
+    /// The last real model for an old Auto selection, cached with the listed transcript.
+    pub fn listed_model(&self) -> Option<&Value> {
+        self.listed_model.as_deref()
     }
 }
 
@@ -964,6 +971,7 @@ fn read_header(folder: &Path, id: &str) -> io::Result<Option<SessionHeader>> {
         .map(|saved| SessionHeader {
             id: id.to_owned(),
             fields: std::sync::Arc::new(saved.fields),
+            listed_model: None,
         }))
 }
 
@@ -1836,6 +1844,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let header = SessionHeader {
             id: "ses_cut".into(),
+            listed_model: None,
             fields: std::sync::Arc::new(
                 json!({"id":"ses_cut","location":{"directory":folder.path()}})
                     .as_object()

@@ -190,47 +190,7 @@ impl WorkBars {
             let updates = follow.updates().clone();
             bars._background_follow = Some(follow);
             bars.tasks.push(cx.spawn(async move |this, cx| {
-                let mut before = None;
-                let mut pending = None;
-                loop {
-                    let update = match pending.take() {
-                        Some(update) => update,
-                        None => match updates.recv().await {
-                            Ok(update) => update,
-                            Err(_) => break,
-                        }
-                    };
-                    // A legacy list's model facts must come before the row's first paint. Do
-                    // not hold the shared line or the UI thread while asking another computer.
-                    let update = match update {
-                        Followed::Now(mut background) => {
-                            if let Some(activity) = &mut background.activity {
-                                activity.keep_activity_models(before.as_ref());
-                            }
-                            let background = if background.activity.as_ref().is_some_and(Activity::needs_activity_models) {
-                                let client = client.clone();
-                                cx.background_executor().spawn(async move {
-                                    if let Some(activity) = &mut background.activity {
-                                        client.fill_activity_models(activity, &[]);
-                                    }
-                                    background
-                                }).await
-                            } else {
-                                background
-                            };
-                            before = background.activity.clone();
-                            // A newer snapshot may have come while we read the models.
-                            if let Ok(newer) = updates.try_recv() {
-                                pending = Some(newer);
-                                continue;
-                            }
-                            Followed::Now(background)
-                        }
-                        other => {
-                            before = None;
-                            other
-                        }
-                    };
+                while let Ok(update) = updates.recv().await {
                     if this.update(cx, |this, cx| this.take_background_update(update, cx)).is_err() {
                         break;
                     }
@@ -375,15 +335,8 @@ impl WorkBars {
         }
         self.background_reads += 1;
         let read = self.background_reads;
-        let (client, session, before) = (self.client.clone(), self.session.clone(), self.background.activity.clone());
-        self.spawn(cx, move || {
-            let mut background = client.session_background(&session)?;
-            if let Some(activity) = &mut background.activity {
-                activity.keep_activity_models(before.as_ref());
-                client.fill_activity_models(activity, &[]);
-            }
-            Ok::<_, kuvo_box::Error>(background)
-        }, move |this, background, cx| {
+        let (client, session) = (self.client.clone(), self.session.clone());
+        self.spawn(cx, move || client.session_background(&session), move |this, background, cx| {
             if this.background_reads == read
                 && let Ok(background) = background
             {
@@ -422,15 +375,7 @@ impl WorkBars {
         let (read, at) = (self.work_reads, self.work_target);
         self.work_pending = true;
         let client = self.client.clone();
-        let before = self.work.as_ref().and_then(|work| work.activity.clone());
-        self.spawn(cx, move || {
-            let mut work = client.bot_work(&bot)?;
-            if let Some(activity) = &mut work.activity {
-                activity.keep_activity_models(before.as_ref());
-                client.fill_activity_models(activity, &work.sessions);
-            }
-            Ok::<_, kuvo_box::Error>(work)
-        }, move |this, work, cx| {
+        self.spawn(cx, move || client.bot_work(&bot), move |this, work, cx| {
             if this.work_reads != read { return; }
             this.work_pending = false;
             if let Ok(work) = work {
@@ -483,26 +428,14 @@ impl WorkBars {
     /// What its box says now, read at once on this thread (tests and shots).
     #[cfg(feature = "stand-in")]
     pub fn read_at_once(&mut self, cx: &mut Context<Self>) {
-        let background = self.client.session_background(&self.session).map(|mut background| {
-            if let Some(activity) = &mut background.activity {
-                activity.keep_activity_models(self.background.activity.as_ref());
-                self.client.fill_activity_models(activity, &[]);
-            }
-            background
-        });
+        let background = self.client.session_background(&self.session);
         self.take_background_update(match background {
             Ok(value) => Followed::Now(value),
             Err(error) => Followed::Failed(error),
         }, cx);
         if let Some(bot) = &self.bot {
             match self.client.bot_work(bot) {
-                Ok(mut work) => {
-                    if let Some(activity) = &mut work.activity {
-                        activity.keep_activity_models(self.work.as_ref().and_then(|work| work.activity.as_ref()));
-                        self.client.fill_activity_models(activity, &work.sessions);
-                    }
-                    self.take_work(work);
-                }
+                Ok(work) => self.take_work(work),
                 Err(_) => self.work_stale(),
             }
         }
@@ -593,11 +526,11 @@ impl WorkBars {
             let mut ids = HashSet::new();
             for session in sessions.iter().filter(|row| row.session != self.session && row.is_at_work()) {
                 ids.insert(session.session.as_str());
-                activity.sessions.push(ActivitySession { session: session.session.clone(), title: session.title.clone().unwrap_or_else(|| "Session".into()), state: session.state, computer: None, subagent: false, asking: None, provider: None, legacy_model: None, legacy_model_read: None });
+                activity.sessions.push(ActivitySession { session: session.session.clone(), title: session.title.clone().unwrap_or_else(|| "Session".into()), state: session.state, computer: None, subagent: false, asking: None, provider: session.provider.clone() });
             }
             for subagent in self.background.subagents.iter().filter(|row| row.session != self.session && ids.insert(&row.session)) {
                 let state = if subagent.asking { WorkState::Asking } else { WorkState::Working };
-                activity.sessions.push(ActivitySession { session: subagent.session.clone(), title: subagent.title.clone().unwrap_or_else(|| "Subagent".into()), state, computer: None, subagent: true, asking: None, provider: None, legacy_model: None, legacy_model_read: None });
+                activity.sessions.push(ActivitySession { session: subagent.session.clone(), title: subagent.title.clone().unwrap_or_else(|| "Subagent".into()), state, computer: None, subagent: true, asking: None, provider: subagent.provider.clone() });
             }
             activity.asking = activity.sessions.iter().filter(|row| row.state == WorkState::Asking).count();
             activity.working = activity.sessions.len() - activity.asking;
@@ -606,9 +539,7 @@ impl WorkBars {
         // (Each row's mark is what its box says its model is from, in the same list: drawn as the
         // row first shows, never read after it. A bot's work, from an older box, says it there.)
         let (subagents, active): (Vec<_>, Vec<_>) = self.activity().sessions.iter().map(|row| {
-            let provider = row.provider.as_deref().and_then(|provider| session_mark(provider)).map(|(service, _, _)| service.to_owned())
-                .or_else(|| row.legacy_model.as_ref().and_then(provider_from_model_state))
-                .or_else(|| row.computer.is_none().then(|| sessions.iter().find(|session| session.session == row.session).and_then(work_session_provider)).flatten());
+            let provider = row.provider.clone();
             SessionRow { id: row.session.clone(), title: row.title.clone(), state: row.state, provider, computer: row.computer.clone(), subagent: row.subagent }
         }).partition(|row| row.subagent);
         let recent = sessions.iter().filter(|session| session.session != self.session
@@ -785,25 +716,16 @@ impl SessionRow {
             id: session.session.clone(),
             title: session.title.clone().unwrap_or_else(|| "Session".into()),
             state: session.state,
-            provider: work_session_provider(session),
+            provider: session.provider.clone(),
             computer: None,
             subagent: false,
         }
     }
 }
 
-fn work_session_provider(session: &WorkSession) -> Option<String> {
-    let account = session.account.as_ref()
-        .map(|account| account.title.as_deref().unwrap_or(&account.name));
-    resolve_session_provider(
-        session.model.as_ref().and_then(|model| model.provider_id.as_deref()),
-        session.model.as_ref().map(|model| model.id.as_str()),
-        account,
-    )
-}
-
-/// Resolves a provider or coding-agent identifier into the mark used for session rows,
-/// preferring the same service icons as the usage rings (Claude, Codex/ChatGPT, Antigravity/Gemini,
+/// Draws the box's provider mark. The historical raw provider aliases are accepted for older
+/// Activity feeds that already carried a provider field, never inferred from models or accounts.
+/// Use the same service icons as the usage rings (Claude, Codex/ChatGPT, Antigravity/Gemini,
 /// Grok, Cursor, etc.).
 pub(crate) fn session_mark(provider: &str) -> Option<(&'static str, &'static str, Option<gpui::Hsla>)> {
     let base = provider.split('@').next().unwrap_or(provider).trim().to_ascii_lowercase();
@@ -821,125 +743,6 @@ pub(crate) fn session_mark(provider: &str) -> Option<(&'static str, &'static str
     let (service, path) = provider_mark(canonical)?;
     let color = provider_mark_color(canonical).or_else(|| kuvo_ui::icon::mark_color(service));
     Some((service, path, color))
-}
-
-/// Infers a session mark's provider key from a model identifier when no explicit provider is known
-/// (for instance sessions with an unknown provider or whose model omits `providerID`).
-pub(crate) fn infer_provider_from_model_id(model_id: &str) -> Option<&'static str> {
-    let trimmed = model_id.trim();
-    if let Some((prefix, rest)) = trimmed.split_once('/') {
-        if let Some((service, _, _)) = session_mark(prefix) {
-            return Some(service);
-        }
-        return infer_provider_from_model_id(rest);
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("claude") {
-        Some("claude")
-    } else if lower.starts_with("gpt")
-        || lower.starts_with("chatgpt")
-        || lower.starts_with("codex")
-        || matches!(lower.as_str(), "o1" | "o3" | "o4")
-        || lower.starts_with("o1-")
-        || lower.starts_with("o3-")
-        || lower.starts_with("o4-")
-    {
-        Some("codex")
-    } else if lower.starts_with("antigravity") {
-        Some("antigravity")
-    } else if lower.starts_with("gemini") {
-        Some("google")
-    } else if lower.starts_with("grok") {
-        Some("grok")
-    } else if lower.starts_with("cursor") || lower.starts_with("composer") {
-        Some("cursor")
-    } else if lower.starts_with("deepseek") {
-        Some("deepseek")
-    } else if lower.starts_with("mistral") || lower.starts_with("codestral") || lower.starts_with("devstral") {
-        Some("mistral")
-    } else if lower.starts_with("llama") {
-        Some("meta")
-    } else if lower.starts_with("qwen") {
-        Some("alibaba")
-    } else if lower.starts_with("kimi") || lower.starts_with("moonshot") {
-        Some("moonshotai")
-    } else if lower.starts_with("glm") {
-        Some("zai")
-    } else if lower.starts_with("minimax") {
-        Some("minimax")
-    } else {
-        None
-    }
-}
-
-fn infer_provider_from_account(account: &str) -> Option<&'static str> {
-    let head = account.split('·').next().unwrap_or(account).trim();
-    if let Some((service, _, _)) = session_mark(head) {
-        return Some(service);
-    }
-    let lower = head.to_ascii_lowercase();
-    if lower.contains("claude") || lower.contains("anthropic") {
-        Some("claude")
-    } else if lower.contains("codex") || lower.contains("chatgpt") || lower.contains("openai") {
-        Some("codex")
-    } else if lower.contains("antigravity") {
-        Some("antigravity")
-    } else if lower.contains("gemini") || lower.contains("google") {
-        Some("google")
-    } else if lower.contains("grok") || lower.contains("xai") {
-        Some("grok")
-    } else if lower.contains("cursor") {
-        Some("cursor")
-    } else if lower.contains("copilot") {
-        Some("copilot")
-    } else if lower.contains("opencode") {
-        Some("opencode")
-    } else if lower.contains("openrouter") {
-        Some("openrouter")
-    } else if lower.contains("ollama") {
-        Some("ollama")
-    } else if lower.contains("z.ai") || lower.contains("zhipu") {
-        Some("zai")
-    } else {
-        None
-    }
-}
-
-/// Resolves the canonical provider/service key for a session from its explicit provider id, model id,
-/// or account label, returning only keys that map to a known mark.
-pub(crate) fn resolve_session_provider(
-    provider_id: Option<&str>,
-    model_id: Option<&str>,
-    account: Option<&str>,
-) -> Option<String> {
-    if let Some(provider) = provider_id
-        && let Some((service, _, _)) = session_mark(provider)
-    {
-        return Some(service.to_owned());
-    }
-    if let Some(model) = model_id
-        && let Some(service) = infer_provider_from_model_id(model)
-    {
-        return Some(service.to_owned());
-    }
-    if let Some(account) = account
-        && let Some(service) = infer_provider_from_account(account)
-    {
-        return Some(service.to_owned());
-    }
-    None
-}
-
-pub(crate) fn provider_from_model_state(state: &kuvo_box::models::ModelState) -> Option<String> {
-    let provider_id = state
-        .model
-        .as_ref()
-        .map(|model| model.provider_id.as_str())
-        .or_else(|| state.plan.as_ref().map(|plan| plan.provider.as_str()))
-        .or_else(|| state.account.as_ref().map(|account| account.id.as_str()));
-    let model_id = state.model.as_ref().map(|model| model.id.as_str());
-    let account = state.account.as_ref().map(|account| account.name.as_str());
-    resolve_session_provider(provider_id, model_id, account)
 }
 
 /// The Sessions section's words from the box's counts ("3 working · 1 waiting for you"). The box
@@ -1451,8 +1254,8 @@ impl ActivityCard {
         let c = cx.theme().colors.clone();
         let mut marks: Vec<Option<String>> = Vec::new();
         let (working, asking, done) = if let Some(list) = &self.subagents {
-            for model in list.active.iter().map(|row| row.model.as_deref()).chain(list.done.iter().map(|row| row.model.as_deref())) {
-                marks.push(model.and_then(infer_provider_from_model_id).map(str::to_owned));
+            for provider in list.active.iter().map(|row| &row.provider).chain(list.done.iter().map(|row| &row.provider)) {
+                marks.push(provider.clone());
             }
             let asking = list.active.iter().filter(|row| row.asking).count();
             (list.active.len() - asking, asking, list.done.len())
@@ -3864,36 +3667,6 @@ mod tests {
             Some(("grok", "marks/grok.svg")),
         );
 
-        // Model ID fallback covers unknown providers or provider-less sessions.
-        assert_eq!(
-            resolve_session_provider(Some("unknown"), Some("claude-opus-4-6"), None).as_deref(),
-            Some("claude"),
-        );
-        assert_eq!(
-            resolve_session_provider(Some("unknown"), Some("gpt-5.4"), None).as_deref(),
-            Some("codex"),
-        );
-        assert_eq!(
-            resolve_session_provider(None, Some("gemini-3-pro"), None).as_deref(),
-            Some("google"),
-        );
-        assert_eq!(
-            resolve_session_provider(None, Some("google/gemini-2.5-pro"), None).as_deref(),
-            Some("google"),
-        );
-        assert_eq!(
-            resolve_session_provider(None, Some("grok-4"), None).as_deref(),
-            Some("grok"),
-        );
 
-        // Account fallback works when neither providerID nor model ID is present.
-        assert_eq!(
-            resolve_session_provider(None, None, Some("Codex · ChatGPT")).as_deref(),
-            Some("codex"),
-        );
-        assert_eq!(
-            resolve_session_provider(None, None, Some("Antigravity")).as_deref(),
-            Some("antigravity"),
-        );
     }
 }
