@@ -67,3 +67,22 @@ async fn a_start_naming_this_mac_by_its_key_is_taken_here_and_says_its_name() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
     assert_eq!(said["message"], "There's no project called Nowhere on Studio.", "{said}");
 }
+
+#[test]
+fn a_letters_header_says_who_wrote_it_where_its_computer_can_tell() {
+    use super::letter_hint;
+    let hears = json!({"metadata": {"kuvo": {"startedBy": "ses_lead", "wake": ["finished"]}}});
+    let started = json!({"metadata": {"kuvo": {"startedBy": "ses_lead"}}});
+    let other = json!({"metadata": {"kuvo": {}}});
+    // Its starter, whose last reply reaches it by itself: no send_message to it.
+    assert_eq!(letter_hint("ses_lead", &hears, false, false), "Your starter: your last reply reaches them.");
+    assert_eq!(letter_hint("ses_lead", &started, false, false), "Your starter. To answer, use send_message to ses_lead.");
+    // A writer on another computer waiting for the reply, as start_session's own header says it.
+    assert_eq!(letter_hint("ses_lead", &hears, false, true), "Your starter. They're waiting for your reply: just answer, in your words.");
+    assert_eq!(letter_hint("ses_chief", &other, true, false), "Chief, the user's main bot. To answer, use send_message to ses_chief.");
+    assert_eq!(letter_hint("ses_chief", &other, true, true), "Chief, the user's main bot. They're waiting for your reply: just answer, in your words.");
+    // A former Chief, or anyone else, is only named in the header.
+    assert_eq!(letter_hint("ses_any", &other, false, false), "To answer, use send_message to ses_any.");
+    assert_eq!(letter_hint("ses_any", &other, false, true), "They're waiting for your reply: just answer, in your words.");
+    assert_eq!(letter_hint("unknown", &hears, true, false), "It can't be answered: who sent it isn't known.");
+}

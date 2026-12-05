@@ -858,8 +858,15 @@ impl Letters {
                 .map(|(_, name)| name.to_string())
                 .unwrap_or_else(|| unknown_sender(view, &key));
             let address = sender.as_ref().map_or("unknown", |(from, _)| *from);
+            // Marked as one written here is: its starter, from the recipient's own marks, or Chief,
+            // as the writer's computer announces its bots.
+            let setup = self.ownership.setup_id();
+            let chief = sender.is_some()
+                && view.announced.get(&encode(&key)).is_some_and(|said| {
+                    said.list.iter().any(|agent| agent.session == address && agent.is_chief_of(setup.as_deref()))
+                });
             let compose = |waiting| {
-                let hint = letter_hint(address, waiting);
+                let hint = kuvo_engine::letter_hint(address, &session, chief, waiting);
                 LetterText {
                     text: format!("[Message from {name} · {address}] ({hint})\n\n{text}"),
                     metadata: Some(
@@ -1238,18 +1245,8 @@ async fn started_under(
     Ok(false)
 }
 
-fn letter_hint(address: &str, waiting: bool) -> std::borrow::Cow<'_, str> {
-    if address == "unknown" {
-        "It can't be answered: who sent it isn't known.".into()
-    } else if waiting {
-        "They're waiting for your reply: just answer, in your words.".into()
-    } else {
-        format!("To answer, use send_message to {address}.").into()
-    }
-}
-
 fn letter_prompt(name: &str, address: &str, text: &str, waiting: bool) -> String {
-    let hint = letter_hint(address, waiting);
+    let hint = kuvo_engine::letter_hint(address, &Value::Null, false, waiting);
     format!("[Message from {name} · {address}] ({hint})\n\n{text}")
 }
 

@@ -15,8 +15,7 @@ pub(super) const DISMISS_ERROR: &str = "This bot has no getting-started checklis
 const CHECKLIST: &str = "setup-state.json";
 
 pub(crate) fn is_primary(id: &str) -> bool {
-    id.strip_prefix("bot_primary")
-        .is_some_and(|tail| tail.len() == 20 && tail.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    kuvo_peers::directory::is_primary_bot(id)
 }
 
 /// The setup-only paragraph is not part of the user's editable job. It can

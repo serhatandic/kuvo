@@ -67,18 +67,7 @@ pub(crate) fn address_in(line: &str) -> Option<&str> {
     Some(ADDRESS.captures(line)?.get(1)?.as_str())
 }
 
-/// Who started a session, as it's marked; none for one started by you.
-pub fn started_by(session: &Value) -> Option<&str> {
-    session["metadata"]["kuvo"]["startedBy"]
-        .as_str()
-        .filter(|by| !by.is_empty())
-}
-
-/// The conversation that gets a session's turn's end, by itself: who started it, where it's told
-/// of its finish. A message to it from the session isn't delivered: that's its one channel.
-pub(crate) fn reports_to(session: &Value) -> Option<&str> {
-    started_by(session).filter(|_| wakes_of(session).contains(&"finished"))
-}
+pub use kuvo_engine::{reports_to, started_by};
 
 /// The bot a session works for.
 pub fn works_for(session: &Value) -> Option<&str> {
