@@ -1353,6 +1353,10 @@ impl Service {
             {
                 self.queue_choice(session, text).await;
             }
+            // (As a transcript read says it: the files it carries, never kept in the row. One just
+            // sent keeps its parts.)
+            let parts = kuvo_store::message_files::kept_parts(row.get("metadata")).cloned();
+            kuvo_store::message_files::mark(&mut row, parts.as_ref()).await;
             row["canEdit"] = serde_json::json!(
                 self.store
                     .edit_available(session, id, true)

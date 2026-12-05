@@ -143,6 +143,8 @@ fn sent_files_named(kind: &str) -> Vec<&'static str> {
         "one-picture" => vec!["Pasted Image 2026-12-05 at 01.22.28.png"],
         "one-pdf" => vec!["kasım.pdf"],
         "both" => vec!["kasım.pdf", "Pasted Image 2026-12-05 at 01.22.28.png"],
+        // (The PDF is gone from its computer by the time it's shown, #5557.)
+        "gone" => vec!["kasım.pdf", "crash.log"],
         _ => vec!["Pasted Image 2026-12-05 at 01.22.28.png", "kasım.pdf", "crash.log", "notes.md", "budget.csv", "main.rs", "bundle.zip", "Pasted Image 2026-12-05 at 01.26.03.png"],
     }
 }
@@ -175,7 +177,10 @@ fn sent_files_message(stand_in: &StandIn, kind: &str) {
     let names = sent_files_named(kind);
     for name in &names {
         let bytes = sent_files_bytes(name);
-        if name.ends_with(".png") {
+        if kind == "gone" && name.ends_with(".pdf") {
+            let _ = std::fs::remove_file(kept.join(name));
+            paths.push(kept.join(name).to_string_lossy().into_owned());
+        } else if name.ends_with(".png") {
             carried.push(serde_json::json!({ "mime": "image/png", "name": name, "source": { "type": "uri", "uri": format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)) } }));
         } else {
             std::fs::write(kept.join(name), &bytes).ok();
@@ -552,6 +557,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "sent-files-one-picture", width: 1100., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sent_files_one_picture) },
     Screen { slug: "sent-files-one-pdf", width: 1100., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sent_files_one_pdf) },
     Screen { slug: "sent-files-both", width: 1100., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sent_files_both) },
+    // A sent file that's gone says so on its tile (#5557).
+    Screen { slug: "sent-files-gone", width: 1100., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "sent-files-many", width: 1100., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sent_files_many) },
     // Quote's reply box under the selection, a picture pasted in it (#5123, #5156).
     Screen { slug: "quote-reply-1129", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(quote_reply) },

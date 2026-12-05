@@ -214,6 +214,27 @@ pub fn parts_metadata(text: &str) -> serde_json::Value {
     serde_json::json!({ "kuvo": { "parts": read_parts(text) } })
 }
 
+/// The parts a message is read with: those it keeps, else those read from its text (one from
+/// before parts were kept names its files in a block at its end).
+pub(crate) fn message_parts(text: &str, metadata: Option<&Value>) -> Option<Value> {
+    kuvo_store::message_files::kept_parts(metadata).cloned().or_else(|| serde_json::to_value(read_parts(text)).ok())
+}
+
+/// The files a message carries, as its box says them (`attachments`, #5557).
+pub(crate) async fn message_files(text: &str, files: &[Value], metadata: Option<&Value>) -> Value {
+    let parts = message_parts(text, metadata);
+    serde_json::json!(kuvo_store::message_files::of_message(text, files, parts.as_ref()).await)
+}
+
+/// Says the files a row of yours carries on it (`attachments`); others are left as they are.
+pub(crate) async fn mark_files(row: &mut Value) {
+    if !kuvo_store::message_files::carries(row) {
+        return;
+    }
+    let parts = message_parts(row["text"].as_str().unwrap_or_default(), row.get("metadata"));
+    kuvo_store::message_files::mark(row, parts.as_ref()).await;
+}
+
 pub(crate) fn read_parts(text: &str) -> Parts<'_> {
     if let Some((words, mail)) = mail(text) {
         return Parts {

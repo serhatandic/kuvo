@@ -907,7 +907,7 @@ impl ConversationView {
             .map(|outgoing| Item {
                 id: outgoing.id.clone(), words: outgoing.words.clone(),
                 files: outgoing.files.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned())).collect(),
-                from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0, attached: Vec::new(), delivery_line: None,
+                from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0, attached: Vec::new(), attachments: None, delivery_line: None,
             })
             .collect()
     }
@@ -946,11 +946,32 @@ impl ConversationView {
                 // (Its pictures as pictures, where its box says where they are; the rest by name.)
                 let pictures = kuvo_box::pictures::of_queued(&item.id, &item.attached);
                 let shown: HashSet<&str> = pictures.iter().filter_map(|picture| picture.name.as_deref()).collect();
-                let files = pictures
-                    .iter()
-                    .map(|picture| Carried { name: picture.name.clone().unwrap_or_else(|| "Picture".into()), how: How::Picture(picture.id.clone()) })
-                    .chain(item.files.iter().filter(|name| !shown.contains(name.as_str())).map(|name| Carried { name: name.clone(), how: How::Bare { size: None } }))
-                    .collect();
+                let files = match &item.attachments {
+                    // (As its box says them: each with its kind and size, its pictures as pictures.)
+                    Some(said) => {
+                        let mut left: Vec<&kuvo_box::pictures::Picture> = pictures.iter().collect();
+                        let mut files: Vec<Carried> = said.iter()
+                            .map(|each| {
+                                let picture = (each.kind == kuvo_box::attachments::TileKind::Picture)
+                                    .then(|| left.iter().position(|picture| picture.name.as_deref() == Some(each.name.as_str())))
+                                    .flatten()
+                                    .map(|at| left.remove(at));
+                                let how = picture.map_or(How::Bare { size: each.size }, |picture| How::Picture(picture.id.clone()));
+                                Carried { name: each.name.clone(), how, said: each.tile() }
+                            })
+                            .collect();
+                        // (A picture its box keeps that it didn't name: still shown.)
+                        files.extend(left.into_iter().map(|picture| Carried::new(picture.name.clone().unwrap_or_else(|| "Picture".into()), How::Picture(picture.id.clone()))));
+                        files
+                    }
+                    // COMPAT: a box before #5557 says only their names. Goes once every box says
+                    // `attachments`.
+                    None => pictures
+                        .iter()
+                        .map(|picture| Carried::new(picture.name.clone().unwrap_or_else(|| "Picture".into()), How::Picture(picture.id.clone())))
+                        .chain(item.files.iter().filter(|name| !shown.contains(name.as_str())).map(|name| Carried::new(name.clone(), How::Bare { size: None })))
+                        .collect(),
+                };
                 (item, files, pictures)
             })
             .map(|(item, files, pictures)| (Entry::Outgoing {
@@ -1869,9 +1890,11 @@ impl ConversationView {
         let client = self.client.clone();
         let task = cx.background_executor().spawn(async move { crate::open_shown::open_shown_file(&client, &shown) });
         self.tasks.retain(|task| !task.is_ready());
-        // (A file that's gone, or a computer that doesn't answer, opens nothing.)
-        self.tasks.push(cx.spawn(async move |_, _| {
-            task.await.ok();
+        // (A file that's gone, or a computer that doesn't answer, says so on its tile.)
+        let (previews, path) = (self.composer.read(cx).previews().clone(), PathBuf::from(path));
+        self.tasks.push(cx.spawn(async move |_, cx| {
+            let trouble = task.await.err().map(|error| sent_file_trouble(&error));
+            previews.update(cx, |previews, cx| previews.set_trouble(path, trouble, cx));
         }));
     }
 
@@ -2030,7 +2053,7 @@ impl ConversationView {
         kept.files
             .iter()
             .filter(|path| !kuvo_box::pictures::is_picture_path(&path.to_string_lossy()))
-            .map(|path| Carried { name: path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(), how: How::Here(path.to_string_lossy().into_owned()) })
+            .map(|path| Carried::new(path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(), How::Here(path.to_string_lossy().into_owned())))
             .collect()
     }
 
@@ -2652,4 +2675,34 @@ fn centred(words: SharedString, busy: bool, cx: &App) -> AnyElement {
 pub struct Refuses {
     pub note: String,
     pub parent: Option<(String, String)>,
+}
+
+/// What a sent file's tile says when it couldn't be opened: gone, or why not in plain words.
+pub fn sent_file_trouble(error: &crate::open_shown::OpenShownError) -> crate::composer::tiles::Trouble {
+    use crate::composer::tiles::Trouble;
+    use crate::open_shown::OpenShownError;
+    match error {
+        OpenShownError::Box(kuvo_box::Error::NotFound) => Trouble::Missing,
+        // (Its computer didn't answer, or answered it couldn't now: worth trying again.)
+        OpenShownError::Box(kuvo_box::Error::NotRunning(_) | kuvo_box::Error::Unreachable(_)) => Trouble::Failed { why: "Couldn’t open this file: its computer didn’t answer.".into(), again: true },
+        OpenShownError::Box(error) if error.status().is_some_and(|status| status >= 500) => Trouble::Failed { why: "Couldn’t open this file. Try again in a moment.".into(), again: true },
+        // (Nothing here opens it, or its computer won't give it: trying again wouldn't help.)
+        _ => Trouble::Failed { why: "This file can’t be opened here.".into(), again: false },
+    }
+}
+
+#[cfg(test)]
+mod sent_file_trouble_tests {
+    use super::sent_file_trouble;
+    use crate::composer::tiles::Trouble;
+    use crate::open_shown::OpenShownError;
+
+    // A sent file that couldn't be opened says why on its tile (#5557): gone, worth trying again
+    // (its computer didn't answer), or not (nothing here opens it).
+    #[test]
+    fn an_open_that_failed_says_whether_to_try_again() {
+        assert_eq!(sent_file_trouble(&OpenShownError::Box(kuvo_box::Error::NotFound)), Trouble::Missing);
+        assert!(matches!(sent_file_trouble(&OpenShownError::Box(kuvo_box::Error::Unreachable("gone".into()))), Trouble::Failed { again: true, .. }));
+        assert!(matches!(sent_file_trouble(&OpenShownError::Io(std::io::Error::other("no app"))), Trouble::Failed { again: false, .. }));
+    }
 }

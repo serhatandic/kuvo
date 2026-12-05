@@ -122,3 +122,63 @@ fn a_sent_pdfs_tile_says_what_the_composers_did(cx: &mut TestAppContext) {
     assert!(bounds(cx, &format!("bubble-{ix}")).is_none(), "nothing written, no bubble");
     assert!(view.read_with(cx, |view, _| kuvo::entries::files_only(&view.entries()[ix]).is_some()), "its row of actions, as one of only files");
 }
+
+/// A sent file that's gone says so on its tile, as a picture that's gone does (#5557): "Not found",
+/// and nothing to open.
+#[gpui::test]
+fn a_sent_file_thats_gone_says_so_on_its_tile(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let folder = tempfile::tempdir().unwrap();
+    let gone = folder.path().join("dd13b45d").join("kasım.pdf");
+    stand_in.add_message("ses_recipes", json!({
+        "type": "user", "id": "msg_sent", "time": { "created": NOW - 60_000.0 }, "text": "[kasım.pdf] read this",
+        "metadata": { "kuvo": { "parts": { "words": "[kasım.pdf] read this", "paths": [gone.to_string_lossy()] } } },
+    }));
+    let (view, cx) = open(cx, stand_in);
+    let at = (row(&view, "msg_sent", cx) + 1) * 1000;
+    assert!(bounds(cx, "attached-name-kasım.pdf").is_some(), "its tile, by its name");
+    assert!(bounds(cx, &format!("attached-detail-{at}-Not found")).is_some(), "says it's gone");
+}
+
+/// One that was there when its tile was drawn, and is gone when it's opened, says so then: a click
+/// that opens nothing is never silent (#5557).
+#[gpui::test]
+fn a_sent_file_gone_by_the_time_its_opened_says_so(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let folder = tempfile::tempdir().unwrap();
+    let pdf = folder.path().join("kasım.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n/Type /Page\n").unwrap();
+    stand_in.add_message("ses_recipes", json!({
+        "type": "user", "id": "msg_sent", "time": { "created": NOW - 60_000.0 }, "text": "[kasım.pdf]",
+        "metadata": { "kuvo": { "parts": { "words": "[kasım.pdf]", "paths": [pdf.to_string_lossy()] } } },
+    }));
+    let (view, cx) = open(cx, stand_in);
+    let at = (row(&view, "msg_sent", cx) + 1) * 1000;
+    assert!(bounds(cx, &format!("attached-detail-{at}-PDF · 1 page")).is_some(), "there at first");
+    std::fs::remove_file(&pdf).unwrap();
+    let tile = bounds(cx, &format!("attached-{at}")).unwrap();
+    cx.simulate_click(tile.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(bounds(cx, &format!("attached-detail-{at}-Not found")).is_some(), "says it's gone");
+}
+
+/// A box that says a message's files (`attachments`, #5557) is drawn as it says: the file it names
+/// in the words, with its kind and size, though the message keeps no path the app could have found
+/// it by, and its name out of the words.
+#[gpui::test]
+fn a_message_whose_box_says_its_files_is_drawn_as_said(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let words = "look at [data.csv] and [Image 3]";
+    stand_in.add_message("ses_recipes", json!({
+        "type": "user", "id": "msg_sent", "time": { "created": NOW - 60_000.0 }, "text": words,
+        "metadata": { "kuvo": { "parts": { "words": words } } },
+        "attachments": [{ "name": "data.csv", "kind": "sheet", "kindLabel": "Sheet", "size": 2048, "written": { "start": 8, "end": 18 } }],
+    }));
+    let (view, cx) = open(cx, stand_in);
+    let ix = row(&view, "msg_sent", cx);
+    assert!(bounds(cx, &format!("attached-detail-{}-Sheet · 2 KB", (ix + 1) * 1000)).is_some(), "its kind and size, as its box said");
+    let said = view.read_with(cx, |view, _| {
+        kuvo::entries::units(&view.entries()[ix], &Default::default(), None).into_iter().map(|unit| unit.text).collect::<Vec<_>>()
+    });
+    assert_eq!(said, ["look at and [Image 3]"], "a name that's no file's stays");
+}

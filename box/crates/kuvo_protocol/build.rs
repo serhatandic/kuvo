@@ -11,6 +11,7 @@ mod bell_notices;
 mod reply_fields;
 mod bot_import;
 mod file_previews;
+mod message_files;
 mod generate;
 mod project_removal;
 mod rehome_import;
@@ -279,6 +280,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     bell_notices::extend(&mut answers)?;
     bot_import::extend(&mut answers)?;
     file_previews::extend(&mut answers)?;
+    message_files::extend(&mut answers)?;
     extend_edit_resend(&mut answers)?;
     project_removal::extend(&mut answers)?;
     queue_preferences::extend(&mut answers)?;
