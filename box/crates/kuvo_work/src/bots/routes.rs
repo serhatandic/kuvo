@@ -42,7 +42,7 @@ fn bot_of<T>(call: &kuvo_server::RouteCall<T>) -> Result<String, Refusal> {
     call.param("id")
         .and_then(|id| percent_encoding::percent_decode_str(id).decode_utf8().ok())
         .map(|id| id.into_owned())
-        .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "That bot isn’t there any more."))
+        .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, super::BOT_GONE))
 }
 
 /// A request's body read as JSON, as TypeScript's `parsed` reads it: none for none or what isn't.

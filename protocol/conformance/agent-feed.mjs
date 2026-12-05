@@ -7,7 +7,7 @@ export const [first, rest] = ["Hello ", "from the agent, still writing."];
 export const whole = first + rest;
 
 /** The agents' feed on the line, as the app follows it: `next` waits for an event of `id`'s. */
-export async function feedOf(listener, id, route = "kuvo/agents/api/event", { connected = true } = {}) {
+export async function feedOf(listener, id, route = "kuvo/agents/api/event") {
   const watch = Buffer.from(JSON.stringify({ agents: route })).toString("base64url");
   const line = await openLine(listener, "?watch=" + watch, "kuvo/line", { "x-kuvo-from": "app" }, 90000);
   const frames = line.frames();
@@ -33,8 +33,8 @@ export async function feedOf(listener, id, route = "kuvo/agents/api/event", { co
       if (wanted(event)) return event;
     }
   };
-  // (Another computer's conversation is followed with only its own events: no word it's connected.)
-  if (connected) await next((event) => event.type === "server.connected", "the feed");
+  // (Another computer's conversation says so too, once its computer follows it.)
+  await next((event) => event.type === "server.connected", "the feed");
   return { next, seen, close: () => line.close() };
 }
 
