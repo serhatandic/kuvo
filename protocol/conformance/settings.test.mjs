@@ -91,7 +91,8 @@ ${serve}
 }).listen(port, "127.0.0.1");
 `);
   chmodSync(program, 0o755);
-  Object.assign(box.env, openCodeEnv(root, box.env));
+  // (Its update checks ask a registry that isn't there, not npm's.)
+  Object.assign(box.env, openCodeEnv(root, box.env), { KUVO_TEST_NPM_REGISTRY: "http://127.0.0.1:1" });
 }
 /** The OpenCode processes under `pid`. */
 function openCodeUnder(pid) {
