@@ -904,6 +904,8 @@ test("Storage measures files by category and only the recorded outside worktree"
   write(path.join(box.home,"agents","sessions","ses_sized","messages.json"),Buffer.alloc(200000,5));
   write(path.join(box.home,"run","sized.log"),Buffer.alloc(90000,4));
   write(path.join(box.home,"data","opencode","log","engine.log"),Buffer.alloc(80000,6));
+  // (The Library's own copies of images are their own part, #5367.)
+  write(path.join(box.home,"library","images","copy.png"),Buffer.alloc(110000,8));
   const ask=box.connect(await box.start().ready());
   const page=await until(async()=>{
     const reply=await ask("GET","kuvo/settings/storage");
@@ -911,7 +913,9 @@ test("Storage measures files by category and only the recorded outside worktree"
     return row(reply.json,"used")?.parts && reply.json;
   },"Storage did not measure its files.");
   const used=row(page,"used");
-  assert.deepEqual(used.parts.map(p=>p.id),["sessions","worktrees","made","browser","logs","other"]);
+  assert.deepEqual(used.parts.map(p=>p.id),["sessions","worktrees","made","browser","library","logs","other"]);
+  const library=used.parts.find(p=>p.id==="library").value;
+  assert.ok(library>=110000 && library<150000,`library: ${library}`);
   const logs=used.parts.find(p=>p.id==="logs").value;
   assert.ok(logs>=170000 && logs<400000,`logs: ${logs}`);
   assert.ok(used.parts.find(p=>p.id==="sessions").value>=200000);
