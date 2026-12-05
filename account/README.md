@@ -110,6 +110,8 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
 
 `GET /health` answers `ok` for the container's health check.
 
+Installed boxes read these answers and drop fields they don't know, so add fields freely. Add a new value knowingly: a box that doesn't know a plan's `id` or `currency` leaves that plan out of Plans, shows an unknown sandbox `state` as `starting` ("Getting ready") and an unknown `pendingPlan` or `pendingBilling` as none, and refuses the whole answer for any other new value (a subscription's `kind`, `billing` or sandbox `plan`, a hold's `state`, `sales`). A new sandbox state should be a passing one: older boxes show "Getting ready" for as long as it lasts.
+
 ## The rules, and where they live
 
 - **Sign-in** (`src/signin.ts`): codes from `23456789ABCDEFGHJKLMNPQRSTUVWXYZ`, typed with any case,

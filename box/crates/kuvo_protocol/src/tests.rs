@@ -363,7 +363,7 @@ fn an_account_answer_with_fields_the_box_does_not_know_keeps_the_ones_it_does() 
     answer["licence"]["addedLater"] = json!(1);
     let raw = serde_json::to_vec(&answer).unwrap();
     assert!(check_answer("GET", "kuvo/account/availability", 200, "application/json", &raw).is_err());
-    crate::conform_answer("GET", "kuvo/account/availability", 200, &mut answer).unwrap();
+    crate::conform_answer("GET", "kuvo/account/availability", 200, &mut answer, &[]).unwrap();
     assert_eq!(answer, expected);
 
     // Inside a union: a subscription's sandbox is an object or null.
@@ -372,17 +372,17 @@ fn an_account_answer_with_fields_the_box_does_not_know_keeps_the_ones_it_does() 
     let mut listed = json!({"subscriptions":[subscription.clone()]});
     listed["subscriptions"][0]["addedLater"] = json!(true);
     listed["subscriptions"][0]["sandbox"]["addedLater"] = json!({"x": 1});
-    crate::conform_answer("GET", "kuvo/account/subscriptions", 200, &mut listed).unwrap();
+    crate::conform_answer("GET", "kuvo/account/subscriptions", 200, &mut listed, &[]).unwrap();
     assert_eq!(listed, json!({"subscriptions":[subscription]}));
 
     // The fields it knows are still checked: required ones stay required, types stay types.
     let mut missing = expected.clone();
     missing["plans"][0].as_object_mut().unwrap().remove("monthlyCents");
     missing["addedLater"] = json!(true);
-    assert!(crate::conform_answer("GET", "kuvo/account/availability", 200, &mut missing).is_err());
+    assert!(crate::conform_answer("GET", "kuvo/account/availability", 200, &mut missing, &[]).is_err());
     let mut retyped = expected.clone();
     retyped["plans"][0]["monthlyCents"] = json!("4900");
-    assert!(crate::conform_answer("GET", "kuvo/account/availability", 200, &mut retyped).is_err());
+    assert!(crate::conform_answer("GET", "kuvo/account/availability", 200, &mut retyped, &[]).is_err());
     let mut unknown_state = json!({"id":"checkout-1","state":"refunded","addedLater":1});
-    assert!(crate::conform_answer("GET", "kuvo/account/holds/checkout-1", 200, &mut unknown_state).is_err());
+    assert!(crate::conform_answer("GET", "kuvo/account/holds/checkout-1", 200, &mut unknown_state, &[]).is_err());
 }
