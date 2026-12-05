@@ -83,6 +83,20 @@ pub fn copy_link(from: &Path, to: &Path, info: &Metadata) -> io::Result<()> {
     symlink(&fs::read_link(from)?, to, link_to_folder(info))
 }
 
+/// Removes the link at `link` itself, never what it points at (Windows keeps a folder's link as a
+/// folder entry). Anything there that isn't a link is refused.
+pub fn remove_link(link: &Path) -> io::Result<()> {
+    let info = fs::symlink_metadata(link)?;
+    if !info.file_type().is_symlink() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    if link_to_folder(&info) {
+        fs::remove_dir(link)
+    } else {
+        fs::remove_file(link)
+    }
+}
+
 /// Whether the account may run a program at `file`, as PATH search does: on Windows a file
 /// without an extension is tried with PATHEXT's.
 pub fn find_runnable(file: &Path) -> Option<PathBuf> {
@@ -135,4 +149,33 @@ pub fn node_loop_error(at: &Path) -> Option<io::Error> {
             .and_then(|error| error.raw_os_error())
             == Some(LOOP))
     .then(|| io::Error::from_raw_os_error(LOOP))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removing_a_link_leaves_what_it_points_at_and_refuses_a_real_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let (folder, file) = (root.path().join("folder"), root.path().join("file"));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("inside"), "kept").unwrap();
+        fs::write(&file, "kept").unwrap();
+        let (to_folder, to_file) = (root.path().join("to-folder"), root.path().join("to-file"));
+        // Windows makes links only with Developer Mode or the right privilege.
+        if symlink(&folder, &to_folder, true).is_err() {
+            return;
+        }
+        symlink(&file, &to_file, false).unwrap();
+
+        remove_link(&to_folder).unwrap();
+        remove_link(&to_file).unwrap();
+
+        assert!(fs::symlink_metadata(&to_folder).is_err());
+        assert!(fs::symlink_metadata(&to_file).is_err());
+        assert_eq!(fs::read(folder.join("inside")).unwrap(), b"kept");
+        assert!(remove_link(&file).is_err() && remove_link(&folder).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"kept");
+    }
 }
