@@ -171,14 +171,14 @@ fn refused(status: StatusCode, message: &str) -> Reply {
     Refusal::new(status, message.to_owned()).reply()
 }
 
-fn local_caller() -> Caller {
+pub(crate) fn local_caller() -> Caller {
     Caller::Local(Transport::Http {
         origin: LocalOrigin::App,
         internal: true,
     })
 }
 
-async fn read_here(dispatcher: &Dispatcher, path: String, cancel: CancellationToken) -> Reply {
+pub(crate) async fn read_here(dispatcher: &Dispatcher, path: String, cancel: CancellationToken) -> Reply {
     dispatcher
         .dispatch(
             DispatchRequest {
@@ -241,7 +241,7 @@ pub(crate) async fn own_conversation(
     }
 }
 
-fn query_value(query: &str, key: &str) -> Option<String> {
+pub(crate) fn query_value(query: &str, key: &str) -> Option<String> {
     form_urlencoded::parse(query.as_bytes())
         .find_map(|(name, value)| (name == key).then(|| value.into_owned()))
 }

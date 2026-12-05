@@ -211,6 +211,16 @@ fn last_words(update: &ConversationUpdate) -> Option<String> {
     }
 }
 
+/// The time a request to another computer takes there and back, through the relay, in these
+/// scenarios (as #5295 measured opening a conversation: 100 ms).
+const TRIP: Duration = Duration::from_millis(100);
+
+/// A message sent from the phone, as its words reach the agent.
+const PHONED: &str = "Hello\n\n<from-phone>\nThe user sent this from Kuvo Code on their iPhone.\n</from-phone>";
+
+// A box from before `sessions.open` (or one that doesn't say it): a conversation on another
+// computer still opens, as it did, where it is asked first, then where it runs and its page there.
+// Each of those is a trip there; the time to its first showing is said for comparison.
 #[test]
 fn a_conversation_opens_from_another_computer() {
     let computer = "a".repeat(43);
@@ -219,9 +229,11 @@ fn a_conversation_opens_from_another_computer() {
     let stand_in = StandInBox::start(move |seen| {
         let route = seen.route();
         if route == format!("{peer}/location") {
+            std::thread::sleep(TRIP);
             return Answer::json(200, json!({ "place": "agents", "running": false }));
         }
         if route == format!("{peer}/messages") {
+            std::thread::sleep(TRIP);
             return Answer::json(200, json!({ "data": [assistant("msg_remote", "From the Mini.", 2.0)] }));
         }
         match route {
@@ -234,10 +246,128 @@ fn a_conversation_opens_from_another_computer() {
     });
     let _events = stand_in.stream_for(&format!("{base}/events"));
     let (_home, _serve, client) = this_mac(&stand_in);
+    client.connect().unwrap();
+    let began = std::time::Instant::now();
     let follow = client.follow_conversation("ses_codex", at_once());
     let update = follow.next_blocking().unwrap();
+    eprintln!("Opened from a box before sessions.open, at {} ms a trip: shown in {} ms.", TRIP.as_millis(), began.elapsed().as_millis());
     assert_eq!(last_words(&update).as_deref(), Some("From the Mini."), "{update:?}");
     assert!(matches!(update, ConversationUpdate::Conversation(chat) if chat.place == Where::Agents));
+    assert!(!stand_in.seen_routes().iter().any(|route| route.contains("/open")), "a box that doesn't say it opens in one answer isn't asked to");
+}
+
+// A conversation on another computer opens in one trip there: its box says where it is, whether
+// it runs, its newest page and the parts of your messages in one answer, and it's shown from that.
+// No other trip there comes first: one asked before it showed waits until it has (or the run ends).
+// Read again from then on, it's asked the same way, never where it runs and its page one by one.
+#[test]
+fn a_conversation_on_another_computer_opens_in_one_trip() {
+    use std::sync::{Arc, Condvar, Mutex};
+    let computer = "a".repeat(43);
+    let base = format!("kuvo/peer-session/{computer}/ses_codex");
+    // Whether it's been shown: until then, a second trip there waits.
+    let shown = Arc::new((Mutex::new(false), Condvar::new()));
+    let trips = Arc::new(Mutex::new(0));
+    let (gate, counted) = (shown.clone(), trips.clone());
+    let stand_in = StandInBox::start(move |seen| {
+        let route = seen.route();
+        if route == "kuvo/sessions/ses_codex/open" || route.starts_with("kuvo/peer-session/") && !route.ends_with("/events") {
+            let first = {
+                let mut trips = counted.lock().unwrap();
+                *trips += 1;
+                *trips == 1
+            };
+            if !first {
+                let (shown, told) = &*gate;
+                drop(told.wait_while(shown.lock().unwrap(), |shown| !*shown).unwrap());
+            }
+            std::thread::sleep(TRIP);
+        }
+        match route {
+            "kuvo/info" => Answer::json(200, mac_info(json!([current_features().as_array().unwrap().clone(), vec![json!("sessions.open")]].concat()))),
+            "kuvo/sessions/ses_codex/open" => {
+                assert_eq!(seen.path, "kuvo/sessions/ses_codex/open?limit=100");
+                Answer::json(200, json!({
+                    "on": { "id": computer, "name": "Mini", "away": false, "actions": ["open", "manage"] },
+                    "place": "agents", "running": true, "cursor": {},
+                    "data": [assistant("msg_remote", "From the Mini.", 2.0), user("msg_phone", PHONED, 1.0)],
+                    "parts": [{ "id": "msg_phone", "text": PHONED, "parts": { "words": "Hello", "phone": true } }],
+                }))
+            }
+            _ => Answer::json(404, json!({"message": "Not found."})),
+        }
+    });
+    let _events = stand_in.stream_for(&format!("{base}/events"));
+    let (_home, _serve, client) = this_mac(&stand_in);
+    client.connect().unwrap();
+    let guard = guard("it wasn't shown until a second trip to its computer");
+    let began = std::time::Instant::now();
+    let follow = client.follow_conversation("ses_codex", at_once());
+    let update = follow.next_blocking().unwrap();
+    eprintln!("Opened in one answer, at {} ms a trip: shown in {} ms.", TRIP.as_millis(), began.elapsed().as_millis());
+    *shown.0.lock().unwrap() = true;
+    shown.1.notify_all();
+    let ConversationUpdate::Conversation(chat) = update else { panic!("the conversation, at once: {update:?}") };
+    assert_eq!(last_words(&ConversationUpdate::Conversation(chat.clone())).as_deref(), Some("From the Mini."));
+    assert_eq!((chat.place, chat.running), (Where::Agents, true));
+    // Your message as its box read it: its words, sent from the phone, without asking again.
+    let Some(Message::User(phoned)) = chat.messages.first() else { panic!("your message first: {:?}", chat.messages) };
+    assert_eq!((phoned.parts().words.as_str(), phoned.parts().phone), ("Hello", true));
+
+    // Read again (as its events are watched), in one answer too: shown once that read is done,
+    // whatever it asked.
+    follow.next_blocking().unwrap();
+    drop(guard);
+    assert_eq!(*trips.lock().unwrap(), 2);
+    let asked: Vec<_> = stand_in.seen().into_iter().map(|seen| seen.route().to_owned()).filter(|route| route.contains("ses_codex") && !route.ends_with("/events")).collect();
+    assert!(asked.iter().all(|route| route == "kuvo/sessions/ses_codex/open"), "{asked:?}");
+}
+
+// Its computer away, the one answer is the last copy its nearest box kept, with `away`: that's
+// shown meanwhile, saying so, and it's opened again until its computer answers.
+#[test]
+fn a_conversation_on_a_computer_thats_away_opens_at_its_last_copy() {
+    let computer = "a".repeat(43);
+    let opened = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let asked = opened.clone();
+    let stand_in = StandInBox::start(move |seen| match seen.route() {
+        "kuvo/info" => Answer::json(200, mac_info(json!([current_features().as_array().unwrap().clone(), vec![json!("sessions.open")]].concat()))),
+        "kuvo/sessions/ses_codex/open" => {
+            asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Answer::json(200, json!({
+                "on": { "id": computer, "name": "Mini", "away": true, "actions": [] },
+                "data": [assistant("msg_kept", "Kept from before.", 2.0)],
+                "away": { "computer": { "id": computer, "name": "Mini" }, "lastSeen": 1.0 },
+                "parts": [],
+            }))
+        }
+        _ => Answer::json(404, json!({"message": "Not found."})),
+    });
+    let (_home, _serve, client) = this_mac(&stand_in);
+    let follow = client.follow_conversation("ses_codex", at_once());
+    let update = follow.next_blocking().unwrap();
+    assert_eq!(last_words(&update).as_deref(), Some("Kept from before."), "{update:?}");
+    let ConversationUpdate::Conversation(chat) = update else { unreachable!() };
+    assert_eq!(chat.away.map(|away| away.computer.name).as_deref(), Some("Mini"));
+    assert!(!chat.running);
+    // Opened again, as its computer may answer now.
+    while opened.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+        follow.next_blocking().unwrap();
+    }
+    assert!(stand_in.seen_routes().iter().all(|route| !route.contains("peer-session")), "{:?}", stand_in.seen_routes());
+}
+
+/// Ends the run, saying `what`, unless it's dropped within a minute: a guard against a follow that
+/// would wait for good, not a clock the test leans on.
+fn guard(what: &'static str) -> std::sync::mpsc::Sender<()> {
+    let (done, guard) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if guard.recv_timeout(Duration::from_secs(60)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("{what}: the test stops here");
+            std::process::exit(101);
+        }
+    });
+    done
 }
 
 #[test]

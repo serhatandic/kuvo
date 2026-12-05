@@ -134,6 +134,39 @@ fn a_conversation_on_b_streams_its_reply_into_the_app_on_a_as_its_written() {
     });
 }
 
+// MARK: Opening a conversation on B in one answer (#5300)
+
+/// A conversation on B, opened in the app on A, comes in one answer from A's box: where it is (B),
+/// the runtime it's in there, whether it runs, and its newest page as B has it, asked of B at once.
+#[test]
+fn a_conversation_on_b_opens_in_the_app_on_a_in_one_answer_from_as_box() {
+    let two = TwoComputers::start();
+    let session = "ses_opensInOneOnB";
+    two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
+    two.agents("B", "agents.script", json!(["say hello from B", [words("Hello from B.")]]));
+    let app = two.app();
+    until("A to list the conversation on B", Duration::from_secs(30), || app.where_is(session).ok().filter(|location| matches!(location, kuvo_box::messages::Location::Peer { .. })));
+    let delivery = DeliveryBox::new(app.clone(), Some(two.b.key.clone())).expect("A delivers to your other computers");
+    delivery.send(session, &Draft::new(BoxClient::new_id(), "say hello from B"), None).expect("sent from A");
+    let on_b = two.on_b();
+    until("B's reply, on B", Duration::from_secs(60), || {
+        let opened = on_b.open_conversation(session, 100).ok()?;
+        opened.page.data.iter().any(|message| matches!(message, Message::Assistant(_))).then_some(())
+    });
+
+    let opened = until("B's conversation, opened through A once its turn has ended", Duration::from_secs(30), || {
+        app.open_conversation(session, 100).ok().filter(|opened| opened.running() == Some(false) && opened.page.data.len() >= 2)
+    });
+    assert!(app.advertises(kuvo_box::messages::OPEN), "A's box says it opens a conversation in one answer");
+    let (location, place) = opened.found().expect("where it is");
+    let kuvo_box::messages::Location::Peer { on } = location else { panic!("on B: {location:?}") };
+    assert_eq!((on.id.as_str(), place), (two.b.key.as_str(), kuvo_box::Where::Agents));
+    assert!(opened.page.away.is_none());
+    // Its page, newest first, as B has it.
+    assert!(matches!(opened.page.data.first(), Some(Message::Idle { .. }) | Some(Message::Assistant(_))), "{:?}", opened.page.data);
+    assert!(opened.page.data.iter().any(|message| matches!(message, Message::User(user) if user.text.contains("say hello from B"))), "{:?}", opened.page.data);
+}
+
 // MARK: What a bot on B is doing, live in the app on A without opening it (#5296)
 
 /// How soon what B's bot does shows on A once B itself says it: about 2 s, with room for a busy

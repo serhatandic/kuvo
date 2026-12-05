@@ -43,8 +43,9 @@ test("saved agent transcript pages honor order and cursor without reopening the 
     }, async (listener, home) => {
       const log = [];
       // (A box with Edit and resend, `agents.edit-resend`, says of each of your messages whether it
-      // can be: this one, with no snapshot of its files kept, can't.)
-      const shown = message => message.type === "user" ? { ...message, canEdit: false } : message;
+      // can be: this one, with no snapshot of its files kept, can't. And it says the files each
+      // carries, #5557: none here.)
+      const shown = message => message.type === "user" ? { ...message, canEdit: false, attachments: [] } : message;
       for (const [query, data, next] of [
         ["limit=1", [messages[2]], "desc:msg_c"],
         ["cursor=desc%3Amsg_c&limit=2", [messages[1], messages[0]]],

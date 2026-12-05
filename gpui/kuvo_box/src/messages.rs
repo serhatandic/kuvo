@@ -544,6 +544,69 @@ impl Page {
     }
 }
 
+/// A box that opens a conversation in one answer (`kuvo/sessions/<id>/open`).
+pub const OPEN: &str = "sessions.open";
+
+/// The route that opens `session` in one answer, its page `limit` messages long.
+pub(crate) fn open_route(session: &str, limit: usize) -> String {
+    format!("kuvo/sessions/{}/open?limit={limit}", paths::segment(session))
+}
+
+/// A conversation opened in one answer (`kuvo/sessions/<id>/open`): where it is, its newest page
+/// (or, while its computer is away, the last copy its nearest box kept, with `away`), whether it
+/// runs, and the parts of your messages on it, as its box read them.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Opened {
+    #[serde(flatten)]
+    pub page: Page,
+    #[serde(default)]
+    place: Option<Where>,
+    #[serde(default)]
+    running: Option<bool>,
+    #[serde(default)]
+    on: Option<crate::sessions::OnComputer>,
+    #[serde(default)]
+    parts: Vec<OpenedParts>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct OpenedParts {
+    id: String,
+    text: String,
+    parts: Parts,
+}
+
+impl Opened {
+    /// Where it is and the runtime it's in there, while its computer answers.
+    pub fn found(&self) -> Option<(Location, Where)> {
+        let place = self.place.filter(|_| self.page.away.is_none())?;
+        let location = match &self.on {
+            Some(on) => Location::Peer { on: on.clone() },
+            None => Location::Here(Runtime { place, running: self.running.unwrap_or(false) }),
+        };
+        Some((location, place))
+    }
+
+    /// Whether it's where a follow reads it (`location`, in runtime `place`): it moved, if not.
+    pub(crate) fn is_at(&self, location: &Location, place: Where) -> bool {
+        match (location, &self.on) {
+            (Location::Here(_), None) => self.place == Some(place),
+            (Location::Peer { on: there }, Some(on)) => on.id == there.id && (self.page.away.is_some() || self.place == Some(place)),
+            _ => false,
+        }
+    }
+
+    /// Whether it runs, while its computer answers.
+    pub fn running(&self) -> Option<bool> {
+        self.running
+    }
+
+    /// The parts its box read, by message id and the text they're of.
+    pub(crate) fn take_parts(&mut self) -> Vec<((String, String), Parts)> {
+        std::mem::take(&mut self.parts).into_iter().map(|read| ((read.id, read.text), read.parts)).collect()
+    }
+}
+
 /// The newest `limit` messages' route, newest first (a client shows them reversed).
 pub fn newest_route(place: Where, session: &str, limit: usize) -> String {
     place.session_route(session, &format!("/message?limit={limit}&order=desc"))
