@@ -218,12 +218,7 @@ impl SubagentsView {
 
     fn detail(&self, session: &str, transcript: &Entity<Transcript>, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let (title, model, effort) = self.list.ready().and_then(|list| list.find(session)).map(|(title, model, effort)| (title.to_owned(), model.map(str::to_owned), effort.map(str::to_owned))).unwrap_or_default();
-        let named = match (model, effort) {
-            (Some(model), Some(effort)) => Some(format!("{model} · {effort}")),
-            (Some(model), None) => Some(model),
-            _ => None,
-        };
+        let (title, named) = self.list.ready().and_then(|list| list.find(session)).map(|(title, model)| (title.to_owned(), model.map(str::to_owned))).unwrap_or_default();
         div()
             .size_full()
             .flex()

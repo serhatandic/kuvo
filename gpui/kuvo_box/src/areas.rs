@@ -309,10 +309,6 @@ pub struct Computer {
     pub ssh: Vec<String>,
     #[serde(default, rename = "sshDistro")]
     pub ssh_distro: Option<String>,
-    /// How its box stands with adding Kuvo Code's app to your devices (`devices.allow`), where the
-    /// main computer says: blocked after its app was removed, until you allow it again.
-    #[serde(default)]
-    pub vouching: Option<Vouching>,
     /// Bringing its Kuvo up to this box's (`computers.update`), where the box that set it up over
     /// SSH says: how that stands, in its words. None: it's up to date, or no box here updates it.
     #[serde(default, deserialize_with = "readable_one")]
@@ -379,19 +375,10 @@ impl ComputerUpdate {
     }
 }
 
-/// Whether a computer's box may add the app beside it to your devices, in the box's words.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-pub struct Vouching {
-    #[serde(default)]
-    pub blocked: bool,
-    #[serde(default)]
-    pub words: String,
-}
-
 /** What can be done with a computer from the box that lists it, in the box's words. */
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ComputerAction {
-    /// `rename`, `connect`, `remove`, `allow-devices`, `setup`, `uninstall`, `update` (brings
+    /// `rename`, `connect`, `remove`, `setup`, `uninstall`, `update` (brings
     /// its Kuvo up to this box's now: `POST kuvo/computers/<key>/update`) or, on the box's own
     /// row, `update-here` (it takes the release waiting for it now: `POST kuvo/update {now}`).
     pub id: String,
@@ -1271,12 +1258,6 @@ impl BoxClient {
     /// Reaches one of your computers that's away again, from the box asked.
     pub fn connect_computer(&self, key: &str) -> Result<()> {
         self.done(&Request::post(format!("kuvo/computers/{}/connect", segment(key)), serde_json::json!({})))
-    }
-
-    /// Lets a computer's box add Kuvo Code's app there to your devices again, after its app was
-    /// removed (asked of your setup's main computer).
-    pub fn allow_devices(&self, key: &str) -> Result<()> {
-        self.done(&Request::post(format!("kuvo/computers/{}/allow-devices", segment(key)), serde_json::json!({})))
     }
 
     /// Adding computers, as this box says it now (`computers.add`).

@@ -62,8 +62,8 @@ fn an_unsent_message_says_so_under_it_in_its_boxs_words_and_nothing_once_it_has_
     // Two of yours still here while the agent works, its computer away: one for the agent's next
     // step, one for after the run.
     view.update(cx, |view, cx| view.take_queue(queue(json!([
-        { "id": "msg_next", "words": "Check the error copy too", "on": "box", "delivery": "steer", "held": false, "keyword": null, "from": null, "deliveryLine": LINE },
-        { "id": "msg_after", "words": "Then the password field", "on": "box", "delivery": "queue", "held": false, "keyword": null, "from": null, "deliveryLine": LINE },
+        { "id": "msg_next", "words": "Check the error copy too", "on": "box", "delivery": "steer", "held": false, "from": null, "deliveryLine": LINE },
+        { "id": "msg_after", "words": "Then the password field", "on": "box", "delivery": "queue", "held": false, "from": null, "deliveryLine": LINE },
     ])), cx));
     cx.run_until_parked();
     assert_eq!(lines(&view, cx), vec![("msg_next".into(), Some(LINE.into()))]);
@@ -73,8 +73,8 @@ fn an_unsent_message_says_so_under_it_in_its_boxs_words_and_nothing_once_it_has_
 
     // It's left: the box says nothing more, and it reaches the agent after this step again.
     view.update(cx, |view, cx| view.take_queue(queue(json!([
-        { "id": "msg_next", "words": "Check the error copy too", "on": "engine", "delivery": "steer", "held": false, "keyword": null, "from": null },
-        { "id": "msg_after", "words": "Then the password field", "on": "engine", "delivery": "queue", "held": false, "keyword": null, "from": null },
+        { "id": "msg_next", "words": "Check the error copy too", "on": "engine", "delivery": "steer", "held": false, "from": null },
+        { "id": "msg_after", "words": "Then the password field", "on": "engine", "delivery": "queue", "held": false, "from": null },
     ])), cx));
     cx.run_until_parked();
     assert_eq!(lines(&view, cx), vec![("msg_next".into(), None)]);
@@ -106,7 +106,7 @@ fn yours_sent_from_here_for_the_next_step_says_not_sent_yet_under_it(cx: &mut Te
         .expect("on its way from here");
     // Its box lists it for the agent's next step, still here, saying so.
     view.update(cx, |view, cx| view.take_queue(queue(json!([
-        { "id": id, "words": "Sent while it's away", "on": "box", "delivery": "steer", "held": false, "keyword": null, "from": null, "deliveryLine": LINE },
+        { "id": id, "words": "Sent while it's away", "on": "box", "delivery": "steer", "held": false, "from": null, "deliveryLine": LINE },
     ])), cx));
     cx.run_until_parked();
     assert_eq!(lines(&view, cx), vec![(id.clone(), Some(LINE.into()))]);
@@ -114,7 +114,7 @@ fn yours_sent_from_here_for_the_next_step_says_not_sent_yet_under_it(cx: &mut Te
 
     // It's left: nothing more under it.
     view.update(cx, |view, cx| view.take_queue(queue(json!([
-        { "id": id, "words": "Sent while it's away", "on": "engine", "delivery": "steer", "held": false, "keyword": null, "from": null },
+        { "id": id, "words": "Sent while it's away", "on": "engine", "delivery": "steer", "held": false, "from": null },
     ])), cx));
     cx.run_until_parked();
     assert_eq!(lines(&view, cx), vec![(id, None)]);
