@@ -1200,4 +1200,109 @@ mod tests {
             heard_windows(&json!({ "rateLimitType": "elsewhere", "utilization": 0.1 })).is_empty()
         );
     }
+
+    /// What a finished `Bash` call reads as: the text of its one `Completed` or `Failed` event.
+    fn command_result(mut result: Value, structured: Option<Value>) -> (bool, String) {
+        let mut projection = Projection::new(false, false);
+        let model = ModelRef {
+            provider: "anthropic".into(),
+            id: "claude-sonnet".into(),
+            variant: None,
+        };
+        let (mut state, mut noticed) = (VendorState::new(), HashSet::new());
+        let call = json!({ "type": "assistant", "message": { "id": "m1", "content": [
+            { "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "seq 1 20000" } }
+        ] } });
+        projection.frame(&call, &model, &mut state, &mut noticed);
+        result["type"] = "tool_result".into();
+        result["tool_use_id"] = "t1".into();
+        let mut done = json!({ "type": "user", "message": { "content": [result] } });
+        if let Some(structured) = structured {
+            done["tool_use_result"] = structured;
+        }
+        let events = projection.frame(&done, &model, &mut state, &mut noticed);
+        let [TurnEvent::Tool { state, .. }] = events.as_slice() else {
+            panic!("one tool event: {events:?}");
+        };
+        let (failed, content) = match state {
+            ToolState::Completed { content, .. } => (false, content),
+            ToolState::Failed { content, .. } => (true, content),
+            other => panic!("finished: {other:?}"),
+        };
+        let Some(crate::session::ToolOutput::Text(text)) = content.first() else {
+            panic!("text: {content:?}");
+        };
+        (failed, text.clone())
+    }
+
+    #[test]
+    fn a_long_commands_output_is_kept_to_its_end() {
+        // As Claude Code 2.1.3xx tells a long one: its first 30,000 characters in its result and a
+        // 2 KB preview to the model, the whole of it saved in its session's tool-results folder.
+        let printed = (1..=20_000).map(|n| format!("{n}\n")).collect::<String>();
+        let folder = tempfile::tempdir().unwrap();
+        let results = folder.path().join("projects/p/s/tool-results");
+        std::fs::create_dir_all(&results).unwrap();
+        let saved = results.join("b1.txt");
+        std::fs::write(&saved, &printed).unwrap();
+        let saved = saved.to_str().unwrap();
+        let preview = format!(
+            "<persisted-output>\nOutput too large (106.3KB). Full output saved to: {saved}\n\nPreview (first 2KB):\n{}\n...\n</persisted-output>",
+            &printed[..2048]
+        );
+        let start = &printed[..30_000];
+        let told = |path: &str| {
+            json!({
+                "stdout": start, "stderr": "Shell cwd was reset to /w", "interrupted": false,
+                "isImage": false, "persistedOutputPath": path, "persistedOutputSize": printed.len()
+            })
+        };
+        let (failed, text) = command_result(json!({ "content": preview }), Some(told(saved)));
+        assert!(!failed);
+        let end = &printed[printed.len() - 30_000..];
+        let shown = format!("{end}\nShell cwd was reset to /w");
+        let shown = &shown[shown.len() - 30_000..];
+        assert!(shown.contains("19999\n20000\n"));
+        assert_eq!(
+            text,
+            format!("{shown}\nThe rest of what it printed is in {saved}.")
+        );
+
+        // Its file gone, the end of what its result has.
+        let gone = results.join("gone.txt");
+        let gone = gone.to_str().unwrap();
+        let (_, text) = command_result(json!({ "content": preview }), Some(told(gone)));
+        let had = format!("{start}\nShell cwd was reset to /w");
+        assert_eq!(
+            text,
+            format!("{}\nThe rest of what it printed is in {gone}.", &had[had.len() - 30_000..])
+        );
+
+        // A failing one keeps its exit and the end of what it printed.
+        let (failed, text) = command_result(
+            json!({ "content": format!("Exit code 2\n{printed}"), "is_error": true }),
+            Some(json!(format!("Error: Exit code 2\n{printed}"))),
+        );
+        assert!(failed);
+        assert_eq!(text, format!("Exit code 2\n{end}"));
+
+        // A short one is whole. A path a command printed itself is never read, nor a file linked
+        // from a tool-results folder to elsewhere.
+        let (_, short) = command_result(json!({ "content": "ok\n" }), None);
+        assert_eq!(short, "ok\n");
+        let (_, printed_path) = command_result(json!({ "content": preview }), None);
+        assert_eq!(printed_path, preview);
+        #[cfg(unix)]
+        {
+            let secret = folder.path().join("secret.txt");
+            std::fs::write(&secret, "secret").unwrap();
+            let linked = results.join("b2.txt");
+            std::os::unix::fs::symlink(&secret, &linked).unwrap();
+            let (_, kept) = command_result(
+                json!({ "content": preview }),
+                Some(told(linked.to_str().unwrap())),
+            );
+            assert!(kept.starts_with(&had[had.len() - 30_000..]));
+        }
+    }
 }

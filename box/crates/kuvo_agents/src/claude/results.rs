@@ -1,7 +1,11 @@
 //! What a tool came back with, and Claude Code's own account of it (`tool_use_result`): a
 //! command's output and notes, an edit's change, the pictures it brought back.
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    io::{Read, Seek, SeekFrom},
+    path::Path,
+};
 
 use serde_json::{Map, Value};
 
@@ -24,7 +28,12 @@ pub(super) fn outcome(
     block: &Value,
     structured: Option<&Value>,
 ) -> (ToolState, Map<String, Value>) {
-    let mut text = limited(tool_text(&block["content"]));
+    let content = tool_text(&block["content"]);
+    let mut text = if native == "Bash" {
+        command_text(&content)
+    } else {
+        limited(content)
+    };
     let mut pictures = tool_pictures(&block["content"], raw);
     let mut metadata = Map::new();
     if block["is_error"] == true {
@@ -67,7 +76,12 @@ pub(super) fn outcome(
                 .collect::<Vec<_>>()
                 .join("\n");
             if !output.is_empty() {
-                text = limited(output);
+                text = structured["persistedOutputPath"]
+                    .as_str()
+                    .and_then(|saved| {
+                        saved_command_text(saved, structured["stderr"].as_str().unwrap_or(""))
+                    })
+                    .unwrap_or_else(|| command_text(&output));
             }
         }
         let notes = [
@@ -102,6 +116,74 @@ fn limited(mut text: String) -> String {
         text = text.chars().take(OUTPUT_LIMIT).collect::<String>() + "\n…";
     }
     text
+}
+
+/// A command's output kept to its end, as every agent's is: a long build's last lines are
+/// where it got to (its error, its summary). A failure's first line (`Exit code 1`) stays.
+fn command_text(text: &str) -> String {
+    match text.split_once('\n') {
+        Some((exit, rest)) if exit.starts_with("Exit code ") => {
+            format!("{exit}\n{}", last_chars(rest, OUTPUT_LIMIT))
+        }
+        _ => last_chars(text, OUTPUT_LIMIT).to_owned(),
+    }
+}
+
+/// The end of what a command printed, from the file Claude Code saved all of it in (its result
+/// has only the start of a long output), then what it noted on stderr (`stderr`); none if the
+/// file's gone.
+fn saved_command_text(saved: &str, stderr: &str) -> Option<String> {
+    let end = saved_end(saved)?;
+    Some(if stderr.is_empty() {
+        end
+    } else {
+        last_chars(&format!("{end}\n{stderr}"), OUTPUT_LIMIT).to_owned()
+    })
+}
+
+/// The last [`OUTPUT_LIMIT`] characters of a result Claude Code saved whole (its
+/// `persistedOutputPath`, never a path a command printed): only a file, where it keeps them
+/// (`…/projects/<project>/<session>/tool-results/<file>`, links followed), and only its end read.
+fn saved_end(path: &str) -> Option<String> {
+    let path = fs::canonicalize(path).ok()?;
+    let mut up = path.ancestors().skip(1).map(Path::file_name);
+    if up.next()?? != "tool-results" || up.nth(2)?? != "projects" {
+        return None;
+    }
+    // (Checked before it's opened too: a pipe's opening waits for a writer.)
+    if !fs::metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let mut file = fs::File::open(&path).ok()?;
+    let opened = file.metadata().ok()?;
+    if !opened.is_file() {
+        return None;
+    }
+    // (A character is four bytes at most.)
+    let from = opened.len().saturating_sub(OUTPUT_LIMIT as u64 * 4);
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if from > 0 {
+        // (Begun partway through a character, whose bytes are dropped.)
+        let cut = text.len() - text.trim_start_matches('\u{FFFD}').len();
+        text.drain(..cut);
+    }
+    Some(last_chars(&text, OUTPUT_LIMIT).to_owned())
+}
+
+/// The last `limit` characters of `text`.
+fn last_chars(text: &str, limit: usize) -> &str {
+    let count = text.chars().count();
+    if count <= limit {
+        return text;
+    }
+    let skip = text
+        .char_indices()
+        .nth(count - limit)
+        .map_or(0, |(at, _)| at);
+    &text[skip..]
 }
 
 fn with_pictures(text: String, pictures: Vec<ToolOutput>) -> Vec<ToolOutput> {

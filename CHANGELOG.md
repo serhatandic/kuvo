@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Adding a computer with sign-ins copied to it saves them in that computer's own OpenCode, through OpenCode's own sign-in service, started just for the copy. It no longer stops at "Its engine isn't answering yet.": where OpenCode isn't installed, the installer says so and keeps the copied keys; install OpenCode and run the installer again with the same code to copy the sign-ins.
+- A Claude Code command that printed a lot (a long build, a test run) shows the end of what it printed, where it got to, like every other agent's, instead of its first 30,000 characters.
 - The model picker of a conversation whose coding agent isn't signed in on its computer lists none of that agent's models: where they'd be, one line says so, naming the agent and the computer, with Sign In.
 - Signing out of a coding agent's own sign-in on a computer where another of its accounts stays signed in no longer leaves a full row of Sign In, Add Another Account and Update: Add Another Account moves to the signed-in account's ••• menu.
 - An OpenCode session that isn't a bot's no longer sees the tools only bots have (set a job, notify you, wake-ups and watches, stop or compact sessions, make projects), as Claude Code and Codex sessions already didn't; older OpenCode sessions change at their next message. Any agent that calls one of them without being a bot's is told it can't.
