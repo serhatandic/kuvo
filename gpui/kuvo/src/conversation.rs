@@ -38,6 +38,8 @@ use crate::entries::{self, COLUMN, Entry, Fold};
 use crate::work_bars::WorkBars;
 
 const QUEUE_ROW_HEIGHT: f32 = 32.;
+/// How often, at most, a conversation with a command printing is drawn again as it prints.
+pub const PRINTING_EVERY: Duration = Duration::from_millis(100);
 
 #[derive(Clone)]
 struct QueueDrag {
@@ -176,6 +178,9 @@ pub struct ConversationView {
     /// Whether a run is under way, as its box last said: one of yours its box took waits for the
     /// agent's next step meanwhile.
     running: bool,
+    /// Whether a command under way is printing, as its box last said: it's drawn again at most
+    /// once every [`PRINTING_EVERY`] meanwhile.
+    printing: bool,
     /// Its pictures as read, by their ids (each read once).
     pictures: HashMap<String, Read>,
     /// Where each picture was read from: one whose place changes (yours on its way, read from this
@@ -300,6 +305,7 @@ impl ConversationView {
             _asking: None,
             _tiles: None,
             running: false,
+            printing: false,
             pictures: HashMap::new(),
             read_from: HashMap::new(),
             row_pictures: HashMap::new(),
@@ -329,13 +335,7 @@ impl ConversationView {
             let follow = Rc::new(nearest.follow_conversation(&session, Timing::default()));
             let updates = follow.updates().clone();
             view.follow = Some(follow);
-            view._follow_task = Some(cx.spawn(async move |this, cx| {
-                while let Ok(update) = updates.recv().await {
-                    if this.update(cx, |this, cx| this.take(update, cx)).is_err() {
-                        break;
-                    }
-                }
-            }));
+            view.take_from(updates, cx);
             // What it asks, as the box words it, now and as it changes.
             let asks = computer.map_or_else(|| client.follow_asks(&session), |computer| nearest.follow_peer_asks(&session, computer));
             let updates = asks.updates().clone();
@@ -1278,6 +1278,31 @@ impl ConversationView {
         cx.notify();
     }
 
+    /// Shows what a follow of it says, as it says it (`updates` keeps only its newest).
+    fn take_from(&mut self, updates: async_channel::Receiver<ConversationUpdate>, cx: &mut Context<Self>) {
+        self._follow_task = Some(cx.spawn(async move |this, cx| {
+            while let Ok(update) = updates.recv().await {
+                let Ok(printing) = this.update(cx, |this, cx| {
+                    this.take(update, cx);
+                    this.printing
+                }) else {
+                    break;
+                };
+                // While a command prints, what it prints is drawn again at most ten times a
+                // second: the follow keeps only its newest, taken next.
+                if printing {
+                    cx.background_executor().timer(PRINTING_EVERY).await;
+                }
+            }
+        }));
+    }
+
+    /// Shows what `updates` say from now on, as a follow of it would (for tests).
+    #[cfg(feature = "stand-in")]
+    pub fn follow_from(&mut self, updates: async_channel::Receiver<ConversationUpdate>, cx: &mut Context<Self>) {
+        self.take_from(updates, cx);
+    }
+
     /// What the box's follow says, shown.
     pub fn take(&mut self, update: ConversationUpdate, cx: &mut Context<Self>) {
         match update {
@@ -1322,6 +1347,7 @@ impl ConversationView {
                 self.show(rows, revisions);
                 self.edit_sent_read(cx);
                 self.keep_asks_open(cx);
+                self.open_printing();
                 self.note_sent(cx);
                 self.find_pictures();
                 self.read_pictures(cx);
@@ -2001,6 +2027,30 @@ impl ConversationView {
             }
         }
         cx.notify();
+    }
+
+    /// A command that starts printing is opened to what it prints, once: closed, it stays closed
+    /// (and open, it stays open once it's done, at the same height).
+    fn open_printing(&mut self) {
+        let mut changed = Vec::new();
+        self.printing = false;
+        for (ix, entry) in self.entries.iter().enumerate() {
+            let Entry::Steps { items, .. } = entry else { continue };
+            for (step, n) in items {
+                let Content::Tool { name, state, .. } = &step.content[*n] else { continue };
+                if entries::live_output(name, state).is_none() {
+                    continue;
+                }
+                self.printing = true;
+                if self.open.insert(Fold::Tail(step.id.clone(), *n)) {
+                    self.open.insert(Fold::Step(step.id.clone(), *n));
+                    changed.push(ix);
+                }
+            }
+        }
+        for ix in changed {
+            self.list.changed(ix);
+        }
     }
 
     /// Opens or closes a thinking block or a tool step, or folds an output again.

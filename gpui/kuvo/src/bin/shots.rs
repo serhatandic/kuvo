@@ -599,6 +599,12 @@ const SCREENS: &[Screen] = &[
     // strip, then PDF & Markdown cards, missing tombstones, and a still-loading call.
     Screen { slug: "show-file-pictures", width: 1280., height: 1080., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "show-file-cards", width: 1280., height: 1040., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // A command's output as it prints (#5566): early, busy, just finished, and busy in a folded
+    // group of steps.
+    Screen { slug: "running-output-early", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "running-output-busy", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "running-output-done", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "running-output-group", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // Inline tool-call details in the real conversation view: command, edit, Work Queue update,
     // scheduled & canceled wake-ups, failed call, and an unknown MCP tool.
     Screen { slug: "tool-details", width: 1280., height: 1420., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_td_a1", 0), ("msg_td_a1", 1), ("msg_td_a1", 3), ("msg_td_a1", 4), ("msg_td_a1", 7)], search: None, walks: 0, attach: &[], panel: None },
@@ -3148,6 +3154,74 @@ fn stage_show_file_cards(stand_in: &StandIn) {
     }));
 }
 
+/// What `cargo test` prints, to `lines` lines (colour codes and all), and its last lines once done.
+fn running_output_printed(lines: usize, done: bool) -> String {
+    let mut out = vec![
+        "   \u{1b}[1;32mCompiling\u{1b}[0m kuvo v0.9.0 (/Users/sam/Projects/website/app)".to_owned(),
+        "    \u{1b}[1;32mFinished\u{1b}[0m `test` profile [unoptimized + debuginfo] target(s) in 41.27s".to_owned(),
+        "     \u{1b}[1;32mRunning\u{1b}[0m unittests src/lib.rs (target/debug/deps/kuvo-5f1c2a9e0b7d4c31)".to_owned(),
+        String::new(),
+        "running 212 tests".to_owned(),
+    ];
+    let areas = ["settings::appearance", "settings::borders", "settings::contrast", "settings::dark", "theme::tokens", "theme::wash"];
+    let mut at = 0;
+    while out.len() < lines {
+        let area = areas[at % areas.len()];
+        out.push(format!("test {area}::tests::case_{at:03}_keeps_its_border_in_both_themes ... \u{1b}[32mok\u{1b}[0m"));
+        at += 1;
+    }
+    out.truncate(lines);
+    if done {
+        out.push(String::new());
+        out.push("test result: \u{1b}[32mok\u{1b}[0m. 212 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.84s".to_owned());
+    }
+    out.join("\n")
+}
+
+/// The turn the running-output screens draw: a command (after two files read, `grouped`) that's
+/// printed `lines` lines so far, or (`done`) finished.
+fn running_output_turn(grouped: bool, lines: usize, done: bool) -> serde_json::Value {
+    use serde_json::json;
+    let command = "cargo test -p kuvo settings";
+    let shell = if done {
+        json!({ "type": "tool", "id": "prt_lo_sh", "name": "shell", "state": {
+            "status": "completed", "input": { "command": command },
+            "content": [{ "type": "text", "text": running_output_printed(lines, true) }],
+            "metadata": { "output": running_output_printed(lines, true), "exit": 0 }
+        } })
+    } else {
+        json!({ "type": "tool", "id": "prt_lo_sh", "name": "shell", "state": {
+            "status": "running", "input": { "command": command },
+            "metadata": { "output": running_output_printed(lines, false) }
+        } })
+    };
+    let mut content = vec![json!({ "type": "text", "text": "The border token is in. Running the settings tests again:" })];
+    if grouped {
+        for (id, file) in [("prt_lo_r1", "src/settings/borders.rs"), ("prt_lo_r2", "src/theme/tokens.rs")] {
+            content.push(json!({ "type": "tool", "id": id, "name": "read", "state": { "status": "completed", "input": { "filePath": format!("/Users/sam/Projects/website/app/{file}") }, "content": [{ "type": "text", "text": "…" }] } }));
+        }
+    }
+    content.push(shell);
+    let mut message = json!({ "type": "assistant", "id": "msg_lo_a1", "time": { "created": NOW - 30_000.0 }, "agent": "build", "content": content });
+    if done {
+        message["time"]["completed"] = json!(NOW - 2_000.0);
+        message["finish"] = json!("stop");
+    }
+    message
+}
+
+/// The running-output screens' conversation: you asked, and the command has printed its first
+/// three lines.
+fn stage_running_output(stand_in: &StandIn, grouped: bool) {
+    use serde_json::json;
+    stand_in.add_message("ses_dark", json!({
+        "type": "user", "id": "msg_lo_u1", "time": { "created": NOW - 40_000.0 },
+        "text": "Run the settings tests again now that the border token is in."
+    }));
+    stand_in.add_message("ses_dark", running_output_turn(grouped, 3, false));
+    stand_in.set_running("ses_dark", true);
+}
+
 /// Real conversation turn for `tool-details`: command with output, file edit with diff, sent
 /// message, Work Queue update, scheduled wake-up, canceled wake-up, failed call, and an unknown
 /// MCP tool fallback — rendered in the real ConversationView.
@@ -4320,6 +4394,8 @@ fn main() -> anyhow::Result<()> {
             }
             // (Kept to print into a terminal once the screen has opened it.)
             let shell = stand_in.clone();
+            // (Kept to print on into the running-output screens' command.)
+            let printing = stand_in.clone();
             if screen.slug == "sidebar-long-computer" {
                 stand_in.set_elsewhere(true);
                 stand_in.set_computer_name("WWWWW Engineering Workstation East Coast");
@@ -5444,6 +5520,9 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "tool-details" {
                 stage_tool_details(&stand_in);
             }
+            if let Some(step) = screen.slug.strip_prefix("running-output-") {
+                stage_running_output(&stand_in, step == "group");
+            }
             if screen.slug == "agent-messages" {
                 stage_agent_messages(&stand_in);
             }
@@ -5577,6 +5656,32 @@ fn main() -> anyhow::Result<()> {
                     queue_page(workspace.read(cx), cx).update(cx, |page, cx| page.act(QueueAct::PickStatus("canceled".into()), cx));
                 })?;
                 cx.run_until_parked();
+            }
+            if let Some(step) = screen.slug.strip_prefix("running-output-") {
+                // The command prints on, read again into the same view: to 200 lines, then
+                // (`done`) to its end.
+                let grouped = step == "group";
+                let read_again = |cx: &mut HeadlessAppContext| -> anyhow::Result<()> {
+                    cx.update_window(any, |root, _, cx| {
+                        let workspace = root.downcast::<Workspace>().expect("the workspace");
+                        workspace.update(cx, |workspace, cx| {
+                            // (The sidebar too: the session's no longer working once it's done.)
+                            workspace.read_at_once(cx);
+                            workspace.read_open_at_once("ses_dark", cx);
+                        });
+                    })?;
+                    cx.run_until_parked();
+                    Ok(())
+                };
+                if step != "early" {
+                    printing.replace_message("ses_dark", running_output_turn(grouped, 200, false));
+                    read_again(&mut cx)?;
+                }
+                if step == "done" {
+                    printing.replace_message("ses_dark", running_output_turn(grouped, 200, true));
+                    printing.set_running("ses_dark", false);
+                    read_again(&mut cx)?;
+                }
             }
             if screen.slug.starts_with("panel-browser") {
                 // A page's picture: a plain page, as wide as the panel shows it.
