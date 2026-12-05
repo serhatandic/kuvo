@@ -14,7 +14,8 @@ import { appRoutes, appSourceAvailable, pattern } from "./app-route-inventory.mj
 const binary = boxBinary();
 const skip = binary.typescript ? "The TypeScript box is the frozen reference" : !appSourceAvailable ? "The desktop source is not staged in this fixture" : undefined;
 
-test("every desktop route and followed topic has a resident handler", { skip, timeout: 60000 }, async t => {
+const macOnly = path => path === "kuvo/box/rehome";
+async function checkRoutes(t, mac) {
   const root = fs.realpathSync(scratch());
   const home = path.join(root, "box");
   const env = { ...isolatedEnv(root), KUVO_TEST_ROUTE_INVENTORY: "1", KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_PRICE_FEEDS: "off" };
@@ -27,7 +28,7 @@ test("every desktop route and followed topic has a resident handler", { skip, ti
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
   });
   privateHome(home);
-  seed(home, root, false, engine.record);
+  seed(home, root, mac, engine.record);
   // A setup with another member installs the transfer routes, which a
   // standalone computer need not offer.
   seedPeerSetup(home, relay.url);
@@ -52,7 +53,14 @@ test("every desktop route and followed topic has a resident handler", { skip, ti
     "DELETE api/integration/:param/connect/oauth/:param",
   ]) registered.add(route);
   const exceptions = readJSON(new URL("app-route-exceptions.json", import.meta.url));
-  const missing = appRoutes().filter(({ method, path }) => !registered.has(`${method} ${pattern(path)}`));
+  // Sign-in migration is only registered on a Mac resident.
+  const applicable = appRoutes().filter(({ path }) => macOnly(path) === mac);
+  if (mac) {
+    assert.deepEqual(applicable.filter(({ method, path }) => !registered.has(`${method} ${pattern(path)}`)), [],
+      "A Mac-only desktop caller has no resident method/path handler");
+    return;
+  }
+  const missing = applicable.filter(({ method, path }) => !registered.has(`${method} ${pattern(path)}`));
   const unresolved = missing.filter(({ method, path }) => !Object.hasOwn(exceptions, `${method} ${pattern(path)}`));
   assert.deepEqual(unresolved, [], "A desktop caller has no resident method/path handler");
   assert.deepEqual(Object.keys(exceptions).sort(), missing.map(({ method, path }) => `${method} ${pattern(path)}`).sort(), "Remove resolved or obsolete exceptions");
@@ -66,4 +74,7 @@ test("every desktop route and followed topic has a resident handler", { skip, ti
     assert.ok(info.json.features.includes(feature), `Missing gate feature ${feature}`);
   }
   assert.deepEqual(info.json.compatibility, { state: "open" });
-});
+}
+
+test("every desktop route and followed topic has a resident handler", { skip, timeout: 60000 }, t => checkRoutes(t, false));
+test("Mac-only desktop routes have a resident handler", { skip: skip ?? (process.platform !== "darwin" ? "Mac-only resident routes" : undefined), timeout: 60000 }, t => checkRoutes(t, true));
