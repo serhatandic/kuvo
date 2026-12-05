@@ -2897,6 +2897,12 @@ fn query<'a>(path: &'a str, name: &str) -> Option<&'a str> {
     path.split_once('?')?.1.split('&').find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
 }
 
+/// A whole folder, as a box takes one: `/…`, or a Windows computer's (`C:\…`, `C:/…`, `\\server\…`).
+fn whole_folder(directory: &str) -> bool {
+    let bytes = directory.as_bytes();
+    directory.starts_with('/') || directory.starts_with("\\\\") || bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/')
+}
+
 fn decoded(value: &str) -> String {
     percent_decode(value)
 }
@@ -3288,13 +3294,13 @@ impl StandIn {
         // the choice to move the folder to the Trash too (with `computer=`, none where it can't
         // be deleted: the confirm says why).
         if (method, route) == ("GET", "kuvo/projects/remove") {
-            let Some(directory) = query(path, "directory").map(decoded).filter(|directory| directory.starts_with('/')) else {
+            let Some(directory) = query(path, "directory").map(decoded).filter(|directory| whole_folder(directory)) else {
                 return answer(400, json!({ "message": "Say which folder (directory)." }));
             };
             let computer = state.name();
             let selected = query(path, "computer").is_some() && !state.lacks.iter().any(|lacks| lacks == kuvo_box::session_actions::REMOVE_REMOTE);
             let name = state.projects.get(&directory).and_then(|project| project["name"].as_str()).map(str::to_owned)
-                .unwrap_or_else(|| directory.rsplit('/').find(|part| !part.is_empty()).unwrap_or(&directory).to_owned());
+                .unwrap_or_else(|| directory.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or(&directory).to_owned());
             let mut choice = json!({
                 "directory": directory,
                 "label": "Also delete the source folder",
@@ -3328,7 +3334,7 @@ impl StandIn {
         // project off the list; nothing on disk is touched (its folder, picked, is only said to go
         // to the Trash, where it's exactly the project's own and can go).
         if (method, route) == ("DELETE", "kuvo/projects") {
-            let Some(directory) = query(path, "directory").map(decoded).filter(|directory| directory.starts_with('/')) else {
+            let Some(directory) = query(path, "directory").map(decoded).filter(|directory| whole_folder(directory)) else {
                 return answer(400, json!({ "message": "Say which folder (directory)." }));
             };
             if let Some(folder) = body.get("deleteFolder") {
@@ -3353,10 +3359,10 @@ impl StandIn {
         }
         // A folder kept as a project, as the box's `PUT kuvo/projects` keeps it (one kept stays).
         if (method, route) == ("PUT", "kuvo/projects") {
-            let Some(directory) = query(path, "directory").map(decoded).filter(|directory| directory.starts_with('/')) else {
+            let Some(directory) = query(path, "directory").map(decoded).filter(|directory| whole_folder(directory)) else {
                 return answer(400, json!({ "message": "Say which folder (directory)." }));
             };
-            let own = directory.rsplit('/').find(|part| !part.is_empty()).unwrap_or(&directory).to_owned();
+            let own = directory.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or(&directory).to_owned();
             let named = body.get("name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty() && *name != own).map(str::to_owned);
             let folders: Vec<String> = body.get("folders").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).filter(|folder| folder.starts_with('/') && *folder != directory).map(str::to_owned).collect();
             let kept = state.projects.entry(directory.clone()).or_insert_with(|| json!({ "name": own }));
@@ -3451,6 +3457,7 @@ impl StandIn {
                     kuvo_box::accounts::SIGN_IN_ACTION, kuvo_box::folders::FOLDER_PATHS, kuvo_box::folders::FILE_TEXT_PATH,
                     kuvo_box::sessions::LIST_START, kuvo_box::models::MODEL_DEFAULTS, kuvo_box::models::MODEL_START_CHOICE,
                     kuvo_box::marketplace::INTEGRATIONS, kuvo_box::marketplace::SKILL_EDITOR,
+                    kuvo_box::messages::SEND_RESULT,
                 ]);
                 if state.marketplace.fleet_advertised() {
                     features.extend([kuvo_box::marketplace::REMOTE_SIGN_IN, kuvo_box::marketplace::SIGN_IN_ALL]);

@@ -2,6 +2,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// What a box advertises once its conversations' `send_message` steps carry their `sendResult`: a
+/// client can then tell a send whose result is still to come from one on a box that sends none.
+pub const SEND_RESULT_FEATURE: &str = "agents.send-result";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SendOutcome {
@@ -15,6 +19,10 @@ pub struct SendResult {
     pub outcome: SendOutcome,
     pub target: String,
     pub words: String,
+    /// Sent, but its delivery couldn't be confirmed: a client says its words under the message.
+    /// Only said where it's so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unconfirmed: bool,
 }
 
 impl SendResult {
@@ -28,6 +36,7 @@ impl SendResult {
                 target.chars().take(200).collect()
             },
             words: words.into(),
+            unconfirmed: false,
         }
     }
 
@@ -65,7 +74,7 @@ impl SendResult {
     }
 
     pub fn pending(target: &str) -> Self {
-        Self::new(SendOutcome::Sent, target, "Its delivery couldn't be confirmed.")
+        Self { unconfirmed: true, ..Self::new(SendOutcome::Sent, target, "Its delivery couldn't be confirmed.") }
     }
 
     pub fn failed(target: &str) -> Self {

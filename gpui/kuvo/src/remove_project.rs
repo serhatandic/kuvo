@@ -93,9 +93,11 @@ impl Workspace {
             error: None,
             focus,
         };
-        // (Shown once its words are here, and only the one asked last: an earlier answer coming
-        // late never opens over it, nor after it's closed.)
-        self.removing_project = None;
+        // (Another computer's words come over the relay: its confirm opens at once, waiting for
+        // them. This computer's, once they're here. Either way only the one asked last is filled
+        // in: an earlier answer coming late never opens over it, nor after it's closed.)
+        self.removing_project = removing.on.is_some().then(|| Removing { checking: true, ..removing.clone() });
+        cx.notify();
         self.read_removal(removing, cx);
     }
 
@@ -118,7 +120,9 @@ impl Workspace {
             this.removing_project = Some(Removing { words, error, unread, checking: false, delete_folder: false, busy: false, ..removing });
             cx.notify();
         };
-        if !self.live() {
+        // (Read at once where nothing's to be seen meanwhile; another computer's, waited for in
+        // its open confirm.)
+        if !self.live() && !again {
             let result = client.project_removal(&removing.folder, removing.on());
             read(self, result, removing, cx);
             return;
@@ -180,6 +184,8 @@ impl Workspace {
                 (Some(_), Some(choice)) => choice.body.clone(),
                 _ => words.confirm.body.clone(),
             },
+            // (Another computer's words on their way.)
+            None if removing.checking && removing.on.is_some() => format!("Waiting for {}…", removing.computer),
             None => format!("Its sessions are archived. The folder {} on {} and its files stay on disk.", removing.folder, removing.computer),
         }
     }
@@ -352,11 +358,13 @@ impl Workspace {
 /// `path` in at most `most` characters, cut in its middle at its folders' edges: its first folders
 /// and its last ones, with … between (its own name always whole).
 fn middle_cut(path: &str, most: usize) -> String {
-    let parts: Vec<&str> = path.split('/').collect();
+    // (A Windows computer's folders are parted by `\`.)
+    let sep = if path.contains('\\') && !path.contains('/') { "\\" } else { "/" };
+    let parts: Vec<&str> = path.split(sep).collect();
     if path.chars().count() <= most || parts.len() < 3 {
         return path.to_owned();
     }
-    let shown = |head: usize, tail: usize| format!("{}/…/{}", parts[..head].join("/"), parts[parts.len() - tail..].join("/"));
+    let shown = |head: usize, tail: usize| format!("{}{sep}…{sep}{}", parts[..head].join(sep), parts[parts.len() - tail..].join(sep));
     let (mut head, mut tail) = (1, 1);
     // (An absolute path's first part is empty: its first folder comes with it.)
     if parts[0].is_empty() && parts.len() > 3 && shown(2, 1).chars().count() <= most {
@@ -391,5 +399,6 @@ mod tests {
         assert_eq!(middle_cut(folder, 48), "/private/var/…/T/run.kuvo.code/agents/mc4-work");
         assert_eq!(middle_cut("/Users/sam/Projects/website", 48), "/Users/sam/Projects/website");
         assert_eq!(middle_cut("/a/very-long-folder-name-that-is-its-own-name-and-more", 20), "/a/very-long-folder-name-that-is-its-own-name-and-more");
+        assert_eq!(middle_cut(r"C:\Users\sam\AppData\Local\Temp\run.kuvo.code\agents\mc4-work", 40), r"C:\Users\…\run.kuvo.code\agents\mc4-work");
     }
 }

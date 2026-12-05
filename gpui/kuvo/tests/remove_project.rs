@@ -307,3 +307,44 @@ fn a_refused_removal_reads_the_confirm_again_before_anything_is_sent_again(cx: &
     assert_eq!(stand_in.seen_at("DELETE", "kuvo/projects").len(), 1, "sent once, not again");
     assert_eq!(stand_in.seen_at("GET", "kuvo/projects/remove").len(), 2, "its confirm read again");
 }
+
+/// Another computer's project (#5347): its confirm opens at once, saying it waits for that
+/// computer, rather than after a silent pause while its words come over the relay; they fill it
+/// in as they come. Nothing can be removed meanwhile.
+#[gpui::test]
+fn another_computers_confirm_opens_at_once_and_waits_for_its_words(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.ask_remove_project("key_devbox:/home/sam/billing", window, cx));
+    let words = workspace.read_with(cx, |workspace, _| workspace.remove_project_words()).expect("open at once");
+    assert_eq!(words, ("Remove Billing on devbox?".to_owned(), "Waiting for devbox…".to_owned(), "Checking…".to_owned()));
+    workspace.update(cx, |workspace, cx| workspace.pick_delete_folder(true, cx));
+    cx.run_until_parked();
+    let words = workspace.read_with(cx, |workspace, _| workspace.remove_project_words()).expect("its confirm");
+    assert_eq!(words, ("Remove Billing on devbox?".to_owned(), "Its sessions are archived. The folder /home/sam/billing on devbox and its files stay on disk.".to_owned(), "Remove".to_owned()), "in devbox's words");
+    assert!(shown(cx, "remove-project-delete-folder"), "its choice, once its words are here");
+    assert!(devbox.seen_at("DELETE", "kuvo/projects").is_empty() && stand_in.seen_at("DELETE", "kuvo/projects").is_empty(), "nothing removed while it waited");
+}
+
+/// A project on a Windows computer (#5347): its key's folder is whole, drive letter and all, and
+/// Remove Project asks that computer about it, never this one.
+#[gpui::test]
+fn a_windows_computers_project_is_asked_of_it_with_its_whole_folder(cx: &mut TestAppContext) {
+    use kuvo_box::transport::{Request, Transport as _};
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    let folder = r"C:\Users\sam\api";
+    devbox.send(&Request::put(format!("kuvo/projects?directory={}", kuvo_box::paths::query_value(folder)), serde_json::json!({}))).unwrap();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let key = format!("key_devbox:{folder}");
+    workspace.update_in(cx, |workspace, window, cx| workspace.ask_remove_project(&key, window, cx));
+    cx.run_until_parked();
+    let asked = stand_in.seen_at("GET", "kuvo/projects/remove");
+    assert_eq!(asked.len(), 1, "its project is listed");
+    assert_eq!(asked[0].path, format!("kuvo/projects/remove?directory={}&computer=key_devbox", kuvo_box::paths::query_value(folder)));
+    let words = workspace.read_with(cx, |workspace, _| workspace.remove_project_words()).expect("its confirm");
+    assert!(words.1.contains(&format!("The folder {folder} on devbox")), "{}", words.1);
+}

@@ -56,6 +56,8 @@ use kuvo_protocol::routes::{
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 
 pub const FEATURES: &[&str] = &[
+    // A Kuvo `send_message` step says how it went (`sendResult`), on its step as it's read.
+    SEND_RESULT_FEATURE,
     "models.speed",
     "models.starred",
     "search",
@@ -70,7 +72,7 @@ pub const FEATURES: &[&str] = &[
 ];
 
 pub use active_tool::{ActiveTool, QueueToolOrigin, StartedComputer, StartedSession};
-pub use send_result::{SendOutcome, SendResult};
+pub use send_result::{SEND_RESULT_FEATURE, SendOutcome, SendResult};
 pub use agent_models::{
     AgentCatalog, AgentModel, AgentModelSource, CatalogRead, ModelAccount,
 };

@@ -1213,7 +1213,7 @@ fn posted_letter(step: &Step, parts: &[usize]) -> Option<Letter> {
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    Some(Letter { kind: Kind::Sent, from: posted.title, status: None, said, preview: None, target: Some(Opens::Group(posted.group)), busy: false, error: None })
+    Some(Letter { kind: Kind::Sent, from: posted.title, status: None, said, preview: None, target: Some(Opens::Group(posted.group)), busy: false, error: None, note: None })
 }
 
 /// Block `n` of a step's words, as Markdown, with the pictures written in it.
@@ -1722,6 +1722,9 @@ pub struct Letter {
     pub target: Option<Opens>,
     pub busy: bool,
     pub error: Option<String>,
+    /// A message sent whose delivery its box couldn't confirm, in its box's words ("Its delivery
+    /// couldn't be confirmed."): a quiet line under it, once it's shown whole.
+    pub note: Option<String>,
 }
 
 /// What a message line's › opens: the conversation it came from or went to, or a group chat.
@@ -1785,11 +1788,11 @@ impl Letter {
 pub fn letters(user: &kuvo_box::messages::UserMessage) -> Vec<Letter> {
     // Its sessions' news its box couldn't read: whole, from them, rather than lost.
     if let Some(text) = user.unread_news() {
-        return vec![Letter { kind: Kind::News, from: "Its sessions".into(), status: None, said: text, preview: None, target: None, busy: false, error: None }];
+        return vec![Letter { kind: Kind::News, from: "Its sessions".into(), status: None, said: text, preview: None, target: None, busy: false, error: None, note: None }];
     }
     // A wake-up of its own: its summary, opening to its note.
     if let Some(wake) = user.wake() {
-        return vec![Letter { kind: Kind::Wake, from: "Woke up".into(), status: None, said: wake.note, preview: Some(wake.summary), target: None, busy: false, error: None }];
+        return vec![Letter { kind: Kind::Wake, from: "Woke up".into(), status: None, said: wake.note, preview: Some(wake.summary), target: None, busy: false, error: None, note: None }];
     }
     let news: Vec<News> = user.news();
     if !news.is_empty() {
@@ -1798,7 +1801,7 @@ pub fn letters(user: &kuvo_box::messages::UserMessage) -> Vec<Letter> {
             .map(|news| {
                 // (A group chat's lines open the chat, by the id its box names; a session's news, it.)
                 let target = news.group.filter(|group| !group.is_empty()).map(Opens::Group).or_else(|| Some(news.session).filter(|session| session.starts_with("ses")).map(Opens::Session));
-                Letter { kind: Kind::News, from: news.title, status: news.status, said: news.said, preview: None, target, busy: false, error: None }
+                Letter { kind: Kind::News, from: news.title, status: news.status, said: news.said, preview: None, target, busy: false, error: None, note: None }
             })
             .collect();
     }
@@ -1806,7 +1809,7 @@ pub fn letters(user: &kuvo_box::messages::UserMessage) -> Vec<Letter> {
     let Some(mail) = parts.mail else { return Vec::new() };
     let from = crate::tool_step::clean_person(&mail.name).unwrap_or_else(|| "Another agent".to_owned());
     let target = Some(mail.session).filter(|session| session != "unknown" && !session.is_empty()).map(Opens::Session);
-    vec![Letter { kind: Kind::Mail, from, status: None, said: parts.words.trim().to_owned(), preview: None, target, busy: false, error: None }]
+    vec![Letter { kind: Kind::Mail, from, status: None, said: parts.words.trim().to_owned(), preview: None, target, busy: false, error: None, note: None }]
 }
 
 /// The letters for words this agent sent elsewhere: "To <name>" with the sent text (and any error
@@ -1831,6 +1834,7 @@ pub fn sent_letters(step: &Step, part: usize) -> Vec<Letter> {
         target: sent.session.clone().map(Opens::Session),
         busy: sent.busy,
         error: sent.error,
+        note: sent.note,
     }];
     if let Some((reply_from, reply_text)) = sent.reply {
         cards.push(Letter {
@@ -1842,6 +1846,7 @@ pub fn sent_letters(step: &Step, part: usize) -> Vec<Letter> {
             target: sent.session.map(Opens::Session),
             busy: false,
             error: None,
+            note: None,
         });
     }
     cards
@@ -1970,6 +1975,11 @@ fn from_agents_with(message: &str, letters: &[Letter], body: Option<AnyElement>,
             div().debug_selector(move || selector).min_w_0().border_l_2().border_color(c.border).pl(SET_IN - px(2.)).child(words)
         });
         let error = letter.error.clone().map(|error| div().min_w_0().pl(SET_IN).child(Notice::inline(SharedString::from(format!("{id}-error")), Tone::Error, "Not delivered").detail(error)));
+        // (Where it was sent, how it went as its box says it: one quiet line, only shown whole.)
+        let note = letter.note.clone().filter(|_| whole).map(|note| {
+            let selector = format!("{id}-note");
+            div().debug_selector(move || selector).min_w_0().pl(SET_IN).text_ui(TypeSize::Caption).text_color(c.text_faint).child(note)
+        });
         let selector = id.clone();
         div()
             .id(SharedString::from(id))
@@ -1981,6 +1991,7 @@ fn from_agents_with(message: &str, letters: &[Letter], body: Option<AnyElement>,
             .gap(space::S1_5)
             .child(head)
             .children(said)
+            .children(note)
             .children(error)
     });
     div().w_full().min_w_0().flex().flex_col().gap(space::S3).children(rows).into_any_element()
@@ -2640,11 +2651,11 @@ mod tests {
         let Entry::Message(message) = &rows[0] else { panic!() };
         let Message::User(user) = &**message else { panic!() };
         let mail = letters(user);
-        assert_eq!(mail, [Letter { kind: Kind::Mail, from: "Mira".into(), status: None, said: "Done.\n\nAll green.".into(), preview: None, target: Some(Opens::Session("ses_m".into())), busy: false, error: None }]);
+        assert_eq!(mail, [Letter { kind: Kind::Mail, from: "Mira".into(), status: None, said: "Done.\n\nAll green.".into(), preview: None, target: Some(Opens::Session("ses_m".into())), busy: false, error: None, note: None }]);
         assert!(mail[0].folds(), "it has text to open to");
         let Entry::Message(message) = &rows[1] else { panic!() };
         let Message::User(user) = &**message else { panic!() };
-        assert_eq!(letters(user), [Letter { kind: Kind::News, from: "Sign-in".into(), status: Some("asks".into()), said: "May I run npm i?".into(), preview: None, target: Some(Opens::Session("ses_a".into())), busy: false, error: None }]);
+        assert_eq!(letters(user), [Letter { kind: Kind::News, from: "Sign-in".into(), status: Some("asks".into()), said: "May I run npm i?".into(), preview: None, target: Some(Opens::Session("ses_a".into())), busy: false, error: None, note: None }]);
         // Its words are selectable once it's shown whole.
         assert!(units(&rows[0], &HashSet::new(), None).is_empty());
         assert!(!units(&rows[0], &HashSet::from([Fold::Card("m1".into(), 0)]), None).is_empty());
@@ -2773,7 +2784,7 @@ mod tests {
                       "sendResult": { "outcome": "failed", "target": "Build runner", "words": "It wasn't delivered." },
                       "state": { "status": "error", "input": { "to": "ses_build", "text": "Run the notarized build." }, "error": "It wasn't delivered." } },
                     { "type": "tool", "id": "t3", "name": "kuvo-browser_send_message", "title": "Sent a message",
-                      "sendResult": { "outcome": "sent", "target": "Mira", "words": "Its delivery couldn't be confirmed." },
+                      "sendResult": { "outcome": "sent", "target": "Mira", "words": "Its delivery couldn't be confirmed.", "unconfirmed": true },
                       "state": { "status": "error", "input": { "to": "ses_mira", "text": "Taking a look now." }, "error": raw } },
                     { "type": "text", "text": "Done." }
                 ])),
@@ -2790,6 +2801,10 @@ mod tests {
         let Entry::Sent { step, part, .. } = &rows[2] else { panic!("the unconfirmed send") };
         let sent = sent_letters(step, *part);
         assert_eq!((sent[0].from.as_str(), sent[0].error.as_deref()), ("Mira", None));
+        // Its box's words for its delivery unconfirmed, never the tool's reply: the quiet line under
+        // it (#5347).
+        assert_eq!(sent[0].note.as_deref(), Some("Its delivery couldn't be confirmed."));
+        assert_eq!(failed[0].note, None, "not delivered: said as that, once");
         assert!(matches!(&rows[3], Entry::Words { .. }));
         assert_eq!(rows.len(), 4);
     }
@@ -2812,7 +2827,7 @@ mod tests {
         let Message::User(user) = &**message else { panic!() };
         assert!(user.is_letter());
         let wake = letters(user);
-        assert_eq!(wake, [Letter { kind: Kind::Wake, from: "Woke up".into(), status: None, said: note.into(), preview: Some("Pacing check".into()), target: None, busy: false, error: None }]);
+        assert_eq!(wake, [Letter { kind: Kind::Wake, from: "Woke up".into(), status: None, said: note.into(), preview: Some("Pacing check".into()), target: None, busy: false, error: None, note: None }]);
         assert_eq!(wake[0].folded_line(), "Pacing check");
         assert!(wake[0].folds(), "it opens to the whole note");
         assert!(units(&rows[0], &HashSet::new(), None).is_empty(), "folded, only its summary shows");
@@ -2850,7 +2865,7 @@ mod tests {
         let Message::User(user) = &**message else { panic!() };
         assert_eq!(letters(user)[0].target, None, "an older card names no chat: nothing to open");
         let Entry::Sent { step, part, .. } = &rows[2] else { panic!("the start, as words sent") };
-        assert_eq!(sent_letters(step, *part), [Letter { kind: Kind::Sent, from: "Profile form fix".into(), status: None, said: "Fix the profile form.".into(), preview: None, target: Some(Opens::Session("ses_fix".into())), busy: false, error: None }]);
+        assert_eq!(sent_letters(step, *part), [Letter { kind: Kind::Sent, from: "Profile form fix".into(), status: None, said: "Fix the profile form.".into(), preview: None, target: Some(Opens::Session("ses_fix".into())), busy: false, error: None, note: None }]);
         assert!(matches!(&rows[3], Entry::Steps { .. }), "unnamed by its box: a step");
     }
 
@@ -2874,7 +2889,7 @@ mod tests {
         ));
         let Entry::Sent { step, part, .. } = &rows[0] else { panic!("the answer, as words sent") };
         let sent = sent_letters(step, *part);
-        assert_eq!(sent, [Letter { kind: Kind::Sent, from: "Pricing copy".into(), status: None, said: "Not on production.".into(), preview: None, target: Some(Opens::Session("ses_copy".into())), busy: false, error: None }]);
+        assert_eq!(sent, [Letter { kind: Kind::Sent, from: "Pricing copy".into(), status: None, said: "Not on production.".into(), preview: None, target: Some(Opens::Session("ses_copy".into())), busy: false, error: None, note: None }]);
         assert_eq!(sent[0].line(), "To Pricing copy");
         assert!(matches!(&rows[1], Entry::Steps { .. }), "unnamed by its box: a step");
     }

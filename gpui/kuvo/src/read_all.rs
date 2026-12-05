@@ -1,5 +1,5 @@
-//! Mark All as Read, from the sidebar: every conversation on each of your computers that has
-//! some (the Projects header's •••), or one project's (its own •••, Mark as Read). Each computer's
+//! Mark All as Read, from the sidebar: every conversation on each of your computers that answers
+//! (the Projects header's •••), or one project's (its own •••, Mark as Read). Each computer's
 //! box marks its own read (`POST kuvo/sessions/read`, PROTOCOL.md "Session lists") and its lists
 //! say so; older computers also confirm each read directly. A computer that didn't do it is said
 //! in the sidebar's line for what didn't happen: its box's words, or that it didn't answer.
@@ -25,27 +25,48 @@ struct ReadOn {
 }
 
 impl Workspace {
-    /// Mark All as Read: each computer with conversations in the lists marks all of its own read.
+    /// Mark All as Read: this computer and each of your others that isn't away marks all of its own
+    /// read, whatever the lists show of it (a computer with only group chats, or one whose rows are
+    /// still to come, has unread of its own too). Its box says what it marked: none is guessed
+    /// from rows here. One away whose rows the lists show is said not to have answered.
     pub(crate) fn mark_all_read(&mut self, cx: &mut Context<Self>) {
         let listing = self.listing();
-        let mut here = false;
-        let mut elsewhere: Vec<kuvo_box::sessions::OnComputer> = Vec::new();
-        for facts in listing.sessions().values() {
-            match &facts.on {
-                None => here = true,
-                Some(on) if !elsewhere.iter().any(|seen| seen.id == on.id) => elsewhere.push(on.clone()),
-                Some(_) => {}
+        // (Each other computer once: from your computers, then the lists' rows and those still to
+        // come; whether it's away, as either says it. `asks`: one known only from your computers
+        // is asked where it's connected; else, with nothing of it listed, nothing's said of it.)
+        let mut elsewhere: Vec<(String, String, bool, bool, bool)> = Vec::new();
+        let mut add = |key: &str, name: &str, away: bool, listed: bool, asks: bool| match elsewhere.iter_mut().find(|(seen, ..)| seen == key) {
+            Some((_, _, was_away, was_listed, was_asking)) => {
+                *was_away |= away;
+                *was_listed |= listed;
+                *was_asking |= asks;
+            }
+            None => elsewhere.push((key.to_owned(), name.to_owned(), away, listed, asks)),
+        };
+        if let crate::areas::Reading::Ready(computers) = self.computers() {
+            for computer in computers.iter().filter(|computer| !computer.here && !computer.key.is_empty()) {
+                add(&computer.key, &computer.name, computer.reach == "away", false, computer.reach == "connected");
             }
         }
-        elsewhere.sort_by(|a, b| a.name.cmp(&b.name));
-        let mut asked = Vec::new();
-        if here {
-            asked.push(Asked { name: self.box_name().to_string(), computer: None, client: Some(self.client().clone()), project: None });
+        for on in listing.sessions().values().filter_map(|facts| facts.on.as_ref()) {
+            add(&on.id, &on.name, on.away, true, true);
         }
-        for on in elsewhere {
-            // (By the computer, not a row: one row can have no actions while it moves.)
-            let client = (!on.away).then(|| self.client().peer(&on.id)).flatten();
-            asked.push(Asked { name: on.name, computer: Some(on.id), client, project: None });
+        for pending in listing.pending_computers() {
+            add(&pending.id, &pending.name, false, true, true);
+        }
+        elsewhere.sort_by(|a, b| a.1.cmp(&b.1));
+        let mut asked = vec![Asked { name: self.box_name().to_string(), computer: None, client: Some(self.client().clone()), project: None }];
+        for (key, name, away, listed, asks) in elsewhere {
+            // (Away, not connected or not reached from here, and nothing of it in the lists:
+            // nothing to say.)
+            if !listed && !asks {
+                continue;
+            }
+            let client = (!away).then(|| self.client().peer(&key)).flatten();
+            if client.is_none() && !listed {
+                continue;
+            }
+            asked.push(Asked { name, computer: Some(key), client, project: None });
         }
         self.ask_to_read(asked, cx);
     }

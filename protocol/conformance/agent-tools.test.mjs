@@ -354,7 +354,7 @@ test("a refused send stays not sent and a retry reaches its target once", { time
     assert.equal(uncertain.status, 503, uncertain.text);
     assert.equal(uncertain.json.retryToolCall, true);
     assert.deepEqual(uncertain.json.sendResult, {
-      outcome: "sent", target: "Planning", words: "Its delivery couldn't be confirmed.",
+      outcome: "sent", target: "Planning", words: "Its delivery couldn't be confirmed.", unconfirmed: true,
     });
   } finally { unblock(); }
 

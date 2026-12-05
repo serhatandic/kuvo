@@ -103,3 +103,31 @@ fn a_refused_send_is_quiet_and_only_one_not_delivered_is_red(cx: &mut TestAppCon
     assert!(bounds(cx, "tool-a_twice:0").is_some() && bounds(cx, "tool-a_twice:1").is_some());
     assert!(bounds(cx, "letter-a_twice-0").is_none() && bounds(cx, "letter-a_twice#1-0").is_none());
 }
+
+/// A send its box couldn't confirm (#5347, `sendResult.unconfirmed`, even on a step that
+/// completed): folded, it's its line as any message sent; shown whole, its box's words sit under
+/// its text, one quiet line, never "Not delivered" (the words themselves: `entries`' own test).
+/// One its box confirmed has nothing under it.
+#[gpui::test]
+fn an_unconfirmed_send_says_so_quietly_once_shown_whole(cx: &mut TestAppContext) {
+    let stand_in = stage();
+    let mut unsure = send("t6", "sent", "Mira", "Its delivery couldn't be confirmed.", json!({ "to": "ses_mira", "text": "Taking a look now." }));
+    unsure["sendResult"]["unconfirmed"] = json!(true);
+    unsure["state"] = json!({ "status": "completed", "input": { "to": "ses_mira", "text": "Taking a look now." }, "content": [{ "type": "text", "text": "Saved the message to Mira, but its delivery couldn't be confirmed." }] });
+    stand_in.add_message("ses_dark", assistant("a_unsure", NOW - 20_000.0, json!([unsure])));
+    let (_, cx) = open(cx, stand_in);
+    let letter = "letter-a_unsure-0";
+    assert!(bounds(cx, letter).is_some(), "its message line");
+    assert!(bounds(cx, &format!("{letter}-note")).is_none(), "folded: only its line");
+    assert!(bounds(cx, &format!("{letter}-error-icon")).is_none(), "no warning");
+    click(cx, &format!("{letter}-line"));
+    let said = bounds(cx, &format!("{letter}-said")).expect("shown whole");
+    let note = bounds(cx, &format!("{letter}-note")).expect("its box's words under it");
+    assert!(note.top() >= said.bottom(), "under its text: {note:?} {said:?}");
+    assert!(note.size.height < px(24.), "one quiet line: {note:?}");
+    assert!(bounds(cx, &format!("{letter}-error-icon")).is_none(), "never Not delivered");
+    // One its box confirmed ("Sent."): nothing under it, shown whole too.
+    click(cx, "letter-a_try#3-0-line");
+    assert!(bounds(cx, "letter-a_try#3-0-said").is_some());
+    assert!(bounds(cx, "letter-a_try#3-0-note").is_none(), "a confirmed send says nothing more");
+}

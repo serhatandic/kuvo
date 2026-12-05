@@ -317,6 +317,10 @@ pub enum Content {
 /// what its box says of it (a send's [`SendResult`]); until then a client says nothing of how.
 pub const AWAITS_RESULT: &str = "kuvoAwaitsResult";
 
+/// A box whose conversations' `send_message` steps say how they went (`sendResult`): a send heard
+/// failing there waits for its result; on a box without it, none is coming.
+pub const SEND_RESULT: &str = "agents.send-result";
+
 /// How a message an agent sent (`send_message`) went, as its box says it (PROTOCOL.md, "Tool
 /// steps"): what came of it, who it was for (from the call, even where nothing was sent), and the
 /// box's words for it. Never the tool's own reply, which is the agent's.
@@ -325,6 +329,9 @@ pub struct SendResult {
     pub outcome: SendOutcome,
     pub target: String,
     pub words: String,
+    /// Sent, but its delivery couldn't be confirmed: its words are said under the message.
+    #[serde(default)]
+    pub unconfirmed: bool,
 }
 
 /// The answer a message waited for, from a release when `send_message` could wait (PROTOCOL.md,
@@ -566,6 +573,9 @@ pub struct Conversation {
     /// conversation's model) were heard to change: a client reads the conversation's model again
     /// as it goes up (PROTOCOL.md, "A session's model").
     pub models_changed: u64,
+    /// Whether the box of its computer says how a send went (`agents.send-result`): only then is a
+    /// send heard failing kept quiet until it's read again with its result.
+    pub sends_results: bool,
     /// Each message's revision, by id: it goes up as the message changes, so a client redraws only
     /// what did ([`Conversation::revision`]).
     revisions: HashMap<String, u64>,
@@ -646,6 +656,7 @@ impl Conversation {
             wake: None,
             paged: false,
             models_changed: 0,
+            sends_results: false,
             revisions: HashMap::new(),
             revision: 0,
         }
@@ -840,6 +851,7 @@ impl Conversation {
     }
 
     fn apply_tool(&mut self, step: &str, kind: &str, data: &Value) -> Applied {
+        let sends_results = self.sends_results;
         let Some(id) = data["id"].as_str() else { return Applied::Nothing };
         let Some(step) = self.step(step) else { return Applied::ReadAgain };
         let existing = step.content.iter_mut().find(|content| matches!(content, Content::Tool { id: key, .. } if key == id));
@@ -888,8 +900,11 @@ impl Conversation {
                 if failed {
                     state["error"] = data["error"].clone();
                     // (How a failed step went is its box's to say, on the step as it's read again
-                    // (a send's `sendResult`): until then, this client's own mark that it waits.)
-                    state[AWAITS_RESULT] = Value::Bool(true);
+                    // (a send's `sendResult`): until then, this client's own mark that it waits. A
+                    // box that says none: its failure as it was heard.)
+                    if sends_results {
+                        state[AWAITS_RESULT] = Value::Bool(true);
+                    }
                 }
                 Applied::ChangedAndReadAgain
             }
@@ -1096,6 +1111,31 @@ mod tests {
         assert!(matches!(conversation.messages.as_slice(), [Message::User(user)] if user.text == "While you work"));
         conversation.apply(&delivery);
         assert_eq!(conversation.messages.len(), 1);
+    }
+
+    /// A send heard failing (#5347): on a box that says how sends went (`agents.send-result`) it
+    /// waits, unsaid, for its result on the next read; on a box from before, none is coming, so it
+    /// isn't marked as waiting for one.
+    #[test]
+    fn a_send_heard_failing_waits_for_its_result_only_where_its_box_sends_one() {
+        let heard = |sends_results: bool| -> Value {
+            let mut conversation = Conversation::new("ses_1", Where::Engine);
+            conversation.sends_results = sends_results;
+            conversation.catch_up(serde_json::from_value(serde_json::json!([
+                { "type": "assistant", "id": "m2", "time": { "created": 2 }, "content": [
+                    { "type": "tool", "id": "t1", "name": "kuvo-browser_send_message", "state": { "status": "running", "input": { "to": "Mira", "text": "Hi" } } }
+                ] }
+            ])).unwrap(), None, &[], Some(true));
+            let failed = serde_json::json!({ "type": "session.tool.failed", "data": { "sessionID": "ses_1", "assistantMessageID": "m2", "id": "t1", "error": "Say what to write (text)." } });
+            assert_eq!(conversation.apply(&failed), Applied::ChangedAndReadAgain);
+            let Some(Message::Assistant(step)) = conversation.messages.first() else { panic!("its step") };
+            let Content::Tool { state, .. } = &step.content[0] else { panic!("its tool step") };
+            state.clone()
+        };
+        let newer = heard(true);
+        assert_eq!((newer["status"].as_str(), newer.get(AWAITS_RESULT)), (Some("error"), Some(&Value::Bool(true))), "its result is to come");
+        let older = heard(false);
+        assert_eq!((older["status"].as_str(), older.get(AWAITS_RESULT)), (Some("error"), None), "no result is coming: its failure as heard");
     }
 
     #[test]

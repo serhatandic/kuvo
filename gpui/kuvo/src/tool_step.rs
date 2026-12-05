@@ -90,6 +90,9 @@ pub struct SentMessage {
     pub text: String,
     pub busy: bool,
     pub error: Option<String>,
+    /// Where its box says it was sent but its delivery couldn't be confirmed (`sendResult`
+    /// `unconfirmed`), the box's words for it: never the tool's own reply.
+    pub note: Option<String>,
     /// `(sender_name, reply_text)` when `send_message` waited and received a reply.
     pub reply: Option<(String, String)>,
 }
@@ -256,7 +259,7 @@ pub fn note(name: &str, state: &Value) -> Option<Note> {
 pub fn started_session(started: &kuvo_box::messages::StartedSession, state: &Value) -> SentMessage {
     let input = state.get("input").unwrap_or(&Value::Null);
     let text = first_text_field(input, &["task", "prompt", "message", "text"]).unwrap_or_default();
-    SentMessage { to: started.title.clone(), session: Some(started.session.clone()), text, busy: false, error: None, reply: None }
+    SentMessage { to: started.title.clone(), session: Some(started.session.clone()), text, busy: false, error: None, note: None, reply: None }
 }
 
 /// A session's question answered, as the words sent to it: the session as its box names it on the
@@ -264,7 +267,7 @@ pub fn started_session(started: &kuvo_box::messages::StartedSession, state: &Val
 pub fn answered_session(answered: &kuvo_box::messages::StartedSession, state: &Value) -> SentMessage {
     let input = state.get("input").unwrap_or(&Value::Null);
     let text = first_text_field(input, &["answer", "reason"]).unwrap_or_default();
-    SentMessage { to: answered.title.clone(), session: Some(answered.session.clone()), text, busy: false, error: None, reply: None }
+    SentMessage { to: answered.title.clone(), session: Some(answered.session.clone()), text, busy: false, error: None, note: None, reply: None }
 }
 
 /// Extracts a standalone `send_message` card (and an old one's waited reply) from a tool step.
@@ -291,7 +294,9 @@ pub fn sent_message(state: &Value, told: Told) -> SentMessage {
         None => failed.then(|| tool_error(state)).flatten(),
     };
     let reply = told.reply.filter(|_| !busy && !failed && !awaits).map(|reply| (reply.from.clone(), reply.text.clone()));
-    SentMessage { to, session, text, busy, error, reply }
+    // (Sent, its delivery unconfirmed, as its box says: its words under it.)
+    let note = told.sent.filter(|sent| sent.outcome == SendOutcome::Sent && sent.unconfirmed && !busy).map(|sent| sent.words.trim().to_owned()).filter(|words| !words.is_empty());
+    SentMessage { to, session, text, busy, error, note, reply }
 }
 
 fn present_send_message(told: Told, input: &Value, busy: bool) -> Presentation {
@@ -1077,7 +1082,7 @@ mod tests {
     }
 
     fn sent_to(target: &str) -> kuvo_box::messages::SendResult {
-        kuvo_box::messages::SendResult { outcome: kuvo_box::messages::SendOutcome::Sent, target: target.into(), words: "Sent.".into() }
+        kuvo_box::messages::SendResult { outcome: kuvo_box::messages::SendOutcome::Sent, target: target.into(), words: "Sent.".into(), unconfirmed: false }
     }
 
     #[test]
@@ -1266,7 +1271,7 @@ mod tests {
             "input": { "to": "ses_build", "wait": false, "text": "Kick off the notarized build." },
             "error": "Error: Build runner can't be reached now. Try again later."
         });
-        let result = SendResult { outcome: SendOutcome::Failed, target: "Build runner".into(), words: "It wasn't delivered.".into() };
+        let result = SendResult { outcome: SendOutcome::Failed, target: "Build runner".into(), words: "It wasn't delivered.".into(), unconfirmed: false };
         let msg = sent_message(&failed, Told { sent: Some(&result), reply: Some(&reply), ..Told::default() });
         assert_eq!(msg.to, "Build runner");
         assert_eq!(msg.session.as_deref(), Some("ses_build"));

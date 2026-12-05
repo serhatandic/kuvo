@@ -159,6 +159,7 @@ fn serve_answers_info_with_the_fields_the_desktop_reads() {
         "names.titles",
         "sessions.mentions",
         "work.subagents",
+        "agents.send-result",
     ] {
         assert!(
             info.features.iter().any(|available| available == feature),
