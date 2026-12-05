@@ -324,7 +324,7 @@ fn subagents_show_in_one_row_with_their_marks_and_counts(cx: &mut TestAppContext
     assert!(shown(cx, "activity-subagents-row"));
     assert!(shown(cx, "activity-subagents-mark-codex") && shown(cx, "activity-subagents-mark-claude"));
     assert!(!shown(cx, "activity-session-ses_sub") && !shown(cx, "activity-session-ses_done0"));
-    assert!(shown(cx, "activity-subagents-label-2 working · 6 done"));
+    assert!(shown(cx, "activity-subagents-label-6 done") && shown(cx, "activity-subagents-words-2 working"), "how many work in its heading, how many are done on its row");
 }
 
 /// Activity lists what the conversation has besides its words (#5157): the pictures shown in it,
@@ -1022,7 +1022,7 @@ fn the_activity_card_is_a_quiet_list(cx: &mut TestAppContext) {
     click(cx, "conversation-activity-button");
 
     // Said once, in the title; each working row its mark, nothing more: no ring turns (#5380).
-    assert!(shown(cx, "activity-sessions-words-3 working · 1 waiting for you"), "the section's words, once");
+    assert!(shown(cx, "activity-sessions-words-1 waiting for you · 3 working"), "the section's words, once, what waits on you first");
     for session in ["ses_signup", "ses_gem", "ses_grok"] {
         assert!(!shown(cx, &format!("activity-working-{session}")), "{session}'s mark doesn't turn");
     }
@@ -1210,8 +1210,8 @@ fn customize_chooses_the_cards_sections_and_the_box_keeps_them(cx: &mut TestAppC
     assert!(!shown(cx, "activity-outputs-header") && shown(cx, "activity-side-chats-header"));
 }
 
-/// A folded section, and all of its sessions shown, stay as the user left them while sessions
-/// start and end and the card is closed and opened again (#5068): only a click changes them.
+/// A folded section stays as the user left it while sessions start and end and the card is closed
+/// and opened again (#5068): only a click changes it.
 #[gpui::test]
 fn folds_stay_as_left_while_sessions_start_and_end(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -1223,9 +1223,8 @@ fn folds_stay_as_left_while_sessions_start_and_end(cx: &mut TestAppContext) {
     let bars = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).bars().clone());
     click(cx, "conversation-activity-button");
     assert!(!shown(cx, "activity-session-ses_w5"), "the first few at first");
-    click(cx, "activity-toggle-sessions");
     click(cx, "activity-fold-outputs");
-    assert!(shown(cx, "activity-session-ses_w5") && !shown(cx, "activity-output-art_doc_000000000000000000000001"));
+    assert!(!shown(cx, "activity-output-art_doc_000000000000000000000001"));
 
     // One ends, then two start: nothing the user left changes.
     for n in [3, 7] {
@@ -1233,12 +1232,11 @@ fn folds_stay_as_left_while_sessions_start_and_end(cx: &mut TestAppContext) {
         bars.update(cx, |bars, cx| bars.read_at_once(cx));
         cx.run_until_parked();
     }
-    assert!(shown(cx, "activity-session-ses_w6"), "all its sessions still shown");
     assert!(shown(cx, "activity-outputs-header") && !shown(cx, "activity-output-art_doc_000000000000000000000001"), "Outputs still folded");
 
     // Closed and opened again, the same.
     reopen_activity(cx);
-    assert!(shown(cx, "activity-session-ses_w6") && !shown(cx, "activity-output-art_doc_000000000000000000000001"));
+    assert!(!shown(cx, "activity-output-art_doc_000000000000000000000001"));
     click(cx, "activity-fold-outputs");
     assert!(shown(cx, "activity-output-art_doc_000000000000000000000001"), "the user's click opens it");
 }
@@ -1415,4 +1413,84 @@ fn an_older_box_with_no_count_says_no_number_and_no_more(cx: &mut TestAppContext
     assert!(shown(cx, "activity-media-strip"));
     assert!(!(0..400).any(|n| shown(cx, &format!("activity-outputs-count-{n}"))), "no number the box didn't say");
     assert!(!(0..20).any(|n| shown(cx, &format!("activity-pictures-more-{n}"))), "no more it didn't count");
+}
+
+/// With over two hundred of everything (#5314), each section shows a few rows and "Show all", which
+/// opens all of them in a list of their own drawn as it scrolls (never inline); Processes says how
+/// many in its heading; finished subagents are counted; Customize stays near the top.
+#[gpui::test]
+fn activity_caps_every_section_and_lists_all_of_one_apart(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    kuvo::stand_in::activity_many::conversation(&stand_in, "ses_signup", NOW);
+    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
+    click(cx, "conversation-activity-button");
+
+    for (first, sixth, all) in [
+        ("activity-session-ses_many_004", "activity-session-ses_many_005", "activity-show-all-sessions"),
+        ("activity-side-chat-q_many_004", "activity-side-chat-q_many_005", "activity-show-all-side-chats"),
+        ("activity-process-sh_many_004", "activity-process-sh_many_005", "activity-show-all-processes"),
+    ] {
+        assert!(shown(cx, first) && !shown(cx, sixth), "{all}: the first five");
+        assert!(shown(cx, all), "{all}");
+    }
+    assert!(shown(cx, "activity-processes-count-216"), "how many run, in its heading");
+    assert!(shown(cx, "activity-subagents-label-216 done"), "finished subagents counted");
+    let customize = bounds(cx, "activity-customize").expect("Customize");
+    assert!(customize.origin.y < px(1200.), "Customize within the window, not after hundreds of rows: {customize:?}");
+
+    // All of them in a list of their own, only those in view drawn.
+    click(cx, "activity-show-all-processes");
+    assert!(shown(cx, "activity-all-processes") && shown(cx, "activity-all-count-216"));
+    assert!(shown(cx, "activity-process-sh_many_005"), "past the card's five");
+    assert!(!shown(cx, "activity-process-sh_many_215"), "the last isn't drawn until it's scrolled to");
+    assert!(!shown(cx, "activity-sessions-header"), "not inline: the list in the card's place");
+    // (Its middle gives way, its end shows: the text keeps the whole command, drawn cut.)
+    assert!(shown(cx, "activity-process-sh_many_005-text"));
+    let list = bounds(cx, "activity-all-list").expect("the list");
+    let card = bounds(cx, "conversation-activity-popover").expect("the card");
+    assert!(list.bottom() <= card.bottom() + px(1.), "the list scrolls within the card: {list:?} {card:?}");
+    click(cx, "activity-all-back");
+    assert!(shown(cx, "activity-sessions-header") && !shown(cx, "activity-all-processes"));
+
+    click(cx, "activity-show-all-sessions");
+    assert!(shown(cx, "activity-all-sessions") && shown(cx, "activity-session-ses_many_005"));
+    click(cx, "activity-all-back");
+    click(cx, "activity-show-all-side-chats");
+    assert!(shown(cx, "activity-all-side-chats") && shown(cx, "activity-side-chat-q_many_005"));
+}
+
+/// A bot's card at the smallest window (720 px, #5314): the chat keeps its narrowest beside it; the
+/// Sessions heading says what waits on you first and whole, the working count giving way before
+/// Stop All; and the pictures' "+N" tile stays within the card.
+#[gpui::test]
+fn a_narrow_activity_card_keeps_the_waiting_count_and_the_chat_readable(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    kuvo::stand_in::activity_many::bot(&stand_in, "bot_mira", "ses_mira", NOW);
+    let (_, cx) = open(cx, stand_in);
+    click(cx, "rail-bots");
+    click(cx, "bot-bot_mira");
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-sessions-words-72 waiting for you · 144 working"), "what waits on you first");
+    let (waiting, working) = (bounds(cx, "activity-sessions-words-waiting").unwrap(), bounds(cx, "activity-sessions-words-working").unwrap());
+    assert!(waiting.right() <= working.left() + px(1.));
+
+    cx.simulate_resize(size(px(720.), px(900.)));
+    cx.run_until_parked();
+    let content = bounds(cx, "workspace-content").expect("the chat");
+    assert!(content.size.width >= px(359.), "the chat keeps its narrowest: {content:?}");
+    let card = bounds(cx, "conversation-activity-popover").expect("the card");
+    assert!(shown(cx, "activity-sessions-words-72 waiting · 144 working"), "shorter in a narrow card");
+    // (Whole: ending before its heading's chevron, which ends before Stop All.)
+    let waiting = bounds(cx, "activity-sessions-words-waiting").unwrap();
+    let heading = bounds(cx, "activity-fold-sessions").unwrap();
+    assert!(waiting.right() <= heading.right() - px(16.), "whole, before Stop All: {waiting:?} {heading:?}");
+    assert!(waiting.left() > card.left() && waiting.right() < card.right());
+
+    let strip = bounds(cx, "activity-media-strip").expect("its pictures");
+    assert!(strip.right() < card.right(), "its row within the card: {strip:?} {card:?}");
+    let tiles: Vec<_> = (0..216).step_by(3).filter_map(|ix| bounds(cx, &format!("activity-output-art_many_{ix:018}"))).collect();
+    assert!(!tiles.is_empty());
+    for tile in tiles.iter().chain((0..216).find_map(|n| bounds(cx, &format!("activity-pictures-more-{n}"))).iter()) {
+        assert!(tile.right() <= strip.right() + px(0.5), "each tile and +N within its row: {tile:?} {strip:?}");
+    }
 }

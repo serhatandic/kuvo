@@ -1247,6 +1247,15 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "activity1130-busy-5380", width: 1440., height: 1400., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_5380) },
     Screen { slug: "activity1130-quiet", width: 1440., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "activity1130-quiet-panel", width: 1440., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_and_panel) },
+    // The card with over two hundred of everything (`stand_in::activity_many`, #5314), at the app's
+    // first size and its smallest; a bot's with as many finished.
+    Screen { slug: "activity-many", width: 1240., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
+    Screen { slug: "activity-many-narrow", width: 720., height: 480., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
+    Screen { slug: "activity-many-bot", width: 1240., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
+    Screen { slug: "activity-many-bot-narrow", width: 720., height: 480., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
+    // All of its sessions at work, from Sessions' "Show all 216" (#5314).
+    Screen { slug: "activity-many-all", width: 1240., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_all_sessions) },
+    Screen { slug: "activity-many-processes-narrow", width: 720., height: 480., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_all_processes) },
     Screen { slug: "activity-context-quiet", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     // The summarize point picked in Activity (2026-11-23, option B): early, its menu open, near
     // it, and before anything's measured.
@@ -1554,6 +1563,16 @@ fn conversation_activity_loading(workspace: &mut Workspace, _: &mut Window, cx: 
 
 fn conversation_activity_images(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     activity_with(workspace, cx, |card, cx| card.show_outputs(kuvo::work_bars::OutputKind::Images, window, cx));
+}
+
+/// The Activity column open on all of its commands, its smallest.
+fn activity_all_processes(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    activity_with(workspace, cx, |card, cx| card.list_all(true, cx));
+}
+
+/// The Activity column open on all of its sessions at work.
+fn activity_all_sessions(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    activity_with(workspace, cx, |card, cx| card.list_all(false, cx));
 }
 
 fn bot_activity(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -5242,6 +5261,11 @@ fn main() -> anyhow::Result<()> {
                 stand_in.add_bot("bot_ops", "Ops Watcher", json!({ "color": "orange", "shape": "capsule", "face": "bright" }));
                 stand_in.set_bot_now("bot_ops", json!({ "working": 0, "asking": 0, "blocked": 1, "blockedBy": "limit", "state": "blocked", "since": NOW - 120_000. }));
             }
+            if screen.slug.starts_with("activity-many-bot") {
+                kuvo::stand_in::activity_many::bot(&stand_in, "bot_mira", "ses_mira", NOW);
+            } else if screen.slug.starts_with("activity-many") {
+                kuvo::stand_in::activity_many::conversation(&stand_in, "ses_signup", NOW);
+            }
             if screen.slug.starts_with("activity1127-") || screen.slug.starts_with("activity1130-busy") {
                 use serde_json::json;
                 // A busy conversation: images and files it made, sessions at work and finished,
@@ -6170,6 +6194,13 @@ fn main() -> anyhow::Result<()> {
                     workspace.update(cx, |workspace, cx| workspace.ask_remove_project("key_devbox:/home/sam/billing", window, cx));
                     window.refresh();
                 })?;
+            }
+            if screen.slug.starts_with("activity-many") || screen.slug == "activity1130-quiet" {
+                // How long one more frame takes with all of it (the quiet one to set it beside).
+                let started = std::time::Instant::now();
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+                println!("{}: a frame in {:?}", screen.slug, started.elapsed());
             }
             let image = cx.capture_screenshot(any)?;
             let name = format!("screens-{}-{}.png", screen.slug, theme.unwrap_or(appearance.slug()));

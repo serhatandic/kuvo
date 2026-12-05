@@ -2885,13 +2885,14 @@ impl Workspace {
     }
 
     /// The Activity column's width in a window `wide`, while it shows: as wide as it's made, giving
-    /// way down to its narrowest before the chat goes under its own (the side panel gives way first).
+    /// way before the chat goes under its own narrowest, down to its smallest (the side panel gives
+    /// way first).
     fn activity_width(&self, wide: Pixels, cx: &App) -> Option<Pixels> {
         self.activity.as_ref()?;
         let sidebar = self.visible_sidebar_width(wide, cx).unwrap_or(px(0.));
         let panel = if self.panel_shown(cx) && self.panel_docks(wide, cx) { panel::NARROWEST + CARD_EDGE } else { px(0.) };
         let room = wide - rail::WIDTH - CARD_EDGE - sidebar - panel::CONVERSATION_NARROWEST - panel;
-        Some(room.clamp(crate::work_bars::COLUMN_NARROWEST, crate::work_bars::COLUMN_WIDTH))
+        Some(room.clamp(crate::work_bars::COLUMN_SMALLEST, crate::work_bars::COLUMN_WIDTH))
     }
 
     /// Opens the side panel on what the conversation sent you to (from its Outputs).
