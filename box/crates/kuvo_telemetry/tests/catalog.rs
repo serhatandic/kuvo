@@ -117,3 +117,12 @@ fn other_kinds_hold_only_their_shape() {
     assert!(!Kind::Frames.check(&json!("std::panicking::begin_panic")));
     assert_eq!(Model::priced("My Model!"), Model::other());
 }
+
+/// A notice's category in the list's words: asks as asks, what needs you as needs you, the rest
+/// as `other`; the box puts the word in the notice for the app (`data.analyticsKind`).
+#[test]
+fn a_notice_is_named_by_its_category() {
+    use kuvo_telemetry::{catalog::NotificationKind as Kind, classify::notification};
+    let named: Vec<Kind> = ["finished", "permission", "blocked", "question", "ask", "usage", "report", "message", "failed", "update", "anything new"].map(notification).to_vec();
+    assert_eq!(named, [Kind::TurnDone, Kind::NeedsYou, Kind::NeedsYou, Kind::Ask, Kind::Ask, Kind::Limit, Kind::Bot, Kind::Other, Kind::Other, Kind::Other, Kind::Other]);
+}

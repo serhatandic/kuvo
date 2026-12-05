@@ -62,6 +62,20 @@ pub struct Home {
     /// The first Quit's note, while it's shown (`quit_note`), and what had focus before it.
     quit_note: Option<FocusHandle>,
     focused_before: Option<FocusHandle>,
+    /// The first-launch note about anonymous usage (`usage_note`): whether this computer's box
+    /// says it's due (`noteDue`), its words and link, whether it's drawn and has the pointer over
+    /// it, and how much of its time is left (counted by `_usage_clock` only while it's looked at).
+    /// It waits for the first run and What's New to end, following the workspace meanwhile
+    /// (`_usage_waits`).
+    usage_note_due: bool,
+    usage_note_words: Option<kuvo_box::settings::UsageNote>,
+    usage_note_list: Option<String>,
+    usage_note_drawn: bool,
+    usage_note_hovered: bool,
+    usage_note_left: Duration,
+    _usage_note: Option<Task<()>>,
+    _usage_clock: Option<Task<()>>,
+    _usage_waits: Option<Subscription>,
     _notifier: Subscription,
     /// The computer the window showed last time (`yours::Place`), shown again once your
     /// computers' list says whether it's reached; nothing's drawn meanwhile (not another
@@ -79,6 +93,9 @@ pub struct Home {
 /// How long the window waits for your computers' list before it opens on the nearest instead
 /// of the computer it showed last time.
 const RESTORE_WAITS_AT_MOST: Duration = Duration::from_secs(3);
+
+/// The usage note's time is counted in these steps.
+const USAGE_NOTE_TICK: Duration = Duration::from_secs(1);
 
 /// How often this computer's box is asked again whether it's in the menu bar, while it hasn't said.
 const MENU_BAR_ASKED_EVERY: Duration = Duration::from_secs(30);
@@ -118,7 +135,7 @@ impl Home {
                 let _ = home.update(cx, |home, cx| home.notifier.update(cx, |notifier, cx| notifier.clicked(&response.tag, cx)));
             });
         }
-        let mut home = Home { boxes: boxes.clone(), live, workspaces: HashMap::new(), made: HashMap::new(), shown: shown.clone(), now: None, notifier, _watch: None, _notifier: opens, in_menu_bar: None, app_checked: None, _menu_bar: None, quit_note: None, focused_before: None, restoring: None, window_handle: window.window_handle(), _restoring: None, opening: None, _opening: None };
+        let mut home = Home { boxes: boxes.clone(), live, workspaces: HashMap::new(), made: HashMap::new(), shown: shown.clone(), now: None, notifier, _watch: None, _notifier: opens, in_menu_bar: None, app_checked: None, _menu_bar: None, quit_note: None, focused_before: None, usage_note_due: false, usage_note_words: None, usage_note_list: None, usage_note_drawn: false, usage_note_hovered: false, usage_note_left: Duration::ZERO, _usage_note: None, _usage_clock: None, _usage_waits: None, restoring: None, window_handle: window.window_handle(), _restoring: None, opening: None, _opening: None };
         home.make(&shown, first, window, cx);
         // The computer shown last time, where it isn't this one: once the list says it's reached.
         // (Only with no box on this computer: otherwise the window is all of them.)
@@ -134,6 +151,13 @@ impl Home {
             }));
         }
         home.ask_menu_bar(cx);
+        // The app's own events go through this computer's box (`usage_note::tell`); a development
+        // build of the app sends none and shows no note (tests and shots aren't live).
+        let sends = !(live && cfg!(debug_assertions));
+        cx.set_global(crate::usage_note::Through(boxes.nearest().filter(|_| sends)));
+        if sends {
+            home.ask_usage_note(cx);
+        }
         // Links opened in the app (`kuvo-code://open`: the menu bar's Kuvo Helper opens its
         // computers and their sessions so), shown as a notification clicked would show them,
         // those from before the window was there first.
@@ -196,6 +220,94 @@ impl Home {
                 cx.background_executor().timer(MENU_BAR_ASKED_EVERY).await;
             }
         }));
+    }
+
+    /// Asks this computer's own box whether the first-launch usage note is due (off the window's
+    /// thread for the app, again every so often until it answers; at once against a stand-in).
+    fn ask_usage_note(&mut self, cx: &mut Context<Self>) {
+        let Some(nearest) = self.boxes.nearest() else { return };
+        if !self.live {
+            if let Ok(said) = nearest.analytics() {
+                self.usage_note_said(said, cx);
+            }
+            return;
+        }
+        self._usage_note = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let client = nearest.clone();
+                if let Ok(said) = cx.background_executor().spawn(async move { client.analytics() }).await {
+                    this.update(cx, |this, cx| this.usage_note_said(said, cx)).ok();
+                    return;
+                }
+                cx.background_executor().timer(MENU_BAR_ASKED_EVERY).await;
+            }
+        }));
+    }
+
+    /// The box said whether the note is due, and its words: where it is (and has words), it's
+    /// drawn once the first run and What's New are over (the window follows the workspace until
+    /// then).
+    fn usage_note_said(&mut self, said: kuvo_box::settings::Analytics, cx: &mut Context<Self>) {
+        let due = said.note_due && said.note.is_some();
+        self.usage_note_due = due;
+        self.usage_note_left = said.note.as_ref().map_or(Duration::ZERO, |note| Duration::from_millis(note.closes_after_ms));
+        self.usage_note_words = said.note;
+        self.usage_note_list = said.list;
+        self._usage_waits = due.then(|| cx.observe(&self.workspace().clone(), |_, _, cx| cx.notify()));
+        cx.notify();
+    }
+
+    /// Whether the usage note is drawn now.
+    pub fn usage_note_shown(&self) -> bool {
+        self.usage_note_drawn
+    }
+
+    /// The pointer over the usage note, or not (shots; the card says so itself).
+    #[cfg(feature = "stand-in")]
+    pub fn set_usage_note_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.usage_note_hovered = hovered;
+        cx.notify();
+    }
+
+    /// How much of the usage note's time is left.
+    pub fn usage_note_left(&self) -> Duration {
+        self.usage_note_left
+    }
+
+    /// Whether the usage note can be drawn now: due, and nothing it waits for is over the window.
+    fn usage_note_ready(&self, cx: &App) -> bool {
+        let workspace = self.workspace().read(cx);
+        self.usage_note_due && self.restoring.is_none() && workspace.first_run().is_none() && !workspace.awaits_box() && !workspace.whats_new_shown()
+    }
+
+    /// A second of the usage note's time, counted only while it's drawn, the window is in front
+    /// and the pointer isn't over it; at its end it closes, sharing left on.
+    fn usage_note_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.usage_note_drawn || !window.is_window_active() || self.usage_note_hovered {
+            return;
+        }
+        self.usage_note_left = self.usage_note_left.saturating_sub(USAGE_NOTE_TICK);
+        if self.usage_note_left.is_zero() {
+            self.usage_noted(false, cx);
+        }
+    }
+
+    /// The usage note ended: Turn Off (`turn_off`) turns sharing off; its close or its time leave
+    /// it on. Either way the box is told it was shown, and it's never drawn again (told again next
+    /// launch where it couldn't be).
+    fn usage_noted(&mut self, turn_off: bool, cx: &mut Context<Self>) {
+        self.usage_note_due = false;
+        self.usage_note_drawn = false;
+        self.usage_note_hovered = false;
+        self._usage_waits = None;
+        self._usage_clock = None;
+        if let Some(nearest) = self.boxes.nearest() {
+            cx.background_spawn(async move {
+                let _ = nearest.note_shown(turn_off);
+            })
+            .detach();
+        }
+        cx.notify();
     }
 
     /// Quit (⌘Q): the first time on a Mac whose Kuvo stays at work in the menu bar, the note
@@ -555,7 +667,45 @@ impl Home {
 }
 
 impl Render for Home {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The usage note, at the window's corner once it's due and nothing it waits for is over
+        // the window; its clock runs while it's there.
+        let usage_ready = self.usage_note_ready(cx);
+        self.usage_note_drawn = usage_ready;
+        if !usage_ready {
+            // (Hidden with the pointer on it, it gets no leave: back, it counts until it's hovered.)
+            self.usage_note_hovered = false;
+        }
+        if usage_ready && self._usage_clock.is_none() {
+            self._usage_clock = Some(cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(USAGE_NOTE_TICK).await;
+                    if this.update_in(cx, |home, window, cx| home.usage_note_tick(window, cx)).is_err() {
+                        return;
+                    }
+                }
+            }));
+        }
+        let usage_note = self.usage_note_words.as_ref().filter(|_| usage_ready).map(|words| {
+            let this = cx.entity().downgrade();
+            let (closing, hovering) = (this.clone(), this.clone());
+            crate::usage_note::card(
+                words,
+                self.usage_note_list.clone(),
+                self.usage_note_hovered,
+                crate::usage_note::Ends {
+                    turn_off: move |_: &mut Window, cx: &mut App| drop(this.update(cx, |home, cx| home.usage_noted(true, cx))),
+                    close: move |_: &mut Window, cx: &mut App| drop(closing.update(cx, |home, cx| home.usage_noted(false, cx))),
+                    hover: move |hovered: bool, _: &mut Window, cx: &mut App| {
+                        drop(hovering.update(cx, |home, cx| {
+                            home.usage_note_hovered = hovered;
+                            cx.notify();
+                        }))
+                    },
+                },
+                cx,
+            )
+        });
         let note = self.quit_note.as_ref().map(|focus| {
             let this = cx.entity().downgrade();
             let other = this.clone();
@@ -571,7 +721,7 @@ impl Render for Home {
             // (Quit meanwhile: its note, over it.)
             return div().debug_selector(|| "window-restoring".into()).relative().size_full().bg(cx.theme().colors.background).children(note).into_any_element();
         }
-        div().relative().size_full().child(self.workspace().clone()).children(note).into_any_element()
+        div().relative().size_full().child(self.workspace().clone()).children(usage_note).children(note).into_any_element()
     }
 }
 

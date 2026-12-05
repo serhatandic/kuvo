@@ -42,6 +42,14 @@ impl Notice {
             self.data.insert("bell".into(), Value::String("0".into()));
         }
     }
+
+    /// Its kind as the published analytics list words it (`data.analyticsKind`), so the app
+    /// says which kind you clicked without sorting notices itself.
+    fn mark_analytics_kind(&mut self) {
+        use kuvo_telemetry::values::Word as _;
+        let kind = kuvo_telemetry::classify::notification(&self.category).text();
+        self.data.insert("analyticsKind".into(), Value::String(kind.into()));
+    }
 }
 
 /// A notice told: its id, when (ms since 1970), the notice, and `by: "agent"` for one an agent
@@ -142,6 +150,7 @@ impl Notices {
     ) -> Option<Result<Told, String>> {
         let now = now();
         notice.mark_destination();
+        notice.mark_analytics_kind();
         let entry = Told {
             id: new_id(),
             at: at.min(now),
@@ -190,16 +199,8 @@ impl Notices {
 
 /// A notification handed to your clients, or not, by its kind.
 fn sent(category: &str, shown: bool) {
-    use kuvo_telemetry::catalog::{NotificationKind as Kind, NotificationResult, NotificationSent};
-    let kind = match category {
-        "finished" => Kind::TurnDone,
-        "permission" => Kind::NeedsYou,
-        "question" => Kind::Ask,
-        "usage" => Kind::Limit,
-        "report" => Kind::Bot,
-        "message" => Kind::Other,
-        _ => Kind::Other,
-    };
+    use kuvo_telemetry::catalog::{NotificationResult, NotificationSent};
+    let kind = kuvo_telemetry::classify::notification(category);
     let result = if shown { NotificationResult::Shown } else { NotificationResult::Failed };
     kuvo_telemetry::record(NotificationSent { kind: Some(kind), result: Some(result) });
 }

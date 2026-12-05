@@ -24,8 +24,11 @@ random ID so we can count setups rather than computers. These are the only IDs K
 
 ## The switch
 
-Nothing is recorded, kept or sent until the app has shown you a note about analytics, once for
-all your computers. After that, analytics are on unless you turn them off, in Settings. There's one switch for all your
+Nothing is recorded, kept or sent until the app has shown you its note about analytics, once for
+all your computers: a small card at the window's bottom right, with Keep On, Turn Off and a link to
+the privacy page. It closes with Keep On, its × or by itself after about two minutes of Kuvo's window being in
+front (not while the pointer is over it), leaving analytics on; if the app quits before then, it's
+shown again next time. After that, analytics are on unless you turn them off in Settings › Privacy. There's one switch for all your
 computers: turning it off on one turns it off on all of them. Turning it off sends one last
 `analytics_preference_changed` and then nothing; anything waiting to be sent is deleted.
 

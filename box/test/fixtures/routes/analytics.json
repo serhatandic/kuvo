@@ -6,16 +6,18 @@
       "steps": [
         {
           "send": "GET kuvo/analytics",
-          "why": "On by default; a development build never sends.",
+          "why": "On by default; a development build never sends, so its note isn't due.",
           "expect": {
             "status": 200,
             "json": {
               "enabled": true,
               "noted": false,
+              "noteDue": false,
               "sending": false,
               "why": "<string>",
               "setupWide": false,
-              "log": "<string>"
+              "log": "<string>",
+              "list": "<string>"
             }
           }
         },
@@ -36,7 +38,8 @@
             "status": 200,
             "json": {
               "enabled": true,
-              "noted": true
+              "noted": true,
+              "noteDue": false
             }
           }
         },

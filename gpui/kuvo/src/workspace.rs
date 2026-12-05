@@ -1643,6 +1643,10 @@ impl Workspace {
             return self.close_update_card(cx);
         }
         self.update_card = UpdateCard { open: true, ..UpdateCard::default() };
+        // The card shows Update Now (`update_now_shown`), where its computer offers it from here.
+        if self.update_chip().is_some_and(|held| held.action.as_ref().is_some_and(|action| action.why.is_none())) {
+            crate::usage_note::tell("update_now_shown", serde_json::json!({}), cx);
+        }
         cx.notify();
     }
 
@@ -5536,6 +5540,11 @@ impl Workspace {
             Err(error) => kuvo_box::link::log::note(format!("Help isn't available yet: {error}")),
         }
         cx.notify();
+    }
+
+    /// Whether What's New is over the window (the first-launch usage note waits for it).
+    pub fn whats_new_shown(&self) -> bool {
+        self.whats_new
     }
 
     /// Shows What's New over the window, and tells the box it was shown for this version.

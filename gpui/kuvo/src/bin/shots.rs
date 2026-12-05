@@ -6701,7 +6701,7 @@ impl gpui::Render for BesideSettings {
     }
 }
 
-/// The window over your boxes: a session open on another of them (`elsewhere`), the first Quit's note (`quit-note`), and another computer
+/// The window over your boxes: a session open on another of them (`elsewhere`), the first Quit's note (`quit-note`), the first-launch usage note at the window's corner (`usage-note`, and with the pointer over it: `usage-note-hover`), and another computer
 /// whose Kuvo is older than this app, its update chip's card open: waiting a long while, with
 /// Update Now (`update-waiting`), and being updated (`update-running`); one the box that lists it
 /// sets up again (`update-setup`), and one nothing here reaches over SSH (`update-ssh`). And this
@@ -6711,7 +6711,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
     // (And #772's: an older machine's page with its one card, waiting with Update Now, failing with
     // Try Again, under way, and offered by the box that lists it; a computer that can't be used,
     // older or out of reach, as the window shows it.)
-    for slug in ["elsewhere", "quit-note", "update-waiting", "update-running", "update-setup", "update-ssh", "update-own-waiting", "update-own-running", "page-update-waiting", "page-update-failed", "page-update-running", "page-older-offer", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-header-spinner"] {
+    for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-waiting", "update-running", "update-setup", "update-ssh", "update-own-waiting", "update-own-running", "page-update-waiting", "page-update-failed", "page-update-running", "page-older-offer", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-header-spinner"] {
         if !only.is_empty() && !only.iter().any(|only| only == slug) {
             continue;
         }
@@ -6735,6 +6735,9 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 stand_in.bring_up_to_date("key_devbox", "waiting", false, 0);
             } else if slug == "settings-mac-machine" {
                 stand_in.set_computer_system("key_devbox", Some("macOS 15.1"));
+            } else if slug.starts_with("usage-note") {
+                // (Its box says the first-launch note is due: #222.)
+                stand_in.analytics_unnoted();
             } else if slug.starts_with("update-") {
                 stand_in.peer_box("key_devbox").expect("devbox").set_older(true);
                 if slug == "update-setup" {
@@ -6850,6 +6853,10 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                         "fleet-detail-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer("key_devbox", None, window, cx)),
                         _ => {}
                     }
+                    if slug == "usage-note-hover" {
+                        // (The pointer over it: its time waits; the headless window draws no pointer.)
+                        home.set_usage_note_hovered(true, cx);
+                    }
                     if slug == "quit-note" {
                         home.quit(window, cx);
                         assert!(home.quit_note_shown(), "the stand-in is in its Mac's menu bar");
@@ -6859,7 +6866,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
             cx.run_until_parked();
             cx.update_window(any, |_, window, _| window.refresh())?;
             cx.run_until_parked();
-            if slug.starts_with("fleet-header-") || slug.starts_with("fleet-phase-") {
+            if slug.starts_with("fleet-header-") || slug.starts_with("fleet-phase-") || slug.starts_with("usage-note") {
                 // (The notifier's card, its entry motion run to its end.)
                 cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
                 cx.run_until_parked();
