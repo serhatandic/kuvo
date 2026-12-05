@@ -21,6 +21,12 @@ struct State {
     agents: bool,
     #[serde(default)]
     tampered: bool,
+    #[serde(default)]
+    key_kept: Option<String>,
+    #[serde(default)]
+    key_account: Option<String>,
+    #[serde(default)]
+    locked_why: Option<String>,
 }
 #[derive(Deserialize)]
 struct Facts {
@@ -245,8 +251,15 @@ fn form_fields(item: Option<&Item>, computer: &str, ssh: bool) -> Vec<Value> {
     fields.push(json!({"id":"onlyHere","title":format!("Only on {}",capitalized(computer)),"kind":"switch","value":item.is_some_and(|i|i.only_on_computer.is_some()),"line":"Keep the saved value on this computer instead of sharing it with your other computers."}));
     fields
 }
-fn kept_words(_state: &State, _computer: &str) -> String {
-    "Your vault’s key is kept in each computer’s own safe store (the Keychain on a Mac). Bots never see website passwords or SSH private keys: Kuvo fills them in or signs for them. Programs running as you on a computer may reach what you can.".into()
+fn kept_words(state: &State, computer: &str) -> String {
+    let kept = match (state.key_kept.as_deref(), state.key_account.as_deref()) {
+        (Some("keychain"), _) => format!("Your vault is kept in {computer}’s Keychain."),
+        (Some("file"), Some(account)) => format!("Your vault’s key is kept in a file only {account} can read on {computer}."),
+        (Some("file"), None) => format!("Your vault’s key is kept in a file only your account can read on {computer}."),
+        (Some(_), _) => format!("Your vault’s key is kept in {computer}’s own safe store."),
+        (None, _) => "Your vault’s key is kept in each computer’s own safe store (the Keychain on a Mac).".into(),
+    };
+    format!("{kept} Bots never see website passwords or SSH private keys: Kuvo fills them in or signs for them. Programs running as you on a computer may reach what you can.")
 }
 fn confirms(ctx: &Context) -> bool {
     ctx.request
@@ -671,17 +684,20 @@ pub async fn read(ctx: &Context) -> Value {
     let mut groups = Vec::new();
     let state = &known.state;
     if state.locked {
+        let named = if computer.starts_with("this ") {
+            capitalized(&computer)
+        } else {
+            computer.clone()
+        };
         return unread(
             "vault",
             "Vault",
-            format!(
-                "{}’s vault is locked. Its older key is needed once, or the computer’s safe store isn’t available. The saved items haven’t been removed.",
-                if computer.starts_with("this ") {
-                    capitalized(&computer)
-                } else {
-                    computer.clone()
-                }
-            ),
+            match &state.locked_why {
+                Some(why) => format!("{named}’s vault is locked. {why}"),
+                None => format!(
+                    "{named}’s vault is locked. Its older key is needed once, or the computer’s safe store isn’t available. The saved items haven’t been removed."
+                ),
+            },
         );
     }
     if state.tampered {
@@ -1398,4 +1414,26 @@ pub async fn check(ctx: &Context, at: &Value, action: &Value, values: &Value) ->
         return json!({"fields":[],"ready":known.items.iter().any(|i|values["item"]==i.id)});
     }
     json!({"fields":[],"ready":true})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(kept: Value) -> State {
+        let mut state = json!({"made":true,"locked":false,"paused":false,"pausedBots":{},"agents":true});
+        state.as_object_mut().unwrap().extend(kept.as_object().unwrap().clone());
+        serde_json::from_value(state).unwrap()
+    }
+
+    #[test]
+    fn the_page_says_where_each_computer_keeps_its_vault_key() {
+        let says = |kept: Value, computer: &str| kept_words(&state(kept), computer);
+        assert!(says(json!({"keyKept":"file","keyAccount":"root"}), "hetzner")
+            .starts_with("Your vault’s key is kept in a file only root can read on hetzner. Bots never see"));
+        assert!(says(json!({"keyKept":"keychain"}), "this Mac").starts_with("Your vault is kept in this Mac’s Keychain."));
+        assert!(says(json!({"keyKept":"safe-store"}), "Desk").starts_with("Your vault’s key is kept in Desk’s own safe store."));
+        // An older computer says nothing of it.
+        assert!(says(json!({}), "lokum").starts_with("Your vault’s key is kept in each computer’s own safe store"));
+    }
 }

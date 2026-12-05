@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use super::{
-    Error, Item, Kind, LOCKED, Result, Secret, Values,
+    Error, Item, Kind, Result, Secret, Values,
     activity::{Action, Entry},
     broker::Where,
     helper::millis,
@@ -69,7 +69,7 @@ impl Resident {
                 ));
             }
             if local.vault.locked() {
-                return Err(Error::refused(423, LOCKED));
+                return Err(local.vault.locked_error());
             }
             Ok(())
         })?;

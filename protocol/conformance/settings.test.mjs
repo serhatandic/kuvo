@@ -2234,7 +2234,7 @@ test("Vault before there's one says where its first item is added, then lists it
     assert.match(items.items[0].line,/My bots/);
     assert.match(items.items[0].line,/Scout/);
     assert.deepEqual(row(shown,"other-items").items.map(i=>i.title),["App Store","Contact"]);
-    assert.match(shown.notes.at(-1).words,/each computer’s own safe store/);
+    assert.match(shown.notes.at(-1).words,/vault’s key is kept in .*’s own safe store\./);
   }
   const pause=row(shown,"pause");
   assert.deepEqual([pause.kind,pause.value,pause.can],["switch",false,true]);

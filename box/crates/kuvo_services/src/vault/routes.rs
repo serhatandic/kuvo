@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use subtle::ConstantTimeEq;
 
 use super::{
-    Error, Grant, How, Item, LOCKED, Launch, Result, State, Vault, Who,
+    Error, Grant, How, Item, Launch, Result, State, Vault, Who,
     activity::{Action, Activity, Entry, Filter},
     client::Clients,
     helper::millis,
@@ -109,6 +109,14 @@ impl Resident {
 
     pub fn new_fixture(home: &Path, account: PathBuf, os_account: &Path, machine: Option<String>) -> Arc<Self> {
         Self::with_store(home, account, os_account, machine, Vault::open_fixture(home))
+    }
+
+    /// A resident on a computer whose box can't reach a safe store (Linux
+    /// without a Secret Service, a Mac without Kuvo Helper), for tests.
+    #[cfg(test)]
+    pub(crate) fn new_without_safe_store(home: &Path, account: PathBuf, os_account: &Path, machine: Option<String>) -> Arc<Self> {
+        let vault = Vault::open_with_key(home, |folder| super::system_key::Store::with_file(folder, super::system_key::Missing));
+        Self::with_store(home, account, os_account, machine, vault)
     }
 
     fn with_store(home: &Path, account: PathBuf, os_account: &Path, machine: Option<String>, vault: Vault) -> Arc<Self> {
@@ -596,7 +604,7 @@ impl Local {
 
     fn require_unlocked(&self) -> Result<()> {
         if self.vault.locked() {
-            Err(Error::refused(423, LOCKED))
+            Err(self.vault.locked_error())
         } else {
             Ok(())
         }
