@@ -9,10 +9,16 @@ import { isolatedEnv, write } from "../adapter.mjs";
 const program = fileURLToPath(new URL("./opencode-sign-ins-stand-in.mjs", import.meta.url));
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 
+/** OpenCode installed in an OS account (its `.opencode/bin`): that folder, for a PATH. */
+export function installOpenCode(account) {
+  const bin = path.join(account, ".opencode", "bin");
+  write(path.join(bin, "opencode"), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(program)} "$@"\n`, { mode: 0o755 });
+  return bin;
+}
+
 /** A bench computer's `configure`: OpenCode installed in its account, and found only on its PATH. */
 export function withOpenCode(folder) {
-  const bin = path.join(folder, "account", ".opencode", "bin");
-  write(path.join(bin, "opencode"), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(program)} "$@"\n`, { mode: 0o755 });
+  const bin = installOpenCode(path.join(folder, "account"));
   return { PATH: [bin, isolatedEnv(folder).PATH].join(path.delimiter), KUVO_TEST_PATH_ONLY: "1" };
 }
 
@@ -23,12 +29,19 @@ export function withoutOpenCode(folder) {
   return { PATH: empty, KUVO_TEST_PATH_ONLY: "1" };
 }
 
+/** Where the OpenCode of an OS account (its home folder) keeps its sign-ins. */
+export const accountStore = account => path.join(account, ".local", "share", "opencode", "opencode.db");
+
 /** Where that computer's OpenCode keeps its sign-ins. */
-export const openCodeStore = home => path.join(path.dirname(home), "account", ".local", "share", "opencode", "opencode.db");
+export const openCodeStore = home => accountStore(path.join(path.dirname(home), "account"));
 
 /** Its sign-ins, as OpenCode keeps them: none where it hasn't kept any yet. */
 export function openCodeSignIns(home) {
-  const database = openCodeStore(home);
+  return storedSignIns(openCodeStore(home));
+}
+
+/** The sign-ins kept in one OpenCode database (`accountStore`). */
+export function storedSignIns(database) {
   if (!fs.existsSync(database)) return [];
   const db = new DatabaseSync(database, { readOnly: true });
   try {
@@ -38,8 +51,12 @@ export function openCodeSignIns(home) {
 }
 
 /** A sign-in made in that OpenCode before (fake keys only). */
-export function signedInBefore(home, { integrationID, label, value }) {
-  const database = openCodeStore(home);
+export function signedInBefore(home, signIn) {
+  signedInBeforeAt(openCodeStore(home), signIn);
+}
+
+/** A sign-in made before in the OpenCode keeping that database (fake keys only). */
+export function signedInBeforeAt(database, { integrationID, label, value }) {
   fs.mkdirSync(path.dirname(database), { recursive: true });
   const db = new DatabaseSync(database);
   try {

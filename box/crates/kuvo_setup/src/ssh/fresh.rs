@@ -99,6 +99,13 @@ pub(crate) fn finish(home: &Path, link: &crate::model::Link, own: &str) -> std::
     if !fresh.same_scope(&accepted) {
         return Ok(());
     }
+    // (Joined, the sign-ins it was given are its own: no rollback removes them now.)
+    let copied = home.join(crate::seed::COPIED);
+    match std::fs::remove_file(&copied) {
+        Ok(()) => kuvo_store::files::sync_parent(&copied)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
     let path = home.join(FILE);
     match std::fs::remove_file(&path) {
         Ok(()) => kuvo_store::files::sync_parent(&path),

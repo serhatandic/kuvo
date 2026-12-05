@@ -561,21 +561,46 @@ impl Job {
                     && let (Some(fresh), Some(account)) = (started, account)
                 {
                     let settled = account.can_cleanup();
-                    let cleaned = settled && remote.rollback_seed(account, &fresh).await;
+                    let rolled = if settled {
+                        remote.rollback_seed(account, &fresh).await
+                    } else {
+                        connect::RolledBack::Unconfirmed
+                    };
                     let stopped = self.stop.load(Ordering::Acquire);
-                    if stopped && !cleaned {
-                        error = AddError {
-                            title: Some(format!("{name} is still running Kuvo Code")),
-                            message: format!(
-                                "This was stopped after Kuvo Code had started on {name}, and it couldn’t be stopped there again. Kuvo Code may still be running on {name}, with the keys and sign-ins copied there. Add {name} again, then uninstall it from its page."
-                            ),
-                            outcome: FailureOutcome::RollbackUnconfirmed,
-                            again: true,
-                        };
-                    } else if cleaned && !stopped {
-                        error.message.push_str(&format!(" Kuvo Code was stopped on {name} again, and the keys and sign-ins copied there were deleted."));
-                    } else if settled && !cleaned {
-                        error.message.push_str(&format!(" Kuvo Code may still be running on {name}, with the keys and sign-ins copied there. Add {name} again, then uninstall it from its page."));
+                    // The sign-ins it copied stay in that computer's OpenCode where they couldn't be removed.
+                    let kept = format!("the sign-ins copied there couldn’t be: they stay in OpenCode on {name}, where you can remove them.");
+                    match (stopped, rolled) {
+                        (true, connect::RolledBack::Unconfirmed) => {
+                            error = AddError {
+                                title: Some(format!("{name} is still running Kuvo Code")),
+                                message: format!(
+                                    "This was stopped after Kuvo Code had started on {name}, and it couldn’t be stopped there again. Kuvo Code may still be running on {name}, with the keys and sign-ins copied there. Add {name} again, then uninstall it from its page."
+                                ),
+                                outcome: FailureOutcome::RollbackUnconfirmed,
+                                again: true,
+                            };
+                        }
+                        (true, connect::RolledBack::SignInsKept) => {
+                            error = AddError {
+                                title: Some(format!("{name} still has the sign-ins copied there")),
+                                message: format!(
+                                    "This was stopped after your sign-ins were copied to {name}. Kuvo Code was stopped there again and the keys copied there were deleted, but {kept}"
+                                ),
+                                outcome: FailureOutcome::RollbackUnconfirmed,
+                                again: true,
+                            };
+                        }
+                        (true, connect::RolledBack::Cleared) => {}
+                        (false, connect::RolledBack::Cleared) => error.message.push_str(&format!(
+                            " Kuvo Code was stopped on {name} again, and the keys and sign-ins copied there were deleted."
+                        )),
+                        (false, connect::RolledBack::SignInsKept) => error.message.push_str(&format!(
+                            " Kuvo Code was stopped on {name} again and the keys copied there were deleted, but {kept}"
+                        )),
+                        (false, connect::RolledBack::Unconfirmed) if settled => error.message.push_str(&format!(
+                            " Kuvo Code may still be running on {name}, with the keys and sign-ins copied there. Add {name} again, then uninstall it from its page."
+                        )),
+                        (false, connect::RolledBack::Unconfirmed) => {}
                     }
                 }
                 return Err(error);
@@ -615,7 +640,8 @@ impl Job {
             let account = account
                 .as_deref_mut()
                 .ok_or("The SSH account is no longer reserved.")?;
-            self.step("starting", StepState::Now, "").await?;
+            // (Each step after this one the copy there says as it starts it.)
+            self.step("engine", StepState::Now, "").await?;
             let previous = fresh.clone();
             fresh.phase = fresh::Phase::Copying;
             remote.stage_fresh(account, Some(&previous), &fresh).await?;
