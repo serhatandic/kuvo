@@ -339,16 +339,16 @@ describe("a bot and the sessions it starts", { skip }, () => {
     assert.match(listed.text, new RegExp(session));
   });
 
-  test("its message to the bot isn't delivered: it's told its turn's end reaches it; to another agent it goes, and it's told so in its own instructions", async () => {
+  test("its message to the bot isn't delivered: it's told its report reaches it; to another agent it goes, and it's told so in its own instructions", async () => {
     const session = await start("Report by message", [say("Ready."), result(["$UUID"])]);
     await claude.idles(session, 1);
     // Told in its own instructions, as its agent is told Kuvo Code's.
     const agent = JSON.parse(fs.readFileSync(path.join(claude.home, "agents", "sessions", session, "agent.json"), "utf8"));
     assert.match(agent.kuvoInstructions["kuvo.started"], /Your last message reaches Foreman by itself, once for each of Foreman's requests/);
     assert.match(agent.kuvoInstructions["kuvo.started"], /use your question tool/);
-    // list_agents marks the bot as the one that gets its turn's end.
+    // list_agents marks the bot as its starter, the one its report reaches once for each request.
     const agents = await tool("list_agents", {}, session);
-    assert.match(agents.text, new RegExp(`address: ${bot.session} \\(gets your turn's end`), agents.text);
+    assert.match(agents.text, new RegExp(`address: ${bot.session} \\(your starter: your last message reaches them by itself, once for each of their requests, when your turn has ended and anything you left running is done`), agents.text);
     const before = said().length;
     const refused = await tool("send_message", { to: bot.session, text: "Here's my report." }, session);
     assert.equal(refused.isError, true, refused.text);
@@ -368,7 +368,7 @@ describe("a bot and the sessions it starts", { skip }, () => {
     const own = "ses_userstarted01";
     claude.seed(own, { directory: path.join(claude.home, "..") });
     const agents = await tool("list_agents", {}, own);
-    assert.doesNotMatch(agents.text, /gets your turn's end/);
+    assert.doesNotMatch(agents.text, /\(your starter:/);
     const sent = await tool("send_message", { to: bot.session, text: "A note from the user's session." }, own);
     assert.equal(sent.isError, false, sent.text);
     await until(() => said().some(text => text.includes("A note from the user's session.")), "It never reached the bot.", 20000, 100);

@@ -226,12 +226,12 @@ pub fn started_words(started: &Value) -> String {
         .flatten()
         .filter_map(Value::as_str)
         .collect();
+    // (Its report comes once a request, as its own instructions tell it: no word while it works.)
+    const REPORT: &str = " You'll be woken with its report, whole, once for each request (this task, or a message you send it): when its turn has ended and anything it left running is done";
     let hears = match wakes.as_slice() {
         [] => " Write to it with send_message; it can write back to you the same way.".to_owned(),
-        [_, _] => " You'll be woken with its report, whole, each time its turn ends, and with what it asks as it asks, so don't check on it.".into(),
-        ["finished"] => {
-            " You'll be woken with its report, whole, each time its turn ends, so don't check on it.".into()
-        }
+        [_, _] => format!("{REPORT}, and with what it asks as it asks. So don't check on it."),
+        ["finished"] => format!("{REPORT}. So don't check on it."),
         _ => " You'll be woken when it asks for something, so don't check on it.".into(),
     };
     let warned = text("warning")
@@ -422,6 +422,32 @@ impl Work {
                 let at = jiff::Timestamp::now().as_millisecond();
                 let _ = note_homes(&run, key, at, std::iter::once(session.as_str()));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod words_tests {
+    use super::started_words;
+    use serde_json::json;
+
+    #[test]
+    fn a_lead_is_told_its_session_reports_once_a_request_when_all_it_left_running_is_done() {
+        let started = |wakes: serde_json::Value| {
+            started_words(&json!({"title": "Parser", "session": "ses_1", "wakes": wakes}))
+        };
+        let report = " You'll be woken with its report, whole, once for each request (this task, or a message you send it): when its turn has ended and anything it left running is done";
+        assert_eq!(
+            started(json!(["finished"])),
+            format!("Started \"Parser\" (address ses_1). It's on it now.{report}. So don't check on it.")
+        );
+        assert_eq!(
+            started(json!(["finished", "asks"])),
+            format!("Started \"Parser\" (address ses_1). It's on it now.{report}, and with what it asks as it asks. So don't check on it.")
+        );
+        for wakes in [json!(["finished"]), json!(["finished", "asks"]), json!(["asks"]), json!([])] {
+            let words = started(wakes);
+            assert!(!words.contains("each time"), "{words}");
         }
     }
 }
