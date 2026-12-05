@@ -364,7 +364,8 @@ fn at_home(command: AtHome<'_>) -> Outcome {
         #[cfg(unix)]
         AtHome::SshSeed { rollback } => block_on(async {
             if rollback {
-                ssh_copy::rollback(&home).await?;
+                let kept = ssh_copy::rollback(&home).await?;
+                println!("{}", serde_json::json!({"signInsKept": kept}));
             } else {
                 let report = ssh_copy::apply(&home).await?;
                 println!("{}", serde_json::to_string(&report)?);
