@@ -453,7 +453,7 @@ pub(in crate::serve) fn register(
         let (file, listed) = (here.clone(), lists.clone());
         async move {
             let session = decoded(call.param("session"));
-            Ok(RouteReply::json::<200>(listed.subagents(&file, &session).map_err(|error| kuvo_server::Refusal::new(http::StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?))
+            Ok(RouteReply::json::<200>(listed.subagents(&file, &session).map_err(|error| kuvo_server::Refusal::new(http::StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?.0))
         }
     });
     let (here, agents) = (file.clone(), background.clone());
@@ -462,7 +462,7 @@ pub(in crate::serve) fn register(
         async move {
             let session = decoded(call.param("session"));
             let lines = followed(&agents, file.clone(), Some(listed.clone()), false,
-                move || Ok((listed.subagents(&file, &session)?, None)), call.cancel.clone());
+                move || listed.subagents(&file, &session), call.cancel.clone());
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                 for await value in lines {
                     yield JsonLine::new(value?)?;

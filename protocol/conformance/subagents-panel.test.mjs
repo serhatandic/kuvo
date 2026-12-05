@@ -97,3 +97,43 @@ test("the subagent panel lists active and finished work and follows it as a chil
   }
   assert.fail("The followed panel closed before the child ended");
 });
+
+// A foreground child is at work while the parent's turn waits on it, and done once it ends: the
+// one list the Activity card's Subagents row and the Subagents tab both read (#5601).
+test("the subagent panel lists a foreground child at work while its parent waits, then done", {
+  timeout: 60000,
+}, async t => {
+  const claude = await scriptedClaude();
+  t.after(() => claude.close());
+  const parent = "ses_waits", call = "toolu_foreground";
+  claude.seed(parent, { model: "sonnet" });
+  claude.script("Look around", [
+    ...streams("$UUID", [{ type: "tool_use", id: call, name: "Agent", input: {
+      description: "Explore", prompt: "Look around", subagent_type: "Explore",
+    } }]),
+    ...streams("$UUID", [{ type: "text", text: "Reading." }]).map(frame => ({ ...frame, parent_tool_use_id: call })),
+    { until: "foreground-finish" },
+    toolResult(call, "Done."),
+    result(["$UUID"]),
+  ]);
+  await claude.start();
+  await claude.prompt(parent, "Look around");
+  const child = await until(async () => toolCalls(await claude.rows(parent)).find(tool => tool.name === "subagent")?.state?.metadata?.sessionID, () => claude.log());
+  const route = "kuvo/work/subagents/" + parent;
+  const listed = async () => {
+    const answer = await request(claude.listener, "GET", route, undefined, headers);
+    assert.equal(answer.status, 200, answer.text);
+    assert.equal(offShape("GET", route, answer), null);
+    return { active: answer.json.active.map(row => row.session), done: answer.json.done.map(row => row.session) };
+  };
+  await until(async () => {
+    const now = await listed();
+    return now.active.includes(child) && !now.done.includes(child);
+  }, "The running foreground child was not listed at work");
+  claude.go("foreground-finish");
+  await claude.idles(parent);
+  await until(async () => {
+    const now = await listed();
+    return now.active.length === 0 && now.done.includes(child);
+  }, "The ended foreground child was not listed as done");
+});
