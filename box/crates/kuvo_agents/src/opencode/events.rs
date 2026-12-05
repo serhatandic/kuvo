@@ -32,7 +32,13 @@ struct Tool {
     input: Value,
     streamed: String,
     metadata: Map<String, Value>,
+    /// What its command printed so far while it runs (its last characters), told as its
+    /// running output; its result, once it ends, is OpenCode's own.
+    printed: Option<String>,
 }
+
+/// The running output kept of a command, as the other agents' commands keep it.
+const OUTPUT_LIMIT: usize = 30_000;
 
 /// How a turn ended, as OpenCode said.
 pub(super) enum Ended {
@@ -271,6 +277,33 @@ impl Projection {
         self.tools.get(call).map(|tool| &tool.input)
     }
 
+    /// Its commands running now, as `(step, shell ID)`: OpenCode says the shell's ID as the
+    /// command starts.
+    pub fn shells(&self) -> Vec<(String, String)> {
+        self.tools
+            .iter()
+            .filter_map(|(call, tool)| {
+                let shell = tool.metadata.get("shellID")?.as_str()?;
+                Some((call.clone(), shell.to_owned()))
+            })
+            .collect()
+    }
+
+    /// More of what a running command printed (`restart`: in place of what it showed), told
+    /// as its step's running output. Nothing for a step that ended.
+    pub fn printed(&mut self, call: &str, text: &str, restart: bool) -> Option<TurnEvent> {
+        let tool = self.tools.get_mut(call)?;
+        let printed = tool.printed.get_or_insert_default();
+        if restart {
+            printed.clear();
+        }
+        printed.push_str(text);
+        let kept = tail(printed, OUTPUT_LIMIT).len();
+        printed.drain(..printed.len() - kept);
+        let input = tool.input.clone();
+        Some(tool_event(call, tool, ToolState::Running { input }))
+    }
+
     pub fn is_subagent(&self, call: &str) -> bool {
         self.tools.get(call).is_some_and(|tool| tool.name == "subagent")
     }
@@ -363,12 +396,27 @@ fn text(kind: Kind, block: String, delta: String) -> TurnEvent {
 }
 
 fn tool_event(id: &str, tool: &Tool, state: ToolState) -> TurnEvent {
+    let mut metadata = tool.metadata.clone();
+    if let (ToolState::Running { .. }, Some(printed)) = (&state, &tool.printed) {
+        metadata.insert("output".into(), printed.clone().into());
+    }
     TurnEvent::Tool {
         id: id.to_owned(),
         name: tool.name.clone(),
         state,
-        metadata: tool.metadata.clone(),
+        metadata,
     }
+}
+
+/// The last `limit` characters of `text`.
+fn tail(text: &str, limit: usize) -> &str {
+    let Some(last) = limit.checked_sub(1) else {
+        return "";
+    };
+    text.char_indices()
+        .rev()
+        .nth(last)
+        .map_or(text, |(at, _)| &text[at..])
 }
 
 fn merge(into: &mut Map<String, Value>, from: &Value) {
