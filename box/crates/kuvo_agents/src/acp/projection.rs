@@ -385,10 +385,24 @@ impl Projection {
                     &output
                 },
             ),
-            "cancelled" => {
-                let why = self.declined.get(&id).map_or("Stopped.", String::as_str);
-                failed(input, if output.is_empty() { why } else { &output })
-            }
+            "cancelled" => match self.declined.get(&id) {
+                Some(why) => failed(input, if output.is_empty() { why } else { &output }),
+                // Stopped: what it printed stays on it (`metadata.output`), its error says so.
+                None => ToolState::Failed {
+                    input,
+                    content: if output.is_empty() {
+                        vec![ToolOutput::Text("Stopped.".into())]
+                    } else {
+                        text(Vec::new())
+                    },
+                    error: TurnError {
+                        kind: "aborted".into(),
+                        message: "Stopped.".into(),
+                        status: None,
+                        limit: None,
+                    },
+                },
+            },
             _ => ToolState::Running { input },
         };
         let ended = !matches!(state, ToolState::Running { .. });

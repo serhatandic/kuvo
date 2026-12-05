@@ -5,10 +5,12 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde_json::{Map, Value, json};
 
-use crate::{pictures::picture_data, session::ToolOutput, tool_relay::TOOL_SERVER_NAME};
-
-/// The most of a call's output kept: its end.
-const OUTPUT_LIMIT: usize = 30_000;
+use crate::{
+    output_tail::{OUTPUT_LIMIT, last_chars},
+    pictures::picture_data,
+    session::ToolOutput,
+    tool_relay::TOOL_SERVER_NAME,
+};
 
 /// Kuvo Code's own tools by name, each with the arguments it takes, once they're known. Until then
 /// any name of the tool server's is taken as one of them, and a bare name as the agent's own.
@@ -527,19 +529,7 @@ pub(crate) fn tool_output(call: &Call) -> (String, Vec<ToolOutput>) {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
-    (tail(text, OUTPUT_LIMIT), pictures)
-}
-
-/// The last `limit` bytes of `text`, at a character's start.
-fn tail(text: String, limit: usize) -> String {
-    if text.len() <= limit {
-        return text;
-    }
-    let mut at = text.len() - limit;
-    while !text.is_char_boundary(at) {
-        at += 1;
-    }
-    text[at..].to_owned()
+    (last_chars(&text, OUTPUT_LIMIT).to_owned(), pictures)
 }
 
 /// A text's first line, short.
@@ -666,8 +656,10 @@ mod tests {
         assert_eq!(pictures.len(), 1);
         let ran = call(json!({"rawOutput":{"stdout":"out","stderr":"err","exit_code":1}}));
         assert_eq!(tool_output(&ran).0, "out\nerr");
-        let long = call(json!({"rawOutput":"é".repeat(20_000)}));
-        assert!(tool_output(&long).0.len() <= OUTPUT_LIMIT);
+        let long = call(json!({"rawOutput":"é".repeat(OUTPUT_LIMIT) + "😀"}));
+        let kept = tool_output(&long).0;
+        assert_eq!(kept.chars().count(), OUTPUT_LIMIT);
+        assert!(kept.ends_with("é😀"));
     }
 
     #[test]

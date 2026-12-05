@@ -282,16 +282,22 @@ impl ToolWords {
             error = after;
         }
         let reason = self.reason(error, state["error"]["type"].as_str() == Some("aborted"));
+        // A command stopped while it ran shows the last of what it printed, as a finished one
+        // does; "stopped" is its row's.
+        let printed = (name == "shell" && reason == "stopped")
+            .then(|| state["metadata"]["output"].as_str())
+            .flatten()
+            .filter(|output| !output.trim().is_empty());
         let did = said
             .filter(|said| !said.is_empty())
             .unwrap_or_else(|| catalog::did_once(name));
         Some(Failure {
             line: format!("{did} · {reason}"),
             reason,
-            error: if error.is_empty() {
-                "It failed without saying why."
-            } else {
-                error
+            error: match printed {
+                Some(output) => output,
+                None if error.is_empty() => "It failed without saying why.",
+                None => error,
             }
             .to_owned(),
         })
@@ -734,6 +740,35 @@ mod tests {
 #[cfg(test)]
 mod send_result_tests {
     use serde_json::json;
+
+    // A command stopped while it ran (#5594): opened, it shows the last it printed, with "stopped"
+    // on its row; one that printed nothing says it stopped, and one that failed says why.
+    #[tokio::test]
+    async fn a_stopped_command_shows_the_last_it_printed() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = crate::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        let shell = |id: &str, error: serde_json::Value, output: Option<&str>| {
+            let mut state = json!({"status":"error","input":{"command":"npm test"},"error":error,
+                "content":[{"type":"text","text":"Stopped."}]});
+            if let Some(output) = output {
+                state["metadata"] = json!({"output": output});
+            }
+            json!({"type":"tool","id":id,"name":"shell","state":state})
+        };
+        let stopped = json!({"type":"aborted","message":"Stopped."});
+        let rows = engine.shown_rows("ses_stopped", vec![json!({
+            "type":"assistant","id":"msg_stopped","content":[
+                shell("call_1", stopped.clone(), Some("1 passed\n2 passed\n")),
+                shell("call_2", stopped, None),
+                shell("call_3", json!({"type":"tool","message":"exit code 2"}), Some("1 failed\n")),
+            ]
+        })]).await;
+        let failure = |n: usize| rows[0]["content"][n]["failure"].clone();
+        assert_eq!(failure(0)["reason"], "stopped");
+        assert_eq!(failure(0)["error"], "1 passed\n2 passed\n");
+        assert_eq!((failure(1)["reason"].clone(), failure(1)["error"].clone()), (json!("stopped"), json!("Stopped.")));
+        assert_eq!(failure(2)["error"], "exit code 2");
+    }
 
     // A saved Codex tool step whose harness added its schema to the refusal.
     // The actual conversation projection is what the desktop reads.
