@@ -1,5 +1,5 @@
 //! Where Kuvo Code's own tools are, as the box knows them: the program its
-//! engine's settings start for them (`kuvo-browser`), which an agent's
+//! engine's settings start for them (`kuvo`), which an agent's
 //! relay runs with the conversation in `KUVO_SESSION`.
 
 use super::{ToolSource, Tools};
@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::{collections::BTreeMap, path::PathBuf, sync::Mutex, time::Duration};
 
 /// The name Kuvo Code's own tools have among the engine's servers.
-pub(crate) const TOOL_SERVER_NAME: &str = "kuvo-browser";
+pub(crate) const TOOL_SERVER_NAME: &str = kuvo_store::own_tools::SERVER;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 struct ToolProgram {
@@ -31,7 +31,12 @@ impl ToolPlaces {
     /// (`OPENCODE_CONFIG_CONTENT`), if they do.
     pub fn set_program_settings(&self, settings: Option<&str>) {
         let settings = settings.and_then(|settings| serde_json::from_str::<Value>(settings).ok());
-        let entry = settings.as_ref().map(|settings| &settings["mcp"]["servers"][TOOL_SERVER_NAME]);
+        // (Settings an older box wrote name it as it was.)
+        let servers = settings.as_ref().map(|settings| &settings["mcp"]["servers"]);
+        let entry = servers.map(|servers| match &servers[TOOL_SERVER_NAME] {
+            Value::Null => &servers[kuvo_store::own_tools::OLD_SERVER],
+            entry => entry,
+        });
         let program = entry.and_then(|entry| {
             let command = entry["command"].as_array()?;
             let command = command.iter().map(|part| part.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>()?;

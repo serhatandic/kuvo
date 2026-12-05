@@ -11,7 +11,7 @@ use super::keys::{KeyStore, is_stored_key};
 
 const LAUNCHER: &str = "kuvo-npx";
 const APART: &str = "KUVO_NPX_APART";
-const OWN_SERVER: &str = "kuvo-browser";
+const OWN_SERVER: &str = kuvo_store::own_tools::SERVER;
 const DEVTOOLS: &str = "chrome-devtools";
 const DEVTOOLS_PKG: &str = "chrome-devtools-mcp";
 const DEVTOOLS_FLAGS: &[(&str, &str)] = &[("--no-usage-statistics", "--usage-statistics"), ("--isolated", "--no-isolated")];
@@ -121,6 +121,12 @@ fn upgrade_changes(settings: &Map<String, Value>, catalog: &[CatalogIntegration]
     let Some(Value::Object(servers)) = map_value_at(settings, SERVERS) else { return Vec::new() };
     let mut changes = Vec::new();
     for (id, raw) in servers {
+        // Kuvo's own tools are given to the engine as it starts, by their new name: an entry
+        // kept by their old one would start them twice.
+        if id == kuvo_store::own_tools::OLD_SERVER {
+            changes.push(SettingChange { path: vec![SERVERS[0].into(), SERVERS[1].into(), id.clone()], value: Value::Null, was: None });
+            continue;
+        }
         let Some(srv) = raw.as_object() else { continue };
         let Some(entry) = catalog.iter().find(|e| e.id == *id) else {
             if id == DEVTOOLS && let Some(pop) = popular && let Some(mut next) = dev_tools_up_to_date(srv, pop) {

@@ -797,11 +797,16 @@ fn number(path: &Path) -> Option<i64> {
         .flatten()
 }
 
+/// How many runs in a row may each print something new before a watch is paused: its check
+/// prints what changes every time (a clock, an ad), so a real change can't be told apart.
+const UNSTEADY_RUNS: i64 = 3;
+
 /// A folder's due watches, each run once and compared with what its conversation last heard
 /// (`last`). A run that's no reading is never a change. A change counts when two readings in a
-/// row differ from `last`: the one that saw it (`seen`) and a second look two minutes later. The
-/// wake-up's words go to `message` and its reading's sum to `pending`; the letters of each
-/// returned. Blocking.
+/// row agree and differ from `last`: the one that saw it (`seen`) and a second look two minutes
+/// later. One whose runs each print something new (`streak`, against the run before: `previous`)
+/// is paused instead (`paused`), and its conversation told why. The wake-up's words go to
+/// `message` and its reading's sum to `pending`; the letters of each returned. Blocking.
 pub(crate) fn checks(
     folder: &Path,
     now: i64,
@@ -818,6 +823,9 @@ pub(crate) fn checks(
             Ok(Some(_)) => { changed.push(letters); continue; }
             Ok(None) => {}
             Err(error) => { eprintln!("Kuvo could not read watch {letters}: {error}"); continue; }
+        }
+        if watch.join("paused").exists() {
+            continue;
         }
         if number(&watch.join("next")).unwrap_or(0) > now {
             continue;
@@ -836,6 +844,19 @@ pub(crate) fn checks(
             continue;
         };
         let sum = check::sum(&output);
+        let previous = text(&watch.join("previous"));
+        let streak = if !previous.is_empty() && previous != sum {
+            number(&watch.join("streak")).unwrap_or(0) + 1
+        } else {
+            0
+        };
+        if files::write_atomic_through(&watch.join("previous"), sum.as_bytes(), &watch)
+            .and_then(|()| files::write_atomic_through(&watch.join("streak"), streak.to_string().as_bytes(), &watch))
+            .is_err()
+        {
+            continue;
+        }
+        let unsteady = streak >= UNSTEADY_RUNS;
         let last = text(&watch.join("last"));
         let forget = || {
             for name in ["pending", "message", "seen"] {
@@ -848,12 +869,13 @@ pub(crate) fn checks(
             let _ = advance();
             continue;
         }
-        if last == sum {
+        if last == sum && !unsteady {
             forget();
             let _ = advance();
             continue;
         }
-        if seen.is_none() && !watch.join("pending").is_file() {
+        // A first look at a change, or a second that doesn't agree with it: look again.
+        if !unsteady && (streak > 0 || seen.is_none()) && !watch.join("pending").is_file() {
             if files::write_atomic_through(&watch.join("seen"), now.to_string().as_bytes(), &watch).is_ok() {
                 let _ = files::write_atomic_through(&watch.join("next"), (now + 120).to_string().as_bytes(), &watch);
             }
@@ -866,11 +888,18 @@ pub(crate) fn checks(
         };
         let check_line = text(&watch.join("check"));
         let check_line = check_line.split('\n').next().unwrap_or_default();
-        let message = format!(
-            "{}\n\nYour watch ({letters}, every {}) saw a change. Its check, {check_line}, {prints}\n",
-            text(&watch.join("note")).trim_end_matches('\n'),
-            text(&watch.join("every")).trim_end_matches('\n'),
-        );
+        let (note, every) = (text(&watch.join("note")), text(&watch.join("every")));
+        let (note, every) = (note.trim_end_matches('\n'), every.trim_end_matches('\n'));
+        let message = if unsteady {
+            let why = format!("its check, {check_line}, printed something different on each of its last {UNSTEADY_RUNS} runs");
+            if files::write_atomic_through(&watch.join("paused"), why.as_bytes(), &watch).is_err() { continue; }
+            forget();
+            format!(
+                "Your watch ({letters}, every {every}) is paused: {why}, so a real change can't be told apart. Make the check print only what you watch, then cancel {letters} and set it again. It was for: {note}\nIt {prints}\n"
+            )
+        } else {
+            format!("{note}\n\nYour watch ({letters}, every {every}) saw a change. Its check, {check_line}, {prints}\n")
+        };
         let mut token = [0u8; 16];
         if getrandom::fill(&mut token).is_err() { continue; }
         let pending = WatchPending { id: hex::encode(token), sum, message, next, delivery_session: None };

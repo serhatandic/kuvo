@@ -351,7 +351,7 @@ describe("Kuvo Code's tools for Claude Code", { skip: boxBinary().typescript ? "
       .filter(line => line.pid === pid && line.type === "control_request" && line.request?.subtype === "mcp_set_servers");
     const asks = heard.filter(line => line.pid === pid && line.type === "control_request").map(line => line.request.subtype);
     assert.equal(told.length, 1, `Its requests: ${asks.join(", ")}`);
-    const tools = told[0].request.servers["kuvo-browser"];
+    const tools = told[0].request.servers["kuvo"];
     assert.ok(tools, `Its servers: ${Object.keys(told[0].request.servers).join(", ")}`);
     // (Its key stays off the command line, where any process could read it.)
     const started = heard.find(line => line.pid === pid && line.argv);
@@ -394,7 +394,7 @@ describe("Kuvo Code's tools for Claude Code, as a released box starts", { skip: 
     await box.claude.idles(id);
     const told = box.claude.heard().filter(line => line.type === "control_request" && line.request?.subtype === "mcp_set_servers");
     assert.equal(told.length, 1, "Never told its servers.");
-    const tools = told[0].request.servers["kuvo-browser"];
+    const tools = told[0].request.servers["kuvo"];
     assert.ok(tools?.env?.KUVO_TOOL_RELAY && tools.env.KUVO_TOOL_RELAY_KEY,
       `Not the relay's: ${JSON.stringify({ command: tools?.command, args: tools?.args })}`);
     const call = async (body, session) => {

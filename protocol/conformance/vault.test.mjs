@@ -324,7 +324,7 @@ test("a conversation lists and answers its child's vault ask through the live ho
     const native="native-vault-child";
     box.agents.script("Delegate vault work",[
       {session:native,update:{sessionUpdate:"user_message_chunk",content:{type:"text",text:"Find sign-in"}}},
-      {session:native,update:{sessionUpdate:"tool_call",toolCallId:"call_child_ask",kind:"other",title:"mcp__kuvo-browser__vault_ask",status:"in_progress",rawInput:args}},
+      {session:native,update:{sessionUpdate:"tool_call",toolCallId:"call_child_ask",kind:"other",title:"mcp__kuvo__vault_ask",status:"in_progress",rawInput:args}},
       {until:"child-vault-done"},
     ]);
     const started=await ask("POST",`kuvo/agents/api/session/${root.id}/prompt`,{id:"msg_delegate_vault",text:"Delegate vault work"},header);
@@ -332,7 +332,7 @@ test("a conversation lists and answers its child's vault ask through the live ho
     const record=await proc.ready();
     const actual=await until(async()=> (await box.agents.rows(record,root.id)).flatMap(row=>row.content??[]).find(part=>part.name==="subagent")?.state?.metadata?.sessionID,"The child did not appear");
     child={id:actual};
-    await until(async()=> (await box.agents.rows(record,child.id)).some(row=>row.content?.some(part=>part.name==="kuvo-browser_vault_ask"&&part.state?.status==="running")),"The child vault tool did not appear");
+    await until(async()=> (await box.agents.rows(record,child.id)).some(row=>row.content?.some(part=>part.name==="kuvo_vault_ask"&&part.state?.status==="running")),"The child vault tool did not appear");
   }
   const pending = ask("POST", vault + "/tools", {
     session: child.id, name: "vault_ask", arguments: args,

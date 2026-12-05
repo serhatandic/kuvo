@@ -79,7 +79,7 @@ describe("Kuvo's tools for every agent, on a box started as a released one is", 
       claude.script(`go ${count}`, [...streams("$UUID", [{ type: "text", text: "Hi." }]), result(["$UUID"])]);
       await claude.prompt(id, `go ${count}`);
       await claude.idles(id, count);
-    }, (claude) => claude.heard().filter((line) => line.request?.subtype === "mcp_set_servers").at(-1)?.request.servers["kuvo-browser"]);
+    }, (claude) => claude.heard().filter((line) => line.request?.subtype === "mcp_set_servers").at(-1)?.request.servers["kuvo"]);
   });
 
   test("Codex", { timeout: 90000 }, async () => {
@@ -94,7 +94,7 @@ describe("Kuvo's tools for every agent, on a box started as a released one is", 
       await codex.idles(id, count);
     }, (codex) => {
       const started = [...codex.sent("thread/start"), ...codex.sent("thread/resume")].at(-1);
-      return started?.params.config?.["mcp_servers.kuvo-browser"];
+      return started?.params.config?.["mcp_servers.kuvo"];
     });
   });
 
@@ -111,7 +111,7 @@ describe("Kuvo's tools for every agent, on a box started as a released one is", 
         await acp.idles(id, count);
       }, (acp) => {
         const opened = [...acp.sent("session/new"), ...acp.sent("session/load"), ...acp.sent("session/resume")].at(-1);
-        return opened?.params.mcpServers?.find((each) => each.name === "kuvo-browser");
+        return opened?.params.mcpServers?.find((each) => each.name === "kuvo");
       });
     });
   }
@@ -126,7 +126,7 @@ describe("Kuvo's tools for every agent, on a box started as a released one is", 
       cursor.script(`go ${count}`, { steps: [{ type: "text-delta", text: "Hi." }], result: { status: "finished" } });
       await cursor.prompt(id, `go ${count}`);
       await cursor.idles(id, count);
-    }, (cursor) => cursor.heard().filter((line) => line.op === "create" || line.op === "resume").at(-1)?.mcpServers?.["kuvo-browser"]);
+    }, (cursor) => cursor.heard().filter((line) => line.op === "create" || line.op === "resume").at(-1)?.mcpServers?.["kuvo"]);
   });
 });
 
@@ -151,7 +151,7 @@ test("an unreadable file credential never reaches an agent as an empty credentia
       const user = heard.find(line => line.type === "user" && line.message?.content?.some(part => part.type === "text" && part.text.startsWith(text)));
       assert.ok(user, "Claude Code wasn't asked.");
       const told = heard.filter(line => line.pid === user.pid && line.request?.subtype === "mcp_set_servers").at(-1)?.request.servers;
-      assert.ok(told?.["kuvo-browser"]);
+      assert.ok(told?.["kuvo"]);
       assert.equal(Object.hasOwn(told, "docs"), readable, "The agent must only be given this server when its credential can be read.");
     }
   } finally {
@@ -176,7 +176,7 @@ test("Signing Codex out leaves Cursor's tools working in the same conversation",
   await codex.start();
   await codex.prompt(id, "Codex turn");
   assert.equal((await codex.idles(id)).at(-1).outcome, "succeeded");
-  await reaches(codex.sent("thread/start").at(-1)?.params.config?.["mcp_servers.kuvo-browser"], "Codex did not receive tools", codex.env);
+  await reaches(codex.sent("thread/start").at(-1)?.params.config?.["mcp_servers.kuvo"], "Codex did not receive tools", codex.env);
   const headers = { "x-kuvo-from": "app" };
   const selected = await request(codex.listener, "POST", codex.route(id) + "/model",
     { model: { providerID: CURSOR_PROVIDER, id: "composer-2" } }, headers);
@@ -185,7 +185,7 @@ test("Signing Codex out leaves Cursor's tools working in the same conversation",
   assert.equal((await codex.idles(id, 2)).at(-1).outcome, "succeeded");
   const heard = fs.readFileSync(path.join(codex.root, "cursor-heard.jsonl"), "utf8")
     .trim().split("\n").map(JSON.parse);
-  const tools = heard.filter(line => line.op === "create" || line.op === "resume").at(-1)?.mcpServers?.["kuvo-browser"];
+  const tools = heard.filter(line => line.op === "create" || line.op === "resume").at(-1)?.mcpServers?.["kuvo"];
   await reaches(tools, "Cursor did not receive tools", codex.env);
   const out = await request(codex.listener, "POST", "kuvo/agents/api/integration/codex-cli/disconnect", {}, headers);
   assert.equal(out.status, 200, out.text);

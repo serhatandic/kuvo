@@ -182,7 +182,7 @@ test("a seat can add to its group's Work Queue but cannot mark its work started"
   }
   write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
   here.agents.script("Everything said in",[
-    {update:{sessionUpdate:"tool_call",toolCallId:"queue-call",kind:"other",title:"mcp__kuvo-browser__queue_add",status:"in_progress",rawInput:arguments_}},
+    {update:{sessionUpdate:"tool_call",toolCallId:"queue-call",kind:"other",title:"mcp__kuvo__queue_add",status:"in_progress",rawInput:arguments_}},
     {until:"queue-done"},
     {update:{sessionUpdate:"tool_call_update",toolCallId:"queue-call",status:"completed",rawOutput:{text:"Added"}}},
     {update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"PASS"}}},
@@ -196,7 +196,7 @@ test("a seat can add to its group's Work Queue but cannot mark its work started"
     seat=readJSON(path.join(here.home,"groups",group,"group.json")).group.seats.bot_ada;
     if(!seat)return false;
     const rows=await here.agents.rows(record,seat);
-    return rows.some(row=>row.content?.some(block=>block.type==="tool"&&block.name==="kuvo-browser_queue_add"&&block.state?.status==="running"));
+    return rows.some(row=>row.content?.some(block=>block.type==="tool"&&block.name==="kuvo_queue_add"&&block.state?.status==="running"));
   },()=>"The running queue tool never appeared: "+resident.log(),30000,200);
   let answer;await until(async()=>{
     answer=await ask("POST","kuvo/work-queue/tools",{session:seat,name:"queue_add",arguments:arguments_});

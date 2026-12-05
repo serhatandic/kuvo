@@ -14,7 +14,7 @@ use crate::{
 use super::citations::{Citations, Said};
 
 pub(super) const OUTPUT_LIMIT: usize = 30_000;
-pub(super) const TOOLS_SERVER: &str = "kuvo-browser";
+pub(super) const TOOLS_SERVER: &str = kuvo_store::own_tools::SERVER;
 
 /// Codex's items shown here, or left out on purpose (your own message, a hook's prompt to the
 /// model). Any other is shown as a step of its own, so a newer Codex's isn't lost.

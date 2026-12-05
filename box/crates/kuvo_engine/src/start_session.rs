@@ -1060,9 +1060,9 @@ fn permissions(
             "shell",
             "webfetch",
             "external_directory",
-            "kuvo-browser_browser_save_pdf",
-            "kuvo-browser_browser_upload",
-            "kuvo-browser_watch_for_change",
+            "kuvo_browser_save_pdf",
+            "kuvo_browser_upload",
+            "kuvo_watch_for_change",
         ] {
             if action == "external_directory" && !outside {
                 continue;

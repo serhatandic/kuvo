@@ -289,7 +289,7 @@ impl Editor {
             let created = agents.create(NewAgentSession {
                     id:session.clone(),directory:directory.to_string_lossy().into_owned(),agent:Some("build".into()),model,
                     title:Some("Draft a skill".into()),
-                    permissions:Some(json!([{"action":"*","resource":"*","effect":"deny"},{"action":"kuvo-browser_skill_draft","resource":"*","effect":"allow"}])),
+                    permissions:Some(json!([{"action":"*","resource":"*","effect":"deny"},{"action":kuvo_store::own_tools::named("skill_draft"),"resource":"*","effect":"allow"}])),
                     metadata:json!({"kuvo":{"skillDraft":key}}).as_object().unwrap().clone(),
                 }).await;
             let admitted = match created {

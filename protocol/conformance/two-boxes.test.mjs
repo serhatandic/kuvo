@@ -425,7 +425,7 @@ test("a long conversation on another computer opens at its newest page, its hist
   assert.equal(first.status, 200, first.text);
   assert.deepEqual(first.json.data.map(row => row.id), ["msg_kept"]);
   assert.deepEqual(first.json.data[0].content.map(part => part.type === "text" ? part.text : `[${part.name} ${part.state.input.path}]`),
-    ["Made ", "[kuvo-browser_show_file /w/moon.pdf]", " for you."]);
+    ["Made ", "[kuvo_show_file /w/moon.pdf]", " for you."]);
 });
 
 test("a missing conversation chunk fails the reply and keeps the previous complete page", {

@@ -829,6 +829,9 @@ pub async fn run(
     .with_reset_asks(reset_asks)
     .with_resets(resets.clone());
     work.attach_start_link(work_queue.start_link());
+    if let Some(native) = browser_tools.as_ref() {
+        native.set_bots(Arc::new(work.clone()));
+    }
     // (What it tells, read again for the clients that follow it.)
     let told_peers = peers.clone();
     work.notices.attach_told(Arc::new(move || {

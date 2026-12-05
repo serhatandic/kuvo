@@ -41,7 +41,7 @@ fn watch_went_unasked(rules: &Value, agents: bool) -> bool {
         && (agents
             || !rules
                 .iter()
-                .any(|rule| is(rule, "kuvo-browser_watch_for_change", "ask")))
+                .any(|rule| is(rule, "kuvo_watch_for_change", "ask")))
 }
 
 /// What kuvo-wake said, in its words; why it couldn't run where it didn't.
@@ -456,8 +456,11 @@ mod tests {
     fn a_watch_goes_unasked_only_where_commands_ask_and_the_tool_itself_doesnt() {
         let asks = json!([{ "permission": "shell", "pattern": "*", "action": "ask" }]);
         assert!(watch_went_unasked(&asks, false));
-        let both = json!([{ "permission": "shell", "pattern": "*", "action": "ask" }, { "permission": "kuvo-browser_watch_for_change", "pattern": "*", "action": "ask" }]);
+        let both = json!([{ "permission": "shell", "pattern": "*", "action": "ask" }, { "permission": "kuvo_watch_for_change", "pattern": "*", "action": "ask" }]);
         assert!(!watch_went_unasked(&both, false));
+        // (A rule by the tools' old name no longer asks about them: the engine names them anew.)
+        let older = json!([{ "permission": "shell", "pattern": "*", "action": "ask" }, { "permission": "kuvo-browser_watch_for_change", "pattern": "*", "action": "ask" }]);
+        assert!(watch_went_unasked(&older, false));
         // (The coding agents don't check Kuvo Code's tools against its rules.)
         assert!(watch_went_unasked(&both, true));
         assert!(!watch_went_unasked(

@@ -874,7 +874,7 @@ impl ToolRelay {
                         if initializing && !exclusive && answer["result"].is_object() {
                             answer["result"]["capabilities"]["tools"]["listChanged"] = json!(true);
                             let note = answer["result"]["instructions"].as_str().unwrap_or_default();
-                            answer["result"]["instructions"] = json!(format!("{note}\nKuvo integrations can change during this conversation. Use the named integration tools when present; if a service's tools are missing, use integration_list and integration_call to discover and call currently connected integrations, without restarting."));
+                            answer["result"]["instructions"] = json!(format!("{note}\nIf a connected service's tools are missing, use integration_list and integration_call."));
                         }
                         if let Some(integrated) = integrated
                             && let (Some(tools), Some(extra)) = (answer["result"]["tools"].as_array_mut(), integrated["tools"].as_array()) {

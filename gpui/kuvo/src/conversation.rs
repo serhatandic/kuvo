@@ -211,7 +211,7 @@ pub struct ConversationView {
     /// Quote over a selection, and its reply box.
     quoting: crate::quote_reply::Quoting,
     panel_shows: Option<HashSet<String>>,
-    /// Each row's extracted `kuvo-browser_show_file` calls, cached by row revision.
+    /// Each row's extracted `kuvo_show_file` calls, cached by row revision.
     row_shown_files: HashMap<String, (u64, Vec<kuvo_box::shown_files::ShownFile>)>,
     /// Metadata fetched via `BoxClient::file_info` for non-picture shown files, by `ShownFile::id`.
     shown_info: HashMap<String, crate::shown_files::InfoRead>,
@@ -1761,7 +1761,7 @@ impl ConversationView {
         }
     }
 
-    /// Completed `kuvo-browser_show_file` calls in `entry`, extracted via `kuvo_box::shown_files::of_step`.
+    /// Completed `kuvo_show_file` calls in `entry`, extracted via `kuvo_box::shown_files::of_step`.
     fn shown_files_of(&self, entry: &Entry) -> Vec<kuvo_box::shown_files::ShownFile> {
         let computer = self.computer_key.as_deref();
         match entry {

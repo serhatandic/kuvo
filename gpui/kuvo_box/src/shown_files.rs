@@ -1,4 +1,4 @@
-//! Files an agent put in the conversation with `kuvo-browser_show_file`.
+//! Files an agent put in the conversation with `kuvo_show_file`.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -10,10 +10,10 @@ use crate::paths;
 use crate::pictures::file_uri;
 use crate::transport::Request;
 
-const SHOW_FILE: &str = "kuvo-browser_show_file";
-const SHOW_IN_PANEL: &str = "kuvo-browser_show_in_panel";
+const SHOW_FILE: &str = "show_file";
+const SHOW_IN_PANEL: &str = "show_in_panel";
 
-/// A file or folder an agent showed in the side panel (`kuvo-browser_show_in_panel`, #5162): its
+/// A file or folder an agent showed in the side panel (`kuvo_show_in_panel`, #5162): its
 /// box only says whether it goes ahead; clients open it from the call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PanelShow {
@@ -29,7 +29,7 @@ pub fn panel_shows(step: &Step) -> Vec<PanelShow> {
     step.content
         .iter()
         .filter_map(|content| match content {
-            Content::Tool { id, name, state, .. } if name == SHOW_IN_PANEL && state.get("status").and_then(Value::as_str) == Some("completed") => {
+            Content::Tool { id, name, state, .. } if crate::own_tools::is(name, SHOW_IN_PANEL) && state.get("status").and_then(Value::as_str) == Some("completed") => {
                 let path = state.pointer("/input/path")?.as_str()?.trim_end_matches('/');
                 // (Its box's answer names "the folder" or "the file" it went ahead with.)
                 let said = state.get("output").and_then(Value::as_str).map(str::to_owned).or_else(|| {
@@ -89,7 +89,7 @@ pub fn of_step(step: &Step) -> Vec<ShownFile> {
 }
 
 pub(crate) fn of_tool(step: &str, name: &str, state: &Value) -> Option<ShownFile> {
-    if name != SHOW_FILE || state.get("status")?.as_str()? != "completed" {
+    if !crate::own_tools::is(name, SHOW_FILE) || state.get("status")?.as_str()? != "completed" {
         return None;
     }
     let path = state.pointer("/input/path")?.as_str()?;
@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn extracts_each_completed_show_file_in_step_order_without_checking_disk() {
-        let show = |state: Value| json!({ "type": "tool", "name": SHOW_FILE, "state": state });
+        let show = |state: Value| json!({ "type": "tool", "name": "kuvo_show_file", "state": state });
         let step: Step = serde_json::from_value(json!({
             "id": "msg_1",
             "time": {},
