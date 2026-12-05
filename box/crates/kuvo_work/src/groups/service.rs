@@ -198,7 +198,7 @@ impl Groups {
                 .network
                 .as_ref()
                 .and_then(|network| network.bot(bot))
-                .filter(|peer| peer.takes_seats);
+                .filter(|peer| peer.takes_groups);
             if !local && peer.is_none() {
                 left.insert(bot.clone(), gone.clone());
                 continue;
@@ -272,7 +272,7 @@ impl Groups {
             if let Some(network) = &self.0.network
                 && let Some(peer) = network.bot(&member.id)
             {
-                if !peer.takes_seats {
+                if !peer.takes_groups {
                     continue;
                 }
                 for chat in chats.iter().filter(|chat| {
@@ -295,7 +295,7 @@ impl Groups {
                                 .filter_map(|id| names.get(id).cloned())
                                 .collect(),
                         ),
-                        recap: Some(super::memory::recap(chat, &names, &clock)),
+                        recap: super::memory::recap_for(peer.own_turns, chat, &names, &clock),
                         transcript: Some(super::memory::transcript(chat, &names, &clock)),
                         time: chat.messages.last().map(|m| m.time.clone()),
                     };
@@ -548,7 +548,7 @@ impl Groups {
             if let Some(network) = &self.0.network
                 && let Some(peer) = network.bot(bot)
             {
-                if peer.takes_seats {
+                if peer.takes_groups {
                     let _ = network.forget_memory(peer.key, bot, id);
                 }
             } else {

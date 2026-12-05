@@ -7,10 +7,10 @@ use super::{
 };
 use crate::bots::here::bot_id;
 use kuvo_peers::{
-    SeatParts,
+    PeerMailParts,
     directory::{AgentKind, ComputerKey},
     relay::RelayHandle,
-    seat_mails,
+    peer_mails,
     setup_lists::Reader,
 };
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,7 @@ use std::{
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
-const SEAT_LIMIT: usize = 512 * 1024;
+const MAIL_LIMIT: usize = 512 * 1024;
 const REPORT_LIMIT: usize = 64_000;
 const RETRY: Duration = Duration::from_secs(15);
 const AWAY: Duration = Duration::from_secs(45);
@@ -71,7 +71,8 @@ pub struct PeerBot {
     pub look: Option<Value>,
     pub computer: String,
     pub key: ComputerKey,
-    pub takes_seats: bool,
+    /// Its computer takes part in groups held elsewhere: their turns, work and memory.
+    pub takes_groups: bool,
     /// Its bots answer groups in their own conversations: older computers made separate seats.
     pub own_turns: bool,
 }
@@ -309,13 +310,13 @@ fn fit_result(id: &str, mut result: Answer) -> Answer {
     if wire_size(&Mail::Result {
         id: id.into(),
         result: result.clone(),
-    }) > SEAT_LIMIT
+    }) > MAIL_LIMIT
     {
         result.steps = Some(vec![]);
         if wire_size(&Mail::Result {
             id: id.into(),
             result: result.clone(),
-        }) > SEAT_LIMIT
+        }) > MAIL_LIMIT
         {
             result.text = result.text.map(|text| cut(text, REPORT_LIMIT));
         }
@@ -323,7 +324,7 @@ fn fit_result(id: &str, mut result: Answer) -> Answer {
     result
 }
 fn fits(turn: &Turn) -> bool {
-    wire_size(&Mail::Turn { turn: turn.clone() }) <= SEAT_LIMIT
+    wire_size(&Mail::Turn { turn: turn.clone() }) <= MAIL_LIMIT
 }
 
 pub fn turn_id() -> io::Result<String> {
@@ -373,10 +374,13 @@ impl std::fmt::Display for TurnStorageError {
 }
 impl std::error::Error for TurnStorageError {}
 
+/// Group mail kept until its peer has it. Kept under `seat`, as the releases that made seats
+/// read and wrote it (and the outbox knows it by).
 #[derive(Serialize, Deserialize)]
 struct Letter {
     peer: String,
-    seat: Mail,
+    #[serde(rename = "seat")]
+    mail: Mail,
     at: i64,
     #[serde(default)]
     aged: i64,
@@ -410,7 +414,7 @@ struct Inner {
     voices: Arc<Voices>,
     peers: Reader,
     relay: RelayHandle,
-    parts: Mutex<SeatParts>,
+    parts: Mutex<PeerMailParts>,
     incoming: Mutex<HashMap<String, Inbound>>,
     stopping: Mutex<HashSet<(ComputerKey, String)>>,
     outgoing: Mutex<HashMap<String, Outbound>>,
@@ -435,7 +439,7 @@ impl Network {
             voices,
             peers,
             relay: relay.clone(),
-            parts: Mutex::new(SeatParts::default()),
+            parts: Mutex::new(PeerMailParts::default()),
             incoming: Mutex::new(HashMap::new()),
             stopping: Mutex::new(HashSet::new()),
             outgoing: Mutex::new(HashMap::new()),
@@ -451,7 +455,7 @@ impl Network {
         }));
         let weak = Arc::downgrade(&network.0);
         // No peer task is started until an authenticated group mail arrives.
-        relay.receive_seats(Arc::new(move |key, envelope| {
+        relay.receive_peer_mail(Arc::new(move |key, envelope| {
             if let Some(inner) = weak.upgrade() {
                 Network(inner).received(key, envelope);
             }
@@ -469,7 +473,7 @@ impl Network {
             .members
             .iter()
             .flat_map(|computer| {
-                let takes = view.advertises(&computer.key, "groups.seats");
+                let takes = view.advertises(&computer.key, kuvo_peers::GROUPS_TAKEN);
                 let own = view.advertises(&computer.key, kuvo_peers::GROUPS_OWN_TURNS);
                 view.told_agents(&computer.key)
                     .into_iter()
@@ -483,7 +487,7 @@ impl Network {
                             look: agent.look.and_then(|look| serde_json::to_value(look).ok()),
                             computer: computer.name.clone(),
                             key: computer.key,
-                            takes_seats: takes,
+                            takes_groups: takes,
                             own_turns: own,
                         })
                     })
@@ -505,7 +509,7 @@ impl Network {
         let Ok(value) = serde_json::to_value(mail) else {
             return false;
         };
-        let Some(frames) = seat_mails(value, now(), id) else {
+        let Some(frames) = peer_mails(value, now(), id) else {
             return false;
         };
         for envelope in frames {
@@ -1269,11 +1273,11 @@ impl Network {
         }
         let letter = Letter {
             peer: kuvo_wire::keys::encode(&key),
-            seat: mail,
+            mail,
             at: now(),
             aged: 0,
         };
-        if wire_size(&letter.seat) > SEAT_LIMIT {
+        if wire_size(&letter.mail) > MAIL_LIMIT {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         {
@@ -1286,7 +1290,7 @@ impl Network {
             if let Some(bytes) = kuvo_store::files::read(&file)? {
                 let existing: Letter = serde_json::from_slice(&bytes)?;
                 if existing.peer != letter.peer
-                    || serde_json::to_value(&existing.seat)? != serde_json::to_value(&letter.seat)?
+                    || serde_json::to_value(&existing.mail)? != serde_json::to_value(&letter.mail)?
                 {
                     return Err(io::Error::other("That group mail ID already names another letter."));
                 }
@@ -1294,11 +1298,11 @@ impl Network {
             } else {
                 kuvo_store::files::write_secret(&file, &serde_json::to_vec(&letter)?)?;
             }
-            if let Mail::Memory { memory } = &letter.seat {
+            if let Mail::Memory { memory } = &letter.mail {
                 for (prior, old) in self.pending_letters() {
                     if prior != id
                         && old.peer == letter.peer
-                        && matches!(old.seat,Mail::Memory{memory:other} if other.bot==memory.bot&&other.chat==memory.chat)
+                        && matches!(old.mail,Mail::Memory{memory:other} if other.bot==memory.bot&&other.chat==memory.chat)
                     {
                         let _ = std::fs::remove_file(self.letter_file(&prior));
                     }
@@ -1307,7 +1311,7 @@ impl Network {
         }
         let network = self.clone();
         tokio::spawn(async move {
-            network.send_letter(key, letter.seat, Some(&id)).await;
+            network.send_letter(key, letter.mail, Some(&id)).await;
         });
         self.follow_letters();
         Ok(())
@@ -1359,7 +1363,7 @@ impl Network {
                         if view.roster.member(&key).is_none() {
                             continue;
                         }
-                        pending_stop |= matches!(&letter.seat, Mail::Stop { .. } | Mail::Settled { .. });
+                        pending_stop |= matches!(&letter.mail, Mail::Stop { .. } | Mail::Settled { .. });
                         if view.relay_connected {
                             letter.aged += step;
                             // A report or work part still remembered by the group remains
@@ -1373,7 +1377,7 @@ impl Network {
                                     &bytes,
                                 );
                             }
-                            ready.push((id, key, letter.seat));
+                            ready.push((id, key, letter.mail));
                         }
                         pending = true;
                     }
@@ -1514,7 +1518,7 @@ impl Network {
             || !group_id(&turn.chat.id)
             || !bot_id(&turn.bot)
             || turn.chat.members.len() > 64
-            || wire_size(&Mail::Turn { turn: turn.clone() }) > SEAT_LIMIT
+            || wire_size(&Mail::Turn { turn: turn.clone() }) > MAIL_LIMIT
         {
             return;
         }
@@ -1884,5 +1888,28 @@ mod activity_tests {
         assert_eq!(pace.take(now + Duration::from_millis(1499)), None);
         assert_eq!(pace.take(now + ACTIVITY_EVERY), Some(writing));
         assert_eq!(pace.due(), None);
+    }
+}
+
+#[cfg(test)]
+mod letter_tests {
+    use super::*;
+
+    /// Group mail is named for what it is here, but a letter kept by an earlier release (or for
+    /// one) keeps its name on disk and on the wire: `seat`, which the outbox leaves to groups.
+    #[test]
+    fn a_kept_letter_keeps_the_name_earlier_releases_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("letter.json");
+        let earlier = json!({"peer":"peer_a","seat":{"kind":"stop","id":"trn_a"},"at":42});
+        std::fs::write(&file, serde_json::to_vec(&earlier).unwrap()).unwrap();
+        let letter = read_letter(&file).expect("an earlier release's letter");
+        assert!(matches!(&letter.mail, Mail::Stop { id } if id == "trn_a"));
+        let written = serde_json::to_value(&letter).unwrap();
+        assert_eq!(written, json!({"peer":"peer_a","seat":{"kind":"stop","id":"trn_a"},"at":42,"aged":0}));
+        assert!(written.get(kuvo_peers::parts::PEER_MAIL).is_some());
+        let frames = kuvo_peers::peer_mails(written["seat"].clone(), 42, Some("letter_a")).unwrap();
+        assert_eq!(frames[0].0["seat"], earlier["seat"]);
+        assert_eq!(frames[0].0["seatID"], "letter_a");
     }
 }

@@ -1695,7 +1695,7 @@ impl Runner {
             && let Some((key, peer)) = former_peer.map(|key| (key, None))
                 .or_else(|| network.bot(&task.bot).map(|peer| (peer.key, Some(peer))))
         {
-            if let Some(peer) = peer.filter(|peer| !peer.takes_seats) {
+            if let Some(peer) = peer.filter(|peer| !peer.takes_groups) {
                 return Err(io::Error::other(format!(
                     "{} needs an update to take part",
                     peer.computer
