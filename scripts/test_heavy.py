@@ -198,10 +198,10 @@ class HeavyTests(unittest.TestCase):
         out, _ = second.communicate(timeout=30)
         self.assertEqual((second.returncode, out), (7, "ran\n"))
 
-    def queued(self, kind, command, **env):
+    def queued(self, kind, command, cwd=None, **env):
         """A job that waits in line: started, once it says it waits. Stopped with its session at the
         end of the test if it's still there."""
-        job = subprocess.Popen([HEAVY, kind, *command], env=dict(self.env, **env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        job = subprocess.Popen([HEAVY, kind, *command], cwd=cwd, env=dict(self.env, **env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         def stop():
             if job.poll() is None:
                 os.killpg(job.pid, signal.SIGKILL)
@@ -220,6 +220,39 @@ class HeavyTests(unittest.TestCase):
         folder = os.path.join(self.locks, f"kuvo-code-heavy-{kind}-{os.getuid()}.queue")
         os.makedirs(folder, exist_ok=True)
         return folder
+
+    def test_rust_jobs_from_two_worktrees_keep_their_turn_even_after_a_slow_poll(self):
+        root = Path(self.locks)
+        trees = [root / "tree-a", root / "tree-b"]
+        for tree in trees:
+            tree.mkdir()
+        output = root / "order"
+        first = Held([HEAVY, "rust"], self.env)
+        jobs = []
+        script = 'echo "$1" >> "$2"; sleep 0.2'
+        try:
+            for i in range(4):
+                job = self.queued("rust", ["/bin/sh", "-c", script, "sh", str(i), str(output)],
+                                  cwd=trees[i % 2])
+                jobs.append(job)
+                if i == 0:
+                    # Simulate a busy computer where the oldest waiter misses its heartbeat.
+                    job.send_signal(signal.SIGSTOP)
+                    entry = next(Path(self.queue("rust")).glob(f"1-*-{job.pid}-1"))
+                    entry.write_text(f"{int(time.time()) - 120}\n")
+            jobs[1].kill()
+        finally:
+            first.let_go()
+        try:
+            # A later waiter must not seize the free lane while the oldest is delayed.
+            time.sleep(2)
+            self.assertFalse(output.exists(), "a later job overtook a living waiter")
+        finally:
+            jobs[0].send_signal(signal.SIGCONT)
+        for i in (0, 2, 3):
+            self.assertEqual(jobs[i].wait(timeout=10), 0)
+        self.assertEqual(jobs[1].wait(timeout=5), -signal.SIGKILL)
+        self.assertEqual(output.read_text().splitlines(), ["0", "2", "3"])
 
     def test_a_high_priority_job_goes_before_the_normal_ones_waiting_and_each_priority_keeps_its_order(self):
         first = Held([HEAVY, "mac"], self.env)
@@ -351,13 +384,29 @@ class HeavyTests(unittest.TestCase):
         self.assertEqual(self.run_heavy("mac", "true"), (0, ""))
         self.assertEqual(sorted(name for name in os.listdir(self.queue()) if name[0] in "01"), [], "it left an entry in line")
 
-    def test_a_job_that_hasnt_looked_for_a_while_holds_no_one_up(self):
-        """Stopped, or its pid now another process's (here, this test's): it leaves the line."""
-        self.in_line(f"0-000000000000-{os.getpid()}-1", seen=int(time.time()) - 120)
+    def test_a_reused_pid_holds_no_one_up(self):
+        """The original waiter died and its PID belongs to another process."""
+        entry = Path(self.in_line(f"0-000000000000-{os.getpid()}-1"))
+        entry.write_text(f"{int(time.time()) - 120}\n")
+        entry.with_name("identity-" + entry.name).write_text("Mon Jan  1 00:00:00 2000\n")
         self.assertEqual(self.run_heavy("mac", "true"), (0, ""))
         # One that never said when (cut short as it did) neither.
         open(os.path.join(self.queue(), f"0-000000000001-{os.getpid()}-1"), "w").close()
         self.assertEqual(self.run_heavy("mac", "true"), (0, ""))
+
+    def test_rust_live_claim_does_not_expire_and_dead_claim_is_reclaimed(self):
+        queue = Path(self.queue("rust"))
+        claim = queue / "claim-1"
+        identity = queue / "identity-claim-1"
+        owner = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(lambda: (owner.poll() is None and owner.kill(), owner.wait()))
+        claim.write_text(f"{owner.pid} {int(time.time()) - 120}\n")
+        identity.write_text(subprocess.check_output(
+            ["ps", "-o", "lstart=", "-p", str(owner.pid)], text=True).strip() + "\n")
+        self.assertEqual(self.run_heavy("rust", "true")[0], WAITS)
+        owner.kill()
+        owner.wait(timeout=5)
+        self.assertEqual(self.run_heavy("rust", "true")[0], 0)
 
     def test_a_new_job_goes_after_those_in_line_whatever_became_of_the_last_number(self):
         self.in_line(f"1-000000000005-{os.getpid()}-1")
