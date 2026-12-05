@@ -336,6 +336,15 @@ pub fn sweep_all(home_root: &Path) {
     }
 }
 
+/// Kuvo Code's copies of `program` let go: none is current any more, and each no process uses goes
+/// now (one still in use goes once it's let go, as an old version does). Staged again from the
+/// computer's program the next time it runs.
+pub fn forget_program(home_root: &Path, program: &str) {
+    let program_dir = program_root(home_root, program);
+    let _ = fs::remove_file(program_dir.join(CURRENT_FILE));
+    sweep_program(&program_dir);
+}
+
 pub fn sweep_program(program_dir: &Path) {
     let Ok(entries) = fs::read_dir(program_dir) else {
         return;

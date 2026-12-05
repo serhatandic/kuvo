@@ -219,6 +219,16 @@ impl Accounts {
         }
     }
 
+    /// The agents removed here, and the programs Kuvo Code installed.
+    pub fn removed(&self) -> crate::removed::Removed {
+        crate::removed::Removed::at(&self.root)
+    }
+
+    /// The box's own folder these accounts are in.
+    pub(crate) fn box_root(&self) -> &Path {
+        self.root.parent().unwrap_or(&self.root)
+    }
+
     pub async fn all(&self) -> io::Result<Vec<Account>> {
         let accounts = self.clone();
         tokio::task::spawn_blocking(move || {

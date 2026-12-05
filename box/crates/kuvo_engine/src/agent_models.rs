@@ -39,6 +39,23 @@ pub struct ModelAccount {
     pub installed: bool,
     pub signed_in: bool,
     pub complete: bool,
+    /// Its agent was removed from this computer: none of its models runs until it's added back.
+    pub removed: bool,
+}
+
+impl ModelAccount {
+    fn runs(&self) -> bool {
+        self.installed && self.signed_in && !self.removed
+    }
+
+    /// Its agent's name ("Claude Code"), as its own account names it.
+    fn agent_name<'a>(&'a self, catalog: &'a AgentCatalog) -> &'a str {
+        catalog
+            .accounts
+            .iter()
+            .find(|candidate| candidate.kind == self.kind && candidate.id == "default")
+            .map_or(self.name.as_str(), |own| own.name.as_str())
+    }
 }
 
 pub struct AgentModel {
@@ -73,8 +90,7 @@ impl AgentCatalog {
     }
 
     fn runs(&self, provider: &str) -> bool {
-        self.account(provider)
-            .is_some_and(|account| account.installed && account.signed_in)
+        self.account(provider).is_some_and(ModelAccount::runs)
     }
 
     fn complete(&self, account: &ModelAccount) -> bool {
@@ -88,7 +104,7 @@ impl AgentCatalog {
     pub(crate) fn listing(&self) -> Vec<&str> {
         self.accounts
             .iter()
-            .filter(|account| account.installed && account.signed_in && !self.complete(account))
+            .filter(|account| account.runs() && !self.complete(account))
             .map(|account| account.provider.as_str())
             .collect()
     }
@@ -96,7 +112,7 @@ impl AgentCatalog {
     pub(crate) fn starting(&self, mut wanted: ModelRef) -> Option<ModelRef> {
         let account = self
             .account(&wanted.provider)
-            .filter(|account| account.installed && account.signed_in)?;
+            .filter(|account| account.runs())?;
         let models = || {
             self.models
                 .iter()
@@ -131,6 +147,7 @@ impl AgentCatalog {
         let (name, missing) = match self.account(&model.provider) {
             // An account you removed: its models went with it.
             None => (name, Some(Missing::Gone(None))),
+            Some(account) if account.removed => (name, Some(Missing::Removed(account))),
             Some(account) if !account.installed => (name, Some(Missing::Install(account))),
             Some(account) if !account.signed_in => (name, Some(Missing::SignIn(account))),
             Some(_) if listed.is_some() => (name, None),
@@ -170,6 +187,12 @@ impl AgentCatalog {
                 format!("{named} needs {} installed: install it, or choose another model.", account.name),
                 crate::models::action("install", "Install", format!("Install {}", account.name)),
             ),
+            // Its agent removed here: added back from Accounts, its conversations go on.
+            Missing::Removed(account) => (
+                "removed",
+                format!("{} was removed from this computer: add it back to use {named}, or choose another model.", account.agent_name(self)),
+                crate::models::action("add", "Add Back", format!("Add {} back", account.agent_name(self))),
+            ),
             Missing::Gone(account) => {
                 answer["choose"] = json!(true);
                 let refusal = match account {
@@ -183,6 +206,25 @@ impl AgentCatalog {
         answer["refusal"] = json!(refusal);
         answer["action"] = action;
         Some(answer)
+    }
+
+    /// Whether OpenCode, whose providers' models are the engine's, was removed from this computer:
+    /// none of them is offered or runs until it's added back.
+    pub(crate) fn opencode_removed(&self) -> bool {
+        self.accounts.iter().any(|account| account.kind == "opencode" && account.removed)
+    }
+
+    /// A conversation on one of OpenCode's providers' models, OpenCode removed here: as one of a
+    /// removed agent's own models says it.
+    pub(crate) fn opencode_readiness(&self, model: &ModelRef, known: Option<&str>) -> Option<Value> {
+        let account = self.accounts.iter().find(|account| account.kind == "opencode" && account.removed)?;
+        let named = known.unwrap_or(&model.id);
+        Some(json!({
+            "model": model, "runs": false, "missing": "removed",
+            "account": { "id": account.provider, "name": account.name },
+            "refusal": format!("{} was removed from this computer: add it back to use {named}, or choose another model.", account.name),
+            "action": crate::models::action("add", "Add Back", format!("Add {} back", account.name)),
+        }))
     }
 
     /// The first model `provider` runs here now (none: it doesn't run here).
@@ -264,6 +306,8 @@ impl AgentCatalog {
 enum Missing<'a> {
     SignIn(&'a ModelAccount),
     Install(&'a ModelAccount),
+    /// Its agent was removed from this computer.
+    Removed(&'a ModelAccount),
     /// No longer among its account's models (none: the account itself is gone).
     Gone(Option<&'a ModelAccount>),
 }
@@ -271,7 +315,7 @@ enum Missing<'a> {
 impl<'a> Missing<'a> {
     fn account(&self) -> Option<&'a ModelAccount> {
         match *self {
-            Missing::SignIn(account) | Missing::Install(account) => Some(account),
+            Missing::SignIn(account) | Missing::Install(account) | Missing::Removed(account) => Some(account),
             Missing::Gone(account) => account,
         }
     }
@@ -281,5 +325,37 @@ impl crate::Engine {
     pub fn with_agent_model_source(mut self, source: std::sync::Arc<dyn AgentModelSource>) -> Self {
         self.agent_models = Some(source);
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A conversation on an agent removed from its computer (#993): none of its models runs or is
+    /// offered, and its own model says so, offering to add it back.
+    #[test]
+    fn a_removed_agents_model_offers_adding_it_back() {
+        let account = |removed: bool| ModelAccount {
+            provider: "grok-cli".into(), kind: "grok".into(), id: "default".into(), name: "Grok".into(),
+            label: None, signed_in_as: None, plan: None, installed: true, signed_in: !removed, complete: true, removed,
+        };
+        let model = || AgentModel {
+            provider: "grok-cli".into(), id: "grok-5".into(), name: "Grok 5".into(), aliases: vec![], efforts: vec![],
+            default_effort: None, speeds: vec![], hidden: false, retiring: false, provisional: false,
+        };
+        let catalog = |removed: bool| AgentCatalog { accounts: vec![account(removed)], models: vec![model()], unavailable: vec![], generations: BTreeMap::new() };
+        let wanted = ModelRef { provider: "grok-cli".into(), id: "grok-5".into(), variant: None };
+        assert_eq!(catalog(false).models().count(), 1);
+        assert_eq!(catalog(false).readiness(&wanted, None).unwrap()["runs"], true);
+
+        let removed = catalog(true);
+        assert_eq!(removed.models().count(), 0);
+        assert!(removed.first().is_none() && removed.starting(wanted.clone()).is_none());
+        let said = removed.readiness(&wanted, None).unwrap();
+        assert_eq!(said["runs"], false);
+        assert_eq!(said["missing"], "removed");
+        assert_eq!(said["refusal"], "Grok was removed from this computer: add it back to use Grok 5, or choose another model.");
+        assert_eq!(said["action"], json!({ "do": "add", "label": "Add Back", "help": "Add Grok back" }));
     }
 }
