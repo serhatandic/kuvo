@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value};
 
 use super::server::Kind;
+use crate::output_tail::{OUTPUT_LIMIT, keep_last_chars};
 use crate::session::{
     Limit, LimitScope, ModelRef, Outcome, TextKind, ToolOutput, ToolState, TurnError, TurnEvent,
     Usage,
@@ -33,12 +34,9 @@ struct Tool {
     streamed: String,
     metadata: Map<String, Value>,
     /// What its command printed so far while it runs (its last characters), told as its
-    /// running output; its result, once it ends, is OpenCode's own.
+    /// running output; its result, once it ends, is OpenCode's own (stopped, it keeps this).
     printed: Option<String>,
 }
-
-/// The running output kept of a command, as the other agents' commands keep it.
-const OUTPUT_LIMIT: usize = 30_000;
 
 /// How a turn ended, as OpenCode said.
 pub(super) enum Ended {
@@ -298,8 +296,7 @@ impl Projection {
             printed.clear();
         }
         printed.push_str(text);
-        let kept = tail(printed, OUTPUT_LIMIT).len();
-        printed.drain(..printed.len() - kept);
+        keep_last_chars(printed, OUTPUT_LIMIT);
         let input = tool.input.clone();
         Some(tool_event(call, tool, ToolState::Running { input }))
     }
@@ -397,8 +394,18 @@ fn text(kind: Kind, block: String, delta: String) -> TurnEvent {
 
 fn tool_event(id: &str, tool: &Tool, state: ToolState) -> TurnEvent {
     let mut metadata = tool.metadata.clone();
-    if let (ToolState::Running { .. }, Some(printed)) = (&state, &tool.printed) {
-        metadata.insert("output".into(), printed.clone().into());
+    match (&state, &tool.printed) {
+        (ToolState::Running { .. }, Some(printed)) => {
+            metadata.insert("output".into(), printed.clone().into());
+        }
+        // (Stopped or failed, it keeps the last it showed: OpenCode's word on it says none. The
+        // turn's steps keep it too, for every agent; told here, it's on the event itself.)
+        (ToolState::Failed { .. }, Some(printed)) => {
+            metadata
+                .entry("output")
+                .or_insert_with(|| printed.clone().into());
+        }
+        _ => {}
     }
     TurnEvent::Tool {
         id: id.to_owned(),
@@ -406,17 +413,6 @@ fn tool_event(id: &str, tool: &Tool, state: ToolState) -> TurnEvent {
         state,
         metadata,
     }
-}
-
-/// The last `limit` characters of `text`.
-fn tail(text: &str, limit: usize) -> &str {
-    let Some(last) = limit.checked_sub(1) else {
-        return "";
-    };
-    text.char_indices()
-        .rev()
-        .nth(last)
-        .map_or(text, |(at, _)| &text[at..])
 }
 
 fn merge(into: &mut Map<String, Value>, from: &Value) {

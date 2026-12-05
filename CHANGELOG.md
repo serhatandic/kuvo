@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A command you stop while it runs keeps the output it showed, folded to its last lines like a finished one's, with "stopped" on its row, instead of only "Stopped." The same for every coding agent that shows a command's output as it runs (Claude Code shows it only once it's done).
 - An OpenCode command's output shows as it prints, as Codex's does, instead of only once it's done. With an older OpenCode it still shows when the command ends. Claude Code doesn't say what a command prints until it ends, so its commands still show their output then.
 - Activity holds up with hundreds of sessions, side chats, commands and outputs: each section shows its first five and "Show all", which opens all of them in a list of their own; headings say what waits on you first and keep it whole; commands keep their ends; finished subagents are counted; and in a small window the card narrows so the chat stays readable.
 - Adding a computer over SSH that stops part way now removes the sign-ins it copied there from that computer's OpenCode (only those; any it had stay), as it says it does. Where they can't be removed, it says they stay in OpenCode there. Its progress shows installing OpenCode, starting it and copying as their own steps, so a failure shows under the step it happened in.

@@ -144,6 +144,36 @@ fn words_after_a_tool_begin_a_new_step_and_a_call_merges_its_updates() {
     assert_eq!(turn.said, "Done.");
 }
 
+/// A command stopped as it printed (#5594): it ends stopped, keeping what it printed; one turned
+/// down says so.
+#[test]
+fn a_stopped_command_keeps_what_it_printed_and_says_it_stopped() {
+    let known = KnownTools::default();
+    let cx = Context {
+        flavour: &Reads,
+        directory: Path::new("/work"),
+        model: "m",
+        native: "s",
+        known: &known,
+    };
+    let mut turn = Projection::new(0, false);
+    turn.update(&update(json!({"sessionUpdate":"tool_call","toolCallId":"t","kind":"execute","title":"Run `npm test`","status":"in_progress"})), &cx);
+    let stopped = turn.update(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"cancelled","rawOutput":{"stdout":"1 passed"}})), &cx);
+    let TurnEvent::Tool { state: ToolState::Failed { error, .. }, metadata, .. } = &stopped[0] else {
+        panic!("{stopped:?}")
+    };
+    assert_eq!((error.kind.as_str(), error.message.as_str()), ("aborted", "Stopped."));
+    assert_eq!(metadata["output"], "1 passed");
+
+    turn.update(&update(json!({"sessionUpdate":"tool_call","toolCallId":"q","kind":"execute","title":"Run `ls`","status":"in_progress"})), &cx);
+    let quiet = turn.update(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"q","status":"cancelled"})), &cx);
+    let TurnEvent::Tool { state: ToolState::Failed { error, content, .. }, .. } = &quiet[0] else {
+        panic!("{quiet:?}")
+    };
+    assert_eq!(error.kind, "aborted");
+    assert!(matches!(&content[..], [ToolOutput::Text(text)] if text == "Stopped."));
+}
+
 #[test]
 fn a_read_kuvo_did_shows_as_read_though_the_agent_says_so_only_as_the_turn_ends() {
     let known = KnownTools::default();
