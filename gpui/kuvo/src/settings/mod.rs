@@ -1539,7 +1539,7 @@ impl SettingsView {
             }
             (Drawn::Own, "accounts") => {
                 self.follow_account_changes(cx);
-                self.run("read-accounts", |client| client.sign_in_accounts(), |this, read, cx| this.take_accounts(read, cx), cx);
+                self.run("read-accounts", |client| client.account_rows(), |this, read, cx| this.take_accounts(read, cx), cx);
             }
             (Drawn::Own, "usage") => {
                 self.run("read-usage", |client| client.usage_settings(), |this, read, cx| {
@@ -1905,7 +1905,7 @@ impl SettingsView {
                     // box says of it after the install is what the next step goes by (before it,
                     // it offered only Install).
                     move |client| client.install_agent(&installing).map(|installed| {
-                        let read = installed.installed.then(|| client.sign_in_accounts());
+                        let read = installed.installed.then(|| client.account_rows());
                         (installed, read)
                     }),
                     move |this, done, cx| {
@@ -2087,7 +2087,7 @@ impl SettingsView {
         let done_key = key.clone();
         self.run(
             key,
-            move |client| work(client).and_then(|_| client.sign_in_accounts()),
+            move |client| work(client).and_then(|_| client.account_rows()),
             move |this, done, cx| {
                 this.done(&done_key);
                 match done {
@@ -2238,15 +2238,13 @@ impl SettingsView {
 
     fn offers_sign_in(&self, side: AccountSide, account: &str) -> bool {
         let (Reading::Ready(accounts), Some(client)) = (&self.accounts, &self.client) else { return false };
-        let list = if side == AccountSide::Agents { &accounts.agents } else { &accounts.engine };
         // As the box says: a sign-in among its actions, one this app can start from where it runs.
-        list.iter().any(|entry| entry.integration.id == account && entry.actions.iter().any(|action| action.signs_in() && action.offered(client.here())))
+        accounts.find(side, account).is_some_and(|entry| entry.actions.iter().any(|action| action.signs_in() && action.offered(client.here())))
     }
 
     pub fn open_sign_in(&mut self, side: AccountSide, account: &str, name: &str, cx: &mut Context<Self>) {
         let Reading::Ready(accounts) = &self.accounts else { return };
-        let list = if side == AccountSide::Agents { &accounts.agents } else { &accounts.engine };
-        let Some(title) = list.iter().find(|entry| entry.integration.id == account)
+        let Some(title) = accounts.find(side, account)
             .and_then(|entry| entry.actions.iter().find(|action| action.signs_in()))
             .and_then(|action| action.sheet_title.clone()) else { return };
         self.open_sign_in_titled(side, account, name, title, cx);
@@ -2256,8 +2254,7 @@ impl SettingsView {
         let Some(client) = self.client.clone() else { return };
         // (Its agent's mark beside the title, as the box gives it for the account's row.)
         let mark = match &self.accounts {
-            Reading::Ready(accounts) => (if side == AccountSide::Agents { &accounts.agents } else { &accounts.engine })
-                .iter().find(|entry| entry.integration.id == account).and_then(|entry| entry.service.clone()),
+            Reading::Ready(accounts) => accounts.find(side, account).and_then(|entry| entry.service.clone()),
             _ => None,
         };
         let sheet = cx.new(|cx| SignIn::new(client, self.live, side, account, name, cx).sheet_title(title).mark(mark));
@@ -2268,7 +2265,7 @@ impl SettingsView {
             let remove = this.added_sign_in.take().filter(|_| !closed.signed_in);
             this.run("read-accounts", move |client| {
                 if let Some(account) = remove { client.remove_unfinished_agent_account(&account)?; }
-                client.sign_in_accounts()
+                client.account_rows()
             }, |this, read, cx| {
                 if let Err(error) = &read { this.problem = Some(said(error)); }
                 this.take_accounts(read, cx);

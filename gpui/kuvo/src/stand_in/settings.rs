@@ -266,6 +266,8 @@ impl Default for Settings {
             integration("antigravity", "Antigravity", signed_in("sam@example.com", "oauth"), json!({ "addedAccounts": true, "agent": "antigravity", "installed": true, "signInEnded": true, "remoteSignIn": true })),
             integration("cursor", "Cursor", json!([]), json!({ "addedAccounts": true, "agent": "cursor", "installed": true, "version": "1.9.0", "remoteSignIn": true })),
             integration("grok-cli", "Grok", json!([]), json!({ "addedAccounts": true, "agent": "grok", "installed": false, "install": "npm install -g @stand-in/grok-cli", "remoteSignIn": true })),
+            // Its accounts are the engine's providers it's signed in to.
+            integration("opencode-agent", "OpenCode", json!([]), json!({ "agent": "opencode", "programOnly": true, "installed": true, "version": "2.4.4" })),
         ];
         let mut all = BTreeMap::new();
         let browser_sign_in = json!([{ "type": "oauth", "id": "browser", "label": "Sign in" }]);
@@ -579,6 +581,15 @@ impl Settings {
                     }).collect();
                     catalog[key] = json!(rows);
                 }
+                // Accounts' rows as one list, as the box makes them.
+                if query("layout").as_deref() == Some("rows") {
+                    let agents = catalog["agents"].as_array().cloned().unwrap_or_default();
+                    let engine = catalog.get("engineDown").is_none().then(|| catalog["engine"].as_array().cloned().unwrap_or_default());
+                    let (rows, apart) = rows_together(agents, engine);
+                    catalog["agents"] = json!(rows);
+                    catalog["engine"] = json!(apart);
+                    catalog["layout"] = json!("rows");
+                }
                 (200, catalog)
             }
             ("GET", ["kuvo", "sign-in", "accounts"]) => {
@@ -623,6 +634,24 @@ impl Settings {
                     })
                     .collect();
                 (200, json!({ "accounts": accounts }))
+            }
+            // OpenCode's row: its providers to choose from, as the box offers them.
+            ("GET", ["kuvo", "sign-in", "methods"]) if query("agents").is_some() && query("integration").as_deref() == Some("opencode-agent") => {
+                let (status, said) = self.answer("GET", "kuvo/sign-in/accounts", &|_| None, body, name, here)?;
+                if status != 200 {
+                    return Some((status, said));
+                }
+                let choices: Vec<Value> = said["accounts"].as_array()?.iter().filter(|account| account["listed"] == true && account["kind"] == "provider").filter_map(|account| {
+                    let raw = self.engine.iter().find(|each| each["id"] == account["id"])?;
+                    let actions = account["actions"].as_array()?;
+                    let title = ["addAnother", "signIn", "signInAgain"].iter().find_map(|id| actions.iter().find(|action| action["id"] == *id)?["sheetTitle"].as_str())?;
+                    let mut choice = json!({ "id": account["id"], "name": raw["name"], "side": "engine", "line": account["line"], "sheetTitle": title });
+                    if account["service"].is_string() {
+                        choice["service"] = account["service"].clone();
+                    }
+                    Some(choice)
+                }).collect();
+                (200, json!({ "methods": [], "environment": [], "hint": "", "choices": choices }))
             }
             ("GET", ["kuvo", "sign-in", "methods"]) => {
                 let account = query("integration").unwrap_or_default();
@@ -905,6 +934,42 @@ impl Settings {
     }
 }
 
+/// Accounts' rows as one list, as the box makes them (`layout=rows`, the box's
+/// `account_facts::rows`): OpenCode's providers signed in to right under its row, each on the
+/// engine's side; its row signing in to another.
+/// Those that are no agent's (GitHub for Work Queue) come apart.
+fn rows_together(agents: Vec<Value>, engine: Option<Vec<Value>>) -> (Vec<Value>, Vec<Value>) {
+    let readable = engine.is_some();
+    let (mut accounts, mut kuvo) = (Vec::new(), Vec::new());
+    for mut row in engine.unwrap_or_default() {
+        row["side"] = json!("engine");
+        if row["id"] == "github-work-queue" {
+            kuvo.push(row);
+        } else if row["state"] != "signedOut" {
+            row["section"] = json!("codingAgents");
+            let name = row["name"].as_str().unwrap_or_default().to_owned();
+            if !name.starts_with("OpenCode") {
+                row["name"] = json!(format!("OpenCode · {name}"));
+            }
+            accounts.push(row);
+        }
+    }
+    let mut rows = agents;
+    let at = rows.iter().position(|row| row["service"] == "opencode");
+    if let Some(agent) = at.map(|at| &mut rows[at]).filter(|row| readable && row["state"] != "notInstalled") {
+        if accounts.is_empty() && agent["line"] == "Installed" {
+            agent["line"] = json!("Not signed in");
+        }
+        let label = if accounts.is_empty() { "Sign In" } else { "Add Another Account" };
+        if let Some(actions) = agent["actions"].as_array_mut() {
+            actions.insert(0, json!({ "id": "signIn", "label": label, "sheetTitle": "Sign In to OpenCode" }));
+        }
+    }
+    let under = at.map_or(rows.len(), |at| at + 1);
+    rows.splice(under..under, accounts);
+    (rows, kuvo)
+}
+
 /// What an account is, and whether Accounts lists it, as the box decides (PROTOCOL.md, "Signing
 /// in"): a web search service and an MCP server's sign-in aren't listed; the engine's own way to a
 /// plan a coding agent brings, only while it's signed in.
@@ -1037,6 +1102,7 @@ pub fn said_of(account: &Value, offered: &Value, agents: bool, ended: Option<&st
             let needs = needs.strip_suffix('.').unwrap_or(&needs);
             if needs.is_empty() { line } else { format!("{line} · {needs}") }
         }
+        _ if agents && meta["programOnly"] == true && meta["installed"] == true => Some(text(&meta["message"])).filter(|message| !message.is_empty()).unwrap_or_else(|| "Installed".into()),
         _ if agents => "Not signed in".into(),
         _ if !signs_in && !environment.is_empty() => format!("Set {} in your shell profile", environment.join(" or ")),
         _ if !signs_in => "Not signed in".into(),

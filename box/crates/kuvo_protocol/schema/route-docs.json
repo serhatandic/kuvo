@@ -937,7 +937,7 @@
     },
     "GET kuvo/sign-in/methods": {
       "area": "misc",
-      "description": "The ways to sign in to an account, in the order a client offers them."
+      "description": "The ways to sign in to an account, in the order a client offers them. An account signed in to through others (OpenCode, through its providers) has none of its own: `choices` are the accounts to sign in to, searched first, each then by its own ways."
     },
     "GET kuvo/sign-in/accounts": {
       "area": "misc",
@@ -945,7 +945,7 @@
     },
     "GET kuvo/accounts/catalog": {
       "area": "misc",
-      "description": "One account catalog for Settings and the first run, each source's refusal where it's down. agents=1 asks only for coding agents (for update progress); no provider discovery."
+      "description": "One account catalog for Settings and the first run, each source's refusal where it's down. agents=1 asks only for coding agents (for update progress); no provider discovery. layout=rows asks for Accounts' rows as one list (`layout: \"rows\"`, all in `agents`): each coding agent's accounts right under it, OpenCode's the providers it's signed in to (`side: \"engine\"`); `engine`, the accounts that are no agent's."
     },
     "POST kuvo/sign-in/action": {
       "area": "misc",

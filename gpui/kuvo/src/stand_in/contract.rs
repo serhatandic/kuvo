@@ -95,7 +95,7 @@ fn says(said: &str, words: &str) -> bool {
 const KNOWN: &[(&str, &str, &str)] = &[
     ("GET kuvo/computers", "body.computers[].vouching is an unexpected field", "no box says it: the app's vouching notice is left over"),
     ("POST kuvo/computers/key_devbox/allow-devices", "POST kuvo/computers/key_devbox/allow-devices has no exported shape", "no box has this route: the app's Allow Devices action is left over"),
-    ("GET kuvo/accounts/catalog", "body.engine[].actions[].id matches none of its alternatives (body does not match String(\"signIn\")", "stand-in: an engine account's action the catalog doesn't name"),
+    ("GET kuvo/accounts/catalog", "body.agents[].actions[].id matches none of its alternatives (body does not match String(\"signIn\")", "stand-in: an account's action the catalog doesn't name, among Accounts' rows"),
     ("GET kuvo/agents/api/event", "body.reason is an unexpected field", "stand-in: the coding agents away, as the old box said it"),
     ("GET kuvo/agents/api/session/:id/message", "body.reason is an unexpected field", "stand-in: the coding agents away, as the old box said it"),
     ("GET kuvo/bots", "body.bots[].look.color is missing", "stand-in: a bot's look without its color"),
