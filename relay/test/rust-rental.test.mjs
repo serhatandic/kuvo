@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { boat, clock, creem, DAY, deliver, mail, minuteJob, pay, serviceBase, setCapacity, useService } from '../../account/test/http.ts';
+import { admin, boat, clock, creem, DAY, deliver, mail, minuteJob, pay, serviceBase, setCapacity, useService } from '../../account/test/http.ts';
 import { boxBinary, boxCommand, isolatedEnv, privateHome, request, scratch, startBox, until, write } from '../../protocol/conformance/adapter.mjs';
 import { agentsOn } from '../../protocol/conformance/acp.mjs';
 import { stopFixtureHolders } from '../../protocol/conformance/claude.mjs';
@@ -122,4 +122,47 @@ test('a rented Rust computer drains only while idle, wakes for a view and accept
   clock.advance(14*DAY);await minuteJob();assert.equal(boat().machines.size,0);
   await until(async()=>!(await request(resumed,'GET','kuvo/setup',undefined,{'x-kuvo-from':'app'})).json?.computers?.some(row=>row.key===key),'main revoked the deleted rental membership',30000,100);
   } finally { await cleanup(); }
+});
+
+test('a granted computer is on sale to its owner through the box while sales are paused, and rents without checkout', {timeout:120000}, async () => {
+  clock.at=Date.now();
+  const binary=boxBinary(); assert.equal(binary.typescript,false);
+  const root=fs.realpathSync(scratch());
+  const dir=path.join(root,'Main'); fs.mkdirSync(dir,{recursive:true});
+  const env={...isolatedEnv(dir),KUVO_SANDBOX:'off',KUVO_TEST_ACCOUNT_URL:serviceBase(),KUVO_TEST_RENTAL_BROKER:'1'};
+  const home=path.join(dir,'box'); privateHome(home);
+  const engine=await standInEngine(dir,env);
+  write(path.join(home,'folder-version.json'),'{"version":23}\n');
+  write(path.join(home,'run','engine.json'),JSON.stringify(engine.record));
+  write(path.join(home,'run','link.json'),JSON.stringify({phones:[],name:'Main'}));
+  const leases=new SetupLeases(path.join(root,'relay'),()=>Date.now());
+  const relayService=createRelay({leases});
+  await new Promise(resolve=>relayService.server.listen(0,'127.0.0.1',resolve));
+  const box=startBox({binary,home,env,relay:{url:`ws://127.0.0.1:${relayService.server.address().port}`}});
+  try {
+    const record=await box.ready();
+    const ask=(method,route,body)=>request(record,method,route,body,{'x-kuvo-from':'app'});
+    await setCapacity(1);
+    assert.equal((await admin('POST','/pauses',{reason:'not on sale yet'})).status,201);
+    const email='grant-owner@example.com';
+    const code=await ask('POST','kuvo/account/signin/start',{email});assert.equal(code.status,202,code.text);
+    assert.equal((await ask('POST','kuvo/account/signin/verify',{challengeId:code.json.challengeId,code:mail.codeFor(email)})).status,200);
+    assert.equal((await ask('GET','kuvo/account/availability')).json.sales,'paused');
+    assert.equal((await admin('POST','/grants',{email,plan:'starter'})).status,201);
+    // The box sends its session with availability, so the granted plan shows on sale.
+    const shown=(await ask('GET','kuvo/account/availability')).json;
+    assert.equal(shown.sales,'open',JSON.stringify(shown));
+    assert.equal(shown.plans.find(p=>p.id==='starter').available,true);
+    const checkouts=creem().calls.length;
+    const held=await ask('POST','kuvo/account/holds',{plan:'starter',billing:'monthly'});
+    assert.equal(held.status,201,held.text);
+    assert.equal(held.json.state,'paid');
+    assert.equal((await ask('GET',`kuvo/account/holds/${held.json.id}`)).json.state,'paid');
+    assert.equal(creem().calls.length,checkouts,'no checkout');
+    // The box bound it to its setup (its hold carried the setup), so the machine is made.
+    await until(async()=>{await minuteJob();return boat().machines.size===1;},'granted rental made',30000,100);
+  } finally {
+    await box.stop(); await stopFixtureHolders(home); await engine.close(); await relayService.close();
+    fs.rmSync(root,{recursive:true,force:true,maxRetries:10,retryDelay:200});
+  }
 });

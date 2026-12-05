@@ -1,0 +1,3 @@
+{ "ok": true, "type": "snapshot.download", "snapshotId": "5b0c8a52-0000-4000-8000-000000000000", "sandboxId": "bx_23456789",
+  "kind": "base", "generation": 0, "expiresInSeconds": 3600, "reconstruct": "cat each generation's chunks in chunkIndex order | zstd -d | tar -x",
+  "inventory": null, "chunks": [] }

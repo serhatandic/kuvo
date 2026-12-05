@@ -1,22 +1,38 @@
-// Local HTTP stand-in for Boat's documented lifecycle endpoints. Time and failures are controlled
-// by the scenario; no provider credentials or network calls outside loopback.
+// Local HTTP stand-in for boat.dev's documented lifecycle API, answering with the recorded shapes
+// in boat-samples/. Time and failures are controlled by the scenario; no provider credentials or
+// network calls outside loopback.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createHash } from "node:crypto";
 import { zstdCompressSync } from "node:zlib";
 
+const sample = (name: string) => JSON.parse(readFileSync(new URL(`./boat-samples/${name}.json`, import.meta.url), "utf8"));
+
 export class FakeBoat {
   readonly machines = new Map<string, any>();
-  readonly calls: { method: string; path: string; body: any }[] = [];
+  readonly saved = new Map<string, any>();
+  readonly calls: { method: string; path: string; body: any; headers: Record<string, string | string[] | undefined> }[] = [];
   readonly key = "boat_test_not_a_real_key";
   readonly exportBytes = zstdCompressSync(Buffer.alloc(1024)); // Empty synthetic tar; never customer data.
+  /** What a create must send as its outbound allowlist. */
+  expectAllow = ["broker.test"];
   exportBadDigest = false;
   exportWrongHost = false;
   exportMissingBase = false;
   base = "";
   loseCreate = false;
   hideMachines = false;
+  /** Sandboxes per list page (boat's default is 100, at most 200). */
+  pageSize = 200;
+  /** The next call to a path starting with `prefix` fails with boat's error body. */
+  failNext: { prefix: string; status: number; code: string; retryAfter?: number } | null = null;
+  /** The next rental create is refused with this code (nothing made). */
+  refuseCreate: string | null = null;
+  /** How a template build's setup script ends. */
+  setupResult: "done" | "failed" = "done";
+  private made = 0;
   private resumeGate: { arrived:()=>void; release:Promise<void> } | null = null;
   private stopGate: { arrived:()=>void; release:Promise<void> } | null = null;
   pauseNextStop() {
@@ -31,9 +47,7 @@ export class FakeBoat {
     this.resumeGate={arrived,release:new Promise<void>(resolve=>{release=resolve;})};
     return {received,release};
   }
-  limits = { canStart: true, activeSandboxes: 0, maxActiveSandboxes: 100,
-    wallet: { balanceDollars: 1000 }, planIncluded: { vmHoursRemaining: 0 },
-    starts: { minute: { limit: 10, used: 0 }, hour: { limit: 50, used: 0 }, day: { limit: 150, used: 0 } } };
+  limits = sample("limits.200");
   private server = createServer(async (req, res) => {
     const url = new URL(req.url!, "http://localhost");
     if (url.pathname.startsWith("/export-chunks/")) {
@@ -45,60 +59,118 @@ export class FakeBoat {
       if (!bytes) return res.writeHead(404).end();
       return res.writeHead(200,{"content-length":bytes.length}).end(bytes);
     }
-    assert.equal(req.headers.authorization, `Bearer ${this.key}`);
+    const reply = (status: number, data: object) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(data)); };
+    const fail = (status: number, code: string, retryAfter?: number) => {
+      const body = { ...sample("error"), status, code, message: code, error: { code, message: code, status, details: {} } };
+      if (retryAfter === undefined) delete body.retryAfterSeconds; else body.retryAfterSeconds = retryAfter;
+      res.writeHead(status, { "content-type": "application/json", ...(retryAfter === undefined ? {} : { "retry-after": String(retryAfter) }) });
+      res.end(JSON.stringify(body));
+    };
+    if (req.headers.authorization !== `Bearer ${this.key}`) return fail(401, "unauthorized");
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString() || "null");
     const method = req.method!;
-    this.calls.push({ method, path: url.pathname, body });
-    const reply = (status: number, data: object) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify({ ok: status < 400, ...data })); };
+    this.calls.push({ method, path: url.pathname, body, headers: req.headers });
+    if (this.failNext && url.pathname.startsWith(this.failNext.prefix)) {
+      const { status, code, retryAfter } = this.failNext; this.failNext = null;
+      return fail(status, code, retryAfter);
+    }
+    const shown = (machine: any) => ({ ...sample("sandbox"), ...machine });
     if (url.pathname === "/limits" && method === "GET") return reply(200, this.limits);
     if (url.pathname === "/sandboxes" && method === "GET") {
-      const label = url.searchParams.get("label")?.split("=")[1];
-      return reply(200, { sandboxes: (this.hideMachines ? [] : [...this.machines.values()]).filter(m => m.labels["kuvo-rental"] === label) });
+      for (const name of url.searchParams.keys()) if (!["label", "limit", "cursor", "state", "name"].includes(name)) return fail(400, "invalid_query");
+      const label = url.searchParams.get("label");
+      const [key, value] = label ? [label.slice(0, label.indexOf("=")), label.slice(label.indexOf("=") + 1)] : [null, null];
+      const all = (this.hideMachines ? [] : [...this.machines.values()]).filter((m) => key === null || m.labels?.[key] === value);
+      const from = Number(url.searchParams.get("cursor") ?? 0);
+      const page = all.slice(from, from + this.pageSize);
+      const more = from + this.pageSize < all.length;
+      return reply(200, { ...sample("list-sandboxes.200"), sandboxes: page.map(shown), pageInfo: { nextCursor: more ? String(from + this.pageSize) : null, hasMore: more, limit: this.pageSize } });
     }
     if (url.pathname === "/sandboxes" && method === "POST") {
-      assert.equal(req.headers["idempotency-key"], body.labels["kuvo-rental"]);
+      const id = `bx_${++this.made}`;
+      if (body.setupScript !== undefined) {
+        // A template build: an ordinary sandbox whose setup script runs once after it's ready.
+        const machine = { id, state: "ready", ...body, setupStatus: this.setupResult, ...(this.setupResult === "failed" ? { setupError: "exit 1" } : {}) };
+        this.machines.set(id, machine);
+        return reply(202, { ...sample("create-sandbox.202"), ttlSeconds: body.ttlSeconds, sandbox: shown(machine) });
+      }
+      assert.ok(String(req.headers["idempotency-key"]).startsWith(`${body.labels["kuvo-rental"]}.`));
+      assert.equal(body.env, undefined, "the claim goes only in the file");
       assert.equal(body.noEnv, true);
-      assert.equal(body.visibility, "private");
-      assert.deepEqual(body.network, { mode: "allow", allow: ["broker.test"], inbound: "boat-only" });
-      const id = `bx_${this.machines.size + 1}`;
-      const machine = { id, state: "ready", ...body };
+      assert.equal(body.monitoring, false);
+      assert.equal(body.visibility, undefined, "visibility is for organization sandboxes only");
+      assert.deepEqual(body.network, { mode: "allow", allow: this.expectAllow, inbound: "boat-only" });
+      assert.deepEqual(body.files.map((f: any) => f.path), ["/tmp/kuvo-rental.env"]);
+      if (this.refuseCreate) { const code = this.refuseCreate; this.refuseCreate = null; return fail(400, code); }
+      // What the guest reads from its file, kept as `env` for the scenarios.
+      const env = Object.fromEntries(body.files[0].content.trim().split("\n").map((line: string) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
+      const machine = { id, state: "provisioning", ...body, env };
       this.machines.set(id, machine);
       if (this.loseCreate) { this.loseCreate = false; return req.socket.destroy(); }
-      return reply(202, { sandbox: machine });
+      return reply(202, { ...sample("create-sandbox.202"), ttlSeconds: body.ttlSeconds, sandbox: shown(machine) });
+    }
+    if (url.pathname === "/saved-snapshots" && method === "POST") {
+      const source = this.machines.get(body.sandboxId);
+      if (!source) return fail(404, "not_found");
+      assert.match(body.name, /^[a-z0-9][a-z0-9-]{0,62}$/);
+      const saved = { ...sample("saved-snapshot"), name: body.name, sourceSandboxId: source.id, type: source.type, status: "saving", script: source.setupScript };
+      this.saved.set(body.name, saved);
+      return reply(202, { ok: true, type: "snapshot.saved.saving", status: "saving", snapshot: saved });
     }
     const [, resource, id, action] = url.pathname.split("/");
+    if (resource === "saved-snapshots" && method === "GET") {
+      const saved = this.saved.get(id!);
+      if (!saved) return fail(404, "snapshot_not_found");
+      const shownSaved = { ...saved }; saved.status = "ready";
+      return reply(200, { ok: true, type: "snapshot.saved.info", snapshot: shownSaved });
+    }
     if (resource === "snapshots" && action === "download") {
       const sandboxId = id!.replace("snapshot-", "");
-      if (!this.machines.has(sandboxId)) return reply(404, {});
+      if (!this.machines.has(sandboxId)) return fail(404, "not_found");
       const half = Math.floor(this.exportBytes.length / 2);
       const generation=this.exportMissingBase?1:0;
       const chunks = [this.exportBytes.subarray(0,half),this.exportBytes.subarray(half)].map((bytes,index)=>({
-        snapshotId:id,generation,chunkIndex:index,sizeBytes:bytes.length,
+        snapshotId:id,generation,chunkIndex:index,r2Key:`chunks/${index}`,sizeBytes:bytes.length,
         sha256:this.exportBadDigest ? "0".repeat(64) : createHash("sha256").update(bytes).digest("hex"),
         signedUrl:`${this.exportWrongHost ? "https://wrong.test" : this.base}/export-chunks/${index}?sig=fixture`,
       }));
-      return reply(200, { type: "snapshot.download", snapshotId: id, sandboxId, generation, expiresInSeconds: 3600, chunks, inventory:null });
+      return reply(200, { ...sample("snapshot-download.200"), snapshotId: id, sandboxId, generation, chunks, inventory:null });
     }
+    if (resource !== "sandboxes") return fail(404, "not_found");
     const machine = this.machines.get(id!);
-    if (!machine) return reply(404, {});
-    if (method === "GET" && action === "snapshots") return reply(200, { snapshot: { id: `snapshot-${id}`, sandboxId: id, status: "completed" } });
-    if (method === "GET") return reply(200, { sandbox: machine });
-    if (method === "DELETE") { this.machines.delete(id!); return reply(200, {}); }
-    if (method === "PATCH") { machine.ttlSeconds = body.ttlSeconds; return reply(200, { sandbox: machine }); }
+    if (!machine) return fail(404, "not_found");
+    if (method === "GET" && action === "snapshots") {
+      const latest = sample("latest-snapshot.200");
+      return reply(200, { ...latest, snapshot: { ...latest.snapshot, id: `snapshot-${id}`, sandboxId: id } });
+    }
+    if (method === "GET" && action === undefined) {
+      // A new machine is ready by the time anyone looks again.
+      if (machine.state === "provisioning") machine.state = "ready";
+      return reply(200, { ...sample("get-sandbox.200"), sandbox: shown(machine) });
+    }
+    if (method === "DELETE" && action === undefined) {
+      if (req.headers["x-ascii-confirm-delete"] !== id) return fail(409, "confirm_delete_mismatch");
+      this.machines.delete(id!);
+      const operation = sample("delete-sandbox.202");
+      return reply(202, { ...operation, operation: { ...operation.operation, targetId: id } });
+    }
+    if (method === "PATCH" && action === undefined) { machine.ttlSeconds = body.ttlSeconds; return reply(200, { ...sample("update-sandbox.200"), sandbox: shown(machine) }); }
     if (method === "POST" && action === "stop") {
       const gate=this.stopGate; this.stopGate=null;
       if(gate){gate.arrived();await gate.release;}
-      machine.state = "archived"; return reply(202, {});
+      const already = machine.state === "archived";
+      machine.state = "archived";
+      return reply(already ? 200 : 202, { ...sample("stop-sandbox.202"), id, status: "archived", sandbox: shown(machine) });
     }
     if (method === "POST" && action === "resume") {
       assert.equal(machine.state, "archived"); machine.state = "ready"; machine.ttlSeconds = body.ttlSeconds;
       const gate=this.resumeGate; this.resumeGate=null;
       if(gate){gate.arrived();await gate.release;}
-      return reply(202, { sandbox: machine });
+      return reply(202, { ...sample("resume-sandbox.202"), id, sandbox: shown(machine) });
     }
-    return reply(400, {});
+    return fail(400, "invalid_request");
   });
   async start() {
     await new Promise<void>(resolve => this.server.listen(0, "127.0.0.1", resolve));

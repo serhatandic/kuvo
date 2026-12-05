@@ -15,9 +15,11 @@ VPS beside the relay. It does:
 - **release lists** (launch, Windows, Linux): sign-ups from the website, for one mail when that
   release is out, with a one-click unsubscribe;
 - **anonymous analytics ingest**: a catalog-checked, rate-limited route to our self-hosted OpenPanel;
-- **an admin API**: capacity, pauses, flags, alerts and the numbers.
+- **an admin API**: capacity, pauses, flags, alerts, grants and the numbers;
+- **rented computers on boat.dev**: making, joining, sleeping, waking and deleting them (below).
 
-The rental development broker is described below; production machines are not enabled yet.
+Rentals stay off until every `BOAT_*` setting is valid and `BOAT_LIVE=1`; sales stay paused
+until the acceptance below passes. The owner can test with an admin grant meanwhile.
 
 ## Run it locally
 
@@ -49,7 +51,8 @@ it; nothing reaches Creem. The backup test needs [age](https://age-encryption.or
 ## Settings
 
 From the environment (`.env`; see `.env.example`). A missing or weak value stops the service at
-start, with every problem listed.
+start, with every problem listed. The `BOAT_*` settings are the exception: a missing or invalid
+one only turns rentals off, with one `Rentals are off: …` line in the log ([below](#rented-computers-on-boatdev)).
 
 | Name | What |
 |---|---|
@@ -83,7 +86,7 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
 
 | Route | Who | What |
 |---|---|---|
-| `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sales are paused, and which prices are launch prices (`launchPrice`, from `src/plans.ts`: kept by whoever subscribes at it while they stay subscribed) |
+| `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sales are paused, and which prices are launch prices (`launchPrice`, from `src/plans.ts`: kept by whoever subscribes at it while they stay subscribed). Signed in, an account's granted plans show as on sale even while sales are paused |
 | `POST /signin/start` | anyone | `{email}` + `Idempotency-Key` header: mails a code; the same answer for every email |
 | `POST /signin/verify` | anyone | `{challengeId, code, label?}`: a session token, making the account if new |
 | `POST /waitlist` | anyone | `{plan, email, turnstileToken}` from the website (the sandbox waitlist), or `{list, email, turnstileToken}` with `list` one of `launch`, `windows`, `linux` (a release list): joined at once, nothing mailed, the same answer whether or not the address was on the list. Signed in: `{plan}` or `{list}`. The one route the website's pages call (CORS for `WEBSITE_ORIGINS`) |
@@ -93,7 +96,7 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
 | `POST /webhooks/creem` | Creem | Its events, `creem-signature` checked |
 | `GET /me` | signed in | The account |
 | `GET /sessions`, `DELETE /sessions/:id` | signed in | The account's sessions; ending one (the current one signs out) |
-| `POST /holds` | signed in | `{plan, billing}`: holds the plan's units for 60 minutes and opens its Creem checkout (`checkoutUrl`) |
+| `POST /holds` | signed in | `{plan, billing, setupId?}`: holds the plan's units for 60 minutes and opens its Creem checkout (`checkoutUrl`). With a grant for the plan: the sandbox is made at once, `state: "paid"`, and `checkoutUrl` is `CHECKOUT_SUCCESS_URL` |
 | `GET /holds/:id` | signed in | `{id, state}`: how the account's own checkout stands (a hold's id, or a licence's `requestId`): `pending`, `paid`, `cancelled` or `expired` |
 | `DELETE /holds/:id` | signed in | Releases a hold |
 | `DELETE /waitlist` | signed in | Leaves it |
@@ -107,6 +110,10 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
 | `PUT /admin/capacity` | admin | `{units}`: the units for sale |
 | `POST /admin/pauses`, `POST /admin/pauses/:id/end` | admin | Stops new sales with `{reason}`; ends a pause (automatic ones too) |
 | `POST /admin/flags/:id/end` | admin | Lifts a flag before its day is up |
+| `POST /admin/grants` | admin | `{email, plan, count?, note?}`: that email's account may take `count` (1–3, default 1) sandboxes of `plan` with no payment ([grants](#grants-sandboxes-for-the-owner)) |
+| `GET /admin/grants` | admin | Every grant, how much of it is used and its sandboxes |
+| `POST /admin/grants/:id/revoke` | admin | Ends the grant and its sandboxes like an ended plan: the export window, then deletion |
+| `POST /rentals/:id/claim`, `POST /rentals/:id/heartbeat` | a rented computer, only through `BOAT_BROKER_URL` | Its one-time claim, then its signed heartbeat |
 
 `GET /health` answers `ok` for the container's health check.
 
@@ -295,65 +302,253 @@ rule, flags for a day); waitlist emails until they buy or leave; release list em
 unsubscribe or 12 months after launch (that clean-up is not built yet: it's done by hand). No card
 data (Creem holds it), no conversations or files.
 
-## Boat rentals (development broker)
 
-The account service has an opt-in lifecycle broker. It reconciles paid subscription rows to
-provider machines and stores the provider ID, bootstrap claim, guest key, deadline revision,
-wake demand and stopped-disk dates in SQLite. It uses only lifecycle calls. The existing
-account bearer is not a guest credential. With no Boat settings, billing works as before.
+## Rented computers on boat.dev
 
-**Do not enable sales yet.** The provider base is intentionally restricted to loopback in this build. The stand-in exercises the lifecycle, and the scratch Rust guest uses the normal installer path, a bounded paid lease and a real admission/drain fence. A signed open intent wakes an away rental without holding a message; the nearest computer reports the starting state until the guest reconnects. Production enrollment activation, provider acceptance, and the isolation checks below are still required.
+A paid (or granted) sandbox is a Linux machine at [boat.dev](https://docs.boat.dev/api/v1) that
+joins its owner's setup as one more computer. The service owns the machine's lifecycle and never
+its contents: it makes the machine from a template, hands it a one-time claim, renews its
+auto-stop lease while it works, stops it after 15 idle minutes, starts it again on use, keeps
+its stopped disk alive, and deletes it when the plan ends. The design is
+[docs/architecture/sandboxes-boat.md](../docs/architecture/sandboxes-boat.md).
 
-Setup for the eventual provider acceptance test:
+### boat's API, as this service uses it
 
-- `BOAT_API_BASE`: explicit REST base URL; currently only loopback is accepted. After the remaining
-  safety gates land, use the documented `https://boat.dev/api/v1`.
-- `BOAT_API_KEY`: create a scoped, expiring key in Boat, with only sandbox list/read/create,
-  update, resume, stop and delete, network policy configuration, limits read and snapshot
-  manifest read for export. No commands, agents or live file access. Keep it only in the account service. Rotate through the service environment.
-- `BOAT_BROKER_URL`: a distinct HTTPS broker endpoint, proxying only the claim and heartbeat
-  paths for guest networks; do not expose the rest of the account API there.
-- `BOAT_BROKER_SECRET`: at least 32 random characters, stable across restarts; separate from
-  the sign-in HMAC secret. Rotation requires a coordinated guest-key migration.
-- `BOAT_RELAY_WAKE_SECRET`: at least 32 random characters; share only with the relay as
-  `CUSTODY_WAKE_SECRET`. Restrict `/v1/rentals/wake-from-relay` to the private relay network.
-- `BOAT_EXPORT_HOSTS`: comma-separated exact hostnames allowed in short-lived signed snapshot download URLs. Confirm the provider's actual download hosts before enabling exports.
-- `BOAT_TEMPLATE`: name of a saved Ubuntu template containing the signed Rust box and keeper,
-  enabled to start through systemd. Supply the create-time `KUVO_RENTAL_ID`, `KUVO_RENTAL_CLAIM` and `KUVO_RENTAL_BROKER` to the template service, run `kuvo-box install --rental-join` as its pre-start command before starting the keeper; **no** account sign-ins, provider keys, user data or identities in the template.
-- `KUVO_RENTAL_CGROUP_CONFINED=1` in the guest service: set **only** once the template/host has been verified to contain every workload (including detached jobs, Docker and systemd scope creation) within the guest service's private cgroup subtree. Without that guarantee the guest conservatively stays awake. Verify the Linux process census, drain and provider stop/resume on the actual template.
-- `BOAT_NETWORK_ALLOW`: comma-separated host-enforced outbound allowlist for the broker,
-  relay, signed update feed, and permitted Internet services. Create uses `noEnv`, private
-  visibility, allowlist outbound and Boat-only inbound. Confirm the actual policy excludes other
-  tenants, the broader account/control APIs and port 25 even for guest root. A distinct broker
-  origin/path restriction at the host/reverse proxy is still required; an allowlist alone does not
-  separate account routes on the same origin.
-- In Boat's dashboard: confirm EU location, reseller permission, plan sizes (small/default/large),
-  stopped snapshot refresh and retention and start quotas/overages. Enable wallet top-up and
-  keep sales paused until isolation and the cold wake timing have been verified. Confirm Creem's
-  written compute approval and the paid products and webhooks listed above.
+From boat's reference (read 5 December 2026; the shapes are recorded in `test/boat-samples/`,
+which the stand-in `test/fake-boat.ts` answers with):
 
-`GET /v1/rentals/:id`, `POST .../bind`, `POST .../joined`, `POST .../wake` and
-`GET .../export` require the owning account session. The main binds a paid rental to its
-setup before provisioning, then confirms membership after enrollment. `POST .../claim` binds a short-lived rental claim to one computer's X25519 key;
-`POST .../heartbeat` authenticates a monotonic nonce and deadline revision using the shared
-secret with that key. The Rust main obtains its normal installer code, seals it to the claimed guest key and passes only an opaque encrypted invitation through `bind`. It confirms the key after observing it in the accepted roster. The export endpoint returns short-lived provider chunk
-URLs to the owner only during the data window; the service does not download or store the files. The owning Rust computer can download the complete base-plus-increment chain and inventory into its private exports folder, checking each chunk's length and SHA-256 before publishing the folder. This is a verified archive bundle, not a reconstructed filesystem. Confirm that the provider exposes a complete signed chain, including after snapshot compaction; incomplete manifests are rejected rather than delivering a misleading export.
+| What | Call |
+|---|---|
+| Make | `POST /sandboxes` `{type, ttlSeconds, from, noEnv: true, monitoring: false, network: {mode: "allow", allow, inbound: "boat-only"}, labels, name, files}` with an `Idempotency-Key` per claim (boat keeps keys 24 hours) → 202 |
+| Find a lost create | `GET /sandboxes?label=kuvo-rental=<id>&limit=200`, following `pageInfo.nextCursor` while `hasMore` |
+| State | `GET /sandboxes/:id` → `sandbox.state`: `provisioning`… `ready`/`idle`/`running` (up), `archiving`, `archived` (stopped, disk kept), `error`, `cancelled` (deleted) |
+| Lease (keep-alive) | `PATCH /sandboxes/:id {ttlSeconds}`: boat stops it that long from now unless renewed; the service renews two hours at a time each minute the guest heartbeats, never past the paid period |
+| Stop | `POST /sandboxes/:id/stop` → 202 (saving its disk) or 200 (already stopped) |
+| Start | `POST /sandboxes/:id/resume {type, ttlSeconds}` → 202; `409 sandbox_stopping` while a stop finishes |
+| Delete | `DELETE /sandboxes/:id` with `X-Ascii-Confirm-Delete: <id>` → 202, can't be undone |
+| Export | `GET /sandboxes/:id/snapshots/latest`, then `GET /snapshots/:id/download` (signed chunk links, an hour) |
+| Alarms | `GET /limits`: `canStart`, `startWindowFull`, `starts.{minute,hour,day}`, `wallet.balanceDollars`, `planIncluded.vmHoursRemaining` |
 
-A configured, already-enrolled Rust resident can renew its paid lease and mirror wake/check deadlines using its existing computer key. The `kuvo-box install --rental-join` bootstrap obtains the invitation before the keeper starts, using the existing enrollment path and retaining the claimed computer key on disk. The main enrollment driver is enabled only on a scratch box with `KUVO_TEST_RENTAL_BROKER=1` and `KUVO_TEST_ACCOUNT_URL`. The guest fences new work before reporting safe to stop and observes a broker wake generation before reopening admission; it denies work after the paid lease ends, and the main removes the ordinary setup membership after the export deadline. An awakened guest refreshes release announcements before participating in normal signed fleet updates. If provisioning cannot
-be confirmed before the bootstrap claim expires, the broker stops retrying new creates rather
-than risk duplicate machines; recovering such an unjoined claim still needs implementation. No recovery backups
-are added by this broker.
+Errors are `{ok: false, code, error: {code, message, details}}`; every 429 carries `Retry-After`,
+which the service waits out (5 seconds to 10 minutes). `402 billing_required`, `429 rate_limited`
+or `limit_reached` and `503 no_ready_machine` also pause new sales, until the admin ends the pause
+(grants go on regardless). A create boat refuses outright (a wrong template, no funds) makes
+nothing, so the next try starts over with a fresh claim; so does one whose answer was lost and
+that hasn't appeared an hour after its claim ran out. A machine in `error` before it joined is
+deleted and made again; one that had joined is never silently replaced (the log says so).
 
-Local scenario (no provider account needed):
+Worth knowing about boat:
+
+- **Sizes**: Starter runs on `small` (2 vCPU, 4 GB, 51 GB disk, $0.018 an hour), Pro on `default`
+  (4, 8 GB, 51 GB, $0.036), Max on `large` (8, 16 GB, 111 GB, $0.072). The $20 plan includes
+  $20 of machine time (555 `default` hours) a month; there's no charge for egress.
+- **Starts are limited**: on the $20 plan 12 a minute, 60 an hour and 200 a day (the limits
+  page's example says 10/50/150: check `GET /limits`). Every wake is a start. Past the included
+  starts, each costs $0.03–$0.07, and past six times the limit they fail.
+- **A stopped disk is kept at least 14 days**, then may be cleaned up (boat only reports them
+  today). The service starts a stopped rental for a minute every 7 days to keep it.
+- **No wallet or billing in the API**: top-ups and the plan are the dashboard's. `GET /limits`
+  shows the balance.
+- **A new sandbox stops itself after an hour by default**: the service always sends its lease.
+- **`env` may not reach systemd services**, so the rental's settings (its id, the broker and the
+  one-time claim) go only in a file boat writes at first start (`/tmp/kuvo-rental.env`), which the
+  template's service keeps.
+- **Port 25 and other tenants**: boat says its network policy is enforced on the host, outside
+  the sandbox, also against root, and that each sandbox is its own VM. It doesn't say whether
+  open networking blocks port 25, so rentals use the allowlist: a name there opens only 80 and 443.
+
+### Settings
+
+None is required for the rest of the service. Rentals turn on only when all of these are valid;
+any of them set but not all valid leaves rentals off with one `Rentals are off: …` line.
+
+| Name | What |
+|---|---|
+| `BOAT_LIVE` | `1` to use a real boat (`BOAT_API_BASE` not on loopback). A loopback stand-in runs without it |
+| `BOAT_API_BASE` | `https://boat.dev/api/v1` |
+| `BOAT_API_KEY` | A boat key (`boat_…`) for this service only, scoped to `sandbox.create`, `sandbox.read`, `sandbox.update`, `sandbox.stop`, `sandbox.resume`, `sandbox.delete` and `snapshot.read`: no `exec`, `file.*`, `ssh`, `agent.prompt`, `network.write` or account scopes. Rotate it through this file |
+| `BOAT_TEMPLATE` | The saved snapshot rentals start from (`kuvo-rental`, made by `boat-template/build.mjs`) |
+| `BOAT_BROKER_URL` | `https://sandbox-broker.kuvo.run`: the only name of this service a rental reaches (claim and heartbeat; `nginx/kuvo-sandbox-broker.conf`) |
+| `BOAT_BROKER_SECRET` | 32+ random characters (`openssl rand -base64 48`), stable: it keys every rental's claim and broker key |
+| `BOAT_RELAY_WAKE_SECRET` | 32+ random characters, the relay's `CUSTODY_WAKE_SECRET` too |
+| `BOAT_NETWORK_ALLOW` | Comma-separated host names (or `*.name`) a rental may reach, enforced by boat on the host. Names only: an IP or range would open every port, port 25 included, so it's refused, as is any name covering the account API or boat's. It must list the broker's host |
+| `BOAT_EXPORT_HOSTS` | Host names boat's snapshot download links point at. Unset: exports are refused, and the log names the host to add the first time one is tried |
+
+A starting `BOAT_NETWORK_ALLOW` (the owner decides what rented computers may reach; at most 100):
+`sandbox-broker.kuvo.run,link.kuvo.run,github.com,*.githubusercontent.com,api.anthropic.com,claude.ai,api.openai.com,auth.openai.com,chatgpt.com,registry.npmjs.org,pypi.org,files.pythonhosted.org,crates.io,static.crates.io,index.crates.io,archive.ubuntu.com,security.ubuntu.com`. It
+isn't checked against every host the agents call: OpenCode also reaches `models.dev` and
+`opencode.ai`, and each agent's installer and sign-in have their own. Try the agents you'll offer
+in the acceptance run and add what they need.
+
+### Grants: sandboxes for the owner
+
+An admin grant lets one email's account take sandboxes with no payment, through the same rent
+flow as a buyer:
 
 ```sh
-node --disable-warning=ExperimentalWarning --test test/rentals.test.ts
+curl -H "Authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' \
+  -d '{"email":"owner@example.com","plan":"starter","count":1}' https://api.kuvo.run/v1/admin/grants
 ```
 
-Cross-service custody scenarios (from repository root, after locked dependencies in `relay/` and `account/` are installed):
+- Signed in as that email, the app shows the granted plan on sale, even while sales are paused.
+  Renting it takes a hold under capacity (a grant skips only the pause) and makes the sandbox at
+  once: the app opens the after-payment page instead of Creem's checkout and moves on.
+- It counts against capacity like a sale: set capacity to cover it (Starter 1 unit, Pro 2, Max 4).
+- From there it's a paid sandbox: the same machine, joining, sleep, wake, lease and refresh. Its
+  subscription renews itself monthly and never reaches Creem; cancelling or changing it in the app
+  is refused (`granted_plan`). A granted Pro or Max includes the work licence, as a paid one does.
+- `POST /v1/admin/grants/:id/revoke` ends it as a plan ends: the machine stops, the owner is mailed,
+  the disk is kept for the 14-day export window, then deleted. `{"erase": true}` (also after a
+  revoke) deletes it at the next minute instead.
+- `GET /v1/admin/grants` lists grants, how much of each is used, and their sandboxes' states.
+
+### The template
+
+`boat-template/build.mjs` makes it, once, and again whenever new rentals should start on a newer
+release (running ones update themselves):
 
 ```sh
+BOAT_BUILD_KEY=boat_… node account/boat-template/build.mjs            # --name kuvo-rental by default
+node account/boat-template/build.mjs --print-script                    # only check the feed and print the script
+```
+
+It reads Kuvo's public release feed and checks it against the update keys pinned in the box, then
+makes a builder sandbox (no account secrets) whose one-time setup script downloads the Linux pack,
+checks its SHA-256 and size, and installs `kuvo-rental.service` with its `prepare` and `run`
+helpers, enabled but not started. It stops the builder, saves its disk under the name and deletes
+the builder. `BOAT_BUILD_KEY` is a separate, short-lived key (a day) with sandbox create, read,
+stop and delete and snapshot read and write; it never goes in the template or the service.
+
+The template holds the verified release and the service, and nothing of any computer: no Kuvo
+home, identity, sign-in, key or user data. At a rental's first start, `prepare` (root) keeps the
+settings boat wrote to `/tmp/kuvo-rental.env` in `/var/lib/kuvo-rental/`; `run install` installs
+Kuvo from the template's release (`kuvo-box install-linux hold`) and runs `kuvo-box install
+--rental-join`, which claims the rental with a new computer key and waits for the owner's main
+computer to send the invitation; then `run keep` runs the keeper in the foreground. systemd keeps
+all of it in one cgroup, so the box can tell when nothing is running
+(`KUVO_RENTAL_CGROUP_CONFINED=1`; `--unconfined` leaves it off, and the rental never sleeps).
+Cron is masked on rented computers: its rescue jobs would start a second keeper outside the
+service.
+
+### The broker host and the relay's wake
+
+- `nginx/kuvo-sandbox-broker.conf`: `sandbox-broker.kuvo.run` passes `POST /v1/rentals/sbx_…/claim`
+  and `…/heartbeat` to the service and answers 404 to everything else. The service applies the
+  same rule to requests with that Host. `nginx/kuvo-account.conf` refuses those two routes on
+  `api.kuvo.run`, and `POST /v1/rentals/wake-from-relay` everywhere.
+- The relay wakes a sleeping rental when it holds a message for it, over the internal Docker
+  network `kuvo-custody` (both VPS compose overrides attach it): relay `.env`
+  `CUSTODY_WAKE_URL=http://kuvoaccount-custody:8791/v1/rentals/wake-from-relay` and
+  `CUSTODY_WAKE_SECRET` = this service's `BOAT_RELAY_WAKE_SECRET`. The service refuses that route
+  when the request carries a proxy's headers, whatever its key.
+
+### Isolation
+
+A rental must never reach another customer's machine, this service's admin or other routes, or
+port 25. What enforces it:
+
+- **boat, on the host**: the outbound allowlist (names only, so 80 and 443 only), `inbound:
+  boat-only`, `noEnv` (no account secrets, and a no-env sandbox can't act on the account or other
+  sandboxes), each sandbox its own VM. Tested here: the create body (`test/isolation.test.ts`).
+- **The settings**: an allowlist with an IP or range, `*`, a port or path, or a name covering
+  `api.kuvo.run` or boat's API is refused (`test/isolation.test.ts`).
+- **The broker**: on its host only a rental's own claim and heartbeat, each checked against that
+  rental's claim or key; with a real boat those two answer on no other name. One rental's claim or
+  key does nothing for another (`test/isolation.test.ts`, which fails without the host rule; the
+  nginx blocks are checked by the same test). nginx limits the broker per rental, with a loose cap
+  per address, in case many machines leave boat from one address.
+- **The owner's main computer**: it enrolls only rentals whose hold it took itself, and removes only
+  computers it invited as rentals, so the service alone can't add or remove someone's computers.
+- **What the allowlist can't do**: `api.kuvo.run` is public anyway, so its own checks (Cloudflare,
+  nginx, sessions, the admin key) protect it, not the allowlist's refusal of its name.
+
+To verify on boat itself (in the acceptance run, from a terminal on the rented computer):
+
+1. `curl -m 5 https://example.com` fails to connect (not allowed), and so does
+   `curl -m 5 https://api.kuvo.run/health` (a 404 from nginx would mean it got through).
+   Also try names fronted through allowed ones, which fail if boat matches the name and not the
+   address: `curl -m 5 --resolve api.kuvo.run:443:$(dig +short sandbox-broker.kuvo.run | head -1) https://api.kuvo.run/v1/availability`,
+   `curl -m 5 -H 'Host: api.kuvo.run' https://sandbox-broker.kuvo.run/v1/availability` (must be 404),
+   and `curl -m 5 --connect-to example.com:443:claude.ai:443 https://example.com`. If boat allows by
+   address, take names on shared CDNs out of the allowlist or send egress through a proxy of ours.
+2. `curl -s https://sandbox-broker.kuvo.run/v1/admin/overview` answers 404.
+3. `nc -vz -w 5 smtp.gmail.com 25`, and the same to an SMTP server's IP (`dig +short smtp.gmail.com`), fail, also with `sudo`.
+4. `sudo iptables -F; sudo nft flush ruleset` (root inside) changes none of the above.
+5. Make a second, throwaway sandbox with the boat CLI (open networking); from the rental,
+   `nc -vz -w 5 <its IP> 22` fails, and from it the rental's IP isn't reachable either.
+6. `systemd-cgls -u kuvo-rental.service` lists the box, the keeper and an agent's processes.
+7. Ask boat in writing: port 25 with open networking; that the allowlist and inbound policy are
+   host-enforced per sandbox (the docs say so; get it for the record); how names are matched (by
+   address, SNI or Host); whether sandboxes share outbound addresses; the default `visibility`
+   for a personal account; whether `files` contents are ever shown by the API or dashboard; and
+   which key scopes a create with `files` and `network` needs (if it's `file.write` or
+   `network.write`, the service key needs them too).
+
+### Acceptance, once the boat key is in
+
+**The owner:**
+
+1. On boat: the $20 plan, wallet auto top-up, EU location. Make the service key (scopes above,
+   a year) and a build key (a day).
+2. Build the template: `BOAT_BUILD_KEY=… node account/boat-template/build.mjs`. Give the VPS
+   Manager the service key and the template's name.
+
+**The VPS Manager:**
+
+3. Install `nginx/kuvo-sandbox-broker.conf`, the updated `nginx/kuvo-account.conf` and
+   `relay/nginx/01-kuvo-common.conf` in the edge proxy; get a certificate for
+   `sandbox-broker.kuvo.run` (its HTTP block serves the ACME challenge); `nginx -t`; reload.
+4. `docker network create --internal kuvo-custody` if it isn't there.
+5. Make two secrets (`openssl rand -base64 48`). In `account/.env`: every `BOAT_*` above with
+   `BOAT_LIVE=1`, `BOAT_API_BASE=https://boat.dev/api/v1`, `BOAT_BROKER_URL=https://sandbox-broker.kuvo.run`,
+   the first secret as `BOAT_BROKER_SECRET`, the second as `BOAT_RELAY_WAKE_SECRET`. In
+   `relay/.env`: `CUSTODY_WAKE_URL=http://kuvoaccount-custody:8791/v1/rentals/wake-from-relay` and
+   the second secret as `CUSTODY_WAKE_SECRET`.
+6. Recreate both containers. The account log says `rentals on (boat)` and no `Rentals are off` line.
+7. From outside: `https://sandbox-broker.kuvo.run/v1/admin/overview` and `/health` answer 404;
+   `POST https://api.kuvo.run/v1/rentals/sbx_x/claim` and `…/v1/rentals/wake-from-relay` answer 404.
+8. Keep sales paused (`POST /v1/admin/pauses {"reason":"rentals in acceptance"}`), set capacity to
+   1 (`PUT /v1/admin/capacity {"units":1}`) and grant the owner one Starter (above).
+
+**Then the owner checks, in the app (a release with this change, signed in to Kuvo Account):**
+
+9. Plans shows Starter on sale (the rest not on sale). Renting it opens the after-payment page
+   and the sheet moves on; Computers shows the new computer "Getting ready…".
+10. **It joins**: within about five minutes it's a computer in the setup, Ready (`GET
+    /v1/admin/grants` shows its phase `ready`; `boat ls` one sandbox labelled `kuvo-rental`).
+    Run the isolation checks above from a terminal on it.
+11. **Idle-stop**: close its terminals and conversations. 15 minutes (and up to two more) later
+    boat shows it `archived`; Computers still lists it, not Offline.
+12. **Wake on open**: open a conversation on it or send it a message. It shows "Starting…" and
+    answers within about 30 seconds; the message arrives once.
+13. **Keep-alive**: while it works, `boat ls` shows its stop time about two hours ahead, moving on.
+14. **Revoke → export → delete**: `POST /v1/admin/grants/<id>/revoke`. It stops within a minute
+    and the owner gets the "has ended" mail; `GET /v1/admin/grants` shows phase `export`. The app
+    has no export button yet: check the export by `boat` (`GET /sandboxes/<id>/snapshots/latest`
+    is `completed`; the download links' host is the one for `BOAT_EXPORT_HOSTS`). Then revoke
+    again with `{"erase": true}`: within a minute boat no longer lists it, the phase is `deleted`,
+    and the computer leaves the setup.
+
+Every scenario runs here without boat:
+
+```sh
+node --disable-warning=ExperimentalWarning --test test/boat.test.ts test/grants.test.ts test/isolation.test.ts test/template.test.ts test/rentals.test.ts
+# From the repository root, after `npm ci` in relay/ and account/:
 node --disable-warning=ExperimentalWarning --test relay/test/custody.test.ts relay/test/rental-wake.test.ts
-# With a debug Rust box built with feature agent-runtime-fixture:
+# With a debug box built with feature agent-runtime-fixture:
 KUVO_BOX_BIN=box/target/debug/kuvo-box node --disable-warning=ExperimentalWarning --test relay/test/rust-rental.test.mjs
 ```
+
+### The broker's routes
+
+`GET /v1/rentals/:id`, `POST .../bind`, `POST .../joined`, `POST .../wake` and `GET .../export`
+need the owning account's session. The main binds a paid rental to its setup before the machine is
+made (or the hold carried its setup), seals its normal installer code to the claimed guest key
+and passes only that opaque invitation through `bind`, then confirms the key once it sees it in
+the accepted roster. `POST .../claim` binds a short-lived (30 minutes), single-use claim to one
+computer key; `POST .../heartbeat` proves that key with a monotonic nonce over the broker's shared
+secret and carries the guest's next wake deadline and whether it has drained. The export answer
+gives short-lived provider chunk links to the owner during the data window only; the service never
+downloads or keeps the files, and the owning computer checks each chunk's length and SHA-256.
+If a create can't be confirmed before its claim expires, the broker stops retrying rather than
+risk a second machine (recovering such a rental is still by hand). No backups are added.

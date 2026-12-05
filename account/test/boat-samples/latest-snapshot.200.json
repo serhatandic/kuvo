@@ -1,0 +1,5 @@
+{ "ok": true, "type": "snapshot.latest",
+  "snapshot": { "id": "5b0c8a52-0000-4000-8000-000000000000", "sandboxId": "bx_23456789", "status": "completed",
+    "kind": "base", "generation": 0, "chainId": "chain_0", "createdAt": "2026-12-05T10:00:00.000Z",
+    "completedAt": "2026-12-05T10:00:30.000Z", "sizeBytes": 1024, "fileCount": 1, "contentSizeBytes": 1024,
+    "contentFileCount": 1, "origin": "captured" } }

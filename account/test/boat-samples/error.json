@@ -1,0 +1,3 @@
+{ "ok": false, "type": "sandbox.error", "status": 429, "code": "rate_limited", "message": "Start limit reached for this minute.",
+  "error": { "code": "rate_limited", "message": "Start limit reached for this minute.", "status": 429, "details": {} },
+  "retryAfterSeconds": 17, "requestId": "req_0123456789abcdef" }

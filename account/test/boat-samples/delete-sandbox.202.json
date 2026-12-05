@@ -1,0 +1,4 @@
+{ "ok": true, "type": "sandbox.deleting",
+  "operation": { "id": "bdop_0123456789abcdef0123456789abcdef", "kind": "sandbox", "targetId": "bx_23456789",
+    "reason": "explicit", "status": "pending", "stage": "removing", "expectedBy": "2026-12-05T10:05:00.000Z",
+    "attemptCount": 0, "requestedAt": "2026-12-05T10:00:00.000Z", "completedAt": null } }

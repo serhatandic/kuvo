@@ -174,6 +174,18 @@ pub struct Account {
     gate: Arc<Mutex<()>>,
     cache: Arc<std::sync::Mutex<RentalCache>>,
     changed: tokio::sync::watch::Sender<u64>,
+    // Until when enrollment looks often: just after this setup rented a computer.
+    enroll_soon: Arc<std::sync::Mutex<Option<Instant>>>,
+}
+
+/// What this setup itself rented and invited, kept beside its session. Only these rentals are
+/// enrolled, and only computers invited as rentals are ever removed on the service's word.
+#[derive(Default, Deserialize, Serialize)]
+struct Enrolled {
+    #[serde(default)]
+    holds: Vec<String>,
+    #[serde(default)]
+    invited: Vec<String>,
 }
 
 pub(super) fn known_rental(home: &Path, scope: &str, peer: &ComputerKey) -> bool {
@@ -228,6 +240,7 @@ impl Account {
             gate: Default::default(),
             cache: Default::default(),
             changed: tokio::sync::watch::channel(0).0,
+            enroll_soon: Default::default(),
         };
         if this.enabled() {
             this.listen();
@@ -286,6 +299,23 @@ impl Account {
 
     fn cache_path(&self, scope: &Option<String>) -> PathBuf {
         self.session_path(scope).with_extension("rentals.json")
+    }
+
+    fn enrolled_path(&self, scope: &Option<String>) -> PathBuf {
+        self.session_path(scope).with_extension("enrolled.json")
+    }
+
+    fn enrolled(&self, scope: &Option<String>) -> Enrolled {
+        std::fs::read(self.enrolled_path(scope)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    }
+
+    fn save_enrolled(&self, scope: &Option<String>, enrolled: &Enrolled) -> bool {
+        let file = self.enrolled_path(scope);
+        serde_json::to_vec(enrolled).ok().is_some_and(|bytes| {
+            kuvo_store::files::create_private_dirs(file.parent().expect("account folder"))
+                .and_then(|_| kuvo_store::files::write_atomic(&file, &bytes))
+                .is_ok()
+        })
     }
 
     fn cache(&self, scope: &Option<String>) -> std::sync::MutexGuard<'_, RentalCache> {
@@ -834,7 +864,9 @@ impl Account {
             return Answer::unavailable();
         };
         let mut request = http.request(method, url);
-        if !public && let Some(session) = &session {
+        // Availability is public, but signed in the service also shows the plans an admin granted
+        // this account (on sale to it even while sales are paused).
+        if (!public || path == "availability") && let Some(session) = &session {
             request = request.bearer_auth(&session.token);
         }
         if let Some(mut body) = call.body {
@@ -952,6 +984,19 @@ impl Account {
             let mut cache = self.cache(&scope);
             self.remember_plan_change(&mut cache, &value);
         }
+        // A computer this setup rents: enroll it when it's made, and look often for a while.
+        if status == 201 && call.method == "POST" && path == "holds" && self.rental_enrollment_enabled()
+            && let Some(hold) = value["id"].as_str()
+        {
+            let mut enrolled = self.enrolled(&scope);
+            if !enrolled.holds.iter().any(|known| known == hold) {
+                enrolled.holds.push(hold.to_owned());
+                if !self.save_enrolled(&scope, &enrolled) {
+                    return Answer::unavailable();
+                }
+            }
+            *self.enroll_soon.lock().expect("enroll timer") = Some(Instant::now() + Duration::from_secs(30 * 60));
+        }
         Answer { status, value }
     }
 
@@ -975,43 +1020,71 @@ impl Account {
         serde_json::from_slice(&bytes).ok()
     }
 
+    /// A release box enrolls the rented computers its account has (the service makes them only
+    /// once paid or granted). A debug box does only in scenarios that opt in.
     fn rental_enrollment_enabled(&self) -> bool {
-        self.enabled() && cfg!(debug_assertions) && std::env::var_os("KUVO_TEST_RENTAL_BROKER").is_some()
+        self.enabled() && (!cfg!(debug_assertions) || std::env::var_os("KUVO_TEST_RENTAL_BROKER").is_some())
     }
 
     /// The main's existing installer flow is the authority for enrollment. The account service
     /// stores only an opaque, guest-key-encrypted offer and the matching membership confirmation.
     pub(super) fn follow_rental_enrollment(&self, setup: kuvo_setup::SetupHandle) {
-        // Deliberately opt-in for scratch account scenarios until provider acceptance is complete.
         if !self.rental_enrollment_enabled() { return; }
         let account = self.clone();
         tokio::spawn(async move {
             let mut timer = tokio::time::interval(Duration::from_secs(5));
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last_full: Option<Instant> = None;
             loop {
                 timer.tick().await;
                 let Some(scope) = (account.setup)() else { continue };
-                if account.owner() != account.peers.view().roster.here || !account.session_path(&Some(scope.clone())).is_file() { continue; }
+                let scoped = Some(scope.clone());
+                if account.owner() != account.peers.view().roster.here || !account.session_path(&scoped).is_file() { continue; }
+                let mut enrolled = account.enrolled(&scoped);
+                if enrolled.holds.is_empty() { continue; }
+                // Often only while a rented computer is on its way in (just rented, or getting
+                // ready); otherwise every five minutes, for one that ended.
+                let state = |rental: &Rental| serde_json::to_value(&rental.state).ok().and_then(|v| v.as_str().map(str::to_owned));
+                let soon = account.enroll_soon.lock().expect("enroll timer").is_some_and(|until| Instant::now() < until);
+                let cached = account.cache(&scoped).known.rows.clone().unwrap_or_default();
+                let pending = cached.iter().any(|rental| state(rental).as_deref() == Some("starting"));
+                // (A debug scenario that opted in looks at every rental each time, as it waits on them.)
+                let every = if cfg!(debug_assertions) { Duration::from_secs(5) } else { Duration::from_secs(300) };
+                let full = last_full.is_none_or(|at| at.elapsed() >= every);
+                if !(soon || pending || full) { continue; }
+                if full { last_full = Some(Instant::now()); }
                 let Some(rows) = account.rentals() else { continue };
                 for rental in rows {
+                    if !full && state(&rental).as_deref() != Some("starting") { continue; }
                     let id = rental.id;
                     let Some(view) = account.rental_call(&scope, &id, "", None).await else { continue };
-                    // The hold recorded which setup actually bought it. Another setup signed into
-                    // the same account is not allowed to enroll the rental merely by polling first.
+                    // Only a computer this setup rented itself: the hold recorded which setup bought
+                    // it, and this setup kept the hold. Another setup on the same account, or a
+                    // service answering for rentals it never sold here, enrolls nothing.
                     if view["setupId"] != scope { continue; }
+                    if !view["holdId"].as_str().is_some_and(|hold| enrolled.holds.iter().any(|known| known == hold)) { continue; }
                     let Some(key) = view["computerKey"].as_str().and_then(kuvo_wire::keys::decode_exact::<32>) else { continue };
+                    let invited = enrolled.invited.iter().any(|known| *known == encode(&key));
                     if view["revoke"] == true {
-                        if account.peers.view().roster.member(&key).is_some() {
+                        if invited && account.peers.view().roster.member(&key).is_some() {
                             let _ = setup.rental_revoke(key, &scope).await;
                         }
                         continue;
                     }
                     if view["paid"] != true || view["joined"] == true { continue; }
                     if account.peers.view().roster.member(&key).is_some() {
-                        let _ = account.rental_call(&scope, &id, "/joined", Some(json!({"setupId":scope,"computerKey":encode(&key)}))).await;
-                    } else if view["invitationUntil"].as_i64().is_none_or(|until| until <= kuvo_peers::setup_lists::system_clock())
-                        && let Ok((invitation, expiry)) = setup.rental_offer(key, &scope).await {
-                        let _ = account.rental_call(&scope, &id, "/bind", Some(json!({"setupId":scope,"computerKey":encode(&key),"invitation":invitation,"invitationUntil":expiry}))).await;
+                        if invited {
+                            let _ = account.rental_call(&scope, &id, "/joined", Some(json!({"setupId":scope,"computerKey":encode(&key)}))).await;
+                        }
+                    } else if view["invitationUntil"].as_i64().is_none_or(|until| until <= kuvo_peers::setup_lists::system_clock()) {
+                        // Remembered before the offer exists, so a computer let in is always one it may remove.
+                        if !invited {
+                            enrolled.invited.push(encode(&key));
+                            if !account.save_enrolled(&scoped, &enrolled) { continue; }
+                        }
+                        if let Ok((invitation, expiry)) = setup.rental_offer(key, &scope).await {
+                            let _ = account.rental_call(&scope, &id, "/bind", Some(json!({"setupId":scope,"computerKey":encode(&key),"invitation":invitation,"invitationUntil":expiry}))).await;
+                        }
                     }
                 }
             }

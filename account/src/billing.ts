@@ -17,6 +17,7 @@ import { PLANS, type Billing, type PlanId, type Product } from "./plans.ts";
 import { spend } from "./rate-limits.ts";
 import { buyerRefusal, createHold, endSandbox, recordSale, salesState, type HoldView } from "./sales.ts";
 import type { Signedin } from "./sessions.ts";
+import { isGranted, takeGrant } from "./grants.ts";
 import { afterCheckout, afterDispute } from "./spikes.ts";
 import { notifyWaitlist } from "./waitlist.ts";
 
@@ -57,10 +58,15 @@ function recordCheckout(
 
 export interface SandboxCheckout extends HoldView {
   checkoutUrl: string;
+  /** `paid` already: a granted plan, with no checkout to finish. */
+  state?: "paid";
 }
 
 /** Holds the plan's units and opens a Creem checkout for them, the hold's id as its request_id. */
 export async function startSandboxCheckout(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ip: string, rentalSetup: string | null = null): Promise<SandboxCheckout> {
+  // The admin's grant comes first: no checkout, the sandbox is made at once.
+  const granted = takeGrant(deps, who, plan, billing, rentalSetup);
+  if (granted) return granted;
   const ipHash = ipHashOf(deps, ip);
   const hold = createHold(deps, who, plan, billing, ipHash, rentalSetup);
   let checkout: { id: string; url: string };
@@ -585,6 +591,7 @@ async function callCreem<T>(work: () => Promise<T>): Promise<T> {
 /** Cancels at the end of the paid period; renewing in the portal before then undoes it. */
 export async function cancelSubscription(deps: Deps, who: Signedin, id: string): Promise<SubscriptionView> {
   const row = ownSubscription(deps, who, id);
+  if (isGranted(deps, id)) throw new ApiError("granted_plan");
   if (row.status === "canceled") throw new ApiError("subscription_ended");
   await readBack(deps, id, () => callCreem(() => deps.creem.cancel(id, "scheduled")));
   return subscriptionView(deps, ownSubscription(deps, who, id));
@@ -597,6 +604,7 @@ export async function cancelSubscription(deps: Deps, who: Signedin, id: string):
  */
 export async function changeSubscription(deps: Deps, who: Signedin, id: string, plan: PlanId | null, billing: Billing): Promise<SubscriptionView> {
   const row = ownSubscription(deps, who, id);
+  if (isGranted(deps, id)) throw new ApiError("granted_plan");
   if (row.status !== "active" && row.status !== "trialing") throw new ApiError("subscription_ended");
   const target: Product = row.kind === "sandbox" ? { kind: "sandbox", plan: plan ?? invalid(), billing } : { kind: "licence", billing };
   const targetId = productId(deps.config, target);
@@ -666,7 +674,7 @@ export function licenceStatus(deps: Deps, accountId: string): LicenceStatus {
 export async function reconcileSubscriptions(deps: Deps, limit = 20): Promise<void> {
   const now = deps.clock.now();
   const due = deps.db.all<{ id: string }>(
-    `SELECT id FROM subscriptions WHERE status <> 'canceled' AND period_end < ?1 AND checked_at < ?1
+    `SELECT id FROM subscriptions WHERE status <> 'canceled' AND period_end < ?1 AND checked_at < ?1 AND grant_id IS NULL
      ORDER BY checked_at LIMIT ?2`,
     now - HOUR,
     limit,

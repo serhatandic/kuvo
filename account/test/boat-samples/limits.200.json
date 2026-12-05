@@ -1,0 +1,13 @@
+{ "ok": true, "type": "limits.info", "canStart": true, "activeSandboxes": 0, "activeStates": ["ready", "idle", "running"],
+  "sandboxPlanKey": "plan_20", "sandboxPlanDollars": 20, "maxActiveSandboxes": 100,
+  "maxCreationRequestsPerMinute": 12, "maxCreationRequestsPerDay": 200,
+  "startLimits": { "perMinute": 12, "perHour": 60, "perDay": 200 },
+  "starts": { "unlimited": false, "minute": { "limit": 12, "used": 0, "remaining": 12 },
+    "hour": { "limit": 60, "used": 0, "remaining": 60 }, "day": { "limit": 200, "used": 0, "remaining": 200 } },
+  "billingStatus": "active", "wallet": { "balanceDollars": 1000 },
+  "planIncluded": { "vmHours": 555, "vmHoursRemaining": 0, "periodEnd": "2026-12-31T00:00:00.000Z" },
+  "overagePrices": { "vmHourDollars": 0.036, "savedSnapshotDayDollars": 0.056, "startBrackets": [], "startLimitMultiplier": 1, "startMinuteLimitMultiplier": 1 },
+  "startLimitsWithWallet": { "perMinute": 12, "perHour": 60, "perDay": 200 },
+  "startWindowFull": false,
+  "machineTypes": [{ "type": "small", "available": true, "reason": null }, { "type": "default", "available": true, "reason": null },
+    { "type": "large", "available": true, "reason": null }, { "type": "xlarge", "available": false, "reason": "machine_class_plan_required" }] }

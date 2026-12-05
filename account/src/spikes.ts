@@ -103,22 +103,22 @@ export async function afterCheckout(deps: Deps, ipHash: string): Promise<void> {
   }
 
   const hourAgo = now - HOUR;
-  const checkouts = deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM checkouts WHERE created_at > ?1", hourAgo)?.n ?? 0;
+  const checkouts = deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM checkouts WHERE created_at > ?1 AND grant_id IS NULL", hourAgo)?.n ?? 0;
   const newAccounts =
     deps.db.get<{ n: number }>(
       `SELECT COUNT(DISTINCT c.account_id) AS n FROM checkouts c JOIN accounts a ON a.id = c.account_id
-       WHERE c.created_at > ?1 AND a.created_at > ?1`,
+       WHERE c.created_at > ?1 AND a.created_at > ?1 AND c.grant_id IS NULL`,
       hourAgo,
     )?.n ?? 0;
   if (checkouts <= checkoutsPerHour && newAccounts <= newAccountsPerHour) return;
 
   const topIps = deps.db.all<{ ip_hash: string; n: number }>(
-    `SELECT ip_hash, COUNT(*) AS n FROM checkouts WHERE created_at > ?1 GROUP BY ip_hash ORDER BY n DESC LIMIT 5`,
+    `SELECT ip_hash, COUNT(*) AS n FROM checkouts WHERE created_at > ?1 AND grant_id IS NULL GROUP BY ip_hash ORDER BY n DESC LIMIT 5`,
     hourAgo,
   );
   const topAccounts = deps.db.all<{ id: string; email: string; n: number }>(
     `SELECT a.id, a.email, COUNT(*) AS n FROM checkouts c JOIN accounts a ON a.id = c.account_id
-     WHERE c.created_at > ?1 GROUP BY a.id ORDER BY n DESC LIMIT 5`,
+     WHERE c.created_at > ?1 AND c.grant_id IS NULL GROUP BY a.id ORDER BY n DESC LIMIT 5`,
     hourAgo,
   );
   const summary = `${checkouts} checkouts and ${newAccounts} new accounts checking out in the last hour`;

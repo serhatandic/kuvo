@@ -80,6 +80,11 @@ and direct SMTP/25 even for guest root.
 prepare the latest signed release and switch/roll back through the existing keeper
 and fleet rules at a safe point; jitter catch-up downloads, skip intermediate releases.
 
+**Built (12-06).** A real boat client from boat's API reference, on only with every setting valid and
+`BOAT_LIVE=1`; admin grants so the owner rents through the normal flow without paying; the
+template build (`account/boat-template/`); the broker host; and the acceptance checklist, all in
+[the account README](../../account/README.md#rented-computers-on-boatdev).
+
 **Build in order (engineering days).** Codex: (1) account reconciliation, claims,
 enrollment and isolation (4–6); (2) box activity, stop/lease and wake delivery incl.
 relay custody (5–7); (3) deadlines, updates and cost alarms (4–6);
