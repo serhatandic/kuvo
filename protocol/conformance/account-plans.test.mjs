@@ -203,6 +203,39 @@ test("a field the account service adds later is dropped, and the ones the box kn
   assert.equal((await call("GET", "availability", undefined, 503)).reason, "account_unavailable");
 });
 
+test("a plan or a sandbox state the account service adds later is left out or shows as getting ready", { timeout: 60000 }, async t => {
+  const service = await accountStandIn(t);
+  const { computer } = await bench(t);
+  const a = await computer("A", undefined, () => ({ KUVO_TEST_ACCOUNT_URL: service.url }));
+  const ask = a.connect(await a.start().ready());
+  const call = async (method, path, body, status = 200) => {
+    const res = await ask(method, "kuvo/account/" + path, body, { "x-kuvo-from": "mac" });
+    assert.equal(res.status, status, res.text);
+    return res.json;
+  };
+  service.newerPlan(true);
+  const prices = await call("GET", "availability");
+  assert.deepEqual(prices.plans.map(plan => plan.id), ["starter", "pro", "max"]);
+  assert.equal(prices.plans[1].monthlyCents, 4900);
+  // A plan missing a field the box needs is a broken answer: refused whole, never shown shorter.
+  service.omit("includesLicence", true);
+  assert.equal((await call("GET", "availability", undefined, 503)).reason, "account_unavailable");
+  service.omit("includesLicence", false);
+
+  const challenge = await call("POST", "signin/start", { email: "test@example.invalid" }, 202);
+  await call("POST", "signin/verify", { challengeId: challenge.challengeId, code: "ABCD1234" });
+  const hold = await call("POST", "holds", { plan: "pro", billing: "monthly" }, 201);
+  service.pay(hold.id);
+  service.ready();
+  const listed = async () => (await ask("GET", "kuvo/computers")).json.computers.find(row => row.sandbox?.id === "sandbox-1")?.sandbox;
+  await until(async () => (await listed())?.state === "ready", "the rented computer is ready");
+  service.migrating();
+  const sub = (await call("GET", "subscriptions")).subscriptions[0];
+  assert.deepEqual([sub.sandbox.plan, sub.sandbox.state], ["pro", "starting"]);
+  await until(async () => (await listed())?.state === "starting", "the list refreshes, the sandbox getting ready");
+  assert.equal((await call("POST", "subscriptions/" + sub.id + "/change", { plan: "max", billing: "monthly" })).sandbox.state, "starting");
+});
+
 test("an older main uses one capable member, then takes over the same account on update", {
   timeout: 90000,
   skip: !process.env.KUVO_TEST_OLDER_ACCOUNT_BOX,
