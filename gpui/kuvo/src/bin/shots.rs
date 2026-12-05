@@ -649,6 +649,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "diff", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(diff) },
     Screen { slug: "discard", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(discard) },
     Screen { slug: "tree", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(tree) },
+    Screen { slug: "tree-shown-folder", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(shown_folder) },
     Screen { slug: "file", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(file) },
     Screen { slug: "branches", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(branches) },
     Screen { slug: "worktree", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(branches) },
@@ -2873,6 +2874,13 @@ fn tree(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) 
             view.toggle(&format!("{root}/{folder}"), cx);
         }
     });
+}
+
+/// A folder its agent showed (`show_in_panel`, #5544): Files opened down to it, selected.
+fn shown_folder(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    let root = kuvo::stand_in::git::website();
+    workspace.show_panel(Kind::Files, cx);
+    workspace.panel().update(cx, |panel, cx| panel.reveal_folder(&format!("{root}/src/components"), cx));
 }
 
 /// The sign-up form, opened to read.
