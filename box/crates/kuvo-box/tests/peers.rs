@@ -1954,7 +1954,7 @@ fn startup_peak_mib(pid: u32) -> f64 {
 /// its schema in the test. These are invented observations, not conversation words.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn seed_usage(home: &Path) {
-    let mut db = rusqlite::Connection::open(home.join("agents/usage/insights.sqlite")).unwrap();
+    let mut db = rusqlite::Connection::open(home.join("agents/usage/insights-2.sqlite")).unwrap();
     // This disposable fixture is written in one transaction after the first
     // resident exits. Don't spend the budget or the build lane on a giant WAL.
     db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=OFF; PRAGMA cache_size=-32768;").unwrap();
@@ -2075,7 +2075,7 @@ async fn a_busy_computer_starts_and_catches_up_within_its_memory_budget() {
             }
             time::sleep(Duration::from_millis(100)).await;
         }
-        let db = rusqlite::Connection::open_with_flags(home.join("agents/usage/insights.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let db = rusqlite::Connection::open_with_flags(home.join("agents/usage/insights-2.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         db.busy_timeout(Duration::from_secs(3)).unwrap();
         let native_count: u64 = db.query_row("SELECT COUNT(*) FROM native_call", [], |r| r.get(0)).unwrap();
         assert_eq!(native_count, 338_512, "catch-up retains the already indexed calls");
@@ -2141,10 +2141,10 @@ async fn a_busy_computer_does_not_write_usage_for_unchanged_progress() {
             time::sleep(Duration::from_millis(20)).await;
         };
         let folder = home.path().join("agents/usage");
-        let reader = kuvo_store::sqlite::open_index(&folder.join("insights.sqlite"), Duration::from_secs(3)).unwrap();
+        let reader = kuvo_store::sqlite::open_index(&folder.join("insights-2.sqlite"), Duration::from_secs(3)).unwrap();
         reader.execute_batch("BEGIN").unwrap();
         let _: i64 = reader.query_row("SELECT COUNT(*) FROM event", [], |r| r.get(0)).unwrap();
-        let wal = || fs::metadata(folder.join("insights.sqlite-wal")).map_or(0, |m| m.len());
+        let wal = || fs::metadata(folder.join("insights-2.sqlite-wal")).map_or(0, |m| m.len());
         let before = wal();
         let mut scanned = initial["coverage"][0]["scanned"].as_i64().unwrap();
         for turn in 0..20 {
@@ -2186,7 +2186,7 @@ async fn a_busy_computer_does_not_write_usage_for_unchanged_progress() {
             time::sleep(Duration::from_millis(20)).await;
         }
         resident.kill().await.unwrap();
-        let kept = kuvo_store::sqlite::open_index(&folder.join("insights.sqlite"), Duration::from_secs(3)).unwrap();
+        let kept = kuvo_store::sqlite::open_index(&folder.join("insights-2.sqlite"), Duration::from_secs(3)).unwrap();
         let calls: i64 = kept.query_row("SELECT COUNT(*) FROM event WHERE session='ses_fixture0000' AND human=0", [], |r| r.get(0)).unwrap();
         assert_eq!(calls, 2, "the confirmed usage must already be durable before restart");
         drop(kept);
@@ -2225,7 +2225,7 @@ async fn insights_reads_the_seeded_index_within_one_second_of_restart() {
 
     // Hold a real SQLite writer open across the next process's startup. WAL
     // readers can read its committed state, but another writer must wait.
-    let db = rusqlite::Connection::open(home.path().join("agents/usage/insights.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(home.path().join("agents/usage/insights-2.sqlite")).unwrap();
     db.execute_batch("BEGIN IMMEDIATE").unwrap();
     let (_restarted, record) = start_with(home.path(), &env).await;
     let (status, answer) = time::timeout(Duration::from_secs(1),

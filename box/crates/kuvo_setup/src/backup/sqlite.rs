@@ -429,6 +429,23 @@ pub(super) fn rewrite_attachments(
     Ok(())
 }
 
+/// The Insights index from before #5574 copied whole to its new path (`to`), as the box moves it.
+pub(super) fn copy_insights(older: &Path, to: &Path) -> Result<()> {
+    let partial = to.with_extension("sqlite.partial");
+    let _ = std::fs::remove_file(&partial);
+    let db = open_for_move(older, BUSY)?;
+    let target = partial
+        .to_str()
+        .ok_or(Error::Message("Invalid Insights path."))?;
+    db.execute("VACUUM INTO ?1", [target])?;
+    drop(db);
+    // (Written to be synced: Windows syncs only a file opened for writing.)
+    std::fs::OpenOptions::new().write(true).open(&partial)?.sync_all()?;
+    std::fs::rename(&partial, to)?;
+    kuvo_store::files::sync_parent(to)?;
+    Ok(())
+}
+
 pub(super) fn merge_insights(
     target: Option<&Path>,
     archived: &Path,
@@ -536,4 +553,73 @@ pub(super) fn merge_insights(
     }
     tx.commit()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod insights_tests {
+    use super::merge_insights;
+    use crate::backup::recovery::InsightOrigins;
+
+    /// An Insights index at `version`, holding one record.
+    fn index(path: &std::path::Path, version: u32, key: &str, body: &str) {
+        let db = rusqlite::Connection::open(path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE state (key TEXT PRIMARY KEY, body TEXT NOT NULL);
+             CREATE TABLE event (key TEXT PRIMARY KEY, seq INTEGER, sender TEXT, received INTEGER NOT NULL,
+               at INTEGER NOT NULL, session TEXT NOT NULL, computer TEXT NOT NULL, bot TEXT, bot_name TEXT, title TEXT,
+               provider TEXT NOT NULL, account TEXT, model TEXT, agent TEXT, human INTEGER NOT NULL, partial INTEGER NOT NULL,
+               cost REAL, tokens INTEGER, input INTEGER, cache_read INTEGER, cache_write INTEGER, output INTEGER,
+               skills TEXT NOT NULL, body TEXT NOT NULL, supersedes TEXT, processed INTEGER);
+             PRAGMA journal_mode=WAL;",
+        )
+        .unwrap();
+        db.pragma_update(None, "user_version", version).unwrap();
+        db.execute(
+            "INSERT INTO event VALUES (?1,1,NULL,5,5,'ses','own',NULL,NULL,'A title','claude','own/claude',NULL,NULL,0,0,0.5,10,10,0,0,0,'[]',?2,NULL,10)",
+            [key, body],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_backup_of_an_index_whose_bodies_are_slimmed_restores() {
+        let temp = tempfile::tempdir().unwrap();
+        let (main, archived) = (temp.path().join("main.sqlite"), temp.path().join("archived.sqlite"));
+        // Written since #5574 (in `insights-2.sqlite`): the body without what its columns hold.
+        // (Rows are merged with their columns, so it reads the same.)
+        let slim = r#"{"key":0,"at":0,"session":0,"call":"c","computer":0,"provider":0,"account":0,"title":0,"skills":0}"#;
+        index(&main, 1, "kept", slim);
+        index(&archived, 1, "restored", slim);
+        let scope = InsightOrigins {
+            own: "own".into(),
+            accepted: vec!["own".into()],
+        };
+        merge_insights(Some(&main), &archived, &scope).unwrap();
+        let db = rusqlite::Connection::open(&main).unwrap();
+        let body: String = db
+            .query_row("SELECT body FROM event WHERE key='restored'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(body, slim);
+        // A computer still on the index from before #5574 has it copied to the new path first,
+        // as its move would, and the backup merged into that: the older one is left as it was.
+        let (older, newer) = (temp.path().join("insights.sqlite"), temp.path().join("insights-2.sqlite"));
+        index(&older, 1, "mine", r#"{"key":"mine"}"#);
+        let before = std::fs::read(&older).unwrap();
+        super::copy_insights(&older, &newer).unwrap();
+        merge_insights(Some(&newer), &archived, &scope).unwrap();
+        let db = rusqlite::Connection::open(&newer).unwrap();
+        let keys: Vec<String> = db
+            .prepare("SELECT key FROM event ORDER BY key")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(keys, ["mine", "restored"]);
+        assert_eq!(std::fs::read(&older).unwrap(), before);
+        // A later format than this build knows is still refused.
+        let future = temp.path().join("future.sqlite");
+        index(&future, 2, "later", "{}");
+        assert!(merge_insights(Some(&main), &future, &scope).is_err());
+    }
 }

@@ -282,23 +282,51 @@ pub fn take(
             patch["botOwn"] = serde_json::json!(line.own.then_some(true));
         }
         let patch = serde_json::to_string(&patch)?;
+        // (Patched as the whole body: a record's stored body is kept without what its columns
+        // hold, `slim`.)
         let rows = {
-            let mut query=db.prepare_cached("SELECT key,seq,json_patch(body,?1) FROM event WHERE session=?2 AND body<>json_patch(body,?1)")?;
-            let rows = query.query_map(params![patch, id], |row| {
+            let mut query = db.prepare_cached(&format!(
+                "SELECT key,seq,{} FROM event WHERE session=?",
+                super::body_columns("event")
+            ))?;
+            let rows = query.query_map([id], |row| {
+                let stored: String = row.get(2)?;
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, Option<u64>>(1)?,
-                    row.get::<_, String>(2)?,
+                    stored,
+                    super::slim::Mirror::read(row, 3)?,
                 ))
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
-        for (key, before, body) in rows {
+        let mut patched = db.prepare_cached(
+            "SELECT p,json_extract(p,'$.bot'),json_extract(p,'$.botName') FROM (SELECT json_patch(?1,?2) AS p)",
+        )?;
+        for (key, before, stored, mut mirror) in rows {
+            let whole = super::slim::full(&stored, &mirror);
+            use rusqlite::types::Value as Sql;
+            let (body, bot, bot_name) = patched.query_row(params![whole, patch], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Sql>(1)?, r.get::<_, Sql>(2)?))
+            })?;
+            if body == whole {
+                continue;
+            }
             let revision = before.map(|_| {
                 *seq += 1;
                 *seq
             });
-            db.execute("UPDATE event SET seq=?1,body=?2,bot=json_extract(?2,'$.bot'),bot_name=json_extract(?2,'$.botName') WHERE key=?3",params![revision,body,key])?;
+            let text = |value: &Sql| match value {
+                Sql::Text(text) => Some(text.clone()),
+                _ => None,
+            };
+            mirror.set("bot", text(&bot).as_deref());
+            mirror.set("botName", text(&bot_name).as_deref());
+            let stored = super::stored(db, &body, &mirror);
+            db.execute(
+                "UPDATE event SET seq=?1,body=?2,bot=?3,bot_name=?4 WHERE key=?5",
+                params![revision, stored, bot, bot_name, key],
+            )?;
         }
     }
     Ok(db.total_changes() != before)

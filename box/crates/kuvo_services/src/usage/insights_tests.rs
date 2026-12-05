@@ -124,9 +124,9 @@ mod lineage_repair_tests {
         for (session, root) in [("work", None), ("child", Some("work"))] {
             let (body, processed, cost): (String, u64, f64) = db
                 .query_row(
-                    "SELECT body,processed,cost FROM event WHERE session=?",
+                    &format!("SELECT processed,cost,{} FROM event WHERE session=?", body_columns("event")),
                     [session],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| Ok((body_of(row, 2)?, row.get(0)?, row.get(1)?)),
                 )
                 .unwrap();
             let body: Value = serde_json::from_str(&body).unwrap();
@@ -294,7 +294,7 @@ mod more_coverage {
         // Repeated empty peer pages update freshness without writing usage again.
         db.execute_batch("BEGIN").unwrap();
         let _: u64 = db.query_row("SELECT COUNT(*) FROM event", [], |row| row.get(0)).unwrap();
-        let wal = || std::fs::metadata(temp.path().join("agents/usage/insights.sqlite-wal")).map_or(0, |m| m.len());
+        let wal = || std::fs::metadata(temp.path().join("agents/usage/insights-2.sqlite-wal")).map_or(0, |m| m.len());
         let before = wal();
         let mut heartbeat = page(3, 3, false, vec![]);
         if let Mail::Page { ref mut scanned, .. } = heartbeat { *scanned = Some(at+1); }
@@ -544,7 +544,7 @@ fn quiet_engine_progress(modern: bool) {
     }
     let maker = maker.canonicalize().unwrap();
     service.fold_engine(vec![maker.clone()], false).unwrap();
-    let path = service.home.join("agents/usage/insights.sqlite");
+    let path = index_path(&service.home);
     let reader = kuvo_store::sqlite::open_index(&path, kuvo_store::sqlite::INSIGHTS_BUSY).unwrap();
     reader.execute_batch("BEGIN").unwrap();
     assert_eq!(
@@ -684,7 +684,7 @@ async fn native_text_progress_does_not_rewrite_usage_history() {
     service.fold_native(native_index::Change::Roster(vec![root.clone()]), &limits).unwrap();
     service.fold_native(native_index::Change::Scan(root.clone()), &limits).unwrap();
     assert!(!changes.has_changed().unwrap(), "unchanged native records are not news");
-    let path = home.join("agents/usage/insights.sqlite");
+    let path = index_path(&home);
     let reader = kuvo_store::sqlite::open_index(&path, kuvo_store::sqlite::INSIGHTS_BUSY).unwrap();
     reader.execute_batch("BEGIN").unwrap();
     assert_eq!(
@@ -822,7 +822,7 @@ async fn codex_keeps_the_model_and_running_totals_across_unwritten_progress() {
         "a parser migration doesn't rewrite identical observations"
     );
     drop(db);
-    let path = home.join("agents/usage/insights.sqlite");
+    let path = index_path(&home);
     let reader = kuvo_store::sqlite::open_index(&path, kuvo_store::sqlite::INSIGHTS_BUSY).unwrap();
     let rows = || {
         let mut q = reader
@@ -894,8 +894,8 @@ fn native_opencode_usage_does_not_publish_terminal_conversation_history() {
     }).to_string()).unwrap();
     service.fold_engine(vec![maker], false).unwrap();
     let db = service.open().unwrap();
-    let events = db.prepare("SELECT body FROM event").unwrap()
-        .query_map([], |row| row.get::<_,String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+    let events = db.prepare(&format!("SELECT {} FROM event", body_columns("event"))).unwrap()
+        .query_map([], |row| body_of(row, 0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
     assert_eq!(events.len(), 1);
     assert!(events[0].contains("Kuvo conversation"));
     assert!(!events[0].contains("ses_terminal"));
