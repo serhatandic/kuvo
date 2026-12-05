@@ -415,13 +415,9 @@ impl Writer {
                 None => writer.read_owner(&item.owner, now)?,
             };
             source.items.retain(|row| row["id"] != item.id);
-            if source.items.is_empty() {
-                files::remove_file_synced(&source.path)
-                    .map_err(Error::from)
-                    .map_err(storage_refusal)?;
-            } else {
-                source.save(&writer.store).map_err(storage_refusal)?;
-            }
+            // An emptied queue is saved like any other (#5562): deleting only its
+            // owner file left the handed item's own file behind, without an owner.
+            source.save(&writer.store).map_err(storage_refusal)?;
             for document in docs.into_values() {
                 document.save(&writer.store).map_err(storage_refusal)?;
             }

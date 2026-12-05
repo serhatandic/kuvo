@@ -1230,12 +1230,7 @@ impl Writer {
                         })
                 });
                 if document.items.len() != before {
-                    if document.items.is_empty() {
-                        storage::remove_owner(&document.path, owner)
-                            .map_err(storage_refusal)?;
-                    } else {
-                        document.save(&self.store).map_err(storage_refusal)?;
-                    }
+                    document.save(&self.store).map_err(storage_refusal)?;
                 }
             }
         }
@@ -1402,6 +1397,10 @@ fn lock_queue_wait(queue: &Store, wait: Duration) -> Result<OwnedLock, Error> {
         .map_err(|error| if error.kind() == io::ErrorKind::WouldBlock { Error::Busy } else { error.into() })?;
     crate::queue::copies::files::recover_transition(queue)?;
     migration::upgrade_storage_locked(&queue.root)?;
+    // (Not while the queue's exact bytes are the receipt of its move to the main.)
+    if !moved_path(queue).try_exists()? {
+        storage::set_aside_ownerless(&queue.root.join("queues"))?;
+    }
     if let Err(error) = migration::clean_status_backup(&queue.root) {
         eprintln!("Work Queue: could not retire its old status backup ({error}); will retry.");
     }
