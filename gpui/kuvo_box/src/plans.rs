@@ -59,7 +59,7 @@ impl Price {
 }
 
 /// One plan on sale (`starter`, `pro`, `max`), its price and, where the service says, its size.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanOffer {
     pub id: String,
@@ -75,10 +75,43 @@ pub struct PlanOffer {
     pub memory_gb: Option<u32>,
     #[serde(default)]
     pub disk_gb: Option<u32>,
+    /// Capacity it takes, in the smallest plan's steps (its power beside the others).
+    #[serde(default)]
+    pub units: f64,
+    /// What it's for, in one line (none from a box or service before #5586).
+    #[serde(default)]
+    pub pitch: Option<String>,
+    /// What it gets you, in a few short points.
+    #[serde(default)]
+    pub points: Vec<String>,
+    /// A limit worth knowing, said quietly under the points ("Personal projects only").
+    #[serde(default)]
+    pub note: Option<String>,
+    /// The plan Plans raises as the one to pick.
+    #[serde(default)]
+    pub recommended: bool,
+}
+
+/// The work licence on its own: its price, and whether it can be picked now.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct LicenceOffer {
+    #[serde(flatten)]
+    pub price: Price,
+    /// Whether it can be bought now (none from a box or service before #5586: while sales are open).
+    #[serde(default)]
+    pub available: Option<bool>,
+}
+
+impl std::ops::Deref for LicenceOffer {
+    type Target = Price;
+
+    fn deref(&self) -> &Price {
+        &self.price
+    }
 }
 
 /// What's on sale now (`GET kuvo/account/availability`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Availability {
     /// `open` or `paused`.
@@ -87,7 +120,7 @@ pub struct Availability {
     #[serde(default)]
     pub plans: Vec<PlanOffer>,
     #[serde(default)]
-    pub licence: Price,
+    pub licence: LicenceOffer,
     #[serde(default)]
     pub sandbox_limit: Option<u32>,
 }
@@ -99,6 +132,17 @@ impl Availability {
 
     pub fn open(&self) -> bool {
         self.sales == "open"
+    }
+
+    /// Whether the licence on its own can be picked now, as the box says (an older box: while
+    /// sales are open).
+    pub fn licence_available(&self) -> bool {
+        self.licence.available.unwrap_or_else(|| self.open())
+    }
+
+    /// The plan Plans raises, where the box says one.
+    pub fn recommended(&self) -> Option<&PlanOffer> {
+        self.plans.iter().find(|plan| plan.recommended)
     }
 }
 
