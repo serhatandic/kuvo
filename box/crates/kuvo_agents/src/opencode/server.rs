@@ -548,6 +548,14 @@ impl Server {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(relay);
     }
 
+    /// Kuvo's tools as the conversation `session` is offered them. Its one connection to them
+    /// serves every session, so each session's own rules and instructions narrow them. None
+    /// where it isn't given Kuvo's tools.
+    pub(super) async fn tool_offer(&self, session: &str) -> Option<crate::tool_relay::EngineOffer> {
+        let relay = self.0.relay.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()?;
+        relay.engine_offer(session).await
+    }
+
     pub fn executable(&self) -> PathBuf {
         self.0.executable()
     }

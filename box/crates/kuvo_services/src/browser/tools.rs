@@ -28,18 +28,7 @@ pub(crate) struct VaultBrowserFill {
     pub session_bound: bool,
 }
 
-/// Tools only a bot is offered: it keeps a job, comes back on its own, and looks after the
-/// sessions and projects it makes. A plain session still starts sessions (and reads the models and
-/// projects to start them with), answers them, and lists or cancels wake-ups it already has.
-pub const BOT_ONLY: &[&str] = &[
-    "set_job",
-    "notify_user",
-    "schedule_wake_up",
-    "watch_for_change",
-    "stop_session",
-    "compact_session",
-    "make_project",
-];
+pub use kuvo_store::own_tools::BOT_ONLY;
 
 /// Whether a conversation is a bot's (or works for one, as its subagent does).
 pub trait BotSessions: Send + Sync {
@@ -182,24 +171,40 @@ impl ToolServer {
                 .to_owned(),
         )
     }
+    /// Whether the bot-only tools are `session`'s: a bot's conversation's (or one working for
+    /// it). One that can't be identified isn't. Until the box's bots are known, every one is.
+    async fn bot(&self, session: Option<&str>) -> bool {
+        match (session, self.bots.get()) {
+            (_, None) => true,
+            (Some(session), Some(bots)) => bots.is_bot(session).await,
+            (None, Some(_)) => false,
+        }
+    }
+
+    fn routes_for(&self, bot: bool) -> &str {
+        if bot { &self.definitions.routes_bot } else { &self.definitions.routes_plain }
+    }
+
     async fn tool_list(&self, session: Option<&str>, cancel: CancellationToken) -> (Vec<Value>, String) {
         let ((vault, _), (queue, _)) = tokio::join!(
             self.list("kuvo/vault/tools", cancel.clone()),
             self.list("kuvo/work-queue/tools", cancel)
         );
-        // Decided once, as the conversation starts: a bot stays a bot. A server shared by
-        // several conversations (the engine's) can't tell, so it offers every tool.
-        let bot = match (session, self.bots.get()) {
-            (Some(session), Some(bots)) => bots.is_bot(session).await,
-            _ => true,
+        // Decided once, as the conversation starts: a bot stays a bot. A connection shared by
+        // several conversations (OpenCode's) lists every tool, without what the bot's or the
+        // plain ones are for: its agent narrows each conversation's by `offers_bot_tools` and
+        // tells it `routes`, and each call is checked by who makes it.
+        let bot = match session {
+            Some(_) => Some(self.bot(session).await),
+            None => None,
         };
         let mut tools = self.definitions.tools.clone();
         // Offer show_widget again when the desktop app can draw widgets in chat.
         tools.retain(|t| t["name"] != "show_widget");
-        if !bot {
+        if bot == Some(false) {
             tools.retain(|t| !t["name"].as_str().is_some_and(|name| BOT_ONLY.contains(&name)));
         }
-        let routes = if bot { &self.definitions.routes_bot } else { &self.definitions.routes_plain };
+        let routes = bot.map_or("", |bot| self.routes_for(bot));
         let mut note = format!("{}{routes}{}", self.definitions.instructions, self.definitions.rules);
         if vault.is_empty() {
             if let Some(sign_in) = tools.iter_mut().find(|t| t["name"] == "browser_sign_in")
@@ -310,6 +315,9 @@ impl ToolServer {
         }
         if self.skill_editor.get().is_some_and(|editor| editor.has_run(session)) {
             return text("This turn only writes the unsaved skill through skill_draft.", true);
+        }
+        if BOT_ONLY.contains(&name) && !self.bot(session).await {
+            return text(format!("{name} is a bot's tool, and this conversation isn't a bot's."), true);
         }
         let warning = match self.check_fields(name, &params["arguments"], cancel.clone()).await {
             Ok(warning) => warning,
@@ -565,6 +573,14 @@ pub(super) fn text(words: impl Into<String>, error: bool) -> Value {
 impl NativeTools for ToolServer {
     fn exclusive(&self, session: Option<&str>) -> bool {
         self.skill_editor.get().is_some_and(|editor| editor.has_run(session))
+    }
+
+    fn offers_bot_tools<'a>(&'a self, session: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        Box::pin(self.bot(Some(session)))
+    }
+
+    fn routes(&self, bot: bool) -> String {
+        self.routes_for(bot).to_owned()
     }
 
     fn request<'a>(
