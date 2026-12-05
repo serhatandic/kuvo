@@ -1,5 +1,5 @@
 // The lifecycle broker owns provider state, never conversation contents or account credentials on guests.
-import { createPrivateKey, createPublicKey, diffieHellman } from "node:crypto";
+import { createPrivateKey, createPublicKey, diffieHellman, randomBytes } from "node:crypto";
 import { BoatClient, BoatError } from "./boat.ts";
 import { DAY, HOUR, MINUTE } from "./clock.ts";
 import { hmacHex, secretsEqual, sha256Hex } from "./crypto.ts";
@@ -15,11 +15,16 @@ const CLAIM_LIFE = 30 * MINUTE;
 const LEASE = 2 * HOUR;
 const REFRESH = 7 * DAY;
 const EXPORT = 14 * DAY;
+/** How long after its claim expires a create whose answer was lost could still show up. */
+const GIVE_UP = HOUR;
+/** boat's answers to a create that mean it made nothing (not a timeout, a conflict or a rate limit). */
+const REFUSED_CREATE = new Set([400, 401, 402, 403, 404, 422]);
+const FRESH_CREATE = "create_started=0, create_body=NULL, claim_hash=NULL, claim_until=NULL";
 const X25519_PRIVATE = Buffer.from("302e020100300506032b656e04220420", "hex");
 const X25519_PUBLIC = Buffer.from("302a300506032b656e032100", "hex");
 
 type Row = {
-  id: string; account_id: string; plan: PlanId; state: string; ended_reason: string | null;
+  id: string; account_id: string; hold_id: string; plan: PlanId; state: string; ended_reason: string | null;
   billing_end: number | null; period_end: number | null;
   machine_id: string | null; create_body: string | null; create_started: number; claim_hash: string | null; claim_until: number | null;
   guest_key: string | null; guest_nonce: number; joined_at: number | null; setup_id: string | null; invitation: string | null; invitation_until: number | null;
@@ -28,7 +33,7 @@ type Row = {
   ended_at: number | null; reminder_day: number; erase_requested: number; deleted_at: number | null;
 };
 type Body = Record<string, unknown>;
-const SELECT = `SELECT s.id, s.account_id, s.plan, s.state, s.ended_reason, s.ended_at AS billing_end,
+const SELECT = `SELECT s.id, s.account_id, s.hold_id, s.plan, s.state, s.ended_reason, s.ended_at AS billing_end,
   sub.period_end, r.* FROM rentals r JOIN sandboxes s ON s.id=r.sandbox_id
   LEFT JOIN subscriptions sub ON sub.id=s.subscription_id`;
 
@@ -58,6 +63,11 @@ export class Rentals {
       Buffer.from(hmacHex(deps.config.boat!.brokerSecret, "rental-broker-v1"), "hex")]), format: "der", type: "pkcs8" });
     this.brokerKey = createPublicKey(this.privateKey).export({ format: "der", type: "spki" }).subarray(-32).toString("base64url");
   }
+  /** A machine boat no longer has reads as `cancelled`. */
+  private async machine(id: string): Promise<{ state: string }> {
+    try { return await this.boat.get(id); }
+    catch (error) { if (error instanceof BoatError && error.status === 404) return { state: "cancelled" }; throw error; }
+  }
   private row(id: string): Row {
     const row = this.deps.db.get<Row>(`${SELECT} WHERE s.id=?`, id);
     if (!row) throw new ApiError("not_found");
@@ -78,7 +88,9 @@ export class Rentals {
     this.deps.db.run(`UPDATE rentals SET ${sql} WHERE sandbox_id=?`, ...args, id);
   }
   private claim(row: Row): string {
-    return hmacHex(this.deps.config.boat!.brokerSecret, `rental-claim-v1:${row.id}:${row.claim_until}`);
+    // Each create attempt has its own claim and idempotency key, even within the same moment.
+    const attempt = row.create_body ? (JSON.parse(row.create_body) as { attempt?: string }).attempt : undefined;
+    return hmacHex(this.deps.config.boat!.brokerSecret, `rental-claim-v1:${row.id}:${row.claim_until}${attempt ? `:${attempt}` : ""}`);
   }
   private syncRows() {
     this.deps.db.run(`INSERT OR IGNORE INTO rentals(sandbox_id,setup_id) SELECT s.id,h.rental_setup
@@ -87,7 +99,8 @@ export class Rentals {
   view(who: Signedin, id: string) {
     this.syncRows();
     const row = this.own(who, id);
-    return { phase: row.phase, computerKey: row.guest_key, setupId: row.setup_id, brokerKey: this.brokerKey,
+    // holdId: the setup's main enrolls only the rentals it took the hold for itself.
+    return { phase: row.phase, computerKey: row.guest_key, setupId: row.setup_id, holdId: row.hold_id, brokerKey: this.brokerKey,
       invitationUntil: row.invitation_until, joined: row.joined_at !== null,
       paid: this.paid(row), revoke: row.erase_requested === 1 || row.deleted_at !== null,
       exportUntil: row.ended_at === null ? null : row.ended_at + EXPORT };
@@ -261,9 +274,10 @@ export class Rentals {
         const machine = await this.boat.find(id);
         if (machine) this.update(id, "machine_id=?", machine.id);
         row = this.row(id);
-        if (!machine && row.create_started) {
+        if (!machine && row.create_started && now < (row.claim_until ?? 0) + GIVE_UP) {
           // The provider may still be finishing the create whose reply was lost. Keep this
           // tombstone reconciling; absence from one list is not proof of no remote machine.
+          // An hour past its claim, nothing that create could have made is coming.
           this.update(id, "phase='deleting'");
           return;
         }
@@ -275,7 +289,12 @@ export class Rentals {
         if (row.machine_id) await this.boat.delete(row.machine_id);
         this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", now);
       } else if (row.machine_id) {
-        const info = await this.boat.get(row.machine_id);
+        const info = await this.machine(row.machine_id);
+        if (info.state === "cancelled") {
+          // boat deleted it already: nothing is left to keep or export.
+          this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", now);
+          return;
+        }
         if (RUNNING.has(info.state)) {
           await this.boat.stop(row.machine_id);
           this.update(id, "stopped_at=NULL, refreshed=0");
@@ -295,30 +314,53 @@ export class Rentals {
       if (!row.setup_id) return;
       if (!row.create_body) {
         const until = now + CLAIM_LIFE;
-        const hash = sha256Hex(this.claim({ ...row, claim_until: until }));
-        this.update(id, "claim_until=?, create_body=?, claim_hash=?", until,
-          JSON.stringify({ size: PLANS[row.plan].boatSize, ttl: this.ttl(row) }), hash);
+        const createBody = JSON.stringify({ size: PLANS[row.plan].boatSize, ttl: this.ttl(row), attempt: randomBytes(8).toString("hex") });
+        const hash = sha256Hex(this.claim({ ...row, claim_until: until, create_body: createBody }));
+        this.update(id, "claim_until=?, create_body=?, claim_hash=?", until, createBody, hash);
         row = this.row(id);
       }
-      const body = JSON.parse(row.create_body!) as { size: BoatSize; ttl: number };
+      const body = JSON.parse(row.create_body!) as { size: BoatSize; ttl: number; attempt?: string };
       let machine = await this.boat.find(id);
       row = this.row(id);
       if (!machine) {
         if (!this.paid(row)) return;
         if (row.claim_until! <= now || this.ttl(row) < body.ttl) {
           // Do not replay a stale create with changed parameters or an expired claim.
-          // The label lookup above recovers any earlier committed create.
+          // The label lookup above recovers any earlier committed create. Once nothing it
+          // could have made can still appear, start over with a fresh claim.
+          if (!row.create_started || now >= row.claim_until! + GIVE_UP) this.update(id, FRESH_CREATE);
           throw new Error("Create claim or entitlement expired before provider confirmation");
         }
         this.update(id, "create_started=1");
-        machine = await this.boat.create(id, body.size, body.ttl, this.claim(row), this.deps.config.boat!.brokerUrl.toString());
+        try {
+          // One idempotency key per claim: a retry of this create is the same create, and a fresh
+          // claim's create is a new one (boat keeps keys a day and refuses a changed body under one).
+          machine = await this.boat.create(id, body.size, body.ttl, this.claim(row), this.deps.config.boat!.brokerUrl.toString(), `${id}.${body.attempt ?? row.claim_until}`);
+        } catch (error) {
+          // boat refused it outright (a bad template or allowlist, no funds): nothing was made, so
+          // the next try makes a new body with the settings as they are then.
+          if (error instanceof BoatError && REFUSED_CREATE.has(error.status)) this.update(id, FRESH_CREATE);
+          throw error;
+        }
       }
       this.update(id, "machine_id=?, phase='getting_ready'", machine.id);
       return;
     }
-    const info = await this.boat.get(row.machine_id);
+    const info = await this.machine(row.machine_id);
     row = this.row(id); // demand and payment may have changed while polling the provider
     if (!this.paid(row)) return;
+    if (info.state === "error" || info.state === "cancelled") {
+      if (row.joined_at === null) {
+        // It never joined, so nothing of anyone's is on it: make it again with a fresh claim.
+        if (info.state === "error") await this.boat.delete(row.machine_id!);
+        this.update(id, `machine_id=NULL, guest_key=NULL, guest_nonce=0, invitation=NULL, invitation_until=NULL, phase='getting_ready', ${FRESH_CREATE}`);
+        console.error(`Rental ${id}: its machine is ${info.state} before joining; making it again`);
+      } else {
+        // A joined computer's disk is never silently replaced by a blank one.
+        console.error(`Rental ${id}: its machine is ${info.state}; it needs a look`);
+      }
+      return;
+    }
     const deadlineDue = row.deadline !== null && row.deadline <= now + 2 * MINUTE;
     if (deadlineDue && row.deadline_wake_revision !== row.deadline_revision) {
       // The still-running guest may already have fenced its work before the deadline came due.

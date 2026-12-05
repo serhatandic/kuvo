@@ -1,0 +1,103 @@
+// The template build (boat-template/build.mjs) against the boat stand-in, with a release feed
+// signed by a key of the scenario's own (accepted only for a loopback stand-in).
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, beforeEach, describe, it } from "node:test";
+import { FakeBoat } from "./fake-boat.ts";
+
+const SCRIPT = new URL("../boat-template/build.mjs", import.meta.url).pathname;
+const PACK = Buffer.from("not a real pack");
+const PACK_URL = "https://github.com/serhatandic/kuvo-code/releases/download/v1.2.3/box-1.2.3-x86_64-unknown-linux-musl.tar.gz";
+
+function feed(folder: string, signer = generateKeyPairSync("ed25519")) {
+  const manifest = Buffer.from(JSON.stringify({ kuvo: "box/1", launch: "rust", version: "1.2.3",
+    packs: { "x86_64-unknown-linux-musl": { url: PACK_URL, sha256: createHash("sha256").update(PACK).digest("hex"), size: PACK.length } } }));
+  const key = signer.publicKey.export({ format: "der", type: "spki" }).subarray(-32);
+  const file = join(folder, "boxes.json");
+  writeFileSync(file, JSON.stringify({ manifest: manifest.toString("base64"), signature: sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), manifest]), signer.privateKey).toString("base64"), key: key.toString("base64url") }));
+  return { file, key: key.toString("base64") };
+}
+
+function build(env: Record<string, string>, args: string[]): Promise<{ code: number | null; out: string; err: string }> {
+  return new Promise((resolve) => {
+    // Only what the script needs: nothing from the shell running the test.
+    const child = spawn(process.execPath, [SCRIPT, ...args], { env: { PATH: process.env.PATH ?? "", ...env }, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "", err = "";
+    child.stdout.on("data", (c) => { out += c; });
+    child.stderr.on("data", (c) => { err += c; });
+    const timer = setTimeout(() => { if (child.pid) process.kill(child.pid, "SIGTERM"); }, 60_000);
+    child.on("exit", (code) => { clearTimeout(timer); resolve({ code, out, err }); });
+  });
+}
+
+describe("template build", () => {
+  const boat = new FakeBoat();
+  let folder = "";
+  before(() => boat.start());
+  after(() => boat.stop());
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), "kuvo-template-test-"));
+    boat.machines.clear(); boat.saved.clear(); boat.calls.length = 0; boat.setupResult = "done";
+  });
+  const env = (key: string) => ({ HOME: folder, BOAT_API_BASE: boat.base, BOAT_BUILD_KEY: boat.key, KUVO_TEST_TEMPLATE_KEY: key, KUVO_TEST_TEMPLATE_POLL_MS: "10" });
+
+  it("checks the release, builds on a builder with no secrets, saves the template and deletes the builder", async () => {
+    try {
+      const { file, key } = feed(folder);
+      const run = await build(env(key), ["--feed", file, "--name", "kuvo-test"]);
+      assert.equal(run.code, 0, run.err);
+      assert.match(run.out, /Template kuvo-test is ready with Kuvo 1\.2\.3/);
+      assert.equal(boat.saved.get("kuvo-test")?.status, "ready");
+      assert.equal(boat.machines.size, 0, "the builder is deleted");
+      const create = boat.calls.find((c) => c.method === "POST" && c.path === "/sandboxes")!;
+      assert.equal(create.body.noEnv, true);
+      assert.equal(create.body.from, undefined);
+      const script: string = create.body.setupScript;
+      assert.ok(script.includes(createHash("sha256").update(PACK).digest("hex")));
+      assert.ok(script.includes(PACK_URL));
+      assert.ok(script.includes("Environment=KUVO_RENTAL_CGROUP_CONFINED=1"));
+      assert.ok(script.includes("install-linux hold"));
+      assert.ok(script.includes("systemctl enable kuvo-rental.service"));
+      assert.equal(script.includes(boat.key), false, "the build key never goes into the template");
+      assert.equal(/KUVO_RENTAL_CLAIM=|kuvo-1-|token/i.test(script), false, "no claim, invitation or sign-in in the template");
+      // The script and the files it installs are valid shell.
+      const path = join(folder, "setup.sh");
+      writeFileSync(path, script);
+      execFileSync("bash", ["-n", path]);
+      for (const name of ["prepare", "run"]) execFileSync("sh", ["-n", new URL(`../boat-template/${name}`, import.meta.url).pathname]);
+      const order = boat.calls.map((c) => `${c.method} ${c.path.replace(/bx_\d+/, "ID")}`).filter((c) => !c.startsWith("GET"));
+      assert.deepEqual(order, ["POST /sandboxes", "POST /sandboxes/ID/stop", "POST /saved-snapshots", "DELETE /sandboxes/ID"]);
+    } finally { rmSync(folder, { recursive: true, force: true }); }
+  });
+
+  it("refuses a feed not signed with a trusted key, before calling boat", async () => {
+    try {
+      const { file } = feed(folder);
+      const other = generateKeyPairSync("ed25519").publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64");
+      const run = await build(env(other), ["--feed", file]);
+      assert.equal(run.code, 1);
+      assert.match(run.err, /isn't signed with a pinned update key/);
+      assert.equal(boat.calls.length, 0);
+      // A scenario's own key is refused for anything but a loopback stand-in.
+      const remote = await build({ ...env(other), BOAT_API_BASE: "https://boat.dev/api/v1" }, ["--feed", file]);
+      assert.match(remote.err, /loopback stand-in only/);
+    } finally { rmSync(folder, { recursive: true, force: true }); }
+  });
+
+  it("keeps the builder to look at when its setup fails, and saves nothing", async () => {
+    try {
+      const { file, key } = feed(folder);
+      boat.setupResult = "failed";
+      const run = await build(env(key), ["--feed", file]);
+      assert.equal(run.code, 1);
+      assert.match(run.err, /setup script failed/);
+      assert.equal(boat.saved.size, 0);
+      assert.equal(boat.machines.size, 1);
+      assert.equal(run.err.includes(boat.key), false);
+    } finally { rmSync(folder, { recursive: true, force: true }); }
+  });
+});

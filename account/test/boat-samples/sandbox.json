@@ -1,0 +1,13 @@
+{
+  "id": "bx_23456789",
+  "name": "sbx_example",
+  "state": "ready",
+  "type": "small",
+  "labels": { "kuvo-rental": "sbx_example" },
+  "environment": "base",
+  "noEnv": true,
+  "ttlSeconds": 7200,
+  "stopsAt": "2026-12-05T12:00:00.000Z",
+  "setupStatus": null,
+  "createdAt": "2026-12-05T10:00:00.000Z"
+}

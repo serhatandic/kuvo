@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, createPublicKey, diffieHellman, createHmac } from "node:crypto";
 import { it } from "node:test";
-import { boat, buy, call, clock, creem, DAY, deliver, MINUTE, mail, minuteJob, paid, setCapacity, signIn, useService } from "./http.ts";
+import { boat, buy, call, clock, creem, DAY, deliver, HOUR, MINUTE, mail, minuteJob, paid, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -76,8 +76,10 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   await minuteJob();
   assert.equal(machine.state, "archived");
   assert.equal((await read()).phase, "sleeping");
-  assert.equal((await call("POST", "/v1/rentals/wake-from-relay", { token, body: { setupId:"setup-test", computerKey } })).status, 401);
-  assert.equal((await call("POST", "/v1/rentals/wake-from-relay", { token:"test-wake-secret-0123456789abcdefgh", body: { setupId:"setup-test", computerKey } })).status, 202);
+  const relay = { "x-real-ip": "" }; // the relay comes over the private network, not through a proxy
+  assert.equal((await call("POST", "/v1/rentals/wake-from-relay", { token, body: { setupId:"setup-test", computerKey }, headers: relay })).status, 401);
+  assert.equal((await call("POST", "/v1/rentals/wake-from-relay", { token:"test-wake-secret-0123456789abcdefgh", body: { setupId:"setup-test", computerKey } })).status, 404, "a proxied wake is refused, whatever its key");
+  assert.equal((await call("POST", "/v1/rentals/wake-from-relay", { token:"test-wake-secret-0123456789abcdefgh", body: { setupId:"setup-test", computerKey }, headers: relay })).status, 202);
   await minuteJob();
   assert.equal(machine.state, "ready");
   assert.equal((await read()).phase, "starting");
@@ -174,7 +176,7 @@ it("provider start limits pause sales but do not delete paid machines", async ()
   const { sandboxId } = await buy(token, "starter");
   await call("POST", `/v1/rentals/${sandboxId}/bind`, { token, body: { setupId: "setup-limits" } });
   await minuteJob();
-  boat().limits.starts.day.used = 120;
+  boat().limits.starts.day.used = 180;
   await minuteJob();
   const answer = await call("GET", "/v1/availability");
   assert.ok(answer.json.plans.every((plan: any) => !plan.available));
@@ -254,4 +256,68 @@ it("demand arriving during a retention refresh prevents a second stop",async()=>
   await refresh;await minuteJob();
   assert.equal(machine.state,"ready");
   assert.equal(boat().calls.filter(c=>c.path.endsWith("/stop")).length,0);
+});
+
+it("a create boat refuses outright starts over with a fresh claim once the settings are right", async () => {
+  await setCapacity(2);
+  const token=await signIn("refused@example.com");
+  const {sandboxId}=await buy(token,"starter");
+  const path=`/v1/rentals/${sandboxId}`;
+  await call("POST",`${path}/bind`,{token,body:{setupId:"setup-refused"}});
+  boat().refuseCreate="snapshot_not_found"; // say, BOAT_TEMPLATE names nothing yet
+  await minuteJob();
+  assert.equal(boat().machines.size,0);
+  clock.advance(MINUTE);await minuteJob();
+  assert.equal(boat().machines.size,1,"the next try makes it");
+  const keys=boat().calls.filter(c=>c.method==="POST"&&c.path==="/sandboxes").map(c=>c.headers["idempotency-key"]);
+  assert.equal(keys.length,2);
+  assert.notEqual(keys[0],keys[1],"a fresh claim is a new create, not a changed body under the old key");
+});
+
+it("a machine that fails before joining is made again; a joined one is never replaced", async () => {
+  await setCapacity(2);
+  const token=await signIn("broken@example.com");
+  const {sandboxId}=await buy(token,"starter");
+  const path=`/v1/rentals/${sandboxId}`;
+  await call("POST",`${path}/bind`,{token,body:{setupId:"setup-broken"}});
+  await minuteJob();
+  const first=[...boat().machines.values()][0];
+  first.state="error";
+  await minuteJob();
+  assert.equal(boat().machines.has(first.id),false,"the broken machine is deleted");
+  await minuteJob();
+  assert.equal(boat().machines.size,1);
+  const second=[...boat().machines.values()][0];
+  assert.notEqual(second.id,first.id);
+  assert.notEqual(second.env.KUVO_RENTAL_CLAIM,first.env.KUVO_RENTAL_CLAIM);
+});
+
+it("a rental whose machine boat already deleted ends as deleted, in the export window too", async () => {
+  await setCapacity(2);
+  const token=await signIn("vanished@example.com");
+  const {sandboxId,subscriptionId}=await buy(token,"starter");
+  const path=`/v1/rentals/${sandboxId}`;
+  await call("POST",`${path}/bind`,{token,body:{setupId:"setup-vanished"}});
+  await minuteJob();
+  await deliver(creem().setStatus(subscriptionId,"canceled"));
+  await minuteJob();
+  assert.equal((await call("GET",path,{token})).json.phase,"export");
+  boat().machines.clear();
+  await minuteJob();
+  assert.equal((await call("GET",path,{token})).json.phase,"deleted");
+});
+
+it("a lost create that never shows up is given up an hour after its claim, so revoking finishes", async () => {
+  await setCapacity(2);
+  const token=await signIn("lost@example.com");
+  const {sandboxId,subscriptionId}=await buy(token,"starter");
+  const path=`/v1/rentals/${sandboxId}`;
+  await call("POST",`${path}/bind`,{token,body:{setupId:"setup-lost"}});
+  boat().loseCreate=true;boat().hideMachines=true;
+  await minuteJob();
+  boat().machines.clear();
+  await deliver(creem().refund(subscriptionId));await minuteJob();
+  assert.equal((await call("GET",path,{token})).json.phase,"deleting");
+  clock.advance(2*HOUR);await minuteJob();
+  assert.equal((await call("GET",path,{token})).json.phase,"deleted");
 });

@@ -28,11 +28,21 @@ import { authenticate, listSessions, revokeSession, type Signedin } from "./sess
 import { checkIdempotencyKey, normalizeEmail, pruneSignIn, startSignIn, verifySignIn } from "./signin.ts";
 import { endFlag, pruneSpikeData } from "./spikes.ts";
 import { joinWaitlist, leaveWaitlist } from "./waitlist.ts";
+import { createGrant, grantedPlans, listGrants, renewGrants, revokeGrant } from "./grants.ts";
 
 type Body = Record<string, unknown>;
 
 /** The one route the website's pages call from the browser (the waitlist form). */
 const WEBSITE_PATH = "/v1/waitlist";
+
+/**
+ * All a rented computer may ask of the service, through the broker host: its own claim and
+ * heartbeat. Anything else asked on that host is not found, whatever key comes with it.
+ */
+const BROKER_ROUTE = /^\/v1\/rentals\/sbx_[A-Za-z0-9_]{1,76}\/(claim|heartbeat)$/;
+
+/** Headers a proxy in front sets: a request that has one didn't come over the private network. */
+const PROXIED = ["x-real-ip", "x-forwarded-for", "cf-connecting-ip", "forwarded"];
 
 class Ctx {
   readonly deps: Deps;
@@ -189,8 +199,15 @@ export function createService(deps: Deps): Service {
     }
   });
 
-  // Public.
-  route("GET", "/v1/availability", () => json(availability(deps)));
+  // Public. Signed in (the box sends its session when it has one), an admin's grant shows its
+  // plans on sale to that account; a session that doesn't check out just sees what anyone sees.
+  route("GET", "/v1/availability", (c) => {
+    let granted = new Set<PlanId>();
+    if (c.header("authorization")) {
+      try { granted = grantedPlans(deps, c.signedIn()); } catch (error) { if (!(error instanceof ApiError)) throw error; }
+    }
+    return json(availability(deps, granted));
+  });
 
   route("POST", "/v1/signin/start", async (c) => {
     const input = await c.body();
@@ -324,10 +341,20 @@ export function createService(deps: Deps): Service {
   route("GET", "/v1/rentals/:id", c => json(requireRentals().view(c.signedIn(), c.param("id"))));
   route("POST", "/v1/rentals/:id/bind", async c => json(requireRentals().bind(c.signedIn(), c.param("id"), await c.body())));
   route("POST", "/v1/rentals/:id/joined", async c => json(requireRentals().confirm(c.signedIn(), c.param("id"), await c.body())));
-  route("POST", "/v1/rentals/wake-from-relay", async c => json(requireRentals().wakeFromRelay(c.header("authorization"), await c.body()), 202));
+  // Only the relay, over the private custody network: never anything that came through a proxy.
+  route("POST", "/v1/rentals/wake-from-relay", async c => {
+    if (c.url.pathname !== "/v1/rentals/wake-from-relay" || PROXIED.some((name) => c.header(name) !== null)) throw new ApiError("not_found");
+    return json(requireRentals().wakeFromRelay(c.header("authorization"), await c.body()), 202);
+  });
   route("POST", "/v1/rentals/:id/wake", async c => json(await requireRentals().wake(c.signedIn(), c.param("id")), 202));
-  route("POST", "/v1/rentals/:id/claim", async c => json(requireRentals().register(c.param("id"), await c.body())));
-  route("POST", "/v1/rentals/:id/heartbeat", async c => json(requireRentals().heartbeat(c.param("id"), await c.body())));
+  // A rented computer's own two routes: exactly these paths, and with a real boat only on the
+  // broker's host (the account API's name never answers them).
+  const guestRoute = (c: Ctx) => {
+    const host = c.header("host")?.toLowerCase().replace(/:\d+$/, "").replace(/\.$/, "");
+    if (!BROKER_ROUTE.test(c.url.pathname) || (deps.config.boat?.live && host !== deps.config.boat.brokerUrl.hostname)) throw new ApiError("not_found");
+  };
+  route("POST", "/v1/rentals/:id/claim", async c => { guestRoute(c); return json(requireRentals().register(c.param("id"), await c.body())); });
+  route("POST", "/v1/rentals/:id/heartbeat", async c => { guestRoute(c); return json(requireRentals().heartbeat(c.param("id"), await c.body())); });
 
   // Admin: the admin key; nginx lets only Cloudflare in, and Cloudflare Access can stand in front of /v1/admin.
   admin("GET", "/overview", () => json(overview(deps)));
@@ -347,6 +374,23 @@ export function createService(deps: Deps): Service {
   admin("POST", "/pauses/:id/end", async (c) => {
     await endPause(deps, c.param("id"));
     return json(overview(deps));
+  });
+
+  // Sandboxes with no payment, for the owner's own account: {email, plan, count?, note?}.
+  admin("POST", "/grants", async (c) => {
+    const input = await c.body();
+    const count = input.count === undefined ? 1 : input.count;
+    if (typeof count !== "number") invalid();
+    return json(createGrant(deps, email(input.email), plan(input.plan), count, optionalText(input.note, 200)), 201);
+  });
+
+  admin("GET", "/grants", () => json({ grants: listGrants(deps) }));
+
+  // `{erase: true}` deletes its machines now instead of after the 14-day export window.
+  admin("POST", "/grants/:id/revoke", async (c) => {
+    const input = c.header("content-type") ? await c.body() : {};
+    if (input.erase !== undefined && typeof input.erase !== "boolean") invalid();
+    return json(await revokeGrant(deps, c.param("id"), input.erase === true));
   });
 
   admin("POST", "/flags/:id/end", (c) => {
@@ -389,9 +433,15 @@ export function createService(deps: Deps): Service {
     }
   }
 
+  // The broker's host, as nginx passes it on (Host: sandbox-broker.kuvo.run).
+  const brokerHost = deps.config.boat?.brokerUrl.hostname.toLowerCase() ?? null;
+
   return {
     async handle(request, clientIp) {
       const url = new URL(request.url);
+      const host = request.headers.get("host")?.toLowerCase().replace(/:\d+$/, "").replace(/\.$/, "");
+      if (brokerHost !== null && host === brokerHost &&
+          !(request.method === "POST" && BROKER_ROUTE.test(url.pathname))) return json({ error: "not_found" }, 404);
       if (url.pathname !== WEBSITE_PATH) return answer(request, url, clientIp);
       // The website's form posts here from kuvo.run (CORS): its origins, and only this route.
       const origin = request.headers.get("origin");
@@ -418,6 +468,7 @@ export function createService(deps: Deps): Service {
     async everyMinute() {
       analytics?.prune();
       await expireHolds(deps);
+      renewGrants(deps);
       await reconcileSubscriptions(deps);
       await rentals?.tick();
       await checkBoatAlarms(deps);

@@ -77,13 +77,14 @@ const BUYER_REFUSAL = `
 
 /**
  * Why a hold would be refused right now, or NULL when it may be taken. ?1 now, ?2 the account,
- * ?3 the plan's units, ?4 an hour ago, ?5 the buyer's IP hash. The insert and the explanation both run exactly this.
+ * ?3 the plan's units, ?4 an hour ago, ?5 the buyer's IP hash, ?6 the admin's grant it uses (or
+ * NULL): a grant skips only the pause. The insert and the explanation both run exactly this.
  */
 const HOLD_VERDICT = `
   WITH verdict AS (
     SELECT CASE
       ${BUYER_REFUSAL}
-      WHEN ${PAUSED} THEN 'sales_paused'
+      WHEN ?6 IS NULL AND ${PAUSED} THEN 'sales_paused'
       WHEN (SELECT COUNT(*) FROM holds WHERE account_id = ?2 AND ${openHold("?1")}) >= ${HOLD_RULES.openPerAccount}
         THEN 'hold_open'
       WHEN (SELECT COUNT(*) FROM sandboxes WHERE account_id = ?2 AND state = 'live') >= ${HOLD_RULES.sandboxesPerAccount}
@@ -94,17 +95,17 @@ const HOLD_VERDICT = `
     END AS refusal
   )`;
 
-export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ipHash: string, rentalSetup: string | null = null): HoldView {
+export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ipHash: string, rentalSetup: string | null = null, grantId: string | null = null): HoldView {
   const { units } = PLANS[plan];
   const now = deps.clock.now();
-  const verdictParams = [now, who.accountId, units, now - HOUR, ipHash] as const;
+  const verdictParams = [now, who.accountId, units, now - HOUR, ipHash, grantId] as const;
   // Deciding and inserting are one statement; its explanation runs in the same transaction, so it
   // sees the state the refusal saw.
   return deps.db.transaction(() => {
     const hold = deps.db.get<{ id: string; expires_at: number }>(
       `${HOLD_VERDICT}
-       INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at, rental_setup)
-       SELECT ?6, ?2, ?7, ?8, ?3, ?1, ?9, ?10 FROM verdict WHERE refusal IS NULL
+       INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at, rental_setup, grant_id)
+       SELECT ?7, ?2, ?8, ?9, ?3, ?1, ?10, ?11, ?6 FROM verdict WHERE refusal IS NULL
        RETURNING id, expires_at`,
       ...verdictParams,
       randomId("hld"),
@@ -229,11 +230,16 @@ export interface Availability {
   licence: { name: string; currency: "USD"; monthlyCents: number; yearlyCents: number; launchPrice: boolean };
 }
 
-/** What the app and the website show: prices, and which plans fit now. No unit counts leave the service. */
-export function availability(deps: Deps): Availability {
+/**
+ * What the app and the website show: prices, and which plans fit now. No unit counts leave the
+ * service. A signed-in account with an admin's grant sees its granted plans on sale, even while
+ * sales are paused for everyone else (the grant skips the pause, not capacity).
+ */
+export function availability(deps: Deps, granted: ReadonlySet<PlanId> = new Set()): Availability {
   const state = salesState(deps);
+  const fits = (id: PlanId) => planFits(state, id) || (granted.has(id) && PLANS[id].units <= state.freeUnits);
   return {
-    sales: state.paused ? "paused" : "open",
+    sales: state.paused && !PLAN_IDS.some((id) => granted.has(id) && fits(id)) ? "paused" : "open",
     plans: PLAN_IDS.map((id) => {
       const plan = PLANS[id];
       return {
@@ -243,7 +249,7 @@ export function availability(deps: Deps): Availability {
         currency: "USD",
         monthlyCents: plan.cents.monthly,
         yearlyCents: plan.cents.yearly,
-        available: planFits(state, id),
+        available: fits(id),
         includesLicence: plan.includesLicence,
         launchPrice: plan.launchPrice,
       };
