@@ -5,13 +5,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
-import { boxBinary, request, until, write } from "./adapter.mjs";
+import { request, until, write } from "./adapter.mjs";
 import { headers, result, scriptedClaude, streams, texts } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
 import { scriptedCursor } from "./cursor.mjs";
 
-const skip = boxBinary().typescript && "Edit in place (queue.edit) came after the TypeScript box was frozen.";
 const target = "ses_editTarget";
 const FIRST = "As first written";
 const EDITED = "As edited in place";
@@ -59,7 +58,7 @@ async function editsInPlace(fixture, { heard, end }) {
 
 const acpWords = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
 for (const [name, provider] of Object.entries(providers)) {
-  test(`${name}: a queued message edited in its place goes once, as edited`, { skip, timeout: 90000 }, async t => {
+  test(`${name}: a queued message edited in its place goes once, as edited`, { timeout: 90000 }, async t => {
     const acp = await scriptedAcp({ names: [name], grok: name === "grok", agy: name === "agy" });
     t.after(() => acp.close());
     seed(acp, (id, options) => acp.seed(id, provider, options));
@@ -73,7 +72,7 @@ for (const [name, provider] of Object.entries(providers)) {
   });
 }
 
-test("Claude Code: a queued message edited in its place goes once, as edited", { skip, timeout: 90000 }, async t => {
+test("Claude Code: a queued message edited in its place goes once, as edited", { timeout: 90000 }, async t => {
   const claude = await scriptedClaude();
   t.after(() => claude.close());
   seed(claude, (id, options) => claude.seed(id, { ...options, model: "default" }));
@@ -86,7 +85,7 @@ test("Claude Code: a queued message edited in its place goes once, as edited", {
   await editsInPlace(claude, { heard, end: () => claude.go("end") });
 });
 
-test("Codex: a queued message edited in its place goes once, as edited", { skip, timeout: 90000 }, async t => {
+test("Codex: a queued message edited in its place goes once, as edited", { timeout: 90000 }, async t => {
   const codex = await scriptedCodex();
   t.after(() => codex.close());
   seed(codex, (id, options) => codex.seed(id, options));
@@ -99,7 +98,7 @@ test("Codex: a queued message edited in its place goes once, as edited", { skip,
   await editsInPlace(codex, { heard, end: () => codex.go("end") });
 });
 
-test("Cursor: a queued message edited in its place goes once, as edited", { skip, timeout: 90000 }, async t => {
+test("Cursor: a queued message edited in its place goes once, as edited", { timeout: 90000 }, async t => {
   const cur = await scriptedCursor({ signedIn: true });
   t.after(() => cur.close());
   seed(cur, (id, options) => cur.seed(id, options));

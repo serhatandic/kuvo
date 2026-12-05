@@ -7,11 +7,10 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { bench } from "./bench.mjs";
-import { boxBinary, request, write } from "./adapter.mjs";
+import { request, write } from "./adapter.mjs";
 
 const fixtures = fileURLToPath(new URL("./fixtures/bot-import/", import.meta.url));
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
-const reference = boxBinary().typescript;
 const secret = "fixture-only-secret-92";
 function options(preview, decision = "import", allow = true) {
   return { token: preview.token, bots: preview.bots.map(bot => ({
@@ -47,7 +46,7 @@ const sources = [
   ["open-bot", "openbot-transfer.zip", "transfer.zip"], ["grok-bot", "grok-bot.zip", "grok.zip"],
 ];
 for (const [source, fixture, file] of sources) {
-  test(`Import ${source}: preview, persona, memory, skills, wake-ups, off integrations and no credentials`, { skip: reference, timeout: 90000 }, async t => {
+  test(`Import ${source}: preview, persona, memory, skills, wake-ups, off integrations and no credentials`, { timeout: 90000 }, async t => {
     const { home, account, ask } = await lab(t);
     const selected = path.join(account, file);
     fs.cpSync(path.join(fixtures, fixture), selected, { recursive: true });
@@ -105,7 +104,7 @@ for (const [source, fixture, file] of sources) {
     assert.equal((await ask("POST", "apply", options(last, "leave"))).bots[0].state, "left");
   });
 }
-test("Import a local OpenBot database without changing it or copying chat history", { skip: reference, timeout: 90000 }, async t => {
+test("Import a local OpenBot database without changing it or copying chat history", { timeout: 90000 }, async t => {
   const { home, account, ask } = await lab(t);
   const selected = path.join(account, "OpenBot");
   fs.mkdirSync(selected);
@@ -144,7 +143,7 @@ test("Import a local OpenBot database without changing it or copying chat histor
   assert.ok(preview.bots[0].items.some(i=>i.kind==="secret"&&i.name==="GARDEN_TOKEN"));
   noSecret(home);
 });
-test("A failed bot is rolled back and the next profile still imports", { skip: reference, timeout: 90000 }, async t => {
+test("A failed bot is rolled back and the next profile still imports", { timeout: 90000 }, async t => {
   const { home, account, ask } = await lab(t);
   const root = path.join(account,".hermes");
   fs.cpSync(path.join(fixtures,"hermes"),root,{recursive:true});
@@ -160,7 +159,7 @@ test("A failed bot is rolled back and the next profile still imports", { skip: r
   assert.deepEqual(JSON.parse(fs.existsSync(path.join(home,"box","kuvo-settings-v1.json"))?fs.readFileSync(path.join(home,"box","kuvo-settings-v1.json"),"utf8"):"{}").mcp?.servers??{},{});
 });
 
-test("A preview is read-only, single-use, and unapproved script files stay behind", { skip: reference, timeout: 90000 }, async t => {
+test("A preview is read-only, single-use, and unapproved script files stay behind", { timeout: 90000 }, async t => {
   const { home, account, ask, raw, config } = await lab(t);
   const root = path.join(account,".hermes");
   fs.cpSync(path.join(fixtures,"hermes"),root,{recursive:true});
@@ -193,7 +192,7 @@ test("A preview is read-only, single-use, and unapproved script files stay behin
   assert.deepEqual((await config("GET")).json.mcp.servers[server].command,["notes-mcp","--chosen-by-user"]);
 });
 
-test("An invalid archive and unrelated folder are refused before a preview", { skip: reference, timeout: 90000 }, async t => {
+test("An invalid archive and unrelated folder are refused before a preview", { timeout: 90000 }, async t => {
   const { home, account, raw } = await lab(t);
   const bad = path.join(account,"invalid.zip");
   fs.copyFileSync(path.join(fixtures,"invalid-path.zip"),bad);
@@ -209,7 +208,7 @@ test("An invalid archive and unrelated folder are refused before a preview", { s
   assert.ok(!fs.existsSync(path.join(home,"bots")) || fs.readdirSync(path.join(home,"bots")).every(n=>!n.startsWith("bot_")));
 });
 
-test("A remote integration brings only its public origin and its key names, turned off", { skip: reference, timeout: 90000 }, async t => {
+test("A remote integration brings only its public origin and its key names, turned off", { timeout: 90000 }, async t => {
   const { home, account, ask } = await lab(t);
   const root=path.join(account,".openclaw");
   write(path.join(root,"openclaw.json"),JSON.stringify({mcpServers:{
@@ -228,7 +227,7 @@ test("A remote integration brings only its public origin and its key names, turn
   noSecret(home);
 });
 
-test("Starting Kuvo clears abandoned import integrations but keeps ones the person has changed", { skip: reference, timeout: 90000 }, async t => {
+test("Starting Kuvo clears abandoned import integrations but keeps ones the person has changed", { timeout: 90000 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const lab = await computer("Interrupted import");
   const { home }=lab;

@@ -4,13 +4,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
-import { boxBinary, request, until, write } from "./adapter.mjs";
+import { request, until, write } from "./adapter.mjs";
 import { headers, result, scriptedClaude, streams, texts } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
 import { scriptedCursor } from "./cursor.mjs";
 
-const skip = boxBinary().typescript && "The new delivery semantics deliberately differ from the reference.";
 const lead = "ses_steerLead";
 const target = "ses_steerTarget";
 const sendLetter = (fixture, text, delivery) => request(fixture.listener, "POST", "kuvo/agent-tools",
@@ -34,7 +33,7 @@ for (const [name, provider] of Object.entries(providers)) {
     return acp;
   }
   const heard = (acp, text) => acp.sent("session/prompt").filter(message => JSON.stringify(message.params.prompt).includes(text));
-  test(`${name}: Send Now waits for a natural prompt end when native steering is unavailable`, { skip, timeout: 90000 }, async t => {
+  test(`${name}: Send Now waits for a natural prompt end when native steering is unavailable`, { timeout: 90000 }, async t => {
     const acp = await fixture(t);
     acp.script("First task", [acpWords("Working first"), { until: "first-done" }, acpWords("First finished")]);
     acp.script("Now letter", [acpWords("Heard the letter")]);
@@ -58,7 +57,7 @@ for (const [name, provider] of Object.entries(providers)) {
     assert.equal(acp.sent("session/cancel").length, 0);
     await acp.idles(target, 3);
   });
-  test(`${name}: a next-step message waits through tool completion and the rest of the prompt`, { skip, timeout: 90000 }, async t => {
+  test(`${name}: a next-step message waits through tool completion and the rest of the prompt`, { timeout: 90000 }, async t => {
     const acp = await fixture(t);
     acp.script("Second task", [
       acpWords("Working second"),
@@ -87,7 +86,7 @@ for (const [name, provider] of Object.entries(providers)) {
     const rows = await acp.idles(target, 2);
     assert.ok(texts(rows).join("").includes("Task completed."));
   });
-  test(`${name}: a letter explicitly queued for after the turn doesn't cancel it at a tool boundary`, { skip, timeout: 90000 }, async t => {
+  test(`${name}: a letter explicitly queued for after the turn doesn't cancel it at a tool boundary`, { timeout: 90000 }, async t => {
     const acp = await fixture(t);
     acp.script("First task", [
       acpWords("Working"),
@@ -113,7 +112,7 @@ for (const [name, provider] of Object.entries(providers)) {
   });
 }
 
-test("Claude Code: letters and messages for the next step reach the same running turn", { skip, timeout: 90000 }, async t => {
+test("Claude Code: letters and messages for the next step reach the same running turn", { timeout: 90000 }, async t => {
   const claude = await scriptedClaude();
   t.after(() => claude.close());
   seed(claude, (id, options) => claude.seed(id, { ...options, model: "default" }));
@@ -143,7 +142,7 @@ test("Claude Code: letters and messages for the next step reach the same running
   await claude.idles(target);
 });
 
-test("Codex: letters and messages for the next step reach the same running turn", { skip, timeout: 90000 }, async t => {
+test("Codex: letters and messages for the next step reach the same running turn", { timeout: 90000 }, async t => {
   const codex = await scriptedCodex();
   t.after(() => codex.close());
   seed(codex, (id, options) => codex.seed(id, options));
@@ -171,7 +170,7 @@ test("Codex: letters and messages for the next step reach the same running turn"
   await codex.idles(target);
 });
 
-test("Codex: a confirmed native refusal waits without stopping the running turn", { skip, timeout: 90000 }, async t => {
+test("Codex: a confirmed native refusal waits without stopping the running turn", { timeout: 90000 }, async t => {
   const codex = await scriptedCodex();
   t.after(() => codex.close());
   seed(codex, (id, options) => codex.seed(id, options));
@@ -198,7 +197,7 @@ test("Codex: a confirmed native refusal waits without stopping the running turn"
   await codex.idles(target, 2);
 });
 
-test("Antigravity: completing a hidden tool does not interrupt the prompt", { skip, timeout: 90000 }, async t => {
+test("Antigravity: completing a hidden tool does not interrupt the prompt", { timeout: 90000 }, async t => {
   const acp = await scriptedAcp({ names: ["agy"], agy: true, grok: false });
   t.after(() => acp.close());
   seed(acp, (id, options) => acp.seed(id, providers.agy, options));
@@ -226,7 +225,7 @@ test("Antigravity: completing a hidden tool does not interrupt the prompt", { sk
   await acp.idles(target, 2);
 });
 
-test("Antigravity: closing a failed turn isn't a next-step boundary", { skip, timeout: 90000 }, async t => {
+test("Antigravity: closing a failed turn isn't a next-step boundary", { timeout: 90000 }, async t => {
   const acp = await scriptedAcp({ names: ["agy"], agy: true, grok: false });
   t.after(() => acp.close());
   seed(acp, (id, options) => acp.seed(id, providers.agy, options));
@@ -253,7 +252,7 @@ test("Antigravity: closing a failed turn isn't a next-step boundary", { skip, ti
   assert.equal(acp.sent("session/cancel").length, 0);
 });
 
-test("Cursor: messages for Send Now, next-step and after-turn do not cut off a running tool or turn", { skip, timeout: 90000 }, async (t) => {
+test("Cursor: messages for Send Now, next-step and after-turn do not cut off a running tool or turn", { timeout: 90000 }, async (t) => {
   const cur = await scriptedCursor({ signedIn: true });
   t.after(() => cur.close());
   seed(cur, (id, options) => cur.seed(id, options));

@@ -1,17 +1,16 @@
 // A coding-agent conversation as the app reads and changes it outside its turns: which have a run
 // under way (`kuvo/agents/api/session/active`), one with its context and where it's summarized
-// (`kuvo/agents/api/session/:id`), and its model (`POST …/:id/model`). Real: each box and its
+// (`kuvo/agents/api/session/:id`), and its model (`POST …/:id/model`). Real: the box and its
 // sessions. Stand-in: Codex.
 import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, openLine, readJSON, request, until, write } from "./adapter.mjs";
+import { openLine, readJSON, request, until, write } from "./adapter.mjs";
 import { askFirst, scriptedClaude, streams, result, texts } from "./claude.mjs";
 import { agentsOn, providers, scriptedAcp } from "./acp.mjs";
 import { provider, scriptedCodex } from "./codex.mjs";
 
 const headers = { "x-kuvo-from": "app" };
-const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 
 async function withCodex(prepare, check) {
   const codex = await scriptedCodex();
@@ -27,7 +26,7 @@ async function withCodex(prepare, check) {
   }
 }
 
-test("which conversations have a run under way: one while its turn runs, not once it's over", { skip, timeout: 60000 }, () =>
+test("which conversations have a run under way: one while its turn runs, not once it's over", { timeout: 60000 }, () =>
   withCodex((codex) => {
     codex.script("keep working", [{ until: "turn-go" }, ["item/completed", { item: { type: "agentMessage", id: "a1", text: "Done." } }]]);
     codex.seed("ses_active");
@@ -50,7 +49,7 @@ test("which conversations have a run under way: one while its turn runs, not onc
     }, "Its run was still said to be under way.");
   }));
 
-test("a conversation as clients read it: itself, where it's summarized, and as saved with context=0; one that isn't here is refused", { skip, timeout: 60000 }, () =>
+test("a conversation as clients read it: itself, where it's summarized, and as saved with context=0; one that isn't here is refused", { timeout: 60000 }, () =>
   withCodex((codex) => codex.seed("ses_read"), async (codex, ask) => {
     const read = await ask("GET", "kuvo/agents/api/session/ses_read");
     assert.equal(read.status, 200, read.text);
@@ -65,7 +64,7 @@ test("a conversation as clients read it: itself, where it's summarized, and as s
     assert.equal(typeof missing.json.message, "string");
   }));
 
-test("a conversation's model: from its next turn, said once in its conversation, the same one changes nothing, and what isn't a model is refused", { skip, timeout: 60000 }, () =>
+test("a conversation's model: from its next turn, said once in its conversation, the same one changes nothing, and what isn't a model is refused", { timeout: 60000 }, () =>
   withCodex((codex) => codex.seed("ses_model"), async (codex, ask) => {
     const route = "kuvo/agents/api/session/ses_model/model";
     const picked = { providerID: provider, id: "gpt-other", variant: "high" };
@@ -87,7 +86,7 @@ test("a conversation's model: from its next turn, said once in its conversation,
     assert.equal(missing.status, 404, missing.text);
   }));
 
-test("a conversation on its agent's own model: the box says its model, name and level, and a new pick once it's made", { skip, timeout: 60000 }, () =>
+test("a conversation on its agent's own model: the box says its model, name and level, and a new pick once it's made", { timeout: 60000 }, () =>
   withCodex((codex) => codex.seed("ses_own"), async (codex, ask) => {
     const said = async (wanted) => until(async () => {
       const answer = await ask("GET", "kuvo/sessions/models?sessions=ses_own");
@@ -95,13 +94,13 @@ test("a conversation on its agent's own model: the box says its model, name and 
       const state = answer.json.sessions.ses_own;
       return state?.model?.variant === wanted && state;
     }, () => `Its model was never said (wanted level ${wanted}).`, 20000, 200);
-    assert.deepEqual(await said(undefined), { model: { providerID: provider, id: "gpt-test" }, name: "GPT Test", runs: true, ...(!boxBinary().typescript && { effectiveEffort: "default", provider: "codex" }) });
+    assert.deepEqual(await said(undefined), { model: { providerID: provider, id: "gpt-test" }, name: "GPT Test", runs: true, effectiveEffort: "default", provider: "codex" });
     const picked = { providerID: provider, id: "gpt-test", variant: "high" };
     assert.equal((await ask("POST", "kuvo/agents/api/session/ses_own/model", { model: picked })).status, 200);
-    assert.deepEqual(await said("high"), { model: picked, name: "GPT Test", runs: true, ...(!boxBinary().typescript && { provider: "codex" }) });
+    assert.deepEqual(await said("high"), { model: picked, name: "GPT Test", runs: true, provider: "codex" });
   }));
 
-test("a saved retired model choice opens on an ordinary model and can send again", { skip: boxBinary().typescript, timeout: 60000 }, () =>
+test("a saved retired model choice opens on an ordinary model and can send again", { timeout: 60000 }, () =>
   withCodex((codex) => {
     codex.seed("ses_old_list");
     const file = path.join(codex.home, "agents/sessions/ses_old_list/session.json");
@@ -123,7 +122,7 @@ test("a saved retired model choice opens on an ordinary model and can send again
     assert.deepEqual(readJSON(path.join(codex.home, "agents/sessions/ses_old_list/session.json")).model, read.json.data.model);
   }));
 
-test("a coding agent's subagent runs on what its agent gives it: the model it ran on, else the one asked for, else its own, with none to choose", { skip, timeout: 60000 }, () =>
+test("a coding agent's subagent runs on what its agent gives it: the model it ran on, else the one asked for, else its own, with none to choose", { timeout: 60000 }, () =>
   withCodex((codex) => {
     codex.seed("ses_parent");
     const child = (id, kuvo) => {
@@ -141,13 +140,13 @@ test("a coding agent's subagent runs on what its agent gives it: the model it ra
       return answer.json.sessions.ses_plain && answer.json.sessions;
     }, "The subagents' models were never said.", 20000, 200);
     assert.deepEqual(answer, {
-      ses_ran: { model: { providerID: provider, id: "claude-haiku-5-5" }, name: "Haiku 5.5", runs: true, fixed: true, ...(!boxBinary().typescript && { provider: "claude" }) },
-      ses_asked: { model: { providerID: provider, id: "claude-sonnet-5-5" }, name: "Sonnet 5.5 (requested)", runs: true, fixed: true, ...(!boxBinary().typescript && { provider: "claude" }) },
-      ses_plain: { model: { providerID: provider, id: "gpt-test" }, name: "GPT Test", runs: true, fixed: true, ...(!boxBinary().typescript && { provider: "codex" }) },
+      ses_ran: { model: { providerID: provider, id: "claude-haiku-5-5" }, name: "Haiku 5.5", runs: true, fixed: true, provider: "claude" },
+      ses_asked: { model: { providerID: provider, id: "claude-sonnet-5-5" }, name: "Sonnet 5.5 (requested)", runs: true, fixed: true, provider: "claude" },
+      ses_plain: { model: { providerID: provider, id: "gpt-test" }, name: "GPT Test", runs: true, fixed: true, provider: "codex" },
     });
   }));
 
-test("a coding agent's subagent runs with the approval of the conversation that started it: said as that one's, and changed there", { skip, timeout: 60000 }, () =>
+test("a coding agent's subagent runs with the approval of the conversation that started it: said as that one's, and changed there", { timeout: 60000 }, () =>
   withCodex((codex) => {
     codex.seed("ses_lead");
     codex.seed("ses_helper");
@@ -167,7 +166,7 @@ test("a coding agent's subagent runs with the approval of the conversation that 
     assert.equal((await ask("GET", "kuvo/sessions/ses_lead/approval")).json.approval, "acceptEdits");
   }));
 
-test("the box's notes in a conversation come with their cards: a lead's sessions' news, one a session, and a wake-up's summary and note", { skip, timeout: 60000 }, () =>
+test("the box's notes in a conversation come with their cards: a lead's sessions' news, one a session, and a wake-up's summary and note", { timeout: 60000 }, () =>
   withCodex((codex) => {
     codex.seed("ses_cards");
     const news = "[Session finished] \"Parser\" in app (address ses_one), after 3 min:\nAll done.\n(Still serving: localhost:3000)\n\n" +
@@ -193,7 +192,7 @@ test("the box's notes in a conversation come with their cards: a lead's sessions
     assert.equal(kuvo.msg_plain?.news, undefined);
   }));
 
-test("archiving a bot's work session, and bringing it back, changes the bot's work for its clients", { skip, timeout: 60000 }, () =>
+test("archiving a bot's work session, and bringing it back, changes the bot's work for its clients", { timeout: 60000 }, () =>
   withCodex((codex) => {
     codex.seed("ses_botWork", { metadata: { kuvo: { by: { bot: "bot_scout", name: "Scout" } } } });
   }, async (codex, ask) => {
@@ -220,7 +219,7 @@ test("archiving a bot's work session, and bringing it back, changes the bot's wo
     }
   }));
 
-test("an account added, renamed or removed is told on the agents' feed, for every client to read its accounts and models again", { skip, timeout: 60000 }, () =>
+test("an account added, renamed or removed is told on the agents' feed, for every client to read its accounts and models again", { timeout: 60000 }, () =>
   withCodex(() => {}, async (codex, ask) => {
     const watch = Buffer.from(JSON.stringify({ agents: "kuvo/agents/api/event" })).toString("base64url");
     const line = await openLine(codex.listener, "?watch=" + watch, "kuvo/line", {}, 50000);
@@ -252,7 +251,7 @@ test("an account added, renamed or removed is told on the agents' feed, for ever
     }
   }));
 
-test("a conversation's changes reach a client following the agents' feed on the line: its model, its mode, and an approval asked and answered", { skip, timeout: 60000 }, () =>
+test("a conversation's changes reach a client following the agents' feed on the line: its model, its mode, and an approval asked and answered", { timeout: 60000 }, () =>
   withCodex((codex) => {
     codex.seed("ses_told", { permissions: askFirst });
     codex.script("ask first", [{ ask: ["item/commandExecution/requestApproval", { itemId: "c1", command: "make" }] }]);
@@ -295,7 +294,7 @@ test("a conversation's changes reach a client following the agents' feed on the 
     }
   }));
 
-test("a new agent is told what came before, but its next message is just the user's words", { skip, timeout: 60000 }, () =>
+test("a new agent is told what came before, but its next message is just the user's words", { timeout: 60000 }, () =>
   withCodex((codex) => {
     codex.seed("ses_carried");
     write(path.join(codex.home, "agents/sessions/ses_carried/messages.json"), JSON.stringify([
@@ -325,7 +324,7 @@ test("a new agent is told what came before, but its next message is just the use
     assert.equal(next, "And its output?");
   }));
 
-test("a missing native conversation starts over with its transcript, not just the next question", { skip, timeout: 60000 }, () =>
+test("a missing native conversation starts over with its transcript, not just the next question", { timeout: 60000 }, () =>
   withCodex((codex) => {
     const native = "0199a000-0000-7000-8000-000000000001";
     codex.seed("ses_missing_native", { state: { codexThread: native } });
@@ -351,7 +350,7 @@ test("a missing native conversation starts over with its transcript, not just th
     assert.equal(codex.sent("thread/start").length, 1);
   }));
 
-test("returning to an earlier agent tells it only what happened since its last turn", { skip, timeout: 60000 }, () =>
+test("returning to an earlier agent tells it only what happened since its last turn", { timeout: 60000 }, () =>
   withCodex((codex) => {
     const native = "0199a000-0000-7000-8000-000000000003";
     codex.seed("ses_back");
@@ -397,7 +396,7 @@ for (const [name, make, seed, prompts] of [
       line.params.prompt.filter((part) => part.type === "text").map((part) => part.text).join("\n")),
   ]),
 ]) {
-  test(`${name} receives the previous agent's history once`, { skip, timeout: 60000 }, async () => {
+  test(`${name} receives the previous agent's history once`, { timeout: 60000 }, async () => {
     const agent = await make();
     const id = "ses_carried";
     try {
@@ -431,7 +430,7 @@ for (const [name, make, seed, prompts] of [
   });
 }
 
-test("a legacy transcript supplies its last conversation activity, not a later model choice", { skip, timeout: 60000 }, () =>
+test("a legacy transcript supplies its last conversation activity, not a later model choice", { timeout: 60000 }, () =>
   withCodex(codex => {
     codex.seed("ses_legacy_activity");
     write(path.join(codex.home, "agents/sessions/ses_legacy_activity/messages.json"), JSON.stringify([
@@ -446,7 +445,7 @@ test("a legacy transcript supplies its last conversation activity, not a later m
     assert.equal(response.json.data.time.activity, 5);
   }));
 
-test("Branch from a user message copies only earlier rows and gives the copy its own model conversation", {skip,timeout:60000},async()=>{
+test("Branch from a user message copies only earlier rows and gives the copy its own model conversation", {timeout:60000},async()=>{
   const codex=await scriptedCodex(), id="ses_branchSource";
   try{
     codex.seed(id,{metadata:{"kuvo.pinned":true,"kuvo.archived":true,kuvo:{startedBy:"ses_earlier",beside:"ses_old",chat:codex.home,kept:"yes"}}});
@@ -468,7 +467,7 @@ test("Branch from a user message copies only earlier rows and gives the copy its
   }finally{await codex.close();}
 });
 
-test("A model switch leaves its synthetic carry-on note for the next turn, not the old agent", {skip,timeout:120000}, async()=>{
+test("A model switch leaves its synthetic carry-on note for the next turn, not the old agent", {timeout:120000}, async()=>{
   const codex=await scriptedCodex();const grok=agentsOn(codex.home,codex.env);Object.assign(codex.env,grok.env);
   const session="ses_midSwitch";const route=(suffix,body)=>request(codex.listener,"POST",codex.route(session)+suffix,body,headers,45000);
   try{
@@ -495,7 +494,7 @@ test("A model switch leaves its synthetic carry-on note for the next turn, not t
 });
 
 
-test("an earlier maker can carry on by itself without claiming messages it never saw",{skip,timeout:120000},async()=>{
+test("an earlier maker can carry on by itself without claiming messages it never saw",{timeout:120000},async()=>{
  const codex=await scriptedCodex();const grok=agentsOn(codex.home,codex.env);Object.assign(codex.env,grok.env);const id="ses_ownMissedHistory";
  try{
   grok.seed(id);const words=text=>({update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}});
@@ -511,7 +510,7 @@ test("an earlier maker can carry on by itself without claiming messages it never
 });
 
 
-test("a maker you stopped is not told its own stopped turn as missed history",{skip,timeout:90000},async()=>{
+test("a maker you stopped is not told its own stopped turn as missed history",{timeout:90000},async()=>{
  const codex=await scriptedCodex();const id="ses_carryOwnStop";
  try{
   codex.seed(id);codex.script("Wait here",[["item/completed",{item:{type:"agentMessage",id:"partial",text:"I began."}}],{until:"continue-after-stop"}]);
@@ -523,7 +522,7 @@ test("a maker you stopped is not told its own stopped turn as missed history",{s
 });
 
 
-test("Claude Code is told a steered message it never got to on the next turn",{skip,timeout:90000},async()=>{
+test("Claude Code is told a steered message it never got to on the next turn",{timeout:90000},async()=>{
  const claude=await scriptedClaude();const id="ses_carryMissedSteer";
  try{
   claude.seed(id,{model:"default"});
@@ -541,7 +540,7 @@ test("Claude Code is told a steered message it never got to on the next turn",{s
 });
 
 
-test("a native run whose process broke is handed the missed history on its next conversation",{skip,timeout:90000},async()=>{
+test("a native run whose process broke is handed the missed history on its next conversation",{timeout:90000},async()=>{
  const claude=await scriptedClaude();const id="ses_brokenRunCarry";
  try{
   claude.seed(id,{model:"default"});claude.script("First broken request",[{stderr:"the fixture process died\n",exit:1}]);
@@ -554,7 +553,7 @@ test("a native run whose process broke is handed the missed history on its next 
  }finally{await claude.close();}
 });
 
-test("an explicitly selected model that refused the first message passes that message to the next model",{skip,timeout:90000},async()=>{
+test("an explicitly selected model that refused the first message passes that message to the next model",{timeout:90000},async()=>{
  const codex=await scriptedCodex();const id="ses_explicitModelRefusal";
  try{
   codex.seed(id);write(path.join(codex.env.HOME,"codex-turn-refusals.json"),JSON.stringify({"gpt-test":"Cannot use this model"}));
@@ -598,7 +597,7 @@ for (const [maker, make, seed, expected] of [
   }, "low"],
   ["Cursor", async () => (await import("./cursor.mjs")).scriptedCursor(), (f, id) => f.seed(id), "high"],
 ]) {
-  test(`the default thinking level is reported for ${maker} without selecting it`, { timeout: 90000, skip: boxBinary().typescript }, async () => {
+  test(`the default thinking level is reported for ${maker} without selecting it`, { timeout: 90000 }, async () => {
     const f = await make();
     const id = "ses_defaultEffort";
     try {

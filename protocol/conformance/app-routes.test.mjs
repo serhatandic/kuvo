@@ -12,7 +12,7 @@ import { offShape } from "./match.mjs";
 import { appRoutes, appSourceAvailable, pattern } from "./app-route-inventory.mjs";
 
 const binary = boxBinary();
-const skip = binary.typescript ? "The TypeScript box is the frozen reference" : !appSourceAvailable ? "The desktop source is not staged in this fixture" : undefined;
+const skip = !appSourceAvailable ? "The desktop source is not staged in this fixture" : undefined;
 
 const macOnly = path => path === "kuvo/box/rehome";
 async function checkRoutes(t, mac) {

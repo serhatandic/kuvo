@@ -39,7 +39,7 @@ async function releasedCommand() {
 
 test("the released beta.1 MachineBox command runs through the installed engine and Rust delegate", {
   timeout: 120000,
-  skip: !runtime ? "Set KUVO_CONFORMANCE_ENGINE to the pinned engine executable." : boxBinary().typescript && "Only Rust packs include the delegate.",
+  skip: !runtime && "Set KUVO_CONFORMANCE_ENGINE to the pinned engine executable.",
 }, async () => {
   const root = scratch(), leases = relayLeaseStandIn(), relay = await localRelay({ request: leases.request });
   let proc, server;
@@ -109,7 +109,7 @@ test("the released beta.1 MachineBox command runs through the installed engine a
 });
 
 
-// setup-handover-shared.test.js's SSH personalities scenario, through either box's command.
+// setup-handover-shared.test.js's SSH personalities scenario, through the box's command.
 test("beta.1's SSH personalities command saves at the main and a member refuses it", { timeout: 90000 }, async t => {
   const { bench } = await import("./bench.mjs");
   const { computer, leases } = await bench(t);

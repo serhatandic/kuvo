@@ -1,5 +1,4 @@
-//! Scenario tests for Artifacts and Library (rust-box.md row 5.5a),
-//! porting the TS scenarios of `artifacts.test.ts` and `library.test.ts` through real components.
+//! Scenario tests for Artifacts and Library (rust-box.md row 5.5a), through real components.
 
 use std::{
     collections::HashMap,

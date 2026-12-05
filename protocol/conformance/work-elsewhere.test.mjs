@@ -20,7 +20,7 @@ const lead = fs.existsSync(leadFile) ? boxBinary(leadFile) : null;
 const wsl = process.platform === "linux" && /microsoft/i.test(fs.existsSync("/proc/version") ? fs.readFileSync("/proc/version", "utf8") : "");
 const skip = !lead ? "no lead box (KUVO_LEAD_BIN)"
   : lead.typescript && process.platform === "win32" ? "the TypeScript box doesn't run on native Windows"
-  : lead.typescript && wsl && !boxBinary().typescript ? "on WSL a lead beside the Rust box is a Rust one (KUVO_LEAD_BIN to a Rust box)"
+  : lead.typescript && wsl ? "on WSL a lead beside the Rust box is a Rust one (KUVO_LEAD_BIN to a Rust box)"
   : false;
 
 test("remote work waits with no calls or remote leads", { timeout: 30000 }, async t => {
@@ -103,12 +103,7 @@ test("a lead on another computer lists, stops, summarizes and answers its sessio
     return /On Lab/.test(last.text) && last;
   }, () => `The lead never listed its sessions on Lab: ${JSON.stringify(last)}`, 60000, 500);
   assert.equal(listed.isError, false, listed.text);
-  // (The reference doesn't order a coding agent's conversations by when they last changed.)
-  if (boxBinary().typescript) {
-    for (const row of [/\n- Build \(address ses_build\), in app: /, /\n- Docs \(address ses_docs\), in app: /]) assert.match(listed.text, row);
-  } else {
-    assert.match(listed.text, /On Lab, the latest first:\n- Build \(address ses_build\), in app: [^\n]*\n- Docs \(address ses_docs\)/);
-  }
+  assert.match(listed.text, /On Lab, the latest first:\n- Build \(address ses_build\), in app: [^\n]*\n- Docs \(address ses_docs\)/);
   assert.doesNotMatch(listed.text, /ses_mine/, "only the lead's own sessions");
 
   // Their rows reach the lead's computer, which then knows where each is.
@@ -122,7 +117,7 @@ test("a lead on another computer lists, stops, summarizes and answers its sessio
   };
   const rows = await until(rowsAt, "Lab never told the lead's computer its rows.", 60000, 250);
   const told = rows.map(row => [row.session, row.title, row.startedBy]);
-  assert.deepEqual(boxBinary().typescript ? told.sort() : told, [["ses_build", "Build", "ses_lead"], ["ses_docs", "Docs", "ses_lead"]]);
+  assert.deepEqual(told, [["ses_build", "Build", "ses_lead"], ["ses_docs", "Docs", "ses_lead"]]);
 
   // Stopped from there: its turn, through its agent.
   await begin(lab, labCall, "ses_build", "Building", ["hang"]);
@@ -175,14 +170,6 @@ test("a lead on another computer starts a session here as if it lived here, then
     const api = path.join(lab.home, "..", "projects", "api");
     fs.mkdirSync(api, { recursive: true });
     write(path.join(lab.home, "box", "projects.json"), JSON.stringify({ projects: [{ directory: api, name: "api" }] }));
-    // The reference still lists the engine catalog alongside agents. Make that inventory known,
-    // so an unknown provider is refused as such rather than as a temporary listing failure. (Only
-    // there: on the Rust box it would be OpenCode's kept catalog, and its default the start's.)
-    if (boxBinary().typescript) {
-      lab.engine.models = [{ id: "m1", providerID: "p", name: "Model One", cost: [{ input: 1, output: 1 }] }];
-      lab.engine.providers = [{ id: "p", name: "P" }];
-      lab.engine.defaultModel = { providerID: "p", id: "m1" };
-    }
     lab.agents.script("Fix the sign-in.", ["hang"]);
     lab.agents.script("Go.", ["hang"]);
   });
@@ -300,7 +287,7 @@ test("a conversation writes to one on another computer and reads its conversatio
 });
 
 test("a letter from another computer honors now and explicitly queued delivery", {
-  timeout: 120000, skip: skip || ((lead?.typescript || boxBinary().typescript) && "Send Now from another computer is the Rust box's (KUVO_LEAD_BIN to a Rust box)."),
+  timeout: 120000, skip: skip || (lead?.typescript && "Send Now from another computer is the Rust box's (KUVO_LEAD_BIN to a Rust box)."),
 }, async t => {
   const { lab, labCall, tool } = await joined(t, ({ lab }) => {
     lab.agents.seed("ses_docs", { title: "Docs", directory: path.join(lab.home, "..", "app") });

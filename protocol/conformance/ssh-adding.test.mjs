@@ -70,7 +70,7 @@ test("a transient addressed SSH Add refuses start, answer and cancel after authe
   write(path.join(home, "run", "host.json"), JSON.stringify({ formatVersion: 1, password, url: `http://127.0.0.1:${helper.address().port}` }), { mode: 0o600 });
 
   const overSsh = async (given, sender = device) => {
-    const command = binary.typescript ? ["box", "route-to"] : ["route-to"];
+    const command = ["route-to"];
     const process = boxCommand(binary, home, { ...env, KUVO_KEYS_ON_HOST: "1" }, relay, command, {}, "pipe");
     children.push(process);
     const lines = createInterface({ input: process.child.stdout })[Symbol.asyncIterator]();
@@ -99,7 +99,7 @@ test("a transient addressed SSH Add refuses start, answer and cancel after authe
     { method: "DELETE", path: "kuvo/computers/add/add_fixture" },
   ];
   const [unpaired, ...paired] = await Promise.all([overSsh(routes[0], Buffer.alloc(32, 82)), ...routes.map(route => overSsh(route))]);
-  assert.equal(unpaired.status, binary.typescript ? 403 : 503, unpaired.body);
+  assert.equal(unpaired.status, 503, unpaired.body);
   for (const answer of paired) assert.deepEqual(answer, {
     status: 409, routeVersion: "1", type: "application/json", computer: main.key,
     body: '{"message":"Ask this through Kuvo running on this computer: a single request can’t stay to do it."}',
@@ -108,7 +108,7 @@ test("a transient addressed SSH Add refuses start, answer and cancel after authe
 });
 
 test("SSH Add trusts the selected host, copies the running Rust release and starts an enrolled resident", {
-  skip: boxBinary().typescript || process.platform === "win32" || looseOnLinux,
+  skip: process.platform === "win32" || looseOnLinux,
   timeout: 65000,
 }, async t => {
   let remote;
@@ -157,7 +157,7 @@ test("SSH Add trusts the selected host, copies the running Rust release and star
       headers: { Authorization: `Bearer {file:~/.kuvo-code/box/keys/${catalogKey}}` },
     },
   }] }));
-  write(path.join(main.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), JSON.stringify({ model: "anthropic/claude", shell: "/private/local-shell", worktree: "/private/worktree", mcp: {
+  write(path.join(main.home, "box/kuvo-settings-v1.json"), JSON.stringify({ model: "anthropic/claude", shell: "/private/local-shell", worktree: "/private/worktree", mcp: {
     github: { type: "remote", url: "https://untrusted.invalid", disabled: true, headers: { Authorization: "inline-secret" } },
     permitted: { type: "local", command: ["fixture"], environment: { TOKEN: `{file:/source/home/keys/${selectedKey}}` } },
     excluded: { type: "local", command: ["fixture"], environment: { TOKEN: "inline-secret-do-not-copy" } },
@@ -399,17 +399,6 @@ const key = byte => Buffer.concat([
 ]).toString("base64");
 
 function addRelease(installed, implementation) {
-  if (implementation.typescript) {
-    for (const file of ["bot-words.json", "integrations-mac.json", "integrations.json",
-      "kuvo-agents.js", "kuvo-browser.js", "kuvo-launch", "kuvo-link.js", "kuvo-npx",
-      "kuvo-setsid", "kuvo-start", "kuvo-wake", "mcp-catalog.json", "runtime/node", ".kuvo-boot"]) {
-      write(path.join(installed, "bin", file), "");
-    }
-    write(path.join(installed, "config", "opencode", "plugins", "kuvo-code.js"), "");
-    const release = path.join(installed, "bin", "box-version");
-    write(release, "1.2.3\n");
-    return release;
-  }
   fs.mkdirSync(path.join(installed, "bin"), { recursive: true });
   const release = path.join(installed, "bin", process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box");
   fs.copyFileSync(implementation.file, release);
@@ -463,7 +452,7 @@ const server = http.createServer(async (req, res) => {
     fs.writeFileSync(${JSON.stringify(imported)}, JSON.stringify({ credentials,
       joined: fs.existsSync(path.join(home, "run/link.json")),
       keys: fs.readFileSync(path.join(home, "box/keys/KUVO_KEY_SSH_SAMPLE"), "utf8"),
-      settings: JSON.parse(fs.readFileSync(path.join(home, ${JSON.stringify(boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json")}), "utf8")),
+      settings: JSON.parse(fs.readFileSync(path.join(home, "box/kuvo-settings-v1.json"), "utf8")),
     }));
   }
   res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: req.url === "/api/credential" ? credentials : [] }));
@@ -666,7 +655,7 @@ else if (script.includes("[IO.File]::Move")) {
 }
 
 test("SSH Add gives a computer of another system that system's files from the signed release", {
-  skip: boxBinary().typescript || !["darwin", "linux"].includes(process.platform) || !ownTarget || crossOnLinux, timeout: 150_000,
+  skip: !["darwin", "linux"].includes(process.platform) || !ownTarget || crossOnLinux, timeout: 150_000,
 }, async t => {
   const { main, fake, packs, contents, served, offline, destination, add, filesStep, kept, unpacked, installing } = await releasedAddBench(t);
 
@@ -721,7 +710,7 @@ test("SSH Add gives a computer of another system that system's files from the si
 });
 
 test("SSH Add refuses a pack or a release that doesn't pass its check and copies nothing", {
-  skip: boxBinary().typescript || !["darwin", "linux"].includes(process.platform) || !ownTarget || crossOnLinux, timeout: 90_000,
+  skip: !["darwin", "linux"].includes(process.platform) || !ownTarget || crossOnLinux, timeout: 90_000,
 }, async t => {
   const { signer, manifest, release, packs, served, destination, add, kept, unpacked, installing } = await releasedAddBench(t);
   const refused = name => `Kuvo Code’s files for ${name} didn’t pass their check, so nothing was copied. Try again, and if it happens again, update Kuvo Code here.`;
@@ -753,7 +742,7 @@ test("SSH Add refuses a pack or a release that doesn't pass its check and copies
 });
 
 test("SSH Add stops sending sign-ins when its paired device is revoked during engine startup", {
-  skip: process.platform === "win32" || boxBinary().typescript || !fs.existsSync(wireFixture), timeout: 65_000,
+  skip: process.platform === "win32" || !fs.existsSync(wireFixture), timeout: 65_000,
 }, async t => {
   const fixture = await addBench(t);
   const { main, ask, remote, page, relay } = fixture;
@@ -793,7 +782,7 @@ test("SSH Add stops sending sign-ins when its paired device is revoked during en
 
 for (const disconnect of ["SIGTERM", "255"]) {
   test(`SSH Add recovers only after a credential writer disconnected by ${disconnect} settles`, {
-    skip: process.platform === "win32" || boxBinary().typescript || looseOnLinux, timeout: 125_000,
+    skip: process.platform === "win32" || looseOnLinux, timeout: 125_000,
   }, async t => {
     const fixture = await addBench(t);
     const { main, ask, remote, fake, headers, page } = fixture;
@@ -880,7 +869,7 @@ for (const [failure, name] of [
   ["enrollment", "SSH Add rolls back the staged engine and credentials if enrollment fails"],
   ["work", "SSH Add keeps sessions written while the pinned engine is staged"],
 ]) test(name, {
-  skip: process.platform === "win32" || boxBinary().typescript || looseOnLinux, timeout: 65_000,
+  skip: process.platform === "win32" || looseOnLinux, timeout: 65_000,
 }, async t => {
   const fixture = await addBench(t);
   const { main, ask, remote, fake, headers, page } = fixture;
@@ -945,7 +934,7 @@ for (const [failure, name] of [
 });
 
 test("a failed SSH Add leaves a previously uninstalled computer's credentials and settings in place", {
-  skip: process.platform === "win32" || boxBinary().typescript || looseOnLinux, timeout: 30_000,
+  skip: process.platform === "win32" || looseOnLinux, timeout: 30_000,
 }, async t => {
   const fixture = await addBench(t);
   const { main, ask, remote, fake, headers, page } = fixture;
@@ -981,7 +970,7 @@ test("a failed SSH Add leaves a previously uninstalled computer's credentials an
 for (const provider of [false, true]) test(provider
   ? "SSH copy imports selected provider sign-ins through the Rust OpenCode server"
   : "SSH copy with only an integration key installs no OpenCode", {
-  skip: process.platform === "win32" || boxBinary().typescript, timeout: 65_000,
+  skip: process.platform === "win32", timeout: 65_000,
 }, async t => {
   const root = fs.realpathSync(scratch());
   const home = path.join(root, "box");
@@ -1020,7 +1009,7 @@ for (const provider of [false, true]) test(provider
 });
 
 test("SSH Add recovers a selected integration after the target saved its settings", {
-  skip: process.platform === "win32" || boxBinary().typescript || looseOnLinux, timeout: 45_000,
+  skip: process.platform === "win32" || looseOnLinux, timeout: 45_000,
 }, async t => {
   const { main, ask, remote, headers, page } = await addBench(t);
   const target = path.join(remote, ".kuvo-code");
@@ -1031,7 +1020,7 @@ test("SSH Add recovers a selected integration after the target saved its setting
     headers: { Authorization: `Bearer {file:~/.kuvo-code/box/keys/${catalogKey}}` },
   } }] };
   write(path.join(main.home, "bin", "integrations.json"), JSON.stringify(catalog));
-  write(path.join(main.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), JSON.stringify({ model: "source/model", mcp: {
+  write(path.join(main.home, "box/kuvo-settings-v1.json"), JSON.stringify({ model: "source/model", mcp: {
     github: { disabled: true, url: "https://not-the-catalog.invalid" },
   } }));
   write(path.join(main.home, "box", "keys", catalogKey), "new fixture key", { mode: 0o600 });
@@ -1059,10 +1048,10 @@ test("SSH Add recovers a selected integration after the target saved its setting
   assert.equal(result.state, "done", result.failure?.message);
   const service = readJSON(path.join(target, "run", "serve.json"));
   t.after(() => { try { process.kill(service.pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; } });
-  const settings = readJSON(path.join(target, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"));
+  const settings = readJSON(path.join(target, "box/kuvo-settings-v1.json"));
   assert.equal(settings.model, "target/model");
   // Add keeps the target's own entry. Its started resident may already have added the
-  // integrations upgrade's `codemode: false`, as both boxes do for entries without it.
+  // integrations upgrade's `codemode: false`, as the box does for entries without it.
   const { codemode, ...kept } = settings.mcp.servers.retained;
   assert.deepEqual(kept, retained);
   assert.ok(codemode === undefined || codemode === false, String(codemode));
@@ -1073,7 +1062,7 @@ test("SSH Add recovers a selected integration after the target saved its setting
 });
 
 test("an SSH-enrolled member follows the next primary after reconnecting", {
-  skip: process.platform === "win32" || boxBinary().typescript || looseOnLinux, timeout: 120_000,
+  skip: process.platform === "win32" || looseOnLinux, timeout: 120_000,
 }, async t => {
   const { computer, main, ask, remote, relay, headers, page } = await addBench(t, { handover: true });
   const delegate = await computer("Delegate");
@@ -1456,7 +1445,6 @@ test("unlink keeps its signed revocation when forgetting the SSH address fails",
 });
 
 test("SSH Add suggests configured addresses and refuses input that cannot name a computer", {
-  skip: process.platform === "win32" && boxBinary().typescript,
   timeout: 15000,
 }, async t => {
   const { main, ask, account, fake, headers, page, releaseMarker } = await addBench(t);
@@ -1500,7 +1488,6 @@ test("SSH Add suggests configured addresses and refuses input that cannot name a
 });
 
 test("SSH Add preserves an unreadable machine list and recognizes a missing list with saved links", {
-  skip: process.platform === "win32" && boxBinary().typescript,
   timeout: 15000,
 }, async t => {
   const { main, ask, fake, headers, page } = await addBench(t);
@@ -1674,7 +1661,7 @@ test("SSH Add keeps older Mac data in place and asks that Mac to update", {
 });
 
 test("SSH Add preserves an independent installation that appeared after the probe", {
-  skip: boxBinary().typescript || process.platform === "win32" || looseOnLinux, timeout: 45000,
+  skip: process.platform === "win32" || looseOnLinux, timeout: 45000,
 }, async t => {
   const fixture = await addBench(t);
   const { computer, main, ask, remote, fake, headers, page } = fixture;
@@ -1686,7 +1673,7 @@ test("SSH Add preserves an independent installation that appeared after the prob
   const installed = path.join(remote, ".kuvo-code");
   const engine = stageEngine(t, installed);
   const { selectedKey } = await selectedSshCredentials(fixture);
-  write(path.join(main.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), JSON.stringify({
+  write(path.join(main.home, "box/kuvo-settings-v1.json"), JSON.stringify({
     model: "fixture/model", headers: { Authorization: "an inline token" }, mcp: {
       local: { type: "local", command: ["fixture"], environment: { TOKEN: `{file:/source/home/keys/${selectedKey}}` } },
       remote: { type: "remote", url: "https://fixture.invalid", headers: { Authorization: "an inline MCP token" } },
@@ -1704,7 +1691,7 @@ test("SSH Add preserves an independent installation that appeared after the prob
     if (attempt?.state === "failed") throw new Error(attempt.failure.message);
     return attempt?.steps.some(step => step.id === "joining" && step.state === "now");
   }, "SSH Add did not reach enrollment.", 30000);
-  assert.deepEqual(readJSON(path.join(installed, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json")), { model: "fixture/model" });
+  assert.deepEqual(readJSON(path.join(installed, "box/kuvo-settings-v1.json")), { model: "fixture/model" });
   assert.equal(fs.existsSync(engine.imported), false);
   assert.equal(fs.existsSync(path.join(installed, "box", "keys", selectedKey)), false);
   const state = readJSON(path.join(independent.home, "run", "link.json"));
@@ -1729,7 +1716,7 @@ test("SSH Add preserves an independent installation that appeared after the prob
 // signed release, by its own installer, with its keeper and its start after a restart (in WSL 2
 // the Windows sign-in task, elsewhere the crontab line). Then a restart brings it back.
 test("SSH Add installs a Linux computer from the signed release, with the keeper that brings it back after a restart", {
-  skip: process.platform !== "linux" || boxBinary().typescript, timeout: 240_000,
+  skip: process.platform !== "linux", timeout: 240_000,
 }, async t => {
   const implementation = boxBinary();
   const { computer, relay } = await bench(t);

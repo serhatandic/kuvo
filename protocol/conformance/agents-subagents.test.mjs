@@ -4,14 +4,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, request, until, write } from "./adapter.mjs";
+import { request, until, write } from "./adapter.mjs";
 import { askFirst, headers, toolCalls, texts, scriptedClaude, streams, toolResult, result, stopFixtureHolders, canUse } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
 
-const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 const helperNote = (title) => `This is a helper of “${title}”. Write to it there instead.`;
-const refusal = (legacy, title) => boxBinary().typescript ? legacy : new RegExp(helperNote(title).replaceAll(".", "\\."));
+const refusal = title => new RegExp(helperNote(title).replaceAll(".", "\\."));
 const words = (text, session) => ({
   ...(session ? { session } : {}),
   update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
@@ -45,7 +44,7 @@ async function withChild(check, stopped = false) {
   }
 }
 
-test("a spawned agent has its own task, tool steps and answer, linked from the parent", { skip, timeout: 60000 }, () =>
+test("a spawned agent has its own task, tool steps and answer, linked from the parent", { timeout: 60000 }, () =>
   withChild(async (acp, parent, child) => {
     const ask = (method, route, body) => request(acp.listener, method, route, body, headers);
     const head = await ask("GET", acp.route(child));
@@ -65,7 +64,7 @@ test("a spawned agent has its own task, tool steps and answer, linked from the p
     assert.match(JSON.stringify(toolCalls(rows)), /three files/);
     const writing = await ask("POST", acp.route(child) + "/prompt", { id: "msg_for_child", text: "More work" });
     assert.equal(writing.status, 400, writing.text);
-    assert.match(writing.text, refusal(/can't take messages for its subagents/, "ACP fixture"));
+    assert.match(writing.text, refusal("ACP fixture"));
     acp.go("parent-finish");
     const final = await acp.idles(parent);
     const childEnd = await acp.idles(child);
@@ -79,7 +78,7 @@ test("a spawned agent has its own task, tool steps and answer, linked from the p
     assert.equal((await ask("GET", acp.route(child))).status, 404);
   }));
 
-test("stopping a spawned agent closes its transcript without stopping its parent", { skip, timeout: 60000 }, () =>
+test("stopping a spawned agent closes its transcript without stopping its parent", { timeout: 60000 }, () =>
   withChild(async (acp, parent, child) => {
     await acp.interrupt(child);
     const ended = await acp.idles(child);
@@ -90,7 +89,7 @@ test("stopping a spawned agent closes its transcript without stopping its parent
     assert.doesNotMatch(texts(await acp.rows(child)).join(""), /Words after Stop/);
   }, true));
 
-test("Claude Code gives a foreground Task its own transcript and keeps the parent link", { skip, timeout: 60000 }, async () => {
+test("Claude Code gives a foreground Task its own transcript and keeps the parent link", { timeout: 60000 }, async () => {
   const { scriptedClaude, streams, toolResult, result } = await import("./claude.mjs");
   const claude = await scriptedClaude();
   const parent = "ses_claude_parent";
@@ -123,7 +122,7 @@ test("Claude Code gives a foreground Task its own transcript and keeps the paren
   }
 });
 
-test("Codex's spawned agent keeps its conversation and runs past the turn that spawned it", { skip, timeout: 60000 }, async () => {
+test("Codex's spawned agent keeps its conversation and runs past the turn that spawned it", { timeout: 60000 }, async () => {
   const { scriptedCodex } = await import("./codex.mjs");
   const codex = await scriptedCodex();
   const parent = "ses_codex_parent";
@@ -157,7 +156,7 @@ test("Codex's spawned agent keeps its conversation and runs past the turn that s
     assert.equal(Boolean(active.json.data?.[child]), true);
     const writing = await ask("POST", codex.route(child) + "/prompt", { id: "msg_to_child", text: "Continue" });
     assert.equal(writing.status, 400, writing.text);
-    assert.match(writing.text, refusal(/take messages only from the agent that started them/, "Codex fixture"));
+    assert.match(writing.text, refusal("Codex fixture"));
     codex.go("child-finish");
     const final = await codex.idles(child);
     assert.equal(final[0].text, "Count the files");
@@ -169,7 +168,7 @@ test("Codex's spawned agent keeps its conversation and runs past the turn that s
   }
 });
 
-test("Claude Code keeps a background Agent's transcript after its parent has answered", { skip, timeout: 60000 }, async () => {
+test("Claude Code keeps a background Agent's transcript after its parent has answered", { timeout: 60000 }, async () => {
   const { scriptedClaude, streams, toolResult, result } = await import("./claude.mjs");
   const claude = await scriptedClaude();
   const parent = "ses_claude_background";
@@ -206,7 +205,7 @@ test("Claude Code keeps a background Agent's transcript after its parent has ans
   } finally { await claude.close(); }
 });
 
-test("a message to Claude's child is passed through its parent, with the child's own user row", {skip,timeout:60000},async()=>{
+test("a message to Claude's child is passed through its parent, with the child's own user row", {timeout:60000},async()=>{
   const {scriptedClaude,streams,toolResult,result}=await import("./claude.mjs");
   const claude=await scriptedClaude();
   const parent="ses_parentForward",call="toolu_forward",native="ag1",title="Review it";
@@ -239,7 +238,7 @@ test("a message to Claude's child is passed through its parent, with the child's
   }finally{await claude.close();}
 });
 
-test("a completed Codex child can take a new message on its own native thread", {skip,timeout:60000},async()=>{
+test("a completed Codex child can take a new message on its own native thread", {timeout:60000},async()=>{
   const {scriptedCodex}=await import("./codex.mjs");
   const codex=await scriptedCodex();
   const parent="ses_codex_direct_parent",native="native-direct-child";
@@ -286,7 +285,7 @@ test("a completed Codex child can take a new message on its own native thread", 
   }finally{await codex.close();}
 });
 
-test("Stop reaches the native Claude Code task without stopping its parent", {skip,timeout:60000},async()=>{
+test("Stop reaches the native Claude Code task without stopping its parent", {timeout:60000},async()=>{
   const {scriptedClaude,streams,toolResult,result}=await import("./claude.mjs");
   const claude=await scriptedClaude();const parent="ses_nativeChildStop",call="toolu_native_stop",native="agStop";
   try{
@@ -306,12 +305,12 @@ test("Stop reaches the native Claude Code task without stopping its parent", {sk
   }finally{await claude.close();}
 });
 
-test("Cursor inherits history and offers a configured child its own transcript", {skip,timeout:120000},async()=>{
+test("Cursor inherits history and offers a configured child its own transcript", {timeout:120000},async()=>{
   const {scriptedCursor}=await import("./cursor.mjs");const cursor=await scriptedCursor();
   const id="ses_cursorContinuity", call="task-review", base=cursor.route(id);
   try{
     cursor.seed(id,{model:"composer-2"});
-    write(path.join(cursor.home,boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"),JSON.stringify({agents:{reviewer:{mode:"subagent",description:"Review a change.",system:"Review without editing.",model:"cursor/composer-2"}}}));
+    write(path.join(cursor.home,"box/kuvo-settings-v1.json"),JSON.stringify({agents:{reviewer:{mode:"subagent",description:"Review a change.",system:"Review without editing.",model:"cursor/composer-2"}}}));
     write(path.join(cursor.home,"agents/sessions",id,"messages.json"),JSON.stringify([{type:"user",id:"msg_priorUser",time:{created:1},text:"Explain the parser."},{type:"assistant",id:"msg_priorAgent",agent:"build",model:{providerID:"claude-code",id:"haiku"},time:{created:2,completed:3},content:[{type:"text",id:"part_prior",text:"Reads a token."}]},{type:"idle",id:"msg_priorIdle",time:{created:4},outcome:"succeeded"}]));
     const task={type:"task",args:{description:"Review the parser",prompt:"Check it",subagentType:{kind:"reviewer"}}};
     cursor.script("Use the reviewer",{steps:[{type:"tool-call-started",callId:call,toolCall:task},{type:"tool-call-delta",callId:call,taskUpdate:{type:"text-delta",text:"The child checked it."}},{type:"tool-call-completed",callId:call,toolCall:{...task,result:{status:"success",value:{result:"Review done."}}}},{type:"text-delta",text:"Review received."}],result:{status:"finished"}});
@@ -324,7 +323,7 @@ test("Cursor inherits history and offers a configured child its own transcript",
   }finally{await cursor.close();}
 });
 
-test("Antigravity's own record gives each started child its own steps but not a refused task", {skip,timeout:120000},async()=>{
+test("Antigravity's own record gives each started child its own steps but not a refused task", {timeout:120000},async()=>{
   const acp=await scriptedAcp({names:["agy"],grok:false});const parent="ses_agyChildren";
   const provider=providers.agy;
   const parentSteps=[
@@ -345,7 +344,7 @@ test("Antigravity's own record gives each started child its own steps but not a 
     const first=link.find(row=>row.state.input.description==="Timer Worker").state.metadata.sessionID,second=link.find(row=>row.state.input.description==="Reader").state.metadata.sessionID;
     const made=await request(acp.listener,"GET",acp.route(first),undefined,headers);assert.equal(made.status,200,made.text);assert.equal(made.json.data.parentID,parent);assert.equal(made.json.data.metadata.kuvo.requestedModel,"gemini-flash");assert.equal(made.json.data.metadata.kuvo.ranOn,undefined);
     const complete=await acp.idles(first);assert.equal(complete[0].text,"Wait, then say hi");assert.equal(complete.at(-1).outcome,"succeeded");assert.deepEqual(toolCalls(complete).map(tool=>[tool.name,tool.state.status]),[["schedule","completed"],["send_message","completed"]]);assert.match(texts(complete).join(""),/hi/);
-    const refused=await request(acp.listener,"POST",acp.route(first)+"/prompt",{id:"msg_noAgyChild",text:"More, please"},headers);assert.equal(refused.status,400,refused.text);assert.match(refused.text,refusal(/can't take messages for its subagents/, "ACP fixture"));
+    const refused=await request(acp.listener,"POST",acp.route(first)+"/prompt",{id:"msg_noAgyChild",text:"More, please"},headers);assert.equal(refused.status,400,refused.text);assert.match(refused.text,refusal("ACP fixture"));
     await until(async()=>toolCalls(await acp.rows(second)).some(tool=>tool.name==="shell"&&tool.state.input.command==="ls"),"The second child's command did not appear",30000);
     acp.go("agy-parent-end");await acp.idles(parent);await acp.idles(second);
     // A later turn contains the entire old record; an asked-for but unstarted child has no row.
@@ -356,7 +355,7 @@ test("Antigravity's own record gives each started child its own steps but not a 
   }catch(error){throw new Error([error.message,acp.log(),JSON.stringify(acp.heard().slice(-8))].join("\n"),{cause:error});}finally{await acp.close();}
 });
 
-test("a Claude child is told when its parent fails to pass the user's message on", {skip,timeout:90000},async()=>{
+test("a Claude child is told when its parent fails to pass the user's message on", {timeout:90000},async()=>{
   const {scriptedClaude,streams,toolResult,result}=await import("./claude.mjs");
   const claude=await scriptedClaude();const parent="ses_relayMissed",call="toolu_relay_missed",native="agRelay",title="Read the file";
   try{
@@ -381,7 +380,7 @@ test("a Claude child is told when its parent fails to pass the user's message on
   }finally{await claude.close();}
 });
 
-test("a Codex child's permission stays on the parent after the parent's turn ends",{skip,timeout:90000},async()=>{
+test("a Codex child's permission stays on the parent after the parent's turn ends",{timeout:90000},async()=>{
   const codex=await scriptedCodex();const parent="ses_childAsk",native="native-child-ask",childTurn="child-ask-turn";
   const call={type:"collabAgentToolCall",id:"spawn-ask",tool:"spawnAgent",prompt:"Check the notes",receiverThreadIds:[native],status:"inProgress"};
   try{
@@ -409,7 +408,7 @@ test("a Codex child's permission stays on the parent after the parent's turn end
   }finally{await codex.close();}
 });
 
-test("Codex's parent can give a completed native child more work in the same conversation", {skip,timeout:90000},async()=>{
+test("Codex's parent can give a completed native child more work in the same conversation", {timeout:90000},async()=>{
   const codex=await scriptedCodex();const parent="ses_parentResumesCodex",native="native-continued-child";
   const call={type:"collabAgentToolCall",id:"spawn-reuse",tool:"spawnAgent",prompt:"Count the notes",receiverThreadIds:[native],status:"inProgress"};
   const reports=(turn,text)=>[
@@ -431,7 +430,7 @@ test("Codex's parent can give a completed native child more work in the same con
   }finally{await codex.close();}
 });
 
-test("Claude's parent can resume a completed Agent with SendMessage in its original conversation", {skip,timeout:90000},async()=>{
+test("Claude's parent can resume a completed Agent with SendMessage in its original conversation", {timeout:90000},async()=>{
   const claude=await scriptedClaude();const parent="ses_parentResumesClaude",call="toolu_initial_child",native="agResume",send="toolu_resume_child";
   const childText=text=>streams("$UUID",[{type:"text",text}]).map(frame=>({...frame,parent_tool_use_id:call}));
   const done={type:"system",subtype:"task_notification",task_id:native,tool_use_id:call,status:"completed",summary:"Done."};
@@ -458,7 +457,7 @@ test("Claude's parent can resume a completed Agent with SendMessage in its origi
   }finally{await claude.close();}
 });
 
-test("a Claude Agent's own Agent has separate steps in its own conversation",{skip,timeout:90000},async()=>{
+test("a Claude Agent's own Agent has separate steps in its own conversation",{timeout:90000},async()=>{
   const claude=await scriptedClaude();const parent="ses_nestedChild",outer="toolu_outer",inner="toolu_inner";
   const below=(call,frames)=>frames.map(frame=>({...frame,parent_tool_use_id:call}));
   try{
@@ -488,7 +487,7 @@ test("a Claude Agent's own Agent has separate steps in its own conversation",{sk
   }finally{await claude.close();}
 });
 
-test("Stop on an idle Claude parent reaches its still-running native child", {skip,timeout:90000},async()=>{
+test("Stop on an idle Claude parent reaches its still-running native child", {timeout:90000},async()=>{
   const claude=await scriptedClaude();const parent="ses_idleParentStop",call="toolu_idle_parent_stop",native="agIdleStop";
   try{
     claude.seed(parent,{model:"default"});
@@ -506,7 +505,7 @@ test("Stop on an idle Claude parent reaches its still-running native child", {sk
     assert.deepEqual(await claude.rows(parent),before);
   }finally{await claude.close();}
 });
-test("Stop on an idle Codex parent reaches its still-running native child", {skip,timeout:90000},async()=>{
+test("Stop on an idle Codex parent reaches its still-running native child", {timeout:90000},async()=>{
   const codex=await scriptedCodex();const parent="ses_idleCodexParentStop",native="native-idle-stop",childTurn="child-idle-stop-turn";
   const call={type:"collabAgentToolCall",id:"spawn-stop",tool:"spawnAgent",prompt:"Check the notes",receiverThreadIds:[native],status:"inProgress"};
   try{
@@ -524,7 +523,7 @@ test("Stop on an idle Codex parent reaches its still-running native child", {ski
   }finally{await codex.close();}
 });
 
-for(const resultOnly of [false,true])test(resultOnly?"Claude's launch result alone can keep a child in the background":"a Claude child moved from foreground to background outlives the parent",{skip,timeout:90000},async()=>{
+for(const resultOnly of [false,true])test(resultOnly?"Claude's launch result alone can keep a child in the background":"a Claude child moved from foreground to background outlives the parent",{timeout:90000},async()=>{
   const claude=await scriptedClaude();const parent="ses_childTransition"+(resultOnly?"Result":"Task"),call="toolu_transition",native="agTransition";
   try{
     claude.seed(parent,{model:"default"});
@@ -544,17 +543,17 @@ for(const resultOnly of [false,true])test(resultOnly?"Claude's launch result alo
     assert.doesNotMatch(texts(parentRows).join(""),/Still reading|Done reading/);
   }finally{await claude.close();}
 });
-test("Claude's Explore child refuses a message without sending it to the parent",{skip,timeout:90000},async()=>{
+test("Claude's Explore child refuses a message without sending it to the parent",{timeout:90000},async()=>{
   const claude=await scriptedClaude();const parent="ses_exploreChild",call="toolu_explore";
   try{
     claude.seed(parent,{model:"default"});claude.script("Look around",[...streams("$UUID",[{type:"tool_use",id:call,name:"Agent",input:{description:"Explore",prompt:"Look around",subagent_type:"Explore"}}]),...streams("$UUID",[{type:"text",text:"Reading."}]).map(frame=>({...frame,parent_tool_use_id:call})),{until:"explore-finish"},toolResult(call,"Done."),result(["$UUID"])]);
     await claude.start();await claude.prompt(parent,"Look around");const child=await until(async()=>toolCalls(await claude.rows(parent)).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID,()=>claude.log());
-    const message=await request(claude.listener,"POST",claude.route(child)+"/prompt",{id:"msg_exploreInput",text:"More work"},headers);assert.equal(message.status,400,message.text);assert.match(message.text,refusal(/Explore agents can't take messages/, "Claude fixture"));
+    const message=await request(claude.listener,"POST",claude.route(child)+"/prompt",{id:"msg_exploreInput",text:"More work"},headers);assert.equal(message.status,400,message.text);assert.match(message.text,refusal("Claude fixture"));
     assert.equal(claude.heard().filter(row=>row.type==="user").length,1);claude.go("explore-finish");await claude.idles(parent);
   }finally{await claude.close();}
 });
 
-test("Codex spawn activity gives a child its actual model name and the native task name",{skip,timeout:90000},async()=>{
+test("Codex spawn activity gives a child its actual model name and the native task name",{timeout:90000},async()=>{
  const codex=await scriptedCodex();const id="ses_resolvedChild",native="native-resolved-child";
  try{
   codex.seed(id);codex.script("Spawn the reviewer",[["item/completed",{item:{type:"subAgentActivity",id:"spawn-activity",kind:"started",agentThreadId:native,agentPath:"/root/review_1",model:"gpt-worker"}}],["item/completed",{item:{type:"subAgentActivity",id:"spawn-done",kind:"completed",agentThreadId:native}}]]);
@@ -563,7 +562,7 @@ test("Codex spawn activity gives a child its actual model name and the native ta
  }finally{await codex.close();}
 });
 
-test("Cursor Stop closes a child and its running tool without claiming its requested model actually ran",{skip,timeout:120000},async()=>{
+test("Cursor Stop closes a child and its running tool without claiming its requested model actually ran",{timeout:120000},async()=>{
  const {scriptedCursor}=await import("./cursor.mjs");const cursor=await scriptedCursor();const id="ses_cursorChildStop",call="task-stop";
  try{
   cursor.seed(id,{model:"composer-2"});const task={type:"task",args:{description:"Find the tests",prompt:"Where are the tests?",model:"composer-1"}};
@@ -578,7 +577,7 @@ test("Cursor Stop closes a child and its running tool without claiming its reque
 });
 
 
-test("Stop on a working parent also stops its still-running foreground child", {skip,timeout:90000}, async()=>{
+test("Stop on a working parent also stops its still-running foreground child", {timeout:90000}, async()=>{
   const claude=await scriptedClaude();const parent="ses_parentAndChildStop",call="toolu_parent_and_child_stop",native="agParentStop";
   try{
     claude.seed(parent,{model:"default"});
@@ -601,7 +600,7 @@ test("Stop on a working parent also stops its still-running foreground child", {
 });
 
 
-test("a background child's unanswered permission goes away when its native work ends",{skip,timeout:90000},async()=>{
+test("a background child's unanswered permission goes away when its native work ends",{timeout:90000},async()=>{
  const codex=await scriptedCodex();const parent="ses_endedChildAsk",native="native-ending-child",turn="native-ending-turn";
  const call={type:"collabAgentToolCall",id:"child-end-spawn",tool:"spawnAgent",prompt:"Review the notes",receiverThreadIds:[native],status:"inProgress"};
  try{
@@ -619,7 +618,7 @@ test("a background child's unanswered permission goes away when its native work 
  }finally{await codex.close();}
 });
 
-test("Claude's background command, child and monitor are counted once and Stop reaches all three",{skip,timeout:90000},async()=>{
+test("Claude's background command, child and monitor are counted once and Stop reaches all three",{timeout:90000},async()=>{
  const claude=await scriptedClaude();const id="ses_allBackground",call="toolu_cmd",childCall="toolu_agent",command="task_command",native="agCombined",monitor="monitor_combined";
  const tasks=[{task_id:command,task_type:"local_bash",description:"Print once"},{task_id:native,task_type:"local_agent",description:"Check the file"},{task_id:monitor,task_type:"monitor_mcp",description:"Watch the fixture"}];
  try{
@@ -640,7 +639,7 @@ test("Claude's background command, child and monitor are counted once and Stop r
 });
 
 
-test("a direct Codex child takes a message during its turn and keeps the same native thread after restart",{skip,timeout:120000},async()=>{
+test("a direct Codex child takes a message during its turn and keeps the same native thread after restart",{timeout:120000},async()=>{
  const codex=await scriptedCodex();const parent="ses_directChildAgain",native="native-direct-again",call={type:"collabAgentToolCall",id:"spawn-again",tool:"spawnAgent",prompt:"Check the file",receiverThreadIds:[native],status:"inProgress"};
  try{
   codex.seed(parent);codex.script("Start a child",[["item/started",{item:call}],{spawn:native,direct:true},["turn/started",{threadId:native,turn:{id:"first-child"}}],["item/completed",{threadId:native,turnId:"first-child",item:{type:"agentMessage",id:"child-answer",text:"Checked."}}],["turn/completed",{threadId:native,turn:{id:"first-child",status:"completed"}}],["item/completed",{item:{...call,status:"completed"}}]]);
@@ -655,20 +654,19 @@ test("a direct Codex child takes a message during its turn and keeps the same na
  }finally{await codex.close();}
 });
 
-for(const older of [true,false])test(older?"Codex without a child input capability says to write to its parent":"Codex's parent-only child refuses your direct message",{skip,timeout:90000},async()=>{
+for(const older of [true,false])test(older?"Codex without a child input capability says to write to its parent":"Codex's parent-only child refuses your direct message",{timeout:90000},async()=>{
  const codex=await scriptedCodex();const parent="ses_noChildInput"+(older?"Old":"Known"),native="native-no-input",call={type:"collabAgentToolCall",id:"spawn-no-input",tool:"spawnAgent",prompt:"Check the file",receiverThreadIds:[native],status:"inProgress"};
  try{
   codex.seed(parent);codex.script("Start a child",[["item/started",{item:call}],{spawn:native,omitDirect:older,direct:false},["turn/started",{threadId:native,turn:{id:"child"}}],["item/completed",{item:{...call,status:"completed"}}]]);
   await codex.start();await codex.prompt(parent,"Start a child");const rows=await codex.idles(parent);const child=toolCalls(rows).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID;assert.ok(child);
   const head=await request(codex.listener,"GET",codex.route(child),undefined,headers);assert.equal(head.json.data.metadata.kuvo.messages.via,"none");
-  if(!boxBinary().typescript)assert.equal(head.json.data.metadata.kuvo.messages.note,helperNote("Codex fixture"));
+  assert.equal(head.json.data.metadata.kuvo.messages.note,helperNote("Codex fixture"));
   const reply=await request(codex.listener,"POST",codex.route(child)+"/prompt",{id:"msg_noChildInput",text:"Do more"},headers);assert.equal(reply.status,400,reply.text);
-  assert.match(reply.text,refusal(older?/write to the conversation that started it/:/only from the agent that started them/, "Codex fixture"));assert.equal(codex.sent("turn/steer").length,0);
+  assert.match(reply.text,refusal("Codex fixture"));assert.equal(codex.sent("turn/steer").length,0);
  }finally{await codex.close();}
 });
 
 test("a read-only helper without a parent refuses a message plainly", {
-  skip: boxBinary().typescript ? "The Rust box supplies this wording." : skip,
   timeout: 90000,
 }, async () => {
   const codex = await scriptedCodex();
@@ -685,7 +683,7 @@ test("a read-only helper without a parent refuses a message plainly", {
   }
 });
 
-test("a Claude child outlives a later parent turn that is stopped",{skip:boxBinary().typescript?"The frozen bridge fixture loses the prior child on the later Stop; its direct Claude scenario passes.":skip,timeout:90000},async()=>{
+test("a Claude child outlives a later parent turn that is stopped",{timeout:90000},async()=>{
  const claude=await scriptedClaude();const parent="ses_childPastLaterStop",call="toolu_old_child",native="agOldChild";
  let childStep=0; const childFrames=text=>[{type:"assistant",message:{id:`m_child_${++childStep}`,content:[{type:"text",text}]},parent_tool_use_id:call}];
  try{
@@ -706,7 +704,7 @@ test("a Claude child outlives a later parent turn that is stopped",{skip:boxBina
  }finally{await claude.close();}
 });
 
-test("a native Codex child still working when the resident stops ends interrupted in its own conversation",{skip,timeout:90000},async()=>{
+test("a native Codex child still working when the resident stops ends interrupted in its own conversation",{timeout:90000},async()=>{
  const codex=await scriptedCodex();const parent="ses_childCleanStop",native="native-clean-stop",turn="child-clean-turn";
  const call={type:"collabAgentToolCall",id:"spawn-clean-stop",tool:"spawnAgent",prompt:"Check the notes",receiverThreadIds:[native],status:"inProgress"};
  try{
@@ -718,7 +716,7 @@ test("a native Codex child still working when the resident stops ends interrupte
 });
 
 
-test("a Claude background child's first words and native permission still belong to it after its parent ended",{skip:boxBinary().typescript?"The frozen bridge stand-in refused this idle-parent child request; the original direct Claude scenario passes.":skip,timeout:90000},async()=>{
+test("a Claude background child's first words and native permission still belong to it after its parent ended",{timeout:90000},async()=>{
  const claude=await scriptedClaude();const parent="ses_backgroundFirstAsk",call="toolu_background_first",native="agBackgroundFirst";const asked=key=>claude.heard().find(row=>row.type==="control_response"&&row.response?.request_id===key)?.response?.response;
  const childWords=text=>({type:"assistant",message:{id:"m_background_words",content:[{type:"text",text}]},parent_tool_use_id:call});
  try{
@@ -739,7 +737,7 @@ test("a Claude background child's first words and native permission still belong
 });
 
 test("a child whose streamed reply cannot be saved reports the failure", {
-  timeout: 60000, skip: boxBinary().typescript && "The Rust subagent writer keeps streamed steps.",
+  timeout: 60000,
 }, async () => {
   const acp = await scriptedAcp({ names: ["grok"], agy: false });
   const parent = "ses_child_failed_save";

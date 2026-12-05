@@ -4,11 +4,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { boxBinary, readJSON, until, write } from "./adapter.mjs";
+import { readJSON, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 
-test("an answer already promised to a peer is spooled after restart", {skip:boxBinary().typescript, timeout:45000}, async t=>{
+test("an answer already promised to a peer is spooled after restart", {timeout:45000}, async t=>{
   const {computer,relay}=await bench(t,{agents:true});
   const here=await computer("owed-answer");
   const id="ltr_durableAnswer", session="ses_durableAnswer", addressed="ses_awaitingAnswer";
@@ -35,7 +35,7 @@ test("an answer already promised to a peer is spooled after restart", {skip:boxB
   assert.equal(fs.readdirSync(path.dirname(reply)).filter(name=>name.endsWith(".json")).length,1);
 });
 
-test("an answer already spooled at the cut settles its obligation without another letter", {skip:boxBinary().typescript, timeout:45000}, async t=>{
+test("an answer already spooled at the cut settles its obligation without another letter", {timeout:45000}, async t=>{
   const {computer,relay}=await bench(t,{agents:true});
   const here=await computer("owed-spooled");
   const id="ltr_spooledAnswer", session="ses_spooledAnswer", addressed="ses_awaitingAnswer";
@@ -54,7 +54,7 @@ test("an answer already spooled at the cut settles its obligation without anothe
   assert.equal(fs.readdirSync(path.dirname(reply)).filter(name=>name.endsWith(".json")).length,1);
 });
 
-test("a received answer is published once after a cut before retiring the waiting letter", {skip:boxBinary().typescript, timeout:45000}, async t=>{
+test("a received answer is published once after a cut before retiring the waiting letter", {timeout:45000}, async t=>{
   const {computer,relay}=await bench(t,{agents:true});
   const here=await computer("received-answer");
   const peer=seedPeerSetup(here.home,relay.url).member.key;
@@ -90,7 +90,7 @@ test("a received answer is published once after a cut before retiring the waitin
   assert.deepEqual(readJSON(receipt),received);
 });
 
-test("a late answer claimed for its conversation survives a restart even if the tool is alive again", {skip:boxBinary().typescript, timeout:45000}, async t=>{
+test("a late answer claimed for its conversation survives a restart even if the tool is alive again", {timeout:45000}, async t=>{
   const {computer,relay}=await bench(t,{agents:true});
   const here=await computer("claimed-answer");
   seedPeerSetup(here.home,relay.url);

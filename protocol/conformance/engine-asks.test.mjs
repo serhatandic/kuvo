@@ -3,10 +3,9 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, openLine, request, until, write } from "./adapter.mjs";
+import { openLine, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { askFirst, stopFixtureHolders } from "./claude.mjs";
-import { sessionOf } from "./engine.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const words = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
@@ -108,7 +107,7 @@ test("an answer on its card honors a Block saved after the ask arrived", { timeo
   here.agents.script(`go ${id}`, [...editing("t1", path.join(here.home, "testing", "private.txt")), words("Edited.")]);
   await go(id);
   const ask = await card(id, each => each.kind === "permission", "No card for the edit.");
-  const settings = path.join(here.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json");
+  const settings = path.join(here.home, "box/kuvo-settings-v1.json");
   const rules = permissions => write(settings, JSON.stringify({ permissions }));
   // (An agent's edit is matched by the file's whole path.)
   rules([{ action: "edit", resource: path.join(here.home, "testing", "private.*"), effect: "deny" }]);
@@ -229,7 +228,7 @@ test("waiting counts include a bot’s delegated ask and open Work Queue items o
   assert.deepEqual(await counts(), { sessions: 0, bots: 0, queue: 2 });
 });
 
-test("a bot’s own question counts under Bots only, and once on the dock", { timeout: 60000, skip: boxBinary().typescript ? "The reference counts a bot’s own ask under Sessions as well as Bots (#983)." : undefined }, async t => {
+test("a bot’s own question counts under Bots only, and once on the dock", { timeout: 60000 }, async t => {
   const bot = "bot_scout";
   const { computer } = await bench(t, { agents: true });
   const here = await computer("engine-waiting-bot");
@@ -259,39 +258,14 @@ test("a bot’s own question counts under Bots only, and once on the dock", { ti
   await until(async () => (await setup()).dock === 0, "the dock to stop counting it", 20000, 100);
 });
 
-test("an ask answered while the box wasn't listening stops waiting, and one asked meanwhile waits", { timeout: 60000, skip: boxBinary().typescript ? "The reference forgets every ask it didn't hear itself, and shows none asked while it wasn't listening (#983)." : undefined }, async t => {
-  // (On the Rust box every conversation is a coding agent's, whose asks are its turn's, answered
-  // only through the box: the ask that mustn't stay is one whose turn ended while no box listened.)
-  if (!boxBinary().typescript) {
-    const { computer } = await bench(t, { agents: true });
-    const here = await computer("engine-asks-unheard");
-    const asking = "ses_answered";
-    here.agents.seed(asking, { title: asking, directory: here.home });
-    here.agents.script("Ask about it", [question("q1", { id: "step", question: "Choose next step", options: [{ label: "Ship" }] }), words("Shipping.")]);
-    const waiting = async record => {
-      const list = await request(record, "GET", "kuvo/sessions/list", undefined, headers);
-      assert.equal(list.status, 200, list.text);
-      return (list.json.needsYou ?? []).map(row => row.session).sort();
-    };
-    const first = here.start();
-    let record = await first.ready();
-    const sent = await request(record, "POST", `kuvo/sessions/${asking}/send`, { id: "msg_askAbout", words: "Ask about it", delivery: "steer" }, headers);
-    assert.equal(sent.status, 200, sent.text);
-    await until(async () => (await waiting(record)).includes(asking), "the heard ask", 20000, 100);
-    await first.stop();
-    // Its turn ends while no box listens: its agent is gone.
-    await stopFixtureHolders(here.home);
-    record = await here.start().ready();
-    let now;
-    await until(async () => (now = await waiting(record)).length === 0, () => `the ask whose turn ended still waits: ${JSON.stringify(now)}`, 20000, 100);
-    assert.equal((await request(record, "GET", "kuvo/waiting", undefined, headers)).json.sessions, 0);
-    return;
-  }
-  const { computer } = await bench(t);
+test("an ask answered while the box wasn't listening stops waiting", { timeout: 60000 }, async t => {
+  // (Every conversation is a coding agent's, whose asks are its turn's, answered only through the
+  // box: the ask that mustn't stay is one whose turn ended while no box listened.)
+  const { computer } = await bench(t, { agents: true });
   const here = await computer("engine-asks-unheard");
-  const [answered, meanwhile] = ["ses_answered", "ses_meanwhile"].map(id => sessionOf({ id, title: id, directory: here.home }));
-  here.engine.sessions.push(answered, meanwhile);
-  for (const session of [answered, meanwhile]) here.engine.running.add(session.id);
+  const asking = "ses_answered";
+  here.agents.seed(asking, { title: asking, directory: here.home });
+  here.agents.script("Ask about it", [question("q1", { id: "step", question: "Choose next step", options: [{ label: "Ship" }] }), words("Shipping.")]);
   const waiting = async record => {
     const list = await request(record, "GET", "kuvo/sessions/list", undefined, headers);
     assert.equal(list.status, 200, list.text);
@@ -299,19 +273,14 @@ test("an ask answered while the box wasn't listening stops waiting, and one aske
   };
   const first = here.start();
   let record = await first.ready();
-  await until(() => here.engine.subscribers() > 0, "the box to follow the engine");
-  const permission = { id: "per_edit", sessionID: answered.id, action: "edit", resources: [path.join(here.home, "a.txt")] };
-  here.engine.permissions.set(answered.id, [permission]);
-  here.engine.emit({ type: "permission.asked", data: permission });
-  await until(async () => (await waiting(record)).includes(answered.id), "the heard ask", 20000, 100);
+  const sent = await request(record, "POST", `kuvo/sessions/${asking}/send`, { id: "msg_askAbout", words: "Ask about it", delivery: "steer" }, headers);
+  assert.equal(sent.status, 200, sent.text);
+  await until(async () => (await waiting(record)).includes(asking), "the heard ask", 20000, 100);
   await first.stop();
-  // Answered while no box listened, and a question asked meanwhile, both unheard.
-  here.engine.permissions.set(answered.id, []);
-  const form = { id: "frm_next", sessionID: meanwhile.id, title: "Next?", metadata: { kind: "question" }, fields: [] };
-  here.engine.forms.set(meanwhile.id, [form]);
+  // Its turn ends while no box listens: its agent is gone.
+  await stopFixtureHolders(here.home);
   record = await here.start().ready();
-  await until(async () => (await waiting(record)).includes(meanwhile.id), "the ask made meanwhile", 20000, 100);
-  assert.deepEqual(await waiting(record), [meanwhile.id]);
-  const counts = (await request(record, "GET", "kuvo/waiting", undefined, headers)).json;
-  assert.equal(counts.sessions, 1);
+  let now;
+  await until(async () => (now = await waiting(record)).length === 0, () => `the ask whose turn ended still waits: ${JSON.stringify(now)}`, 20000, 100);
+  assert.equal((await request(record, "GET", "kuvo/waiting", undefined, headers)).json.sessions, 0);
 });

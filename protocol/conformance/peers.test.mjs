@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import os from "node:os";
 import path from "node:path";
-import { boxBinary, readJSON, until } from "./adapter.mjs";
+import { readJSON, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { seedAwaySession, seedPeerSetup } from "./peer-fixture.mjs";
 
@@ -82,10 +82,10 @@ test("Computers remembers SSH destinations and WSL distro and can retry a failed
       wsl: { version: 2, distro: "Ubuntu", host: "lab-win" },
     });
     const other = listed.json.computers.find(row => row.key === spare.key);
-    // The checkpointed reference strips local ids from the shared membership. The Rust row
-    // uses the actual local saved destination, so the client associates its uninstall attempt.
-    if (!boxBinary().typescript) assert.equal(id, "lab-alias");
-    assert.equal(other.id, boxBinary().typescript ? undefined : "spare");
+    // The row uses the actual local saved destination, so the client associates its uninstall
+    // attempt.
+    assert.equal(id, "lab-alias");
+    assert.equal(other.id, "spare");
     assert.deepEqual(other.ssh, ["100.64.1.2", "spare.local", "192.168.1.2"]);
     assert.equal(other.sshDistro, undefined);
   });

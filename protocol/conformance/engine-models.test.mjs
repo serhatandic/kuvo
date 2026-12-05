@@ -3,15 +3,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, readJSON, request, until, write } from "./adapter.mjs";
+import { readJSON, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
 import { seedAcpSession } from "./acp.mjs";
 import { stopPids } from "./claude.mjs";
 
-const rust = !boxBinary().typescript;
-// The managed OpenCode server, backed by the same deterministic HTTP responses the
-// reference sees. This runs a scratch-owned stub, not an OpenCode binary or a sign-in.
+// The managed OpenCode server, backed by deterministic HTTP responses. This runs a scratch-owned
+// stub, not an OpenCode binary or a sign-in.
 function installModelServer(here) {
   // Earlier residents found OpenCode at a version-specific location. The fake
   // program works with that lookup or the current installed-version lookup.
@@ -57,7 +56,6 @@ async function modelsBench(t) {
     ...base,
     async computer(...args) {
       const here = await base.computer(...args);
-      if (!rust) return here;
       installModelServer(here);
       servers.push(here);
       const start = here.start;
@@ -172,27 +170,24 @@ test("model speeds and standalone stars share one file and survive a restart", {
   });
 });
 
-// The Rust box answers for its integrated coding agents even with no signed-in accounts;
-// this fixture has no separate bridge for the TypeScript box.
+// The box answers for its integrated coding agents even with no signed-in accounts.
 async function agentKnowledge(record) {
   const info = await request(record, "GET", "kuvo/info");
   assert.equal(info.status, 200, info.text);
-  const known = !boxBinary().typescript && info.json.features.includes("agents.accounts");
+  const known = info.json.features.includes("agents.accounts");
   return { known, fields: known ? { generations: {} } : {} };
 }
 
 const reference = (providerID, id) => ({ providerID, id });
 const session = (here, id, model, directory = here.home) => {
-  if (rust) {
-    seedAcpSession(here.home, id, model?.providerID ?? "opencode", { model: model?.id, directory, variant: model?.variant });
-    // A saved header with no model is not a missing session. The native
-    // readiness route leaves it unknown, rather than guessing the engine's default.
-    if (!model) {
-      const file = path.join(here.home, "agents/sessions", id, "session.json");
-      const header = readJSON(file);
-      delete header.model;
-      write(file, JSON.stringify(header));
-    }
+  seedAcpSession(here.home, id, model?.providerID ?? "opencode", { model: model?.id, directory, variant: model?.variant });
+  // A saved header with no model is not a missing session. The native
+  // readiness route leaves it unknown, rather than guessing the engine's default.
+  if (!model) {
+    const file = path.join(here.home, "agents/sessions", id, "session.json");
+    const header = readJSON(file);
+    delete header.model;
+    write(file, JSON.stringify(header));
   }
   return { ...sessionOf({ id, directory }), ...(model && { model }) };
 };
@@ -236,9 +231,7 @@ test("the model picker offers models that run and chooses a supported starting m
   const scoped = await request(record, "GET", route + "?session=ses_picker");
   assert.deepEqual(scoped.json.models, offered);
   assert.equal(scoped.json.scoped, true);
-  if (!rust) assert.equal(scoped.json.note,
-    "This conversation uses provider models. Start a new conversation to use a coding agent’s models.");
-  else assert.equal(scoped.json.note, undefined, "OpenCode is itself a coding agent.");
+  assert.equal(scoped.json.note, undefined, "OpenCode is itself a coding agent.");
 });
 
 test("the picker distinguishes free access from zero pricing and supplies an unnamed provider’s id", { timeout: 45000 }, async t => {
@@ -328,7 +321,7 @@ test("catalog reads are reused until a credential change publishes the new picke
     ...session(here, "ses_providerBot", first),
     metadata: { kuvo: { bot: "bot_provider" } },
   });
-  if (rust) seedAcpSession(here.home, "ses_providerBot", first.providerID, {
+  seedAcpSession(here.home, "ses_providerBot", first.providerID, {
     model: first.id, metadata: { kuvo: { bot: "bot_provider" } },
   });
   const record = await here.start().ready();
@@ -357,8 +350,7 @@ test("catalog reads are reused until a credential change publishes the new picke
   assert.equal(bot.status, 200, bot.text);
   assert.equal(bot.json.scoped, true);
   assert.deepEqual(bot.json.models.map(model => model.id), ["first", "go"]);
-  if (!rust) assert.equal(bot.json.note, "To use a coding agent in this bot, change its model in Edit Bot.");
-  else assert.equal(bot.json.note, undefined, "The native conversation is on a coding agent.");
+  assert.equal(bot.json.note, undefined, "The native conversation is on a coding agent.");
   here.engine.providers.pop();
   here.engine.integrations[1].connections.length = 0;
   here.engine.emit({ type: "credential.switched", data: {} });
@@ -381,24 +373,20 @@ test("the engine's catalog distinguishes a working model, an account key and no 
   const response = await request(record, "GET", "kuvo/sessions/models?sessions=ses_free,ses_key,ses_choose,ses_missing");
   assert.equal(response.status, 200, response.text);
   assert.deepEqual(response.json.sessions, {
-    ses_free: { model: free, name: "Free", runs: true, ...(rust && { effectiveEffort: "default", provider: "opencode" }) },
-    ses_key: { model: needsKey, name: "Example", runs: false, missing: "key", ...(rust && { provider: "codex" }), account: { id: "openai", name: "OpenAI" },
+    ses_free: { model: free, name: "Free", runs: true, effectiveEffort: "default", provider: "opencode" },
+    ses_key: { model: needsKey, name: "Example", runs: false, missing: "key", provider: "codex", account: { id: "openai", name: "OpenAI" },
       plan: { name: "ChatGPT", agent: "Codex", provider: "codex-cli" },
       refusal: "Example needs an OpenAI key: add one, or choose another model (with a ChatGPT plan, one under Codex).",
       action: { do: "addKey", label: "Add Key", help: "Add an OpenAI key (with a ChatGPT plan, choose a model under Codex instead)" } },
-    ...(!rust && { ses_choose: { model: null, runs: false, missing: "model", choose: true, refusal: "Choose a model to send it.",
-      action: { do: "choose", label: "Choose a Model", help: "Choose a model" } } }),
   });
-  if (rust) {
-    // A current agent conversation cannot be created with no model; the
-    // comparable Choose Model refusal comes when creating it.
-    const existing = await request(record, "GET", "kuvo/sessions/ses_choose/location");
-    assert.equal(existing.status, 200, existing.text);
-    assert.equal(existing.json.place, "agents");
-    const choose = await request(record, "POST", "kuvo/sessions", { folder: here.home });
-    assert.equal(choose.status, 409, choose.text);
-    assert.equal(choose.json.message, "Choose a model to start a session.");
-  }
+  // A current agent conversation cannot be created with no model; the
+  // comparable Choose Model refusal comes when creating it.
+  const existing = await request(record, "GET", "kuvo/sessions/ses_choose/location");
+  assert.equal(existing.status, 200, existing.text);
+  assert.equal(existing.json.place, "agents");
+  const choose = await request(record, "POST", "kuvo/sessions", { folder: here.home });
+  assert.equal(choose.status, 409, choose.text);
+  assert.equal(choose.json.message, "Choose a model to start a session.");
 });
 
 test("only known folders use a project’s models, and session readiness uses its own folder", { timeout: 45000 }, async t => {
@@ -423,7 +411,7 @@ test("only known folders use a project’s models, and session readiness uses it
   projects(project + "/");
   write(path.join(here.home, "box", "worktrees.json"),
     JSON.stringify({ worktrees: [{ project, root: worktree, folder: worktree, branch: "kuvo/fixture" }] }));
-  here.engine.sessions.push(rust ? session(here, "ses_folder", reference("own-chat", "local"), chat) : sessionOf({ id: "ses_folder", directory: chat }));
+  here.engine.sessions.push(session(here, "ses_folder", reference("own-chat", "local"), chat));
   const record = await here.start().ready();
   const picker = folder => request(record, "GET", "kuvo/models/offered" +
     (folder ? "?folder=" + encodeURIComponent(folder.replaceAll("\\", "/")) : ""));
@@ -438,7 +426,7 @@ test("only known folders use a project’s models, and session readiness uses it
   await assertStarting(worktree, reference("own-worktree", "local"));
   const ready = await request(record, "GET", "kuvo/sessions/models?sessions=ses_folder");
   assert.equal(ready.status, 200, ready.text);
-  assert.deepEqual(ready.json.sessions, { ses_folder: { model: reference("own-chat", "local"), name: "chat", runs: true, ...(rust && { effectiveEffort: "default" }) } });
+  assert.deepEqual(ready.json.sessions, { ses_folder: { model: reference("own-chat", "local"), name: "chat", runs: true, effectiveEffort: "default" } });
   await until(async () => (await picker(chat)).json?.starting?.providerID === "own-chat", "the session folder to join the picker");
   for (const folder of [null, stranger, "relative/folder", path.join(here.home, "missing")]) await assertStarting(folder, plain);
   projects(project, true);
@@ -464,21 +452,19 @@ test("session readiness retries a default the engine could not answer", { timeou
     assert.equal(reply.status, 200, reply.text);
     return reply.json.sessions;
   };
-  const ready = { model, name: "Base", runs: true, ...(rust && { effectiveEffort: "default", provider: "claude" }) };
+  const ready = { model, name: "Base", runs: true, effectiveEffort: "default", provider: "claude" };
   assert.deepEqual(await read(), { ses_explicit: ready });
   here.engine.defaultUnavailable = false;
   here.engine.defaultModel = model;
-  if (rust) {
-    const settled = await until(async () => {
-      const result = await request(record, "GET", "kuvo/models/offered?refresh=1");
-      return result.json?.starting?.id === model.id && result;
-    }, "The OpenCode default to become available.");
-    assert.deepEqual(settled.json.starting, model);
-    assert.deepEqual(await read(), { ses_explicit: ready });
-    const existing = await request(record, "GET", "kuvo/sessions/ses_default/location");
-    assert.equal(existing.status, 200, existing.text);
-    assert.equal(existing.json.place, "agents");
-  } else assert.deepEqual(await read(), { ses_default: ready, ses_explicit: ready });
+  const settled = await until(async () => {
+    const result = await request(record, "GET", "kuvo/models/offered?refresh=1");
+    return result.json?.starting?.id === model.id && result;
+  }, "The OpenCode default to become available.");
+  assert.deepEqual(settled.json.starting, model);
+  assert.deepEqual(await read(), { ses_explicit: ready });
+  const existing = await request(record, "GET", "kuvo/sessions/ses_default/location");
+  assert.equal(existing.status, 200, existing.text);
+  assert.equal(existing.json.place, "agents");
 });
 
 test("an unloaded model catalog leaves session readiness and the picker start unknown", { timeout: 45000 }, async t => {
@@ -517,8 +503,7 @@ test("an unloaded model catalog leaves session readiness and the picker start un
     return state.json?.sessions?.ses_loading?.runs && state.json.sessions;
   }, "the provider and model to be known");
   assert.deepEqual(settled, {
-    ses_loading: { model, name: "Ready", runs: true, ...(rust && { effectiveEffort: "default" }) },
-    ...(!rust && { ses_default: { model, name: "Ready", runs: true, ...(rust && { effectiveEffort: "default" }) } }),
+    ses_loading: { model, name: "Ready", runs: true, effectiveEffort: "default" },
   });
   assert.deepEqual((await offered()).json.starting, model);
 });
@@ -562,7 +547,7 @@ test("session readiness distinguishes sign-in, project credentials, and a model 
   assert.equal(start.ses_key.missing, "key");
   assert.equal(start.ses_key.plan.agent, "Codex");
   assert.deepEqual(start.ses_signIn, {
-    model: copilot, name: "Base", runs: false, missing: "signIn", ...(rust && { provider: "copilot" }),
+    model: copilot, name: "Base", runs: false, missing: "signIn", provider: "copilot",
     account: { id: "github-copilot", name: "GitHub Copilot" },
     refusal: "Base needs a sign-in to GitHub Copilot: sign in, or choose another model.",
     action: { do: "signIn", label: "Sign In", help: "Sign in to GitHub Copilot" },
@@ -570,8 +555,8 @@ test("session readiness distinguishes sign-in, project credentials, and a model 
   assert.equal(start.ses_grokKey.refusal, "Grok 4.7 needs an xAI key: add one, or choose another model (with a SuperGrok plan, one under Grok).");
   assert.equal(start.ses_grokKey.action.do, "addKey");
   assert.equal(start.ses_paid.missing, "signIn");
-  assert.deepEqual(start.ses_free, { model: free, name: "Free", runs: true, ...(rust && { effectiveEffort: "default", provider: "opencode" }) });
-  assert.deepEqual(start.ses_local, { model: local, name: "Local", runs: true, ...(rust && { effectiveEffort: "default", provider: "ollama" }) });
+  assert.deepEqual(start.ses_free, { model: free, name: "Free", runs: true, effectiveEffort: "default", provider: "opencode" });
+  assert.deepEqual(start.ses_local, { model: local, name: "Local", runs: true, effectiveEffort: "default", provider: "ollama" });
   assert.equal(start.ses_disabled.missing, "gone");
   assert.equal(start.ses_disabled.refusal, "Previous is no longer among Ollama’s models: choose another model.");
 
@@ -580,8 +565,8 @@ test("session readiness distinguishes sign-in, project credentials, and a model 
   here.engine.emit({ type: "provider.updated", data: {} });
   await until(async () => (await read()).ses_key?.runs, "the engine’s own credentials to reach the picker");
   const next = await read();
-  assert.deepEqual(next.ses_key, { model: openai, name: "Main", runs: true, ...(rust && { effectiveEffort: "default", provider: "codex" }) });
-  assert.deepEqual(next.ses_paid, { model: zenPaid, name: "Zen Paid", runs: true, ...(rust && { effectiveEffort: "default", provider: "opencode" }) });
+  assert.deepEqual(next.ses_key, { model: openai, name: "Main", runs: true, effectiveEffort: "default", provider: "codex" });
+  assert.deepEqual(next.ses_paid, { model: zenPaid, name: "Zen Paid", runs: true, effectiveEffort: "default", provider: "opencode" });
   const picker = await request(record, "GET", "kuvo/models/offered?provider=openai&model=main");
   assert.ok(picker.json.models.some(model => model.providerID === "openai" && model.id === "main"));
   assert.deepEqual(picker.json.starting, openai);
@@ -598,7 +583,7 @@ test("a model removed from a catalog keeps the name the box last knew", { timeou
   const first = here.start();
   const route = "kuvo/sessions/models?sessions=ses_named";
   const before = await request(await first.ready(), "GET", route);
-  assert.deepEqual(before.json.sessions.ses_named, { model: known, name: "Model One", runs: true, ...(rust && { effectiveEffort: "default" }) });
+  assert.deepEqual(before.json.sessions.ses_named, { model: known, name: "Model One", runs: true, effectiveEffort: "default" });
   const file = path.join(here.home, "box/model-names.json");
   await until(() => fs.existsSync(file), "the name to be retained");
   const kept = [
@@ -607,7 +592,7 @@ test("a model removed from a catalog keeps the name the box last knew", { timeou
   ];
   fs.writeFileSync(file, JSON.stringify({ names: kept }));
   const added = await request(await first.ready(), "GET", "kuvo/sessions/models?sessions=ses_newName");
-  assert.deepEqual(added.json.sessions.ses_newName, { model: other, name: "Model Two", runs: true, ...(rust && { effectiveEffort: "default" }) });
+  assert.deepEqual(added.json.sessions.ses_newName, { model: other, name: "Model Two", runs: true, effectiveEffort: "default" });
   const retained = await until(() => {
     const { names } = JSON.parse(fs.readFileSync(file));
     return names.at(-1)?.[2] === "Model Two" && names;
@@ -638,7 +623,7 @@ test("a model missing from a signed-in provider is marked gone while later model
   const result = await request(record, "GET", "kuvo/sessions/models?sessions=ses_gone");
   assert.equal(result.status, 200, result.text);
   assert.deepEqual(result.json.sessions.ses_gone, {
-    model: gone, runs: false, missing: "gone", account: { id: "anthropic", name: "Anthropic" }, ...(rust && { provider: "claude" }),
+    model: gone, runs: false, missing: "gone", account: { id: "anthropic", name: "Anthropic" }, provider: "claude",
     refusal: "ended is no longer among Anthropic’s models: choose another model.", choose: true,
     action: { do: "choose", label: "Choose a Model", help: "Choose another model" },
   });
@@ -828,7 +813,7 @@ test("provider refresh refuses unavailable catalogs and engines without closing 
 });
 
 // First run uses the same model offering and account state as Settings, but may not treat an
-// unread side as ready. The stand-in has no separate coding-agent bridge on the TS reference.
+// unread side as ready.
 test("first run knows a free model is not an account and a plan's ended sign-in needs attention", { timeout: 45000 }, async t => {
   const { computer } = await modelsBench(t);
   const free = await computer("first-run-free");
@@ -937,19 +922,17 @@ test("a plan whose sign-in was refused shows Sign-in ended until a step works ag
     // The Rust observer also orders a failure and a subsequent success in different
     // conversations on the same plan. Hold the latter lookup: the failure must already
     // have been recorded, and it must clear once that lookup completes.
-    if (!boxBinary().typescript) {
-      let accepted = false, release;
-      const gate = new Promise(resolve => { release = resolve; });
-      here.engine.holdSessionRead = { when: session => session === other,
-        accepted: () => { accepted = true; }, release: gate };
-      try {
-        failed();
-        here.engine.emit({ type: "session.step.ended", data: { sessionID: other } });
-        await until(() => accepted, "the successful step to ask for its conversation's model");
-        assert.equal((await account()).state, "ended");
-      } finally { release(); }
-      await until(async () => (await account())?.state === "signedIn", "the later success to clear the earlier failure");
-    }
+    let accepted = false, release;
+    const gate = new Promise(resolve => { release = resolve; });
+    here.engine.holdSessionRead = { when: session => session === other,
+      accepted: () => { accepted = true; }, release: gate };
+    try {
+      failed();
+      here.engine.emit({ type: "session.step.ended", data: { sessionID: other } });
+      await until(() => accepted, "the successful step to ask for its conversation's model");
+      assert.equal((await account()).state, "ended");
+    } finally { release(); }
+    await until(async () => (await account())?.state === "signedIn", "the later success to clear the earlier failure");
   } finally { await box.stop(); }
 });
 
@@ -990,7 +973,7 @@ test("Disconnect removes only a plan's saved sign-ins and keys", { timeout: 4500
 
 // OpenCode runs only while something uses it, so by the time you press Disconnect it may have
 // stopped since Accounts read its plans. Disconnect starts it again rather than refusing.
-test("Disconnect works after OpenCode stopped since Accounts read the plan", { timeout: 60000, skip: !rust }, async t => {
+test("Disconnect works after OpenCode stopped since Accounts read the plan", { timeout: 60000 }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("disconnect-after-stop");
   const provider = "github-copilot";
@@ -1058,7 +1041,7 @@ async function keyedModelBench(t, signedIn = false) {
 
 // The HTTP mutation can finish before the corresponding server event is delivered.
 // A client's very next picker read must use the new provider state, not its cached list.
-test("adding and removing a provider key updates an already-opened picker before server events arrive", { timeout: 45000, skip: !rust && "The frozen reference waits for provider events before updating its cache." }, async t => {
+test("adding and removing a provider key updates an already-opened picker before server events arrive", { timeout: 45000 }, async t => {
   const { here, box, provider, key, call, picker, expected, idle } = await keyedModelBench(t);
   try {
     assert.deepEqual(await picker(), []);
@@ -1096,7 +1079,7 @@ test("adding and removing a provider key updates an already-opened picker before
   } finally { await box.stop(); }
 });
 
-test("a successful disconnect with a temporarily unavailable model list does not keep its old models", { timeout: 45000, skip: !rust && "Only the Rust box keeps an offline provider list." }, async t => {
+test("a successful disconnect with a temporarily unavailable model list does not keep its old models", { timeout: 45000 }, async t => {
   const { here, box, provider, call, picker, expected, idle } = await keyedModelBench(t, true);
   try {
     assert.deepEqual(await picker(), expected);
@@ -1112,7 +1095,7 @@ test("a successful disconnect with a temporarily unavailable model list does not
 });
 
 
-test("a loaded account list with no model credentials is a confirmed empty picker even with search and MCP connections", { timeout: 45000, skip: !rust && "The frozen reference treats every empty list as unloaded." }, async t => {
+test("a loaded account list with no model credentials is a confirmed empty picker even with search and MCP connections", { timeout: 45000 }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("known-empty-model-picker");
   here.engine.integrations.push(
@@ -1130,7 +1113,7 @@ test("a loaded account list with no model credentials is a confirmed empty picke
   } finally { await box.stop(); }
 });
 
-test("a model speed edit refuses a malformed model preference file", { skip: !rust }, async t=>{
+test("a model speed edit refuses a malformed model preference file", async t=>{
   const {computer}=await bench(t);
   const here=await computer("StrictModels");
   fs.mkdirSync(path.join(path.dirname(here.home),".kuvo-code-adding"));

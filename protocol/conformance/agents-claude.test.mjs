@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { seedClaudeAuth } from "./stand-ins/claude-stand-in.mjs";
 import {
-  claudeEnvironment, headers, heldClaude, keptListener, provider, result, seedSession, startClaudeBridge,
+  claudeEnvironment, headers, heldClaude, keptListener, provider, result, seedSession,
   stopFixtureHolders, stopPids, streams, texts, toolCalls, toolResult, transcript, twoReleases,
 } from "./claude.mjs";
 import {
@@ -16,7 +16,6 @@ import {
 const picker = "kuvo/models/offered?refresh=1";
 const warmSession = "ses_claude_catalog";
 async function warmCatalog(listener) {
-  if (boxBinary().typescript) return; // The reference discovers models when the picker asks.
   const route = `kuvo/agents/api/session/${warmSession}`;
   const sent = await request(listener,"POST",route+"/prompt",{id:"msg_catalog",text:"Hello."},headers,45000);
   assert.equal(sent.status,200,sent.text);
@@ -24,7 +23,7 @@ async function warmCatalog(listener) {
 }
 const seedWarm = home => seedSession(home,warmSession);
 
-test("reading the Claude Code account and picker does not start Claude", {timeout:60000,skip:boxBinary().typescript}, async t => {
+test("reading the Claude Code account and picker does not start Claude", {timeout:60000}, async t => {
   await withClaude(t, {}, async (listener,_home,env) => {
     const pickerAnswer = await request(listener,"GET",picker,undefined,headers);
     assert.equal(pickerAnswer.status,200,pickerAnswer.text);
@@ -40,7 +39,7 @@ test("reading the Claude Code account and picker does not start Claude", {timeou
 // The fixture supplies its own profile shell and never reads the user's real shell files.
 for (const restart of [false, true]) test(
   restart ? "a restarted box finds an agent added to the login shell PATH" : "refreshing accounts finds an agent added to the login shell PATH",
-  { timeout: 60000, skip: boxBinary().typescript || process.platform === "win32" },
+  { timeout: 60000, skip: process.platform === "win32" },
   async t => {
     await withClaude(t, {}, async (listener, _home, env, startAgain) => {
       const installed = async (box, fresh = false) => {
@@ -69,7 +68,7 @@ for (const restart of [false, true]) test(
 
 for (const restart of [false, true]) test(
   restart ? "a restarted box forgets an agent removed from the login shell PATH" : "refreshing accounts forgets an agent removed from the login shell PATH",
-  { timeout: 60000, skip: boxBinary().typescript || process.platform === "win32" },
+  { timeout: 60000, skip: process.platform === "win32" },
   async t => {
     await withClaude(t, {}, async (listener, _home, env, startAgain) => {
       const installed = async (box, fresh = false) => {
@@ -96,7 +95,7 @@ for (const restart of [false, true]) test(
   }
 );
 
-test("Claude's definitive model and window catalog is kept through a restart", {timeout:60000,skip:boxBinary().typescript}, async t => {
+test("Claude's definitive model and window catalog is kept through a restart", {timeout:60000}, async t => {
   await withClaude(t, {turns:true}, async (listener,_home,env,restart) => {
     await warmCatalog(listener);
     const models=async box=>(await request(box,"GET",picker,undefined,headers)).json.models.filter(model=>model.providerID===provider);
@@ -191,7 +190,7 @@ test("the app's sign-in action reaches a coding agent's account: a pasted code f
   });
 });
 
-test("cancel a Claude account's sign-in before removing it, and its process ends", { timeout: 60000, skip: boxBinary().typescript }, async t => {
+test("cancel a Claude account's sign-in before removing it, and its process ends", { timeout: 60000 }, async t => {
   const added = "claude-code@work";
   const route = `kuvo/agents/api/integration/${encodeURIComponent(added)}/connect/oauth`;
   await withClaude(t, { signedIn: false }, async (listener, _home, env) => {
@@ -396,20 +395,19 @@ test("a new Claude account starts a new probe, and an old probe can't change its
     const model = (value, displayName) => ({ value, resolvedModel: `claude-${value}`, displayName });
     try {
       // The first account's models are asked for, and Claude Code takes its time to say.
-      // On Rust sign-in, not a picker read, starts discovery.
-      if (boxBinary().typescript) await signIn();
+      // Sign-in, not a picker read, starts discovery.
       catalog({ models: [model("old-model", "Old model")], until: "old-goes" });
-      const old = boxBinary().typescript ? offered() : signIn();
+      const old = signIn();
       await until(() => marked("claude-catalog-waiting"), "The first account's probe never started.");
       const probe = Number(fs.readFileSync(path.join(env.HOME, "claude-catalog-waiting"), "utf8"));
       const alive = () => { try { process.kill(probe, 0); return true; } catch { return false; } };
       // A read-only catalog probe must not hold the credential writer gate.
-      if (!boxBinary().typescript) await old;
+      await old;
       assert.ok(alive(), "The probe wasn't still waiting when sign-in completed.");
       // Meanwhile it signs out, and in as another account, with models of its own.
       const out = await request(listener, "POST", "kuvo/agents/api/integration/claude-code/disconnect", {}, headers, 20000);
       assert.equal(out.status, 200, out.text);
-      if (!boxBinary().typescript) assert.ok(!alive(), "Sign-out left the old catalog probe alive.");
+      assert.ok(!alive(), "Sign-out left the old catalog probe alive.");
       catalog({ models: [model("new-model", "New model")] });
       await signIn();
       await until(async () => JSON.stringify(await offered()) === JSON.stringify(["new-model"]),
@@ -496,7 +494,7 @@ test("a saved Claude session receives a prompt through the resident", { timeout:
   }, home => seedSession(home, session));
 });
 
-test("a Claude turn runs in a home the TypeScript beta left with its sandbox's marks", { timeout: 60000, skip: boxBinary().typescript && "The beta's marks are its own sandbox's; the Rust box runs none yet." }, async t => {
+test("a Claude turn runs in a home the TypeScript beta left with its sandbox's marks", { timeout: 60000 }, async t => {
   const session = "ses_claude_beta_fence";
   const route = `kuvo/agents/api/session/${session}`;
   await withClaude(t, { turns: true }, async listener => {
@@ -584,10 +582,6 @@ test("a saved Claude session in each agent's slot resumes its own conversation",
 for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Claude background commands" : "the Rust keeper keeps an actual Claude adapter turn across a release switch",
   { timeout: 90000 }, async t => {
     const binary = boxBinary();
-    if (binary.typescript) {
-      t.skip("A Rust-to-Rust release switch uses the Rust holder and resident.");
-      return;
-    }
     const root = scratch();
     const home = path.join(root, "box");
     const relay = await localRelay();
@@ -699,16 +693,12 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Claud
 
 test("a box stopping for good stops the Claude Code it holds, at work or not", { timeout: 90000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript && process.platform === "win32") {
-    t.skip("The reference bridge runs on Unix.");
-    return;
-  }
   const root = scratch();
   const home = path.join(root, "box");
   const relay = await localRelay();
   const session = "ses_claude_stopped";
   const route = `kuvo/agents/api/session/${session}`;
-  let keeper, resident, bridge, held;
+  let keeper, held;
   const residents = [];
   const alive = pid => {
     try { process.kill(pid, 0); return true; }
@@ -719,20 +709,12 @@ test("a box stopping for good stops the Claude Code it holds, at work or not", {
     const env = { ...claudeEnvironment(binary, home, isolatedEnv(root), { turns: true }), KUVO_SANDBOX: "off" };
     write(path.join(home, "folder-version.json"), '{"version":23}\n');
     seedSession(home, session);
-    // The Rust box as a computer runs it, under its keeper (stopped for good: turned off); the
-    // reference as its bridge stops on SIGTERM.
-    const releases = binary.typescript ? undefined : twoReleases(binary, home, env, relay);
-    let listener;
-    if (releases) {
-      await releases.control(["select", releases.old]);
-      keeper = boxCommand(binary, home, env, relay, ["keep"]);
-      listener = await keptListener(home, keeper);
-      residents.push(listener.pid);
-    } else {
-      bridge = await startClaudeBridge(binary, home, env);
-      resident = startBox({ binary, home, env, relay });
-      listener = await resident.ready();
-    }
+    // The box as a computer runs it, under its keeper (stopped for good: turned off).
+    const releases = twoReleases(binary, home, env, relay);
+    await releases.control(["select", releases.old]);
+    keeper = boxCommand(binary, home, env, relay, ["keep"]);
+    let listener = await keptListener(home, keeper);
+    residents.push(listener.pid);
     // A turn at work as the box stops: it says something, then waits (for a file that never comes).
     write(path.join(env.HOME, "claude-script.json"), JSON.stringify({
       [`go ${session}`]: [...streams("$UUID", [{ type: "text", text: "Working." }]), { until: "never" }],
@@ -743,33 +725,20 @@ test("a box stopping for good stops the Claude Code it holds, at work or not", {
       "The fixture never began its turn.");
     held = await until(() => heldClaude(home, session), "Claude's holder was never recorded.");
     assert.ok(alive(held.child));
-    if (releases) await releases.control(["off"]);
-    else {
-      await resident.stop();
-      await bridge.stop();
-      resident = bridge = undefined;
-    }
+    await releases.control(["off"]);
     await until(() => !alive(held.child) && !alive(held.pid) && !heldClaude(home, session),
       () => `Claude Code (${held.child}) or its holder (${held.pid}) went on after the box stopped.`, 25000);
     // Started again, the turn the stop cut off has ended.
-    if (releases) {
-      fs.rmSync(path.join(home, "run", "off"), { force: true });
-      await keeper.stop();
-      keeper = boxCommand(binary, home, env, relay, ["keep"]);
-      listener = await keptListener(home, keeper, listener.pid);
-      residents.push(listener.pid);
-    } else {
-      bridge = await startClaudeBridge(binary, home, env);
-      resident = startBox({ binary, home, env, relay });
-      listener = await resident.ready();
-    }
+    fs.rmSync(path.join(home, "run", "off"), { force: true });
+    await keeper.stop();
+    keeper = boxCommand(binary, home, env, relay, ["keep"]);
+    listener = await keptListener(home, keeper, listener.pid);
+    residents.push(listener.pid);
     let rows;
     await until(async () => (rows = await transcript(listener, route)).at(-1)?.type === "idle",
       () => "The cut-off turn never ended: " + JSON.stringify(rows?.slice(-2)), 25000);
     assert.equal(rows.at(-1).outcome, "interrupted", JSON.stringify(rows.at(-1)));
   } finally {
-    await resident?.stop();
-    await bridge?.stop();
     await keeper?.stop();
     await stopPids(residents);
     await stopFixtureHolders(home);
@@ -780,35 +749,28 @@ test("a box stopping for good stops the Claude Code it holds, at work or not", {
 
 async function withClaude(t, fixture, check, prepare = () => {}) {
   const binary = boxBinary();
-  if (binary.typescript && process.platform === "win32") {
-    t.skip("The reference bridge runs on Unix.");
-    return;
-  }
   const root = scratch();
   const home = path.join(root, "box");
   const relay = await localRelay();
-  let resident, bridge;
+  let resident;
   try {
     privateHome(home);
     const env = { ...claudeEnvironment(binary, home, isolatedEnv(root), fixture), KUVO_SANDBOX: "off" };
     prepare(home, env);
     write(path.join(home, "folder-version.json"), '{"version":23}\n');
     const start = async () => {
-      bridge = await startClaudeBridge(binary, home, env);
       resident = startBox({ binary, home, env, relay });
       return resident.ready();
     };
     const restart = async () => {
       await resident?.stop();
-      await bridge?.stop();
       return start();
     };
     await check(await start(), home, env, restart);
   } catch (error) {
-    throw new Error([error.message, resident?.log(), bridge?.log()].filter(Boolean).join("\n"), { cause: error });
+    throw new Error([error.message, resident?.log()].filter(Boolean).join("\n"), { cause: error });
   } finally {
     await resident?.stop();
-    await bridge?.stop();
     await stopFixtureHolders(home);
     await relay.close();
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
@@ -816,7 +778,7 @@ async function withClaude(t, fixture, check, prepare = () => {}) {
 }
 
 for (const idle of [false,true]) test(idle?"a Claude child outliving its parent keeps running through a resident replacement":"a running Claude child and parent keep their native turns through a resident replacement",{timeout:120000},async t=>{
-  const binary=boxBinary();if(binary.typescript){t.skip("The keeper's turn adoption is Rust-to-Rust.");return;}
+  const binary=boxBinary();
   const root=scratch(),home=path.join(root,"box"),relay=await localRelay();
   const parent="ses_claudeChildKept"+(idle?"Idle":"Active"),call="toolu_keep_child",native="agKeep",route="kuvo/agents/api/session/"+parent;
   let keeper;const residents=[];

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, readJSON, request, write } from "./adapter.mjs";
+import { readJSON, request, write } from "./adapter.mjs";
 import { withAgentFixture } from "./agent-fixture.mjs";
 
 const accounts = "kuvo/agents/api/kuvo/accounts";
@@ -51,19 +51,15 @@ test("agent accounts open a legacy index and keep the original account when anot
     });
   });
 
-// An agent's own account removes the agent from the computer (#993); a released box refused it.
+// An agent's own account removes the agent from the computer (#993).
 test("deleting an agent's own account removes the agent from the computer",
   { timeout: 60000 }, t => withAgentFixture(t, () => {}, async (listener, home) => {
     const reply = await request(listener, "DELETE", `${accounts}/codex-cli`, undefined, headers);
-    if (boxBinary().typescript) {
-      assert.equal(reply.status, 400, reply.text);
-      return;
-    }
     assert.deepEqual([reply.status, reply.json], [200, {}], reply.text);
     assert.deepEqual(readJSON(path.join(home, "agents", "removed.json")).agents, ["codex"]);
   }));
 
-test("old model lists are ignored and their retired routes are not found", { skip: boxBinary().typescript }, t=>withAgentFixture(t,home=>{
+test("old model lists are ignored and their retired routes are not found", t=>withAgentFixture(t,home=>{
   write(path.join(home,"agents/auto.json"),JSON.stringify({lists:[{id:"auto",name:"Saved",entries:[{providerID:"codex-cli","modelID":"gpt"},null]}],limits:[]}));
 },async(listener,home)=>{
   const file=path.join(home,"agents/auto.json"),kept=readFileSync(file,"utf8");
@@ -83,7 +79,7 @@ test("old model lists are ignored and their retired routes are not found", { ski
   assert.equal(readFileSync(file,"utf8"),kept);
 }));
 
-test("adding a managed account refuses a malformed account index", { skip: boxBinary().typescript }, t=>withAgentFixture(t,()=>{},async(listener,home)=>{
+test("adding a managed account refuses a malformed account index", t=>withAgentFixture(t,()=>{},async(listener,home)=>{
   const file=path.join(home,"agents/accounts.json"),kept=JSON.stringify([{formatVersion:1},{kind:"codex",id:"saved"},{kind:"codex"}]);
   write(file,kept);
   const reply=await request(listener,"POST","kuvo/agents/api/kuvo/accounts",{provider:"codex-cli",label:"Work"},headers);
@@ -91,7 +87,7 @@ test("adding a managed account refuses a malformed account index", { skip: boxBi
   assert.equal(readFileSync(file,"utf8"),kept);
 }));
 
-test("a damaged added-account index leaves default accounts available without editing the file",{skip:boxBinary().typescript},t=>withAgentFixture(t,home=>{
+test("a damaged added-account index leaves default accounts available without editing the file",t=>withAgentFixture(t,home=>{
   write(path.join(home,"agents/accounts.json"),'{"unreadable":true}');
 },async(listener,home)=>{
   const listed=await request(listener,"GET","kuvo/agents/api/integration",undefined,headers);

@@ -3,15 +3,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, until, write, request } from "./adapter.mjs";
+import { until, write, request } from "./adapter.mjs";
 import { result, scriptedClaude, streams, hook, canUse } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
 
-const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
-const settings = (home, subagent_model, agents) => write(path.join(home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), JSON.stringify({ subagent_model, agents }));
+const settings = (home, subagent_model, agents) => write(path.join(home, "box/kuvo-settings-v1.json"), JSON.stringify({ subagent_model, agents }));
 async function changeSettings(harness, subagent_model, agents) {
-  if (boxBinary().typescript) return settings(harness.home, subagent_model, agents);
   const headers={"x-kuvo-from":"app"};
   const answer=await request(harness.listener,"PATCH","kuvo/config",{changes:[{path:["agents"],value:Object.fromEntries(Object.entries(agents).filter(([name,entry])=>!["build","plan","general","explore","title","summary","compaction"].includes(name)&&!entry.hidden))}]},headers,45000);
   assert.equal(answer.status,200,answer.text);
@@ -31,7 +29,7 @@ function startFor(claude, text) {
   return { start, agents };
 }
 
-test("Claude Code receives custom agents and the selected native model; a change reloads it", { skip, timeout: 60000 }, async () => {
+test("Claude Code receives custom agents and the selected native model; a change reloads it", { timeout: 60000 }, async () => {
   const claude = await scriptedClaude();
   const id = "ses_custom_claude";
   const agents = {
@@ -62,7 +60,7 @@ test("Claude Code receives custom agents and the selected native model; a change
   } finally { await claude.close(); }
 });
 
-test("Codex receives distinct role files and does not give a shell to a wholly denied agent", { skip, timeout: 60000 }, async () => {
+test("Codex receives distinct role files and does not give a shell to a wholly denied agent", { timeout: 60000 }, async () => {
   const codex = await scriptedCodex();
   const id = "ses_custom_codex";
   try {
@@ -86,7 +84,7 @@ test("Codex receives distinct role files and does not give a shell to a wholly d
   } finally { await codex.close(); }
 });
 
-test("Grok receives its custom agents as a plugin, with only a native model", { skip, timeout: 60000 }, async () => {
+test("Grok receives its custom agents as a plugin, with only a native model", { timeout: 60000 }, async () => {
   const acp = await scriptedAcp({ names: ["grok"], agy: false });
   const id = "ses_custom_grok";
   try {
@@ -108,7 +106,7 @@ test("Grok receives its custom agents as a plugin, with only a native model", { 
   } finally { await acp.close(); }
 });
 
-test("Antigravity writes just its own custom-agent files and maps a native model to its tier", { skip, timeout: 60000 }, async () => {
+test("Antigravity writes just its own custom-agent files and maps a native model to its tier", { timeout: 60000 }, async () => {
   const acp = await scriptedAcp({ names: ["agy"], grok: false });
   const id = "ses_custom_agy";
   try {
@@ -127,7 +125,7 @@ test("Antigravity writes just its own custom-agent files and maps a native model
     const unrelated = path.join(folder, "mine.md");
     fs.writeFileSync(unrelated, "My own file.");
     await changeSettings(acp, "antigravity/gemini-3-pro", { build: definition("Built-in", "Built-in") });
-    // The reference's engine list is cached; reconnect before checking removal.
+    // Reconnect before checking removal.
     await acp.stop();
     await acp.start();
     await acp.prompt(id, "Continue");
@@ -137,7 +135,7 @@ test("Antigravity writes just its own custom-agent files and maps a native model
   } finally { await acp.close(); }
 });
 
-test("Claude child tools use custom role rules with the parent session's rules over them", {skip,timeout:90000},async()=>{
+test("Claude child tools use custom role rules with the parent session's rules over them", {timeout:90000},async()=>{
   const claude=await scriptedClaude();const parent="ses_roleAsk",override="ses_roleOverride";
   const role=(id,name,input,tool)=>{const frame=hook(id,name,input,tool);Object.assign(frame.request.input,{agent_id:"agRole",agent_type:"reviewer"});return frame;};
   const response=id=>claude.heard().find(line=>line.type==="control_response"&&line.response?.request_id===id)?.response?.response;
@@ -175,7 +173,7 @@ test("Claude child tools use custom role rules with the parent session's rules o
   }finally{await claude.close();}
 });
 
-test("Codex omits the foreign default subagent model when the native role is still configured",{skip,timeout:90000},async()=>{
+test("Codex omits the foreign default subagent model when the native role is still configured",{timeout:90000},async()=>{
  const codex=await scriptedCodex();const id="ses_foreignCodexRole";
  try{
   settings(codex.home,"anthropic/claude-haiku-4-5",{reviewer:definition("Review the change.","Review it.")});codex.seed(id);
@@ -183,7 +181,7 @@ test("Codex omits the foreign default subagent model when the native role is sti
   const config=codex.sent("thread/start").at(-1).params.config;assert.equal(config["agents.default_subagent_model"],undefined);assert.equal(config["agents.reviewer.description"],"Review the change.");
  }finally{await codex.close();}
 });
-test("Cursor uses only native models for its custom roles and updates them on the next conversation turn",{skip,timeout:120000},async()=>{
+test("Cursor uses only native models for its custom roles and updates them on the next conversation turn",{timeout:120000},async()=>{
  const {scriptedCursor}=await import("./cursor.mjs");const cursor=await scriptedCursor();const id="ses_cursorRoleModels";
  try{
   cursor.seed(id,{model:"composer-2"});settings(cursor.home,"cursor/composer-2",{reviewer:definition("Review it.","Review."),research:definition("Research it.","Research.",{model:"anthropic/claude-haiku-4-5"}),fixer:definition("Fix it.","Fix.",{model:"cursor/composer-1"})});

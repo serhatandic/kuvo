@@ -3,7 +3,7 @@
   "retired": {
     "kuvo/named": "No desktop caller; the merged lists supply mentions.",
     "group chats while the coding agents' bridge isn't running": "Groups belong to the resident, not a separate bridge (rust-box.md, section 5).",
-    "the coding agents' routes while their bridge isn't running": "There is no separately restartable bridge. Older clients' legacy errors remain supported by the TypeScript reference.",
+    "the coding agents' routes while their bridge isn't running": "There is no separately restartable bridge.",
     "carrying a conversation on with the coding agents: what can't be is said": "The old kuvo/sessions/:id/agents conversion route has no desktop caller; native agent carrying is covered by the row 4.6 scenarios."
   },
   "scenarios": [
@@ -49,7 +49,6 @@
       "steps": [
         { "given": { "bot": { "id": "bot_ada", "name": "Ada", "session": "ses_ada" } } },
         { "given": { "bot": { "id": "bot_bo", "name": "Bo", "session": "ses_bo" } } },
-        { "given": { "agentsBridge": { "groups": true } } },
         { "send": "POST kuvo/groups", "headers": { "x-kuvo-from": "app" }, "body": { "members": [ "bot_ada", "bot_bo" ] }, "expect": { "status": 400, "json": { "message": "A group chat needs a name." } } },
         { "send": "POST kuvo/groups", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Standup", "members": [ "bot_ada", "bot_ada" ] }, "expect": { "status": 400, "json": { "message": "A group chat needs at least two bots." } } },
         { "send": "POST kuvo/groups", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Standup", "members": [ "bot_ada", "bot_nobody" ] }, "expect": { "status": 404, "json": { "message": "There’s no bot “bot_nobody”." } } },
@@ -61,7 +60,6 @@
       "steps": [
         { "given": { "bot": { "id": "bot_ada", "name": "Ada", "session": "ses_ada" } } },
         { "given": { "bot": { "id": "bot_bo", "name": "Bo", "session": "ses_bo" } } },
-        { "given": { "agentsBridge": { "groups": true } } },
         {
           "send": "POST kuvo/groups", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Standup", "members": [ "bot_ada", "bot_bo" ], "purpose": "  Ship it  " },
           "expect": { "status": 201, "json": { "group": { "id": "<string>", "name": "Standup", "purpose": "Ship it", "discussing": false, "paused": false,
@@ -83,7 +81,6 @@
       "steps": [
         { "given": { "bot": { "id": "bot_ada", "name": "Ada", "session": "ses_ada" } } },
         { "given": { "bot": { "id": "bot_bo", "name": "Bo", "session": "ses_bo" } } },
-        { "given": { "agentsBridge": { "groups": true } } },
         { "send": "GET kuvo/groups/joinable", "expect": { "status": 200, "json": { "bots": [ { "id": "bot_ada", "name": "Ada", "session": "ses_ada", "agents": false, "look": { "color": "mint" } }, { "id": "bot_bo", "name": "Bo" } ] } } }
       ]
     },
@@ -92,7 +89,6 @@
       "why": "A phone reads a member's look, session and directory however far away it lives.",
       "steps": [
         { "given": { "bot": { "id": "bot_ada", "name": "Ada", "session": "ses_ada" } } },
-        { "given": { "agentsBridge": { "groups": true } } },
         { "given": { "peers": { "boxes": [ { "key": "key_spare", "name": "spare", "seats": true } ],
           "bots": [ { "id": "bot_far", "name": "Far", "job": "Watches CI", "box": "key_spare", "look": { "color": "sky", "shape": "gem", "face": "happy" } } ] } } },
         { "send": "GET kuvo/groups/joinable", "expect": { "status": 200, "json": { "bots": [

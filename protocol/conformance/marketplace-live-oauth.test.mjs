@@ -3,7 +3,6 @@
 // Run: KUVO_BOX_BIN=box/target/debug/kuvo-box KUVO_LIVE_MCP=1 node --test protocol/conformance/marketplace-live-oauth.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { boxBinary } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
 const endpoints = [
@@ -16,7 +15,6 @@ for (const input of endpoints) {
   test(`Add Integration discovers authentication for ${input}`, {
     skip: process.env.KUVO_LIVE_MCP !== "1", timeout: 180000,
   }, async t => {
-    assert.equal(boxBinary().typescript, false, "Use the Rust resident");
     const { computer } = await bench(t);
     const box = await computer("Discovery");
     const proc = box.start();

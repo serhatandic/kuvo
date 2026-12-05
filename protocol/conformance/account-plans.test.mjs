@@ -7,7 +7,7 @@ import { bench } from "./bench.mjs";
 import { boxBinary, openLine, until } from "./adapter.mjs";
 import { accountStandIn } from "./account-stand-in.mjs";
 
-test("one setup account buys, changes and cancels sandboxes and a licence", { timeout: 90000, skip: boxBinary().typescript }, async t => {
+test("one setup account buys, changes and cancels sandboxes and a licence", { timeout: 90000 }, async t => {
   const service = await accountStandIn(t);
   const { computer, leases } = await bench(t, { handover: true });
   const config = () => ({ KUVO_TEST_ACCOUNT_URL: service.url });
@@ -170,7 +170,7 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   assert.equal(service.signIns, 1);
 });
 
-test("a field the account service adds later is dropped, and the ones the box knows still work", { timeout: 60000, skip: boxBinary().typescript }, async t => {
+test("a field the account service adds later is dropped, and the ones the box knows still work", { timeout: 60000 }, async t => {
   const service = await accountStandIn(t);
   const { computer } = await bench(t);
   const a = await computer("A", undefined, () => ({ KUVO_TEST_ACCOUNT_URL: service.url }));
@@ -205,7 +205,7 @@ test("a field the account service adds later is dropped, and the ones the box kn
 
 test("an older main uses one capable member, then takes over the same account on update", {
   timeout: 90000,
-  skip: boxBinary().typescript || !process.env.KUVO_TEST_OLDER_ACCOUNT_BOX,
+  skip: !process.env.KUVO_TEST_OLDER_ACCOUNT_BOX,
 }, async t => {
   const service = await accountStandIn(t);
   const { computer, leases } = await bench(t);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { test } from 'node:test';
-import { boxBinary, isolatedEnv, openLine, releasedStart, request, until, write } from './adapter.mjs';
+import { isolatedEnv, openLine, releasedStart, request, until, write } from './adapter.mjs';
 import { bench } from './bench.mjs';
 import { scriptedCodex, standInCodex } from './codex.mjs';
 
@@ -35,7 +35,7 @@ async function read(call) {
   assert.equal(result.status,200,result.text);
   return result.json.data;
 }
-// The Rust box puts an agent's accounts on one ring from two; the frozen reference, from three.
+// The box puts an agent's accounts on one ring from two.
 for (const count of [1,2,3]) test(`usage cards: ${count} account${count === 1 ? '' : 's'}, one ring each or one shared`, async t => {
   const specs = [{id:'default',used:.6},{id:'a1',label:'Work',used:.8},{id:'a2',label:'Home',used:.3}].slice(0,count);
   const groupFrom = 2;
@@ -62,7 +62,6 @@ for (const count of [1,2,3]) test(`usage cards: ${count} account${count === 1 ? 
 });
 
 test('usage cards: names and staleness follow accounts across two computers, not computer titles', {timeout:120000}, async t => {
-  if (boxBinary().typescript) return t.skip('The frozen reference names cards from computer suffixes and has no stale flag.');
   const {computer,leases} = await bench(t);
   const configure = folder => {
     const env = isolatedEnv(folder), bin = standInCodex(env.HOME,{signedIn:false});
@@ -121,13 +120,10 @@ test('usage cards: names and staleness follow accounts across two computers, not
 test('usage cards: a fast reading without a reset time never invents one', async t => {
   const specs = [{id:'default',noReset:true}];
   let data;
-  if (boxBinary().typescript) data = await reference(t,specs);
-  else {
-    const codex = await scriptedCodex({released:true}); t.after(() => codex.close());
-    seed(codex.home,codex.root,specs);
-    const listener = await codex.start();
-    data = await read((method,route) => request(listener,method,route));
-  }
+  const codex = await scriptedCodex({released:true}); t.after(() => codex.close());
+  seed(codex.home,codex.root,specs);
+  const listener = await codex.start();
+  data = await read((method,route) => request(listener,method,route));
   const line = data.rows.find(r => r.agent === 'codex').card.lines[0];
   assert.deepEqual(line.words,[{text:'40% left',tone:'muted'}]);
 });
@@ -135,7 +131,6 @@ test('usage cards: a fast reading without a reset time never invents one', async
 // A file-watch notification can arrive after quota refresh has already selected the current
 // account. A change to its display name is not a reason to stop that account's app-server.
 test('usage cards: a sign-in notification does not stop the current Codex account', {timeout:30000}, async t => {
-  if (boxBinary().typescript) return t.skip('Uses the Rust resident’s native sign-in watcher and quota reader.');
   const codex = await scriptedCodex({signedIn:false,released:true}); t.after(() => codex.close());
   const signIn = email => {
     const token = ['e30', Buffer.from(JSON.stringify({email,'https://api.openai.com/auth':{chatgpt_account_id:'fixture-same',chatgpt_user_id:'fixture-user'}})).toString('base64url'),'fixture'].join('.');

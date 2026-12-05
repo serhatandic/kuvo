@@ -46,16 +46,14 @@ test("two computers agree on membership and a rename travels through the relay",
     return reply.json.computers.some(computer => computer.key === key && computer.name === "Workshop") && reply.json;
   }, "The member did not receive the saved computer name.", 20000);
   assert.deepEqual(roster(changed), [[original.json.you.key, "Studio", "primary"], [key, "Workshop", "member"]]);
-  if (!boxBinary().typescript) {
-    const observed = home => {
-      try { return readJSON(path.join(home, "run", "setup-relay-lease.json")); } catch { return null; }
-    };
-    await until(() => observed(other.home)?.expires === leases.leaseFor(original.json.setup)?.expires,
-      "The member must observe the main's authoritative lease.");
-    const calls = leases.calls.length;
-    await new Promise(resolve => setTimeout(resolve, 3200));
-    assert.equal(leases.calls.length, calls, "A settled pair must not poll the relay between lease deadlines.");
-  }
+  const observed = home => {
+    try { return readJSON(path.join(home, "run", "setup-relay-lease.json")); } catch { return null; }
+  };
+  await until(() => observed(other.home)?.expires === leases.leaseFor(original.json.setup)?.expires,
+    "The member must observe the main's authoritative lease.");
+  const calls = leases.calls.length;
+  await new Promise(resolve => setTimeout(resolve, 3200));
+  assert.equal(leases.calls.length, calls, "A settled pair must not poll the relay between lease deadlines.");
 });
 
 // Two up-to-date computers: each lists itself and the other as up to date, as their `kuvo/info`
@@ -94,12 +92,8 @@ test("solo numbers stay unique when another computer joins", { timeout: 90000 },
   let resident = main.start();
   let ask = main.connect(await resident.ready());
   const setup = (await ask("GET", "kuvo/setup")).json;
-  const ts = boxBinary().typescript;
-  if (ts) await until(() => leases.leaseFor(setup.setup), "the TypeScript reference claims its solo lease");
-  else {
-    await new Promise(resolve => setTimeout(resolve, 2600));
-    assert.equal(leases.calls.length, 0, "an idle single computer does not read or renew a relay lease");
-  }
+  await new Promise(resolve => setTimeout(resolve, 2600));
+  assert.equal(leases.calls.length, 0, "an idle single computer does not read or renew a relay lease");
   const app = { "x-kuvo-from": "app" };
   const add = async (call, operation) => {
     const made = await call("POST", "kuvo/work-queue/items", { title: operation, operation: operation.toLowerCase().replaceAll(" ", "-") }, app);
@@ -109,7 +103,7 @@ test("solo numbers stay unique when another computer joins", { timeout: 90000 },
   };
   const solo = [await add(ask, "Solo first"), await add(ask, "Solo second")];
   assert.notEqual(solo[0], solo[1]);
-  if (!ts) assert.equal(leases.calls.length, 0, "local numbering needs no relay either");
+  assert.equal(leases.calls.length, 0, "local numbering needs no relay either");
   // Keep a persisted range reserved by a merge, as the number ledger does. The actual
   // merge scenarios belong to setup merging; this proves the bootstrap's high-water mark.
   await resident.stop();
@@ -121,7 +115,7 @@ test("solo numbers stay unique when another computer joins", { timeout: 90000 },
     given: { ...ledger.given, "merge:idle-fixture": { by: setup.you.key, from, to, granted: [], at: Date.now() } } }));
   resident = main.start();
   ask = main.connect(await resident.ready());
-  if (!ts) assert.equal(leases.calls.length, 0, "restarting the solo computer does not claim a lease");
+  assert.equal(leases.calls.length, 0, "restarting the solo computer does not claim a lease");
   const invite = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
   assert.equal(invite.status, 201, invite.text);
   await until(() => leases.leaseFor(setup.setup)?.high >= required,
@@ -136,17 +130,15 @@ test("solo numbers stay unique when another computer joins", { timeout: 90000 },
   const beforeRemoval = leases.leaseFor(setup.setup).high;
   const removed = await ask("DELETE", `kuvo/computers/${member}`, { wipe: false }, { "x-kuvo-from": "mac" });
   assert.equal(removed.status, 200, removed.text);
-  if (!ts) {
-    await until(() => Object.keys(leases.leaseFor(setup.setup)?.roster ?? {}).join() === setup.you.key,
-      "The relay must fence the removed member before the now-solo computer stops renewing.");
-    const calls = leases.calls.filter(call => call.computer === setup.you.key).length;
-    const after = await add(ask, "Solo after removal");
-    assert.ok(![...solo, ...newNumbers].includes(after), "a local number must not reuse a granted number");
-    await new Promise(resolve => setTimeout(resolve, 2600));
-    assert.equal(leases.calls.filter(call => call.computer === setup.you.key).length, calls,
-      "The sole remaining main does not renew its relay lease.");
-    assert.ok(leases.leaseFor(setup.setup).high >= beforeRemoval, "The relay floor does not go backwards.");
-  }
+  await until(() => Object.keys(leases.leaseFor(setup.setup)?.roster ?? {}).join() === setup.you.key,
+    "The relay must fence the removed member before the now-solo computer stops renewing.");
+  const calls = leases.calls.filter(call => call.computer === setup.you.key).length;
+  const after = await add(ask, "Solo after removal");
+  assert.ok(![...solo, ...newNumbers].includes(after), "a local number must not reuse a granted number");
+  await new Promise(resolve => setTimeout(resolve, 2600));
+  assert.equal(leases.calls.filter(call => call.computer === setup.you.key).length, calls,
+    "The sole remaining main does not renew its relay lease.");
+  assert.ok(leases.leaseFor(setup.setup).high >= beforeRemoval, "The relay floor does not go backwards.");
 });
 
 test("each computer offers what can be done with it from here", { timeout: 120000 }, async t => {
@@ -263,8 +255,8 @@ async function livePage(read) {
 test("a conversation on another computer is read live, and from its last copy while that computer is away", { timeout: 120000 }, async t => {
   const { session, messages: seeded, member, labRun, lab, desktop, read } = await conversationPair(t);
   // (A box with Edit and resend, `agents.edit-resend`, says of each of your messages whether it can
-  // be: this one, with no snapshot of its files kept, can't. The reference has no Edit and resend.)
-  const messages = boxBinary().typescript ? seeded : seeded.map(row => row.type === "user" ? { ...row, canEdit: false } : row);
+  // be: this one, with no snapshot of its files kept, can't.)
+  const messages = seeded.map(row => row.type === "user" ? { ...row, canEdit: false } : row);
   let last;
   const live = await livePage(read);
   assert.deepEqual(live.json.data, messages);
@@ -322,11 +314,11 @@ test("a multi-megabyte conversation page arrives whole with the same output as i
     assert.deepEqual(far.json, own.json);
     assert.equal(far.json.data[0].content[0].state.content[0].text, output);
     t.diagnostic(`The ${far.bytes.length}-byte page used ${bytes} bytes of peer mail.`);
-    if (!boxBinary().typescript) assert.ok(bytes < 128 * 1024, `the relay carried ${bytes} bytes`);
+    assert.ok(bytes < 128 * 1024, `the relay carried ${bytes} bytes`);
   } finally { unwatch(); }
 });
 
-test("the other computer reads the owning computer's plain tool words", { timeout: 120000, skip: boxBinary().typescript }, async t => {
+test("the other computer reads the owning computer's plain tool words", { timeout: 120000 }, async t => {
   const calls = [
     ["agent_closeAgent", "Closed a subagent", "Closing a subagent"],
     ["functions.exec", "Ran code", "Running code"],
@@ -365,7 +357,7 @@ test("a saved Codex conversation with large tool outputs opens on another comput
     assert.deepEqual(far.json, own.json);
     assert.equal(far.json.data[0].content[0].state.content[0].text, output);
     t.diagnostic(`The ${far.bytes.length}-byte Codex page used ${bytes} bytes of peer mail.`);
-    if (!boxBinary().typescript) assert.ok(bytes < 128 * 1024, `the relay carried ${bytes} bytes`);
+    assert.ok(bytes < 128 * 1024, `the relay carried ${bytes} bytes`);
   } finally { unwatch(); }
 });
 
@@ -373,7 +365,7 @@ test("a saved Codex conversation with large tool outputs opens on another comput
 // started. Its newest page comes through the relay, and its computer reads that page, not every row
 // it ever kept (a two-week bot's took seconds there, as its whole history was searched first).
 test("a long conversation on another computer opens at its newest page, its history left unread", {
-  timeout: 120000, skip: boxBinary().typescript && "The frozen reference reads its conversations its own way",
+  timeout: 120000,
 }, async t => {
   // Its oldest row, then whole turns.
   const turns = 6666, rows = 1 + 3 * turns;
@@ -429,7 +421,7 @@ test("a long conversation on another computer opens at its newest page, its hist
 });
 
 test("a missing conversation chunk fails the reply and keeps the previous complete page", {
-  timeout: 120000, skip: !hasWire() ? "Provide the stored release wire fixture" : boxBinary().typescript && "The frozen reference ends a broken stream as a successful reply",
+  timeout: 120000, skip: !hasWire() && "Provide the stored release wire fixture",
 }, async t => {
   const pair = await conversationPair(t);
   await livePage(pair.read);
@@ -460,7 +452,7 @@ test("a missing conversation chunk fails the reply and keeps the previous comple
 });
 
 test("an owner whose conversation event source breaks reports failure, not end", {
-  timeout: 120000, skip: !hasWire() ? "Provide the stored release wire fixture" : boxBinary().typescript && "The frozen reference sends end after an owner abort",
+  timeout: 120000, skip: !hasWire() && "Provide the stored release wire fixture",
 }, async t => {
   const pair = await conversationPair(t);
   await livePage(pair.read);
@@ -498,7 +490,7 @@ test("an owner whose conversation event source breaks reports failure, not end",
 // before its last tool calls and after them are both its reply, its thinking stays thinking, and
 // thinking reads done once something follows it.
 test("a Claude Code turn on another computer reads its words as its reply and its thinking done", {
-  timeout: 150000, skip: boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false,
+  timeout: 150000,
 }, async t => {
   const binary = boxBinary();
   const { computer, leases } = await bench(t, { agents: true });
@@ -560,7 +552,7 @@ test("a Claude Code turn on another computer reads its words as its reply and it
 });
 
 for (const edit of [false, true, "away"]) test(edit === "away" ? "A conversation offers Edit only while its owning computer is reachable" : (edit ? "Edit and resend" : "Undo") + " from Studio restores the files and conversation on its owning computer Lab", {
-  timeout: 150000, skip: boxBinary().typescript || (edit !== "away" && !hasWire()),
+  timeout: 150000, skip: edit !== "away" && !hasWire(),
 }, async t => {
   const binary = boxBinary();
   const { computer, leases, relay } = await bench(t, { agents: true });

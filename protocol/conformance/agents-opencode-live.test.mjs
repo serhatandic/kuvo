@@ -27,11 +27,11 @@ test("a real OpenCode Go turn on the OpenCode agent: the app's new conversation,
   fs.mkdirSync(work, { recursive: true });
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "box", "opencode.json"), "{}\n");
-  const program = installOpenCode(root, home, pinned, { legacy: false });
-  const env = openCodeEnv(root, isolatedEnv(root), false);
+  const program = installOpenCode(root, home, pinned);
+  const env = openCodeEnv(root, isolatedEnv(root));
   const dirs = {
     XDG_DATA_HOME: path.dirname(path.dirname(openCodeDatabase(root, home))),
-    XDG_CONFIG_HOME: path.dirname(path.dirname(openCodeConfig(root, home))),
+    XDG_CONFIG_HOME: path.dirname(path.dirname(openCodeConfig(root))),
     XDG_STATE_HOME: path.join(home, "state"), XDG_CACHE_HOME: path.join(home, "cache"),
   };
   for (const folder of Object.values(dirs)) fs.mkdirSync(folder, { recursive: true });

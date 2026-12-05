@@ -22,8 +22,8 @@ function bot({ home, engine, agents }, id, name, look, job) {
   write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id, name, job, look, created: at, updated: at }));
   write(path.join(folder, "session"), session(id));
   write(path.join(folder, "MEMORY.md"), `# ${name}'s memory\n`);
-  // (Its conversation where that computer keeps conversations: the Rust box's coding agents, the
-  // reference's engine.)
+  // (Its conversation where that computer keeps conversations: the Rust box's coding agents, an
+  // older release's engine.)
   if (agents) agents.seed(session(id), { title: name, directory: folder });
   else engine.sessions.push(sessionOf({ id: session(id), title: name, directory: folder }));
 }
