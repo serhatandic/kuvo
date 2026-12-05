@@ -1,8 +1,8 @@
 //! The pictures a conversation shows, as both apps find them (KuvoClient's `ConversationPictures`,
 //! PROTOCOL.md, "show_file"): those a message of yours carried, or sent as paths; and those a
 //! finished step brought to show you: an image it made (`generate_image`), a file it showed you
-//! (`kuvo-browser_show_file`) that's a picture, a page's screenshot it took to show you
-//! (`kuvo-browser_browser_screenshot` with `show`). A step's own screenshots, taken for itself,
+//! (`kuvo_show_file`) that's a picture, a page's screenshot it took to show you
+//! (`kuvo_browser_screenshot` with `show`). A step's own screenshots, taken for itself,
 //! stay in its step. Their bytes come with the message (`data:`), or from the conversation's
 //! computer (`kuvo/file`), never by a path on this one.
 
@@ -148,7 +148,7 @@ pub fn of_user(user: &UserMessage) -> Vec<Picture> {
 
 /// Whether a step brings a picture to show you in the conversation's flow.
 pub fn is_made(name: &str, state: &Value) -> bool {
-    name == "generate_image" || name == "kuvo-browser_show_file" || (name == "kuvo-browser_browser_screenshot" && state.pointer("/input/show") == Some(&Value::Bool(true)))
+    name == "generate_image" || crate::own_tools::is(name, "show_file") || (crate::own_tools::is(name, "browser_screenshot") && state.pointer("/input/show") == Some(&Value::Bool(true)))
 }
 
 /// The pictures a finished step `step` (tool `name`, its `state`) brought to show you: the file it
@@ -158,7 +158,7 @@ pub fn of_step(step: &str, name: &str, state: &Value) -> Vec<Picture> {
     if !is_made(name, state) || state.get("status").and_then(Value::as_str) != Some("completed") {
         return Vec::new();
     }
-    if name == "kuvo-browser_show_file" {
+    if crate::own_tools::is(name, "show_file") {
         return shown_files::of_tool(step, name, state)
             .filter(|file| file.kind == FileKind::Picture)
             .map(|file| Picture { id: file.id, source: Source::File(file.uri), name: Some(file.name), caption: file.caption })

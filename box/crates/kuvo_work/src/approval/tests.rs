@@ -44,9 +44,9 @@ fn ask_first_asks_before_everything_and_keeps_settings_and_its_folders() {
             "patch",
             "shell",
             "webfetch",
-            "kuvo-browser_browser_save_pdf",
-            "kuvo-browser_browser_upload",
-            "kuvo-browser_watch_for_change"
+            "kuvo_browser_save_pdf",
+            "kuvo_browser_upload",
+            "kuvo_watch_for_change"
         ],
         "outside folders aren't asked about where Settings doesn't allow them everywhere"
     );

@@ -457,7 +457,7 @@ test("a started session's step names the session and its computer", { timeout: 9
   assert.ok(child,started.text);
   await lab.agents.finishTurn("ses_lead");
   const rows=await lab.agents.rows(record,"ses_lead");
-  const step=rows.flatMap(row=>row.content??[]).find(step=>step.name==="kuvo-browser_start_session");
+  const step=rows.flatMap(row=>row.content??[]).find(step=>step.name==="kuvo_start_session");
   assert.equal(step.state.status,"completed");
   const identity={session:child.id,title:args.title,computer:{id:key,name:"Lab"}};
   assert.deepEqual(step.startedSession,identity);
@@ -466,7 +466,7 @@ test("a started session's step names the session and its computer", { timeout: 9
   await lab.agents.holdTurn("ses_lead",{name:"start_session",args});
   assert.deepEqual((await ask("POST","kuvo/agent-tools",call)).json,started.json);
   const again=await lab.agents.rows(record,"ses_lead");
-  const calls=again.flatMap(row=>row.content??[]).filter(step=>step.name==="kuvo-browser_start_session");
+  const calls=again.flatMap(row=>row.content??[]).filter(step=>step.name==="kuvo_start_session");
   assert.equal(calls.length,2);
   assert.deepEqual(calls[0].startedSession,identity);
   assert.equal(calls[1].startedSession,undefined);
@@ -482,7 +482,7 @@ test("a started session's step names the session and its computer", { timeout: 9
   const header=JSON.parse(fs.readFileSync(path.join(lab.home,"agents/sessions",id,"session.json")));
   await lab.agents.finishTurn("ses_lead");
   const all=await lab.agents.rows(record,"ses_lead");
-  const final=all.flatMap(row=>row.content??[]).filter(step=>step.name==="kuvo-browser_start_session").at(-1);
+  const final=all.flatMap(row=>row.content??[]).filter(step=>step.name==="kuvo_start_session").at(-1);
   assert.deepEqual(final.startedSession,{session:id,title:header.title??"New Session",computer:{id:key,name:"Lab"}});
 });
 
@@ -520,7 +520,7 @@ test("a started session's step names the other computer where the session was ma
   assert.ok(child,started.text);
   await studio.agents.finishTurn("ses_lead");
   const rows=await studio.agents.rows(studioRecord,"ses_lead");
-  const step=rows.flatMap(row=>row.content??[]).find(step=>step.name==="kuvo-browser_start_session");
+  const step=rows.flatMap(row=>row.content??[]).find(step=>step.name==="kuvo_start_session");
   assert.deepEqual(step.startedSession,{session:child.id,title:args.title,computer:{id:key,name:"Lab"}});
 });
 
@@ -642,7 +642,7 @@ test("waiting question news and answered session steps are exact on both compute
     assert.equal(answer.status,200,answer.text);
     assert.equal(answer.json.isError,false,answer.text);
     await lab.agents.finishTurn("ses_lead");
-    const steps=(await lab.agents.rows(record,"ses_lead")).flatMap(row=>row.content??[]).filter(step=>step.name==="kuvo-browser_answer_ask");
+    const steps=(await lab.agents.rows(record,"ses_lead")).flatMap(row=>row.content??[]).filter(step=>step.name==="kuvo_answer_ask");
     await t.test("answer by address "+number+" names the target",()=>{
       assert.deepEqual(steps.at(-1).answeredSession,{session:"ses_child",title:"Child",computer:{id:key,name:"Lab"}});
     });
@@ -680,7 +680,7 @@ test("a remote answer step names the computer that answered", { timeout: 120000,
       assert.equal(answer.status,200,answer.text);assert.equal(answer.json.isError,false,answer.text);
       await studio.agents.finishTurn("ses_lead");
       await until(async()=>!(await there("GET","kuvo/sessions/ses_child/asks")).json?.asks?.length,"The remote child still waits.");
-      const steps=(await studio.agents.rows(record,"ses_lead")).flatMap(row=>row.content??[]).filter(step=>step.name==="kuvo-browser_answer_ask");
+      const steps=(await studio.agents.rows(record,"ses_lead")).flatMap(row=>row.content??[]).filter(step=>step.name==="kuvo_answer_ask");
       assert.deepEqual(steps.at(-1).answeredSession,{session:"ses_child",title:"Child",computer:{id:key,name:"Lab"}});
     });
   }
@@ -804,7 +804,7 @@ test("an answer step resolves a session name", { timeout: 90000, skip }, async t
   assert.equal(answer.status,200,answer.text);assert.equal(answer.json.isError,false,answer.text);
   await lab.agents.finishTurn("ses_lead");
   const rows=()=>lab.agents.rows(record,"ses_lead");
-  const steps=async()=>(await rows()).flatMap(row=>row.content??[]).filter(step=>step.name==="kuvo-browser_answer_ask");
+  const steps=async()=>(await rows()).flatMap(row=>row.content??[]).filter(step=>step.name==="kuvo_answer_ask");
   assert.deepEqual((await steps()).at(-1).answeredSession,{session:"ses_child",title:"Child",computer:{id:key,name:"Lab"}});
   // A retry belongs to the original step, not an identical call now running.
   await lab.agents.holdTurn("ses_lead",{name:"answer_ask",args});
@@ -830,11 +830,11 @@ test("a late answer step recovers its exact identity without guessing the title"
   assert.equal(answer.status,200,answer.text);assert.equal(answer.json.isError,false,answer.text);
   // Some native transcripts show the tool only after the result is returned.
   lab.agents.script("Record delayed answer step",[
-    {update:{sessionUpdate:"tool_call",toolCallId:"late",kind:"other",title:"mcp__kuvo-browser__answer_ask",status:"in_progress",rawInput:args}},
+    {update:{sessionUpdate:"tool_call",toolCallId:"late",kind:"other",title:"mcp__kuvo__answer_ask",status:"in_progress",rawInput:args}},
     {update:{sessionUpdate:"tool_call_update",toolCallId:"late",status:"completed",content:[{type:"content",content:{type:"text",text:answer.json.text}}]}},
   ]);
   const projected=await ask("POST","kuvo/agents/api/session/ses_lead/prompt",{id:"msg_projectlate",text:"Record delayed answer step"},{"x-kuvo-from":"app"});
   assert.equal(projected.status,200,projected.text);
-  const step=await until(async()=>(await lab.agents.rows(record,"ses_lead")).flatMap(row=>row.content??[]).find(step=>step.name==="kuvo-browser_answer_ask"&&step.state.status==="completed"),"The late tool step did not appear.");
+  const step=await until(async()=>(await lab.agents.rows(record,"ses_lead")).flatMap(row=>row.content??[]).find(step=>step.name==="kuvo_answer_ask"&&step.state.status==="completed"),"The late tool step did not appear.");
   assert.deepEqual(step.answeredSession,{session:"ses_child",title:"Child",computer:{id:key,name:"Lab"}});
 });

@@ -324,7 +324,7 @@ test("a refused send stays not sent and a retry reaches its target once", { time
     const reply = await ask("POST", "kuvo/agent-tools", { name: "send_message", arguments: args, session: "ses_lead", operation });
     await lab.agents.finishTurn("ses_lead");
     const rows = await lab.agents.rows(record, "ses_lead");
-    const step = rows.flatMap(row => row.content ?? []).filter(part => part.name === "kuvo-browser_send_message").at(-1);
+    const step = rows.flatMap(row => row.content ?? []).filter(part => part.name === "kuvo_send_message").at(-1);
     assert.deepEqual(step?.sendResult, reply.json.sendResult);
     assert.equal(step?.failure, undefined);
     return reply;
@@ -384,7 +384,7 @@ test("a refused send stays not sent and a retry reaches its target once", { time
   const turn = "Project the late reply";
   lab.agents.script(turn, [
     { update: { sessionUpdate: "tool_call", toolCallId: "late-send", kind: "other",
-      title: "mcp__kuvo-browser__send_message", status: "in_progress", rawInput: lateArgs } },
+      title: "mcp__kuvo__send_message", status: "in_progress", rawInput: lateArgs } },
     { update: { sessionUpdate: "tool_call_update", toolCallId: "late-send", status: "failed",
       rawOutput: late.json.message + "\nSchema: developer words shouldn't be on a card." } },
   ]);
@@ -396,7 +396,7 @@ test("a refused send stays not sent and a retry reaches its target once", { time
     const start = rows.findLastIndex(row => row.type === "user" && row.text?.includes(turn));
     if (start < 0 || !rows.slice(start + 1).some(row => row.type === "idle")) return false;
     return rows.slice(start + 1).flatMap(row => row.content ?? [])
-      .find(part => part.name === "kuvo-browser_send_message" && part.state.status === "error");
+      .find(part => part.name === "kuvo_send_message" && part.state.status === "error");
   }, "The late native send step didn't appear");
   assert.deepEqual(projected.sendResult, late.json.sendResult);
   assert.equal(projected.state.error, "It couldn't be sent.");

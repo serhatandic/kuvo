@@ -191,8 +191,9 @@ fn listed(folder: &Path, zone: &TimeZone) -> String {
                 first_line(&watch.join("check")),
                 first_line(&watch.join("note")),
             );
+            let paused = if watch.join("paused").exists() { " (paused: its check prints something new every run)" } else { "" };
             lines.push(format!(
-                "{letters}  watch every {every}: {check}  ->  {note}"
+                "{letters}  watch every {every}{paused}: {check}  ->  {note}"
             ));
         }
     }

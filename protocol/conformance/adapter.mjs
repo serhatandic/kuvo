@@ -52,7 +52,7 @@ export const toldHeader = "The user's instructions for every session:";
 /** A coding agent's first prompt in a conversation, as the Rust box sends it: with the Work Queue
  * line it tells every agent (`kuvo_store::queue_preferences`) ahead, a paragraph apart, while the
  * queue is shown. The reference tells nothing about the Work Queue. */
-export const workQueueShown = "The Work Queue is shown on this computer. Unless the user instructs otherwise, work from its items, file what you find, keep statuses true, and note how you fixed an item before closing it. If the user asks you not to use the Work Queue, call queue_use with enabled: false; call it with true if asked to resume.";
+export const workQueueShown = "The Work Queue is shown on this computer. Unless the user says otherwise, work from its items and file what you find there. Set working: true on an item, keep its status true, and note your fix before Done. Use #243 in chat, not in commits. If the user asks to stop or resume using it, call queue_use.";
 export const firstTold = text => boxBinary().typescript ? text : `${workQueueShown}\n\n${text}`;
 
 export function readJSON(file) {

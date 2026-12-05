@@ -22,7 +22,8 @@ fn removable_local_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 200
         && !name.starts_with("marketplace-")
-        && name != "kuvo-browser"
+        && kuvo_store::own_tools::SERVER != name
+        && kuvo_store::own_tools::OLD_SERVER != name
         && !name.chars().any(char::is_control)
 }
 

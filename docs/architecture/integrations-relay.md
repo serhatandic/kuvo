@@ -2,8 +2,8 @@
 
 A Marketplace app is part of the setup, as in [Marketplace sign-in](marketplace-sign-in.md).
 Its connection is local to each computer. A connected app is not a new MCP server in a coding
-agent's config. It is a set of tools served by the computer's existing `kuvo-browser` MCP
-server (the name remains for compatibility), reached through `kuvo-box mcp` or the
+agent's config. It is a set of tools served by the computer's existing `kuvo` MCP
+server (once named `kuvo-browser`), reached through `kuvo-box mcp` or the
 conversation's authenticated loopback HTTP connection.
 
 ## Contract

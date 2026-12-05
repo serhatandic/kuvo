@@ -36,6 +36,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Sent messages show their files the way the composer did: a tile each with its preview, name, kind and size, over the message, for pictures, PDFs and every other file, without the folder a file is kept in and without its name written in the words.
 - A sent file that's gone says "Not found" on its tile, and one whose computer didn't answer says "Try Again", instead of doing nothing when clicked. Files in a message waiting from another computer show their kind and size like the rest.
 - An agent whose process stops unexpectedly resumes its interrupted turn on its own, before taking the next waiting message. Claude Code also carries on when a background subagent or command finishes, instead of reporting the conversation finished before handling the result.
+- Kuvo's own tools are now one server named "kuvo" in every coding agent, with shorter instructions and tool descriptions. Plain sessions no longer get the bot-only tools (wake-ups, watches, notifications, a job, and looking after sessions and projects), and a watch whose check prints something new on every run is paused with a note saying why. Agents may ask again for tools you had allowed before.
 - New releases contain the native computer program; returning older computers still receive their signed transition release.
 
 - Open conversations and their side panels keep their connection to the right computer when its connection changes, without needing to open the conversation again.

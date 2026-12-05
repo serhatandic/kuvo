@@ -113,7 +113,7 @@ pub async fn read(ctx: &Context) -> Value {
         .into_iter()
         .flatten()
         .filter(|(n, v)| {
-            v.is_object() && n.as_str() != "kuvo-browser" && !known.integrations.contains_key(*n)
+            v.is_object() && ![kuvo_store::own_tools::SERVER, kuvo_store::own_tools::OLD_SERVER].contains(&n.as_str()) && !known.integrations.contains_key(*n)
         })
         .collect::<Vec<_>>();
     entries.sort_by_key(|(a, _)| a.to_lowercase());
@@ -229,7 +229,7 @@ async fn checked(
             .collect::<String>();
         let warning = if id.is_empty() && !typed.is_empty() {
             Some("A name needs a letter or a number.".into())
-        } else if id == "kuvo-browser" {
+        } else if [kuvo_store::own_tools::SERVER, kuvo_store::own_tools::OLD_SERVER].contains(&id.as_str()) {
             Some("Kuvo Code uses that name for its own tools.".into())
         } else if let Some(title) = known.integrations.get(&id) {
             Some(format!(

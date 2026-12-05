@@ -278,11 +278,21 @@ pub(crate) fn strictest<'a>(
                 .clone()
                 .rev()
                 .find(|rule| {
-                    matches_glob(&rule.action, action) && matches_glob(&rule.resource, name)
+                    same_action(&rule.action, action) && matches_glob(&rule.resource, name)
                 })
                 .map(|rule| rule.effect)
         })
         .max()
+}
+
+/// Whether a rule's action covers `action`. A rule saved when Kuvo's tools went by their old
+/// server name (`kuvo-browser_watch_for_change`) still holds for them by the new one.
+fn same_action(pattern: &str, action: &str) -> bool {
+    matches_glob(pattern, action)
+        || pattern
+            .strip_prefix(kuvo_store::own_tools::OLD_SERVER)
+            .and_then(|rest| rest.strip_prefix('_'))
+            .is_some_and(|rest| matches_glob(&kuvo_store::own_tools::named(rest), action))
 }
 
 pub(crate) fn matches_glob(pattern: &str, name: &str) -> bool {

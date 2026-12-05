@@ -400,6 +400,15 @@ impl Work {
         found
     }
 
+    /// Whether `session` is a bot's conversation, or works for one (its subagent's, its coding
+    /// agent's engine run): what decides the tools it's offered.
+    pub async fn is_bot_session(&self, session: &str) -> bool {
+        let finder = self.list.engine().work_engine();
+        let root = self.root_of(&finder, Some(session)).await;
+        let root = root.map_or_else(|| session.to_owned(), |(root, _, _)| root);
+        self.bot_of_conversation(&root).is_some()
+    }
+
     /// A conversation here, as the tools name it: its bot's name, else its title.
     fn caller_of(&self, session: String, data: Value, agents: bool) -> Caller {
         let bot = self.bot_of_conversation(&session);
@@ -663,5 +672,11 @@ impl Work {
     /// This computer, as its tools' words name it ("this Mac", "this machine").
     fn own_name_here(&self) -> String {
         self.settings.here().to_owned()
+    }
+}
+
+impl kuvo_services::browser::tools::BotSessions for Work {
+    fn is_bot<'a>(&'a self, session: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        Box::pin(self.is_bot_session(session))
     }
 }

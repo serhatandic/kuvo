@@ -52,11 +52,9 @@ pub(super) fn supported(item: &Item) -> bool {
 }
 
 pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
-    let listing = resident.clone();
     routes.register::<list::Spec, _, _>(Access::Any, move |_| {
-        let enabled = listing.broker.gate.agents;
         async move {
-            typed::<_, 200>(json!({"tools": definitions(enabled)}))
+            typed::<_, 200>(json!({"tools": definitions()}))
         }
     });
     let resident = resident.clone();
@@ -316,33 +314,21 @@ fn cut(text: &str, maximum: usize) -> String {
     cut
 }
 
-fn definitions(legacy: bool) -> Vec<Value> {
-    let mut tools = vec![
+fn definitions() -> Vec<Value> {
+    vec![
         json!({
             "name": "vault_items", "title": "List vault items",
-            "description": "List the website sign-ins and SSH keys you may use, by name, their sites and whether the user is asked each time. You never see a value: Kuvo fills the sign-in in its browser, or provides signatures through its SSH agent.",
+            "description": "List the website sign-ins and SSH keys you may use, their sites, and whether the user is asked each time; it also says why SSH refused a key.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
         json!({
             "name": "vault_ask", "title": "Ask for a vault item",
-            "description": "Ask the user for something you need from their vault that vault_items doesn't list, like a site's sign-in or an SSH key. They pick an item or say no; you get its name, never its value. Waits for their answer.",
+            "description": "Ask the user for a sign-in or SSH key that vault_items doesn't list. They pick one or say no; you get its name, never its value.",
             "inputSchema": { "type": "object", "properties": {
               "need": { "type": "string", "description": "What you need, in a few words, like “a sign-in for play.google.com”." },
               "why": { "type": "string", "description": "Why you need it, in one sentence the user reads." },
               "site": { "type": "string", "description": "The site or host it's for, if any." }
             }, "required": ["need", "why"], "additionalProperties": false }
         }),
-        json!({
-            "name": "vault_run", "title": "Run with vault values",
-            "description": "Run a shell command in your project's folder with values from the vault in its environment, never on its command line: each variable gets an item's value (\"GITHUB_TOKEN\": \"GitHub token\"), and a file item's variable gets the path of a temporary copy, removed when the command ends. Vault values are hidden in its output. Use the variables in the command (`curl -H \"Authorization: Bearer $GITHUB_TOKEN\" …`); never print them.",
-            "inputSchema": { "type": "object", "properties": {
-              "command": { "type": "string", "description": "Run with the user's shell." },
-              "variables": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Each variable, and the item (or `Item.field`) whose value it gets." },
-              "why": { "type": "string", "description": "Why you need these, in one sentence the user reads." },
-              "timeout": { "type": "number", "description": "In seconds: 300 by default, 600 at most." }
-            }, "required": ["command", "variables", "why"], "additionalProperties": false }
-        }),
-    ];
-    if !legacy { tools.retain(|tool| tool["name"] != "vault_run"); }
-    tools
+    ]
 }

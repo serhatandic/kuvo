@@ -64,7 +64,7 @@ impl MarketplaceService {
         let mut entries = servers
             .iter()
             .filter(|(name, entry)| {
-                name.as_str() != "kuvo-browser"
+                ![kuvo_store::own_tools::SERVER, kuvo_store::own_tools::OLD_SERVER].contains(&name.as_str())
                     && !name.starts_with(MARKETPLACE_SERVER_PREFIX)
                     && !managed.iter().any(|i| i.id == **name)
                     && matches!(entry["type"].as_str(), Some("local" | "remote"))

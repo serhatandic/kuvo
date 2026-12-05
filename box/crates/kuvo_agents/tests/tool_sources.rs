@@ -81,6 +81,7 @@ fn machine() -> (tempfile::TempDir, PathBuf, PathBuf) {
         json!({"mcp":{"servers":{
             "files":{"type":"local","command":["npx","files"],"environment":{"KEY":"k1","N":1},"timeout":{"execution":5000}},
             "linear":{"type":"remote","url":"https://linear.example/mcp"},
+            "kuvo":{"type":"local","command":["kuvo"]},
             "kuvo-browser":{"type":"local","command":["kuvo"]},
             "off":{"type":"local","command":["x"],"enabled":false},
             "bad.name":{"type":"local","command":["x"]},
@@ -302,8 +303,16 @@ async fn kuvo_codes_tools_as_an_agent_is_given_them() {
     let relay = ToolRelay::new(None, places.clone()).unwrap();
     assert!(relay.agent_tools("ses_one", 1, false).await.unwrap().is_none());
     // On a computer: the program its engine's settings name.
+    // (Settings an older box wrote name the server as it was then.)
     places.set_program_settings(Some(
-        &json!({"mcp":{"servers":{"kuvo-browser":{"command":["/opt/kuvo","mcp"],"environment":{"A":"1"},"timeout":{"execution":5000}}}}}).to_string(),
+        &json!({"mcp":{"servers":{"kuvo-browser":{"command":["/opt/older","mcp"]}}}}).to_string(),
+    ));
+    let Some(AgentTools::Stdio { command, .. }) = relay.agent_tools("ses_one", 1, false).await.unwrap() else {
+        panic!("the older program");
+    };
+    assert_eq!(command, PathBuf::from("/opt/older"));
+    places.set_program_settings(Some(
+        &json!({"mcp":{"servers":{"kuvo":{"command":["/opt/kuvo","mcp"],"environment":{"A":"1"},"timeout":{"execution":5000}}}}}).to_string(),
     ));
     let Some(AgentTools::Stdio { command, args, env, timeout, .. }) = relay.agent_tools("ses_one", 1, false).await.unwrap() else {
         panic!("the program");

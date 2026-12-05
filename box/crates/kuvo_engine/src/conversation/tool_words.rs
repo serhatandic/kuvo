@@ -11,7 +11,12 @@ use serde_json::Value;
 
 use crate::{Engine, SendOutcome, SendResult};
 
-const OWN: &str = "kuvo-browser";
+/// Whether a step is Kuvo's own `tool`: by the server's name, its old one, or the old one as
+/// some agents spelled it.
+fn own(name: &str, tool: &str) -> bool {
+    kuvo_store::own_tools::is(name, tool)
+        || ["kuvo_browser_", "mcp__kuvo_browser__"].iter().any(|old| name.strip_prefix(old) == Some(tool))
+}
 
 pub(crate) struct ToolWords {
     error_tag: Regex,
@@ -180,7 +185,7 @@ impl ToolWords {
     /// Compatibility for stored steps from releases before the box marked the result.
     /// New starts normally carry the structured mark; a native transcript can arrive too late to mark.
     fn old_started_session(&self, engine: &Engine, name: &str, state: &Value) -> Option<Value> {
-        if !matches!(name, "kuvo-browser_start_session" | "mcp__kuvo-browser__start_session")
+        if !own(name, "start_session")
             || state["status"] != "completed"
         {
             return None;
@@ -218,8 +223,7 @@ impl ToolWords {
     /// When a wake-up a step scheduled is due, in milliseconds since the epoch: from the wake-up's
     /// id, which this box made (new steps and old ones alike).
     fn wake_at(&self, name: &str, state: &Value) -> Option<i64> {
-        if !matches!(name, "kuvo-browser_schedule_wake_up" | "mcp__kuvo-browser__schedule_wake_up"
-            | "kuvo_browser_schedule_wake_up" | "mcp__kuvo_browser__schedule_wake_up")
+        if !own(name, "schedule_wake_up")
             || state["status"] != "completed"
         {
             return None;
@@ -316,8 +320,7 @@ impl ToolWords {
 
 fn send_step(step: &Value) -> bool {
     // Only Kuvo's own tool, not another MCP server or a coding agent's same-named tool.
-    matches!(step["name"].as_str(), Some("kuvo-browser_send_message" | "mcp__kuvo-browser__send_message" |
-        "kuvo_browser_send_message" | "mcp__kuvo_browser__send_message"))
+    step["name"].as_str().is_some_and(|name| own(name, "send_message"))
         && matches!(step["state"]["status"].as_str(), Some("completed" | "error" | "failed"))
 }
 
@@ -391,15 +394,16 @@ fn old_reply(state: &Value) -> Option<Value> {
 }
 
 fn answer_step(step: &Value) -> bool {
-    matches!(step["name"].as_str(), Some("kuvo-browser_answer_ask" | "mcp__kuvo-browser__answer_ask"))
+    step["name"].as_str().is_some_and(|name| own(name, "answer_ask"))
         && step["state"]["status"] == "completed"
 }
 
 /// Old transcripts and the coding agents' text-only tool adapters carry these facts in the
 /// reply. Recognize only our completed tools and our confirmation format, once, on the box.
 fn tool_reply_fields(name: &str, state: &Value) -> (Option<String>, Option<u64>) {
-    let tool = ["kuvo-browser_", "mcp__kuvo-browser__", "kuvo_browser_", "mcp__kuvo_browser__"]
-        .iter().find_map(|prefix| name.strip_prefix(prefix));
+    let tool = ["kuvo_browser_", "mcp__kuvo_browser__"]
+        .iter().find_map(|prefix| name.strip_prefix(prefix))
+        .or_else(|| kuvo_store::own_tools::tool(name));
     if state["status"] != "completed" { return (None, None); }
     match tool {
         Some("queue_add") => {
@@ -466,7 +470,6 @@ impl Servers {
                 servers.insert(id, "");
             }
         }
-        servers.insert(OWN.to_owned(), "");
         Self(servers)
     }
 
@@ -493,6 +496,9 @@ impl Servers {
         {
             return Some(words);
         }
+        if let Some(tool) = kuvo_store::own_tools::tool(name) {
+            return Some(own_words(tool, input));
+        }
         let known = self
             .0
             .iter()
@@ -502,7 +508,6 @@ impl Servers {
             })
             .max_by_key(|(server, _, _)| server.len());
         let words = match known {
-            Some((OWN, _, tool)) => return Some(own_words(tool, input)),
             Some((server, title, tool)) => {
                 let name = if title.is_empty() {
                     humanized(server).into()
@@ -709,6 +714,14 @@ mod tests {
     }
 
     #[test]
+    fn kuvos_own_tools_have_their_words_by_the_new_name_and_the_old() {
+        let servers = Servers::new(&json!({}));
+        for name in ["kuvo_set_job", "mcp__kuvo__set_job", "kuvo-browser_set_job", "mcp__kuvo-browser__set_job"] {
+            assert_eq!(servers.words(name, &json!({}), &Value::Null).unwrap().0, "Updated its job", "{name}");
+        }
+    }
+
+    #[test]
     fn historical_command_ask_has_current_words() {
         let (said, doing) = Servers::new(&json!({}))
             .words("kuvo-browser_sandbox_ask", &json!({}), &Value::Null)
@@ -850,6 +863,9 @@ mod send_result_tests {
                 step("call_4", "kuvo-browser_queue_add", "error", "Added #92"),
                 step("call_5", "other_queue_add", "completed", "Added #92"),
                 step("call_6", "kuvo-browser_cancel_wake_up", "completed", "Canceled 1234567890-AbCd12."),
+                // (By the server's name now, as well as by its old one.)
+                step("call_7", "kuvo_queue_add", "completed", "Added #93 \"Check #78\" as Todo. Refer to it as #93."),
+                step("call_8", "mcp__kuvo__cancel_wake_up", "completed", "Canceled 1234567890-AbCd13 (Check CI (beta))."),
             ]
         })]).await;
         let content = &rows[0]["content"];
@@ -859,6 +875,8 @@ mod send_result_tests {
             assert!(content[at].get("queueNumber").is_none(), "{at}");
         }
         assert!(content[5].get("cancelSummary").is_none());
+        assert_eq!(content[6]["queueNumber"], json!(93));
+        assert_eq!(content[7]["cancelSummary"], json!("Check CI (beta)"));
     }
 
 }

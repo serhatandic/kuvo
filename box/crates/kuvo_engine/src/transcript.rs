@@ -280,7 +280,7 @@ fn markdown<'a>(title: &str, messages: impl Iterator<Item = &'a Message>) -> Str
                         }
                         Part::Tool { name, state } => {
                             let name = name.as_deref().unwrap_or_default();
-                            let tool = name.strip_prefix("kuvo-browser_").unwrap_or(name);
+                            let tool = kuvo_store::own_tools::tool(name).unwrap_or(name);
                             let answer = state
                                 .as_ref()
                                 .and_then(|state| {

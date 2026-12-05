@@ -11,7 +11,8 @@ pub(crate) const HIDDEN_INSTRUCTIONS: &str =
     "The user has hidden the Work Queue on this computer. Use it only when the user asks you to.";
 pub(crate) const DISABLED_INSTRUCTIONS: &str =
     "The user has turned off the Work Queue. Use it only when the user asks you to.";
-const VISIBLE_INSTRUCTIONS: &str = "The Work Queue is shown on this computer. Unless the user instructs otherwise, work from its items, file what you find, keep statuses true, and note how you fixed an item before closing it. If the user asks you not to use the Work Queue, call queue_use with enabled: false; call it with true if asked to resume.";
+/// The one Work Queue text an agent gets while it's on (its tools say the rest).
+const VISIBLE_INSTRUCTIONS: &str = "The Work Queue is shown on this computer. Unless the user says otherwise, work from its items and file what you find there. Set working: true on an item, keep its status true, and note your fix before Done. Use #243 in chat, not in commits. If the user asks to stop or resume using it, call queue_use.";
 
 /// The choice is local to this computer; new installations show the Work Queue.
 pub fn read(home: &Path) -> io::Result<bool> {

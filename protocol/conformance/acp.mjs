@@ -327,7 +327,7 @@ export function agentsOn(home, env) {
       const callId = tool?.callId ?? token;
       const steps = tool ? [{
         update: { sessionUpdate: "tool_call", toolCallId: callId, kind: "other",
-          title: "mcp__kuvo-browser__" + tool.name, status: tool.status === "pending" ? "pending" : "in_progress", rawInput: tool.args },
+          title: "mcp__kuvo__" + tool.name, status: tool.status === "pending" ? "pending" : "in_progress", rawInput: tool.args },
       }] : [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working." } } }];
       steps.push({ until: gate });
       if (tool) steps.push({ update: { sessionUpdate: "tool_call_update", toolCallId: callId, status: "completed" } });
@@ -340,7 +340,7 @@ export function agentsOn(home, env) {
         const start = rows.findIndex(row => row.type === "user" && row.text?.includes(token));
         return start >= 0 && rows.slice(start + 1).some(row => row.type === "assistant" &&
           row.content?.some(block => tool
-            ? block.type === "tool" && block.name === "kuvo-browser_" + tool.name && ["running", "pending"].includes(block.state?.status)
+            ? block.type === "tool" && block.name === "kuvo_" + tool.name && ["running", "pending"].includes(block.state?.status)
             : block.type === "text" && block.text === "Working."));
       }, `The agent's held turn ${token} did not appear.`, 20000);
     },

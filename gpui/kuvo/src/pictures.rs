@@ -45,7 +45,7 @@ pub struct Looks<'a> {
     pub open: Rc<dyn Fn(&str, &mut Window, &mut App)>,
     /// Reads one that couldn't be read again, by its source's key.
     pub again: Rc<dyn Fn(&str, &mut Window, &mut App)>,
-    /// Files shown via `kuvo-browser_show_file` in this row, adapted to pure view-models.
+    /// Files shown via `kuvo_show_file` in this row, adapted to pure view-models.
     pub files: &'a [crate::shown_files::ViewModel],
     pub file_actions: crate::shown_files::Actions,
     /// The Work Queue items the conversation names, drawn as chips (none: as written).

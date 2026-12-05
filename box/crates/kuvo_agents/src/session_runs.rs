@@ -436,7 +436,7 @@ impl SessionRuns {
         let ask = PermissionAsk {
             id: id.clone(),
             tool_call_id: None,
-            action: format!("kuvo-browser_{name}"),
+            action: kuvo_store::own_tools::named(name),
             resources: vec!["*".into()],
             save: vec![],
             message: None,

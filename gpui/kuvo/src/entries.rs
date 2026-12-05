@@ -1248,21 +1248,21 @@ fn words_block(step: &Step, n: usize, text: &str, sel: &dyn Fn(&[u32]) -> Select
 }
 
 /// The adapted shown file for tool item `(step, n)`, when it is a completed
-/// `kuvo-browser_show_file` call that renders directly in the conversation flow.
+/// `kuvo_show_file` call that renders directly in the conversation flow.
 fn rendered_shown_file<'a>(step: &Step, n: usize, looks: &'a Looks<'a>) -> Option<&'a crate::shown_files::ViewModel> {
     let Content::Tool { name, .. } = &step.content[n] else { return None };
-    if name != "kuvo-browser_show_file" {
+    if !kuvo_box::own_tools::is(name, "show_file") {
         return None;
     }
     let id = format!("{}:{n}-shown", step.id);
     looks.files.iter().find(|file| file.id == id)
 }
 
-/// Whether `content` is a completed `kuvo-browser_show_file` call (which renders in the flow
+/// Whether `content` is a completed `kuvo_show_file` call (which renders in the flow
 /// instead of as a step line, matching `kuvo_box::shown_files::of_step`).
 fn is_completed_show_file(content: &Content) -> bool {
     let Content::Tool { name, state, .. } = content else { return false };
-    name == "kuvo-browser_show_file"
+    kuvo_box::own_tools::is(name, "show_file")
         && state.get("status").and_then(Value::as_str) == Some("completed")
         && state
             .pointer("/input/path")
@@ -1272,10 +1272,10 @@ fn is_completed_show_file(content: &Content) -> bool {
 }
 
 /// What tool step `n` of a step made or took of a page to show you: large, in the flow,
-/// shown whether or not its group is opened. (`kuvo-browser_show_file` renders via `shown_files`.)
+/// shown whether or not its group is opened. (`kuvo_show_file` renders via `shown_files`.)
 fn made_pictures(step: &Step, n: usize, looks: &Looks, cx: &App) -> Option<AnyElement> {
     let Content::Tool { name, state, .. } = &step.content[n] else { return None };
-    if name == "kuvo-browser_show_file" || !pictures::is_made(name, state) {
+    if kuvo_box::own_tools::is(name, "show_file") || !pictures::is_made(name, state) {
         return None;
     }
     let prefix = format!("{}:{n}-", step.id);
@@ -1506,7 +1506,7 @@ fn waiting_at(items: &[(Rc<Step>, usize)]) -> Option<usize> {
 }
 
 /// Whether a group folds to a line: it holds more than one tool step (excluding completed
-/// `kuvo-browser_show_file` calls, which render directly in the flow without a step line).
+/// `kuvo_show_file` calls, which render directly in the flow without a step line).
 fn folds(items: &[(Rc<Step>, usize)]) -> bool {
     items
         .iter()
@@ -1518,7 +1518,7 @@ fn folds(items: &[(Rc<Step>, usize)]) -> bool {
 /// What the agent did between its words, as one group: a line summing it up ("Read 4 files, ran 2
 /// commands") that opens to each step, with the step under way on it as it runs. A step that
 /// failed, or that waits on you, shows under it even while it's folded. Completed
-/// `kuvo-browser_show_file` calls render in the conversation flow without a redundant step line.
+/// `kuvo_show_file` calls render in the conversation flow without a redundant step line.
 #[allow(clippy::too_many_arguments)]
 fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, waiting: bool, now: f64, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
@@ -2305,7 +2305,7 @@ pub fn tool_label(name: &str, state: &Value, busy: bool) -> (IconName, SharedStr
 /// Full closed-row presentation for any tool step, with what its box says of it (`told`), and
 /// wake-up times as they read at `now_ms`.
 fn call_presentation(name: &str, title: Option<&str>, doing: Option<&str>, state: &Value, busy: bool, told: crate::tool_step::Told, now_ms: f64) -> crate::tool_step::Presentation {
-    if name == "kuvo-browser_show_file" {
+    if kuvo_box::own_tools::is(name, "show_file") {
         let path = state.pointer("/input/path").and_then(Value::as_str);
         let icon = match path.map(kuvo_box::shown_files::guess_type) {
             Some((kuvo_box::shown_files::FileKind::Picture, _)) => IconName::Image,
