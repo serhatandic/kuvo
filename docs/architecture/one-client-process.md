@@ -3,20 +3,20 @@
 Work Queue #924 · see [Small computers](small-computer.md) for the resource budget.
 
 Each enabled computer has one resident box server for local HTTP, SSH and paired
-relay clients. The keeper or Kuvo Helper starts it. The resident also owns box services, including usage, Insights, artifacts, Library, voice and Work Queue sign-in. The engine and browser run on demand. The agents bridge and holders retain their independent lifetimes.
+relay clients. The keeper or Kuvo Helper starts it. The resident also owns box services, including usage, Insights, artifacts, Library, voice and Work Queue sign-in. The engine and browser run on demand. The agent holders retain their independent lifetimes.
 
 | Entry | Current owner and contract |
 | --- | --- |
 | Local HTTP | `serve --resident` publishes the password-protected loopback address in `run/serve.json` after HTTP and SSH are ready. |
 | Relay | Resident owns paired client sessions and peer mail, the lease, setup saves and following, fleet progress, vault and upkeep. The relay service is in `relay/`. Peer mail and paired sessions use distinct protocols. |
 | SSH | Both keeper verbs pass requests to resident over an owner-only socket. `route-to` authenticates the addressed box and pairing with Noise and streams response bytes. `route` keeps OS-account authority, the header allowlist and one-answer framing. |
-| Service endpoints | The bridge reaches the resident services over the existing private loopback record. SQLite and history scans run off the request loop. |
-| Private workers | The engine, bridge, session holders and browser keeper keep independent interfaces. Kuvo Helper serves Mac secrets and permissions. |
+| Service endpoints | The resident owns the service endpoints. SQLite and history scans run off the request loop. |
+| Private workers | OpenCode, session holders and browser processes keep independent interfaces. Kuvo Helper serves Mac secrets and permissions. |
 
-See `box/src/link/server/{resident,serve,ssh-pipe,ssh-route}.ts`,
-`box/src/keeper/kuvo-start` and `mac/helper/Sources/KuvoHelperKit/BoxHelper.swift`.
+See `box/crates/kuvo_server`, `box/crates/kuvo-box/src/serve.rs`,
+`box/crates/kuvo_keeper` and `mac/helper/Sources/KuvoHelperKit/BoxHelper.swift`.
 
-`box/src/link/server/router.ts` is the route inventory by registration and predicate across HTTP, relay and SSH. It covers box lifecycle and backups, setup and computers, devices and notices, browser and vault, settings and providers, sessions and queues, and work and data. Include its early branches for offline edits, session notes, owner admission and forwarding, local add and setup save, plus the allowlisted engine and agent fallbacks. Setup's supported authority actions include handover, merge and recovery. The relay lease in `box/src/link/setup/lease*` selects the main, the main commits setup saves alone, and members follow verified state. Moves need only source and destination.
+`box/crates/kuvo_protocol/schema` is the route inventory by registration and predicate across HTTP, relay and SSH. It covers box lifecycle and backups, setup and computers, devices and notices, browser and vault, settings and providers, sessions and queues, and work and data. Include its early branches for offline edits, session notes, owner admission and forwarding, local add and setup save, plus the allowlisted engine and agent fallbacks. Setup's supported authority actions include handover, merge and recovery. The relay lease in `box/crates/kuvo_setup/src/lease.rs` selects the main, the main commits setup saves alone, and members follow verified state. Moves need only source and destination.
 
 Preserve these entry differences when sharing dispatch:
 

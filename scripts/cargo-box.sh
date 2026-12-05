@@ -6,11 +6,11 @@ cd "$scripts/../box"
 # Several worktrees build at once; incremental caches cost 7–14 GB each.
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 
-# A test run keeps away from the real Kuvo Code, as the TypeScript tests do (box/bridge-tests/test-safety.js).
+# A test run keeps away from the real Kuvo Code.
 # A shell an agent runs in carries Kuvo Code's own variables, KUVO_WAKES among them, naming the real
 # folders, and the box reads them: a move test once paused a chat's wake-ups in the real
 # ~/.kuvo-code/wakes. So they go, with the coding agents' folders and sockets, and what you set on
-# purpose to run tests stays (KUVO_TEST_* and the other *TEST* switches, KUVO_RS<n>_*, the TypeScript
+# purpose to run tests stays (KUVO_TEST_* and the other *TEST* switches, KUVO_RS<n>_*, the released
 # bundles and golden folders a test compares with, and the lane's own KUVO_HEAVY_*). A temporary folder that's Kuvo Code's is swapped
 # for the system's, as a box treats one as its own.
 case "${1-}" in

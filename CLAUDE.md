@@ -8,8 +8,7 @@ Every session reads this file first (`AGENTS.md` and `GEMINI.md` link here). Rul
 
 - **A box decides, a client draws (strict).** All logic that isn't drawing goes in `box/`: never in a client, never only for this Mac. Logic already in a client: don't extend it; move it or list it. If something can't be on the box, ask first.
 - **Equal computers, one setup (strict).** Each box works with no client and talks to the others peer to peer through the relay; none is a hub. Lists merge across computers, rows name their computer, "Runs on" picks where work starts.
-- **The Rust box (strict).** `box/` is being rewritten in Rust ([design](docs/architecture/rust-box.md)). Behaviour ports 1:1; the code is idiomatic Rust, never TypeScript translated line by line (real types, `Result` errors, ownership for resources, tasks and channels, one seam per platform). It is proven by the conformance cases against both boxes, side-by-side runs on the same data, and a coverage map of the TypeScript tests.
-- **The TypeScript box is lightly frozen** until the Rust box replaces it: fixes and small features only, each with a scenario test.
+- **The Rust box (strict).** `box/` is written in Rust ([design](docs/architecture/rust-box.md)). Use idiomatic Rust (real types, `Result` errors, ownership for resources, tasks and channels, one seam per platform). Preserve behavior with conformance and released-version compatibility scenarios.
 - **Plain words.** Users read computer names, never "box".
 - **Updates:** one version per computer, prepared everywhere then switched together; never locked, nothing manual; mixed versions keep working together.
 - **UI drafts first (strict).** Before any new screen, control or visible change, draft two or three options (light and dark) with a recommendation; the user picks. Match the app's existing look and every state.
@@ -18,7 +17,7 @@ Every session reads this file first (`AGENTS.md` and `GEMINI.md` link here). Rul
 - **Never kill by pattern (strict).** No `pkill`, `killall` or `pgrep … | kill`; kill only what you started, by PID.
 - **Footprint contained (strict).** Kuvo writes only in its own folders (`~/.kuvo-code` on a computer), gone when they're deleted; tests and demos use folders of their own.
 - Keep developer-only compilers, release staging and reference copies under `~/.kuvo-code-build/`, not in the running app's temporary folder (its launchers clear old entries).
-- **Built files are never hand-edited (strict):** `kuvo-link.js`, `kuvo-agents.js`, `kuvo-browser.js`, `BRIDGE_VERSION`, `KEEPER`, `answers.json`, `features.json`. Generated bundles and vectors never go in git. Run `scripts/build-built.sh`. A feature name is one line, in order, in `FEATURES`.
+- **Built files are never hand-edited (strict):** `answers.json`, `features.json`. Generated bundles and vectors never go in git. Run `scripts/build-built.sh`. A feature name is one line, in order, in `FEATURES`.
 - **Never push, tag or open a PR (strict).** Commit tested work to your branch; the lead merges and pushes on the user's word. No GitHub polling.
 - **Commits:** small, plain messages; no Co-Authored-By or AI lines; no personal paths or secrets (the repo will be open source).
 - **The repo holds what an open-source reader needs.** Working notes, drafts and shots stay in `.claude/`, which is ignored: never force-add it.
@@ -47,4 +46,4 @@ Every session reads this file first (`AGENTS.md` and `GEMINI.md` link here). Rul
 - `docs/docs-map.md`: which website page each change touches (parked).
 - `CONTRIBUTING.md`: setup, builds, Rust through `scripts/cargo-locked.sh`, route scenarios, what branches don't edit by hand, compatibility markers.
 - `account/README.md`: the Kuvo Account service (Node + SQLite, on the VPS beside the relay) for hosted sandboxes and the work licence: sign-in, plans, capacity, Creem payments, waitlist, admin API, deploy and backups.
-- `protocol/PROTOCOL.md`: how boxes and clients talk. Routes are documented in their definition (`box/src/shared/routes`); `scripts/build-built.sh` writes `protocol/ROUTES.md` for a readable list. Add to PROTOCOL.md only a rule a client must know that the route can't say, in a few lines.
+- `protocol/PROTOCOL.md`: how boxes and clients talk. Routes are documented in their definition (`box/crates/kuvo_protocol/schema`); `scripts/build-built.sh` writes `protocol/ROUTES.md` for a readable list. Add to PROTOCOL.md only a rule a client must know that the route can't say, in a few lines.

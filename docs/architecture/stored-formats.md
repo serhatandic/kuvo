@@ -66,7 +66,7 @@ Baseline is piece T at `819e4f5a6`. Scope is the computer's Kuvo home (including
 
 ## Message formats
 
-The route registry in `box/src/link/server/router.ts`, legacy Mac relay dispatcher in `box/src/link/mac/relay.ts`, and bridge dispatcher in `box/src/agents/server.ts` are the route indexes. `box/test/fixtures/routes/` indexes endpoint examples, routing and response shapes. Stream events are included with their endpoint family. The relay protocol's type byte, the encrypted link type byte, and each mail discriminator are separate from schema versions.
+The effective route schema in `box/crates/kuvo_protocol` is the route index. `box/test/fixtures/routes/` indexes endpoint examples, routing and response shapes. Stream events are included with their endpoint family. The relay protocol's type byte, the encrypted link type byte, and each mail discriminator are separate from schema versions.
 
 | Family | Messages and baseline reader rules | Current status |
 | --- | --- | --- |
@@ -106,8 +106,8 @@ Step 1 adopts all 24 stored families in the deployed layout. The descriptions fo
 The 9 message rows retain their prior inventory status. Folder versions govern disk layout
 and do not change or cover message formats. External bytes keep their native encodings.
 
-The folder version at `folder-version.json` advances through the ordered steps in
-`box/src/shared/folder-version.ts`. A missing marker means layout 0. Each step starts with
+Historically the folder version at `folder-version.json` advanced through ordered steps.
+The Rust layout is frozen at 23 (see `box/crates/kuvo_store/src/layout.rs`). A missing marker means layout 0. Each step starts with
 a journal checkpoint in that same file and commits its new version atomically. A restart
 replays an unfinished step and skips committed steps. The 0.5–0.7 import runs in step 1
 when rehome supplies a staged copy. Rehome publishes the checkpoint with its staged data

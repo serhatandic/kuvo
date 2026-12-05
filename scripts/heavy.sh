@@ -5,7 +5,7 @@
 #
 #   mac        the legacy single-slot lane for older callers
 #   mac-build  desktop bundles and Swift helper builds or tests. Two slots.
-#   box        the box's whole suites (bun test, node --test) and runs on a test machine. Two slots,
+#   box        the box's conformance scenarios (node --test) and runs on a test machine. Two slots,
 #              as mac-build has (below). Cargo commands (including in shell wrappers) belong
 #              in their own lane; match whole command words, not quoted test-name patterns.
 #   rust       Desktop Cargo builds, tests and shots. One slot across all checkouts.
@@ -42,12 +42,8 @@
 # lock it always had (an older copy's job holds it alone, and a new one runs beside it in slot 2),
 # slot 2 kuvo-code-heavy-box-2-<uid>.lock. A job finds out which in KUVO_HEAVY_SLOT (1 or 2); it has
 # no build folder or simulator to choose. Two of its runs share nothing that either changes: each
-# run of the box's suite (bun test) and the bridge's (node --test) has a home of its own in
-# ~/.kuvo-code-test (test-safety.js, named by its pid) and scripts/test-box.sh a temporary folder of
-# its own; their servers listen on port 0, their sockets are in those folders, and the built
-# kuvo-link.js and kuvo-agents.js are only read; a run on a test machine (scripts/test-linux.sh) has
-# a folder of its own in that machine's ~/.kuvo-code-test. Keep it so: a box or bridge test listens
-# on port 0 and keeps to folders of its own.
+# conformance run uses isolated homes, with servers listening on port 0 and sockets in those
+# folders. Released bridge artifacts are read-only inputs. Keep it so.
 #
 # Jobs waiting for a lane wait in line, in its queue (kuvo-code-heavy-<kind>-<uid>.queue): first come,
 # first served, except that a high-priority job goes before every normal one waiting (and after the

@@ -161,7 +161,7 @@ must understand the new location. Never revert to stale credentials or history a
 ## 4. Remove the private distribution
 
 Yes, after adopted processes, legacy readers and rollback paths no longer need it.
-The TypeScript removal relocates `box/src/shared/engine-pin.json` first; don't duplicate
+The TypeScript removal relocated the old engine pin to `box/resources/shared/engine-pin.json`; don't duplicate
 that work. Retire the pin, managed release selection/download, `engine/<version>` and
 signed engine fields once old-reader/bridge fixtures permit; keep immutable historical
 packs for old upgrades, and only a Rust compatibility minimum for new installs.
