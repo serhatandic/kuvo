@@ -21,7 +21,12 @@ authenticated desktop transport, not the agent's tools. POST JSON for routes wit
 204 replies have no body. Other replies are JSON; errors have `reason` (the account service's code),
 `message`, and where applicable `retryAfterSeconds` and `attemptsLeft`. A 503 is not a sign-out.
 The service may add fields: the box drops those its route doesn't list and checks the rest, so a
-known field that is missing or of another type is still a 503.
+known field that is missing or of another type is still a 503. New values are lenient only here
+(`LENIENT` in `account_plans.rs`): a plan in availability's `plans` with an id or currency the box
+doesn't know is left out; a sandbox `state` it doesn't know becomes `starting`, and an unknown
+`pendingPlan` or `pendingBilling` null (in subscriptions, change and cancel). A subscription is never
+left out, so any other new value in one, and every other new value (a hold's `state`, `sales`), is
+still a 503.
 
 | Method / path | Request | Success |
 |---|---|---|

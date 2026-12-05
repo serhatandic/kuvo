@@ -26,6 +26,40 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 pub const FEATURE: &str = "account.plans";
+
+/// Values the account service may add later, as a newer plan id or sandbox state, reach this box
+/// as left out or neutral instead of refusing the whole answer (the service's `account/README.md`
+/// says so too). A plan holding a value this box doesn't know (its id or currency) is left out of
+/// Plans. A sandbox in a state it doesn't know shows as `starting` ("Getting ready" in the app),
+/// the one state that says it isn't usable as it is yet without claiming a fault; a pending plan
+/// or billing it doesn't know as none. A subscription is never left out: the main computer would
+/// forget a rented computer still paid for. So any other new value in one (its kind, billing or
+/// plan) still refuses the list, and the rented computers already known stay as they were. A
+/// missing field or another type refuses the whole answer too: that's a broken service, and a
+/// shorter list would look true.
+const LENIENT: &[kuvo_protocol::Lenient] = {
+    use kuvo_protocol::Lenient;
+    const SANDBOX: &[(&str, Option<&str>)] = &[
+        (".sandbox.state", Some("starting")),
+        (".sandbox.pendingPlan", None),
+        (".sandbox.pendingBilling", None),
+    ];
+    &[
+        Lenient { route: "GET kuvo/account/availability", left_out: &[".plans"], neutral: &[] },
+        Lenient {
+            route: "GET kuvo/account/subscriptions",
+            left_out: &[],
+            neutral: &[
+                (".subscriptions[].sandbox.state", Some("starting")),
+                (".subscriptions[].sandbox.pendingPlan", None),
+                (".subscriptions[].sandbox.pendingBilling", None),
+            ],
+        },
+        Lenient { route: "POST kuvo/account/subscriptions/:id/change", left_out: &[], neutral: SANDBOX },
+        Lenient { route: "POST kuvo/account/subscriptions/:id/cancel", left_out: &[], neutral: SANDBOX },
+    ]
+};
+
 pub(super) fn is_rental(home: &Path) -> bool {
     std::env::var_os("KUVO_RENTAL_ID").is_some() || home.join("run/rental-broker.json").is_file()
 }
@@ -881,7 +915,7 @@ impl Account {
                 return Answer::unavailable();
             };
             let saved = Session { token, session_id };
-            if kuvo_protocol::conform_answer(&call.method, &call.path, status, &mut value).is_err() {
+            if kuvo_protocol::conform_answer(&call.method, &call.path, status, &mut value, LENIENT).is_err() {
                 return Answer::unavailable();
             }
             if !self.save_session(&file, &saved) {
@@ -911,7 +945,7 @@ impl Account {
             value = json!({"id":value["id"],"state":value["state"]});
         }
         // The service may add fields: drop those the route doesn't list, keep checking the rest.
-        if kuvo_protocol::conform_answer(&call.method, &call.path, status, &mut value).is_err() {
+        if kuvo_protocol::conform_answer(&call.method, &call.path, status, &mut value, LENIENT).is_err() {
             return Answer::unavailable();
         }
         if status == 200 && is_plan_change(&call.method, &call.path) {
@@ -1031,12 +1065,10 @@ impl Account {
                 return;
             }
             let rows = if answer.status == 200 {
-                answer.value["subscriptions"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(rental_from_subscription)
-                    .collect()
+                let Some(rows) = rentals_from(&answer.value) else {
+                    return;
+                };
+                rows
             } else if answer.status == 401 && answer.value["reason"] == "signed_out" {
                 vec![]
             } else {
@@ -1094,7 +1126,7 @@ fn account_message(reason: &str) -> &'static str {
 fn forwarded(call: &Call, mut answer: Answer) -> Answer {
     if answer.status < 400 {
         let mut known = answer.value.clone();
-        if kuvo_protocol::conform_answer(&call.method, &call.path, answer.status, &mut known).is_ok() {
+        if kuvo_protocol::conform_answer(&call.method, &call.path, answer.status, &mut known, LENIENT).is_ok() {
             answer.value = known;
         }
     }
@@ -1103,6 +1135,19 @@ fn forwarded(call: &Call, mut answer: Answer) -> Answer {
 
 fn is_plan_change(method: &str, path: &str) -> bool {
     method == "POST" && path.starts_with("kuvo/account/subscriptions/") && path.ends_with("/change")
+}
+
+/// The rented computers of a subscriptions answer, or None if one of its sandboxes can't be read
+/// (a main computer on a newer version passes on values this one doesn't know): then the rented
+/// computers already known stay, rather than one still paid for being forgotten.
+fn rentals_from(answer: &Value) -> Option<Vec<Rental>> {
+    answer["subscriptions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|sub| !sub["sandbox"].is_null())
+        .map(rental_from_subscription)
+        .collect()
 }
 
 fn rental_from_subscription(sub: &Value) -> Option<Rental> {
@@ -1212,7 +1257,7 @@ pub fn register(registry: &mut Registry, account: &Account) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Answer, Call, endpoint, forwarded, refresh_after, rental_from_subscription};
+    use super::{Answer, Call, endpoint, forwarded, refresh_after, rental_from_subscription, rentals_from};
     use serde_json::json;
     use std::time::Duration;
 
@@ -1229,6 +1274,99 @@ mod tests {
         // One that doesn't fit, and a refusal, are passed on as they came.
         for (status, value) in [(200, json!({"subscriptions":[{"id":1,"addedLater":true}]})), (503, json!({"reason":"account_unavailable","addedLater":1}))] {
             assert_eq!(forwarded(&call, Answer { status, value: value.clone() }).value, value);
+        }
+    }
+
+    fn conform(method: &str, path: &str, mut value: serde_json::Value) -> Option<serde_json::Value> {
+        kuvo_protocol::conform_answer(method, path, 200, &mut value, super::LENIENT).ok().map(|()| value)
+    }
+
+    fn plan(id: &str) -> serde_json::Value {
+        json!({"id":id,"name":id,"units":1,"currency":"USD","monthlyCents":1900,"yearlyCents":19000,"available":true,"includesLicence":false})
+    }
+
+    fn subscription(id: &str, plan: &str, state: &str) -> serde_json::Value {
+        let sandbox = json!({"id":format!("sb_{id}"),"plan":plan,"billing":"monthly","state":state,"pendingPlan":null,"pendingBilling":null,"overCapacity":false});
+        json!({"id":id,"kind":"sandbox","status":"active","billing":"monthly","periodEnd":null,"sandbox":sandbox})
+    }
+
+    #[test]
+    fn a_plan_the_service_adds_later_is_left_out_and_the_others_show() {
+        let licence = json!({"name":"Work licence","currency":"USD","monthlyCents":1200,"yearlyCents":12000});
+        let offer = |plans: Vec<serde_json::Value>| json!({"sales":"open","plans":plans,"licence":licence});
+        let shown = conform("GET", "kuvo/account/availability", offer(vec![plan("starter"), plan("ultra"), plan("pro"), plan("max")])).expect("shown");
+        assert_eq!(shown, offer(vec![plan("starter"), plan("pro"), plan("max")]));
+        let mut euro = plan("pro");
+        euro["currency"] = json!("EUR");
+        assert_eq!(conform("GET", "kuvo/account/availability", offer(vec![plan("starter"), euro])).expect("shown"), offer(vec![plan("starter")]));
+
+        // A plan with a field missing or of another type is a broken answer, not a newer one:
+        // the whole answer is refused, even beside a newer plan and whichever field comes first.
+        let mut missing = plan("pro");
+        missing.as_object_mut().unwrap().remove("units");
+        let mut retyped = plan("pro");
+        retyped["monthlyCents"] = json!("1900");
+        let mut newer_and_broken = plan("ultra");
+        newer_and_broken.as_object_mut().unwrap().remove("units");
+        for broken in [missing, retyped, newer_and_broken] {
+            assert_eq!(conform("GET", "kuvo/account/availability", offer(vec![plan("ultra"), plan("starter"), broken.clone()])), None, "{broken}");
+        }
+        // The answer itself keeps its shape: only plans are left out, never its other values.
+        assert_eq!(conform("GET", "kuvo/account/availability", json!({"sales":"closing","plans":[plan("pro")],"licence":licence})), None);
+    }
+
+    #[test]
+    fn a_sandbox_in_a_state_the_service_adds_later_shows_as_getting_ready() {
+        let mut scheduled = subscription("sub_2", "pro", "ready");
+        scheduled["sandbox"]["pendingPlan"] = json!("ultra");
+        scheduled["sandbox"]["pendingBilling"] = json!("quarterly");
+        let listed = json!({"subscriptions":[subscription("sub_1", "pro", "migrating"), scheduled, subscription("sub_3", "max", "ready")]});
+        let shown = conform("GET", "kuvo/account/subscriptions", listed.clone()).expect("the list refreshes");
+        // A pending change it can't name shows as none.
+        let expected = json!({"subscriptions":[subscription("sub_1", "pro", "starting"), subscription("sub_2", "pro", "ready"), subscription("sub_3", "max", "ready")]});
+        assert_eq!(shown, expected);
+        let rental = rental_from_subscription(&shown["subscriptions"][0]).expect("listed");
+        assert_eq!(serde_json::to_value(&rental.state).unwrap(), json!("starting"));
+
+        // From a main computer on a newer version that knows the state, the same.
+        let call = Call { method: "GET".into(), path: "kuvo/account/subscriptions".into(), body: None };
+        assert_eq!(forwarded(&call, Answer { status: 200, value: listed }).value, shown);
+
+        // A plan change or a cancellation answers one subscription: the same, there.
+        let mut changed = subscription("sub_1", "pro", "migrating");
+        changed["sandbox"]["pendingPlan"] = json!("ultra");
+        changed["sandbox"]["pendingBilling"] = json!("quarterly");
+        for action in ["change", "cancel"] {
+            let path = format!("kuvo/account/subscriptions/sub_1/{action}");
+            assert_eq!(conform("POST", &path, changed.clone()), Some(subscription("sub_1", "pro", "starting")), "{action}");
+        }
+
+        // A subscription is never left out, or the main computer would forget a rented computer
+        // still paid for: one on a plan the box doesn't know refuses the list, which keeps the
+        // rented computers it knows.
+        let newer = json!({"subscriptions":[subscription("sub_1", "ultra", "ready"), subscription("sub_3", "max", "ready")]});
+        assert_eq!(conform("GET", "kuvo/account/subscriptions", newer.clone()), None);
+        // Passed on so by a main computer on a newer version, it keeps them too.
+        assert_eq!(rentals_from(&forwarded(&call, Answer { status: 200, value: newer }).value), None);
+        let licence = json!({"id":"sub_4","kind":"licence","status":"active","billing":"monthly","periodEnd":null,"sandbox":null});
+        let read = rentals_from(&json!({"subscriptions":[subscription("sub_3", "max", "ready"), licence]})).expect("read");
+        assert_eq!(read.iter().map(|rental| rental.id.as_str()).collect::<Vec<_>>(), ["sb_sub_3"]);
+        // Elsewhere values stay a closed set: a checkout in a state the box doesn't know is refused.
+        assert_eq!(conform("GET", "kuvo/account/holds/checkout-1", json!({"id":"checkout-1","state":"refunded"})), None);
+        // And a missing field or a state of another type is a broken answer.
+        assert_eq!(conform("GET", "kuvo/account/subscriptions", json!({"subscriptions":[subscription("sub_1", "pro", "ready"), {"id":"sub_2"}]})), None);
+        let mut retyped = subscription("sub_1", "pro", "ready");
+        retyped["sandbox"]["state"] = json!(3);
+        assert_eq!(conform("GET", "kuvo/account/subscriptions", json!({"subscriptions":[retyped]})), None);
+    }
+
+    #[test]
+    fn every_lenient_place_names_a_route_the_box_answers() {
+        for rule in super::LENIENT {
+            let (method, path) = rule.route.split_once(' ').expect("METHOD path");
+            let route = kuvo_protocol::route(method, path).unwrap_or_else(|| panic!("{}", rule.route));
+            assert_eq!((route.method, route.path), (method, path));
+            assert!(route.answer(200).is_some(), "{}", rule.route);
         }
     }
 

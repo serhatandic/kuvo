@@ -11,7 +11,8 @@ pub mod sign_in_return;
 pub mod version;
 
 pub use check::{
-    AnswerError, Route, ShapeError, check_answer, check_shape, conform_answer, conform_shape, route,
+    AnswerError, Lenient, Route, ShapeError, check_answer, check_shape, conform_answer, conform_shape,
+    route,
 };
 pub use routes::Refusal;
 
