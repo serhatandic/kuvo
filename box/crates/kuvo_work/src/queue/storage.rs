@@ -23,26 +23,10 @@ pub(super) fn owner_files(folder: &Path) -> Result<Vec<PathBuf>, Error> {
     owner_paths(store::queue_files_checked(folder)?)
 }
 
+/// The owner headers among a queue folder's files. An item file whose owner has
+/// no header belongs to no queue (the header is the commit point), so it's
+/// skipped here rather than refusing the whole Work Queue.
 pub(super) fn owner_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>, Error> {
-    let owners: BTreeSet<_> = paths
-        .iter()
-        .filter_map(|path| {
-            path.file_stem()
-                .and_then(|name| name.to_str())
-                .filter(|owner| store::owner_id(owner))
-        })
-        .collect();
-    for path in &paths {
-        if let Some((owner, _)) = path
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.split_once('~'))
-            && store::owner_id(owner)
-            && !owners.contains(owner)
-        {
-            return Err(invalid(path));
-        }
-    }
     Ok(paths
         .into_iter()
         .filter(|path| {
@@ -51,6 +35,68 @@ pub(super) fn owner_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>, Error> {
                 .is_some_and(store::owner_id)
         })
         .collect())
+}
+
+/// Item files whose owner has no header.
+fn ownerless(paths: &[PathBuf]) -> Vec<&PathBuf> {
+    let owners: BTreeSet<_> = paths
+        .iter()
+        .filter_map(|path| {
+            path.file_stem()
+                .and_then(|name| name.to_str())
+                .filter(|owner| store::owner_id(owner))
+        })
+        .collect();
+    paths
+        .iter()
+        .filter(|path| {
+            path.file_stem()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.split_once('~'))
+                .is_some_and(|(owner, _)| store::owner_id(owner) && !owners.contains(owner))
+        })
+        .collect()
+}
+
+/// Called with the queue writer lock. Before #5562 was fixed, handing away the
+/// last item of a queue removed its header and left that item's file behind
+/// (the item itself lives on in the queue it was handed to). Such files are
+/// moved to `aside/ownerless/` beside the folder, bytes kept, so a later header
+/// for that owner can't bring them back as duplicates.
+pub(super) fn set_aside_ownerless(folder: &Path) -> Result<(), Error> {
+    let paths = store::queue_files_checked(folder)?;
+    set_aside(folder, &ownerless(&paths))
+}
+
+fn set_aside(folder: &Path, paths: &[&PathBuf]) -> Result<(), Error> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let aside = folder
+        .parent()
+        .expect("queue folder parent")
+        .join("aside")
+        .join("ownerless");
+    files::create_private_dirs(&aside)?;
+    for path in paths {
+        // (Never over one set aside before: each one's bytes are kept.)
+        let name = path.file_name().expect("queue file name").to_string_lossy();
+        let mut target = aside.join(&*name);
+        for again in 1.. {
+            if !target.try_exists()? {
+                break;
+            }
+            target = aside.join(format!("{name}.{again}"));
+        }
+        files::replace_synced(path, &target)?;
+    }
+    store::wrote();
+    Ok(())
+}
+
+/// Before a header is published for an owner that has none.
+fn set_aside_items(folder: &Path, owner: &str) -> Result<(), Error> {
+    set_aside(folder, &item_files(folder, owner)?.iter().collect::<Vec<_>>())
 }
 
 fn owner_path(folder: &Path, owner: &str) -> PathBuf {
@@ -139,10 +185,8 @@ fn read_item(path: &Path, owner: &str) -> Result<Option<Value>, Error> {
 }
 
 pub(super) fn read_owner(path: &Path, owner: &str) -> Result<Option<Fields>, Error> {
+    // Item files without their owner's header belong to no queue (see owner_paths).
     let Some(mut record) = header(path, owner)? else {
-        if !item_files(path.parent().unwrap(), owner)?.is_empty() {
-            return Err(invalid(path));
-        }
         return Ok(None);
     };
     if record.version == 2 {
@@ -267,6 +311,7 @@ pub(super) fn save_owner(
         // A transition already fences the new owner. Publish its header
         // before any shard so a cut after the first write can be replayed.
         let patch = OwnerPatch::between(&[], rows)?;
+        set_aside_items(folder, owner)?;
         write_header(path, owner, fields)?;
         return apply_patch(folder, owner, &patch);
     }
@@ -340,7 +385,10 @@ pub(super) fn apply_patch(folder: &Path, owner: &str, patch: &OwnerPatch) -> Res
     match header(&path, owner)? {
         Some(record) if record.version < 2 => upgrade_owner(&path, owner, record.fields)?,
         None if patch.put.is_empty() => return Ok(()),
-        None => write_header(&path, owner, Fields::new())?,
+        None => {
+            set_aside_items(folder, owner)?;
+            write_header(&path, owner, Fields::new())?
+        }
         _ => {}
     }
     for row in &patch.put {
@@ -417,6 +465,40 @@ mod tests {
                 .unwrap()["itemFilesReady"],
             true
         );
+    }
+
+    #[test]
+    fn an_item_file_without_its_owner_is_read_past_set_aside_and_never_revived() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let folder = store.root.join("queues");
+        files::write_atomic(
+            &store.root.join("model.json"),
+            br#"{"formatVersion":1,"model":3,"itemFilesReady":true}"#,
+        )
+        .unwrap();
+        let row = json!({"id":"wqi_00000000000000000001","title":"Handed","status":"todo"});
+        let patch = |rows: &[Value]| OwnerPatch::between(&[], rows).unwrap();
+        apply_patch(&folder, "ses_other", &patch(&[row.clone()])).unwrap();
+        // What a handoff before #5562's fix left behind.
+        let mut stale = row.clone();
+        stale["title"] = "Stale".into();
+        write_item(&folder, "ses_lead", &stale).unwrap();
+        let kept = store.kept().unwrap();
+        assert_eq!(
+            kept.iter().map(|item| (item.owner.as_str(), item.title.as_str())).collect::<Vec<_>>(),
+            [("ses_other", "Handed")]
+        );
+        set_aside_ownerless(&folder).unwrap();
+        let aside = store.root.join("aside/ownerless").join(item_path(&folder, "ses_lead", "wqi_00000000000000000001").file_name().unwrap());
+        assert_eq!(QUEUE.read(&aside).unwrap().unwrap().fields["items"][0]["title"], "Stale");
+        // Even unswept, a new header for that owner sets its old files aside first.
+        write_item(&folder, "ses_lead", &stale).unwrap();
+        let fresh = json!({"id":"wqi_00000000000000000002","title":"Fresh","status":"todo"});
+        apply_patch(&folder, "ses_lead", &patch(&[fresh])).unwrap();
+        let lead = read_owner(&folder.join("ses_lead.json"), "ses_lead").unwrap().unwrap();
+        assert_eq!(store::array(lead.get("items")).len(), 1);
+        assert_eq!(lead["items"][0]["title"], "Fresh");
     }
 
     #[test]

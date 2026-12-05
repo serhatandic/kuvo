@@ -148,12 +148,7 @@ impl Compaction {
                 changed |= prune(row, &self.expired);
             }
             if changed {
-                if document.items.is_empty() {
-                    storage::remove_owner(&document.path, owner)
-                        .map_err(storage_refusal)?;
-                } else {
-                    document.save(&writer.store).map_err(storage_refusal)?;
-                }
+                document.save(&writer.store).map_err(storage_refusal)?;
             }
         }
         let parent = writer.store.root.join("files");
