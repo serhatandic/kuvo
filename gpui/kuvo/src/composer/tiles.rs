@@ -36,11 +36,39 @@ pub struct Previews {
     asked: HashMap<PathBuf, String>,
     /// Files whose box was asked for their tiles (by a conversation, for what it shows sent).
     requested: HashSet<PathBuf>,
+    /// Sent files that couldn't be read or opened: gone, or their computer didn't answer.
+    trouble: HashMap<PathBuf, Trouble>,
+}
+
+/// What went wrong with a sent file, said on its tile as a picture's is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Trouble {
+    /// It's no longer there.
+    Missing,
+    /// It couldn't be opened: why, in plain words, and whether trying again may help (its computer
+    /// didn't answer) or not (nothing here opens it).
+    Failed { why: String, again: bool },
 }
 
 impl Previews {
     pub fn tile(&self, path: &Path) -> Option<&Tile> {
         self.said.get(path)
+    }
+
+    /// What went wrong with `path`, sent, where something did.
+    pub fn trouble(&self, path: &Path) -> Option<&Trouble> {
+        self.trouble.get(path)
+    }
+
+    /// Says what went wrong with `path` (none: nothing, as it opened).
+    pub fn set_trouble(&mut self, path: PathBuf, trouble: Option<Trouble>, cx: &mut Context<Self>) {
+        let changed = match trouble {
+            Some(trouble) => self.trouble.insert(path, trouble.clone()) != Some(trouble),
+            None => self.trouble.remove(&path).is_some(),
+        };
+        if changed {
+            cx.notify();
+        }
     }
 
     /// The preview's picture of `path`, once read.
@@ -51,6 +79,7 @@ impl Previews {
     /// What `path`'s box said of it; its preview's picture read from there, where it has one.
     pub fn take(&mut self, path: PathBuf, tile: Tile, client: &BoxClient, cx: &mut Context<Self>) {
         let address = tile.preview.picture.clone();
+        self.trouble.remove(&path);
         self.said.insert(path.clone(), tile);
         cx.notify();
         let Some(address) = address else { return };
@@ -107,8 +136,12 @@ impl Previews {
                 for (path, said) in tiles {
                     match said {
                         Ok(tile) => this.take(path, tile, &client, cx),
-                        // (Its box didn't answer: asked again next time; one that's gone, not.)
-                        Err(kuvo_box::Error::NotFound) => {}
+                        // (Its box didn't answer: asked again next time; one that's gone, not, and
+                        // its tile says so.)
+                        Err(kuvo_box::Error::NotFound) => {
+                            this.trouble.insert(path, Trouble::Missing);
+                            cx.notify();
+                        }
                         Err(_) => {
                             this.requested.remove(&path);
                         }
@@ -431,23 +464,46 @@ pub fn sent_row(ix: usize, carried: &[Carried], looks: &Looks, cx: &App) -> Opti
                         face.trouble = Some(("Not found".into(), "This picture is no longer there.".into()));
                         None
                     }
-                    _ => Some(Box::new(move |_, window, cx| open(&id, window, cx))),
+                    _ => {
+                        face.said = each.said.clone();
+                        Some(Box::new(move |_, window, cx| open(&id, window, cx)))
+                    }
                 }
             }
             How::Path(path) | How::Here(path) => {
                 let path = PathBuf::from(path);
-                face.said = looks.previews.and_then(|previews| previews.tile(&path)).cloned();
+                face.said = looks.previews.and_then(|previews| previews.tile(&path)).cloned().or_else(|| each.said.clone());
                 face.picture = looks.previews.and_then(|previews| previews.picture(&path)).cloned();
-                if matches!(each.how, How::Here(_)) {
-                    // (On this computer: shown in its folder, as the composer's tile does.)
-                    Some(Box::new(move |_, _, cx| cx.reveal_path(&path)))
-                } else {
-                    let (path, open) = (path.to_string_lossy().into_owned(), looks.file_actions.open_path.clone());
-                    Some(Box::new(move |_, window, cx| open(&path, window, cx)))
+                let trouble = looks.previews.and_then(|previews| previews.trouble(&path)).filter(|_| matches!(each.how, How::Path(_)));
+                match trouble {
+                    // (Gone: it says so, as a picture that's gone does, and opens nothing.)
+                    Some(Trouble::Missing) => {
+                        face.trouble = Some(("Not found".into(), "This file is no longer there.".into()));
+                        None
+                    }
+                    // (Its computer didn't answer: a click tries again.)
+                    Some(Trouble::Failed { why, again: true }) => {
+                        face.trouble = Some(("Try Again".into(), why.clone().into()));
+                        let (path, open) = (path.to_string_lossy().into_owned(), looks.file_actions.open_path.clone());
+                        Some(Box::new(move |_, window, cx| open(&path, window, cx)))
+                    }
+                    // (Nothing here opens it: it says so, as a picture that can't be shown does.)
+                    Some(Trouble::Failed { why, again: false }) => {
+                        face.trouble = Some(("Can’t be opened".into(), why.clone().into()));
+                        None
+                    }
+                    None if matches!(each.how, How::Here(_)) => {
+                        // (On this computer: shown in its folder, as the composer's tile does.)
+                        Some(Box::new(move |_, _, cx| cx.reveal_path(&path)))
+                    }
+                    None => {
+                        let (path, open) = (path.to_string_lossy().into_owned(), looks.file_actions.open_path.clone());
+                        Some(Box::new(move |_, window, cx| open(&path, window, cx)))
+                    }
                 }
             }
             How::Bare { size } => {
-                face.said = size.map(|size| Tile { name: each.name.clone(), size, ..Tile::default() });
+                face.said = each.said.clone().or_else(|| size.map(|size| Tile { name: each.name.clone(), size, ..Tile::default() }));
                 None
             }
         };

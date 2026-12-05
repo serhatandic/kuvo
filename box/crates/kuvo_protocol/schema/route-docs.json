@@ -1162,7 +1162,7 @@
     },
     "GET kuvo/agents/api/session/:id/message": {
       "area": "sessions",
-      "description": "The transcript of a coding-agent session, kept in the same format across box updates."
+      "description": "The transcript of a coding-agent session, kept in the same format across box updates. Each of your messages says `attachments`: the files it carries, named, kinded and placed by the box (see `message_files.rs`); a row without them is from an older box."
     },
     "POST kuvo/agents/api/session/:id/prompt": {
       "area": "sessions"

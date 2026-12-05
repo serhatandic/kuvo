@@ -74,7 +74,11 @@ pub(crate) fn moments(
 impl crate::Engine {
     /// Rows of a conversation (a page's `data`) as clients are shown them: its summaries titled
     /// and each step in words, as the engine's pages are.
-    pub async fn shown_rows(&self, session: &str, rows: Vec<Value>) -> Vec<Value> {
+    pub async fn shown_rows(&self, session: &str, mut rows: Vec<Value>) -> Vec<Value> {
+        // (Each of yours says the files it carries: the box decides which `[name]` is one.)
+        for row in &mut rows {
+            crate::parts::mark_files(row).await;
+        }
         let mut page = json!({ "data": rows });
         compaction_page(&mut page);
         self.tool_words.fill_page(self, Some(session), &mut page).await;
@@ -143,3 +147,55 @@ pub(crate) fn compaction_event(line: &[u8]) -> Option<Vec<u8>> {
 }
 
 
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    // A transcript read says each of your messages' files, as the box decides them (#5557): a
+    // client draws `attachments` and never reads which "[name]" is a file from the words.
+    #[tokio::test]
+    async fn a_read_says_the_files_each_of_yours_carries() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = crate::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        let log = home.path().join("crash.log");
+        std::fs::write(&log, "15:02 INFO started\n").unwrap();
+        let words = "[crash.log] why?";
+        let rows = engine
+            .shown_rows(
+                "ses_a",
+                vec![
+                    json!({ "type": "user", "id": "msg_1", "text": words,
+                        "metadata": { "kuvo": { "parts": { "words": words, "paths": [log.to_string_lossy()] } } } }),
+                    json!({ "type": "assistant", "id": "msg_2", "content": [] }),
+                ],
+            )
+            .await;
+        assert_eq!(
+            rows[0]["attachments"],
+            json!([{ "name": "crash.log", "kind": "text", "kindLabel": "Log", "size": 19,
+                "path": log.to_string_lossy(), "written": { "start": 0, "end": 11 } }])
+        );
+        assert!(rows[1].get("attachments").is_none());
+    }
+
+    // One from before parts were kept names its files in a block at its end: they're its files
+    // still, read from its text, and its "[name]" placed in the words read from it.
+    #[tokio::test]
+    async fn a_message_from_before_parts_says_the_files_its_text_names() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = crate::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        let zip = home.path().join("bundle.zip");
+        std::fs::write(&zip, [0u8; 10]).unwrap();
+        let text = format!(
+            "[bundle.zip] unpack it\n\n<attached-files>\nOpen these attached files with your tools if you need them:\n{}\n</attached-files>",
+            zip.to_string_lossy()
+        );
+        let rows = engine.shown_rows("ses_a", vec![json!({ "type": "user", "id": "msg_1", "text": text })]).await;
+        assert_eq!(
+            rows[0]["attachments"],
+            json!([{ "name": "bundle.zip", "kind": "archive", "kindLabel": "ZIP", "size": 10,
+                "path": zip.to_string_lossy(), "written": { "start": 0, "end": 12 } }])
+        );
+    }
+}
