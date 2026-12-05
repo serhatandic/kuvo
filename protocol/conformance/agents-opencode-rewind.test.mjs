@@ -9,6 +9,8 @@ import { test } from "node:test";
 import { boxBinary, isolatedEnv, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
 import { stopFixtureHolders, stopPids } from "./claude.mjs";
 
+import { openCodeEnv, openCodeProgram } from "./opencode-model.mjs";
+
 const binary = boxBinary();
 const skip = binary.typescript ? "The TypeScript box is frozen."
   : process.platform === "win32" && "The scripted OpenCode stand-in uses a Unix executable shell launcher.";
@@ -18,11 +20,11 @@ for (const mode of ["edit", "undo", "crash"]) test(`OpenCode preserves native co
   privateHome(home);
   fs.mkdirSync(work, {recursive: true});
   const log = path.join(root, "heard.jsonl");
-  const env = {...isolatedEnv(root), KUVO_SANDBOX: "off", KUVO_TEST_PATH_ONLY: "1"};
+  const env = {...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", KUVO_TEST_PATH_ONLY: "1"};
   const git = (...args) => execFileSync("git", args, {cwd: work, env});
   git("init", "-q");
   write(path.join(work, "note.txt"), "before\n");
-  const program = path.join(home, "engine/2.2.6/opencode");
+  const program = openCodeProgram(root, home);
   const fixture = fileURLToPath(new URL("./opencode-rewind-stand-in.mjs", import.meta.url));
   // exec rather than fork: the resident owns exactly this process.
   const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -73,8 +75,14 @@ for (const mode of ["edit", "undo", "crash"]) test(`OpenCode preserves native co
     }
     if (mode === "crash") {
       await until(() => heard().some(row => row.kind === "commit"), "The native commit did not occur");
+      const native = JSON.parse(fs.readFileSync(path.join(home,"run/agents/opencode/server.json"),"utf8"));
       box.child.kill("SIGKILL");
       await box.exited;
+      // The shell/Node stand-in is not the staged OpenCode executable;
+      // the new resident must not adopt that mismatched live process.
+      // Restart the fixture from its durable commit. Real executable adoption
+      // is exercised separately by agents-opencode-updates.
+      await stopPids([native.pid]);
       box = startBox({binary, home, env, relay});
       listener = await box.ready();
       await send("msg_afterRestart", "Continue after restart");
@@ -121,8 +129,8 @@ for (const mode of ["inbox", "message", "absent", "live-absent"]) test(`OpenCode
   const root = fs.realpathSync(scratch()), home = path.join(root, "box"), work = path.join(root, "work");
   privateHome(home); fs.mkdirSync(work, { recursive: true });
   const log = path.join(root, "heard.jsonl");
-  const env = {...isolatedEnv(root), KUVO_SANDBOX: "off", KUVO_TEST_PATH_ONLY: "1"};
-  const program = path.join(home, "engine/2.2.6/opencode");
+  const env = {...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", KUVO_TEST_PATH_ONLY: "1"};
+  const program = openCodeProgram(root, home);
   const fixture = fileURLToPath(new URL("./opencode-rewind-stand-in.mjs", import.meta.url));
   const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
   write(program, `#!/bin/sh
@@ -146,7 +154,8 @@ exec ${quote(process.execPath)} ${quote(fixture)} ${quote(log)} "$@"
     const queue = async () => (await call("GET", route + "/queue?items=1")).json?.items ?? [];
     const first = await call("POST", route + "/send", {id: "msg_first", words: "Begin work.", delivery: "steer"});
     assert.equal(first.status, 200, first.text);
-    await until(async () => JSON.stringify(await rows()).includes("Working."), "The first native turn did not start");
+    await until(async () => JSON.stringify(await rows()).includes("Working."),
+      () => `The first native turn did not start: ${JSON.stringify(heard())}\n${box.log()}`, 30000);
     const waiting = await call("POST", route + "/send", {id: "msg_steer", words: "Send these words now.", delivery: "queue"});
     assert.equal(waiting.status, 200, waiting.text);
     const sending = call("POST", route + "/queue/msg_steer/now").catch(() => undefined);

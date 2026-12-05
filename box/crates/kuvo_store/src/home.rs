@@ -80,3 +80,116 @@ pub fn opencode_executable(root: &Path) -> Option<PathBuf> {
         })
         .max_by(|a, b| a.0.cmp(&b.0)).map(|(_, path)| path)
 }
+
+/// Location and ownership of OpenCode history after the one-time native-store cutover.
+/// A partial migration is not a switch: old readers continue using the retained source.
+#[derive(serde::Deserialize)]
+pub struct NativeOpenCode {
+    version: u32,
+    pub database: PathBuf,
+    pub sessions: std::collections::BTreeSet<String>,
+    pub complete: bool,
+    #[serde(skip)]
+    pub removed: std::collections::BTreeSet<String>,
+    #[serde(skip)]
+    pub moved: std::collections::BTreeSet<String>,
+}
+
+pub fn read_native_opencode(root: &Path) -> io::Result<Option<NativeOpenCode>> {
+    let path = root.join("data/opencode-native-migration.json");
+    let state: NativeOpenCode = match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if root.join("data/opencode-native-complete-v1").try_exists()? {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "OpenCode migration record is missing."));
+            }
+            return Ok(None);
+        },
+        Err(error) => return Err(error),
+    };
+    if state.version != 1 || !state.database.is_absolute() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "OpenCode migration path is invalid."));
+    }
+    if !state.complete { return Ok(None); }
+    let mut state = state;
+    state.sessions.extend(opencode_id_files(&root.join("data/opencode-raw-sessions"))?);
+    state.removed = opencode_id_files(&root.join("data/opencode-removed-sessions"))?;
+    state.moved = opencode_id_files(&root.join("data/opencode-moved-sessions"))?;
+    state.sessions.retain(|id| !state.removed.contains(id) && !state.moved.contains(id));
+    Ok(Some(state))
+}
+
+fn opencode_id_files(folder: &Path) -> io::Result<std::collections::BTreeSet<String>> {
+    let mut ids = std::collections::BTreeSet::new();
+    match std::fs::read_dir(folder) {
+        Ok(entries) => for entry in entries {
+            let entry = entry?;
+            if entry.file_type()?.is_file()
+                && let Some(id) = entry.file_name().to_str().filter(|id| valid_opencode_id(id))
+            {
+                ids.insert(id.to_owned());
+            }
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+        Err(error) => return Err(error),
+    }
+    Ok(ids)
+}
+
+pub fn native_opencode(root: &Path) -> Option<NativeOpenCode> {
+    read_native_opencode(root).ok().flatten()
+}
+
+pub fn legacy_opencode_database(root: &Path) -> PathBuf {
+    std::env::var_os("KUVO_ENGINE_DATA")
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| root.join("data/opencode"), PathBuf::from)
+        .join("opencode.db")
+}
+
+pub fn opencode_database(root: &Path) -> PathBuf {
+    match read_native_opencode(root) {
+        Ok(Some(state)) => state.database,
+        Ok(None) => legacy_opencode_database(root),
+        // Never resurrect the retained private credentials/history because
+        // a cutover record is unreadable.
+        Err(_) => root.join("run/agents/opencode/unavailable-db"),
+    }
+}
+
+/// The legacy raw API can still create a Kuvo-owned session. Record its id
+/// before acknowledging creation so none of the terminal's rows becomes owned.
+pub fn remember_raw_opencode_session(root: &Path, id: &str) -> io::Result<()> {
+    if !valid_opencode_id(id) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Unrecognized OpenCode conversation ID."));
+    }
+    let folder = root.join("data/opencode-raw-sessions");
+    crate::files::private_folder(&folder)?;
+    crate::files::write_atomic(&folder.join(id), b"")
+}
+
+/// Remove Kuvo's ownership of a session, not the terminal's database row.
+/// OpenCode's recursive delete does not offer a cross-process conditional
+/// ownership check; an unrelated child could appear before the delete commits.
+pub fn forget_native_opencode_session(root: &Path, id: &str) -> io::Result<()> {
+    record_opencode_id(&root.join("data/opencode-removed-sessions"), id)
+}
+
+/// A moved session may later return with a new explicit local agent slot.
+/// Retire the old migration-list receipt without forbidding that new ownership.
+pub fn forget_moved_native_opencode_session(root: &Path, id: &str) -> io::Result<()> {
+    record_opencode_id(&root.join("data/opencode-moved-sessions"), id)
+}
+
+fn record_opencode_id(folder: &Path, id: &str) -> io::Result<()> {
+    if !valid_opencode_id(id) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Unrecognized OpenCode conversation ID."));
+    }
+    crate::files::private_folder(folder)?;
+    crate::files::write_atomic(&folder.join(id), b"")
+}
+
+fn valid_opencode_id(id: &str) -> bool {
+    id.starts_with("ses_") && id.len() > 4 && id.len() <= 128
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}

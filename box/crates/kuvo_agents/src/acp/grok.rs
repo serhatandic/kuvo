@@ -391,7 +391,6 @@ impl Flavour for Grok {
         Some(Definition {
             name: "Grok's CLI".into(),
             executable: self.executable(&env)?.path().to_owned(),
-            release_root: None,
             npm_package: Some("@xai-official/grok".into()),
             native: Some(Native {
                 args: vec!["update".into()],

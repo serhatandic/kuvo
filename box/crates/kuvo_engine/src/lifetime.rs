@@ -31,9 +31,6 @@ pub struct Engine {
     pub(crate) catalogs: crate::models::CatalogCache,
     pub(crate) home: PathBuf,
     pub(crate) account_home: PathBuf,
-    pub(crate) own_opencode_db: PathBuf,
-    pub(crate) own_opencode_config: PathBuf,
-    pub(crate) own_provider_retry: std::sync::Arc<tokio::sync::Mutex<Option<tokio::time::Instant>>>,
     pub(crate) queues: crate::queue::QueueStore,
     pub(crate) attachment_expiry: crate::attachments::Expiry,
     pub(crate) tool_words: std::sync::Arc<crate::conversation::tool_words::ToolWords>,
@@ -104,8 +101,6 @@ impl Engine {
         let account_home = kuvo_os::platform::Account::current()
             .and_then(|account| account.home_folder(kuvo_os::platform::Platform::current(), &env))
             .unwrap_or_default();
-        let own_opencode_db = crate::provider_keys::own_database(&home, &account_home, &env);
-        let own_opencode_config = crate::provider_keys::own_config(&home, &account_home, &env);
         let tool_words = std::sync::Arc::new(
             crate::conversation::tool_words::ToolWords::new().map_err(io::Error::other)?,
         );
@@ -141,9 +136,6 @@ impl Engine {
             message_clock: Default::default(),
             home,
             account_home,
-            own_opencode_db,
-            own_opencode_config,
-            own_provider_retry: Default::default(),
             state: watch::channel(initial).0,
         })
     }
@@ -199,7 +191,7 @@ impl Engine {
 
     /// Whether this computer has OpenCode, ready to start on first use.
     pub(crate) fn opencode_installed(&self) -> bool {
-        kuvo_store::home::opencode_executable(&self.home).is_some()
+        self.opencode_server.as_ref().is_some_and(|server| server.installed())
     }
 
     /// Start (or start again) for the engine's routes: a stop you asked for ends. Its server is

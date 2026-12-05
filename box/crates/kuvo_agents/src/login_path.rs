@@ -8,8 +8,9 @@ use std::{
     time::Duration,
 };
 
-use kuvo_os::platform::{Account, Environment, Platform, current_login_path, env_value, join_path};
+use kuvo_os::platform::{Account, Environment, Platform, current_login_environment, env_value, join_path};
 
+static OPENCODE_ENV: RwLock<Option<Environment>> = RwLock::new(None);
 static PATH: RwLock<Option<OsString>> = RwLock::new(None);
 static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -30,13 +31,16 @@ pub async fn refresh(box_home: &std::path::Path) {
         {
             return None;
         }
-        let path = current_login_path(
-            &account,
-            &env,
-            Duration::from_secs(2),
-            Duration::from_secs(1),
-        )
-        .ok()??;
+        let found = current_login_environment(
+            &account, &env, Duration::from_secs(2), Duration::from_secs(1)
+        ).ok()??;
+        let path = found.get(OsStr::new("PATH"))?.clone();
+        let captured = found.into_iter().filter(|(name, _)| {
+            ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "OPENCODE_DB",
+             "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR"].iter()
+                .any(|key| name.eq_ignore_ascii_case(key))
+        }).collect();
+        *OPENCODE_ENV.write().unwrap_or_else(|p| p.into_inner()) = Some(captured);
         // Kuvo's own scripts (such as kuvo-wake) stay ahead of the shell's commands.
         Some(join_path(platform, [bin.as_os_str(), path.as_os_str()]))
     })
@@ -66,4 +70,25 @@ pub fn apply(env: &mut Environment) {
         env.retain(|name, _| !name.eq_ignore_ascii_case(OsStr::new("PATH")));
         env.insert("PATH".into(), path.clone());
     }
+}
+
+/// Native XDG and OpenCode overrides from the login shell, combined with the
+/// launch environment. Do not import unrelated login-shell sign-ins.
+pub fn opencode_environment(mut inherited: Environment) -> Environment {
+    if let Some(captured) = OPENCODE_ENV.read().unwrap_or_else(|p| p.into_inner()).as_ref() {
+        for (name, value) in captured {
+            // Shell profiles may supply overrides; absent keys retain the
+            // inherited/saved native path because shell capture is deliberately
+            // scrubbed of non-essential variables.
+            #[cfg(windows)]
+            if name.to_string_lossy().starts_with("XDG_") {
+                continue; // inherited keeper XDG values already have their saved path.
+            }
+            inherited.retain(|key, _| !key.eq_ignore_ascii_case(name)
+                && !key.eq_ignore_ascii_case(&format!("KUVO_OWN_{}", name.to_string_lossy())));
+            inherited.insert(name.clone(), value.clone());
+        }
+    }
+    apply(&mut inherited);
+    inherited
 }

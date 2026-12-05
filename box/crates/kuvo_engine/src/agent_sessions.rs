@@ -236,6 +236,11 @@ pub enum AgentAsk {
 pub trait AgentSessionSource: Send + Sync {
     fn inventory(&self) -> AgentSessionRead<'_>;
 
+    /// OpenCode native identities owned by the computer, for the released raw API.
+    fn native_opencode_ids(&self) -> AgentCall<'_, BTreeSet<String>> {
+        Box::pin(async { Ok(BTreeSet::new()) })
+    }
+
     /// The inventory for the session list: the same rows, their headers shared rather than
     /// copied (`AgentListedRow`).
     fn listing(&self) -> AgentListingRead<'_> {

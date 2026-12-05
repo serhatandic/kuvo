@@ -823,8 +823,12 @@ async fn picker(
     list: &LocalSessions,
     path: &str,
 ) -> Result<RouteReply<offered::Spec>, Refusal> {
-    engine.discover_own_provider_keys(true).await;
-    let (answer, providers) = offer(engine, list, path, Demand::Passive).await?;
+    let home = engine.home.clone();
+    let changed = tokio::task::spawn_blocking(move || kept::native_credentials_changed(&home))
+        .await.unwrap_or(false);
+    if changed { engine.catalogs.invalidate(false); }
+    let demand = if changed { Demand::Start } else { Demand::Passive };
+    let (answer, providers) = offer(engine, list, path, demand).await?;
     // Existing clients read the account detail carried beside a provider's base wire fields.
     RouteReply::json_with::<200>(sessions::typed(answer)?, [("providers", providers)]).map_err(
         |_| {

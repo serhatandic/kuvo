@@ -1,6 +1,6 @@
 //! Backup selectors come from the same on-disk declarations as the other readers.
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs, io,
     path::{Path, PathBuf},
     time::Duration,
@@ -485,6 +485,99 @@ pub(super) fn portable_approval(value: Value) -> Value {
     Value::Object(approved)
 }
 
+fn valid_opencode_id(id: &str) -> bool {
+    id.starts_with("ses_") && id.len() <= 128 && id.len() > 4
+        && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+/// Native identity from a saved OpenCode slot only. Restore uses the same
+/// interpretation to translate a moved Kuvo session's fence to its native ID.
+pub(super) fn opencode_native_id(path: &Path) -> Result<Option<String>> {
+    let agent: Value = serde_json::from_reader(super::archive::regular(path)?)?;
+    let state = &agent["threads"]["opencode-agent"]["state"];
+    // The migration receipt already owns legacy OpenCode sessions. A
+    // top-level acpSession can belong to another ACP agent, so never guess.
+    let Some(id) = state.get("opencodeSession").or_else(|| state.get("acpSession")) else {
+        return Ok(None);
+    };
+    id.as_str().filter(|id| valid_opencode_id(id)).map(str::to_owned).map(Some)
+        .ok_or(Error::Message("OpenCode's saved conversation ID is invalid."))
+}
+
+/// Once OpenCode's store is shared with the terminal, a backup cannot walk its
+/// data directory. Select native IDs from Kuvo's own migration receipt and the
+/// OpenCode slots of locally owned agent records. A native ID may differ from
+/// its Kuvo conversation ID; never interpret another agent's ACP slot.
+fn native_engine_snapshot(
+    files: &[(&DataDeclaration, &Location, String, PathBuf)],
+    authority: &impl Authority,
+    scratch: &Path,
+    native: &kuvo_store::home::NativeOpenCode,
+    removed_sessions: &mut BTreeSet<String>,
+) -> Result<Option<Entry>> {
+    let mut owned = BTreeSet::new();
+    let mut excluded = native.removed.clone();
+    removed_sessions.extend(native.removed.iter().cloned());
+    for id in &native.sessions {
+        if !valid_opencode_id(id) {
+            return Err(Error::Message("OpenCode's saved conversation inventory is invalid."));
+        }
+        if authority.capture_entry(&format!("agents/sessions/{id}/session.json"), &native.database)? {
+            owned.insert(id.clone());
+        } else {
+            excluded.insert(id.clone());
+        }
+    }
+    for (_, _, name, path) in files {
+        if !name.starts_with("agents/sessions/") {
+            continue;
+        }
+        let id = if name.ends_with("/agent.json") {
+            opencode_native_id(path)?
+        } else if let Some(id) = name.strip_prefix("agents/sessions/")
+            .and_then(|rest| rest.strip_suffix("/session.json")) {
+            let header: Value = serde_json::from_reader(super::archive::regular(path)?)?;
+            // OpenCode's adapter creates a Kuvo child using its exact native
+            // ID. A saved child header proves ownership without assuming all
+            // native descendants of a Kuvo parent belong here.
+            (valid_opencode_id(id)
+                && header["id"] == id
+                && header["parentID"].as_str().is_some_and(valid_opencode_id)
+                && header["metadata"]["kuvoSubagent"] == true
+                && header["metadata"]["kuvoAgent"] == "opencode")
+                .then(|| id.to_owned())
+        } else {
+            None
+        };
+        let Some(id) = id else { continue };
+        if native.removed.contains(&id) {
+            if let Some(local) = name.strip_prefix("agents/sessions/")
+                .and_then(|path| path.split('/').next()) {
+                removed_sessions.insert(local.to_owned());
+            }
+            continue;
+        }
+        if authority.capture_entry(name, path)? {
+            owned.insert(id);
+        } else {
+            excluded.insert(id);
+        }
+    }
+    owned.retain(|id| !excluded.contains(id));
+    if owned.is_empty() {
+        return Ok(None);
+    }
+    if !native.database.try_exists()? {
+        return Err(Error::Message("OpenCode's native conversation database is missing."));
+    }
+    let copy = scratch.join("owned-opencode.db");
+    sqlite::snapshot_native_engine(&native.database, &copy, &owned)?;
+    Ok(Some(Entry {
+        name: "engine/opencode.db".into(),
+        contents: Contents::File { path: copy, size: None, digest: None },
+    }))
+}
+
 pub(super) fn capture(
     home: &Home,
     roots: &Roots,
@@ -506,7 +599,14 @@ pub(super) fn capture(
         entries.push(Entry::json("meta/accepted.json", &accepted)?);
     }
     entries.extend(queue_snapshot(home, roots, scratch)?);
+    let native = kuvo_store::home::read_native_opencode(home.root())?;
     let files = file_entries(roots, false)?;
+    let mut removed_sessions = BTreeSet::new();
+    if let Some(native) = &native
+        && let Some(engine) = native_engine_snapshot(&files, authority, scratch, native, &mut removed_sessions)?
+    {
+        entries.push(engine);
+    }
     let artifacts = artifacts::Inventory::from_logs(
         files
             .iter()
@@ -538,6 +638,16 @@ pub(super) fn capture(
     }
     let mut transcripts = HashSet::new();
     for (_, location, mut name, mut path) in files {
+        if native.is_some() && name.starts_with("engine/") {
+            // The private source is retained solely for rollback; its
+            // history is no longer authoritative.
+            continue;
+        }
+        if references(&name, roots).iter().any(|(scope, id)| {
+            *scope == kuvo_peers::directory::RecordScope::Session && removed_sessions.contains(id)
+        }) {
+            continue;
+        }
         if required.contains_key(name.as_str()) {
             continue;
         }

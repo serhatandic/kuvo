@@ -9,6 +9,8 @@ import { test } from "node:test";
 import { stopFixtureHolders } from "./claude.mjs";
 import { boxBinary, isolatedEnv, launch, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
 
+import { installOpenCode, openCodeEnv, openCodeDatabase, openCodeConfig } from "./opencode-model.mjs";
+
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 const credential = process.env.KUVO_CONFORMANCE_OPENCODE_GO;
 const model = { providerID: "opencode-go", id: "deepseek-v4.1-flash" };
@@ -25,13 +27,13 @@ test("a real OpenCode Go turn on the OpenCode agent: the app's new conversation,
   fs.mkdirSync(work, { recursive: true });
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "box", "opencode.json"), "{}\n");
-  const program = path.join(home, "engine", "2.2.6", process.platform === "win32" ? "opencode.exe" : "opencode");
-  fs.mkdirSync(path.dirname(program), { recursive: true });
-  // (Windows links only with a privilege: a copy there.)
-  if (process.platform === "win32") fs.copyFileSync(fs.realpathSync(pinned), program);
-  else fs.symlinkSync(fs.realpathSync(pinned), program);
-  const env = isolatedEnv(root);
-  const dirs = Object.fromEntries(["data", "config", "state", "cache"].map(sub => [`XDG_${sub.toUpperCase()}_HOME`, path.join(home, sub)]));
+  const program = installOpenCode(root, home, pinned, { legacy: false });
+  const env = openCodeEnv(root, isolatedEnv(root), false);
+  const dirs = {
+    XDG_DATA_HOME: path.dirname(path.dirname(openCodeDatabase(root, home))),
+    XDG_CONFIG_HOME: path.dirname(path.dirname(openCodeConfig(root, home))),
+    XDG_STATE_HOME: path.join(home, "state"), XDG_CACHE_HOME: path.join(home, "cache"),
+  };
   for (const folder of Object.values(dirs)) fs.mkdirSync(folder, { recursive: true });
   const relay = await localRelay();
   let seeder, box;

@@ -326,7 +326,7 @@ pub async fn run(
     // OpenCode's conversations from before it was a coding agent here, read from its database.
     let opencode_history = kuvo_agents::acp::opencode_history::OpenCodeHistory::new(
         home,
-        kuvo_engine::agent_program(home, std::env::vars_os().collect())
+        kuvo_agents::opencode::agent_program(home, std::env::vars_os().collect())
             .ok()
             .map(|(executable, env)| kuvo_agents::acp::OpenCodeProgram { executable, env }),
         sessions.clone(),
@@ -1550,8 +1550,8 @@ async fn follow_agent_sign_ins(
 ) {
     let mut events = accounts.as_ref().map(|accounts| accounts.feed().subscribe());
     let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
-    files.set_files(engine.provider_sign_in_files());
     loop {
+        files.set_files(engine.provider_sign_in_files());
         let observed = Some(has_signed_in_agent(&engine, accounts.as_ref()).await);
         signed_in.send_if_modified(|prior| {
             if *prior == observed { false } else { *prior = observed; true }
@@ -1724,10 +1724,15 @@ fn info(
         answer["pieces"] = json!({
             "link": resident,
             "agents": {"running": null, "current": VERSION, "behind": false, "renewal": null, "waits": null},
-            "engine": {"running": null, "current": kuvo_store::home::opencode_executable(home).and_then(|path| path.parent()?.file_name()?.to_str().map(str::to_owned)), "behind": false},
+            "engine": {"running": null, "current": opencode_current_version(home), "behind": false},
         });
     }
     Ok(serde_json::from_value(answer)?)
+}
+
+fn opencode_current_version(home: &std::path::Path) -> Option<String> {
+    let definition = kuvo_agents::program_updates::opencode_definition(home)?;
+    kuvo_agents::program_updates::kept_installed_version(&definition.executable, &home.join("run/agents/program-cache"))
 }
 
 fn engine_info(mut info: info::Status200, state: State, home: &std::path::Path) -> info::Status200 {
@@ -1755,7 +1760,7 @@ fn engine_info(mut info: info::Status200, state: State, home: &std::path::Path) 
             machine.engine = version.map_or(Nullable::Null(Null), Nullable::Value);
             if let Some(pieces) = &mut machine.pieces {
                 pieces.engine.running = machine.engine.clone();
-                pieces.engine.current = kuvo_store::home::opencode_executable(home).and_then(|path| path.parent()?.file_name()?.to_str().map(str::to_owned)).map_or(Nullable::Null(Null), Nullable::Value);
+                pieces.engine.current = opencode_current_version(home).map_or(Nullable::Null(Null), Nullable::Value);
             }
         }
     }

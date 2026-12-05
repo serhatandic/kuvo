@@ -416,6 +416,7 @@ pub(super) fn restore(
             "The archive uses an unsupported folder layout.",
         ));
     }
+    let native_open_code = kuvo_store::home::read_native_opencode(home.root())?.is_some();
     let mut entries = BTreeMap::new();
     let mut ordered = Vec::new();
     for archive::Opened { name, file } in archived {
@@ -529,6 +530,18 @@ pub(super) fn restore(
     let mut ownership = Vec::new();
     let mut receipts = Vec::new();
     let engine_fences = authority.fenced_sessions(manifest)?;
+    let mut native_fences = engine_fences.clone();
+    // A saved Kuvo ID may name an OpenCode conversation with a different
+    // native ID. Do not reintroduce it when the owner has moved since capture.
+    for id in &engine_fences {
+        if let Some(file) = entries.get(&format!("agents/sessions/{id}/agent.json"))
+            && let Some(native) = inventory::opencode_native_id(file)?
+        {
+            native_fences.push(native);
+        }
+    }
+    native_fences.sort_unstable();
+    native_fences.dedup();
     let attachment_roots = entries
         .get("meta/attachment-roots.json")
         .map(|file| json_at(file))
@@ -881,7 +894,7 @@ pub(super) fn restore(
             files::write_atomic(&file, &serde_json::to_vec(&rewritten)?)?;
         }
         if snapshot == Snapshot::EngineDatabase {
-            sqlite::scrub_engine(&file, true, &engine_fences)?;
+            sqlite::scrub_engine(&file, true, &native_fences)?;
             if attachment_roots.is_some() {
                 sqlite::rewrite_attachments(&file, &mut addresses, &mut result.unavailable)?;
             }
@@ -915,10 +928,17 @@ pub(super) fn restore(
         if attachments.contains_key(&name) {
             continue;
         }
-        let target = match base.filter(|_| policy == Restore::Portable) {
+        let target = match base.filter(|_| policy == Restore::Portable
+            && !(native_open_code && root == "engine")) {
             Some(base) => output(base, rest)?,
             None => {
                 result.held.push(name.clone());
+                if native_open_code && root == "engine" {
+                    result.unavailable.push(Unavailable {
+                        entry: name.clone(),
+                        reason: "OpenCode already uses its native store; recovered conversation history held for review".into(),
+                    });
+                }
                 output(&recovery, &name)?
             }
         };

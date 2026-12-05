@@ -11,7 +11,7 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import { startClaudeBridge, stopFixtureHolders } from "./claude.mjs";
 import { boxBinary, isolatedEnv, launch, localRelay, privateHome, releasedStart, request, scratch, startBox, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 import { feedOf, first, rest, wordsGrow } from "./agent-feed.mjs";
-import { STAND_IN, standInModel, standInSettings, opencodePid, opencodeExitDump, keptOpenCode, assertOpenCodeStopped } from "./opencode-model.mjs";
+import { installOpenCode, openCodeEnv, openCodeConfig, STAND_IN, standInModel, standInSettings, opencodePid, opencodeExitDump, keptOpenCode, assertOpenCodeStopped } from "./opencode-model.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 const version = "2.2.6";
@@ -31,20 +31,16 @@ describe("OpenCode conversations", { skip }, () => {
     privateHome(home);
     fs.mkdirSync(work, { recursive: true });
     write(path.join(home, "folder-version.json"), '{"version":23}\n');
-    const program = path.join(home, "engine", version, process.platform === "win32" ? "opencode.exe" : "opencode");
-    fs.mkdirSync(path.dirname(program), { recursive: true });
-    // (Windows links only with a privilege: a copy there.)
-    if (process.platform === "win32") fs.copyFileSync(fs.realpathSync(pinned), program);
-    else fs.symlinkSync(fs.realpathSync(pinned), program);
+    const program = installOpenCode(root, home, pinned, { legacy: binary.typescript });
     model = await standInModel(script);
-    write(path.join(home, "config", "opencode", "opencode.json"), JSON.stringify(standInSettings(model.url)));
+    write(openCodeConfig(root, home, binary.typescript), JSON.stringify(standInSettings(model.url)));
     write(path.join(home, "box", "opencode.json"), "{}\n");
     if (process.platform !== "win32") {
       fs.mkdirSync(path.join(home, "bin"), { recursive: true });
       fs.copyFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url), path.join(home, "bin", "kuvo-wake"));
       fs.chmodSync(path.join(home, "bin", "kuvo-wake"), 0o755);
     }
-    const plain = { ...isolatedEnv(root), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
+    const plain = { ...openCodeEnv(root, isolatedEnv(root), binary.typescript), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
     nativeVersion = execFileSync(program, ["--version"], { env: plain, cwd: root, encoding: "utf8" }).trim();
     // The Rust box as a released one starts (the reference's engine, as its own start gives it).
     const env = binary.typescript || process.platform === "win32" ? plain : releasedStart(home, plain);
@@ -163,7 +159,7 @@ describe("OpenCode conversations", { skip }, () => {
 
   test("a new conversation's turn streams its words", { timeout: 90000 }, async () => {
     if (!binary.typescript) {
-      const old = path.join(home, "config/opencode/opencode.json");
+      const old = openCodeConfig(root, home);
       const before = fs.readFileSync(old, "utf8");
       const changed = await call("PATCH", "kuvo/config", { changes: [
         { path: ["branch_prefix"], value: "kuvo-only/" },
@@ -172,15 +168,24 @@ describe("OpenCode conversations", { skip }, () => {
       ]});
       assert.equal(changed.status, 200, changed.text);
       assert.equal(fs.readFileSync(old, "utf8"), before, "Kuvo's edit must not touch OpenCode yet.");
+      // Retain the native file to check that even launch cannot write it.
+      write(path.join(root, "native-config-before.json"), before);
     }
     script.push({ text: "Hello from the stand-in." });
     const id = await begin();
     await send(id, "Say hello.");
     const rows = await answered(id, "Hello from the stand-in.");
+    if (!binary.typescript) {
+      const running = JSON.parse(fs.readFileSync(path.join(home, "run/agents/opencode/server.json"), "utf8"));
+      assert.equal(running.version, nativeVersion.replace("opencode v", ""));
+      assert.ok(!fs.existsSync(path.join(home, "engine")), "A native install must not need a pinned copy.");
+      assert.ok(fs.existsSync(path.join(home, "run/agents/programs/opencode")), "OpenCode should use the common program store.");
+    }
     const user = rows.find(row => role(row) === "user");
     assert.ok(user, "Its message isn't there.");
     if (!binary.typescript) {
       const projected = JSON.parse(fs.readFileSync(path.join(home, "config/opencode/opencode.json"), "utf8"));
+      assert.equal(fs.readFileSync(openCodeConfig(root, home), "utf8"), fs.readFileSync(path.join(root, "native-config-before.json"), "utf8"), "Launching Kuvo must not modify native settings.");
       assert.equal(projected.branch_prefix, undefined);
       assert.deepEqual(projected.permissions, [{action:"shell", resource:"printf projection-marker", effect:"deny"}]);
       assert.deepEqual(projected.mcp.servers["test-off"], {type:"local", command:["unused"], disabled:true});

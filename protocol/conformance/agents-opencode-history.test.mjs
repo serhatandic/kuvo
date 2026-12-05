@@ -2,6 +2,7 @@
 // two turns in a private home using a labelled stand-in model. Kuvo lists the native database
 // without starting OpenCode, opens its full export, then continues the same native conversation.
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
@@ -9,9 +10,10 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { stopFixtureHolders } from "./claude.mjs";
 import { boxBinary, isolatedEnv, launch, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
-import { STAND_IN, standInModel, standInSettings } from "./opencode-model.mjs";
+import { installOpenCode, openCodeProgram, openCodeEnv, openCodeConfig, openCodeDatabase, STAND_IN, standInModel, standInSettings } from "./opencode-model.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
+const historical = process.env.KUVO_CONFORMANCE_OPENCODE_LEGACY ?? pinned;
 const version = "2.2.6";
 const headers = { "x-kuvo-from": "app" };
 const skip = (!pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode (used in place).")
@@ -29,7 +31,8 @@ const text = (rows, who) => rows.filter(row => role(row) === who)
 describe("OpenCode conversations from before", { skip }, () => {
   const binary = boxBinary();
   let root, made, home, work, model, relay, env, box, listener, engine;
-  let id, earlier;
+  let id, earlier, terminalId;
+  const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
   const script = [];
 
   /** OpenCode's native server on scratch `at`, without any Kuvo conversation store. */
@@ -89,9 +92,7 @@ describe("OpenCode conversations from before", { skip }, () => {
     privateHome(made);
     fs.mkdirSync(work, { recursive: true });
     write(path.join(made, "folder-version.json"), '{"version":23}\n');
-    const program = path.join(made, "engine", version, "opencode");
-    fs.mkdirSync(path.dirname(program), { recursive: true });
-    fs.symlinkSync(fs.realpathSync(pinned), program);
+    installOpenCode(root, made, historical, { legacy: true });
     model = await standInModel(script);
     write(path.join(made, "config", "opencode", "opencode.json"), JSON.stringify(standInSettings(model.url)));
     write(path.join(made, "box", "opencode.json"), "{}\n");
@@ -111,7 +112,8 @@ describe("OpenCode conversations from before", { skip }, () => {
     script.push({ text: "First answer." }, { text: "Second answer." });
     for (const [label, words, reply] of [["first", "First message.", "First answer."],
       ["second", "Second message.", "Second answer."]]) {
-      const sent = await native("POST", `api/session/${id}/prompt`, { id: `msg_history_${label}`, text: words, delivery: "steer" });
+      const sent = await native("POST", `api/session/${id}/prompt`, { id: `msg_history_${label}`, text: words, delivery: "steer",
+        ...(label === "first" ? {files:[{name:"picture.png",uri:`data:image/png;base64,${pixel}`}]} : {}) });
       assert.equal(sent.status, 200, sent.text);
       await until(async () => {
         const read = await native("GET", `api/session/${id}/message?limit=50&order=asc`);
@@ -126,6 +128,30 @@ describe("OpenCode conversations from before", { skip }, () => {
 
     // The box under test on a copy of that home.
     fs.cpSync(made, home, { recursive: true, verbatimSymlinks: true });
+    installOpenCode(root, home, pinned);
+    write(openCodeConfig(root, home), JSON.stringify(standInSettings(model.url)));
+    env = openCodeEnv(root, env);
+    // A terminal conversation pre-exists in the destination. Migration must not
+    // claim it, overwrite it, list it, or permit a legacy API client to read it.
+    const reserve = net.createServer();
+    await new Promise(resolve => reserve.listen(0, "127.0.0.1", resolve));
+    const nativePort = reserve.address().port;
+    await new Promise(resolve => reserve.close(resolve));
+    const nativePassword = "scratch-terminal";
+    const nativeAccount = path.join(root, "account");
+    engine = launch(openCodeProgram(root, home), ["serve", "--hostname", "127.0.0.1", "--port", String(nativePort)],
+      {...env, XDG_DATA_HOME: path.join(nativeAccount, ".local/share"), XDG_CONFIG_HOME: path.join(nativeAccount, ".config"),
+       XDG_STATE_HOME: path.join(nativeAccount, ".local/state"), XDG_CACHE_HOME: path.join(root, "terminal-cache"),
+       OPENCODE_PASSWORD: nativePassword, OPENCODE_SERVER_PASSWORD: nativePassword}, work);
+    const nativeRecord = {port: nativePort, password: nativePassword};
+    await until(async () => (await request(nativeRecord, "GET", "api/session?limit=1").catch(() => null))?.status === 200,
+      "Terminal OpenCode didn't start.", 30000);
+    const terminal = await request(nativeRecord, "POST", "api/session",
+      {title:"Terminal-only conversation",location:{directory:work},agent:"build",model:STAND_IN},
+      {"x-opencode-directory":encodeURIComponent(work)});
+    assert.equal(terminal.status, 200, terminal.text);
+    terminalId = terminal.json.data.id;
+    await engine.stop(); engine = null;
     box = startBox({ binary, home, env, relay });
     listener = await box.ready();
   });
@@ -166,6 +192,7 @@ describe("OpenCode conversations from before", { skip }, () => {
     assert.equal(text(rows, "user"), text(earlier, "user"));
     assert.equal(text(rows, "assistant"), text(earlier, "assistant"));
     assert.equal(rows.length, earlier.length);
+    assert.ok(JSON.stringify(earlier).includes(pixel), "The pinned fixture did not receive its inline attachment");
     assert.deepEqual(rows.map(row => row.id ?? row.info?.id), earlier.map(row => row.id ?? row.info?.id));
     if (!binary.typescript) assert.deepEqual(openCodeOn(home), [], "Reading it left OpenCode running.");
   });
@@ -180,5 +207,25 @@ describe("OpenCode conversations from before", { skip }, () => {
       assert.ok(heard.includes(earlier), `The model didn't hear "${earlier}": ${heard.slice(0, 1200)}`);
     }
     assert.ok(text((await messages(id)), "assistant").includes("First answer."), "The older turns went.");
+    const list = await call("GET", "kuvo/sessions/list");
+    assert.equal(list.json.sessions[terminalId], undefined, "Terminal-only session became a Kuvo session");
+    const raw = await call("GET", "api/session");
+    assert.equal(raw.status, 200, raw.text);
+    assert.ok(!JSON.stringify(raw.json).includes(terminalId), "Raw compatibility list disclosed terminal history");
+    assert.equal((await call("GET", `api/session/${terminalId}/message`)).status, 404);
+    assert.equal((await call("DELETE", `api/session/${terminalId}`)).status, 404);
+    const db = new DatabaseSync(openCodeDatabase(root, home), { readOnly: true });
+    try {
+      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM session_v2 WHERE id = ?").get(id).n, 1);
+      assert.equal(db.prepare("SELECT title FROM session_v2 WHERE id = ?").get(terminalId).title, "Terminal-only conversation");
+      const messages = db.prepare("SELECT id FROM session_message WHERE session_id = ?").all(id).map(row => row.id);
+      for (const row of earlier) assert.ok(messages.includes(row.id), "Migrated history lost a native message");
+      const data = db.prepare("SELECT data FROM session_message WHERE session_id = ?").all(id);
+      assert.ok(JSON.stringify(data).includes(pixel), "The migrated inline attachment was lost");
+    } finally { db.close(); }
+    const legacy = new DatabaseSync(openCodeDatabase(root, home, true), { readOnly: true });
+    try {
+      assert.equal(legacy.prepare("SELECT COUNT(*) AS n FROM session_v2 WHERE id = ?").get(id).n, 1, "The original was not retained");
+    } finally { legacy.close(); }
   });
 });

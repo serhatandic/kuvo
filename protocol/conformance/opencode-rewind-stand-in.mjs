@@ -5,6 +5,10 @@ import http from "node:http";
 
 const args = process.argv.slice(2);
 if (args.includes("--version")) { console.log("opencode v2.2.6"); process.exit(0); }
+if (args.includes("--help")) {
+  console.log(args.includes("serve") ? "serve --hostname --port" : "api GET");
+  process.exit(0);
+}
 const port = Number(args[args.indexOf("--port") + 1]);
 const file = args[0];
 const saved = file + ".sessions";
@@ -34,7 +38,12 @@ const server = http.createServer(async (req, res) => {
     res.write('data: {"type":"server.connected","data":{}}\n\n');
     streams.add(res); streamReady(); res.on("close", () => streams.delete(res)); return;
   }
-  if (at === "/api/model") return reply(200, {data: []});
+  if (at === "/api/integration" || at === "/api/credential") return reply(200, {data: []});
+  if (at === "/api/model" || at === "/api/provider") return reply(200, {data: []});
+  if (at === "/openapi.json") return reply(200, {paths: {
+    "/api/experimental/session/import": {post: {}},
+    "/api/experimental/session/{sessionID}/export": {get: {}},
+  }});
   if (at === "/api/session/active") return reply(200, {data: Object.fromEntries(
     [...sessions].filter(([, s]) => s.active).map(([id]) => [id, true]))});
   if (at === "/api/session") {

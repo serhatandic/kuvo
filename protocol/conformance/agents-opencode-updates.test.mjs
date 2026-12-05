@@ -3,14 +3,15 @@
 // Rust only: the reference runs OpenCode as its engine, whose turns its own updates carry.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { test } from "node:test";
 import { keptListener, stopFixtureHolders, stopPids, twoReleases } from "./claude.mjs";
 import { boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, until, write } from "./adapter.mjs";
-import { STAND_IN, standInModel, standInSettings } from "./opencode-model.mjs";
+import { installOpenCode, openCodeEnv, openCodeConfig, STAND_IN, standInModel, standInSettings } from "./opencode-model.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
-const version = "2.2.6";
+const other = process.env.KUVO_CONFORMANCE_OPENCODE_OTHER ?? process.env.KUVO_CONFORMANCE_OPENCODE_NEWEST;
 const headers = { "x-kuvo-from": "app" };
 const skip = !pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode (used in place).";
 
@@ -23,16 +24,10 @@ for (const mode of ["tool", "ask", "older"]) test({
   tool: "an OpenCode turn mid-tool while the box is replaced finishes on the next one and is shown once",
   ask: "an OpenCode turn waiting on its ask through a box update is asked once more, and answered once",
   older: "an OpenCode turn on an earlier box's other OpenCode finishes there, and the next turn has this box's",
-}[mode], { skip, timeout: 120000 }, async t => {
+}[mode], { skip: skip || (mode === "older" && !other && "Supply the other archived OpenCode release."), timeout: 120000 }, async t => {
   const binary = boxBinary();
   if (binary.typescript) {
     t.skip("A Rust-to-Rust release switch uses the Rust resident.");
-    return;
-  }
-  // (Its other OpenCode is this one, moved to another version's folder while it runs, which
-  // Windows doesn't let a running program's folder be.)
-  if (mode === "older" && process.platform === "win32") {
-    t.skip("Windows can't rename the folder of a program that runs.");
     return;
   }
   const asking = mode === "ask", older = mode === "older";
@@ -48,14 +43,16 @@ for (const mode of ["tool", "ask", "older"]) test({
     privateHome(home);
     fs.mkdirSync(work, { recursive: true });
     write(path.join(home, "folder-version.json"), '{"version":23}\n');
-    const program = path.join(home, "engine", version, process.platform === "win32" ? "opencode.exe" : "opencode");
-    fs.mkdirSync(path.dirname(program), { recursive: true });
-    if (process.platform === "win32" || older) fs.copyFileSync(fs.realpathSync(pinned), program);
-    else fs.symlinkSync(fs.realpathSync(pinned), program);
-    write(path.join(home, "config", "opencode", "opencode.json"), JSON.stringify(standInSettings(model.url)));
+    const env = { ...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
+    const version = executable => execFileSync(executable, ["--version"], { env, cwd: work, encoding: "utf8" }).trim().replace("opencode v", "");
+    const [initial, updated] = older
+      ? [pinned, other].sort((a, b) => version(a).localeCompare(version(b), "en", { numeric: true }))
+      : [pinned, pinned];
+    if (older) assert.notEqual(version(initial), version(updated), "Provide different OpenCode archives for the upgrade rehearsal.");
+    const program = installOpenCode(root, home, initial, { copy: older });
+    write(openCodeConfig(root, home, false), JSON.stringify(standInSettings(model.url)));
     write(path.join(home, "box", "opencode.json"), "{}\n");
     write(path.join(home, "box", "approval.json"), '{"fullAccess":true,"last":"askFirst","since":10}');
-    const env = { ...isolatedEnv(root), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
     // (Asked about first, or run at once with full access and long enough that the box is
     // replaced while it runs, with Full Access: it says when it began.)
     const command = asking ? "echo made > made.txt" : process.platform === "win32"
@@ -101,11 +98,13 @@ for (const mode of ["tool", "ask", "older"]) test({
       }
       server = readJSON(path.join(home, "run", "agents", "opencode", "server.json"));
       if (older) {
-        // (The server runs from what's now another version's folder; this box's is a copy of its own.)
-        fs.renameSync(path.dirname(program), path.join(home, "engine", "2.2.5"));
-        fs.mkdirSync(path.dirname(program), { recursive: true });
-        fs.copyFileSync(fs.realpathSync(pinned), program);
-        fs.chmodSync(program, 0o755);
+        // Simulate the terminal's own update while the resident holds an active turn.
+        // Replace its PATH binary atomically, without touching the leased program.
+        assert.equal(server.version, version(initial));
+        fs.copyFileSync(fs.realpathSync(updated), program + ".new");
+        fs.chmodSync(program + ".new", 0o755);
+        fs.renameSync(program + ".new", program);
+
       }
       await control(["select", next]);
       const second = await keptListener(home, keeper, first.pid);
@@ -155,6 +154,7 @@ for (const mode of ["tool", "ask", "older"]) test({
         () => `The next turn never ran.\n${keeper.log().slice(-4000)}`, 60000, 250);
         const now = readJSON(path.join(home, "run", "agents", "opencode", "server.json"));
         assert.notEqual(now.pid, server.pid);
+        assert.equal(now.version, version(updated));
         residents.push(now.pid);
       }
     } finally {

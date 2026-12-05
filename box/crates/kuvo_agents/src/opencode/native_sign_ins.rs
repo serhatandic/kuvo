@@ -13,7 +13,7 @@ use super::{
     OpenCodeProgram, Server,
     server::{Failure, Use},
 };
-use crate::program_updates::{COMPUTER_OPENCODE_MAINTENANCE, store::Staged};
+use crate::program_updates::store::Staged;
 
 #[derive(Clone)]
 pub struct NativeSignIns(Server);
@@ -34,8 +34,7 @@ impl NativeSignIns {
     /// `env` is the prepared native environment (kuvo_engine).
     pub fn new(home: &Path, staged: Staged, env: Environment) -> io::Result<Self> {
         let root = crate::program_updates::store::program_root(home, "opencode");
-        if !COMPUTER_OPENCODE_MAINTENANCE
-            || !staged.version_dir.as_ref().is_some_and(|dir| {
+        if !staged.version_dir.as_ref().is_some_and(|dir| {
                 dir.parent() == Some(root.as_path()) && staged.executable.starts_with(dir)
             })
         {

@@ -467,7 +467,6 @@ mod programs {
         Definition {
             name: "Stand".into(),
             executable,
-            release_root: None,
             npm_package: None,
             native: Some(Native {
                 args: vec!["update".into()],
@@ -548,7 +547,6 @@ mod programs {
             definition: Some(Definition {
                 name: "Stand".into(),
                 executable,
-                release_root: None,
                 npm_package: None,
                 native: Some(Native {
                     args: vec!["update".into()],

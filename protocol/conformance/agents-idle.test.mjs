@@ -194,7 +194,7 @@ test("OpenCode's shared server releases only after the last conversation, and is
 }, async () => {
   const { default: fs } = await import("node:fs");
   const { scratch, privateHome, isolatedEnv, startBox, localRelay, readJSON, request } = await import("./adapter.mjs");
-  const { STAND_IN, standInModel, standInSettings, keptOpenCode } = await import("./opencode-model.mjs");
+  const { installOpenCode, openCodeEnv, openCodeConfig, STAND_IN, standInModel, standInSettings, keptOpenCode } = await import("./opencode-model.mjs");
   const { headers, stopFixtureHolders } = await import("./claude.mjs");
   const root = fs.realpathSync(scratch()), home = path.join(root, "box"), work = path.join(root, "work");
   const script = [], model = await standInModel(script), relay = await localRelay();
@@ -204,12 +204,9 @@ test("OpenCode's shared server releases only after the last conversation, and is
     fs.mkdirSync(work, { recursive: true });
     write(path.join(home, "folder-version.json"), '{"version":23}\n');
     write(path.join(home, "box", "opencode.json"), "{}\n");
-    write(path.join(home, "config", "opencode", "opencode.json"), JSON.stringify(standInSettings(model.url)));
-    const program = path.join(home, "engine", "2.2.6", process.platform === "win32" ? "opencode.exe" : "opencode");
-    fs.mkdirSync(path.dirname(program), { recursive: true });
-    if (process.platform === "win32") fs.copyFileSync(fs.realpathSync(pinned), program);
-    else fs.symlinkSync(fs.realpathSync(pinned), program);
-    const env = { ...isolatedEnv(root), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1", KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_AGENT_IDLE_MS: "1500" };
+    write(openCodeConfig(root, home), JSON.stringify(standInSettings(model.url)));
+    installOpenCode(root, home, pinned);
+    const env = { ...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1", KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_AGENT_IDLE_MS: "1500" };
     box = startBox({ binary: boxBinary(), home, env, relay });
     const listener = await box.ready();
     const call = (method, route, body) => request(listener, method, route, body, headers, 45000);
