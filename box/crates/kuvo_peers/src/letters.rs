@@ -456,9 +456,7 @@ impl Letters {
                 Ok(Ok(Some(info))) => {
                     !archived(&info)
                         && info["parentID"].is_null()
-                        && info
-                            .pointer("/metadata/kuvo/seat")
-                            .is_none_or(Value::is_null)
+                        && !kuvo_engine::old_seat::is(&info)
                         && info["title"]
                             .as_str()
                             .is_some_and(|title| !title.trim().is_empty())
@@ -663,8 +661,9 @@ impl Letters {
         mut envelope: IncomingLetter,
     ) -> io::Result<Option<Delivered>> {
         let now = self.reader.now().max(0) as u64;
-        // Remote work calls and seats own their own dispatch and receipts.
-        if envelope.letter.other.contains_key("call") || envelope.letter.other.contains_key("seat")
+        // Remote work calls and peer mail own their own dispatch and receipts.
+        if envelope.letter.other.contains_key("call")
+            || envelope.letter.other.contains_key(crate::parts::PEER_MAIL)
         {
             return Ok(None);
         }
@@ -754,9 +753,7 @@ impl Letters {
             }
         };
         let child = session["parentID"].as_str().is_some();
-        let seat = session
-            .pointer("/metadata/kuvo/seat")
-            .is_some_and(|seat| !seat.is_null());
+        let seat = kuvo_engine::old_seat::is(&session);
         let archived = archived(&session);
         if archived && !child && !seat && note.is_some() {
             return Ok(Some(refused(
@@ -1069,10 +1066,7 @@ impl Letters {
         if info["parentID"].as_str().is_some_and(|s| !s.is_empty()) {
             return Err(refuse("It's a subagent's conversation."));
         }
-        if info
-            .pointer("/metadata/kuvo/seat")
-            .is_some_and(|seat| !seat.is_null())
-        {
+        if kuvo_engine::old_seat::is(&info) {
             return Err(refuse("It's a seat in a group chat."));
         }
         if archived(&info)

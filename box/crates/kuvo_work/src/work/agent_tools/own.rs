@@ -113,8 +113,8 @@ async fn run_command(spawn: Spawn) -> std::io::Result<std::process::Output> {
 
 impl Work {
     /// A wake-up tool's call, for the conversation `caller` is part of (a subagent's, the one that
-    /// started it; a bot's, its folder), run from the folder it works in. Never from a group chat's
-    /// seat: meetings are the chat's.
+    /// started it; a bot's, its folder), run from the folder it works in. (A group chat's seat was
+    /// refused already: see `agent_tool`.)
     pub(super) async fn wake_tool(
         &self,
         name: &str,
@@ -127,14 +127,6 @@ impl Work {
         let Some(session) = session else {
             return refused("This needs a conversation of its own.");
         };
-        let seat = |data: Option<&Value>| {
-            data.is_some_and(|data| !data["metadata"]["kuvo"]["seat"].is_null())
-        };
-        if seat(own.map(|(data, _)| data)) || seat(caller.map(|caller| &caller.data)) {
-            return refused(
-                "Not from a group chat: a chat can meet on a schedule instead (its editor's Meets on a Schedule).",
-            );
-        }
         let owner = caller.map_or(session, |caller| caller.session.as_str());
         let bot = self.bot_of_conversation(owner);
         if bot.is_none() && caller.is_none() {
@@ -381,9 +373,6 @@ impl Work {
         caller: &Caller,
         args: &Map<String, Value>,
     ) -> Said {
-        if crate::work::watch::truthy(&caller.data["metadata"]["kuvo"]["seat"]) {
-            return refused("In a group chat, say it in the chat: the user reads it there.");
-        }
         let given = args.get("text").unwrap_or(&Value::Null);
         let Some(sentence) = crate::notices::notify::sentence_of(given) else {
             return refused("Give the text: one sentence saying what you need from the user.");

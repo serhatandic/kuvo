@@ -29,7 +29,7 @@ pub(super) fn listed_work(session: &Session) -> Option<Value> {
         .filter(|by| !by.is_empty());
     let by = note("by").filter(|by| by["name"].is_string() && !parent && starter.is_some());
     let bot = by.and_then(|by| by["bot"].as_str());
-    let hidden = ["engineFor", "seat", "reviewPart"]
+    let hidden = ["engineFor", crate::old_seat::NOTE, "reviewPart"]
         .iter()
         .any(|mark| note(mark).is_some_and(truthy));
     if bot.is_none() && !(parent && !hidden) {

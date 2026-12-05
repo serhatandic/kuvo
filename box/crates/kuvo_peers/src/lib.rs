@@ -30,7 +30,7 @@ pub mod session_follow;
 pub mod setup_lists;
 pub mod work_rows;
 
-pub use parts::{SeatParts, seat_mails, usage_seat_mails, work_queue_mails};
+pub use parts::{PeerMailParts, peer_mails, usage_peer_mails, work_queue_mails};
 pub const WORK_QUEUE_SNAPSHOTS: &str = "work-queue.elsewhere";
 /// A computer that keeps the Work Queue on the main computer: as the main, it takes every write and
 /// sends each change on; otherwise it keeps a read copy and writes through the main (#5340).
@@ -38,6 +38,9 @@ pub const WORK_QUEUE_MAIN: &str = "work-queue.main";
 /// A computer that moves its own older Work Queue items to the main once, and takes another's
 /// move as the main (#5340).
 pub const WORK_QUEUE_MOVE: &str = "work-queue.move";
+/// A computer whose bots take part in group chats held elsewhere: their turns, work and memory
+/// come to it, and a group can move to it. Named for the seats earlier releases made them.
+pub const GROUPS_TAKEN: &str = "groups.seats";
 /// A computer whose bots answer group chats held elsewhere in their own conversations (earlier
 /// ones made each a separate seat).
 pub const GROUPS_OWN_TURNS: &str = "groups.own";
