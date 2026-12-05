@@ -26,7 +26,7 @@ use crate::queue::chat_references::Items;
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, Notice, StyledType, TextRow, Tone, TypeSize,
     markdown::{self, Markdown, Selectable},
-    output::{self, DiffView, OutputWell, diff_units, parse_patch, well_units},
+    output::{self, DiffView, OutputWell, Shape, diff_units, parse_patch, well_units, well_units_shaped},
     selection::{Lead, SelectableText, SelectionState, Unit},
     small::{Chip, ChipTone, spinner},
     theme::{radius, space},
@@ -111,7 +111,7 @@ impl Entry {
     pub fn holds(&self, fold: &Fold) -> bool {
         match (self, fold) {
             (Entry::Steps { key, .. }, Fold::Group(group)) => key == group,
-            (Entry::Steps { items, .. }, Fold::Thinking(step, n) | Fold::Step(step, n) | Fold::Whole(step, n, _)) => items.iter().any(|(each, at)| each.id == *step && at == n),
+            (Entry::Steps { items, .. }, Fold::Thinking(step, n) | Fold::Step(step, n) | Fold::Whole(step, n, _) | Fold::Tail(step, n)) => items.iter().any(|(each, at)| each.id == *step && at == n),
             // (A bot's answer posted to a group chat is a message line, opened by its row.)
             (Entry::Words { key, .. }, Fold::Card(row, _)) => key == row,
             (Entry::Steps { .. } | Entry::Words { .. }, _) => false,
@@ -322,13 +322,31 @@ pub enum Fold {
     Card(String, usize),
     /// Your message's words shown whole: what was pasted in them (its part), or long words without.
     Said(String, usize),
+    /// A command seen printing as it ran, so opened for it once: closed again, it stays closed.
+    Tail(String, usize),
+}
+
+/// What a command under way has printed so far, as its box streams it (`metadata.output`): none
+/// before it prints anything, or once it's done.
+pub fn live_output<'a>(name: &str, state: &'a Value) -> Option<&'a str> {
+    let running = matches!(state.get("status").and_then(Value::as_str), Some("running" | "pending" | "streaming"));
+    (running && name == "shell").then(|| state.pointer("/metadata/output").and_then(Value::as_str)).flatten().filter(|text| !text.trim().is_empty())
+}
+
+/// How a step's output well folds: a command's to its end (where it's got to, or how it ended),
+/// running or done; a search's to its first lines.
+fn well_shape(content: &Content) -> Shape {
+    match content {
+        Content::Tool { name, .. } if name == "shell" => Shape::Tail,
+        _ => Shape::Head,
+    }
 }
 
 impl Fold {
     /// The step (or row, or message) it's in, whose row is drawn again as it changes.
     pub fn step(&self) -> &str {
         match self {
-            Fold::Thinking(step, _) | Fold::Step(step, _) | Fold::Whole(step, _, _) | Fold::Card(step, _) | Fold::Said(step, _) => step,
+            Fold::Thinking(step, _) | Fold::Step(step, _) | Fold::Whole(step, _, _) | Fold::Card(step, _) | Fold::Said(step, _) | Fold::Tail(step, _) => step,
             Fold::Group(row) => row,
         }
     }
@@ -720,7 +738,10 @@ fn content_units(step: &Step, n: usize, at: u32, open: &HashSet<Fold>) -> Vec<Un
             units.push(Unit::new(&[at, 0], text.trim(), Lead::Paragraph));
         }
         Content::Tool { name, state, .. } if open.contains(&Fold::Step(step.id.clone(), n)) => match details(name, state) {
-            Some(Details::Output { command, text }) => units.extend(well_units(&text, command.as_deref(), open.contains(&Fold::Whole(step.id.clone(), n, 0)), &[at])),
+            Some(Details::Output { command, text }) => {
+                let shape = well_shape(&step.content[n]);
+                units.extend(well_units_shaped(&text, command.as_deref(), open.contains(&Fold::Whole(step.id.clone(), n, 0)), shape, &[at]))
+            }
             Some(Details::Changes(files)) => {
                 for (p, file) in files.iter().enumerate() {
                     units.extend(diff_units(&parse_patch(&file.patch), open.contains(&Fold::Whole(step.id.clone(), n, p)), &[at, p as u32]));
@@ -1460,9 +1481,23 @@ fn shown_in_group(key: &str, items: &[(Rc<Step>, usize)], at: usize, open: &Hash
     let (step, n) = &items[at];
     match &step.content[*n] {
         // (A message refused before anything was sent didn't fail: it's no warning, folded.)
-        content @ Content::Tool { .. } => step_failed(content) || (waiting && waiting_at(items) == Some(at)),
+        content @ Content::Tool { state, .. } => {
+            step_failed(content) || (waiting && waiting_at(items) == Some(at)) || (watched(step, *n, open) && (call_status(state).0 || last_watched(items, open) == Some(at)))
+        }
         _ => false,
     }
+}
+
+/// The group's last command opened as it printed: done, it stays under the group's folded line
+/// (no jump as it finishes) until another one prints after it.
+fn last_watched(items: &[(Rc<Step>, usize)], open: &HashSet<Fold>) -> Option<usize> {
+    items.iter().rposition(|(step, n)| watched(step, *n, open))
+}
+
+/// Whether step `n` is a command opened as it printed: it shows under its group's folded line
+/// while it runs (and, the last of them, once it's done).
+fn watched(step: &Step, n: usize, open: &HashSet<Fold>) -> bool {
+    open.contains(&Fold::Tail(step.id.clone(), n)) && open.contains(&Fold::Step(step.id.clone(), n))
 }
 
 /// The step of a group the conversation waits on you for, while it does: its last one under way.
@@ -1532,7 +1567,20 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
         .filter_map(|(_, (step, n))| call(&step.content[*n]))
         .collect();
     // (While it waits on you, that step shows under the line, and the line sums up the rest.)
-    let under_way = calls.iter().rev().find(|call| call_status(call.state).0).filter(|_| waits_at.is_none());
+    // (And so while a command opened as it printed shows under it.)
+    let live_under: Vec<&Value> = if opened {
+        Vec::new()
+    } else {
+        items
+            .iter()
+            .filter_map(|(step, n)| match &step.content[*n] {
+                Content::Tool { state, .. } if call_status(state).0 && watched(step, *n, open) => Some(state),
+                _ => None,
+            })
+            .collect()
+    };
+    let shown_under = |call: &Call<'_>| live_under.iter().any(|state| std::ptr::eq(*state, call.state));
+    let under_way = calls.iter().rev().find(|call| call_status(call.state).0 && !shown_under(call)).filter(|_| waits_at.is_none());
     let thinking = items.iter().any(|(step, n)| matches!(step.content[*n], Content::Reasoning { done: false, .. }));
     let id = SharedString::from(format!("group-{key}"));
     let leading: AnyElement = if under_way.is_some() || thinking {
@@ -1547,7 +1595,11 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
             let done: Vec<Call> = calls.iter().filter(|each| !call_status(each.state).0).cloned().collect();
             (pres.label, pres.target, pres.target_mono, (!done.is_empty()).then(|| summary(&done)))
         }
-        None => (SharedString::from(summary(&calls)), None, false, None),
+        // (What it did before the command under it, or everything once it's done.)
+        None => {
+            let done: Vec<Call> = calls.iter().filter(|each| !shown_under(each)).cloned().collect();
+            (SharedString::from(summary(if done.is_empty() { &calls } else { &done })), None, false, None)
+        }
     };
     let selector = id.to_string();
     let toggle_group = toggle.clone();
@@ -2060,7 +2112,11 @@ fn tool_error(state: &Value) -> Option<String> {
 pub fn details(name: &str, state: &Value) -> Option<Details> {
     let status = state.get("status").and_then(Value::as_str).unwrap_or("");
     if matches!(status, "running" | "streaming" | "pending") {
-        return None;
+        // (A command shows what it's printed so far.)
+        return live_output(name, state).map(|text| Details::Output {
+            command: state.pointer("/input/command").and_then(Value::as_str).map(|command| command.trim().to_owned()),
+            text: text.to_owned(),
+        });
     }
     let files = state.pointer("/metadata/files").and_then(Value::as_array).cloned().unwrap_or_default();
     let changed: Vec<Changed> = files
@@ -2100,7 +2156,7 @@ fn details_view(key: &str, step: &Step, n: usize, at: u32, shown: Details, open:
     match shown {
         Details::Output { command, text } => {
             let fold = whole(0);
-            let mut well = OutputWell::new(SharedString::from(format!("output-{key}")), text).whole(open.contains(&fold)).on_toggle(move |_, cx| toggle(fold.clone(), cx)).selectable(sel(&[at]));
+            let mut well = OutputWell::new(SharedString::from(format!("output-{key}")), text).shape(well_shape(&step.content[n])).whole(open.contains(&fold)).on_toggle(move |_, cx| toggle(fold.clone(), cx)).selectable(sel(&[at]));
             if let Some(command) = command {
                 well = well.command(command);
             }

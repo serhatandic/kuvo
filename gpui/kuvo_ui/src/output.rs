@@ -1,6 +1,7 @@
 //! What a step printed or changed, under its row: a command's output or a search's results in a
-//! sunken well of monospaced lines, and a file's changes as a diff. Long ones are folded to their
-//! first lines, with a button that shows them whole (and folds them again).
+//! sunken well of monospaced lines, and a file's changes as a diff. Long ones are folded (a
+//! command's to its last lines, anything else to its first), with a button that shows them whole
+//! (and folds them again).
 //!
 //! The view that draws them owns whether each is shown whole, as it owns a thinking block's being
 //! open: these hold no state.
@@ -48,11 +49,88 @@ pub struct OutputWell {
     whole: bool,
     on_toggle: Option<Toggle>,
     selectable: Option<Selectable>,
+    /// How it folds: to its first lines or its last ones.
+    shape: Shape,
+}
+
+/// How a well folds what it printed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shape {
+    /// Its first lines (a search's results).
+    #[default]
+    Head,
+    /// Its last lines, with how many came before them (a command's output: where it's got to, or
+    /// how it ended).
+    Tail,
+}
+
+/// `text` without the colour and cursor codes a terminal would act on; a line redrawn after a
+/// carriage return (a progress bar) keeps only what it was redrawn to.
+pub fn plain(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains(['\u{1b}', '\r']) {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut back = false;
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            match chars.peek() {
+                // CSI: up to its final byte.
+                Some('[') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('\u{40}'..='\u{7e}').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                // OSC: up to BEL or ST.
+                Some(']') => {
+                    chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\u{7}' || (next == '\u{1b}' && chars.peek() == Some(&'\\')) {
+                            if next == '\u{1b}' {
+                                chars.next();
+                            }
+                            break;
+                        }
+                    }
+                }
+                _ => {
+                    chars.next();
+                }
+            }
+            continue;
+        }
+        match ch {
+            // (Back to the line's start: what's drawn next goes over it. Ended first, by "\r\n"
+            // or as it's read so far, it keeps what it showed.)
+            '\r' => back = true,
+            '\n' => {
+                back = false;
+                out.push(ch);
+            }
+            _ => {
+                if std::mem::take(&mut back) {
+                    out.truncate(out.rfind('\n').map_or(0, |at| at + 1));
+                }
+                out.push(ch);
+            }
+        }
+    }
+    out.into()
 }
 
 impl OutputWell {
     pub fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), text: text.into(), command: None, whole: false, on_toggle: None, selectable: None }
+        Self { id: id.into(), text: text.into(), command: None, whole: false, on_toggle: None, selectable: None, shape: Shape::Head }
+    }
+
+    /// How it folds what it printed.
+    pub fn shape(mut self, shape: Shape) -> Self {
+        self.shape = shape;
+        self
     }
 
     /// Its command and what it printed selectable in a transcript, as `[base, 0]` and `[base, 1]`
@@ -93,26 +171,55 @@ pub fn fold(count: usize, whole: bool) -> (usize, Option<String>) {
     }
 }
 
-/// What a well shows of `text`: its lines that show (none: it printed nothing), the fold's button,
-/// and how many lines aren't drawn at all.
-fn shown_lines(text: &str, whole: bool) -> (Option<String>, Option<String>, usize) {
-    let text = text.trim_matches('\n');
+/// What a well shows of what it printed.
+struct Lines {
+    /// Its lines that show (none: it printed nothing).
+    body: Option<String>,
+    /// The fold's button.
+    button: Option<String>,
+    /// How many lines aren't drawn after those that show (its head shown whole past [`MOST`]).
+    after: usize,
+    /// How many lines aren't drawn before those that show (its tail).
+    before: usize,
+}
+
+/// What a well of `shape` shows of `text`.
+fn shown_lines(text: &str, whole: bool, shape: Shape) -> Lines {
+    // (Borrowed, and only the lines that show are made plain: a long output streams in.)
+    let text = text.trim_matches(['\n', '\r']);
     let lines: Vec<&str> = if text.is_empty() { Vec::new() } else { text.split('\n').collect() };
-    let (shown, button) = fold(lines.len(), whole);
-    let unshown = lines.len().saturating_sub(MOST);
-    let body = (!lines.is_empty()).then(|| lines[..shown].iter().map(|line| capped(line)).collect::<Vec<_>>().join("\n"));
-    (body, button, unshown)
+    let total = lines.len();
+    let join = |shown: &[&str]| (!shown.is_empty()).then(|| shown.iter().map(|line| capped(&plain(line)).into_owned()).collect::<Vec<_>>().join("\n"));
+    match shape {
+        Shape::Head => {
+            let (shown, button) = fold(total, whole);
+            Lines { body: join(&lines[..shown]), button, after: total.saturating_sub(MOST), before: 0 }
+        }
+        Shape::Tail => {
+            let (shown, mut button) = fold(total, whole);
+            if !whole && total > MOST {
+                button = Some(format!("Show the last {MOST} of {total} lines"));
+            }
+            let from = total - shown;
+            Lines { body: join(&lines[from..]), button, after: 0, before: from }
+        }
+    }
 }
 
 /// The selectable text of a well (as [`OutputWell`] draws it, under `base`): its command, then
 /// what it printed that shows.
 pub fn well_units(text: &str, command: Option<&str>, whole: bool, base: &[u32]) -> Vec<Unit> {
+    well_units_shaped(text, command, whole, Shape::Head, base)
+}
+
+/// [`well_units`], for a well of `shape`.
+pub fn well_units_shaped(text: &str, command: Option<&str>, whole: bool, shape: Shape, base: &[u32]) -> Vec<Unit> {
     let at = |n: u32| [base, &[n]].concat();
     let mut units = Vec::new();
     if let Some(command) = command {
         units.push(Unit::new(&at(0), format!("$ {command}"), Lead::Paragraph));
     }
-    if let (Some(body), _, _) = shown_lines(text, whole) {
+    if let Some(body) = shown_lines(text, whole, shape).body {
         units.push(Unit::new(&at(1), body, if units.is_empty() { Lead::Paragraph } else { Lead::Line }));
     }
     units
@@ -121,15 +228,17 @@ pub fn well_units(text: &str, command: Option<&str>, whole: bool, base: &[u32]) 
 impl RenderOnce for OutputWell {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = &cx.theme().colors;
-        let (body, button, unshown) = shown_lines(&self.text, self.whole);
+        let Lines { body, button, after, before } = shown_lines(&self.text, self.whole, self.shape);
         let unit = |n: u32| self.selectable.as_ref().map(|sel| sel.unit(&[n]));
         let id = self.id.clone();
         let command = self.command.map(|command| div().text_color(c.text_muted).child(SelectableText::new((id.clone(), "command"), format!("$ {command}")).selectable(unit(0))));
         let empty = body.is_none();
         let body = body.map(|body| div().text_color(c.text).child(SelectableText::new((id.clone(), "body"), body).selectable(unit(1))));
         let empty = empty.then(|| div().text_color(c.text_faint).child("No output"));
-        let more = (self.whole && unshown > 0).then(|| div().text_color(c.text_faint).child(format!("… and {unshown} more lines")));
+        let more = (self.whole && after > 0).then(|| div().text_color(c.text_faint).child(format!("… and {after} more lines")));
         let selector = self.id.to_string();
+        let earlier_selector = format!("{selector}-earlier");
+        let earlier = (before > 0).then(|| div().debug_selector(move || earlier_selector).text_color(c.text_faint).child(earlier_lines(before)));
         well(self.id.clone(), cx)
             .debug_selector(move || selector)
             .child(
@@ -143,10 +252,15 @@ impl RenderOnce for OutputWell {
                     .restrict_scroll_to_axis()
                     .text_mono(TypeSize::Small)
                     .whitespace_nowrap()
-                    .child(div().flex().flex_col().flex_none().gap(space::S0_5).px(space::S3).py(space::S2).children(command).children(body).children(empty).children(more)),
+                    .child(div().flex().flex_col().flex_none().gap(space::S0_5).px(space::S3).py(space::S2).children(command).children(earlier).children(body).children(empty).children(more)),
             )
             .children(fold_button(self.id, button, self.on_toggle, cx))
     }
+}
+
+/// The line over a well's last lines: how many it printed before them.
+pub fn earlier_lines(before: usize) -> String {
+    format!("… {before} earlier {}", if before == 1 { "line" } else { "lines" })
 }
 
 /// The sunken well every output sits in.
@@ -661,6 +775,51 @@ mod tests {
         assert_eq!(fold(240, true), (240, Some("Show less".into())));
         assert_eq!(fold(5000, true), (MOST, Some("Show less".into())));
         assert_eq!(fold(5000, false).1.as_deref(), Some("Show the first 400 of 5000 lines"));
+    }
+
+    fn numbered(count: usize) -> String {
+        (0..count).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn a_commands_output_folds_to_its_last_lines_and_a_searchs_to_its_first() {
+        // Its end: the last 12, how many came before them, and Show all.
+        let tail = shown_lines(&numbered(200), false, Shape::Tail);
+        assert_eq!(tail.body.as_deref(), Some(numbered(200).lines().skip(188).collect::<Vec<_>>().join("\n").as_str()));
+        assert_eq!((tail.before, tail.after, tail.button.as_deref()), (188, 0, Some("Show all 200 lines")));
+        assert_eq!(earlier_lines(188), "… 188 earlier lines");
+        assert_eq!(earlier_lines(1), "… 1 earlier line");
+        // Whole: all of it, nothing before it.
+        let whole = shown_lines(&numbered(200), true, Shape::Tail);
+        assert_eq!((whole.body.map(|body| body.lines().count()), whole.before, whole.button.as_deref()), (Some(200), 0, Some("Show less")));
+        // Past the most shown whole: its last 400, said so.
+        let long = shown_lines(&numbered(5000), false, Shape::Tail);
+        assert_eq!(long.button.as_deref(), Some("Show the last 400 of 5000 lines"));
+        let long = shown_lines(&numbered(5000), true, Shape::Tail);
+        assert_eq!((long.body.as_deref().and_then(|body| body.lines().next()), long.before), (Some("line 4600"), 4600));
+        // Short: all of it, nothing folded.
+        let short = shown_lines(&numbered(3), false, Shape::Tail);
+        assert_eq!((short.body.as_deref(), short.before, short.button), (Some("line 0\nline 1\nline 2"), 0, None));
+        // A search's: its first lines.
+        let head = shown_lines(&numbered(30), false, Shape::Head);
+        assert_eq!((head.body.map(|body| body.lines().last().map(str::to_owned)), head.before), (Some(Some("line 11".to_owned())), 0));
+    }
+
+    #[test]
+    fn what_shows_is_plain_and_a_redrawn_line_keeps_only_its_last_drawing() {
+        assert_eq!(plain("\u{1b}[1;32mCompiling\u{1b}[0m kuvo"), "Compiling kuvo");
+        assert_eq!(plain("\u{1b}]8;;https://kuvo.dev\u{7}link\u{1b}]8;;\u{1b}\\ end"), "link end");
+        // A progress bar redrawn in place, after a carriage return: its last drawing.
+        assert_eq!(plain("done\n 10%\r 50%\r100%\nnext"), "done\n100%\nnext");
+        // A line's own end ("\r\n", or a last "\r" not yet drawn over) keeps it.
+        assert_eq!(plain("one\r\ntwo\r"), "one\ntwo");
+        // So does one ended through a terminal ("\r\r\n"), or after a code that draws nothing.
+        assert_eq!(plain("ok\r\r\nnext"), "ok\nnext");
+        assert_eq!(plain("Done\r\u{1b}[0m\nnext"), "Done\nnext");
+        assert!(matches!(plain("as it is"), std::borrow::Cow::Borrowed(_)));
+        // In a well, each line shown made plain.
+        let well = shown_lines("a\r\n\u{1b}[32mok\u{1b}[0m\r\n", false, Shape::Tail);
+        assert_eq!(well.body.as_deref(), Some("a\nok"));
     }
 
     #[test]

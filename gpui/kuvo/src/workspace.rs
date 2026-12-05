@@ -914,6 +914,14 @@ impl Workspace {
         }
     }
 
+    /// Reads the conversation open again at once, into the same view (shots: one that's changed).
+    #[cfg(feature = "stand-in")]
+    pub fn read_open_at_once(&mut self, session: &str, cx: &mut Context<Self>) {
+        if let Some(view) = self.conversation().cloned() {
+            self.read_conversation_at_once(&view, session, cx);
+        }
+    }
+
     /// Reads `session` into `view` at once, on this thread, as its follows would hand it.
     #[cfg(feature = "stand-in")]
     fn read_conversation_at_once(&self, view: &Entity<ConversationView>, session: &str, cx: &mut Context<Self>) {
