@@ -9,7 +9,7 @@
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::settings::{SettingsView, Side};
-use kuvo::settings::sign_in::{CODE_CONFIRMATION, POLL, SignIn, Step};
+use kuvo::settings::sign_in::{CHOICES_SHOWN, CODE_CONFIRMATION, POLL, SignIn, Step};
 use kuvo::stand_in::settings::Ending;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
@@ -114,6 +114,16 @@ fn step(view: &Entity<SettingsView>, cx: &mut VisualTestContext) -> Option<Step>
 fn tick(cx: &mut VisualTestContext) {
     cx.executor().advance_clock(POLL);
     cx.run_until_parked();
+}
+
+/// Signs in to another of OpenCode's accounts from its row, as to any agent's: its sign-in sheet,
+/// searched for `typed`, the first one found.
+fn choose_opencode_provider(cx: &mut VisualTestContext, typed: &str) {
+    click(cx, "account-opencode-agent-add-another-account");
+    assert!(shown(cx, "sign-in-search"), "searched first");
+    cx.simulate_input(typed);
+    cx.run_until_parked();
+    click(cx, "sign-in-choice-0");
 }
 
 fn bodies(stand_in: &StandIn, method: &str, route: &str) -> Vec<serde_json::Value> {
@@ -672,21 +682,29 @@ fn a_result_opens_its_page_at_its_row_on_its_computer(cx: &mut TestAppContext) {
 // MARK: Accounts
 
 #[gpui::test]
-fn accounts_lists_the_agents_and_providers_as_the_box_says_them(cx: &mut TestAppContext) {
+fn accounts_lists_the_agents_and_their_accounts_as_the_box_says_them(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Accounts");
+    let view = section(&workspace, cx, "Accounts");
     assert!(shown(cx, "settings-title") && !shown(cx, "settings-whose"));
-    for row in ["account-claude-code", "account-claude-code@w0rk1a2b", "account-codex-cli", "account-cursor", "account-grok-cli", "account-github-copilot", "account-anthropic", "account-groq"] {
-        assert!(shown(cx, row), "{row}");
+    // One list: each agent, its accounts right under it. OpenCode's are the providers it's
+    // signed in to; the others are chosen in the sign-in sheet, never rows of their own.
+    let rows = ["account-claude-code", "account-claude-code@w0rk1a2b", "account-codex-cli", "account-antigravity", "account-cursor", "account-grok-cli", "account-opencode-agent", "account-github-copilot", "account-openrouter", "account-gitlab"];
+    let listed: Vec<String> = view.read_with(cx, |view, _| view.page_rows()).into_iter().filter(|key| key.starts_with("account-")).collect();
+    assert_eq!(listed, rows, "in the box's order");
+    for left_out in ["account-anthropic", "account-groq", "account-openai", "account-amazon-bedrock"] {
+        assert!(!shown(cx, left_out), "{left_out}: not signed in, it's the sign-in sheet's");
     }
+    let page = view.read_with(cx, |view, _| view.page_words());
+    assert!(!page.contains("Add a Provider") && !page.contains("Providers"), "no sections apart: {page}");
+    assert_eq!(view.read_with(cx, |view, _| view.row_title("account-github-copilot")).as_deref(), Some("OpenCode · GitHub Copilot"));
     // Only those the box says Accounts lists (`listed`): a web search service, an MCP server's
     // sign-in and the engine's own way to Claude's plan are left out, as it says.
     for left_out in ["account-tavily", "account-linear", "account-claude-agent"] {
         assert!(!shown(cx, left_out), "{left_out}");
     }
     // Each one's mark is the box's `service`; one it names none for shows its letter.
-    for marked in ["account-claude-code", "account-codex-cli", "account-github-copilot", "account-openrouter", "account-anthropic"] {
+    for marked in ["account-claude-code", "account-codex-cli", "account-opencode-agent", "account-github-copilot", "account-openrouter"] {
         assert!(shown(cx, &format!("{marked}-mark")), "{marked}");
     }
     assert!(shown(cx, "account-gitlab-initial") && !shown(cx, "account-gitlab-mark"));
@@ -699,14 +717,7 @@ fn accounts_lists_the_agents_and_providers_as_the_box_says_them(cx: &mut TestApp
     assert!(!shown(cx, "account-codex-cli-needs-you"), "none on one that's fine");
     assert!(shown(cx, "account-cursor-sign-in"));
     assert!(shown(cx, "account-grok-cli-install"));
-    assert!(shown(cx, "account-anthropic-sign-in"));
-    assert!(!shown(cx, "account-groq-sign-in"), "no way in to offer: only its variable");
-    // Keys are entered, never signed into (#733): a key-only account's button is the box's Add Key.
-    for key_only in ["openai", "deepseek", "mistral"] {
-        assert!(shown(cx, &format!("account-{key_only}-add-key")) && !shown(cx, &format!("account-{key_only}-sign-in")), "{key_only}");
-    }
-    // Nor are the computer's credentials (#734): Amazon Bedrock's button is the box's Connect.
-    assert!(shown(cx, "account-amazon-bedrock-connect") && !shown(cx, "account-amazon-bedrock-sign-in"));
+    assert!(shown(cx, "account-opencode-agent-add-another-account"));
     // What each offers is the box's `actions`, no more: the agent's own sign-in has no Remove
     // Account (only one you added does), and one signed in from where nothing's kept, no Disconnect.
     click(cx, "account-claude-code-menu");
@@ -716,12 +727,95 @@ fn accounts_lists_the_agents_and_providers_as_the_box_says_them(cx: &mut TestApp
     // An active plan offers both refreshing the current sign-in and disconnecting it.
     assert!(shown(cx, "menu-item-Disconnect…") && shown(cx, "menu-item-Sign In Again…"));
     cx.simulate_keystrokes("escape");
-    // The coding agents not running: the box's words, and the engine's accounts still.
+    // The coding agents not running: the box's words, and OpenCode's accounts still.
     stand_in.agents_running(false);
     section(&workspace, cx, "Usage");
     section(&workspace, cx, "Accounts");
     assert!(shown(cx, "agents-down"));
     assert!(shown(cx, "account-github-copilot"));
+}
+
+/// No agent has a row or a sheet of its own: OpenCode's row is built as Codex's (its mark, its line
+/// with its version, the box's buttons, which open the one sign-in sheet), and its accounts, the
+/// providers it's signed in to, are rows under it offering what any signed-in account does, as
+/// Claude Code's added account under Claude Code's.
+#[gpui::test]
+fn opencodes_row_has_the_same_structure_as_codexs(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "Accounts");
+    for (row, name, version) in [("account-codex-cli", "Codex", "0.98.0"), ("account-opencode-agent", "OpenCode", "2.4.4")] {
+        assert!(shown(cx, &format!("{row}-mark")), "{row}");
+        assert_eq!(view.read_with(cx, |view, _| view.row_title(row)).as_deref(), Some(name));
+        let detail = view.read_with(cx, |view, _| view.row_detail(row)).unwrap();
+        assert!(detail.ends_with(&format!(" · {version}")), "{row}: {detail}");
+    }
+    // Its accounts: each a row with a menu of the box's actions, as an added account's.
+    for account in ["account-claude-code@w0rk1a2b", "account-github-copilot", "account-openrouter"] {
+        assert!(shown(cx, &format!("{account}-menu")), "{account}");
+    }
+    // One sheet for both: the box's title, nothing else of OpenCode's.
+    click(cx, "account-codex-cli-menu");
+    click(cx, "menu-item-Sign In Again…");
+    assert!(shown(cx, "sign-in"));
+    assert_eq!(view.read_with(cx, |view, cx| view.sign_in().map(|sheet| sheet.read(cx).title())), Some("Sign In to Codex".into()));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    click(cx, "account-opencode-agent-add-another-account");
+    assert!(shown(cx, "sign-in"));
+    assert_eq!(view.read_with(cx, |view, cx| view.sign_in().map(|sheet| sheet.read(cx).title())), Some("Sign In to OpenCode".into()));
+}
+
+/// The sign-in sheet of an account signed in to through others (OpenCode, through its providers)
+/// searches first: a few to choose from, the rest found by typing; one chosen is signed in to by
+/// its own ways, and Back returns to choosing.
+#[gpui::test]
+fn the_sign_in_sheet_searches_the_accounts_to_choose_from_first(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "Accounts");
+    click(cx, "account-opencode-agent-add-another-account");
+    assert_eq!(step(&view, cx), Some(Step::Choose));
+    assert!(shown(cx, "sign-in-search") && shown(cx, "sign-in-choice-0"));
+    let sheet = view.read_with(cx, |view, _| view.sign_in().cloned().unwrap());
+    let found = |cx: &mut VisualTestContext| sheet.read_with(cx, |sheet, cx| sheet.found(cx).into_iter().map(|choice| choice.name).collect::<Vec<_>>());
+    assert!(found(cx).len() > CHOICES_SHOWN, "more than are shown at once");
+    assert!(shown(cx, &format!("sign-in-choice-{}", CHOICES_SHOWN - 1)) && !shown(cx, &format!("sign-in-choice-{}", CHOICES_SHOWN)));
+    // Typed: what it finds, by name; Return takes the first.
+    cx.simulate_input("deep");
+    cx.run_until_parked();
+    assert_eq!(found(cx), ["DeepSeek"]);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(matches!(step(&view, cx), Some(Step::Key(_))), "its only way is a key");
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.title()), "Add Key · DeepSeek");
+    // Back: choosing again, as it was.
+    click(cx, "sign-in-back");
+    assert_eq!(step(&view, cx), Some(Step::Choose));
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.title()), "Sign In to OpenCode");
+    // One with several ways: its ways, then Back to them, then to choosing.
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("anthropic");
+    cx.run_until_parked();
+    click(cx, "sign-in-choice-0");
+    assert_eq!(step(&view, cx), Some(Step::Choose));
+    assert!(shown(cx, "sign-in-way-0") && !shown(cx, "sign-in-search"));
+    click(cx, "sign-in-way-2");
+    assert!(matches!(step(&view, cx), Some(Step::Key(_))));
+    click(cx, "sign-in-back");
+    assert!(shown(cx, "sign-in-way-0"));
+    click(cx, "sign-in-back");
+    assert!(shown(cx, "sign-in-search") && !shown(cx, "sign-in-way-0"));
+    assert!(stand_in.seen_at("POST", "kuvo/sign-in/action").is_empty(), "nothing sent while choosing");
+    // One that didn't go through: Back to choosing another.
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("poe");
+    cx.run_until_parked();
+    click(cx, "sign-in-choice-0");
+    tick(cx);
+    assert!(matches!(step(&view, cx), Some(Step::Failed(_))));
+    click(cx, "sign-in-back");
+    assert!(shown(cx, "sign-in-search"));
 }
 
 /// The coding agents not running on a computer (PROTOCOL.md, "The coding agents' state"): Accounts
@@ -904,10 +998,12 @@ fn a_device_code_is_shown_and_copied_after_disconnecting(cx: &mut TestAppContext
     assert!(stand_in.seen_at("POST", "kuvo/accounts/github-copilot/forget").is_empty());
     click(cx, "confirm-go");
     assert_eq!(stand_in.seen_at("POST", "kuvo/accounts/github-copilot/forget").len(), 1);
-    // Now under Add a Provider: Sign In, and its device code, as the box says it apart when it
-    // starts the sign-in (the engine leaves it in its page's address, which this never reads).
+    // Signed out, it's no row: signed in to again from OpenCode's, with its device code, as the
+    // box says it apart when it starts the sign-in (the engine leaves it in its page's address,
+    // which this never reads).
+    assert!(!shown(cx, "account-github-copilot"));
     let view = settings(&workspace, cx);
-    click(cx, "account-github-copilot-sign-in");
+    choose_opencode_provider(cx, "copilot");
     assert_eq!(stand_in.seen_at("POST", "kuvo/sign-in/start").len(), 1);
     assert!(matches!(step(&view, cx), Some(Step::Waiting { attempt, .. }) if attempt.user_code.as_deref() == Some("WDJB-MJHT")));
     assert!(shown(cx, "sign-in-user-code"));
@@ -1207,7 +1303,7 @@ fn a_key_turned_down_stays_with_why_and_a_good_one_connects(cx: &mut TestAppCont
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Accounts");
-    click(cx, "account-openai-add-key");
+    choose_opencode_provider(cx, "openai");
     assert_eq!(view.read_with(cx, |view, cx| view.sign_in().map(|sheet| sheet.read(cx).title())), Some("Add Key · OpenAI".into()), "the box's title, with the account's own name");
     assert!(matches!(step(&view, cx), Some(Step::Key(_))), "its only way is a key");
     cx.simulate_input("not-a-real-key");
@@ -1230,7 +1326,7 @@ fn credentials_on_the_computer_take_their_forms_answer(cx: &mut TestAppContext) 
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Accounts");
-    click(cx, "account-amazon-bedrock-connect");
+    choose_opencode_provider(cx, "bedrock");
     assert_eq!(view.read_with(cx, |view, cx| view.sign_in().map(|sheet| sheet.read(cx).title())), Some("Connect · Amazon Bedrock".into()), "the box's title, with the account's own name");
     assert_eq!(step(&view, cx), Some(Step::Choose), "two ways: chosen");
     assert!(shown(cx, "sign-in-way-0") && shown(cx, "sign-in-way-1"));
@@ -1250,7 +1346,7 @@ fn credentials_on_the_computer_take_their_forms_answer(cx: &mut TestAppContext) 
 fn the_ways_in_come_in_the_boxs_order_with_legacy_ones_apart(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     let view = section(&workspace, cx, "Accounts");
-    click(cx, "account-anthropic-sign-in");
+    choose_opencode_provider(cx, "anthropic");
     let labels = view.read_with(cx, |view, cx| view.sign_in().unwrap().read(cx).ways().primary().map(|way| way.label.clone()).collect::<Vec<_>>());
     assert_eq!(labels, ["Claude Pro/Max", "Create an API Key", "Manually enter API Key"]);
     assert!(!shown(cx, "sign-in-way-3"), "the legacy way waits under Other ways");
@@ -1262,7 +1358,7 @@ fn the_ways_in_come_in_the_boxs_order_with_legacy_ones_apart(cx: &mut TestAppCon
 fn a_sign_in_turned_down_says_why_in_the_boxs_words(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     let view = section(&workspace, cx, "Accounts");
-    click(cx, "account-poe-sign-in");
+    choose_opencode_provider(cx, "poe");
     tick(cx);
     assert_eq!(step(&view, cx), Some(Step::Failed("The sign-in was turned down on its page. Try again to sign in.".into())));
     assert!(shown(cx, "sign-in-failure"));
@@ -1546,18 +1642,23 @@ fn an_older_box_without_the_account_catalog_keeps_its_accounts() {
     let legacy = BoxClient::new(stand_in.clone()).sign_in_accounts().unwrap();
     assert!(!expected.agents.is_empty() && !expected.engine.is_empty());
     assert_eq!(
-        legacy.engine.iter().chain(&legacy.agents).map(|row| (&row.integration.id, row.section, row.state)).collect::<Vec<_>>(),
-        expected.engine.iter().chain(&expected.agents).map(|row| (&row.integration.id, row.section, row.state)).collect::<Vec<_>>(),
+        legacy.engine.iter().chain(&legacy.agents).map(|row| (&row.integration.id, row.side, row.state)).collect::<Vec<_>>(),
+        expected.engine.iter().chain(&expected.agents).map(|row| (&row.integration.id, row.side, row.state)).collect::<Vec<_>>(),
     );
     assert_eq!(stand_in.seen_at("GET", "kuvo/accounts/catalog").len(), 2);
     assert_eq!(stand_in.seen_at("GET", "kuvo/sign-in/accounts").len(), 2);
+    // Accounts' rows from it: as it lists them, OpenCode's providers apart, each with its own
+    // Sign In (it offers none from OpenCode's row).
+    let rows = BoxClient::new(stand_in.clone()).account_rows().unwrap();
+    assert_eq!(rows, legacy);
+    assert!(rows.engine.iter().any(|row| row.state == kuvo_box::accounts::State::SignedOut && row.actions.iter().any(|action| action.signs_in())));
 }
 
 #[gpui::test]
 fn escape_closes_the_sign_in_and_the_confirm(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     section(&workspace, cx, "Accounts");
-    click(cx, "account-anthropic-sign-in");
+    click(cx, "account-opencode-agent-add-another-account");
     assert!(shown(cx, "sign-in"));
     // The sidebar waits under the dimming, which covers the whole window: a section clicked there
     // isn't opened. (The press dismisses the sheet, as Escape does, and goes no further: #5475.)
@@ -1565,7 +1666,7 @@ fn escape_closes_the_sign_in_and_the_confirm(cx: &mut TestAppContext) {
     assert_eq!(bounds(cx, "settings-sheet").map(|dim| (dim.origin, dim.size)), Some((gpui::Point::default(), window)));
     click(cx, "setting-appearance");
     assert!(!shown(cx, "sign-in") && !shown(cx, "row-theme"));
-    click(cx, "account-anthropic-sign-in");
+    click(cx, "account-opencode-agent-add-another-account");
     assert!(shown(cx, "sign-in"));
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();

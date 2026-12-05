@@ -58,6 +58,78 @@ pub fn describe(listed: &[Value], agents: bool, ended: &Map<String, Value>, comp
     described
 }
 
+/// The coding agent whose accounts are OpenCode's providers, by its service.
+const PROVIDERS_AGENT: &str = "opencode";
+/// Its row's id among the coding agents (`kuvo_agents::AgentKind::OpenCode`'s provider): its
+/// ways in are its providers to choose from.
+pub(super) const PROVIDERS_AGENT_ID: &str = "opencode-agent";
+/// Its name, as its accounts' rows name it.
+const PROVIDERS_AGENT_NAME: &str = "OpenCode";
+/// Kuvo's own GitHub sign-in for Work Queue: an engine account, but none of OpenCode's.
+pub(super) const WORK_QUEUE: &str = "github-work-queue";
+
+/// Accounts' rows as one list (`kuvo/accounts/catalog?layout=rows`), every agent's the same way:
+/// each coding agent's row with its accounts right under it. OpenCode's accounts are the providers
+/// it's signed in to, each a row of its own (`side: "engine"`: signed in and out on OpenCode's
+/// server); OpenCode's row signs in to another one, chosen in the sign-in sheet
+/// (`kuvo/sign-in/methods`' `choices`). Providers not signed in aren't rows. `agents`, `engine`:
+/// the catalog's rows; `engine` none where OpenCode's providers couldn't be read. Answers the
+/// coding agents' rows, and the accounts that are no agent's (GitHub for Work Queue), apart.
+pub fn rows(agents: Vec<Value>, engine: Option<Vec<Value>>) -> (Vec<Value>, Vec<Value>) {
+    let readable = engine.is_some();
+    let (mut accounts, mut kuvo) = (Vec::new(), Vec::new());
+    for mut row in engine.unwrap_or_default() {
+        row["side"] = "engine".into();
+        if row["id"] == WORK_QUEUE {
+            kuvo.push(row);
+        } else if row["state"] != "signedOut" {
+            row["section"] = "codingAgents".into();
+            let name = row["name"].as_str().unwrap_or_default();
+            if !name.starts_with(PROVIDERS_AGENT_NAME) {
+                row["name"] = format!("{PROVIDERS_AGENT_NAME} · {name}").into();
+            }
+            accounts.push(row);
+        }
+    }
+    let mut rows = agents;
+    let at = rows.iter().position(|row| row["service"] == PROVIDERS_AGENT);
+    if let Some(agent) = at.map(|at| &mut rows[at]).filter(|row| readable && row["state"] != "notInstalled") {
+        let label = if accounts.is_empty() { SIGN_IN_WORDS.first } else { SIGN_IN_WORDS.another };
+        if accounts.is_empty() && agent["line"] == "Installed" {
+            agent["line"] = "Not signed in".into();
+        }
+        let sign_in = json!({ "id": "signIn", "label": label, "sheetTitle": format!("Sign In to {PROVIDERS_AGENT_NAME}") });
+        if let Some(actions) = agent["actions"].as_array_mut() {
+            actions.insert(0, sign_in);
+        }
+    }
+    let under = at.map_or(rows.len(), |at| at + 1);
+    rows.splice(under..under, accounts);
+    (rows, kuvo)
+}
+
+/// OpenCode's providers to sign in to, as the sign-in sheet offers them to choose from (searched
+/// first): each with its name, mark, line and the title of its own sheet. `described`: OpenCode's
+/// providers, as `describe` says them.
+pub fn choices(described: &[(Value, Value)]) -> Vec<Value> {
+    described
+        .iter()
+        .filter(|(account, facts)| facts["listed"] == true && facts["kind"] == "provider" && account["id"] != WORK_QUEUE && account["name"].is_string())
+        .map(|(account, facts)| {
+            let actions = facts["actions"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let title = ["addAnother", "signIn", "signInAgain"]
+                .iter()
+                .find_map(|id| actions.iter().find(|action| action["id"] == *id)?["sheetTitle"].as_str())
+                .map_or_else(|| format!("Sign In to {}", plain(&account["name"])), str::to_owned);
+            let mut choice = json!({ "id": account["id"], "name": account["name"], "side": "engine", "line": facts["line"], "sheetTitle": title });
+            if facts["service"].is_string() {
+                choice["service"] = facts["service"].clone();
+            }
+            choice
+        })
+        .collect()
+}
+
 /// Plans whose current sign-in needs attention during first run. Reuse the same account
 /// state and visibility rules as Accounts rather than inferring them from model availability.
 pub(super) fn needing(
@@ -475,6 +547,73 @@ mod tests {
         ];
         let ids: Vec<_> = describe(&listed, true, &Default::default(), "lokum", &BTreeSet::new()).into_iter().map(|(account, _)| account["id"].as_str().unwrap().to_owned()).collect();
         assert_eq!(ids, ["claude-code", "claude-code@w0rk", "codex-cli", "antigravity"]);
+    }
+
+    /// Accounts' rows as one list: OpenCode's providers signed in to are its accounts, right under
+    /// its row as an agent's added accounts are, and its row signs in to another like any agent's.
+    #[test]
+    fn opencodes_providers_are_its_accounts_under_its_row() {
+        let agent = |id: &str, name: &str, mut metadata: Value| {
+            metadata["installed"] = true.into();
+            json!({"id": id, "name": name, "metadata": metadata})
+        };
+        let agents = [
+            agent("claude-code", "Claude Code", json!({"agent": "claude", "addedAccounts": true})),
+            agent("codex-cli", "Codex", json!({"agent": "codex", "addedAccounts": true})),
+            agent("opencode-agent", "OpenCode", json!({"agent": "opencode", "programOnly": true, "version": "2.4.4"})),
+        ];
+        let key = |id: &str, name: &str, signed_in: bool| json!({"id": id, "name": name, "methods": [{"type": "key", "label": "API key"}], "connections": if signed_in { json!([{"type": "credential", "id": format!("cred_{id}"), "method": "key"}]) } else { json!([]) }});
+        let engine = [key("opencode-go", "OpenCode Go", true), key("anthropic", "Anthropic", false), key("openai", "OpenAI", true), key("xai", "xAI", false)];
+        let catalog = |listed: &[Value], agents: bool| -> Vec<Value> {
+            describe(listed, agents, &Default::default(), "lokum", &BTreeSet::new())
+                .into_iter()
+                .map(|(account, mut facts)| {
+                    facts["name"] = account["name"].clone();
+                    facts["section"] = "codingAgents".into();
+                    facts
+                })
+                .collect()
+        };
+        let work_queue = json!({"id": WORK_QUEUE, "name": "GitHub for Work Queue", "methods": [{"type": "oauth", "id": "device", "label": "Sign in with GitHub"}], "connections": []});
+        let engine_and_kuvo: Vec<Value> = engine.iter().cloned().chain([work_queue]).collect();
+        let (rows, apart) = rows(catalog(&agents, true), Some(catalog(&engine_and_kuvo, false)));
+        // GitHub for Work Queue is no agent's: apart, signed in or not.
+        assert_eq!(apart.iter().map(|row| row["id"].as_str().unwrap()).collect::<Vec<_>>(), [WORK_QUEUE]);
+        let shown: Vec<(&str, &str, Option<&str>)> = rows.iter().map(|row| (row["id"].as_str().unwrap(), row["name"].as_str().unwrap(), row["side"].as_str())).collect();
+        assert_eq!(shown, [
+            ("claude-code", "Claude Code", None),
+            ("codex-cli", "Codex", None),
+            ("opencode-agent", "OpenCode", None),
+            ("opencode-go", "OpenCode Go", Some("engine")),
+            ("openai", "OpenCode · OpenAI", Some("engine")),
+        ]);
+        // Its row: Add Another Account, to the same sign-in sheet, as Codex's.
+        let opencode = &rows[2];
+        assert_eq!(opencode["actions"][0], json!({"id": "signIn", "label": "Add Another Account", "sheetTitle": "Sign In to OpenCode"}));
+        assert_eq!(opencode["line"], "Installed");
+        // Its accounts: what can be done with each, as with any signed-in account.
+        let ids: Vec<&str> = rows[4]["actions"].as_array().unwrap().iter().map(|action| action["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["signInAgain", "addAnother", "disconnect"]);
+
+        // None signed in: Sign In, and it says so as the others do.
+        let (none, _) = rows_of(&agents, &[key("anthropic", "Anthropic", false)], &catalog);
+        assert_eq!(none.len(), 3);
+        assert_eq!((none[2]["actions"][0]["label"].as_str(), none[2]["line"].as_str()), (Some("Sign In"), Some("Not signed in")));
+        // OpenCode's providers unread: no row of theirs, and nothing offered that needs them.
+        let (unread, _) = super::rows(catalog(&agents, true), None);
+        assert_eq!(unread.len(), 3);
+        assert!(unread[2]["actions"].as_array().unwrap().iter().all(|action| action["id"] != "signIn"));
+
+        // The sheet's choices: every provider, signed in or not, each with its own sheet's title.
+        let choices = choices(&describe(&engine_and_kuvo, false, &Default::default(), "lokum", &BTreeSet::new()));
+        let named: Vec<(&str, &str)> = choices.iter().map(|choice| (choice["name"].as_str().unwrap(), choice["sheetTitle"].as_str().unwrap())).collect();
+        assert_eq!(named, [("OpenCode Go", "Add Another Key · OpenCode Go"), ("Anthropic", "Add Key · Anthropic"), ("OpenAI", "Add Another Key · OpenAI"), ("xAI", "Add Key · xAI")]);
+        assert!(choices.iter().all(|choice| choice["side"] == "engine"));
+        assert_eq!(choices[3]["service"], "grok");
+    }
+
+    fn rows_of(agents: &[Value], engine: &[Value], catalog: &dyn Fn(&[Value], bool) -> Vec<Value>) -> (Vec<Value>, Vec<Value>) {
+        rows(catalog(agents, true), Some(catalog(engine, false)))
     }
 
     #[test]

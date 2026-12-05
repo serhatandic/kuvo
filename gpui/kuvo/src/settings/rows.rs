@@ -3,7 +3,7 @@
 //! (Accounts, Models, Usage). A section the box describes is drawn from its description alone
 //! (`described.rs`). Drawing is in `page.rs`; nothing here reaches the box.
 
-use kuvo_box::accounts::{AccountEntry, AccountSection, Accounts, Action, Confirm, ProgramUpdate, Side, State};
+use kuvo_box::accounts::{AccountEntry, Accounts, Action, Confirm, ProgramUpdate, Side, State};
 use kuvo_box::areas::Level;
 use kuvo_box::models::Offered as OfferedModels;
 use kuvo_box::settings::{Config, UsageSettings};
@@ -813,21 +813,26 @@ fn accounts(facts: &Facts) -> Vec<Block> {
         return vec![note];
     }
     let Reading::Ready(accounts) = facts.accounts else { return Vec::new() };
+    // One list, as the box orders it: each coding agent, its accounts right under it.
     let mut blocks = Vec::new();
+    let rows: Vec<Row> = accounts.agents.iter().map(|entry| account_row(entry, facts)).collect();
     if let Some(state) = &accounts.agents_down {
         blocks.push(agents_state("Coding Agents", state, facts));
-    } else if !accounts.agents.is_empty() {
-        blocks.push(Block::Group("Coding Agents".into(), String::new(), accounts.agents.iter().map(|entry| account_row(entry, facts)).collect()));
+        // (Those the box still lists under its state: accounts that need no agent running.)
+        if !rows.is_empty() {
+            blocks.push(Block::Group(String::new(), String::new(), rows));
+        }
+    } else if !rows.is_empty() {
+        blocks.push(Block::Group("Coding Agents".into(), String::new(), rows));
+    }
+    // Those that are no coding agent's, as the box lists them apart.
+    let apart: Vec<Row> = accounts.engine.iter().map(|entry| account_row(entry, facts)).collect();
+    if !apart.is_empty() {
+        blocks.push(Block::Group(String::new(), String::new(), apart));
     }
     // (The box's sentence says whose engine, and why: alone.)
     if let Some(why) = &accounts.engine_down {
         blocks.push(note("note-engine-down", why.message.clone(), false));
-    }
-    for (section, title) in [(AccountSection::Providers, "Providers"), (AccountSection::AddProvider, "Add a Provider")] {
-        let rows: Vec<_> = accounts.engine.iter().filter(|entry| entry.section == section).map(|entry| account_row(entry, facts)).collect();
-        if !rows.is_empty() {
-            blocks.push(Block::Group(title.into(), String::new(), rows));
-        }
     }
     blocks
 }
