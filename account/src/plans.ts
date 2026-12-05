@@ -16,16 +16,18 @@ export interface Plan {
   boatSize: BoatSize;
   /** Comes with one work licence for its owner. */
   includesLicence: boolean;
+  /** Its price is a launch price: whoever subscribes at it keeps it while they stay subscribed. */
+  launchPrice: boolean;
 }
 
 export const PLANS: Record<PlanId, Plan> = {
-  starter: { id: "starter", name: "Starter", units: 1, cents: { monthly: 1900, yearly: 19000 }, boatSize: "small", includesLicence: false },
-  pro: { id: "pro", name: "Pro", units: 2, cents: { monthly: 4900, yearly: 49000 }, boatSize: "default", includesLicence: true },
-  max: { id: "max", name: "Max", units: 4, cents: { monthly: 9900, yearly: 99000 }, boatSize: "large", includesLicence: true },
+  starter: { id: "starter", name: "Starter", units: 1, cents: { monthly: 1900, yearly: 19000 }, boatSize: "small", includesLicence: false, launchPrice: true },
+  pro: { id: "pro", name: "Pro", units: 2, cents: { monthly: 4900, yearly: 49000 }, boatSize: "default", includesLicence: true, launchPrice: true },
+  max: { id: "max", name: "Max", units: 4, cents: { monthly: 9900, yearly: 99000 }, boatSize: "large", includesLicence: true, launchPrice: true },
 };
 
 /** The work licence: per person, its own subscription, no capacity. */
-export const LICENCE = { name: "Work licence", cents: { monthly: 1200, yearly: 12000 } as Record<Billing, number> };
+export const LICENCE = { name: "Work licence", cents: { monthly: 1200, yearly: 12000 } as Record<Billing, number>, launchPrice: true };
 
 export const PLAN_IDS = Object.keys(PLANS) as PlanId[];
 export const BILLINGS: Billing[] = ["monthly", "yearly"];

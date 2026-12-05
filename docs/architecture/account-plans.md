@@ -8,9 +8,10 @@ The credential is kept in the owner's private setup-scoped file. An online chang
 that credential over authenticated encrypted computer-to-computer mail. If the previous owner is away, an uncertain new sign-in waits rather than creating a second account. Neither a client response nor
 a normal Computers announcement includes it.
 
-There is deliberately **no live payment endpoint** in this change. A debug resident in an isolated
-home can use the loopback stand-in through `KUVO_TEST_ACCOUNT_URL`. The service and provisioning
-integration will be enabled separately. The account routes are implemented by the Rust resident only;
+A release resident talks to the live service at `https://api.kuvo.run`. A debug resident talks to
+nothing, except a loopback service (`http://127.0.0.1` only) named by `KUVO_TEST_ACCOUNT_URL` from a
+scratch home. While the service's sales are paused (`sales: paused` in availability), nothing can be
+bought, the licence included; clients show the prices as not on sale yet and keep the waitlist. The account routes are implemented by the Rust resident only;
 the TypeScript implementation remains unchanged.
 
 ## App routes
@@ -22,7 +23,7 @@ authenticated desktop transport, not the agent's tools. POST JSON for routes wit
 
 | Method / path | Request | Success |
 |---|---|---|
-| GET availability | — | 200: `sales: open / paused`, `plans[]` (id, name, units, currency, monthlyCents, yearlyCents, available, includesLicence; optional cpus, memoryGb, diskGb), `licence` (name, currency, monthlyCents, yearlyCents), optional sandboxLimit |
+| GET availability | — | 200: `sales: open / paused`, `plans[]` (id, name, units, currency, monthlyCents, yearlyCents, available, includesLicence; optional cpus, memoryGb, diskGb, launchPrice), `licence` (name, currency, monthlyCents, yearlyCents; optional launchPrice), optional sandboxLimit |
 | POST signin/start | email, optional idempotencyKey (stable across retry of the same send) | 202: challengeId, expiresAt, resendAt |
 | POST signin/verify | challengeId, code (8 characters) | 200: account {id,email,created?}, sessionId; never token |
 | GET me | — | 200: account {id,email} and sessionId; both null if signed out |

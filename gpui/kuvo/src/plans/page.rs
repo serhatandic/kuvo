@@ -8,7 +8,7 @@ use gpui::{
     Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::accounts::said;
-use kuvo_box::plans::{Availability, Billing, Challenge, Checkout, CheckoutState, PlanOffer};
+use kuvo_box::plans::{Availability, Billing, Challenge, Checkout, CheckoutState, PlanOffer, Price};
 use kuvo_ui::{
     ActiveTheme, StyledType, TypeSize,
     button::{Button, ButtonSize},
@@ -22,6 +22,7 @@ use crate::areas::Reading;
 const HEADLINE: &str = "Keep your agents working while your computers sleep";
 const WHAT: &str = "A sandbox is a Linux computer Kuvo runs for you. It joins your setup like your own computers, so sessions and bots go on day and night.";
 const LICENCE_WHY: &str = "Kuvo is free for personal use. For your job or for clients, you need a work licence: one per person, on all your computers.";
+const LAUNCH: &str = "Subscribe at a launch price and keep it as long as you stay subscribed.";
 const SMALL_PRINT: &str = "You pay in your browser through Creem; card details never reach Kuvo. Prices before tax. Cancel any time and keep what you paid for to its end.";
 
 /// What's picked: a sandbox's plan (by id), or only the licence.
@@ -177,6 +178,10 @@ impl PlansView {
     /// Continue to Payment: signed in, to checkout; else signing in first.
     pub fn go_on(&mut self, cx: &mut Context<Self>) {
         let Some(choice) = self.choice.clone() else { return };
+        // (Nothing is bought while sales are paused, whatever was picked before.)
+        if !self.on_sale(cx) {
+            return;
+        }
         self.problem = None;
         if let Some(subscription) = self.changing.clone() {
             let Choice::Plan(plan) = choice else { return };
@@ -199,6 +204,10 @@ impl PlansView {
             return self.sign_in_first(After::Buy, cx);
         }
         self.checkout(cx);
+    }
+
+    fn on_sale(&self, cx: &App) -> bool {
+        self.account.read(cx).on_sale()
     }
 
     fn sign_in_first(&mut self, after: After, cx: &mut Context<Self>) {
@@ -389,7 +398,7 @@ impl PlansView {
         self.join_waitlist(plan, cx);
     }
 
-    fn join_waitlist(&mut self, plan: String, cx: &mut Context<Self>) {
+    pub fn join_waitlist(&mut self, plan: String, cx: &mut Context<Self>) {
         let joined = plan.clone();
         self.run(move |client| client.join_waitlist(&plan), move |this, done, cx| {
             match done {
@@ -503,15 +512,17 @@ impl PlansView {
             .into_any_element()
     }
 
-    fn price(&self, cents: u64, currency: &str, cx: &App) -> AnyElement {
+    /// A price for the billing picked, and "Launch price" where the box says it is one.
+    fn price(&self, price: &Price, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
         div()
             .flex()
             .flex_none()
             .items_baseline()
             .gap(space::S1)
-            .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(money(cents, currency)))
+            .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(money(price.cents(self.billing), &price.currency)))
             .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(per(self.billing)))
+            .when(price.launch_price, |d| d.child(div().debug_selector(|| "plans-launch-price".into()).pl(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child("Launch price")))
             .into_any_element()
     }
 
@@ -527,6 +538,9 @@ impl PlansView {
         let quiet = |words: &str| div().flex_none().text_ui(TypeSize::Small).text_color(c.text_muted).child(words.to_owned()).into_any_element();
         let (right, pick) = if is_current {
             (quiet("Current plan"), None)
+        } else if !open {
+            // Not on sale yet: its price, nothing to pick.
+            (not_on_sale(self.price(&plan.price, cx), cx), None)
         } else if !plan.available {
             let told = self.waitlisted.contains(&plan.id);
             let right = if told {
@@ -536,10 +550,10 @@ impl PlansView {
                 div().flex_none().child(Button::new(SharedString::from(format!("plans-waitlist-{}", plan.id)), "Tell Me When It’s Back").size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.waitlist(plan_id.clone(), cx)))).into_any_element()
             };
             (div().flex().flex_none().items_center().gap(space::S3).child(quiet("Sold out")).child(right).into_any_element(), None)
-        } else if !open || (full && current.is_none()) {
-            (self.price(plan.price.cents(self.billing), &plan.price.currency, cx), None)
+        } else if full && current.is_none() {
+            (self.price(&plan.price, cx), None)
         } else {
-            (self.price(plan.price.cents(self.billing), &plan.price.currency, cx), Some(Choice::Plan(plan.id.clone())))
+            (self.price(&plan.price, cx), Some(Choice::Plan(plan.id.clone())))
         };
         self.option(id, plan.price.name.clone(), line, right, pick, first, last, cx)
     }
@@ -560,20 +574,23 @@ impl PlansView {
             (months < 12 && months > 0).then(|| format!("Yearly: {} months free", 12 - months))
         });
         let plans: Vec<PlanOffer> = availability.plans.clone();
+        // (Said once, under the plans, when any price shown is a launch price.)
+        let launch = plans.iter().any(|plan| plan.price.launch_price) || (self.changing.is_none() && held == Held::None && availability.licence.launch_price);
         let count = plans.len();
         let current = changing.as_ref().map(|sandbox| sandbox.plan.clone());
         let rows: Vec<AnyElement> = plans.iter().enumerate().map(|(ix, plan)| self.plan_option(plan, ix == 0, ix + 1 == count, current.as_deref(), open, full, cx)).collect();
         let licence = (self.changing.is_none()).then(|| {
             let price = &availability.licence;
             let (line, right, pick) = match &held {
-                Held::None => (LICENCE_WHY.to_owned(), self.price(price.cents(self.billing), &price.currency, cx), Some(Choice::Licence)),
+                Held::None if !open => (LICENCE_WHY.to_owned(), not_on_sale(self.price(price, cx), cx), None),
+                Held::None => (LICENCE_WHY.to_owned(), self.price(price, cx), Some(Choice::Licence)),
                 _ => ("It covers you on all your computers.".to_owned(), div().flex_none().text_ui(TypeSize::Small).text_color(c.text_muted).child("You have one").into_any_element(), None),
             };
             let name = if price.name.is_empty() { "Work Licence".to_owned() } else { price.name.clone() };
             self.option("plans-pick-licence".into(), name, line, right, pick, true, true, cx)
         });
         // What you'll pay, said exactly, beside the one button.
-        let picked = self.choice.as_ref().and_then(|choice| match choice {
+        let picked = self.choice.as_ref().filter(|_| open).and_then(|choice| match choice {
             Choice::Plan(id) => availability.plan(id).map(|plan| {
                 let ends = (plan.includes_licence && own_licence && self.changing.is_none()).then_some("Your separate work licence then ends, so you don’t pay for it twice.");
                 (format!("{} sandbox", plan.price.name), money(plan.price.cents(self.billing), &plan.price.currency), ends)
@@ -584,8 +601,10 @@ impl PlansView {
             Billing::Monthly => "billed monthly",
             Billing::Yearly => "billed yearly",
         };
-        let hint = if !open {
-            "New sandboxes are paused for now. The licence is still on offer.".to_owned()
+        let hint = if !open && self.changing.is_some() {
+            "Plans can’t be changed while they’re not on sale.".to_owned()
+        } else if !open {
+            String::new()
         } else if full && self.changing.is_none() {
             format!("You have the most sandboxes an account can rent ({rented}).")
         } else if self.changing.is_some() {
@@ -595,6 +614,20 @@ impl PlansView {
         };
         let button_label = if self.changing.is_some() { "Change Plan" } else { "Continue to Payment" };
         let busy = self.changing_busy;
+        // Not on sale yet: one way to hear when it is, in place of paying (the cheapest plan's
+        // waitlist, the first to fit). Changing a sandbox's plan keeps its own button.
+        let waitlist_plan = (!open && self.changing.is_none()).then(|| availability.plans.iter().min_by_key(|plan| plan.price.monthly_cents).map(|plan| plan.id.clone())).flatten();
+        let action = match waitlist_plan {
+            Some(plan) if self.waitlisted.contains(&plan) => div().debug_selector(|| "plans-waitlisted".into()).flex_none().text_ui(TypeSize::Body).text_color(c.text_muted).child("We’ll email you").into_any_element(),
+            Some(plan) => div()
+                .debug_selector(|| "plans-waitlist".into())
+                .child(Button::new("plans-waitlist", "Tell Me When It’s On Sale").primary().size(ButtonSize::Large).on_click(cx.listener(move |this, _, _, cx| this.waitlist(plan.clone(), cx))))
+                .into_any_element(),
+            None => div()
+                .debug_selector(|| "plans-continue".into())
+                .child(Button::new("plans-continue", button_label).primary().size(ButtonSize::Large).disabled(self.choice.is_none() || busy).loading(busy).on_click(cx.listener(|this, _, _, cx| this.go_on(cx))))
+                .into_any_element(),
+        };
         let summary = div()
             .pt(space::S6)
             .flex()
@@ -613,9 +646,7 @@ impl PlansView {
                     }))
                     .children(picked.as_ref().and_then(|(_, _, extra)| *extra).map(|extra| div().debug_selector(|| "plans-licence-ends".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(extra))),
             )
-            .child(div().debug_selector(|| "plans-continue".into()).child(
-                Button::new("plans-continue", button_label).primary().size(ButtonSize::Large).disabled(self.choice.is_none() || busy).loading(busy).on_click(cx.listener(|this, _, _, cx| this.go_on(cx))),
-            ));
+            .child(action);
         let problem = self.problem.clone().map(|problem| div().debug_selector(|| "plans-problem".into()).pt(space::S3).text_ui(TypeSize::Small).text_color(c.danger).child(problem));
         div()
             .flex()
@@ -623,6 +654,7 @@ impl PlansView {
             .child(self.headline(changing_name.as_deref(), cx))
             .child(div().pt(space::S8).pb(space::S3).flex().justify_end().child(self.billing_switch(saving, cx)))
             .child(card(cx).debug_selector(|| "plans-list".into()).children(rows))
+            .when(launch, |d| d.child(div().debug_selector(|| "plans-launch-line".into()).pt(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(LAUNCH)))
             .when_some(licence, |d, licence| d.child(div().pt(space::S6).pb(space::S2).text_ui(TypeSize::Body).text_color(c.text_muted).child("Or Only the Licence")).child(card(cx).child(licence)))
             .child(summary)
             .children(problem)
@@ -670,6 +702,7 @@ impl PlansView {
                     (format!("We sent a code to {}. It’s 8 characters.", self.email.read(cx).text().trim()), self.code.clone(), "Sign In", |this, cx| this.verify(cx))
                 } else {
                     (match after {
+                        After::Waitlist(_) if !self.on_sale(cx) => "Your email, to tell you when it’s on sale.".to_owned(),
                         After::Waitlist(_) => "Your email, to tell you when it’s back.".to_owned(),
                         After::Buy => "Your email, for your receipts and to sign in on your other computers. Kuvo stays free for personal use.".to_owned(),
                     }, self.email.clone(), "Send Code", |this, cx| this.send_code(cx))
@@ -730,6 +763,18 @@ impl PlansView {
             cx,
         ))
     }
+}
+
+/// A price, marked as not on sale yet.
+fn not_on_sale(price: AnyElement, cx: &App) -> AnyElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_baseline()
+        .gap(space::S3)
+        .child(price)
+        .child(div().debug_selector(|| "plans-not-on-sale".into()).text_ui(TypeSize::Small).text_color(cx.theme().colors.text_muted).child("Not on sale yet"))
+        .into_any_element()
 }
 
 /// A card that holds rows.
