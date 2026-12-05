@@ -246,7 +246,8 @@ fn query_value(query: &str, key: &str) -> Option<String> {
         .find_map(|(name, value)| (name == key).then(|| value.into_owned()))
 }
 
-/// Only this conversation's events, whole, from the engine's stream of all of them.
+/// Only this conversation's events, whole, from the engine's stream of all of them, with the
+/// feed's own words that it's followed and still there.
 fn scoped_events(reply: Reply, session: &str) -> Reply {
     if reply.status != StatusCode::OK {
         return reply;
@@ -337,6 +338,12 @@ fn event_for(block: &[u8], session: &str) -> bool {
     let Ok(event) = serde_json::from_str::<Value>(&body) else {
         return false;
     };
+    // The feed's own words, as a follower here hears them: that it's followed (said once it
+    // is: from then on nothing of this conversation is missed), and that it's still there while
+    // the conversation is quiet (or its follower's line, hearing nothing, opens it again).
+    if matches!(event["type"].as_str(), Some("server.connected" | "server.heartbeat")) {
+        return true;
+    }
     let data = event
         .get("data")
         .filter(|data| data.is_object())
@@ -1107,5 +1114,31 @@ impl Answer {
                     ..Part::default()
                 })
                 .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A follower on another computer is told the feed is followed, as one here is (what it waits
+    /// on before it sends, so nothing of the turn is missed), and that it's still there, then only
+    /// its conversation's events.
+    #[tokio::test]
+    async fn a_followed_conversations_events_start_with_the_word_that_its_feed_is_followed() {
+        let said = [
+            r#"data: {"type":"server.connected","data":{}}"#,
+            r#"data: {"type":"session.text.delta","data":{"sessionID":"ses_other","delta":"no"}}"#,
+            r#"data: {"type":"server.heartbeat","data":{}}"#,
+            r#"data: {"type":"session.text.delta","data":{"sessionID":"ses_mine","delta":"yes"}}"#,
+        ];
+        let chunks: Vec<io::Result<Bytes>> =
+            said.iter().map(|event| Ok(Bytes::from(format!("{event}\n\n")))).collect();
+        let reply = Reply::stream(StatusCode::OK, "text/event-stream", futures_util::stream::iter(chunks));
+        let body = scoped_events(reply, "ses_mine").body.collect().await.unwrap().to_bytes();
+        assert_eq!(
+            String::from_utf8_lossy(&body),
+            format!("{}\n\n{}\n\n{}\n\n", said[0], said[2], said[3]),
+        );
     }
 }
