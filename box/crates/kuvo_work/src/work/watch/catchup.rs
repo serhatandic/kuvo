@@ -352,7 +352,14 @@ impl Watcher {
         }
         let line = self.failed_line_of(engine, data, None).await;
         self.tell(starter, line, false);
-        self.note_told(id, noted(reply, last.turn.clone()));
+        // (Its failure answers the request it worked on, as while the box runs.)
+        let request = self.request_now(engine, id, starter, Some(&last)).await;
+        let note = Note {
+            at: Some(now()),
+            request: request.map(|request| request.id),
+            ..noted(reply, last.turn.clone())
+        };
+        self.note_told(id, note);
         Ok(())
     }
 }

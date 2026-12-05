@@ -56,8 +56,8 @@ pub enum Entry {
     /// How a turn ended, at its end, when it didn't finish (stopped, or failed). A finished turn
     /// shows nothing there (the user, 11-17: no "Worked for" line).
     TurnEnd { id: String, outcome: String },
-    /// One of the box's notes that woke the agent and has no card (a session still working, a late
-    /// answer of yours): its `line`, in the box's words, a line of what happened. The agent's turn
+    /// One of the box's notes that woke the agent and has no card (a late answer of yours, or an older
+    /// box's word that a session was still working): its `line`, in the box's words, a line of what happened. The agent's turn
     /// after it is a reply of its own.
     Note { id: String, line: String },
     /// A run under way, after what it has said so far.
@@ -166,7 +166,7 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
         }
         let row = match &message {
             // Its sessions' news shows, as messages from them; the box's other notes as their line
-            // (one still working, say), which ends the reply before it.
+            // (a late answer, say), which ends the reply before it.
             Message::User(user) if !user.news().is_empty() || user.unread_news().is_some() => Some(Entry::Message(Box::new(message))),
             Message::User(user) if user.is_box_note() => user.note_line().map(|line| Entry::Note { id: user.id.clone(), line }),
             Message::User(_) => Some(Entry::Message(Box::new(message))),

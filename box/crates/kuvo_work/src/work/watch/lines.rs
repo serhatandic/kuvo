@@ -98,14 +98,6 @@ impl Work {
         )
     }
 
-    /// What a lead is told of one of its sessions whose finish waited on what it left running, once
-    /// that's over, when the user has written to it since: that it's done, not the user's answer.
-    pub(super) fn done_since_line(&self, session: &Value) -> String {
-        let named = self.named_of(session);
-        let rest = "The user has written to it since, so its last reply answers them: read its report with read_conversation.";
-        format!("[Session finished] {named}:\nWhat it left running is done. {rest}")
-    }
-
     /// What a lead is told of one of its sessions that the user stopped: only that, so it doesn't
     /// wait on a session that won't finish now.
     pub fn stopped_line(&self, session: &Value) -> String {
@@ -114,7 +106,8 @@ impl Work {
         format!("{STOPPED_OPENING} {named} was stopped by the user. {rest}")
     }
 
-    /// A finished session's line: what it said, whole, and what it still serves.
+    /// A finished session's line: its report, whole (`turns::Request::report`), and what it still
+    /// serves.
     pub(super) fn finished_line(
         &self,
         session: &Value,
@@ -129,32 +122,6 @@ impl Work {
             serving => format!("\n(Still serving: {}.)", serving.join(", ")),
         };
         format!("[Session finished] {named}{}:\n{reply}{services}", self.since_line(session))
-    }
-
-    /// A session's line as its turn ends while what it left running goes on: what it said, whole,
-    /// and that it isn't finished until that's done.
-    pub(super) fn still_working_line(
-        &self,
-        session: &Value,
-        reply: Option<String>,
-        left: &[String],
-    ) -> String {
-        let named = self.named_of(session);
-        let reply = reply.unwrap_or_else(|| "(Its turn ended without a reply.)".into());
-        format!(
-            "[Session still working] {named}{}: its turn ended, and what it left running goes on ({}). You hear again when that's done. Its last message:\n{reply}",
-            self.since_line(session),
-            left.join(", ")
-        )
-    }
-
-    /// What its starter is told once what a session left running after its turn is done.
-    pub(super) fn left_done_line(&self, session: &Value) -> String {
-        let named = self.named_of(session);
-        format!(
-            "[Session finished] {named}{}:\nWhat it left running is done. Its last message came with its turn's end; read_conversation has it again.",
-            self.since_line(session)
-        )
     }
 
     /// How long ago a session started, as a line says it: ", after 14 min".
@@ -271,7 +238,6 @@ pub fn wake_line_shown(lines: &[String]) -> String {
     };
     let kinds = [
         ("finished", "finished"),
-        ("still working", "still working"),
         ("failed", "stopped with an error"),
         ("stopped", "stopped by you"),
         ("asks", "asks something"),

@@ -38,9 +38,9 @@ pub struct Tried {
 }
 
 /// What a starter was told of one session: its last reply, the asks told, when its finish was told,
-/// its newest message as a failed turn was told, what its reply said (a hash), whether it was told
-/// early (while what it left running went on), why its last failed turn failed, when it had last
-/// changed as its finish was told, and whether its reply couldn't be read then.
+/// its newest message as a failed turn was told, why its last failed turn failed, and the request
+/// of the starter's that was answered (`turns::Request`, its message's id). (Older boxes kept what
+/// a reply said, whether it was told early and how far it had been read: no longer read.)
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SessionTold {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,21 +61,31 @@ pub struct SessionTold {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub said: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub early: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub upto: Option<u64>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub unread: bool,
+    pub request: Option<String>,
 }
 
 impl SessionTold {
     /// Whether `ask` was told already (one with no id never is).
     pub fn told_ask(&self, ask: Option<&str>) -> bool {
         ask.is_some_and(|ask| self.asks.iter().any(|each| each == ask))
+    }
+
+    /// Whether the starter's request (its message's id, and when it was written) was answered:
+    /// its finish, or its failure, told. `held`: a finish of it waits on what the session left
+    /// running. As an older box kept it (no request noted), a finish or failure told since the
+    /// request was written answered it, unless one waits now.
+    pub fn answered(&self, request: &str, asked: Option<u64>, held: bool) -> bool {
+        match &self.request {
+            Some(told) => told == request,
+            None => {
+                !held
+                    && self
+                        .at
+                        .is_some_and(|at| asked.is_none_or(|asked| at >= asked))
+            }
+        }
     }
 }
 
@@ -86,11 +96,8 @@ pub struct Note {
     pub ask: Option<String>,
     pub at: Option<u64>,
     pub turn: Option<String>,
-    pub said: Option<String>,
-    pub early: Option<bool>,
     pub failure: Option<String>,
-    pub upto: Option<u64>,
-    pub unread: bool,
+    pub request: Option<String>,
 }
 
 /// The engine's place, as `told.json` names it: its time is `since`; the others' are in `sinces`.
@@ -389,7 +396,6 @@ impl Kept {
                 let mut its: SessionTold = serde_json::from_value(was).unwrap_or_default();
                 if let Some(reply) = note.reply {
                     its.reply = Some(reply);
-                    its.unread = false;
                     if let Some(held) = told["held"].as_object_mut() {
                         held.shift_remove(session);
                         if held.is_empty() {
@@ -397,13 +403,10 @@ impl Kept {
                         }
                     }
                 }
-                its.upto = note.upto.or(its.upto);
-                its.unread |= note.unread;
                 its.at = note.at.or(its.at);
                 its.turn = note.turn.or(its.turn);
-                its.said = note.said.or(its.said);
-                its.early = note.early.unwrap_or(its.early);
                 its.failure = note.failure.or(its.failure);
+                its.request = note.request.or(its.request);
                 if let Some(ask) = note.ask {
                     its.asks.retain(|each| *each != ask);
                     its.ask_news_suppressed.retain(|suppressed| *suppressed != ask);
@@ -534,6 +537,38 @@ mod tests {
         assert_eq!(waiting.lines, ["[Session asks] per_one", "[Session asks] per_two"]);
         assert!(waiting.asks);
         assert_eq!(kept.session_told("ses_one").asks, ["per_one", "per_two"]);
+    }
+
+    // #5575: a request is answered once; one an older box told (no request noted) counts as
+    // answered by a finish told since it was written, unless a finish of it still waits, so an
+    // upgrade neither tells an old finish again nor loses a waiting one.
+    #[test]
+    fn a_request_is_answered_once_and_an_older_boxs_finish_still_counts() {
+        let run = tempfile::tempdir().unwrap();
+        let kept = Kept::new(run.path());
+        // Kept by an older box: told at 500, with what it kept then.
+        kept.change_told(
+            |told| {
+                told["sessions"]["ses_old"] =
+                    json!({ "reply": "msg_r", "at": 500, "said": "abc", "early": true, "upto": 400, "unread": false });
+            },
+            None,
+            now(),
+        );
+        let was = kept.session_told("ses_old");
+        assert!(was.answered("msg_request", Some(450), false), "told after it was written");
+        assert!(!was.answered("msg_request", Some(450), true), "its finish still waits");
+        assert!(!was.answered("msg_next", Some(600), false), "written after the finish told");
+        // Noted now: that request only.
+        kept.note_told(
+            "ses_old",
+            Note { request: Some("msg_next".into()), at: Some(700), ..Note::default() },
+            None,
+        );
+        let was = kept.session_told("ses_old");
+        assert!(was.answered("msg_next", Some(600), false));
+        assert!(!was.answered("msg_after", Some(650), false), "another request, though older than the tell");
+        assert_eq!(was.reply.as_deref(), Some("msg_r"));
     }
 
     #[test]
