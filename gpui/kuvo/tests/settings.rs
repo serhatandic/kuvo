@@ -1427,9 +1427,9 @@ fn an_agent_signs_out_and_an_added_account_is_removed_asked_first(cx: &mut TestA
 }
 
 /// Remove takes a coding agent off its computer (#993): always in its ⋯ menu, signed in or not;
-/// asked first in the box's words, which name the program Kuvo Code installed by its path, gone
-/// for the terminal too, or say where one installed another way stays; then it's listed apart,
-/// under Add a Coding Agent, until Add brings it back.
+/// asked first in the box's words, one short line (#5569) and one more only where a program Kuvo
+/// Code didn't install stays; then it's listed apart, under Add a Coding Agent, until Add brings
+/// it back.
 #[gpui::test]
 fn a_coding_agent_is_removed_from_its_menu_asked_first_and_added_back(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -1444,21 +1444,20 @@ fn a_coding_agent_is_removed_from_its_menu_asked_first_and_added_back(cx: &mut T
     click(cx, "account-cursor-menu");
     assert!(shown(cx, "menu-item-Remove…"));
     cx.simulate_keystrokes("escape");
-    // Installed with Homebrew: the sheet says where it stays.
+    // Installed with Homebrew: the sheet says it stays.
     click(cx, "account-claude-code-menu");
     click(cx, "menu-item-Remove…");
     let (title, message, button) = view.read_with(cx, |view, _| view.confirm_words()).expect("Remove asks first");
     assert_eq!((title.as_str(), button.as_str()), (format!("Remove Claude Code from {}?", kuvo::stand_in::NAME).as_str(), "Remove"));
-    assert!(message.contains("It stays at /opt/homebrew/bin/claude: Kuvo Code removes only a program it installed itself."), "{message}");
-    assert!(message.contains("Your sessions on it stay, to read."), "{message}");
+    assert_eq!(message, format!("This removes Claude Code from {} altogether. Claude Code itself stays installed; Kuvo Code didn’t install it.", kuvo::stand_in::NAME));
     click(cx, "confirm-cancel");
     assert_eq!(deleted("kuvo/agents/api/kuvo/accounts/claude-code"), 0, "nothing until it's confirmed");
-    // Installed by Kuvo Code: named by its path, and gone for the terminal too; so is its sign-in.
+    // Installed by Kuvo Code: one line, the same for every agent.
     click(cx, "account-codex-cli-menu");
     click(cx, "menu-item-Remove…");
-    let (_, message, _) = view.read_with(cx, |view, _| view.confirm_words()).expect("Remove asks first");
-    assert!(message.contains("Kuvo Code installed it, so its program at ~/.local/bin/codex is deleted, for the terminal too."), "{message}");
-    assert!(message.contains("signed out there too"), "{message}");
+    let (title, message, _) = view.read_with(cx, |view, _| view.confirm_words()).expect("Remove asks first");
+    assert_eq!(title, format!("Remove Codex from {}?", kuvo::stand_in::NAME));
+    assert_eq!(message, format!("This removes Codex from {} altogether.", kuvo::stand_in::NAME));
     click(cx, "confirm-go");
     assert_eq!(deleted("kuvo/agents/api/kuvo/accounts/codex-cli"), 1);
     // Off the coding agents: last, under Add a Coding Agent, saying so.

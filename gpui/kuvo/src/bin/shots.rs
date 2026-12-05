@@ -2329,11 +2329,11 @@ fn remove993_asked(w: &mut Workspace, account: &str, window: &mut Window, cx: &m
     });
     view.update(cx, |view, cx| view.act(kuvo::settings::Act::RemoveAgent { account: account.into(), confirm }, cx));
 }
-/// Codex, installed by Kuvo Code: named by its path, gone for the terminal too.
+/// Codex, installed by Kuvo Code: one line, removed from the computer altogether (#5569).
 fn remove993_sheet(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     remove993_asked(w, "codex-cli", window, cx);
 }
-/// Claude Code, installed with Homebrew: where it stays.
+/// Claude Code, installed with Homebrew: one line more, that it stays installed.
 fn remove993_sheet_kept(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     remove993_asked(w, "claude-code", window, cx);
 }
