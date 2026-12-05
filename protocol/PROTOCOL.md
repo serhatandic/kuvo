@@ -603,13 +603,16 @@ conversation pages (a `session.message.updated` event tells clients to read that
 for a completed call, on the `POST kuvo/agent-tools` answer. The same field may accompany a
 `503 retryToolCall` response; a same-ID retry can replace the attempt’s result. `outcome` is
 `refused` (not sent), `sent` (accepted or uncertain, with words that say when delivery could
-not be confirmed), or `failed` (a terminal delivery failure, not just a lost confirmation).
+not be confirmed, and then `unconfirmed: true`: clients say those words under the message), or
+`failed` (a terminal delivery failure, not just a lost confirmation).
 `target` is the recipient, including the input's target when a call is refused; `words` are
 box-authored presentation words, such as “It had no text.” or “It wasn't delivered.”
 The tool response's `text` and `isError` remain for the agent, not the card. The box also puts
 the same `sendResult` in `metadata.kuvo` of a later outbox-failure note to the sending
 conversation. Clients show delivery failure only for `failed`, never for `refused`, and never
-read raw tool output or schema to interpret either result. Older boxes may omit the field.
+read raw tool output or schema to interpret either result. Older boxes may omit the field; a
+box that sends it advertises `agents.send-result`, so a client can tell a step heard failing
+that will get its result from one on an older box.
 A completed `send_message` step from a release when it could wait for an answer carries
 `sendReply: {from, text}`, who answered and what they wrote. A completed `schedule_wake_up` step
 carries `wakeAt`, when the wake-up is due in milliseconds since the epoch. Clients never read
