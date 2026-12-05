@@ -1,6 +1,6 @@
 //! Create ordinary queue items and apply the fields that agents can submit.
 use super::*;
-use crate::queue::items::session_links::{last_word, unlink_session};
+use crate::queue::items::session_links::{last_word, mark_on_it, put_down, unlink_session};
 use std::collections::BTreeMap;
 
 impl Writer {
@@ -160,6 +160,7 @@ impl Writer {
                 if !status::closed(&status) {
                     if args["working"] == true && !caller.seat {
                         let joined = writer.link_session(&all, docs, row, &caller.root, &actor, now)?;
+                        mark_on_it(row, &caller.root);
                         if args.get("status").is_none() && matches!(status.as_str(), "todo" | "backlog" | "waiting") {
                             row["status"] = "in-progress".into();
                             row["order"] = json!(place(&all, Some(&id), "in-progress", false));
@@ -185,6 +186,12 @@ impl Writer {
                 if args["working"] == false {
                     unlink_session(row, &caller.root, &actor, now, &all);
                 }
+                // (Sent for review or to wait, it's put down: linked, no longer at work, #812.)
+                if args["working"] != true && args.get("status").is_some()
+                    && matches!(row["status"].as_str(), Some("in-review" | "waiting"))
+                {
+                    put_down(row, &caller.root);
+                }
                 for session in named(&args["unlink"]) {
                     unlink_session(row, session, &actor, now, &all);
                 }
@@ -192,9 +199,19 @@ impl Writer {
                 // a write fills in. Those are not changes made by this agent.
                 let before = item.clone().normalized();
                 let after = Item::read(&item.owner, row).expect("edited item").normalized();
+                // (Whether a link is on it is said by its start or stop, not as an edit.)
+                let links = |sessions: Option<&Value>| store::array(sessions).iter().map(|link| {
+                    let mut link = link.clone();
+                    if let Some(fields) = link.as_object_mut() { fields.remove("onIt"); }
+                    link
+                }).collect::<Vec<_>>();
                 let changes = ["title", "body", "priority", "labels", "assignee", "due", "progress", "source", "files", "links", "sessions"]
                     .into_iter()
-                    .filter(|field| before.get(*field) != after.get(*field) && (*field != "sessions" || before.get("events") == after.get("events")))
+                    .filter(|field| if *field == "sessions" {
+                        links(before.get(*field)) != links(after.get(*field)) && before.get("events") == after.get("events")
+                    } else {
+                        before.get(*field) != after.get(*field)
+                    })
                     .collect::<Vec<_>>();
                 if !changes.is_empty() {
                     let mut event = json!({"at":now,"by":actor,"kind":"edited","fields":changes});
@@ -373,6 +390,10 @@ impl Writer {
             if owner.starts_with("ses_") && !status::closed(&item.status) {
                 writer.link_session(&all, &mut docs, &mut row, &owner, &who, now)?;
             }
+            // (Handed on, it's no longer at work for the one who handed it, #812.)
+            if !caller.seat && owner != caller.root {
+                put_down(&mut row, &caller.root);
+            }
             writer.observe_known(&mut row, &item.id);
             let display = read::item_name(&row);
             let linked = if owner.starts_with("ses_") {
@@ -467,6 +488,7 @@ impl Writer {
             let mut docs = BTreeMap::new();
             if working && !status::closed(row["status"].as_str().expect("item status")) {
                 writer.link_session(&all, &mut docs, &mut row, &caller.root, &who, now)?;
+                mark_on_it(&mut row, &caller.root);
                 append_event(&mut row, json!({"at":now,"by":who,"kind":"started"}));
             }
             fields(&mut row, &args, now, &who)?;

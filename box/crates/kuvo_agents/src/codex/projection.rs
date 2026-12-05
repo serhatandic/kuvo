@@ -651,11 +651,7 @@ impl Lane {
             }
             "webSearch" => {
                 self.tools_since_text = true;
-                let query = item["query"]
-                    .as_str()
-                    .or_else(|| item["action"]["query"].as_str())
-                    .unwrap_or_default();
-                self.tool_start(id, "websearch", json!({ "query": query }));
+                self.tool_start(id, "websearch", web_search_input(item));
             }
             "imageGeneration" => {
                 self.tools_since_text = true;
@@ -952,6 +948,14 @@ impl Lane {
                 }
             }
             "webSearch" => {
+                // (Codex tells the query only once the search ends: the step, begun without it,
+                // names it now, #695.)
+                let input = web_search_input(item);
+                if input.get("query").is_some()
+                    && let Some(tool) = self.tools.get_mut(id).filter(|tool| !tool.done)
+                {
+                    tool.input = input;
+                }
                 // What it searched for or opened, and what came back.
                 let action = &item["action"];
                 let mut lines: Vec<String> = Vec::new();
@@ -1102,6 +1106,24 @@ fn with_pictures(words: &str, pictures: Vec<ToolOutput>) -> Vec<ToolOutput> {
 
 fn object(value: Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
+}
+
+/// A web search's step input: its query, where Codex has said it (the item's own, else its
+/// action's, else the page it opened or looked in), else none, so the step reads "Searching the
+/// web" until it's known (#695).
+fn web_search_input(item: &Value) -> Value {
+    let action = &item["action"];
+    let given = |value: &Value| value.as_str().map(str::trim).filter(|query| !query.is_empty()).map(str::to_owned);
+    let query = given(&item["query"]).or_else(|| given(&action["query"])).or_else(|| {
+        let queries: Vec<String> = action["queries"].as_array().into_iter().flatten().filter_map(given).collect();
+        (!queries.is_empty()).then(|| queries.join(", "))
+    })
+    // (A page it opened, or looked in: the page.)
+    .or_else(|| given(&action["url"]));
+    match query {
+        Some(query) => json!({ "query": query }),
+        None => json!({}),
+    }
 }
 
 fn or_object(value: &Value) -> Value {
@@ -1315,6 +1337,36 @@ mod tests {
         );
         assert_eq!(unwrap_shell(r#"/bin/bash -lc 'it'"'"'s'"#), "it's");
         assert_eq!(unwrap_shell("ls -la"), "ls -la");
+    }
+
+    /// #695: Codex starts a web search with an empty query and says it only once the search ends
+    /// (recorded from codex app-server's notifications). The step never names an empty query, and
+    /// names the real one as soon as it's told.
+    #[test]
+    fn a_web_search_names_its_query_once_codex_tells_it() {
+        let mut lane = Lane::new("t", "gpt", false);
+        lane.notification(
+            "item/started",
+            &json!({"threadId":"th_1","turnId":"t","item":{"type":"webSearch","id":"ws_1","query":"","action":{"type":"other"}}}),
+        );
+        lane.notification(
+            "item/completed",
+            &json!({"threadId":"th_1","turnId":"t","item":{"type":"webSearch","id":"ws_1","query":"rust 2026 edition",
+                "action":{"type":"search","query":"rust 2026 edition","queries":["rust 2026 edition"]}}}),
+        );
+        let steps: Vec<(&'static str, Value)> = lane
+            .take()
+            .into_iter()
+            .filter_map(|event| match event {
+                TurnEvent::Tool { name, state: ToolState::Running { input }, .. } if name == "websearch" => Some(("running", input)),
+                TurnEvent::Tool { name, state: ToolState::Completed { input, .. }, .. } if name == "websearch" => Some(("completed", input)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            steps,
+            vec![("running", json!({})), ("completed", json!({"query":"rust 2026 edition"}))]
+        );
     }
 
     #[test]

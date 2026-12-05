@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A Work Queue item shows at work only while a session works on it, having taken it up or been started for it; one handed or linked to a busy session shows who it's for, without a spinner.
+- A web search step reads "Searching the web" until its query is known, then names it, instead of showing empty quotes (as Codex's did).
 - Claude Code sign-in finishes without waiting for its model list, so a slow model probe no longer prevents signing out or switching accounts. Cancel waits for the native sign-in process to stop before removal.
 - Stop cancels Codex's pending retries of a question's answer instead of starting another turn on its own.
 - Accounts lists OpenCode like every other coding agent: each provider it's signed in to is one of its accounts, right under its row, and Sign In or Add Another Account opens the usual sign-in sheet, where you search for the provider. The separate Providers and Add a Provider lists are gone.
