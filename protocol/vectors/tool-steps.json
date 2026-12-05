@@ -59,6 +59,12 @@
       "opens": { "output": { "command": null, "text": "1. Rate limiting with Redis" } }
     },
     {
+      "name": "a web search whose query isn't told yet names nothing",
+      "step": { "type": "tool", "id": "call_9b", "name": "websearch", "state": { "status": "running", "input": { "query": "" } } },
+      "target": null,
+      "opens": "nothing"
+    },
+    {
       "name": "a file read opens to nothing more",
       "step": { "type": "tool", "id": "call_10", "name": "read", "state": { "status": "completed", "input": { "filePath": "/Users/sam/api/src/middleware/auth.ts" }, "content": [{ "type": "text", "text": "export function auth() {}" }] } },
       "target": "middleware/auth.ts",
