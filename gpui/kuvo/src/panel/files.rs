@@ -7,7 +7,8 @@ use std::collections::{HashMap, HashSet};
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px, uniform_list,
+    Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px,
+    uniform_list,
 };
 use kuvo_box::BoxClient;
 use kuvo_box::find::{FILES_FIND, Found};
@@ -61,8 +62,16 @@ pub struct FilesView {
     open: HashSet<String>,
     /// The tree's rows, worked out as folders are read, opened or closed (not on each frame).
     rows: std::rc::Rc<Vec<Row>>,
-    /// The file showing in its tab, marked in the tree.
+    /// The file showing in its tab, or the folder an agent showed, marked in the tree.
     selected: Option<String>,
+    /// A folder an agent showed (`show_in_panel`, #5544): opened down to it once there's a place,
+    /// then scrolled to (row 0 for the top) as the tree is read, until every folder it waits on
+    /// has been read again (so what changed above it can't push it out of view). Until then a
+    /// scroll of the user's own is brought back to it; a folder opened or closed stops that.
+    revealing: Option<String>,
+    scroll_to: Option<String>,
+    awaiting: HashSet<String>,
+    scroll: UniformListScrollHandle,
     filter: Entity<TextField>,
     /// What the box found for the filter's text, and the text it was asked.
     found: Option<(String, Load<Found>)>,
@@ -84,7 +93,7 @@ impl FilesView {
             }
             TextFieldEvent::Cancel => this.filter.update(cx, |field, cx| field.set_text("", cx)),
         });
-        FilesView { client, live, place: None, shown: false, folders: HashMap::new(), open: HashSet::new(), rows: Default::default(), selected: None, filter, found: None, focus: cx.focus_handle(), _filter: watch }
+        FilesView { client, live, place: None, shown: false, folders: HashMap::new(), open: HashSet::new(), rows: Default::default(), selected: None, revealing: None, scroll_to: None, awaiting: HashSet::new(), scroll: UniformListScrollHandle::new(), filter, found: None, focus: cx.focus_handle(), _filter: watch }
     }
 
     pub fn filter(&self) -> &Entity<TextField> {
@@ -105,7 +114,13 @@ impl FilesView {
             self.folders.clear();
             self.open.clear();
             self.found = None;
+            self.selected = None;
+            self.stop_scrolling();
             self.rebuild();
+        }
+        // (Held until there's a place to open it in.)
+        if self.place.is_some() && let Some(folder) = self.revealing.take() {
+            self.open_down_to(folder, cx);
         }
         // As it shows (again): its open folders read again, so what the agent made since is there.
         if (moved || showing) && shown {
@@ -120,6 +135,48 @@ impl FilesView {
             self.selected = path;
             cx.notify();
         }
+    }
+
+    /// Opens the tree at a folder an agent showed: each folder down to it opened (it too, so its
+    /// files show), it selected and scrolled to. Read as the tree shows.
+    pub fn reveal(&mut self, folder: &str, cx: &mut Context<Self>) {
+        let folder = folder.trim_end_matches('/').to_owned();
+        if self.place.is_some() {
+            self.open_down_to(folder, cx);
+            if self.shown {
+                self.reload(cx);
+            }
+        } else {
+            self.revealing = Some(folder);
+        }
+        cx.notify();
+    }
+
+    /// The folders from the top down to `folder`, opened, it selected; the top itself, scrolled to;
+    /// one outside the top is left as it is.
+    fn open_down_to(&mut self, folder: String, cx: &mut Context<Self>) {
+        let Some(directory) = self.place.as_ref().map(|place| place.directory.clone()) else { return };
+        let top = directory.trim_end_matches('/');
+        let below = if folder == top { Some("") } else { folder.strip_prefix(top).and_then(|rest| rest.strip_prefix('/')) };
+        let Some(below) = below else { return };
+        let mut at = top.to_owned();
+        for name in below.split('/').filter(|name| !name.is_empty()) {
+            at = format!("{at}/{name}");
+            self.open.insert(at.clone());
+        }
+        // (The tree, not what an earlier filter found.)
+        self.filter.update(cx, |field, cx| field.set_text("", cx));
+        self.found = None;
+        self.selected = (at != top).then(|| at.clone());
+        self.scroll_to = Some(at);
+        // What's read as it shows: the top and every open folder.
+        self.awaiting = std::iter::once(directory).chain(self.open.iter().cloned()).collect();
+        self.rebuild();
+    }
+
+    fn stop_scrolling(&mut self) {
+        self.scroll_to = None;
+        self.awaiting.clear();
     }
 
     /// Reads the top folder, and each open one, again.
@@ -144,6 +201,7 @@ impl FilesView {
                 Err(Ok(unreadable)) => Read::Unreadable(unreadable),
                 Err(Err(error)) => Read::Failed(error.to_string()),
             };
+            this.awaiting.remove(&folder);
             this.folders.insert(folder, read);
             this.rebuild();
             cx.notify();
@@ -177,6 +235,8 @@ impl FilesView {
 
     /// Opens or closes a folder; opened the first time, it's read.
     pub fn toggle(&mut self, folder: &str, cx: &mut Context<Self>) {
+        // (The user's own move: what an agent showed isn't scrolled back to.)
+        self.stop_scrolling();
         if !self.open.remove(folder) {
             self.open.insert(folder.to_owned());
             if !matches!(self.folders.get(folder), Some(Read::Listed(_))) {
@@ -205,6 +265,22 @@ impl FilesView {
             self.walk(&place.directory, 0, &mut rows);
         }
         self.rows = std::rc::Rc::new(rows);
+        // (The folder an agent showed, in view as it's listed, until what's above it is read again.)
+        if let Some(folder) = &self.scroll_to {
+            let top = self.place.as_ref().is_some_and(|place| place.directory.trim_end_matches('/') == folder);
+            let at = if top { Some(0) } else { self.rows.iter().position(|row| matches!(row, Row::Folder { path, .. } if path == folder)) };
+            if let Some(at) = at {
+                self.scroll.scroll_to_item(at, ScrollStrategy::Top);
+            }
+            if self.awaiting.is_empty() {
+                self.scroll_to = None;
+            }
+        }
+    }
+
+    /// What's marked in the tree: the file showing, or the folder an agent showed.
+    pub fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
     }
 
     fn walk(&self, folder: &str, depth: usize, rows: &mut Vec<Row>) {
@@ -251,10 +327,12 @@ impl FilesView {
         match row {
             Row::Folder { path, name, depth, open } => {
                 let toggled = path.clone();
+                let selected = self.selected.as_ref() == Some(path);
                 Self::line(format!("tree-{path}"))
                     .pl(indent(*depth))
                     .cursor_pointer()
-                    .hover(move |s| s.bg(c.hover))
+                    .when(selected, |d| d.bg(pill).medium())
+                    .when(!selected, |d| d.hover(move |s| s.bg(c.hover)))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggled, cx)))
                     .child(Icon::new(if *open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::XSmall).color(c.text_faint))
                     .child(div().min_w_0().truncate().child(name.clone()))
@@ -458,6 +536,7 @@ impl Render for FilesView {
                 let rows = this.rows.clone();
                 range.filter_map(|ix| rows.get(ix)).map(|row| this.row(row, cx)).collect::<Vec<_>>()
             }))
+            .track_scroll(&self.scroll)
             .flex_1()
             .min_h_0()
             .px(space::S2)

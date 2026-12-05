@@ -375,7 +375,7 @@ pub struct Workspace {
     panel_open: bool,
     /// What an agent showed in the side panel for a conversation not in view yet, by its session:
     /// opened as it comes into view.
-    panel_shown_later: HashMap<String, Kind>,
+    panel_shown_later: HashMap<String, (Kind, Option<String>)>,
     panel_width: Pixels,
     /// The Activity column beside the conversation, open or closed for the window (its header's
     /// button toggles it); the conversation's Activity it shows, while it does; and each
@@ -2211,11 +2211,15 @@ impl Workspace {
         let session = view.read(cx).session().to_owned();
         let show_in_panel = std::rc::Rc::new(move |show: &kuvo_box::shown_files::PanelShow, cx: &mut App| {
             let kind = if show.folder { Kind::Files } else { Kind::File(show.path.clone()) };
+            let folder = show.folder.then(|| show.path.clone());
             workspace.update(cx, |workspace, cx| {
                 if workspace.panel_session() == Some(session.as_str()) {
                     workspace.show_panel(kind, cx);
+                    if let Some(folder) = folder {
+                        workspace.panel.update(cx, |panel, cx| panel.reveal_folder(&folder, cx));
+                    }
                 } else {
-                    workspace.panel_shown_later.insert(session.clone(), kind);
+                    workspace.panel_shown_later.insert(session.clone(), (kind, folder));
                 }
             }).ok();
         });
@@ -2926,8 +2930,10 @@ impl Workspace {
         self.panel.update(cx, |panel, cx| {
             panel.set_conversation_on(key, place, elsewhere, bot, cx);
             panel.set_computer_named(on, cx);
-            if let Some(kind) = shown {
-                panel.open(kind, cx);
+            match shown {
+                Some((_, Some(folder))) => panel.reveal_folder(&folder, cx),
+                Some((kind, None)) => panel.open(kind, cx),
+                None => {}
             }
         });
         if shown_opens && !self.panel_open {
