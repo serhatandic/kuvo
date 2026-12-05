@@ -71,7 +71,7 @@ impl Service {
         let mut changed = false;
         match change {
             native_index::Change::Roster(roots) => {
-                let _gate = self.gate.lock().expect("insights gate");
+                let _gate = self.hold();
                 let mut db = self.open()?;
                 let before = db.total_changes();
                 affected =
@@ -89,7 +89,7 @@ impl Service {
                     });
             }
             native_index::Change::Removed(root) => {
-                let _gate = self.gate.lock().expect("insights gate");
+                let _gate = self.hold();
                 let mut db = self.open()?;
                 let before = db.total_changes();
                 affected = native_index::remove_root(&mut db, &root)?;
@@ -102,7 +102,7 @@ impl Service {
             native_index::Change::Scan(root) => {
                 let files;
                 {
-                    let _gate = self.gate.lock().expect("insights gate");
+                    let _gate = self.hold();
                     let scan =
                         native_index::scan_files(&root.folder, root.kind, now - native_index::KEEP);
                     let mut db = self.open()?;
@@ -144,12 +144,12 @@ impl Service {
         let mut db = self.open()?;
         let mut dirty = false;
         let (pricing, fallback, _) = {
-            let _gate = self.gate.lock().expect("insights gate");
+            let _gate = self.hold();
             self.price_index(&mut db, now)?
         };
         let mut failed = false;
         for path in files {
-            let _gate = self.gate.lock().expect("insights gate");
+            let _gate = self.hold();
             let before = db.total_changes();
             let mut observations = self
                 .native_observations
@@ -182,7 +182,7 @@ impl Service {
             }
         }
         {
-            let _gate = self.gate.lock().expect("insights gate");
+            let _gate = self.hold();
             if !failed {
                 if dirty {
                     native_index::scanned(&db, root, now)?;
@@ -202,7 +202,7 @@ impl Service {
     }
     pub(super) fn reconcile_native(&self, affected: BTreeSet<String>, now: i64) -> Result<bool> {
         if !affected.is_empty() {
-            let _gate = self.gate.lock().expect("insights gate");
+            let _gate = self.hold();
             let mut db = self.open()?;
             let pricing = self.pricing()?;
             let tx = db.transaction()?;

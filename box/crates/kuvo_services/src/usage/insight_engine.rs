@@ -55,7 +55,7 @@ impl Service {
                 {
                     service.changed_index();
                 }
-                let _gate = service.gate.lock().expect("insights gate");
+                let _gate = service.hold();
                 let mut db = service.open()?;
                 let changed =
                     service.scan_changed(&mut db, Timestamp::now().as_millisecond(), None, true)?;
@@ -148,7 +148,7 @@ impl Service {
         // without reopening unchanged databases or touching durable Insights events.
         let mut changed = false;
         if let Ok(kept) = self.engine_sources() {
-            let _gate = self.gate.lock().expect("insights gate");
+            let _gate = self.hold();
             let db = self.open()?;
             let keys = kept.iter().map(|path| key_of(path)).collect::<Vec<_>>();
             changed |= super::super::engine_hosted_history::retain(&db, &keys)?;
@@ -173,7 +173,7 @@ impl Service {
             if !path.is_file() {
                 continue;
             }
-            let _gate = self.gate.lock().expect("insights gate");
+            let _gate = self.hold();
             let result = (|| -> Result<(bool, Option<Vec<&'static str>>)> {
                 let mut db = self.open()?;
                 let key = key_of(&path);
@@ -341,7 +341,7 @@ impl Service {
             }
         }
         if changed {
-            let _gate = self.gate.lock().expect("insights gate");
+            let _gate = self.hold();
             let db = self.open()?;
             set(&db, "rust-local-scan", &json!(now))?;
             self.changed_index();

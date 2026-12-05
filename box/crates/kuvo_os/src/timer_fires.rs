@@ -97,6 +97,7 @@ timers! {
     UsageClientDemand => "usage.client-demand",
     UsageResetDeadline => "usage.reset-deadline",
     UsageInsightsRefresh => "usage.insights-refresh",
+    UsageInsightsKeep => "usage.insights-keep",
     UsagePriceFeed => "usage.price-feed",
     UsageLimitHeartbeat => "usage.limit-heartbeat",
     UsageDemand => "usage.demand",

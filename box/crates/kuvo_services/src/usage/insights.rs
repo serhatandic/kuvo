@@ -42,6 +42,8 @@ mod history;
 pub use history::register;
 #[path = "insight_views.rs"]
 mod views;
+#[path = "insight_keep.rs"]
+mod keep;
 pub(crate) use views::register_views;
 use views::*;
 #[cfg(test)]
@@ -120,6 +122,9 @@ pub struct Service {
     hostname: String,
     machine_identity: Arc<std::sync::OnceLock<String>>,
     gate: Arc<Mutex<()>>,
+    // When Insights was last asked for anything (`hold`, or a summary): retention's one-time
+    // rebuild waits for a long quiet.
+    activity: Arc<std::sync::atomic::AtomicI64>,
     caught_up: Arc<std::sync::atomic::AtomicBool>,
     // A read-only scan confirms freshness without making the durable index dirty.
     local_counted: Arc<std::sync::atomic::AtomicI64>,
@@ -166,6 +171,7 @@ impl Service {
             machine_identity: Arc::default(),
             alias: Arc::default(),
             gate: Arc::default(),
+            activity: Arc::default(),
             caught_up: Arc::default(),
             local_counted: Arc::default(),
             observed_stamps: Arc::default(),
@@ -191,6 +197,16 @@ impl Service {
             cursor_reader: None,
             cursor_busy: Arc::default(),
         }
+    }
+    /// The Insights gate, held while the index is read or written. Each hold is Insights activity.
+    fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.touch();
+        self.gate.lock().expect("insights gate")
+    }
+    /// Insights was asked for something.
+    fn touch(&self) {
+        self.activity
+            .store(Timestamp::now().as_millisecond(), std::sync::atomic::Ordering::Release);
     }
     pub fn with_directory(mut self, directory: kuvo_peers::setup_lists::Reader) -> Self {
         self.directory = Some(directory);
@@ -408,8 +424,16 @@ impl Service {
     fn open(&self) -> Result<Connection> {
         let folder = self.home.join("agents/usage");
         kuvo_store::files::create_private_dirs(&folder)?;
+        let path = folder.join("insights.sqlite");
+        if std::fs::metadata(&path).map_or(true, |file| file.len() == 0) {
+            // A new index hands its free pages back a few at a time from the start, so it never
+            // needs a full rebuild to shrink (#5499). (Only an empty file takes the setting; one
+            // left empty by a crash here still does.)
+            Connection::open(&path)?
+                .execute_batch("PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL;")?;
+        }
         let db = kuvo_store::sqlite::open_wal(
-            &folder.join("insights.sqlite"),
+            &path,
             kuvo_store::sqlite::INSIGHTS_BUSY,
             "Insights database",
             &[|db| db.execute_batch(SQL)],
@@ -441,7 +465,7 @@ impl Service {
             .get("zone")
             .and_then(|zone| TimeZone::get(zone).ok())
             .unwrap_or_else(TimeZone::system);
-        let _gate = self.gate.lock().expect("insights gate");
+        let _gate = self.hold();
         let mut db = self.open()?;
         let (pricing, fallback, chosen) = self.price_index(&mut db, now)?;
         let accounts = self.local_accounts(&db, now)?;
@@ -467,7 +491,7 @@ impl Service {
                     let service = service.clone();
                     let result =
                         tokio::task::spawn_blocking(move || -> std::result::Result<(), String> {
-                            let _gate = service.gate.lock().expect("insights gate");
+                            let _gate = service.hold();
                             let mut db = service.open().map_err(|e| e.to_string())?;
                             service
                                 .price_index(&mut db, Timestamp::now().as_millisecond())
@@ -565,7 +589,7 @@ impl Service {
                 let Batch { changed, rescan } = std::mem::take(&mut pending);
                 let service = service.clone();
                 let scan = tokio::task::spawn_blocking(move || {
-                    let _gate = service.gate.lock().expect("insights gate");
+                    let _gate = service.hold();
                     let mut db = service.open().map_err(|e| e.to_string())?;
                     let now = jiff::Timestamp::now().as_millisecond();
                     let selected = (!rescan).then_some(&changed);

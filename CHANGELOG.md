@@ -17,6 +17,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Once OpenCode has moved to the computer’s own installation, Kuvo removes its old private program copies, keeping the original conversations and sign-ins for recovery.
 
 - The Work Queue no longer stops opening with "Invalid Work Queue storage" after an agent hands away the only item in its queue; a queue already caught by it opens again.
+- Insights' usage database stays bounded: usage older than a year, and usage from coding agents run outside Kuvo older than 40 days (only the usage history reads it), is cleared a little at a time while the computer is quiet, and the space is given back to the disk once enough is free. Every Insights and usage view shows the same numbers; a bot unused for a year leaves the bot filter.
 - Claude Code sign-in finishes without waiting for its model list, so a slow model probe no longer prevents signing out or switching accounts. Cancel waits for the native sign-in process to stop before removal.
 - Stop cancels Codex's pending retries of a question's answer instead of starting another turn on its own.
 - Accounts lists OpenCode like every other coding agent: each provider it's signed in to is one of its accounts, right under its row, and Sign In or Add Another Account opens the usual sign-in sheet, where you search for the provider. The separate Providers and Add a Provider lists are gone.
