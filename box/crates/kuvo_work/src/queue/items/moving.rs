@@ -225,7 +225,14 @@ impl Writer {
                 *self.moving.answered.lock().expect("move") = Some(answered);
                 return Ok(Some(Timestamp::now().as_millisecond() + 1_000));
             }
-            let _guard = self.lock().await.map_err(|_| io::Error::other("The Work Queue is busy."))?;
+            let _guard = match self.round_lock().await {
+                Ok(guard) => guard,
+                Err(error) => {
+                    // (Kept for the next round, as the main won't answer again.)
+                    *self.moving.answered.lock().expect("move") = Some(answered);
+                    return Err(error);
+                }
+            };
             let moved = Moved { setup: setup.clone(), main: sender.clone(), at: Timestamp::now().as_millisecond(), items: own, stamp };
             let store = self.store.clone();
             tokio::task::spawn_blocking(move || write_moved(&store, &moved)).await.map_err(io::Error::other)??;
@@ -434,7 +441,14 @@ impl Writer {
         let Some(mut arrival) = self.moving.arriving.lock().expect("move").remove(&(from, id.clone())) else {
             return Ok(true);
         };
-        let guard = self.lock().await.map_err(|_| io::Error::other("The Work Queue is busy."))?;
+        let guard = match self.round_lock().await {
+            Ok(guard) => guard,
+            Err(error) => {
+                // (Kept whole for the next try, as its pages won't come again.)
+                self.moving.arriving.lock().expect("move").insert((from, id), arrival);
+                return Err(error);
+            }
+        };
         let mut rows: Vec<Row> = arrival.pages.values().flatten().cloned().collect();
         let count = rows.len();
         let sender = kuvo_wire::keys::encode(&from);
@@ -609,7 +623,7 @@ impl Writer {
             .await
             .map_err(|error| io::Error::other(error).into());
         }
-        let guard = self.lock().await.map_err(|_| io::Error::other("The Work Queue is busy."))?;
+        let guard = self.round_lock().await?;
         let store = self.store.clone();
         let arriving = !self.moving.arriving.lock().expect("move").is_empty();
         tokio::task::spawn_blocking(move || {
