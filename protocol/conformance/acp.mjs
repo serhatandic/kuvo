@@ -289,7 +289,9 @@ export function agentsOn(home, env) {
       fs.rmSync(path.join(grokHome, "auth.json"), { force: true });
       write(path.join(root, "browser-sign-in"), "yes");
     },
-    env: { GROK_HOME: grokHome, KUVO_ACP_ROOT: root, KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_PRICE_FEEDS: "off", PATH: [bin, system].join(path.delimiter) },
+    // (The scripted Grok's update checks ask a registry that isn't there, not npm's: a new Grok
+    // release would add "Grok … is available" to the bell of every scenario that runs it.)
+    env: { GROK_HOME: grokHome, KUVO_ACP_ROOT: root, KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_NPM_REGISTRY: "http://127.0.0.1:1", PATH: [bin, system].join(path.delimiter) },
     /** A conversation on Grok, in `directory`. */
     seed: (id, options) => seedAcpSession(home, id, providers.grok, options),
     script(text, steps) {

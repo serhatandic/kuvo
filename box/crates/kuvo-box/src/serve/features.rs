@@ -265,3 +265,22 @@ pub(super) fn advertised(
     features.dedup();
     features
 }
+
+#[cfg(test)]
+mod tests {
+    /// What a computer announces to the others is this list and a few dozen peer-only names
+    /// (`kuvo_peers`' view): a peer given more than it reads marks the list cut and shows none of
+    /// it (#5590). Half the limit leaves room for those and for growth.
+    #[test]
+    fn what_a_computer_announces_fits_what_its_peers_read() {
+        for is_mac in [true, false] {
+            let served = super::advertised(is_mac, true, true, false);
+            assert!(
+                served.len() * 2 <= kuvo_peers::directory::ANNOUNCED_FEATURES,
+                "{} features served; peers read {}",
+                served.len(),
+                kuvo_peers::directory::ANNOUNCED_FEATURES
+            );
+        }
+    }
+}
