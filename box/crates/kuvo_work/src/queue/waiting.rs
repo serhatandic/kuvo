@@ -3,6 +3,7 @@
 //! counts the whole queue: the main's, or its copy of it (#5340).
 
 use super::{
+    retries::Retries,
     sessions::Sessions,
     status,
     store::{Error, Store},
@@ -100,6 +101,7 @@ pub(super) fn follow(
         let mut views = peers.reader();
         // (Its own writes too: the copy of the main's items and what waits for it, as well.)
         let mut written = super::store::writes();
+        let mut retries = Retries::new("Work Queue waiting counts");
         loop {
             let view = views.view();
             let listed_members = members(&view);
@@ -107,8 +109,11 @@ pub(super) fn follow(
             let now = views.now();
             let (store, sessions) = (store.clone(), sessions.clone());
             match tokio::task::spawn_blocking(move || read(&store, &sessions, &view, now)).await {
-                Ok(Ok(waiting)) => peers.queue_waiting(waiting).await,
-                Ok(Err(error)) => eprintln!("Work Queue waiting counts: {error}"),
+                Ok(Ok(waiting)) => {
+                    Retries::log(retries.succeeded(jiff::Timestamp::now().as_millisecond()));
+                    peers.queue_waiting(waiting).await;
+                }
+                Ok(Err(error)) => Retries::log(retries.failed(&error, jiff::Timestamp::now().as_millisecond())),
                 Err(error) => eprintln!("Reading Work Queue waiting counts: {error}"),
             }
             // Only a change to membership or queue files can change these candidates.
