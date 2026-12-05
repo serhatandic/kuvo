@@ -311,8 +311,8 @@ fn subagents_show_in_one_row_with_their_marks_and_counts(cx: &mut TestAppContext
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_background("ses_signup", json!({
         "subagents": [
-            { "session": "ses_sub", "since": NOW, "title": "Check the forms", "provider": "codex", "model": "GPT-5.4" },
-            { "session": "ses_sub2", "since": NOW, "title": "Read the logs", "provider": "claude", "model": "Claude Sonnet 4.6" },
+            { "session": "ses_sub", "since": NOW, "title": "Check the forms", "provider": "codex" },
+            { "session": "ses_sub2", "since": NOW, "title": "Read the logs", "provider": "claude" },
         ],
     }), &[]);
     stand_in.set_subagents_done("ses_signup", (0..6).map(|ix| json!({

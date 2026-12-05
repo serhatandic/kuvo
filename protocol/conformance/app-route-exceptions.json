@@ -1,7 +1,6 @@
 {
   "POST kuvo/agents/api/integration/:param/connect/external": "Compatibility only: sign_in_action takes its legacy callback only when the computer lacks sign-in.action. Rust advertises the common action route; external credentials are an engine provider method.",
   "POST kuvo/agents/start": "Compatibility only: the pre-Rust resident can offer Try Again to start a separate agents bridge. Rust owns the agents itself and never offers this route.",
-  "POST kuvo/computers/:param/allow-devices": "Compatibility only: an action named by an older computer listing. Rust's device pairing and computer actions do not advertise allow-devices.",
   "POST kuvo/computers/:param/setup": "Compatibility only: Set Up Again on older SSH-managed computers. Rust's keeper repairs itself (rust-adding-coverage.md).",
   "POST kuvo/computers/:param/update": "Compatibility only: the old per-computer SSH update. Rust uses the fleet update route (rust-adding-coverage.md)."
 }

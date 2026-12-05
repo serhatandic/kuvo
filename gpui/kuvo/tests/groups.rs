@@ -233,9 +233,9 @@ fn scroll(cx: &mut VisualTestContext, selector: &str, by: f32) {
 fn new_group_with_more_bots_than_fit_scrolls_to_the_last_bot_and_its_create_button(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     for n in 0..24 {
-        stand_in.add_bot(&format!("bot_many{n:02}"), &format!("Helper {n:02}"), json!({}));
+        stand_in.add_bot(&format!("bot_many{n:02}"), &format!("Helper {n:02}"), json!({ "color": "sky", "shape": "round", "face": "calm" }));
     }
-    stand_in.add_bot("bot_vps", "VPS Manager", json!({}));
+    stand_in.add_bot("bot_vps", "VPS Manager", json!({ "color": "graphite", "shape": "capsule", "face": "calm" }));
     let (workspace, cx) = open(cx, stand_in.clone());
     cx.simulate_resize(size(px(1280.), px(720.)));
     click(cx, "rail-bots");

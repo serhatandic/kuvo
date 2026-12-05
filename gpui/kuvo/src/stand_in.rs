@@ -321,7 +321,7 @@ impl StandIn {
         state.messages.insert(
             "ses_releases".into(),
             vec![
-                user("msg_d1", t, "What’s left before Thursday’s release?", None),
+                user("msg_d1", t, "What’s left before Thursday’s release?"),
                 json!({ "type": "assistant", "id": "msg_d2", "time": { "created": t + 1000.0, "completed": t + 9000.0 }, "agent": "build", "finish": "stop", "content": [
                     { "type": "text", "text": "Three things are still open:\n\n- the invoice export’s rounding fix, in review\n- the migration for the new tax table\n- release notes" }
                 ] }),
@@ -331,7 +331,7 @@ impl StandIn {
         state.messages.insert(
             "ses_invoices".into(),
             vec![
-                user("msg_i1", t, "Does the export match the ledger for October?", None),
+                user("msg_i1", t, "Does the export match the ledger for October?"),
                 json!({ "type": "assistant", "id": "msg_i2", "time": { "created": t + 1000.0, "completed": t + 9000.0 }, "agent": "build", "finish": "stop", "content": [{ "type": "text", "text": "It does now: 1,204 rows on both sides, and the totals agree to the cent." }] }),
                 json!({ "type": "idle", "id": "msg_i3", "time": { "created": t + 9000.0 }, "outcome": "succeeded" }),
             ],
@@ -457,14 +457,14 @@ impl StandIn {
     /// its peers, an away one with when it was last seen.
     fn runs_on(&self) -> Value {
         let state = self.state();
-        let mut computers = vec![json!({ "computer": { "id": "key_stand_in", "name": state.name() }, "here": true, "offered": { "models": [] }, "agents": [] })];
+        let mut computers = vec![json!({ "computer": { "id": "key_stand_in", "name": state.name() }, "here": true, "offered": { "models": [], "known": { "engine": true, "agents": true } }, "agents": [] })];
         let mut peers: Vec<(String, StandIn)> = state.peers.iter().map(|(key, peer)| (key.clone(), peer.clone())).collect();
         peers.sort_by(|a, b| a.0.cmp(&b.0));
         let standing = state.setup_standing.clone();
         drop(state);
         for (key, peer) in peers {
             let name = peer.state().name();
-            let mut row = json!({ "computer": { "id": key, "name": name }, "offered": { "models": [] }, "agents": [] });
+            let mut row = json!({ "computer": { "id": key, "name": name }, "offered": { "models": [], "known": { "engine": true, "agents": true } }, "agents": [] });
             if let Some((since, updating)) = standing.get(&key) {
                 row["away"] = json!(true);
                 row["lastSeen"] = json!(since);
@@ -481,10 +481,16 @@ impl StandIn {
         let mut listing = self.state().line(true);
         let rows = self.setup_sessions();
         let unrecorded = self.state().setup_projects_unrecorded;
-        let on = |row: &Value, actions: Value| json!({
-            "id": row["computer"]["id"], "name": row["computer"]["name"], "away": row["away"].as_bool().unwrap_or_default(),
-            "lastSeen": row["lastSeen"], "updating": row["updating"].as_bool().unwrap_or_default(), "actions": actions,
-        });
+        let on = |row: &Value, actions: Value| {
+            let mut on = json!({
+                "id": row["computer"]["id"], "name": row["computer"]["name"], "away": row["away"].as_bool().unwrap_or_default(),
+                "updating": row["updating"].as_bool().unwrap_or_default(), "actions": actions,
+            });
+            if row["lastSeen"].is_number() {
+                on["lastSeen"] = row["lastSeen"].clone();
+            }
+            on
+        };
         for row in rows["projects"].as_array().into_iter().flatten().filter(|r| r["here"] != true && !unrecorded) {
             let (computer, directory) = (row["computer"]["id"].as_str().unwrap(), row["directory"].as_str().unwrap());
             let mut facts = row["facts"].clone();
@@ -502,7 +508,7 @@ impl StandIn {
                 let directory = facts["project"].as_str().or_else(|| facts["directory"].as_str()).unwrap();
                 let project = format!("{}:{directory}", row["computer"]["id"].as_str().unwrap());
                 if listing["projects"][&project].is_null() && !unrecorded {
-                    listing["projects"][&project] = json!({ "name": directory.rsplit('/').next(), "on": on(row, json!([])) });
+                    listing["projects"][&project] = json!({ "name": directory.rsplit('/').next(), "asking": 0, "working": 0, "on": on(row, json!([])) });
                 }
                 facts["project"] = json!(project);
             }
@@ -738,14 +744,8 @@ impl StandIn {
         }
     }
 
-    /// Its Work Queue's choices say nothing of `useWorkQueue`, as a box's from before it kept it.
-    pub fn work_queue_use_unsaid(&self) {
-        self.state().queue.use_work_queue = None;
-    }
-
-    /// Whether its sessions work from the Work Queue, as `kuvo/work-queue/preferences` says (none:
-    /// it doesn't say).
-    pub fn uses_work_queue(&self) -> Option<bool> {
+    /// Whether its sessions work from the Work Queue, as `kuvo/work-queue/preferences` says.
+    pub fn uses_work_queue(&self) -> bool {
         self.state().queue.use_work_queue
     }
 
@@ -1145,11 +1145,6 @@ impl StandIn {
 
     /// What renaming and removing say (`503`) instead of doing it, as a box that can't ask the
     /// computer that writes the record says it.
-    /// A computer's app was removed from your devices: its box adds none until it's allowed again.
-    pub fn block_vouching(&self, key: &str) {
-        self.state().areas.vouch_blocked.push(key.to_owned());
-    }
-
     pub fn manage_refused(&self, words: &str) {
         self.state().areas.manage_refused = Some(words.to_owned());
     }
@@ -1456,6 +1451,16 @@ impl StandIn {
     /// What `bot` is doing now, as its box says it (`bots.now`): those following the bots hear it.
     pub fn set_bot_now(&self, bot: &str, now: Value) {
         let mut state = self.state();
+        let mut now = now;
+        // (Since when, where the test doesn't say: as it opens; and none at work or asking.)
+        if now.get("since").is_none() {
+            now["since"] = json!(state.made.unwrap_or_else(now_ms));
+        }
+        for count in ["working", "asking"] {
+            if now.get(count).is_none() {
+                now[count] = json!(0);
+            }
+        }
         // Its own, or one on another computer as that computer told this box.
         let bots = &mut state.bots;
         if let Some(listed) = bots.bots.iter_mut().chain(bots.elsewhere.iter_mut()).find(|each| each["id"] == json!(bot)) {
@@ -1474,11 +1479,12 @@ impl StandIn {
     /// A bot's schedule, as its computer says it on both routes.
     pub fn set_bot_wakes(&self, bot: &str, wakes: Vec<Value>, watches: Vec<Value>) {
         let mut state = self.state();
+        let made = state.made.unwrap_or_else(now_ms);
         // One on another computer: its row carries what that computer told this box of them.
         if let Some(there) = state.bots.elsewhere.iter_mut().find(|each| each["id"] == bot) {
             // (As the box words it: with what it's doing there, idle unless told otherwise.)
             if there.get("now").is_none_or(Value::is_null) {
-                there["now"] = json!({ "working": 0, "asking": 0, "state": "idle" });
+                there["now"] = json!({ "working": 0, "asking": 0, "state": "idle", "since": made });
             }
             there["wakes"] = wakes.first().map(|wake| wake["due"].clone()).unwrap_or_default();
             state.sync_bots();
@@ -2079,7 +2085,7 @@ impl StandIn {
         let Some(queue) = state.queues.get_mut(session) else { return };
         let Some(at) = queue.iter().position(|row| row["id"] == json!(item)) else { return };
         let gone = queue.remove(at);
-        let message = user(item, now_ms(), gone["words"].as_str().unwrap_or_default(), gone["keyword"].as_str());
+        let message = user(item, now_ms(), gone["words"].as_str().unwrap_or_default());
         state.messages.entry(session.to_owned()).or_default().push(message);
         state.emit("session.inbox.delivered", json!({ "sessionID": session, "inboxID": item }));
         state.told(session, Followed::Queue);
@@ -2283,8 +2289,8 @@ pub fn vault_ask() -> Value {
 /// What waits behind the sign-up fix's run: one of yours, and a letter from a bot.
 fn signup_queue() -> Vec<Value> {
     vec![
-        json!({ "id": "msg_q1", "words": "Then do the same for the password field: keep it, and say what's wrong with it", "files": [], "keyword": null, "from": null, "on": "engine", "delivery": "queue", "held": false }),
-        json!({ "id": "msg_q2", "words": "The design review is at 3: the error copy should match the new tone guide.", "files": ["tone-guide.pdf"], "keyword": null, "from": "Mira", "on": "box", "delivery": "queue", "held": false }),
+        json!({ "id": "msg_q1", "words": "Then do the same for the password field: keep it, and say what's wrong with it", "files": [], "from": null, "on": "engine", "delivery": "queue", "held": false }),
+        json!({ "id": "msg_q2", "words": "The design review is at 3: the error copy should match the new tone guide.", "files": ["tone-guide.pdf"], "from": "Mira", "on": "box", "delivery": "queue", "held": false }),
     ]
 }
 
@@ -2316,7 +2322,7 @@ pub fn cms_question() -> Value {
 fn signup(now: f64) -> Vec<Value> {
     let t = now - 30.0 * MINUTE;
     vec![
-        user("msg_s1", t, "Users say the sign-up form gets completely wiped if the email is already taken. Can you look?", None),
+        user("msg_s1", t, "Users say the sign-up form gets completely wiped if the email is already taken. Can you look?"),
         json!({ "type": "assistant", "id": "msg_s2", "time": { "created": t + 1000.0, "completed": t + 25_000.0 }, "agent": "build", "model": { "providerID": "anthropic", "id": "claude-opus-5-5" }, "finish": "stop", "content": [
             { "type": "reasoning", "text": "The form likely resets its state on any error from the server, not only on success.", "time": { "created": t + 1000.0, "completed": t + 3000.0 } },
             tool("call_1", "read", "completed", json!({ "filePath": "/Users/sam/Projects/website/src/components/SignupForm.tsx" })),
@@ -2334,7 +2340,7 @@ fn signup(now: f64) -> Vec<Value> {
         // A wake-up of its own, as its box marks it on the page.
         json!({ "type": "user", "id": "msg_s3c", "time": { "created": t + 100_000.0 }, "text": "[Wake-up] Check the preview deploy: open its URL, sign up with a taken email, and say whether the form keeps what was typed.\n\nIf it's still building, schedule another wake-up in 10 minutes.", "metadata": { "kuvo": {
             "wake": { "summary": "Check the preview deploy", "note": "Check the preview deploy: open its URL, sign up with a taken email, and say whether the form keeps what was typed.\n\nIf it's still building, schedule another wake-up in 10 minutes." } } } }),
-        user("msg_s4", t + 120_000.0, "Keep what they typed, and say which field is wrong", None),
+        user("msg_s4", t + 120_000.0, "Keep what they typed, and say which field is wrong"),
         json!({ "type": "assistant", "id": "msg_s5", "time": { "created": t + 121_000.0 }, "agent": "build", "model": { "providerID": "anthropic", "id": "claude-opus-5-5" }, "content": [
             // Kuvo Code's own tool, by the title its box gives it.
             json!({ "type": "tool", "id": "call_k1", "name": "kuvo-browser_read_conversation", "title": "Read Check the other forms’s conversation", "doing": "Reading Check the other forms’s conversation", "state": { "status": "completed", "input": { "of": "Check the other forms" } } }),
@@ -2353,7 +2359,7 @@ fn signup(now: f64) -> Vec<Value> {
 fn limits(now: f64) -> Vec<Value> {
     let t = now - 40.0 * MINUTE;
     vec![
-        user("msg_l1", t, "Add rate limits per API key: 100 requests a minute, with a header saying what's left.", None),
+        user("msg_l1", t, "Add rate limits per API key: 100 requests a minute, with a header saying what's left."),
         json!({ "type": "assistant", "id": "msg_l2", "time": { "created": t + 1000.0, "completed": t + 40_000.0 }, "agent": "build", "finish": "stop", "content": [
             tool("call_l1", "read", "completed", json!({ "filePath": "api/src/middleware/auth.ts" })),
             tool("call_l2", "glob", "completed", json!({ "pattern": "api/src/**/*.ts" })),
@@ -2366,7 +2372,7 @@ fn limits(now: f64) -> Vec<Value> {
 fn recipes(now: f64) -> Vec<Value> {
     let t = now - 5.0 * HOUR;
     vec![
-        user("msg_r1", t, "Three dinner ideas for Saturday, vegetarian, under an hour.", None),
+        user("msg_r1", t, "Three dinner ideas for Saturday, vegetarian, under an hour."),
         json!({ "type": "assistant", "id": "msg_r2", "time": { "created": t + 1000.0, "completed": t + 9000.0 }, "agent": "build", "finish": "stop", "content": [
             { "type": "text", "text": "- **Mushroom risotto** with lemon and thyme (45 min)\n- **Chickpea and spinach curry** with rice (35 min)\n- **Sheet-pan gnocchi** with peppers and feta (30 min)" }
         ] }),
@@ -2382,7 +2388,7 @@ fn long_history(now: f64) -> Vec<Value> {
     for turn in 0..70 {
         let t = start + turn as f64 * 10.0 * MINUTE;
         let what = audits[turn % audits.len()];
-        messages.push(user(&format!("msg_h{turn:03}a"), t, &format!("Look at {what} next (pass {}).", turn / audits.len() + 1), None));
+        messages.push(user(&format!("msg_h{turn:03}a"), t, &format!("Look at {what} next (pass {}).", turn / audits.len() + 1)));
         messages.push(json!({ "type": "assistant", "id": format!("msg_h{turn:03}b"), "time": { "created": t + 1000.0, "completed": t + 20_000.0 }, "agent": "build", "finish": "stop", "content": [
             { "type": "text", "text": format!("Checked {what}. The score went from {} to {}.", 60 + turn / 3, 61 + turn / 3) }
         ] }));
@@ -2391,11 +2397,8 @@ fn long_history(now: f64) -> Vec<Value> {
     messages
 }
 
-fn user(id: &str, at: f64, words: &str, keyword: Option<&str>) -> Value {
-    let mut parts = json!({ "words": words });
-    if let Some(keyword) = keyword {
-        parts["keyword"] = json!(keyword);
-    }
+fn user(id: &str, at: f64, words: &str) -> Value {
+    let parts = json!({ "words": words });
     json!({ "type": "user", "id": id, "time": { "created": at }, "text": words, "metadata": { "kuvo": { "parts": parts } } })
 }
 
@@ -2542,13 +2545,12 @@ impl State {
         }
     }
 
-    /// `session`'s queue, as a box says it: what waits (the keyword each went with, and the draft
-    /// Edit puts back, are the stand-in's own), why, and what it says of those that haven't left.
+    /// `session`'s queue, as a box says it: what waits (the draft Edit puts back is the stand-in's
+    /// own), why, and what it says of those that haven't left.
     fn queue_said(&self, session: &str) -> Value {
         let items: Vec<Value> = self.queues.get(session).into_iter().flatten().map(|item| {
             let mut item = item.clone();
             if let Some(item) = item.as_object_mut() {
-                item.remove("keyword");
                 item.remove("draft");
             }
             item
@@ -2571,11 +2573,15 @@ impl State {
 
     fn wake_schedule(&self, session: &str) -> Value {
         let mut schedule = self.wakes.get(session).cloned().unwrap_or_else(|| json!({ "wakes": [], "watches": [], "paused": false }));
-        // (Each with the note the agent left, where a test gives only its summary.)
+        // (Each with the note the agent left, and a watch with what it checks, where a test gives
+        // only its summary.)
         for kind in ["wakes", "watches"] {
             for entry in schedule[kind].as_array_mut().into_iter().flatten() {
                 if !entry["note"].is_string() {
                     entry["note"] = entry["summary"].as_str().map_or(json!(""), |summary| json!(summary));
+                }
+                if kind == "watches" && !entry["check"].is_string() {
+                    entry["check"] = json!("gh run list --limit 1");
                 }
             }
         }
@@ -3045,26 +3051,24 @@ impl StandIn {
                 return answer(status, value);
             }
         }
-        let State { git, files, .. } = &mut *state;
-        if let Some(git) = git.as_mut() {
-            if (method, route) == ("GET", "kuvo/file/text") {
-                use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-                let file = query(path, "path64").and_then(|path| URL_SAFE_NO_PAD.decode(path).ok()).and_then(|bytes| String::from_utf8(bytes).ok()).unwrap_or_else(|| {
-                    let uri = query(path, "uri").map(decoded).unwrap_or_default();
-                    percent_decode(uri.trim_start_matches("file://"))
-                });
-                let said = files.get(&file).map(|bytes| {
-                    match std::str::from_utf8(bytes) {
-                        Ok(text) if !bytes.contains(&0) => json!({ "text": true, "encoding": "utf-8", "content": text }),
-                        _ => json!({ "text": false }),
-                    }
-                }).or_else(|| git.text(&file));
-                return match said {
-                    Some(said) if said["content"].as_str().is_some_and(|text| query(path, "max").and_then(|max| max.parse::<usize>().ok()).is_some_and(|max| text.len() > max)) => answer(413, json!({ "message": "File is too big." })),
-                    Some(said) => answer(200, said),
-                    None => answer(404, json!({ "message": "That file isn’t there anymore." })),
-                };
-            }
+        // A file's text: one it's given, else its project's (where it keeps one), as a box reads it.
+        if (method, route) == ("GET", "kuvo/file/text") {
+            use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+            let file = query(path, "path64").and_then(|path| URL_SAFE_NO_PAD.decode(path).ok()).and_then(|bytes| String::from_utf8(bytes).ok()).unwrap_or_else(|| {
+                percent_decode(query(path, "uri").map(decoded).unwrap_or_default().trim_start_matches("file://"))
+            });
+            let said = state.files.get(&file).map(|bytes| match std::str::from_utf8(bytes) {
+                Ok(text) if !bytes.contains(&0) => json!({ "text": true, "encoding": "utf-8", "content": text }),
+                _ => json!({ "text": false }),
+            }).or_else(|| state.git.as_ref().and_then(|git| git.text(&file)));
+            let max = query(path, "max").and_then(|max| max.parse::<usize>().ok());
+            return match said {
+                Some(said) if said["content"].as_str().is_some_and(|text| max.is_some_and(|max| text.len() > max)) => answer(413, json!({ "message": "File is too big." })),
+                Some(said) => answer(200, said),
+                None => answer(404, json!({ "message": "That file isn’t there anymore.", "reason": "fileNotFound" })),
+            };
+        }
+        if let Some(git) = state.git.as_mut() {
             let body = request.body.clone().unwrap_or(Value::Null);
             if let Some((status, value, changed)) = git.answer(method, route, |name| query(path, name).map(decoded), &body) {
                 if let Some(root) = changed {
@@ -3072,6 +3076,12 @@ impl StandIn {
                 }
                 return answer(status, value);
             }
+        }
+        // A folder no fixture has, refused as a box refuses one that isn't there: by its full path.
+        if (method, route) == ("GET", "kuvo/folders") {
+            let asked = query(path, "path").map(decoded).unwrap_or_default();
+            let folder = match asked.strip_prefix('~') { Some(rest) => format!("{HOME}{rest}"), None => asked };
+            return answer(404, json!({ "message": format!("There's no folder {} here.", folder.trim_end_matches('/')), "reason": "No such folder" }));
         }
         // (The setup's Outputs: here, the one computer's; `kuvo/artifacts` is a box's own.)
         if method == "GET" && matches!(route, "kuvo/setup/outputs" | "kuvo/artifacts") {
@@ -3485,7 +3495,8 @@ impl StandIn {
             ("POST", ["kuvo", "update"]) if body["now"] == json!(true) => match state.areas.here_update.as_mut() {
                 Some(update) => {
                     update.state = "updating";
-                    answer(202, json!({ "updating": "checking" }))
+                    // (Where it's got to, with the release it's taking, as the box says it.)
+                    answer(202, json!({ "setUp": true, "version": areas::HERE_KUVO, "engine": "2.3.0", "latest": areas::HERE_WAITING, "last": null, "updating": "checking", "blocked": null }))
                 }
                 None => answer(409, json!({ "message": "It has the newest Kuvo already." })),
             },
@@ -3616,7 +3627,9 @@ impl StandIn {
                             Some("google") => Some("google"),
                             _ => None,
                         };
-                        let mut row = json!({ "model": model, "name": model_name(model), "runs": true });
+                        let mut row = json!({ "model": model, "runs": true });
+                        // (A model it can't name goes without one.)
+                        if let Some(name) = model_name(model) { row["name"] = json!(name); }
                         if let Some(provider) = provider { row["provider"] = json!(provider); }
                         told.insert(session.into(), row);
                     }
@@ -3995,7 +4008,7 @@ impl StandIn {
                 if goes_now {
                     let gone = queue.remove(at);
                     let now = now_ms();
-                    let message = user(gone["id"].as_str().unwrap_or_default(), now, gone["words"].as_str().unwrap_or_default(), gone["keyword"].as_str());
+                    let message = user(gone["id"].as_str().unwrap_or_default(), now, gone["words"].as_str().unwrap_or_default());
                     state.messages.entry(session.clone()).or_default().push(message);
                 } else {
                     queue[at]["delivery"] = json!("steer");
@@ -4050,6 +4063,7 @@ impl StandIn {
                 answer(200, json!({ "paused": false, "held": [], "removed": { "id": item, "text": words, "words": words, "draft": removed.get("draft").cloned().unwrap_or(words), "files": files, "attached": files, "delivery": removed["delivery"] } }))
             }
             ("GET", ["kuvo", "sessions", session, "asks"]) if state.sessions.contains_key(*session) => answer(200, json!({ "asks": state.asks.get(*session).cloned().unwrap_or_default() })),
+            ("GET", ["kuvo", "sessions", _, "asks"]) => answer(404, json!({ "message": "There's no such conversation here." })),
             ("POST", ["kuvo", "sessions", session, "asks", ask]) => {
                 let Some(asks) = state.asks.get_mut(*session) else { return answer(404, json!({ "message": "There's no such conversation here." })) };
                 let Some(at) = asks.iter().position(|each| each["id"] == json!(ask)) else { return answer(404, json!({ "message": "It isn't waiting any more." })) };
@@ -4088,7 +4102,7 @@ impl StandIn {
                     if let Some(sent) = body["files"].as_array().filter(|sent| !sent.is_empty()) {
                         state.queued_files.insert(id.clone(), sent.clone());
                     }
-                    state.queues.entry(session.clone()).or_default().push(json!({ "id": id, "words": words, "files": files, "keyword": body["keyword"], "from": null, "on": on, "delivery": delivery, "held": false }));
+                    state.queues.entry(session.clone()).or_default().push(json!({ "id": id, "words": words, "files": files, "from": null, "on": on, "delivery": delivery, "held": false }));
                     state.told(&session, Followed::Queue);
                     return answer(200, if on == "box" { json!({ "waits": true }) } else { json!({}) });
                 }
@@ -4097,8 +4111,7 @@ impl StandIn {
                     // A command's message is the prompt it sent, with no parts kept.
                     Some(command) => json!({ "type": "user", "id": id, "time": { "created": now }, "text": format!("Run the project's {command} command. {words}").trim().to_owned() }),
                     None => {
-                        let keyword = body["keyword"].as_str();
-                        let mut message = user(&id, now, &words, keyword);
+                        let mut message = user(&id, now, &words);
                         // The files it brought, as the box keeps them with its parts.
                         let paths: Vec<String> = body["files"].as_array().into_iter().flatten().filter_map(|file| file["uri"].as_str()).filter(|uri| uri.starts_with("file://")).map(|uri| decoded(uri.trim_start_matches("file://"))).collect();
                         // Those that came with their bytes, kept with it (the box keeps them on its disk).
@@ -4288,6 +4301,7 @@ impl StandIn {
                 let next = (skip + page.len() < all.len()).then(|| (skip + page.len()).to_string());
                 answer(200, json!({ "data": page, "cursor": { "next": next } }))
             }
+            // (A route it doesn't have, refused as a box refuses one: bare.)
             _ => answer(404, json!({})),
         }
     }

@@ -217,7 +217,6 @@ enum What {
     Rename,
     Connect,
     Remove,
-    AllowDevices,
     SetUp,
     Uninstall,
     Update,
@@ -252,7 +251,6 @@ impl What {
             What::Rename => "action-rename",
             What::Connect => "action-reconnect",
             What::Remove => "action-remove",
-            What::AllowDevices => "action-allow-devices",
             What::SetUp => "action-setup",
             What::Uninstall => "action-uninstall",
             What::Update => "action-update",
@@ -1134,11 +1132,6 @@ impl ComputersView {
             items.push(Item::Group("Plan".into()));
             items.push(plan);
         }
-        // Its app was removed from your devices, and its box may add none until you allow it: said
-        // in the main computer's words.
-        if let Some(vouching) = computer.vouching.as_ref().filter(|vouching| vouching.blocked) {
-            items.push(Item::Notice { key: "notice-vouching".into(), tone: Tone::Attention, title: format!("Kuvo Code’s app on {name} isn’t one of your devices"), words: vouching.words.clone(), action: None });
-        }
         // Its settings, kept on it (not yet where it's a sandbox still being made), and Details.
         let key = if computer.here { String::new() } else { computer.key.clone() };
         items.push(Item::Top);
@@ -1276,7 +1269,6 @@ impl ComputersView {
                 "connect" => (What::Connect, label, act(What::Connect)),
                 "remove" if action.removal.is_none() && action.why.is_none() => continue,
                 "remove" => (What::Remove, format!("{}…", action.label), opened(What::Remove)),
-                "allow-devices" => (What::AllowDevices, label, act(What::AllowDevices)),
                 "setup" => (What::SetUp, label, act(What::SetUp)),
                 "uninstall" => (What::Uninstall, label, act(What::Uninstall)),
                 _ => continue,
@@ -1346,7 +1338,6 @@ impl ComputersView {
                 }))
             }
             What::Connect => ("Connecting…", Box::new(move |client| client.connect_computer(&act.key))),
-            What::AllowDevices => ("Allowing…", Box::new(move |client| client.allow_devices(&act.key))),
             What::SetUp => ("Starting…", Box::new(move |client| client.setup_computer(&act.key).map(|_| ()))),
             What::Uninstall => ("Starting…", Box::new(move |client| client.uninstall_computer(&act.key).map(|_| ()))),
             What::Update => ("Updating…", Box::new(move |client| client.update_computer(&act.key).map(|_| ()))),

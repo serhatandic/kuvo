@@ -88,53 +88,16 @@ fn says(said: &str, words: &str) -> bool {
     said.char_indices().any(|(at, _)| from_here(&said[at..], words))
 }
 
-/// Drift known when the check came in (#5197): each a route, the words of what's wrong (from
+/// Drift the stand-in can't be rid of (#5197): each a route, the words of what's wrong (from
 /// `body`; a `*` is any one key of a map), and why it's left. Only ever shorter: fix one and take
 /// it out. One hides the rest of its answer: whatever comes after it, and for a field the box
 /// doesn't send, everything else in the object it's in.
 const KNOWN: &[(&str, &str, &str)] = &[
-    ("GET kuvo/computers", "body.computers[].vouching is an unexpected field", "no box says it: the app's vouching notice is left over"),
-    ("POST kuvo/computers/key_devbox/allow-devices", "POST kuvo/computers/key_devbox/allow-devices has no exported shape", "no box has this route: the app's Allow Devices action is left over"),
-    ("GET kuvo/accounts/catalog", "body.agents[].actions[].id matches none of its alternatives (body does not match String(\"signIn\")", "stand-in: an account's action the catalog doesn't name, among Accounts' rows"),
-    ("GET kuvo/agents/api/event", "body.reason is an unexpected field", "stand-in: the coding agents away, as the old box said it"),
-    ("GET kuvo/agents/api/session/:id/message", "body.reason is an unexpected field", "stand-in: the coding agents away, as the old box said it"),
-    ("GET kuvo/bots", "body.bots[].look.color is missing", "stand-in: a bot's look without its color"),
-    ("GET kuvo/bots", "body.bots[].now.asking is missing", "stand-in: a bot's state without all its counts"),
-    ("GET kuvo/bots", "body.bots[].now.since is missing", "stand-in: a bot's state without since"),
-    ("GET kuvo/bots", "body.elsewhere[].now.since is missing", "stand-in: a bot's state without since"),
-    ("GET kuvo/bots/events", "body.elsewhere[].now.since is missing", "stand-in: a bot's state without since"),
-    ("GET kuvo/computers", "body.computers[].title is missing", "stand-in: a computer row without its title"),
-    ("GET kuvo/computers", "body.joining[].reachTitles is missing", "stand-in: a joining row without its reach titles"),
-    ("GET kuvo/file/text", "body.message is missing", "stand-in: a route it doesn't answer, as a bare 404"),
-    ("GET kuvo/folders", "body.message is missing", "stand-in: a route it doesn't answer, as a bare 404"),
-    ("GET kuvo/groups", "body.groups[].members[].look.color is missing", "stand-in: a bot's look without its color"),
-    ("GET kuvo/groups/joinable", "body.bots[].look.color is missing", "stand-in: a bot's look without its color"),
-    ("GET kuvo/sessions/:id/asks", "body.message is missing", "stand-in: a route it doesn't answer, as a bare 404"),
-    ("GET kuvo/sessions/models", "body.sessions.*.name does not match String", "stand-in: a model without a name, as null"),
-    ("GET kuvo/setup/outputs", "body.artifacts[].kind matches none of its alternatives (body does not match String(\"memory\")", "stand-in: an output kind the box doesn't say"),
-    ("GET kuvo/setup/runs-on/events", "body.computers[].offered.known is missing", "stand-in: an offered computer without known"),
-    ("GET kuvo/setup/sessions/list/events", "body.projects.*.asking is missing", "stand-in: another computer's project without asking"),
-    ("GET kuvo/setup/sessions/list/events", "body.projects.*.on.lastSeen does not match Number", "stand-in: lastSeen as null"),
-    ("GET kuvo/setup/sessions/list/events", "body.sessions.*.on.lastSeen does not match Number", "stand-in: lastSeen as null"),
-    ("GET kuvo/wakes/:session", "body.watches[].check is missing", "stand-in: a watch without its check"),
-    ("GET kuvo/work-queue", "body.items[].doneAt does not match Number", "stand-in: doneAt as null"),
-    ("GET kuvo/work-queue", "body.items[].lastNote.mentions is an unexpected field", "stand-in: its own note fields, left in the row"),
-    ("GET kuvo/work-queue", "body.items[].relations is an unexpected field", "stand-in: its own links, left in the row (the box says itemRelations)"),
-    ("GET kuvo/work-queue/items/:item", "body.item.bodyMentions[].item is missing", "stand-in: a mention without its item"),
-    ("GET kuvo/work-queue/items/:item", "body.item.files[].size is missing", "stand-in: a file without its size"),
-    ("GET kuvo/work-queue/items/:item", "body.item.lastNote.mentions is an unexpected field", "stand-in: its own note fields, left in the row"),
-    ("GET kuvo/work-queue/items/:item", "body.item.relations is an unexpected field", "stand-in: its own links, left in the row (the box says itemRelations)"),
-    ("GET kuvo/work-queue/preferences", "body.useWorkQueue is missing", "stand-in: a box from before it kept useWorkQueue"),
-    ("GET kuvo/work/background/:session", "body.subagents[].model is an unexpected field", "stand-in: a subagent row with its model"),
-    ("GET kuvo/work/subagents/:session", "body.done[].effort is an unexpected field", "stand-in: a finished subagent with its effort"),
-    ("PATCH kuvo/bots/:id", "body.bot matches none of its alternatives (body.deletes is missing", "stand-in: a bot without what deleting it takes"),
-    ("PATCH kuvo/work-queue/items/:item", "body matches none of its alternatives (body.item.relations is an unexpected field", "stand-in: its own links, left in the row (the box says itemRelations)"),
-    ("PATCH kuvo/work-queue/preferences", "body.useWorkQueue is missing", "stand-in: a box from before it kept useWorkQueue"),
-    ("POST kuvo/bots", "body.bot.deletes is missing", "stand-in: a bot without what deleting it takes"),
-    ("POST kuvo/computers/add/:id/answer", "body.try.destination is missing", "stand-in: an add's try without its destination"),
-    ("POST kuvo/groups", "body.group matches none of its alternatives (body.members[].look.color is missing", "stand-in: a bot's look without its color"),
-    ("POST kuvo/marketplace/agents/:id/add", "body.bot.deletes is missing", "stand-in: a bot without what deleting it takes"),
-    ("POST kuvo/update", "body.blocked is missing", "stand-in: Update Now answered with only where it's got to"),
+    // The coding agents restarting or down (`reason`, `action`), as a released box from before Rust
+    // refuses a route that needs them (PROTOCOL.md, "The coding agents' state") and the app still
+    // reads from one. The Rust box never says it, so these two routes' contract has only `message`.
+    ("GET kuvo/agents/api/event", "body.reason is an unexpected field", "a pre-Rust box's coding agents restarting or down, which the app still reads"),
+    ("GET kuvo/agents/api/session/:id/message", "body.reason is an unexpected field", "a pre-Rust box's coding agents restarting or down, which the app still reads"),
 ];
 
 /// A followed route's reader, handing on each line or event (or a refusal's whole body) as it's
