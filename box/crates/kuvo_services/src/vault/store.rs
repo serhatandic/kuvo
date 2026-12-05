@@ -146,6 +146,15 @@ pub struct State {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub paused_items: BTreeMap<String, String>,
     pub store: &'static str,
+    /// Where the vault's key is (or a new vault's would be): `keychain` (a Mac
+    /// with Kuvo Helper), `safe-store` or `file`.
+    pub key_kept: &'static str,
+    /// The account that alone can read the key file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_account: Option<String>,
+    /// Why a locked vault couldn't be opened, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locked_why: Option<String>,
     pub kept_days: u32,
     pub agents: bool,
     pub ssh_agent: bool,
@@ -174,6 +183,41 @@ impl Vault {
     /// Explicit stand-in for integration tests with disposable homes.
     pub fn open_fixture(home: &Path) -> Self {
         Self { home: home.to_owned(), signed: Signed::new(home), backend: Backend::Encrypted(Encrypted::fixture(home)), fence: None }
+    }
+
+    /// A vault whose key is kept the given way, for tests.
+    #[cfg(test)]
+    pub(super) fn open_with_key(home: &Path, key: impl FnOnce(&Path) -> super::system_key::Store) -> Self {
+        let folder = home.join("box/vault");
+        let store = key(&folder);
+        Self { home: home.to_owned(), signed: Signed::new(home), backend: Backend::Encrypted(Encrypted::with_store(folder, store)), fence: None }
+    }
+
+    /// The refusal for a locked vault, with its reason when known.
+    pub fn locked_error(&self) -> Error {
+        match &self.backend {
+            Backend::Encrypted(store) => store.locked_error(),
+            Backend::Keychain(_) => Error::refused(423, super::LOCKED),
+        }
+    }
+
+    /// The plain reason a locked vault couldn't be opened.
+    pub fn locked_why(&self) -> Option<&str> {
+        match &self.backend {
+            Backend::Encrypted(store) => store.locked_why(),
+            Backend::Keychain(_) => None,
+        }
+    }
+
+    pub(super) fn key_kept(&self) -> (&'static str, Option<String>) {
+        match &self.backend {
+            Backend::Keychain(_) => ("keychain", None),
+            Backend::Encrypted(store) => match store.kept() {
+                super::system_key::Kept::File => ("file", kuvo_os::platform::Account::current()
+                    .ok().map(|account| account.name.to_string_lossy().into_owned())),
+                kept => (kept.as_str(), None),
+            },
+        }
     }
 
     pub fn on_host(&self) -> bool {
@@ -295,7 +339,7 @@ impl Vault {
         self.file_key().ok_or_else(|| if self.on_host() {
             Error::refused(503, "Kuvo Code on this Mac didn't give its vault its key. Quit Kuvo Code and open it again.")
         } else {
-            Error::refused(423, super::LOCKED)
+            self.locked_error()
         })
     }
 
@@ -326,7 +370,7 @@ impl Vault {
         let raw = files::read(&self.home.join(TRANSACTION))
             .map_err(|error| Error::disk("Couldn't read the vault transaction.", error))?;
         let Some(raw) = raw else { return Ok(None) };
-        let key = self.file_key().ok_or_else(|| Error::refused(423, super::LOCKED))?;
+        let key = self.file_key().ok_or_else(|| self.locked_error())?;
         let plain = std::str::from_utf8(&raw).ok()
             .and_then(|encoded| crypto::open(&key, encoded, TRANSACTION_AAD))
             .ok_or_else(|| Error::refused(409, "The kept vault transaction can't be verified."))?;
@@ -674,6 +718,7 @@ impl Vault {
         #[cfg(not(unix))]
         let ssh_agent = false;
         let ssh_agent_reason = (!ssh_agent).then_some(if cfg!(unix) { "Kuvo's run folder is too long for an SSH socket." } else { "SSH-agent use is not available on native Windows yet." });
+        let (key_kept, key_account) = self.key_kept();
         Ok(State {
             made: self.made(),
             locked: self.locked(),
@@ -685,6 +730,9 @@ impl Vault {
             } else {
                 "encrypted"
             },
+            key_kept,
+            key_account,
+            locked_why: self.locked_why().map(str::to_owned),
             kept_days: 365,
             agents,
             ssh_agent,

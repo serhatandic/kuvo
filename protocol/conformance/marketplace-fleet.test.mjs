@@ -2,6 +2,7 @@
 // The relay and engine are stand-ins; no provider credentials or external services.
 import assert from "node:assert/strict";
 import test from "node:test";
+import fs from "node:fs";
 import path from "node:path";
 import { boxBinary, until, write, readJSON } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
@@ -10,7 +11,12 @@ test("an integration reaches every computer, away computers are offered again, a
   skip: boxBinary().typescript, timeout: 150000,
 }, async t => {
   const { computer, leases } = await bench(t, { presenceEvents: true });
-  const a = await computer("Studio"), b = await computer("Desk"), c = await computer("Lab");
+  // Desk's box can't reach a safe store, as on Linux or a Mac without Kuvo Helper (#5573).
+  // (Windows always has DPAPI: there the stand-in for it is used.)
+  const keyFile = process.platform !== "win32";
+  const a = await computer("Studio");
+  const b = await computer("Desk", undefined, () => (keyFile ? { KUVO_TEST_VAULT_STORE: "missing" } : {}));
+  const c = await computer("Lab");
   const app = { "x-kuvo-from": "app" };
   // The fixture homes must have settings owned by the resident, just as real installed boxes do.
   write(path.join(a.home, "box/opencode.json"), "{}");
@@ -80,6 +86,12 @@ test("an integration reaches every computer, away computers are offered again, a
   const connected = await desk.call("POST", tokenApp + "/connect", { computer: deskKey, token: "test-fixture-token" }, app);
   assert.equal(connected.status, 200, connected.text);
   assert.equal(connected.json.connection, "ready");
+  // Its vault was made for the sign-in, its key in a file only this account can read.
+  if (keyFile) {
+    const file = path.join(b.home, "box/vault/unlock.key");
+    assert.equal(fs.statSync(file).size, 32);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  }
   await until(async () => {
     const r = await primary("GET", tokenApp + "/connections", undefined, app);
     return row("Desk")(r)?.state === "connected" &&
