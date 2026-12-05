@@ -37,7 +37,10 @@ const deps: Deps = {
 const service = createService(deps);
 const server = createHttpServer(service, { trustProxy: config.trustProxy });
 server.listen(config.port, config.host, () => {
-  console.log(`Kuvo Account on ${config.host}:${config.port}: Creem ${config.creem.mode}, mail by ${config.mailer}`);
+  const rentals = config.boat ? `rentals on (${config.boat.live ? "boat" : "loopback stand-in"})` : "rentals off";
+  console.log(`Kuvo Account on ${config.host}:${config.port}: Creem ${config.creem.mode}, mail by ${config.mailer}, ${rentals}`);
+  // One line, without values: a stray or half-set BOAT_* turns rentals off, never the service.
+  if (config.boatProblem) console.error(config.boatProblem);
 });
 
 // The minute job; a round that runs long is never overlapped by the next.

@@ -1,0 +1,38 @@
+#!/bin/sh
+# Runs as the user Kuvo runs as: `run install` (install from the template's release if this
+# computer has none yet, then join with the claim) or `run keep` (the keeper, in the foreground).
+# The rental's settings come from the file `prepare` keeps, read line by line, never evaluated.
+set -eu
+K="$HOME/.kuvo-code"
+media=/opt/kuvo-rental/media
+while IFS='=' read -r name value; do
+	case "$name" in
+	KUVO_RENTAL_ID | KUVO_RENTAL_CLAIM | KUVO_RENTAL_BROKER) ;;
+	*) continue ;;
+	esac
+	case "$value" in
+	'' | *[!A-Za-z0-9_:/.-]*)
+		echo "The rental setting $name isn't valid." >&2
+		exit 1
+		;;
+	esac
+	export "$name=$value"
+done </var/lib/kuvo-rental/rental.env
+case "${1-}" in
+install)
+	if [ ! -e "$K/folder-version.json" ]; then
+		env -u KUVO_HOME -u KUVO_RENTAL_ID -u KUVO_RENTAL_CLAIM -u KUVO_RENTAL_BROKER -u KUVO_RENTAL_CGROUP_CONFINED \
+			"$media/kuvo-install-bin" install-linux hold "$media" .kuvo-code
+	fi
+	exec "$K/bin/kuvo-box" install --rental-join
+	;;
+keep)
+	# The one-time claim is spent by now: nothing past the join needs it.
+	unset KUVO_RENTAL_CLAIM
+	exec sh "$K/bin/kuvo-start" keep
+	;;
+*)
+	echo "usage: run install|keep" >&2
+	exit 2
+	;;
+esac

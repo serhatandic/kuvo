@@ -58,6 +58,8 @@ export interface Config {
   /** Optional, write-only client on our private OpenPanel network. */
   openPanel: OpenPanelConfig | null;
   boat: BoatConfig | null;
+  /** Why rentals are off although some BOAT_* setting is set: logged once at start. */
+  boatProblem: string | null;
 }
 
 export class ConfigError extends Error {}
@@ -173,26 +175,7 @@ export function parseConfig(env: Env): Config {
     }
   }
 
-  let boat: BoatConfig | null = null;
-  if (env.BOAT_API_KEY || env.BOAT_API_BASE || env.BOAT_TEMPLATE || env.BOAT_NETWORK_ALLOW || env.BOAT_BROKER_SECRET || env.BOAT_BROKER_URL || env.BOAT_RELAY_WAKE_SECRET || env.BOAT_EXPORT_HOSTS) {
-    const base = url("BOAT_API_BASE");
-    const apiKey = required("BOAT_API_KEY");
-    const template = required("BOAT_TEMPLATE");
-    const brokerUrl = url("BOAT_BROKER_URL");
-    const brokerSecret = secret("BOAT_BROKER_SECRET");
-    const relayWakeSecret = secret("BOAT_RELAY_WAKE_SECRET");
-    if (new Set([signinSecret, adminKey, brokerSecret, relayWakeSecret]).size !== 4) problems.push("Boat broker and relay wake secrets must be distinct from account secrets");
-    if (brokerUrl && publicBaseUrl && brokerUrl.hostname === publicBaseUrl.hostname) problems.push("BOAT_BROKER_URL must use a separate guest-only host");
-    const allow = required("BOAT_NETWORK_ALLOW").split(",").map(s => s.trim()).filter(Boolean);
-    if (!allow.length) problems.push("BOAT_NETWORK_ALLOW must contain host-enforced allowlist entries");
-    const clean = (u: URL | null): u is URL => u !== null && !u.username && !u.password && !u.search && !u.hash &&
-      (u.protocol === "https:" || (u.protocol === "http:" && ["127.0.0.1", "localhost"].includes(u.hostname)));
-    // Provider activation remains loopback-only until real peer enrollment, stop fencing and custody land.
-    if (base && !["127.0.0.1", "localhost"].includes(base.hostname)) problems.push("Boat lifecycle development broker accepts only a loopback provider stand-in");
-    const exportHosts = (env.BOAT_EXPORT_HOSTS ?? base?.hostname ?? "").split(",").map(value => value.trim()).filter(Boolean);
-    if (clean(base) && clean(brokerUrl) && allow.length && allow.includes(brokerUrl.hostname) && exportHosts.length) boat = { base, apiKey, template, allow, brokerUrl, brokerSecret, relayWakeSecret, exportHosts };
-    else problems.push("BOAT_API_BASE and BOAT_BROKER_URL must be clean HTTPS or loopback HTTP URLs; the network allowlist must include the broker host");
-  }
+  const { boat, problem: boatProblem } = parseBoat(env, { signinSecret, adminKey, publicBaseUrl });
   const port = whole("PORT", 8791);
   if (problems.length > 0 || !publicBaseUrl || !successUrl || !websiteUrl) throw new ConfigError(problems.join("; "));
   return {
@@ -220,7 +203,86 @@ export function parseConfig(env: Env): Config {
     thresholds,
     openPanel,
     boat,
+    boatProblem,
   };
+}
+
+/** Every setting the rental broker reads. Any of them set turns the broker on, if they all check out. */
+export const BOAT_SETTINGS = ["BOAT_LIVE", "BOAT_API_BASE", "BOAT_API_KEY", "BOAT_TEMPLATE", "BOAT_NETWORK_ALLOW",
+  "BOAT_BROKER_URL", "BOAT_BROKER_SECRET", "BOAT_RELAY_WAKE_SECRET", "BOAT_EXPORT_HOSTS"] as const;
+
+const LOOPBACK = new Set(["127.0.0.1", "localhost"]);
+const DOMAIN = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+const TEMPLATE = /^(?:[a-z0-9][a-z0-9-]{0,62}|bsh_[A-Za-z0-9_-]{4,120})$/;
+const RESERVED_TEMPLATES = new Set(["latest", "tree", "pull", "rm", "save", "current", "self", "new"]);
+
+/** Whether a host-enforced allowlist entry (`host` or `*.host`) lets a guest reach `host`. */
+export function allowCovers(entry: string, host: string): boolean {
+  if (!entry.startsWith("*.")) return entry === host;
+  const apex = entry.slice(2);
+  return host === apex || host.endsWith(`.${apex}`);
+}
+
+/**
+ * The rental broker's settings. Never fatal: with none set, rentals are off; with any set but not
+ * all valid, rentals are off too and `problem` says why in one line, so a stray variable can't stop
+ * sign-in and billing. A real provider (anything but a loopback stand-in) also needs BOAT_LIVE=1.
+ */
+export function parseBoat(env: Env, account: { signinSecret: string; adminKey: string; publicBaseUrl: URL | null }): { boat: BoatConfig | null; problem: string | null } {
+  if (!BOAT_SETTINGS.some((name) => env[name])) return { boat: null, problem: null };
+  const problems: string[] = [];
+  const live = env.BOAT_LIVE === "1";
+  if (env.BOAT_LIVE && env.BOAT_LIVE !== "1" && env.BOAT_LIVE !== "0") problems.push('BOAT_LIVE must be "1" or "0"');
+  const cleanUrl = (name: string): URL | null => {
+    let value: URL;
+    try { value = new URL(env[name] ?? ""); } catch { problems.push(`${name} must be a URL`); return null; }
+    const loopback = value.protocol === "http:" && LOOPBACK.has(value.hostname);
+    if ((value.protocol !== "https:" && !loopback) || value.username || value.password || value.search || value.hash) {
+      problems.push(`${name} must be an https URL without credentials, query or fragment`);
+      return null;
+    }
+    return value;
+  };
+  const secret = (name: string): string => {
+    const value = env[name] ?? "";
+    if (value.length < MIN_SECRET_LENGTH) problems.push(`${name} must be at least ${MIN_SECRET_LENGTH} characters`);
+    return value;
+  };
+
+  const base = cleanUrl("BOAT_API_BASE");
+  const standIn = base !== null && LOOPBACK.has(base.hostname);
+  if (base && !standIn && !live) problems.push("a real boat API needs BOAT_LIVE=1 (only a loopback stand-in runs without it)");
+  const apiKey = env.BOAT_API_KEY ?? "";
+  if (!/^\S{16,512}$/.test(apiKey)) problems.push("BOAT_API_KEY is missing");
+  else if (!standIn && !/^(boat|box)_/.test(apiKey)) problems.push("BOAT_API_KEY isn't a boat key (boat_…)");
+  const template = env.BOAT_TEMPLATE ?? "";
+  if (!TEMPLATE.test(template) || RESERVED_TEMPLATES.has(template)) problems.push("BOAT_TEMPLATE must be a saved snapshot's name (a-z, 0-9, -)");
+
+  const brokerUrl = cleanUrl("BOAT_BROKER_URL");
+  if (brokerUrl && brokerUrl.pathname !== "/") problems.push("BOAT_BROKER_URL must be an origin, like https://sandbox-broker.kuvo.run");
+  if (brokerUrl && account.publicBaseUrl && brokerUrl.hostname === account.publicBaseUrl.hostname) problems.push("BOAT_BROKER_URL must use a separate guest-only host");
+  const brokerSecret = secret("BOAT_BROKER_SECRET");
+  const relayWakeSecret = secret("BOAT_RELAY_WAKE_SECRET");
+  if (new Set([account.signinSecret, account.adminKey, brokerSecret, relayWakeSecret]).size !== 4) problems.push("BOAT_BROKER_SECRET and BOAT_RELAY_WAKE_SECRET must differ from each other and from the account's secrets");
+
+  // Host-enforced outbound allowlist. Only names: boat opens every port to an IP or CIDR entry,
+  // port 25 included, while a name opens only 80 and 443.
+  const allow = (env.BOAT_NETWORK_ALLOW ?? "").split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean);
+  if (!allow.length) problems.push("BOAT_NETWORK_ALLOW must list the hosts a sandbox may reach");
+  if (allow.length > 100) problems.push("BOAT_NETWORK_ALLOW takes at most 100 entries");
+  for (const entry of allow) {
+    if (!DOMAIN.test(entry)) problems.push(`BOAT_NETWORK_ALLOW: ${entry} must be a host name or *.name (no IPs, ports or paths: they would open every port)`);
+    else if (account.publicBaseUrl && allowCovers(entry, account.publicBaseUrl.hostname)) problems.push(`BOAT_NETWORK_ALLOW: ${entry} would let a sandbox reach the account API`);
+    else if (base && !standIn && allowCovers(entry, base.hostname)) problems.push(`BOAT_NETWORK_ALLOW: ${entry} would let a sandbox reach boat's API`);
+  }
+  if (brokerUrl && !allow.includes(brokerUrl.hostname)) problems.push("BOAT_NETWORK_ALLOW must list the broker's host exactly");
+
+  // Where snapshot downloads may point. Unset: exports are refused until it's set (the stand-in's own host locally).
+  const exportHosts = (env.BOAT_EXPORT_HOSTS ?? (standIn ? base!.hostname : "")).split(",").map((host) => host.trim().toLowerCase()).filter(Boolean);
+  for (const host of exportHosts) if (!DOMAIN.test(host) && !(standIn && LOOPBACK.has(host))) problems.push(`BOAT_EXPORT_HOSTS: ${host} must be a host name`);
+
+  if (problems.length || !base || !brokerUrl) return { boat: null, problem: `Rentals are off: ${problems.join("; ")}` };
+  return { boat: { live: !standIn, base, apiKey, template, allow, brokerUrl, brokerSecret, relayWakeSecret, exportHosts }, problem: null };
 }
 
 /** Creem's product id for `product`. */
