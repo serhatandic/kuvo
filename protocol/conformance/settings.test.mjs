@@ -11,7 +11,7 @@ import { write, openLine, boxBinary, until } from "./adapter.mjs";
 
 import { sessionOf } from "./engine.mjs";
 import { stopFixtureHolders, stopPids } from "./claude.mjs";
-import { opencodePid, installOpenCode as installNativeOpenCode, openCodeEnv } from "./opencode-model.mjs";
+import { opencodePid, installOpenCode as installNativeOpenCode, openCodeEnv, openCodeProgram } from "./opencode-model.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
 
 const row = (page, id) => page.groups.flatMap(g => g.rows).find(r => r.id === id);
@@ -63,6 +63,34 @@ function installOpenCode(box) {
   if (!pinned) return;
   const root = path.dirname(box.env.HOME);
   installNativeOpenCode(root, box.home, pinned);
+  Object.assign(box.env, openCodeEnv(root, box.env));
+}
+/**
+ * A stand-in for the computer's own OpenCode, on its PATH as Kuvo runs it (#5540): it says it's
+ * 2.2.6, answers the box's checks of its commands and of its HTTP surface (run with an in-memory
+ * database) by itself, and once started as the box's server answers with `serve`, the body of a
+ * request handler given `req`, `res` and `at` (the path).
+ */
+function standInOpenCode(box, serve) {
+  const root = path.dirname(box.env.HOME);
+  const program = openCodeProgram(root, box.home);
+  write(program, `#!${process.execPath}
+const http = require("node:http");
+const args = process.argv.slice(2);
+if (args.includes("--version")) { console.log("opencode v2.2.6"); process.exit(0); }
+if (args.includes("--help")) { console.log(args[0] === "serve" ? "serve --hostname --port" : "api GET"); process.exit(0); }
+const port = Number(args[args.indexOf("--port") + 1]);
+const checking = process.env.OPENCODE_DB === ":memory:";
+const schema = { paths: { "/api/experimental/session/import": { post: {} }, "/api/experimental/session/{sessionID}/export": { get: {} } } };
+http.createServer((req, res) => {
+  const at = new URL(req.url, "http://opencode").pathname;
+  if (at === "/openapi.json") return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(schema));
+  if (checking && at === "/api/event") return res.writeHead(200, { "content-type": "text/event-stream" }).write('data: {"type":"server.connected","data":{}}\\n\\n');
+  if (checking) return res.writeHead(200, { "content-type": "application/json" }).end('{"data":[]}');
+${serve}
+}).listen(port, "127.0.0.1");
+`);
+  chmodSync(program, 0o755);
   Object.assign(box.env, openCodeEnv(root, box.env));
 }
 /** The OpenCode processes under `pid`. */
@@ -199,36 +227,25 @@ test("another computer's Permissions and Accounts remain its own; subagents are 
 // last model list came from a signed-in provider, the other's from only OpenCode's free models.
 // Neither has local provider configuration.
 test("Add a Provider lists the same providers on two computers with different kept model lists", {
-  timeout: 120000
+  timeout: 120000,
+  skip: process.platform === "win32" && "The stand-in OpenCode is a script, which Windows doesn't run as a program.",
 }, async t => {
   const { computer } = await bench(t);
-  const pin = JSON.parse(readFileSync(new URL("../../box/resources/shared/engine-pin.json", import.meta.url), "utf8"));
   const openai = { id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] };
   const opencode = { id: "opencode", name: "OpenCode Zen", methods: [{ type: "key" }], connections: [] };
   const go = { id: "opencode-go", name: "OpenCode Go", methods: [{ type: "key" }], connections: [] };
   const live = [openai, opencode, go];
   const boxes = [await computer("Studio"), await computer("Lab")];
   for (const [i, box] of boxes.entries()) {
-    // Forward OpenCode's launched server to this computer's HTTP stand-in.
-    // OpenCode is launched with "serve" in its workspace: Node acting as its executable
-    // runs that script directly, including on Windows.
-    const program = path.join(box.home, "engine", pin.version, process.platform === "win32" ? "opencode.exe" : "opencode");
-    mkdirSync(path.dirname(program), { recursive: true });
-    if (process.platform === "win32") copyFileSync(process.execPath, program);
-    else symlinkSync(process.execPath, program);
-    write(path.join(box.home, "workspace", "serve"), `
-const http = require("node:http");
-const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
-http.createServer((req, res) => {
+    // The computer's OpenCode, started, forwards to this computer's HTTP stand-in.
+    standInOpenCode(box, `
   const upstream = http.request({ hostname: "127.0.0.1", port: ${box.engine.record.port},
     method: req.method, path: req.url, headers: req.headers }, reply => {
     res.writeHead(reply.statusCode, reply.headers); reply.pipe(res);
   });
   upstream.on("error", () => res.writeHead(502).end());
   res.on("close", () => upstream.destroy());
-  req.pipe(upstream);
-}).listen(port, "127.0.0.1");
-`);
+  req.pipe(upstream);`);
     // The model cache is not an integration catalogue: it can have inferred rows, no methods.
     const providers = (i === 0 ? live : [opencode]).map(({ id }) => ({ id }));
     const models = providers.map(({ id }) => ({ providerID: id, id: "example", name: "Example" }));
@@ -2689,21 +2706,13 @@ test("an unreadable approval file refuses a change without replacing it", async 
 test("a provider's missing sign-in page is refused without losing the box", { skip: process.platform === "win32" }, async t => {
   const { computer } = await bench(t);
   const box = await computer("MissingSignInPage");
-  const pin = JSON.parse(readFileSync(new URL("../../box/resources/shared/engine-pin.json", import.meta.url), "utf8"));
-  const program = path.join(box.home, "engine", pin.version, "opencode");
-  write(program, `#!${process.execPath}
-const http = require("node:http");
-const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
-http.createServer((req, res) => {
+  standInOpenCode(box, `
   res.setHeader("content-type", "application/json");
   const url = req.url;
   if (url.includes("/connect/oauth/att_malformed")) res.end(JSON.stringify(["not an OAuth response"]));
   else if (url.includes("/connect/oauth/att_waiting")) res.end(JSON.stringify({data:{status:"pending",url:""}}));
   else if (url.includes("/connect/oauth")) res.end(JSON.stringify({data:{status:"pending",attemptID:"att_missing"}}));
-  else res.end(JSON.stringify({data:[]}));
-}).listen(port,"127.0.0.1");
-`);
-  chmodSync(program, 0o700);
+  else res.end(JSON.stringify({data:[]}));`);
   const ask = box.connect(await box.start().ready());
   try {
     const status = await ask("GET", "kuvo/sign-in/status?integration=github-copilot&attempt=att_missing");
