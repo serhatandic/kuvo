@@ -123,7 +123,7 @@ impl Service {
             .unwrap_or_else(TimeZone::system);
         let days = time_bounds(now, &zone, period)?;
         let mut db = {
-            let _gate = self.gate.lock().expect("insights gate");
+            let _gate = self.hold();
             let mut db = self.open()?;
             self.ensure(&mut db, now)?;
             db
