@@ -29,6 +29,7 @@ use super::{
     numbers::{Grant, Numbers},
     reads::Reads,
     refs::{Reference, References},
+    retries::Retries,
     routes::{blocking, internal, local_work_queue_app, storage_refusal, typed, work_queue_client},
     status::{self, PRIORITIES, STATUSES},
     store::{self, Error, Item, Store, limit, owner_id, plain_name},
@@ -293,6 +294,24 @@ struct Exchange {
     settled_before: Option<Role>,
     /// Next attempt at an interrupted copy commit when its writer is busy.
     recover_after: Option<i64>,
+    /// The rounds that find the queue busy, each logged once per streak (#5580).
+    retries: Rounds,
+}
+
+struct Rounds {
+    exchange: Retries,
+    copies: Retries,
+    moving: Retries,
+}
+
+impl Default for Rounds {
+    fn default() -> Self {
+        Self {
+            exchange: Retries::new("Work Queue exchange"),
+            copies: Retries::new("Work Queue copies"),
+            moving: Retries::new("Work Queue move to the main"),
+        }
+    }
 }
 
 impl Writer {
@@ -420,11 +439,18 @@ impl Writer {
     }
 
     async fn exchange_round(&self, relay: Option<&RelayHandle>, exchange: &mut Exchange) -> Option<i64> {
-        match self.upkeep(relay, exchange).await {
-            Ok(next) => next,
+        let result = self.upkeep(relay, exchange).await;
+        let now = Timestamp::now().as_millisecond();
+        match result {
+            // (Not while an interrupted copy commit still waits for its writer.)
+            Ok(next) if exchange.recover_after.is_some() => next,
+            Ok(next) => {
+                Retries::log(exchange.retries.exchange.succeeded(now));
+                next
+            }
             Err(error) => {
-                eprintln!("Work Queue exchange: {error}");
-                Some(Timestamp::now().as_millisecond().saturating_add(2_000))
+                Retries::log(exchange.retries.exchange.failed(&error, now));
+                Some(now.saturating_add(2_000))
             }
         }
     }
@@ -486,7 +512,7 @@ impl Writer {
                 .filter(|(_, work)| setup.removed_computers.contains(&work.previous))
                 .map(|(key, work)| (work.previous.clone(), key.clone())).collect();
             if exchange.returned_computers != returned {
-                let guard = self.lock().await.map_err(|_| io::Error::other("The Work Queue is busy."))?;
+                let guard = self.round_lock().await?;
                 let store = self.store.clone();
                 let mapping = returned.clone();
                 tokio::task::spawn_blocking(move || {
@@ -538,19 +564,27 @@ impl Writer {
             exchange.settled_before = Some(role);
         }
         match self.copies.round().await {
-            Ok(Some(at)) => earlier(&mut next, at),
-            Ok(None) => {}
+            Ok(at) => {
+                Retries::log(exchange.retries.copies.succeeded(Timestamp::now().as_millisecond()));
+                if let Some(at) = at {
+                    earlier(&mut next, at);
+                }
+            }
             Err(error) => {
-                eprintln!("Work Queue copies: {error}");
+                Retries::log(exchange.retries.copies.failed(&error, Timestamp::now().as_millisecond()));
                 earlier(&mut next, now.saturating_add(5_000));
             }
         }
         if let Some(relay) = relay {
             match self.move_round(relay).await {
-                Ok(Some(at)) => earlier(&mut next, at),
-                Ok(None) => {}
+                Ok(at) => {
+                    Retries::log(exchange.retries.moving.succeeded(Timestamp::now().as_millisecond()));
+                    if let Some(at) = at {
+                        earlier(&mut next, at);
+                    }
+                }
                 Err(error) => {
-                    eprintln!("Work Queue move to the main: {error}");
+                    Retries::log(exchange.retries.moving.failed(&error, Timestamp::now().as_millisecond()));
                     earlier(&mut next, now.saturating_add(5_000));
                 }
             }
@@ -1177,6 +1211,12 @@ impl Writer {
         blocking(move || lock_queue(&store)).await
     }
 
+    /// The queue's writer lock for a round, its failure kept as it was: a busy lock is
+    /// `Error::Busy`, which the round logs once per streak (#5580); any other fault stays itself.
+    async fn round_lock(&self) -> Result<OwnedLock, Error> {
+        lock_for_round(self.store.clone()).await
+    }
+
     fn lock_here(&self) -> Result<OwnedLock, Refusal> {
         lock_queue(&self.store).map_err(storage_refusal)
     }
@@ -1386,11 +1426,15 @@ impl Document {
     }
 }
 
+pub(super) async fn lock_for_round(store: Store) -> Result<OwnedLock, Error> {
+    tokio::task::spawn_blocking(move || lock_queue(&store)).await.map_err(io::Error::other)?
+}
+
 fn lock_queue(queue: &Store) -> Result<OwnedLock, Error> {
     lock_queue_wait(queue, Duration::from_secs(3))
 }
 
-fn lock_queue_wait(queue: &Store, wait: Duration) -> Result<OwnedLock, Error> {
+pub(super) fn lock_queue_wait(queue: &Store, wait: Duration) -> Result<OwnedLock, Error> {
     files::create_private_dirs(&queue.root)?;
     migration::migrate(&queue.root)?;
     let lock = store::exclusive(&queue.root.join(".lock"), wait)
