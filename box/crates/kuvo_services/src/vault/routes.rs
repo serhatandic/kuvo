@@ -35,7 +35,18 @@ pub struct Resident {
     pub(super) broker: super::broker::Broker,
     fleet: OnceLock<Arc<super::copies::Fleet>>,
     peers: OnceLock<kuvo_peers::setup_lists::Reader>,
+    /// Who keeps an integration's token that another computer sent here (#5571): this computer's
+    /// Marketplace, which seals it in this vault as if it had been entered here.
+    token_keeper: OnceLock<TokenKeeper>,
 }
+
+/// Keeps a token another computer sent for integration `app` (its credential `name`), answering
+/// with a status and, when refused, the reason in plain words.
+pub type TokenKeeper = Arc<
+    dyn Fn(String, String, zeroize::Zeroizing<String>) -> std::pin::Pin<Box<dyn std::future::Future<Output = (u16, String)> + Send>>
+        + Send
+        + Sync,
+>;
 
 pub(super) struct Local {
     pub(super) vault: Vault,
@@ -141,6 +152,7 @@ impl Resident {
             broker,
             fleet: OnceLock::new(),
             peers: OnceLock::new(),
+            token_keeper: OnceLock::new(),
         })
     }
 
@@ -151,6 +163,25 @@ impl Resident {
     }
 
     pub(super) fn vault_changed(&self) { self.changes.send_modify(|revision| *revision += 1); }
+
+    /// Who keeps an integration token sent here from another computer.
+    pub fn keep_tokens_with(&self, keeper: TokenKeeper) {
+        let _ = self.token_keeper.set(keeper);
+    }
+
+    pub(super) async fn keep_token(&self, app: String, name: String, token: zeroize::Zeroizing<String>) -> (u16, String) {
+        match self.token_keeper.get() {
+            Some(keeper) => keeper(app, name, token).await,
+            None => (503, "Integrations aren’t ready on this computer yet.".into()),
+        }
+    }
+
+    /// Sends integration `app`'s token to computer `to` (its key) over the vault's encrypted copy
+    /// lane, and waits until that computer has kept it in its own vault, or says why it didn't.
+    pub async fn send_token(&self, to: &str, app: &str, name: &str, token: &str) -> Result<()> {
+        let fleet = self.fleet.get().ok_or_else(|| Error::refused(503, "This computer isn’t connected to your other computers yet."))?;
+        fleet.send_token(to, app, name, token).await
+    }
 
     /// Save a browser sign-in or another item after authenticating the actual
     /// client request. The same authority and durable copy path as Settings.

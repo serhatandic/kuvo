@@ -1223,6 +1223,10 @@ What a client must know that the routes don't say.
   submits only explicit Save against the read shared revision. Read again with `after` to receive
   streaming draft snapshots. See [the editor contract](../docs/architecture/skills.md#the-editor-rust-box-marketplaceskillseditor).
   See [integration sign-in routes](../docs/architecture/marketplace-sign-in.md).
+  An integration's row draws what's missing from `signedIn` (`dots`, `short`, `action`) and its
+  sheet's ticks and buttons from `pick`; a box without them is drawn with its `status` words alone.
+  A token pasted there is held only in the open sheet's field, until every computer ticked has it
+  or the sheet closes, and is never written by the client; the box checks it with the service first.
 
 ## The browser
 

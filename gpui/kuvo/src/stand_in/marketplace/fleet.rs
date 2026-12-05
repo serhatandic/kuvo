@@ -1,8 +1,9 @@
 //! The Marketplace's integrations signed in on each computer, as a box with
 //! `marketplace.remote-sign-in` and `marketplace.sign-in-all` says it (#5457): every computer's
-//! sign-in with the box's own words and actions, Sign In on All walking the computers in turn, a
-//! returning computer's reminder, a scoped remove and a rename. Nothing real is reached: a sign-in
-//! finishes when a test says so.
+//! sign-in with the box's own words and actions, Sign In on All walking the computers picked in
+//! turn, what's missing on each integration's row (#5571: a dot per computer, the button's words,
+//! the sheet's ticks), a scoped remove and a rename. Nothing real is reached: a sign-in finishes
+//! when a test says so.
 
 use std::collections::{HashMap, HashSet};
 
@@ -25,6 +26,18 @@ pub enum Layout {
     ThreeOneOld,
     /// This Mac, hetzner, lokum, mini-local (a Kuvo from before) and MacBook Air (away).
     Five,
+    /// This Mac, mini-local, lokum-tailscale and hetzner, all there.
+    Four,
+    /// Eight computers, all there.
+    Eight,
+}
+
+/// How a walk's pages end by themselves, for a shot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Script {
+    FirstDone,
+    AllDone,
+    Refuse(String),
 }
 
 pub(super) struct Pc {
@@ -42,6 +55,10 @@ struct Flow {
     order: Vec<String>,
     at: usize,
     skipped: HashSet<String>,
+    /// Not picked: passed by.
+    left_out: HashSet<String>,
+    /// The computers to walk as it started (its "1 of 3").
+    walk: Vec<String>,
     /// The page being waited on: its attempt, and the computer it's for.
     current: Option<(String, String)>,
     state: &'static str,
@@ -56,8 +73,17 @@ pub(super) struct Fleet {
     /// Each page handed out: attempt → (app, computer).
     attempts: HashMap<String, (String, String)>,
     flow: Option<Flow>,
-    returned: Vec<String>,
-    later: HashSet<String>,
+    /// A box from before #5571: its rows say the count in words alone, with no dots or picks.
+    before_rows: bool,
+    /// Computers that refuse a token sent to them, and why (computer → words).
+    token_fails: HashMap<String, String>,
+    /// Each token a computer was sent from the sheet, in order (only the stand-in's tests read it).
+    tokens_sent: Vec<(String, String)>,
+    /// The service's answer to a token's check, where it doesn't take it (status, words).
+    token_check: Option<(u16, String)>,
+    /// For a shot, how a walk's pages end as they're handed out: none (a test says), the first one
+    /// signed in, all of them, or this computer's refused and the rest signed in.
+    script: Option<Script>,
     next: usize,
 }
 
@@ -84,6 +110,18 @@ impl Market {
             away.away = true;
             pcs.extend([pc("hetzner-key", "hetzner", false), pc("lokum-key", "lokum", false), old, away]);
             self.other = Some(("hetzner-key".into(), "hetzner".into()));
+            self.fleet = Some(Fleet { pcs, next: 1, ..Fleet::default() });
+            return;
+        }
+        if layout == Layout::Four {
+            pcs.extend([pc("mini-key", "mini-local", false), pc("lokum-key", "lokum-tailscale", false), pc("hetzner-key", "hetzner", false)]);
+            self.other = Some(("mini-key".into(), "mini-local".into()));
+            self.fleet = Some(Fleet { pcs, next: 1, ..Fleet::default() });
+            return;
+        }
+        if layout == Layout::Eight {
+            pcs.extend(["mini-local", "lokum-tailscale", "hetzner", "studio", "build-1", "build-2", "air"].map(|name| pc(&format!("{name}-key"), name, false)));
+            self.other = Some(("mini-local-key".into(), "mini-local".into()));
             self.fleet = Some(Fleet { pcs, next: 1, ..Fleet::default() });
             return;
         }
@@ -143,25 +181,22 @@ impl Market {
         let id = app["id"].as_str().unwrap_or_default();
         let token = app["auth"] == json!("token");
         let state = self.sign_in_state(id, pc);
-        let (words, mut line, mut actions): (&str, Option<&str>, Vec<Value>) = match state {
+        let (words, line, mut actions): (&str, Option<&str>, Vec<Value>) = match state {
             "signed-in" => ("Signed in", None, vec![json!({ "id": "sign-out", "title": "Sign Out" }), json!({ "id": "sign-in-again", "title": "Sign In Again" })]),
             "not-signed-in" => ("Not signed in", None, vec![json!({ "id": "sign-in", "title": "Sign In" })]),
             "signing-in" => ("Waiting for you in the browser", None, vec![]),
             "refused" => ("Sign-in refused", Some("The service refused the sign-in."), vec![json!({ "id": "try-again", "title": "Try Again" })]),
-            "away" => ("Away", Some("You’ll be reminded when this computer is back."), vec![]),
-            _ => ("Can’t keep sign-ins yet", Some("Update Kuvo Code on this computer first."), vec![]),
+            "away" => ("Away", None, vec![]),
+            _ if pc.here => ("Can’t keep sign-ins yet", Some("Update Kuvo Code on this computer first."), vec![]),
+            _ => ("Can’t keep sign-ins yet", Some("It can keep sign-ins once its Kuvo Code updates."), vec![]),
         };
         if token {
             for action in &mut actions {
                 if action["id"] == json!("sign-out") {
                     continue;
                 }
-                if pc.here {
-                    action["form"] = json!({ "title": "Sign In", "submit": "Sign In", "fields": [{ "id": "token", "title": "Personal access token", "kind": "password" }] });
-                } else {
-                    action["enabled"] = json!(false);
-                    line = Some("Enter the service’s token on this computer.");
-                }
+                // (Entered here for any computer: another one's is sealed to it.)
+                action["form"] = json!({ "title": "Sign In", "submit": "Sign In", "fields": [{ "id": "token", "title": "Personal access token", "kind": "password" }] });
             }
         }
         let mut row = json!({ "computer": pc.key, "name": pc.name, "here": pc.here, "state": state, "words": words, "actions": actions });
@@ -174,18 +209,32 @@ impl Market {
         row
     }
 
-    /// What the card of an installed app that asks for a sign-in adds (nothing for one that doesn't).
+    /// What the card of an installed app that asks for a sign-in adds (nothing for one that doesn't),
+    /// in the box's words: the row's summary, a dot per computer, its button, the sheet's ticks.
     pub(super) fn checklist_card(&self, app: &Value, card: &mut Value) {
         let Some(fleet) = self.fleet.as_ref().filter(|_| self.fleet_on()) else { return };
         if app["auth"] == json!("open") {
             return;
         }
-        let rows: Vec<Value> = fleet.pcs.iter().map(|pc| self.sign_in_row(app, pc)).collect();
+        let token = app["auth"] == json!("token");
+        let mut rows: Vec<Value> = fleet.pcs.iter().map(|pc| self.sign_in_row(app, pc)).collect();
         let count = rows.iter().filter(|row| row["state"] == json!("signed-in")).count();
-        let of = rows.len();
-        let words = if count == of { "Signed in everywhere".to_owned() } else { format!("Signed in on {count} of {of} computers") };
+        // (A newer box leaves out a computer the integration was removed from.)
+        let of = if fleet.before_rows { rows.len() } else { rows.iter().filter(|row| row["removedHere"] != json!(true)).count() };
+        let missing_row = |row: &Value| matches!(row["state"].as_str(), Some("not-signed-in" | "refused")) && row["removedHere"] != json!(true);
+        let can = |row: &Value| missing_row(row) && row["actions"].as_array().is_some_and(|actions| actions.iter().any(|action| matches!(action["id"].as_str(), Some("sign-in" | "try-again")) && action["enabled"] != json!(false)));
+        let offered = rows.iter().filter(|row| missing_row(row)).count();
         let refused = rows.iter().any(|row| row["state"] == json!("refused"));
-        let offered = rows.iter().filter(|row| matches!(row["state"].as_str(), Some("not-signed-in" | "refused")) && row["removedHere"] != json!(true)).count();
+        let words = if fleet.before_rows {
+            if count == of { "Signed in everywhere".to_owned() } else { format!("Signed in on {count} of {of} computers") }
+        } else {
+            match (of, count) {
+                (1, 1) => "Signed in".to_owned(),
+                (1, _) => "Not signed in".to_owned(),
+                (_, count) if count == of => "Signed in".to_owned(),
+                _ => format!("Signed in on {count} of {of} computers"),
+            }
+        };
         card["signedIn"] = json!({ "count": count, "of": of, "words": words });
         card["status"] = json!({ "words": words, "tone": if count == of { "good" } else if refused { "warning" } else { "quiet" } });
         let mut actions = vec![json!({ "id": "remove", "title": "Remove…", "style": "destructive", "scopes": [{ "id": "here", "title": "This computer only" }, { "id": "all", "title": "All computers" }], "defaultScope": "here" })];
@@ -194,6 +243,76 @@ impl Market {
         }
         if offered > 0 {
             actions.push(json!({ "id": "sign-in-all", "title": if offered == 1 { "Sign In on 1 Computer".to_owned() } else { format!("Sign In on All {offered}") }, "count": offered }));
+        }
+        if !fleet.before_rows {
+            let dot = |row: &Value| -> (&'static str, String) {
+                let name = row["name"].as_str().unwrap_or_default();
+                let removed = row["removedHere"] == json!(true);
+                let (state, words) = match row["state"].as_str().unwrap_or_default() {
+                    _ if removed => ("away", "Removed there".to_owned()),
+                    "signed-in" => ("signed-in", "Signed in".to_owned()),
+                    "not-signed-in" => ("not-yet", "Not signed in yet".to_owned()),
+                    "signing-in" => ("not-yet", "Signing in".to_owned()),
+                    "refused" => ("refused", "Refused".to_owned()),
+                    "away" => ("away", "Away".to_owned()),
+                    _ => ("problem", row["words"].as_str().unwrap_or_default().to_owned()),
+                };
+                (state, format!("{name} · {words}"))
+            };
+            if of > 1 && count < of {
+                if of <= 5 {
+                    card["signedIn"]["dots"] = json!(rows.iter().filter(|row| row["removedHere"] != json!(true)).map(|row| {
+                        let (state, label) = dot(row);
+                        json!({ "computer": row["computer"], "name": row["name"], "state": state, "label": label })
+                    }).collect::<Vec<_>>());
+                } else {
+                    card["signedIn"]["short"] = json!(format!("{count} of {of} computers"));
+                }
+            }
+            if offered > 0 {
+                card["signedIn"]["missing"] = json!(offered);
+            }
+            // (Only what can be started from here: not an older computer's, nor another's token.)
+            let offer: Vec<&Value> = rows.iter().filter(|row| can(row)).collect();
+            let names: Vec<&str> = offer.iter().map(|row| row["name"].as_str().unwrap_or_default()).collect();
+            let refused_offer = offer.iter().any(|row| row["state"] == json!("refused"));
+            if !offer.is_empty() {
+                let verb = if refused_offer { "Reconnect" } else { "Sign In" };
+                let title = match names.as_slice() {
+                    _ if of == 1 => verb.to_owned(),
+                    [one] => format!("{verb} on {one}"),
+                    several if refused_offer => format!("Reconnect {}", several.len()),
+                    several if count == 0 => format!("Sign In on {} Computers", several.len()),
+                    several => format!("Sign In on {} More", several.len()),
+                };
+                card["signedIn"]["action"] = json!({ "id": "sign-in-all", "title": title, "count": offer.len() });
+            }
+            if of > 1 && offered > 0 {
+                let mut pick = json!({});
+                if token && !offer.is_empty() {
+                    pick["line"] = json!("Paste the token once. It’s saved on each computer you pick, in that computer’s own vault.");
+                    pick["field"] = json!({ "id": "token", "title": "Personal access token", "kind": "password" });
+                    pick["go"] = json!("Save on {count} Computers");
+                    pick["goOne"] = json!("Save on {name}");
+                    pick["saving"] = json!("Saving…");
+                    pick["checking"] = json!("Checking the token…");
+                    pick["savingMany"] = json!("Saving on {count} Computers…");
+                    pick["savingOne"] = json!("Saving on {name}…");
+                } else if !offer.is_empty() {
+                    pick["line"] = json!("Your browser opens here for each computer you pick, one at a time.");
+                    pick["go"] = json!(if refused_offer { "Reconnect {count} Computers" } else { "Sign In on {count} Computers" });
+                    pick["goOne"] = json!(if refused_offer { "Reconnect on {name}" } else { "Sign In on {name}" });
+                }
+                let away: Vec<&str> = rows.iter().filter(|row| row["state"] == json!("away") && row["removedHere"] != json!(true)).map(|row| row["name"].as_str().unwrap_or_default()).collect();
+                if !away.is_empty() {
+                    pick["later"] = json!(format!("{} more when {} {} back", away.len(), list(&away), if away.len() == 1 { "is" } else { "are" }));
+                }
+                card["pick"] = pick;
+                for row in rows.iter_mut() {
+                    let can = can(row);
+                    row["pick"] = json!({ "ticked": row["state"] == json!("signed-in") || can, "enabled": can });
+                }
+            }
         }
         card["checklistActions"] = json!(actions);
         card["signIns"] = json!(rows);
@@ -204,43 +323,98 @@ impl Market {
         }
     }
 
-    /// Computers that are back with sign-ins missing, as the browse answer lists them.
-    pub(super) fn reminders(&self) -> Vec<Value> {
-        let Some(fleet) = self.fleet.as_ref().filter(|_| self.fleet_on()) else { return Vec::new() };
-        let mut notices = Vec::new();
-        for pc in fleet.pcs.iter().filter(|pc| !pc.here && !pc.away && fleet.returned.contains(&pc.key) && !fleet.later.contains(&pc.key)) {
-            let missing: Vec<(&str, &str)> = self
-                .apps
-                .iter()
-                .filter(|(app, _)| app["auth"] != json!("open"))
-                .filter(|(app, _)| {
-                    let id = app["id"].as_str().unwrap_or_default();
-                    let signed = fleet.pcs.iter().filter(|each| self.sign_in_state(id, each) == "signed-in").count();
-                    signed > 0 && matches!(self.sign_in_state(id, pc), "not-signed-in" | "refused")
-                })
-                .map(|(app, _)| (app["id"].as_str().unwrap_or_default(), app["title"].as_str().unwrap_or_default()))
-                .collect();
-            if missing.is_empty() {
-                continue;
-            }
-            let names: Vec<&str> = missing.iter().map(|(_, title)| *title).collect();
-            let words = format!("{} is back. {} {} signed in there yet.", pc.name, list(&names), if missing.len() == 1 { "isn’t" } else { "aren’t" });
-            notices.push(json!({
-                "computer": pc.key, "name": pc.name, "words": words,
-                "integrations": missing.iter().map(|(id, title)| json!({ "id": id, "name": title })).collect::<Vec<_>>(),
-                "actions": [{ "id": "sign-in", "title": format!("Sign In on {}", pc.name) }, { "id": "later", "title": "Later" }],
-            }));
+    /// Integrations across the computers (#5571): mcp.cloudflare.com signed in on This Mac alone;
+    /// with `many`, 20 more, most signed in everywhere and a few on some.
+    pub fn many_integrations(&mut self, many: bool) {
+        self.apps.clear();
+        let link = |host: &str| json!({ "id": host.replace('.', "-"), "title": host, "category": "", "summary": "Custom MCP server.", "origin": "custom", "auth": "oauth", "url": format!("https://{host}/mcp") });
+        self.apps.push((link("mcp.cloudflare.com"), true));
+        if !many {
+            return;
         }
-        notices
+        for id in ["linear", "notion", "sentry", "atlassian", "github", "neon", "stripe", "supabase", "cloudflare-docs", "huggingface"] {
+            if let Some(app) = self.catalog_app(id) {
+                self.apps.push((app, true));
+            }
+        }
+        for host in ["mcp.vercel.com", "mcp.figma.com", "mcp.asana.com", "mcp.intercom.com", "mcp.zapier.com", "mcp.hubspot.com", "mcp.airtable.com", "mcp.canva.com", "mcp.monday.com", "mcp.webflow.com"] {
+            self.apps.push((link(host), true));
+        }
+        let others: Vec<String> = self.fleet.as_ref().map(|fleet| fleet.pcs.iter().filter(|pc| !pc.here).map(|pc| pc.key.clone()).collect()).unwrap_or_default();
+        // (Where each is signed in beyond This Mac: most everywhere, a few on some.)
+        let some: &[(&str, &[&str])] = &[
+            ("mcp-cloudflare-com", &[]),
+            ("github", &[]),
+            ("linear", &["mini-key", "lokum-key"]),
+            ("notion", &["mini-key"]),
+            ("mcp-figma-com", &[]),
+            ("mcp-zapier-com", &["hetzner-key"]),
+            ("supabase", &["mini-key", "lokum-key"]),
+        ];
+        let ids: Vec<String> = self.apps.iter().filter(|(app, _)| app["auth"] != json!("open")).filter_map(|(app, _)| app["id"].as_str().map(str::to_owned)).collect();
+        for id in ids {
+            let on: Vec<String> = match some.iter().find(|(each, _)| *each == id) {
+                Some((_, on)) => on.iter().map(|key| (*key).to_owned()).collect(),
+                None => others.clone(),
+            };
+            for computer in on {
+                self.sign_in_done(&id, &computer);
+            }
+        }
+        // (One refused by the service, to show how that reads.)
+        self.sign_in_refused("notion", "hetzner-key");
     }
 
-    /// A test says the computer is back (it was away): its reminder is raised.
-    pub fn computer_back(&mut self, key: &str) {
+    /// A token sent to `computer` isn't kept there, for this reason (none: it's kept again).
+    pub fn token_fails(&mut self, computer: &str, words: Option<&str>) {
         if let Some(fleet) = self.fleet.as_mut() {
-            if let Some(pc) = fleet.pcs.iter_mut().find(|pc| pc.key == key) {
-                pc.away = false;
-            }
-            fleet.returned.push(key.to_owned());
+            match words {
+                Some(words) => fleet.token_fails.insert(computer.to_owned(), words.to_owned()),
+                None => fleet.token_fails.remove(computer),
+            };
+        }
+    }
+
+    /// The service refuses a token's check (422), or can't be reached (502), with these words;
+    /// `None`: it takes it.
+    pub fn token_check(&mut self, answer: Option<(u16, &str)>) {
+        if let Some(fleet) = self.fleet.as_mut() {
+            fleet.token_check = answer.map(|(status, words)| (status, words.to_owned()));
+        }
+    }
+
+    /// Each `(computer, token)` sent from the sheet so far.
+    pub fn tokens_sent(&self) -> Vec<(String, String)> {
+        self.fleet.as_ref().map(|fleet| fleet.tokens_sent.clone()).unwrap_or_default()
+    }
+
+    /// For a shot: a walk's pages end by themselves, as `script` says.
+    pub fn walk_script(&mut self, script: Script) {
+        if let Some(fleet) = self.fleet.as_mut() {
+            fleet.script = Some(script);
+        }
+    }
+
+    /// The box is one from before #5571: rows say the count in words alone.
+    pub fn fleet_before_rows(&mut self) {
+        if let Some(fleet) = self.fleet.as_mut() {
+            fleet.before_rows = true;
+        }
+    }
+
+    pub(super) fn fleet_before_rows_on(&self) -> bool {
+        self.fleet.as_ref().is_some_and(|fleet| fleet.before_rows)
+    }
+
+    /// Whether the card's row offers something to sign in (the Not Signed In filter).
+    pub(super) fn missing(card: &Value) -> bool {
+        card["signedIn"]["missing"].as_u64().is_some_and(|missing| missing > 0)
+    }
+
+    /// A test says the computer is away, or back.
+    pub fn computer_away(&mut self, key: &str, away: bool) {
+        if let Some(pc) = self.fleet.as_mut().and_then(|fleet| fleet.pcs.iter_mut().find(|pc| pc.key == key)) {
+            pc.away = away;
         }
     }
 
@@ -299,10 +473,52 @@ impl Market {
                 if flow.skipped.contains(&pc.key) {
                     row["skipped"] = json!(true);
                 }
+                if flow.left_out.contains(&pc.key) {
+                    row["leftOut"] = json!(true);
+                }
                 row
             })
             .collect();
         let mut answer = json!({ "attempt": flow.attempt, "state": flow.state, "computers": computers });
+        let name = |key: &str| fleet.pcs.iter().find(|pc| pc.key == key).map_or(key.to_owned(), |pc| pc.name.clone());
+        if let (Some((_, computer)), "running") = (flow.current.as_ref(), flow.state) {
+            let at = flow.walk.iter().position(|key| key == computer);
+            answer["step"] = json!(format!("Signing in for {} · {} of {}", name(computer), at.map_or(1, |at| at + 1), flow.walk.len().max(1)));
+            let after = at.map_or(&flow.walk[..0], |at| &flow.walk[at + 1..]);
+            let walkable = |key: &String| !flow.skipped.contains(key) && fleet.pcs.iter().find(|pc| &pc.key == key).is_some_and(|pc| matches!(self.sign_in_state(app, pc), "not-signed-in" | "refused"));
+            if let Some(next) = after.iter().find(|key| walkable(key)) {
+                answer["next"] = json!(format!("Next: {}", name(next)));
+            }
+        }
+        if flow.state == "finished" {
+            let mut reasons: Vec<(&str, Vec<String>)> = Vec::new();
+            let mut left = 0;
+            for pc in fleet.pcs.iter().filter(|pc| !flow.left_out.contains(&pc.key)) {
+                let state = self.sign_in_state(app, pc);
+                if state == "signed-in" {
+                    continue;
+                }
+                left += 1;
+                let why = match state {
+                    "refused" => "refused",
+                    _ if flow.skipped.contains(&pc.key) => "skipped",
+                    "away" => "away",
+                    "cant-keep" => "can’t sign in yet",
+                    _ => "not signed in",
+                };
+                match reasons.iter_mut().find(|(each, _)| *each == why) {
+                    Some((_, names)) => names.push(pc.name.clone()),
+                    None => reasons.push((why, vec![pc.name.clone()])),
+                }
+            }
+            answer["doneTone"] = json!(if left == 0 { "good" } else { "warning" });
+            answer["done"] = json!(if left == 0 {
+                "All signed in".to_owned()
+            } else {
+                let parts: Vec<String> = reasons.iter().map(|(why, names)| format!("{why} on {}", list(&names.iter().map(String::as_str).collect::<Vec<_>>()))).collect();
+                format!("{left} left: {}", parts.join(", "))
+            });
+        }
         if let (Some((attempt, computer)), "running") = (flow.current.as_ref(), flow.state) {
             let mut current = json!({ "computer": computer, "callbackComputer": here });
             let page = fleet.attempts.get(attempt).map(|_| json!({ "attempt": attempt, "opens": format!("https://auth.example.com/{app}/authorize?state={attempt}"), "title": format!("Sign in to {}", self.apps.iter().find(|(each, _)| each["id"] == json!(app)).and_then(|(each, _)| each["title"].as_str()).unwrap_or_default()), "callbackLabel": "Paste the address the sign-in page ends on", "submit": "Finish Sign-in" }));
@@ -342,6 +558,23 @@ impl Market {
                 self.page(app, &computer)["attempt"].as_str().unwrap_or_default().to_owned()
             };
             let _ = &title;
+            let first = self.fleet.as_ref().and_then(|fleet| fleet.flow.as_ref()).is_some_and(|flow| flow.walk.first() == Some(&computer));
+            match self.fleet.as_ref().and_then(|fleet| fleet.script.clone()) {
+                Some(Script::Refuse(key)) if key == computer => {
+                    self.mark(&id, &computer, "refused");
+                    self.fleet.as_mut().and_then(|fleet| fleet.flow.as_mut()).expect("a flow").skipped.insert(computer);
+                    continue;
+                }
+                Some(Script::AllDone | Script::Refuse(_)) => {
+                    self.mark(&id, &computer, "signed-in");
+                    continue;
+                }
+                Some(Script::FirstDone) if first => {
+                    self.mark(&id, &computer, "signed-in");
+                    continue;
+                }
+                _ => {}
+            }
             let flow = self.fleet.as_mut().expect("a fleet").flow.as_mut().expect("a flow");
             flow.current = Some((attempt, computer));
             return;
@@ -361,9 +594,7 @@ impl Market {
                     return (400, json!({ "message": "Choose a computer in your setup." }));
                 }
                 if app["auth"] == json!("token") {
-                    if !self.fleet.as_ref().is_some_and(|fleet| fleet.pcs.iter().any(|pc| pc.here && pc.key == computer)) {
-                        return (409, json!({ "message": "Enter the service’s token on that computer." }));
-                    }
+                    // (Another computer's token is sealed to it from here, as the box does.)
                     if body["token"].as_str().is_none_or(|token| token.len() < 4) {
                         return (400, json!({ "message": "Enter the personal access token issued by the service." }));
                     }
@@ -371,6 +602,38 @@ impl Market {
                     return (200, json!({ "connection": "ready", "problems": [] }));
                 }
                 (200, self.page(&app, &computer))
+            }
+            "save-token" => {
+                // (A token pasted once, saved on each computer picked; each says how it went.)
+                let token = body["token"].as_str().unwrap_or_default();
+                if app["auth"] != json!("token") || token.len() < 4 {
+                    return (400, json!({ "message": "Enter the personal access token issued by the service." }));
+                }
+                // (Checked with the service first: refused or not reachable, it goes nowhere.)
+                if let Some((status, words)) = self.fleet.as_ref().and_then(|fleet| fleet.token_check.clone()) {
+                    return (status, json!({ "message": words }));
+                }
+                if body["check"] == json!(true) {
+                    return (200, json!({ "checked": true }));
+                }
+                let picked: Vec<String> = body["computers"].as_array().into_iter().flatten().filter_map(|key| key.as_str().map(str::to_owned)).collect();
+                let mut computers = Vec::new();
+                for key in picked {
+                    let Some((name, away)) = self.fleet.as_ref().and_then(|fleet| fleet.pcs.iter().find(|pc| pc.key == key)).map(|pc| (pc.name.clone(), pc.away)) else { continue };
+                    let fails = self.fleet.as_ref().and_then(|fleet| fleet.token_fails.get(&key).cloned());
+                    if !away && let Some(fleet) = self.fleet.as_mut() {
+                        fleet.tokens_sent.push((key.clone(), token.to_owned()));
+                    }
+                    let why = if away { Some(format!("{name} is away. It can be saved there when it’s back.")) } else { fails };
+                    computers.push(match why {
+                        Some(why) => json!({ "computer": key, "name": name, "state": "failed", "words": "Not saved", "line": why, "actions": [{ "id": "try-again", "title": "Try Again" }], "pasteAgain": "Paste the token again to retry" }),
+                        None => {
+                            self.mark(id, &key, "signed-in");
+                            json!({ "computer": key, "name": name, "state": "signed-in", "words": "Signed in" })
+                        }
+                    });
+                }
+                (200, json!({ "computers": computers }))
             }
             "sign-out" => {
                 self.mark(id, &computer, "not-signed-in");
@@ -425,11 +688,15 @@ impl Market {
                                 *state = "not-signed-in";
                             }
                         }
-                        let order: Vec<String> = self.fleet.as_ref().expect("a fleet").pcs.iter().filter(|pc| matches!(self.sign_in_state(id, pc), "not-signed-in" | "refused")).map(|pc| pc.key.clone()).collect();
+                        // (Only the computers picked, where the app says which.)
+                        let picked: Option<HashSet<String>> = body["computers"].as_array().map(|list| list.iter().filter_map(|key| key.as_str().map(str::to_owned)).collect());
+                        let pcs = &self.fleet.as_ref().expect("a fleet").pcs;
+                        let left_out: HashSet<String> = pcs.iter().filter(|pc| picked.as_ref().is_some_and(|picked| !picked.contains(&pc.key))).map(|pc| pc.key.clone()).collect();
+                        let order: Vec<String> = pcs.iter().filter(|pc| !left_out.contains(&pc.key) && matches!(self.sign_in_state(id, pc), "not-signed-in" | "refused")).map(|pc| pc.key.clone()).collect();
                         let fleet = self.fleet.as_mut().expect("a fleet");
                         let attempt = format!("all-{}", fleet.next);
                         fleet.next += 1;
-                        fleet.flow = Some(Flow { attempt, app: id.to_owned(), order, at: 0, skipped: HashSet::new(), current: None, state: "running" });
+                        fleet.flow = Some(Flow { attempt, app: id.to_owned(), walk: order.clone(), order, at: 0, skipped: HashSet::new(), left_out, current: None, state: "running" });
                         self.advance(&app);
                         (200, self.flow_answer(id))
                     }
@@ -473,16 +740,6 @@ impl Market {
                 }
             }
             _ => (404, json!({ "message": "There’s no Marketplace item here." })),
-        }
-    }
-
-    pub(super) fn dismiss_reminder(&mut self, computer: &str) -> (u16, Value) {
-        match self.fleet.as_mut() {
-            Some(fleet) if fleet.returned.iter().any(|each| each == computer) => {
-                fleet.later.insert(computer.to_owned());
-                (200, json!({ "dismissed": true }))
-            }
-            _ => (404, json!({ "message": "There’s no reminder for that computer." })),
         }
     }
 }

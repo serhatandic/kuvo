@@ -240,6 +240,14 @@ enum Message {
         #[serde(serialize_with = "serialize_optional_values")]
         values: Option<Values>,
     },
+    /// An integration's token for the receiving computer's own sign-in (#5571). It isn't a
+    /// catalogue item: the receiver keeps it as a credential of its own and answers with `request`.
+    Token {
+        request: String,
+        app: String,
+        name: String,
+        token: Zeroizing<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -477,6 +485,18 @@ impl Fleet {
         Ok(())
     }
 
+    /// An integration's token, to computer `to` only, over this encrypted lane; its answer once
+    /// it has kept the token (or why it didn't).
+    pub async fn send_token(&self, to: &str, app: &str, name: &str, secret: &str) -> Result<()> {
+        let key = decode_exact::<32>(to).ok_or_else(offline)?;
+        let host = self.host(&key).ok_or_else(offline)?;
+        let request = token()?;
+        // (Sent as the vault's copies are: sealed to that computer in its encrypted mail, in parts
+        // whose bytes are wiped once sent; never written down on the way.)
+        let message = json!({"kind":"token","request":request,"app":app,"name":name,"token":secret});
+        self.request_from(host, &request, &message).await
+    }
+
     async fn ask(&self, setup: &VaultSetup, proposal: &Proposal) -> Result<()> {
         self.request(
             setup,
@@ -488,6 +508,10 @@ impl Fleet {
 
     async fn request(&self, setup: &VaultSetup, revision: &str, message: Value) -> Result<()> {
         let host = self.main(setup)?;
+        self.request_from(host, revision, &message).await
+    }
+
+    async fn request_from(&self, host: Host, revision: &str, message: &Value) -> Result<()> {
         let key = host.key;
         let (tx, rx) = oneshot::channel();
         self.replies
@@ -495,7 +519,7 @@ impl Fleet {
             .map_err(|_| offline())?
             .insert(revision.into(), (key, tx));
         let result = async {
-            self.send(host, &message).await?;
+            self.send(host, message).await?;
             let (status, message) = tokio::time::timeout(WAIT, rx)
                 .await
                 .map_err(|_| offline())?
@@ -1105,6 +1129,10 @@ impl Fleet {
                     }
                     resident.vault_changed();
                 }
+            }
+            Message::Token { request, app, name, token } => {
+                let (status, message) = resident.keep_token(app, name, token).await;
+                let _ = self.send(host, &json!({"kind":"answer","revision":request,"status":status,"message":message})).await;
             }
             Message::Answer {
                 revision,
