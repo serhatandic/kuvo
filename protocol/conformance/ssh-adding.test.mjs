@@ -12,6 +12,7 @@ import { addSshStandIn } from "./stand-ins/add-ssh-stand-in.mjs";
 import { boxBinary, boxCommand, holdWindowsFile, isolatedEnv, launch, privateHome, readJSON, relayAddress, request, scratch, typescriptRuntime, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { nativeSignIns } from "./engine.mjs";
+import { openCodeSignIns, withOpenCode, withoutOpenCode } from "./stand-ins/opencode-sign-ins.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { loadWire, relayDesktop, wireFixture } from "./paired.mjs";
 import { keypair, linuxInstallMedia } from "./install-media.mjs";
@@ -985,9 +986,9 @@ for (const provider of [false, true]) test(provider
   const lock = path.join(home, "run", "ssh-adding.lock");
   write(lock, "");
   fs.symlinkSync(token, path.join(home, "run", "ssh-adding"));
-  const fixture = provider ? stageEngine(t, home) : undefined;
+  // (Its own OpenCode, found on its PATH: nothing is downloaded.)
   const env = {
-    ...isolatedEnv(root), KUVO_HOME: home, KUVO_SSH_ACCOUNT_TOKEN: token,
+    ...isolatedEnv(root), ...(provider ? withOpenCode(root) : withoutOpenCode(root)), KUVO_HOME: home, KUVO_SSH_ACCOUNT_TOKEN: token,
     KUVO_TEST_NPM_REGISTRY: "http://127.0.0.1:9",
   };
   const selected = {integrationID:"anthropic", label:"Fixture sign-in", value:{type:"api", key:"only a fixture"}};
@@ -1003,12 +1004,14 @@ for (const provider of [false, true]) test(provider
   assert.deepEqual(output.trim().split("\n").map(JSON.parse), [{ready:true}, {keys:1,taken:provider ? 1 : 0}]);
   assert.equal(fs.readFileSync(path.join(home, "box", "keys", "KUVO_KEY_SSH_SAMPLE"), "utf8"), "fixture key");
   if (provider) {
-    assert.deepEqual(readJSON(fixture.imported).credentials, [{...selected, activate:true}]);
+    assert.deepEqual(openCodeSignIns(home), [{...selected, active:true}]);
   } else {
     const releases = path.join(home, "engine");
     assert.ok(!fs.existsSync(releases) || fs.readdirSync(releases).every(version => !fs.existsSync(path.join(releases, version, "opencode"))));
   }
-  assert.equal(fs.existsSync(path.join(home, "run", "agents", "opencode", "server.json")), false);
+  for (const service of ["opencode", "opencode-sign-ins"]) {
+    assert.equal(fs.existsSync(path.join(home, "run", "agents", service, "server.json")), false);
+  }
 });
 
 test("SSH Add recovers a selected integration after the target saved its settings", {
