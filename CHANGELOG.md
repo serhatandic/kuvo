@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Adding a computer over SSH that stops part way now removes the sign-ins it copied there from that computer's OpenCode (only those; any it had stay), as it says it does. Where they can't be removed, it says they stay in OpenCode there. Its progress shows installing OpenCode, starting it and copying as their own steps, so a failure shows under the step it happened in.
 - Adding a computer with sign-ins copied to it saves them in that computer's own OpenCode, through OpenCode's own sign-in service, started just for the copy. It no longer stops at "Its engine isn't answering yet.": where OpenCode isn't installed, the installer says so and keeps the copied keys; install OpenCode and run the installer again with the same code to copy the sign-ins.
 - A Claude Code command that printed a lot (a long build, a test run) shows the end of what it printed, where it got to, like every other agent's, instead of its first 30,000 characters.
 - The model picker of a conversation whose coding agent isn't signed in on its computer lists none of that agent's models: where they'd be, one line says so, naming the agent and the computer, with Sign In.

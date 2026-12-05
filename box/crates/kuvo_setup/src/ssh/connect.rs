@@ -17,7 +17,7 @@ use super::{
     address::Address,
     fresh::{self, Fresh},
     local_name,
-    transport::{self, Connection, Input, Ran, SeedTransfer},
+    transport::{self, Connection, Input, Ran, SeedProgress, SeedTransfer},
 };
 
 mod programs;
@@ -354,8 +354,10 @@ fi
         before: Option<&Fresh>,
         after: &Fresh,
     ) -> Result<(), AddError> {
+        // A new add starts with no record of copied sign-ins: one an earlier add left names that
+        // computer's own now, which this add's rollback never removes.
         let expected = before.map_or_else(
-            || "[ ! -e \"$M\" ] && [ ! -L \"$M\" ]".into(),
+            || format!("[ ! -e \"$M\" ] && [ ! -L \"$M\" ] && rm -f -- \"$K/{}\"", crate::seed::COPIED),
             |before| {
                 format!(
                     "[ -f \"$M\" ] && [ ! -L \"$M\" ] && [ \"$(head -c 143 \"$M\")\" = '{before}' ]"
@@ -472,16 +474,36 @@ KUVO_HOME="$K" KUVO_SSH_ACCOUNT_TOKEN='{token}' exec "$K/bin/kuvo-box" ssh-copy-
         );
         let runtime = tokio::runtime::Handle::current();
         let job = job.clone();
+        // The step the copy there said it started last: what a failure is said as.
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(None::<&'static str>));
+        let last = heard.clone();
         let input = SeedTransfer {
             settings: seed.settings,
             sign_ins: seed.sign_ins,
-            before_sign_ins: Box::new(move || {
+            progress: Box::new(move |said| {
+                if let Ok(mut last) = last.lock() {
+                    *last = Some(match said {
+                        SeedProgress::Step(id) => id,
+                        SeedProgress::Ready => "seeding",
+                    });
+                }
                 runtime.block_on(async {
-                    job.admit().await?;
-                    job.step("engine", super::StepState::Done, "").await?;
-                    job.step("starting", super::StepState::Done, "").await?;
-                    job.step("seeding", super::StepState::Now, "").await?;
-                    job.admit().await
+                    match said {
+                        SeedProgress::Step(id) => {
+                            // (The steps before it are done, or had nothing to do.)
+                            for earlier in ["engine", "starting"].into_iter().take_while(|earlier| *earlier != id) {
+                                job.step(earlier, super::StepState::Done, "").await?;
+                            }
+                            job.step(id, super::StepState::Now, "").await
+                        }
+                        SeedProgress::Ready => {
+                            job.admit().await?;
+                            job.step("engine", super::StepState::Done, "").await?;
+                            job.step("starting", super::StepState::Done, "").await?;
+                            job.step("seeding", super::StepState::Now, "").await?;
+                            job.admit().await
+                        }
+                    }
                 })
             }),
         };
@@ -498,10 +520,12 @@ KUVO_HOME="$K" KUVO_SSH_ACCOUNT_TOKEN='{token}' exec "$K/bin/kuvo-box" ssh-copy-
                 self.name,
                 ran.stderr.lines().last().unwrap_or_default()
             );
-            return Err(format!(
-                "The selected sign-ins and keys couldn’t be saved on {}.",
-                self.name
-            )
+            let name = &self.name;
+            return Err(match heard.lock().ok().and_then(|heard| *heard) {
+                Some("engine") => format!("OpenCode couldn’t be installed on {name}, so the selected sign-ins weren’t copied."),
+                Some("starting") => format!("OpenCode didn’t start on {name}, so the selected sign-ins weren’t copied."),
+                _ => format!("The selected sign-ins and keys couldn’t be saved on {name}."),
+            }
             .into());
         }
         let reply = String::from_utf8_lossy(&ran.stdout);
@@ -514,7 +538,7 @@ KUVO_HOME="$K" KUVO_SSH_ACCOUNT_TOKEN='{token}' exec "$K/bin/kuvo-box" ssh-copy-
         })
     }
 
-    pub(super) async fn rollback_seed(&self, account: &mut Reservation<'_>, fresh: &Fresh) -> bool {
+    pub(super) async fn rollback_seed(&self, account: &mut Reservation<'_>, fresh: &Fresh) -> RolledBack {
         let script = format!(
             r#"
 K="$HOME/{root}"
@@ -527,10 +551,21 @@ KUVO_HOME="$K" KUVO_SSH_ACCOUNT_TOKEN='{token}' exec "$K/bin/kuvo-box" ssh-rollb
             fresh_file = fresh::FILE,
             token = account.token()
         );
-        account
-            .run_cleanup(&script, 600)
-            .await
-            .is_ok_and(|ran| ran.status.success())
+        let Ok(ran) = account.run_cleanup(&script, 600).await else {
+            return RolledBack::Unconfirmed;
+        };
+        if !ran.status.success() {
+            return RolledBack::Unconfirmed;
+        }
+        let reply = String::from_utf8_lossy(&ran.stdout);
+        let kept = serde_json::from_str::<serde_json::Value>(reply.lines().last().unwrap_or_default())
+            .ok()
+            .and_then(|said| said["signInsKept"].as_u64());
+        match kept {
+            Some(0) => RolledBack::Cleared,
+            Some(_) => RolledBack::SignInsKept,
+            None => RolledBack::Unconfirmed,
+        }
     }
 
     pub(super) async fn enroll(
@@ -849,4 +884,15 @@ fn read_binary(path: &Path) -> Option<Vec<u8>> {
     (info.is_file() && info.len() <= 128 * 1024 * 1024)
         .then(|| fs::read(path).ok())
         .flatten()
+}
+
+/// What a rollback of the copy on the other computer did.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RolledBack {
+    /// Kuvo Code stopped there, and the keys, settings and sign-ins it copied are gone.
+    Cleared,
+    /// As cleared, but some sign-ins it copied stay in that computer's OpenCode: it couldn't remove them.
+    SignInsKept,
+    /// It couldn't say it ran.
+    Unconfirmed,
 }

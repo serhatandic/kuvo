@@ -5,14 +5,13 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { addSshStandIn } from "./stand-ins/add-ssh-stand-in.mjs";
-import { boxBinary, boxCommand, holdWindowsFile, isolatedEnv, launch, privateHome, readJSON, relayAddress, request, scratch, typescriptRuntime, until, write } from "./adapter.mjs";
+import { boxBinary, boxCommand, holdWindowsFile, isolatedEnv, launch, privateHome, readJSON, relayAddress, request, scratch, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { nativeSignIns } from "./engine.mjs";
-import { openCodeSignIns, withOpenCode, withoutOpenCode } from "./stand-ins/opencode-sign-ins.mjs";
+import { accountStore, installOpenCode, openCodeSignIns, openCodeStore, signedInBefore, signedInBeforeAt, storedSignIns, withOpenCode, withoutOpenCode } from "./stand-ins/opencode-sign-ins.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { loadWire, relayDesktop, wireFixture } from "./paired.mjs";
 import { keypair, linuxInstallMedia } from "./install-media.mjs";
@@ -127,18 +126,20 @@ test("SSH Add trusts the selected host, copies the running Rust release and star
   });
   const { computer, leases, relay } = await bench(t);
   const key = Buffer.concat([Buffer.from("0000000b7373682d6564323535313900000020", "hex"), Buffer.alloc(32, 8)]).toString("base64");
+  let openCode;
   const main = await computer("Studio", boxBinary(), folder => {
     const fake = path.join(folder, "ssh");
     remote = path.join(folder, "remote");
     fs.mkdirSync(remote, { recursive: true });
-    const installed = path.join(folder, "box", "bin");
-    fs.mkdirSync(installed, { recursive: true });
-    fs.copyFileSync(boxBinary().file, path.join(installed, "kuvo-box"));
+    // (lab's own OpenCode, where the sign-ins it's given are saved.)
+    openCode = remoteOpenCode(t, remote);
+    addRelease(path.join(folder, "box"), boxBinary());
     const program = path.join(fake, "ssh");
     write(program, addSshStandIn, { mode: 0o700 });
     write(path.join(fake, "hostkey"), "ssh-ed25519 " + key);
     write(path.join(folder, "account", ".ssh", "config"), "Host lab\nHost *.example !ignore\nHost second\n");
-    return { KUVO_TEST_SSH: program, KUVO_TEST_SSH_ROOT: "box", FAKE_SSH: fake, FAKE_SSH_HOME: remote, KUVO_TEST_NPM_REGISTRY: "http://127.0.0.1:9" };
+    return { KUVO_TEST_SSH: program, KUVO_TEST_SSH_ROOT: "box", FAKE_SSH: fake, FAKE_SSH_HOME: remote, KUVO_TEST_NPM_REGISTRY: "http://127.0.0.1:9",
+      ...openCode.path(isolatedEnv(folder)) };
   });
   const ask = main.connect(await main.start().ready());
   const setup = (await ask("GET", "kuvo/setup")).json.setup;
@@ -192,7 +193,6 @@ test("SSH Add trusts the selected host, copies the running Rust release and star
   assert.equal(found.question.title, "Is this lab?");
   assert.match(found.question.facts[1].value, /^SHA256:/);
   assert.deepEqual(fs.readdirSync(remote), []);
-  const engineCopy = stageEngine(t, path.join(remote, "box"));
   const oldCache = path.join(remote, "Library", "Application Support", "run.kuvo.code", "Caches", "old-cache");
   write(oldCache, "cache from an earlier install");
   const answer = at => ask("POST", `kuvo/computers/add/${id}/answer`, { answer: "trust", at }, headers);
@@ -227,22 +227,23 @@ test("SSH Add trusts the selected host, copies the running Rust release and star
   }, "SSH Add did not complete.", 35000);
   assert.equal(done.computer.name, "lab");
   assert.deepEqual(done.credentials, credentials);
-  const engine = readJSON(engineCopy.imported);
-  assert.equal(engine.joined, false, "the guarded engine imports before the installer writes membership");
-  assert.equal(engine.keys, "selected fixture key");
-  assert.deepEqual(engine.credentials, [
-    { integrationID: "anthropic", label: "Selected", value: { type: "api", key: "selected fixture sign-in" }, activate: true },
-    { integrationID: "github-copilot", label: "Copilot", value: { type: "oauth", access: "fixture", refresh: "stable fixture" }, activate: true },
+  // The selected sign-ins, saved in lab's own OpenCode; the renewing, inactive and MCP ones stay here.
+  assert.deepEqual(openCode.signIns(), [
+    { integrationID: "anthropic", label: "Selected", value: { type: "api", key: "selected fixture sign-in" }, active: true },
+    { integrationID: "github-copilot", label: "Copilot", value: { type: "oauth", access: "fixture", refresh: "stable fixture" }, active: true },
   ]);
-  assert.equal(engine.settings.model, "anthropic/claude");
-  assert.deepEqual(Object.keys(engine.settings.mcp).sort(), ["github", "permitted"]);
-  assert.equal(engine.settings.mcp.github.url, "https://api.githubcopilot.com/mcp/");
-  assert.equal(engine.settings.mcp.github.disabled, true);
-  assert.ok(engine.settings.mcp.github.headers.Authorization.endsWith(`/box/keys/${catalogKey}}`));
+  assert.equal(fs.existsSync(path.join(remote, "box", "run", ".ssh-copied-sign-ins.json")), false, "joined, they're its own");
+  assert.equal(fs.readFileSync(path.join(remote, "box", "box", "keys", selectedKey), "utf8"), "selected fixture key");
+  const copiedSettings = readJSON(path.join(remote, "box", "box", "kuvo-settings-v1.json"));
+  assert.equal(copiedSettings.model, "anthropic/claude");
+  assert.deepEqual(Object.keys(copiedSettings.mcp).sort(), ["github", "permitted"]);
+  assert.equal(copiedSettings.mcp.github.url, "https://api.githubcopilot.com/mcp/");
+  assert.equal(copiedSettings.mcp.github.disabled, true);
+  assert.ok(copiedSettings.mcp.github.headers.Authorization.endsWith(`/box/keys/${catalogKey}}`));
   assert.equal(fs.readFileSync(path.join(remote, "box", "box", "keys", catalogKey), "utf8"), "selected catalog key");
-  assert.ok(engine.settings.mcp.permitted.environment.TOKEN.endsWith(`/box/keys/${selectedKey}}`));
-  assert.equal(engine.settings.shell, undefined);
-  assert.equal(engine.settings.worktree, undefined);
+  assert.ok(copiedSettings.mcp.permitted.environment.TOKEN.endsWith(`/box/keys/${selectedKey}}`));
+  assert.equal(copiedSettings.shell, undefined);
+  assert.equal(copiedSettings.worktree, undefined);
   assert.equal(fs.existsSync(path.join(remote, "box/box/keys/KUVO_KEY_UNSELECTED")), false);
   assert.equal(fs.existsSync(path.join(remote, "box/run/.ssh-fresh-add")), false);
   assert.equal(fs.readFileSync(oldCache, "utf8"), "cache from an earlier install");
@@ -401,109 +402,56 @@ const key = byte => Buffer.concat([
   Buffer.from("0000000b7373682d6564323535313900000020", "hex"), Buffer.alloc(32, byte),
 ]).toString("base64");
 
+// The running release's own program, what an add copies to a computer of this one's system: here a
+// small one that runs the box under test, as a debug build is larger than an add copies (128 MiB).
 function addRelease(installed, implementation) {
   fs.mkdirSync(path.join(installed, "bin"), { recursive: true });
   const release = path.join(installed, "bin", process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box");
-  fs.copyFileSync(implementation.file, release);
+  if (process.platform === "win32") fs.copyFileSync(implementation.file, release);
+  else write(release, `#!/bin/sh\nexec '${implementation.file.replaceAll("'", "'\\''")}' "$@"\n`, { mode: 0o755 });
   return release;
 }
 
-function stageEngine(t, home, { holdReady = false, holdImport = false, verifiedProcess = false, legacyDatabase = false } = {}) {
-  const version = readJSON(new URL("../../box/resources/shared/engine-pin.json", import.meta.url)).version;
-  const folder = fs.realpathSync(scratch());
-  const fixture = path.join(folder, "ssh-engine.mjs");
-  const started = path.join(folder, "ssh-engine-pids");
-  const imported = path.join(folder, "imported.json");
-  const program = path.join(home, "engine", version, "opencode");
-  const gate = path.join(folder, "hold-engine-ready");
-  const importing = path.join(folder, "importing");
-  const importGate = path.join(folder, "hold-engine-import");
-  if (holdReady) write(gate, "");
-  if (holdImport) write(importGate, "");
-  const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
-  const sessionTables = legacyDatabase ? ["session", "message", "part"] : ["session_v2", "session_message", "session_part"];
-  const schema = ["CREATE TABLE IF NOT EXISTS credential (value TEXT);",
-    ...sessionTables.map(table => `CREATE TABLE IF NOT EXISTS ${table} (id TEXT);`)].join(" ");
-  write(fixture, `import fs from "node:fs";
-import http from "node:http";
-import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
-if (process.argv.includes("--version")) {
-  console.log(${JSON.stringify(version)});
-  process.exit(0);
-}
-const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
-const home = process.env.KUVO_HOME;
-const credentials = [];
-const server = http.createServer(async (req, res) => {
-  if (req.headers.authorization !== "Basic " + Buffer.from("opencode:" + process.env.OPENCODE_PASSWORD).toString("base64")) return res.writeHead(401).end();
-  if (req.url === "/api/session" && fs.existsSync(${JSON.stringify(gate)})) return res.writeHead(503).end();
-  if (req.method === "POST" && req.url === "/api/credential") {
-    const input = [];
-    for await (const chunk of req) input.push(chunk);
-    const credential = JSON.parse(Buffer.concat(input));
-    fs.writeFileSync(${JSON.stringify(importing)}, "");
-    while (fs.existsSync(${JSON.stringify(importGate)})) await new Promise(resolve => setTimeout(resolve, 25));
-    const data = path.join(home, "data/opencode");
-    fs.mkdirSync(data, { recursive: true });
-    const db = new DatabaseSync(path.join(data, "opencode.db"));
-    try {
-      db.exec(${JSON.stringify(schema)});
-      db.prepare("INSERT INTO credential (value) VALUES (?)").run(JSON.stringify(credential));
-    } finally { db.close(); }
-    credentials.push(credential);
-    fs.writeFileSync(${JSON.stringify(imported)}, JSON.stringify({ credentials,
-      joined: fs.existsSync(path.join(home, "run/link.json")),
-      keys: fs.readFileSync(path.join(home, "box/keys/KUVO_KEY_SSH_SAMPLE"), "utf8"),
-      settings: JSON.parse(fs.readFileSync(path.join(home, "box/kuvo-settings-v1.json"), "utf8")),
-    }));
-  }
-  res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: req.url === "/api/credential" ? credentials : [] }));
-});
-server.listen(port, "127.0.0.1", () => fs.appendFileSync(${JSON.stringify(started)}, process.pid + "\\n"));
-`);
-  if (verifiedProcess) {
-    // Rollback starts in a new process and checks the spawned binary's identity.
-    fs.mkdirSync(path.dirname(program), { recursive: true });
-    execFileSync(typescriptRuntime(), ["build", "--compile", fixture, "--outfile", program], { cwd: folder, env: isolatedEnv(folder) });
-  } else {
-    write(program, `#!/bin/sh
-if [ "$1" = --version ]; then printf '%s\\n' ${quote(version)}; exit 0; fi
-exec ${quote(process.execPath)} ${quote(fixture)} "$@"
-`, { mode: 0o700 });
-  }
-  t.after(async () => {
-    const pids = fs.existsSync(started) ? fs.readFileSync(started, "utf8").trim().split("\n").map(Number) : [];
-    const stopped = [];
-    for (const pid of pids) {
-      if (!Number.isSafeInteger(pid) || pid < 2) continue;
-      let command;
-      try { command = execFileSync("ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8" }); }
-      catch { continue; }
-      if (command.includes(verifiedProcess ? program : fixture)) {
-        try { process.kill(pid, "SIGTERM"); stopped.push(pid); } catch (error) { if (error.code !== "ESRCH") throw error; }
-      }
-    }
-    // A stopped stand-in may still be writing under the scratch folder; remove it once it's gone.
-    // (Gone, or a zombie no init has reaped yet.)
+// The other computer's own OpenCode (the sign-ins stand-in), in its OS account and found on the
+// PATH its commands run with: where an add saves the sign-ins it copies. Its database, how many
+// starts it had, and the gates that steer it (see the stand-in).
+function remoteOpenCode(t, account) {
+  // (Installed beside the account, so its home holds only what Kuvo Code and OpenCode write there.)
+  const bin = installOpenCode(`${account}-programs`);
+  const store = accountStore(account);
+  const gate = suffix => ({ on: () => write(store + suffix, ""), off: () => fs.rmSync(store + suffix, { force: true }) });
+  const pids = () => fs.existsSync(store + ".pids") ? fs.readFileSync(store + ".pids", "utf8").trim().split("\n").map(Number) : [];
   const alive = pid => {
     try { process.kill(pid, 0); } catch { return false; }
-    try { return !/^\d+ \(.*\) Z/.test(fs.readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { return false; }
+    // (Exited, but not yet reaped by a parent that's gone.)
+    try { return !/^\s*Z/.test(execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" })); } catch { return false; }
   };
-    await until(() => !stopped.some(alive), "a stopped engine stand-in did not exit", 15000).catch(() => {});
-    fs.rmSync(folder, { recursive: true, force: true });
+  t.after(async () => {
+    for (const suffix of [".hold", ".hold-start"]) gate(suffix).off();
+    // Only the stand-ins this scenario started, by their pids, and only while they're the stand-in.
+    const ours = pids().filter(pid => Number.isSafeInteger(pid) && pid > 1 && alive(pid)).filter(pid => {
+      try { return execFileSync("ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8" }).includes("opencode-sign-ins-stand-in.mjs"); }
+      catch { return false; }
+    });
+    for (const pid of ours) {
+      try { process.kill(pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+    }
+    await until(() => !ours.some(alive), "an OpenCode stand-in did not exit", 15000).catch(() => {});
   });
   return {
-    started, importing, imported,
-    release: () => fs.rmSync(gate, { force: true }),
-    finishImport: () => fs.rmSync(importGate, { force: true }),
+    bin, store, pids, alive,
+    path: env => ({ PATH: [bin, env.PATH].join(path.delimiter), KUVO_TEST_PATH_ONLY: "1" }),
+    signIns: () => storedSignIns(store),
+    saving: () => fs.existsSync(store + ".saving"),
+    hold: gate(".hold"), holdStart: gate(".hold-start"), failStart: gate(".fail-start"), refuseRemoval: gate(".refuse-removal"),
   };
 }
 
-async function addBench(t, options, release = () => ({})) {
+// `openCode`: the other computer has OpenCode installed (`remoteOpenCode`), as `opencode`.
+async function addBench(t, { openCode: withOpenCode = false, ...options } = {}, release = () => ({})) {
   const { computer, relay } = await bench(t, options);
   const implementation = boxBinary();
-  let fake, remote, account, releaseMarker;
+  let fake, remote, account, releaseMarker, openCode;
   const main = await computer("Studio", implementation, folder => {
     fake = path.join(folder, "ssh");
     remote = path.join(folder, "remote");
@@ -513,7 +461,9 @@ async function addBench(t, options, release = () => ({})) {
     const program = path.join(fake, "ssh");
     write(program, addSshStandIn, { mode: 0o700 });
     write(path.join(fake, "hostkey"), "ssh-ed25519 " + key(8));
-    return { KUVO_TEST_SSH: program, FAKE_SSH: fake, FAKE_SSH_HOME: remote, ...release(path.join(folder, "box")) };
+    if (withOpenCode) openCode = remoteOpenCode(t, remote);
+    return { KUVO_TEST_SSH: program, FAKE_SSH: fake, FAKE_SSH_HOME: remote, ...release(path.join(folder, "box")),
+      ...(openCode ? openCode.path(isolatedEnv(folder)) : {}) };
   });
   const ask = main.connect(await main.start().ready());
   const headers = { "x-kuvo-from": "mac" };
@@ -522,7 +472,7 @@ async function addBench(t, options, release = () => ({})) {
     assert.equal(answer.status, 200, answer.text);
     return answer.json;
   };
-  return { computer, main, ask, account, remote, fake, headers, page, relay, releaseMarker };
+  return { computer, main, ask, account, remote, fake, headers, page, relay, releaseMarker, openCode };
 }
 
 async function selectedSshCredentials({ main, ask, headers }) {
@@ -745,13 +695,13 @@ test("SSH Add refuses a pack or a release that doesn't pass its check and copies
   assert.deepEqual(unpacked(), []);
 });
 
-test("SSH Add stops sending sign-ins when its paired device is revoked during engine startup", {
+test("SSH Add stops sending sign-ins when its paired device is revoked while OpenCode starts", {
   skip: process.platform === "win32" || !fs.existsSync(wireFixture), timeout: 65_000,
 }, async t => {
-  const fixture = await addBench(t);
-  const { main, ask, remote, page, relay } = fixture;
+  const fixture = await addBench(t, { openCode: true });
+  const { main, ask, remote, page, relay, openCode } = fixture;
   const target = path.join(remote, ".kuvo-code");
-  const engine = stageEngine(t, target, { holdReady: true });
+  openCode.holdStart.on();
   const { selectedKey, credentials } = await selectedSshCredentials(fixture);
 
   const { key: deviceKey, post: fromDevice } = await relayDesktop(t, relay, main, ask, Buffer.alloc(32, 82), 412, "Add caller");
@@ -764,13 +714,18 @@ test("SSH Add stops sending sign-ins when its paired device is revoked during en
   const trusted = await fromDevice(`kuvo/computers/add/${id}/answer`, { answer: "trust", at: question.at });
   assert.equal(trusted.status, 200, JSON.stringify(trusted.json));
   try {
-    await until(() => fs.existsSync(engine.started), "The staged engine did not start.", 30_000);
-    assert.equal(fs.readFileSync(path.join(target, "box", "keys", selectedKey), "utf8"), "selected fixture key");
-    assert.equal(fs.existsSync(engine.imported), false);
+    await until(() => openCode.pids().length > 0, "lab's OpenCode did not start.", 30_000);
+    // Starting OpenCode shows as its own step, after installing it and before copying.
+    const steps = Object.fromEntries((await until(async () => {
+      const attempt = await current();
+      return attempt?.steps.some(step => step.id === "starting" && step.state === "now") && attempt;
+    }, "The Add page did not show OpenCode starting.")).steps.map(step => [step.id, step.state]));
+    assert.deepEqual(steps, { checking: "done", files: "done", engine: "done", starting: "now", seeding: "waiting", joining: "waiting" });
+    assert.equal(fs.existsSync(path.join(target, "box", "keys", selectedKey)), false, "the keys go once OpenCode has started");
     const revoked = await ask("POST", "kuvo/phones/remove", { phones: [{ key: deviceKey }] }, { "x-kuvo-from": "app" });
     assert.equal(revoked.status, 200, revoked.text);
   } finally {
-    engine.release();
+    openCode.holdStart.off();
   }
   const failed = await until(async () => {
     const attempt = await current();
@@ -778,8 +733,9 @@ test("SSH Add stops sending sign-ins when its paired device is revoked during en
   }, "The revoked device's Add did not stop.", 25_000);
   assert.match(failed.failure.message, /device that started this add is no longer paired/);
   assert.match(failed.failure.message, /keys and sign-ins copied there were deleted/);
-  assert.equal(fs.existsSync(engine.imported), false);
-  for (const relative of ["box/keys", "run/link.json", "run/.ssh-fresh-add", "run/ssh-engine.json"]) {
+  assert.deepEqual(openCode.signIns(), [], "no sign-in was sent");
+  assert.equal(openCode.pids().some(openCode.alive), false, "the OpenCode the copy started was stopped");
+  for (const relative of ["box/keys", "run/link.json", "run/.ssh-fresh-add", "run/.ssh-copied-sign-ins.json"]) {
     assert.equal(fs.existsSync(path.join(target, relative)), false, relative);
   }
 });
@@ -788,10 +744,10 @@ for (const disconnect of ["SIGTERM", "255"]) {
   test(`SSH Add recovers only after a credential writer disconnected by ${disconnect} settles`, {
     skip: process.platform === "win32" || looseOnLinux, timeout: 125_000,
   }, async t => {
-    const fixture = await addBench(t);
-    const { main, ask, remote, fake, headers, page } = fixture;
+    const fixture = await addBench(t, { openCode: true });
+    const { main, ask, remote, fake, headers, page, openCode } = fixture;
     const target = path.join(remote, ".kuvo-code");
-    const engine = stageEngine(t, target, { holdImport: true, legacyDatabase: disconnect === "SIGTERM" });
+    openCode.hold.on();
     const { credentials } = await selectedSshCredentials(fixture);
     const trace = path.join(fake, "trace");
     const cut = path.join(fake, "drop-rust-seed-lab");
@@ -809,14 +765,14 @@ const remote = spawn("/bin/sh", ["-c", 'sh "$1"; printf done > "$2"', "credentia
 process.stdin.pipe(remote.stdin);
 remote.stdout.pipe(process.stdout);
 const timer = setInterval(() => {
-  if (!fs.existsSync(${JSON.stringify(engine.importing)})) return;
+  if (!fs.existsSync(${JSON.stringify(openCode.store + ".saving")})) return;
   if (process.argv[3] === "255") process.exit(255);
   process.kill(process.pid, "SIGTERM");
 }, 25);
 remote.once("exit", () => { clearInterval(timer); process.exit(1); });
 remote.stdin.on("error", () => {});
 `, { mode: 0o700 });
-    t.after(() => engine.finishImport());
+    t.after(() => openCode.hold.off());
 
     const attempt = async (destination, chosen = credentials) => {
       const reply = await ask("POST", "kuvo/computers/add", { destination, credentials: chosen }, headers);
@@ -838,7 +794,9 @@ remote.stdin.on("error", () => {});
     assert.equal(fs.readlinkSync(reservation), original);
     assert.equal(fs.existsSync(writerEnded), false);
 
-    engine.finishImport();
+    // The sign-in reached OpenCode before lab joined anything.
+    assert.equal(fs.existsSync(path.join(target, "run", "link.json")), false);
+    openCode.hold.off();
     await until(() => fs.existsSync(writerEnded), "The original remote writer did not finish.");
     fs.unlinkSync(cut);
     const different = disconnect === "255";
@@ -858,27 +816,32 @@ remote.stdin.on("error", () => {});
     const finished = await waitFor(final, entry => entry.state === "done" || failure(entry), "The original selection did not finish enrollment.");
     assert.equal(finished.state, "done", finished.failure?.message);
     for (const file of [reservation, fresh]) assert.equal(fs.lstatSync(file, { throwIfNoEntry: false }), undefined);
-    assert.equal(readJSON(engine.imported).joined, false);
-    const db = new DatabaseSync(path.join(target, "data", "opencode", "opencode.db"), { readOnly: true });
-    try { assert.equal(db.prepare("SELECT COUNT(*) AS count FROM credential").get().count, 1); }
-    finally { db.close(); }
+    // Taken once, by the writer that was cut off: the recovery doesn't copy it again.
+    assert.equal(openCode.signIns().length, 1);
     const service = readJSON(path.join(target, "run", "serve.json"));
     t.after(() => { try { process.kill(service.pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; } });
     assert.equal((await request(service, "GET", "kuvo/setup")).json.you.key, finished.computer.key);
   });
 }
 
+// A rollback removes from the computer's own OpenCode the sign-ins the add copied there (by the ids
+// OpenCode gave them), and nothing else: a sign-in it had before stays.
 for (const [failure, name] of [
-  ["stop", "stopping SSH Add waits for the credential writer and rolls back the staged engine and keys"],
-  ["enrollment", "SSH Add rolls back the staged engine and credentials if enrollment fails"],
-  ["work", "SSH Add keeps sessions written while the pinned engine is staged"],
+  ["stop", "stopping SSH Add waits for the credential writer and rolls back the copied keys and sign-ins"],
+  ["enrollment", "SSH Add removes the sign-ins it copied, and only those, if enrollment fails"],
+  ["kept", "SSH Add says the copied sign-ins stay in OpenCode when its rollback can't remove them"],
+  ["stopped-kept", "stopping SSH Add says the copied sign-ins stay in OpenCode when its rollback can't remove them"],
 ]) test(name, {
   skip: process.platform === "win32" || looseOnLinux, timeout: 65_000,
 }, async t => {
-  const fixture = await addBench(t);
-  const { main, ask, remote, fake, headers, page } = fixture;
+  const fixture = await addBench(t, { openCode: true });
+  const { main, ask, remote, fake, headers, page, openCode } = fixture;
   const target = path.join(remote, ".kuvo-code");
-  const engine = stageEngine(t, target, { holdImport: true, verifiedProcess: true });
+  const before = { integrationID: "openai", label: "lab's own", value: { type: "api", key: "lab's own fixture key" } };
+  signedInBeforeAt(openCode.store, before);
+  openCode.hold.on();
+  const kept = failure.endsWith("kept");
+  if (kept) openCode.refuseRemoval.on();
   const { selectedKey, credentials } = await selectedSshCredentials(fixture);
   write(path.join(main.home, "ssh", "known_hosts"), `lab ssh-ed25519 ${key(8)}\n`);
   const added = await ask("POST", "kuvo/computers/add", { destination: "lab", credentials }, headers);
@@ -886,30 +849,25 @@ for (const [failure, name] of [
   const id = added.json.try.id;
   const current = async () => (await page()).tries.find(attempt => attempt.id === id);
   const reservation = path.join(remote, ".kuvo-code-adding");
-  const database = path.join(target, "data", "opencode", "opencode.db");
   let pid;
   try {
-    await until(() => fs.existsSync(engine.importing), "The credential writer did not reach the staged engine.", 30_000);
-    pid = Number(fs.readFileSync(engine.started, "utf8").trim());
+    await until(() => openCode.saving(), "The copy did not reach lab's OpenCode.", 30_000);
+    [pid] = openCode.pids();
     assert.ok(Number.isSafeInteger(pid) && pid > 1);
     assert.equal(fs.readFileSync(path.join(target, "box", "keys", selectedKey), "utf8"), "selected fixture key");
+    assert.equal(fs.existsSync(path.join(target, "run", "link.json")), false, "sign-ins are saved before lab joins");
     await until(async () => (await current()).steps.some(step => step.id === "seeding" && step.state === "now"),
       "The Add page did not reach the credential copy.");
-    if (failure === "stop") {
+    if (failure.startsWith("stop")) {
       const stopped = await ask("DELETE", `kuvo/computers/add/${id}`, undefined, headers);
       assert.equal(stopped.status, 200, stopped.text);
-    } else if (failure === "enrollment") {
-      write(path.join(fake, "fail"), "ssh-enroll");
     } else {
-      fs.mkdirSync(path.dirname(database), { recursive: true });
-      const db = new DatabaseSync(database);
-      try { db.exec("CREATE TABLE session_v2 (id TEXT); INSERT INTO session_v2 VALUES ('ses_retained');"); }
-      finally { db.close(); }
+      write(path.join(fake, "fail"), "ssh-enroll");
     }
     assert.equal(fs.lstatSync(reservation).isSymbolicLink(), true);
     assert.doesNotThrow(() => process.kill(pid, 0));
   } finally {
-    engine.finishImport();
+    openCode.hold.off();
   }
   await until(() => !fs.lstatSync(reservation, { throwIfNoEntry: false }), "Stop did not release the account after rollback.", 25_000);
   if (failure === "stop") {
@@ -919,22 +877,47 @@ for (const [failure, name] of [
       const attempt = await current();
       return attempt?.state === "failed" && attempt;
     }, "The failed enrollment did not report its rollback.");
-    if (failure === "enrollment") {
-      assert.equal(failed.failure.message, "Kuvo Code on lab couldn’t join your computers. it broke Kuvo Code was stopped on lab again, and the keys and sign-ins copied there were deleted.");
-    } else {
-      assert.match(failed.failure.message, /keys and sign-ins copied there were deleted/);
-    }
+    assert.equal(failed.failure.message, {
+      enrollment: "Kuvo Code on lab couldn’t join your computers. it broke Kuvo Code was stopped on lab again, and the keys and sign-ins copied there were deleted.",
+      kept: "Kuvo Code on lab couldn’t join your computers. it broke Kuvo Code was stopped on lab again and the keys copied there were deleted, but the sign-ins copied there couldn’t be: they stay in OpenCode on lab, where you can remove them.",
+      // (Stopped, it stays on the page to say so.)
+      "stopped-kept": "This was stopped after your sign-ins were copied to lab. Kuvo Code was stopped there again and the keys copied there were deleted, but the sign-ins copied there couldn’t be: they stay in OpenCode on lab, where you can remove them.",
+    }[failure]);
+    if (failure === "stopped-kept") assert.equal(failed.failure.title, "lab still has the sign-ins copied there");
   }
-  for (const relative of ["box/keys", "run/link.json", "run/.ssh-fresh-add", "run/ssh-engine.json"]) {
+  for (const relative of ["box/keys", "run/link.json", "run/.ssh-fresh-add"]) {
     assert.equal(fs.existsSync(path.join(target, relative)), false, relative);
   }
-  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
-  const db = new DatabaseSync(database, { readOnly: true });
-  try {
-    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM credential").get().count, 0);
-    if (failure === "work") assert.equal(db.prepare("SELECT id FROM session_v2").get().id, "ses_retained");
+  const copied = { integrationID: "anthropic", label: "Fixture sign-in", value: { type: "api", key: "fixture sign-in only" }, active: true };
+  assert.deepEqual(openCode.signIns(), kept ? [{ ...before, active: true }, copied] : [{ ...before, active: true }]);
+  // The add is over: sign-ins it said stay are lab's own, and no later add's rollback removes them.
+  assert.equal(fs.existsSync(path.join(target, "run", ".ssh-copied-sign-ins.json")), false);
+  assert.equal(openCode.pids().some(openCode.alive), false, "every OpenCode the add started was stopped");
+});
+
+test("SSH Add shows an OpenCode that doesn't start under its own step, before anything is copied", {
+  skip: process.platform === "win32" || looseOnLinux, timeout: 45_000,
+}, async t => {
+  const fixture = await addBench(t, { openCode: true });
+  const { main, ask, remote, headers, page, openCode } = fixture;
+  const target = path.join(remote, ".kuvo-code");
+  openCode.failStart.on();
+  const { selectedKey, credentials } = await selectedSshCredentials(fixture);
+  write(path.join(main.home, "ssh", "known_hosts"), `lab ssh-ed25519 ${key(8)}\n`);
+  const added = await ask("POST", "kuvo/computers/add", { destination: "lab", credentials }, headers);
+  assert.equal(added.status, 202, added.text);
+  const failed = await until(async () => {
+    const attempt = (await page()).tries.find(each => each.id === added.json.try.id);
+    return attempt?.state === "failed" && attempt;
+  }, "The Add did not stop where OpenCode didn't start.", 30_000);
+  assert.deepEqual(Object.fromEntries(failed.steps.map(step => [step.id, step.state])),
+    { checking: "done", files: "done", engine: "done", starting: "failed", seeding: "waiting", joining: "waiting" });
+  assert.equal(failed.failure.message, "OpenCode didn’t start on lab, so the selected sign-ins weren’t copied. Kuvo Code was stopped on lab again, and the keys and sign-ins copied there were deleted.");
+  assert.ok(openCode.pids().length > 0, "it tried to start");
+  assert.deepEqual(openCode.signIns(), []);
+  for (const relative of [`box/keys/${selectedKey}`, "run/link.json", "run/.ssh-fresh-add"]) {
+    assert.equal(fs.existsSync(path.join(target, relative)), false, relative);
   }
-  finally { db.close(); }
 });
 
 test("a failed SSH Add leaves a previously uninstalled computer's credentials and settings in place", {
@@ -971,9 +954,12 @@ test("a failed SSH Add leaves a previously uninstalled computer's credentials an
 
 // Exercise the real second phase on a private, already reserved target. This avoids
 // copying a debug executable larger than the SSH installer's binary limit.
-for (const provider of [false, true]) test(provider
-  ? "SSH copy imports selected provider sign-ins through the Rust OpenCode server"
-  : "SSH copy with only an integration key installs no OpenCode", {
+// `lost`: OpenCode saves the sign-in, but its answer is lost: the copy fails, and still records it.
+for (const [provider, lost] of [[false, false], [true, false], [true, true]]) test(lost
+  ? "SSH copy records a sign-in whose saving's answer was lost, and its rollback removes it"
+  : provider
+  ? "SSH copy saves selected provider sign-ins through the computer's own OpenCode, and its rollback removes just those"
+  : "SSH copy with only an integration key starts no OpenCode, and its rollback removes the key", {
   skip: process.platform === "win32", timeout: 65_000,
 }, async t => {
   const root = fs.realpathSync(scratch());
@@ -994,24 +980,47 @@ for (const provider of [false, true]) test(provider
   const selected = {integrationID:"anthropic", label:"Fixture sign-in", value:{type:"api", key:"only a fixture"}};
   const settings = {formatVersion:1, settings:{model:"anthropic/claude"}, keys:{KUVO_KEY_SSH_SAMPLE:"fixture key"}, integrations:[], openCodeSignIns:provider};
   const signIns = {formatVersion:1, credentials:provider ? [selected] : []};
+  // (A sign-in lab had before: a copy never replaces one, and its rollback leaves it.)
+  const own = {integrationID:"openai", label:"lab's own", value:{type:"api", key:"its own fixture"}, active:true};
+  if (provider) signedInBefore(home, own);
+  if (lost) write(openCodeStore(home) + ".lose-answer", "");
   const worker = launch("/bin/sh", ["-c", 'exec "$1" ssh-copy-seed 9<>"$2"', "--", boxBinary().file, lock], env, home, "pipe");
   t.after(() => worker.stop());
   let output = "";
   worker.child.stdout.setEncoding("utf8").on("data", chunk => { output += chunk; });
   worker.child.stdin.end(JSON.stringify(settings) + "\n" + JSON.stringify(signIns) + "\n");
   const ended = await worker.exited;
-  assert.equal(ended.code, 0, worker.log() + output);
-  assert.deepEqual(output.trim().split("\n").map(JSON.parse), [{ready:true}, {keys:1,taken:provider ? 1 : 0}]);
+  assert.equal(ended.code === 0, !lost, worker.log() + output);
+  // Each step as it starts it (installing OpenCode and starting it only for sign-ins), then ready.
+  assert.deepEqual(output.trim().split("\n").map(JSON.parse), [
+    ...(provider ? [{step:"engine"}, {step:"starting"}] : []), {step:"seeding"}, {ready:true},
+    ...(lost ? [] : [{keys:1,taken:provider ? 1 : 0}])]);
   assert.equal(fs.readFileSync(path.join(home, "box", "keys", "KUVO_KEY_SSH_SAMPLE"), "utf8"), "fixture key");
+  const copiedRecord = path.join(home, "run", ".ssh-copied-sign-ins.json");
   if (provider) {
-    assert.deepEqual(openCodeSignIns(home), [{...selected, active:true}]);
+    assert.deepEqual(openCodeSignIns(home), [own, {...selected, active:true}]);
+    assert.equal(readJSON(copiedRecord).ids.length, 1);
   } else {
-    const releases = path.join(home, "engine");
-    assert.ok(!fs.existsSync(releases) || fs.readdirSync(releases).every(version => !fs.existsSync(path.join(releases, version, "opencode"))));
+    assert.equal(fs.existsSync(path.join(root, "account", ".local", "share", "opencode")), false, "no OpenCode ran");
+    assert.equal(fs.existsSync(copiedRecord), false);
   }
   for (const service of ["opencode", "opencode-sign-ins"]) {
     assert.equal(fs.existsSync(path.join(home, "run", "agents", service, "server.json")), false);
   }
+
+  // Its rollback removes what the copy saved, by the id it recorded, and leaves the sign-in that
+  // was there before; with the keys and the record gone too.
+  const rollback = launch("/bin/sh", ["-c", 'exec "$1" ssh-rollback-seed 9<>"$2"', "--", boxBinary().file, lock], env, home, "pipe");
+  t.after(() => rollback.stop());
+  let rolled = "";
+  rollback.child.stdout.setEncoding("utf8").on("data", chunk => { rolled += chunk; });
+  rollback.child.stdin.end();
+  const rolledBack = await rollback.exited;
+  assert.equal(rolledBack.code, 0, rollback.log() + rolled);
+  assert.deepEqual(JSON.parse(rolled.trim()), {signInsKept:0});
+  if (provider) assert.deepEqual(openCodeSignIns(home), [own]);
+  assert.equal(fs.existsSync(path.join(home, "box", "keys")), false);
+  assert.equal(fs.existsSync(copiedRecord), false);
 });
 
 test("SSH Add recovers a selected integration after the target saved its settings", {
@@ -1044,7 +1053,6 @@ test("SSH Add recovers a selected integration after the target saved its setting
   write(path.join(target, "box", "opencode.json"), JSON.stringify({ model: "target/model", mcp: { servers: { retained } } }));
   const keyFile = path.join(target, "box", "keys", catalogKey);
   write(keyFile, "key from the interrupted copy", { mode: 0o600 });
-  const engine = stageEngine(t, target);
   const started = await ask("POST", "kuvo/computers/add", { destination: "lab", credentials: [choice.id] }, headers);
   assert.equal(started.status, 202, started.text);
   const result = await until(async () => {
@@ -1064,7 +1072,7 @@ test("SSH Add recovers a selected integration after the target saved its setting
   assert.equal(settings.mcp.servers.github?.url, trusted);
   assert.equal(settings.mcp.servers.github?.disabled, true);
   assert.equal(fs.readFileSync(keyFile, "utf8"), "key from the interrupted copy");
-  assert.equal(fs.existsSync(engine.imported), false, "A key-only recovery sent no sign-ins.");
+  assert.equal(fs.existsSync(path.join(target, "run", ".ssh-copied-sign-ins.json")), false, "A key-only recovery copied no sign-ins.");
 });
 
 test("an SSH-enrolled member follows the next primary after reconnecting", {
@@ -1099,7 +1107,6 @@ test("an SSH-enrolled member follows the next primary after reconnecting", {
   await handover(ask, secondKey);
   const before = await handover(other, firstKey);
   const target = path.join(remote, ".kuvo-code");
-  stageEngine(t, target);
   write(path.join(main.home, "ssh", "known_hosts"), `lab ssh-ed25519 ${key(8)}\n`);
   const added = await ask("POST", "kuvo/computers/add", { destination: "lab" }, headers);
   assert.equal(added.status, 202, added.text);
@@ -1669,15 +1676,14 @@ test("SSH Add keeps older Mac data in place and asks that Mac to update", {
 test("SSH Add preserves an independent installation that appeared after the probe", {
   skip: process.platform === "win32" || looseOnLinux, timeout: 45000,
 }, async t => {
-  const fixture = await addBench(t);
-  const { computer, main, ask, remote, fake, headers, page } = fixture;
+  const fixture = await addBench(t, { openCode: true });
+  const { computer, main, ask, remote, fake, headers, page, openCode } = fixture;
   const independent = await computer("Independent");
   const existing = independent.connect(await independent.start().ready());
   const setup = (await existing("GET", "kuvo/setup")).json.setup;
   assert.notEqual(setup, (await ask("GET", "kuvo/setup")).json.setup);
   const destination = "enrolled-during-add";
   const installed = path.join(remote, ".kuvo-code");
-  const engine = stageEngine(t, installed);
   const { selectedKey } = await selectedSshCredentials(fixture);
   write(path.join(main.home, "box/kuvo-settings-v1.json"), JSON.stringify({
     model: "fixture/model", headers: { Authorization: "an inline token" }, mcp: {
@@ -1698,7 +1704,8 @@ test("SSH Add preserves an independent installation that appeared after the prob
     return attempt?.steps.some(step => step.id === "joining" && step.state === "now");
   }, "SSH Add did not reach enrollment.", 30000);
   assert.deepEqual(readJSON(path.join(installed, "box/kuvo-settings-v1.json")), { model: "fixture/model" });
-  assert.equal(fs.existsSync(engine.imported), false);
+  assert.deepEqual(openCode.signIns(), []);
+  assert.equal(openCode.pids().length, 0, "no sign-ins chosen, no OpenCode started");
   assert.equal(fs.existsSync(path.join(installed, "box", "keys", selectedKey)), false);
   const state = readJSON(path.join(independent.home, "run", "link.json"));
   assert.equal(state.setup.id, setup);
@@ -1729,13 +1736,9 @@ test("SSH Add installs a Linux computer from the signed release, with the keeper
   const root = fs.realpathSync(scratch());
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const signer = keypair();
-  // The pinned engine, a stand-in, as the release's engine download brings it.
-  const standIn = path.join(root, "stand-in");
-  stageEngine(t, standIn);
   const pin = readJSON(new URL("../../box/resources/shared/engine-pin.json", import.meta.url)).version;
-  const engine = fs.readFileSync(path.join(standIn, "engine", pin, "opencode"), "utf8");
   const { media, tree, version, pack, bytes, feed } = await linuxInstallMedia(t, implementation, root, signer,
-    `export KUVO_TEST_RELAY=${relay.url}\n`, engine);
+    `export KUVO_TEST_RELAY=${relay.url}\n`);
   const selected = `versions/${version}-${pack.sha256.slice(0, 12)}`;
   let remote, fake, tools;
   const main = await computer("Studio", implementation, folder => {
