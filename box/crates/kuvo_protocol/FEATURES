@@ -248,6 +248,7 @@ sessions.mentions
 sessions.models
 sessions.move
 sessions.needsYou
+sessions.open
 sessions.pull
 sessions.read
 sessions.read.project

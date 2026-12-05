@@ -42,6 +42,9 @@ pub const FEATURES: &[&str] = &[
     "notices.retained",
     "phones",
     "sessions.location",
+    // (`kuvo/sessions/:session/open`: where it is, its newest page, whether it runs and its parts
+    // in one answer, #5300.)
+    crate::open::FEATURE,
     // (Heard from a computer still on an older version: what's shown of its items until it has
     // sent them to the main, #5340.)
     crate::WORK_QUEUE_SNAPSHOTS,
@@ -181,6 +184,16 @@ pub fn register(
             location(&state.view(), &state.run, id, with_tools, state.now())
                 .map(RouteReply::json::<200>),
         )
+    });
+    let (state, opens) = (peers.clone(), follows.clone());
+    registry.register::<get_kuvo_sessions_session_open::Spec, _, _>(Access::Any, move |call| {
+        let (state, opens) = (state.clone(), opens.clone());
+        async move {
+            let session = call.param("session").unwrap_or_default().to_owned();
+            let query = call.request.path.split_once('?').map_or("", |(_, query)| query).to_owned();
+            let reply = crate::open::open(&state, &opens, call.dispatcher(), &call.request.caller, &session, &query).await;
+            Ok(RouteReply::<get_kuvo_sessions_session_open::Spec>::forwarded(reply))
+        }
     });
     use crate::session_follow::Resource;
     follow_route::<get_kuvo_peer_session_computer_session_location::Spec>(registry, &follows, Resource::Location);
