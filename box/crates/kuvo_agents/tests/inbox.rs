@@ -529,20 +529,22 @@ async fn after_a_turn_that_ends_on_its_own_the_next_one_goes() {
     assert!(case.inbox(&id).await.is_empty());
 }
 
-// Each turn's end is stamped on its conversation before it's said, with the number it's said with,
-// one after another in the turns' order; a resident that starts again goes on past them. Whoever
-// missed the saying finds each by its number (#5287).
+// Each turn's end is noted in this computer's list of turns' ends before it's said, with the number
+// it's said with, one after another in the turns' order; a resident that starts again goes on past
+// them, and reads them back. Whoever missed the saying finds each by its number (#5287). Nothing
+// is written on the conversation: no number travels with it to a client, a move or a fork (#5596).
 #[tokio::test]
-async fn each_turns_end_is_stamped_on_its_conversation_before_its_said_in_order() {
+async fn each_turns_end_is_noted_before_its_said_in_order() {
     let mut case = Case::new().await;
     let sessions = [case.create("ses_order_one"), case.create("ses_order_two")];
     let mut events = case.runs.events();
     let mut said = Vec::new();
-    let stamped = |case: &Case, id: String| {
+    let noted = |case: &Case, id: &str| case.runs.turn_ends().now().last.get(id).copied();
+    let on_header = |case: &Case, id: String| {
         let store = case.store.clone();
         async move {
             let header = store.read(&id).await.unwrap().unwrap().into_fields();
-            header["time"]["sequence"].as_u64()
+            header["time"].get("sequence").cloned()
         }
     };
     for (turn, id) in sessions.iter().chain(&sessions).enumerate() {
@@ -558,12 +560,15 @@ async fn each_turns_end_is_stamped_on_its_conversation_before_its_said_in_order(
         .await
         .expect("the turn ended");
         assert_eq!(&session, id);
-        assert_eq!(stamped(&case, session).await, Some(sequence), "stamped before it was said");
+        assert_eq!(noted(&case, id), Some(sequence), "noted before it was said");
+        assert_eq!(on_header(&case, session).await, None, "nothing on the conversation");
         said.push(sequence);
         case.settled(id, turn / 2 + 1).await;
     }
     assert!(said.is_sorted() && said.windows(2).all(|pair| pair[0] < pair[1]), "{said:?}");
     case.restart().await;
+    assert_eq!(noted(&case, &sessions[1]), Some(said[3]), "read back after a restart");
+    assert!(case.runs.turn_ends().now().reach <= said[0], "reaching back to the first");
     let mut events = case.runs.events();
     case.send(&sessions[0], "after a restart", Delivery::Steer).await;
     let after = tokio::time::timeout(Duration::from_secs(5), async {
@@ -576,7 +581,71 @@ async fn each_turns_end_is_stamped_on_its_conversation_before_its_said_in_order(
     .await
     .expect("the turn ended");
     assert!(after > *said.last().unwrap(), "{after} after {said:?}");
-    assert_eq!(stamped(&case, sessions[0].clone()).await, Some(after));
+    assert_eq!(noted(&case, &sessions[0]), Some(after));
+}
+
+// One conversation's header held busy (a client writing it) as its turn ends: another's end, just
+// after, is said as soon as one with nothing busy, not after the busy one's wait (each wait for a
+// busy conversation is a second at least; the turns' ends once waited two, and what follows an end
+// one more) (#5596).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_header_holds_no_other_conversations_turn_end() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let ids = ["ses_control_end", "ses_busy_header", "ses_other_end"].map(|id| case.create(id));
+    for (count, id) in ids.iter().enumerate() {
+        case.send(id, id, Delivery::Steer).await;
+        until("its turn", || case.runs().len() == count + 1).await;
+    }
+    let [control, busy, other] = ids;
+    let [control_turn, busy_turn, other_turn] =
+        <[_; 3]>::try_from(case.with(|script| std::mem::take(&mut script.release))).unwrap();
+    let mut events = case.runs.events();
+    let ended = async |events: &mut tokio::sync::broadcast::Receiver<InboxEvent>, id: &str| {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let InboxEvent::Ended { session, .. } = events.recv().await.unwrap()
+                    && session == id
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the turn ended")
+    };
+    let ending = std::time::Instant::now();
+    let _ = control_turn.send(Outcome::Succeeded);
+    ended(&mut events, &control).await;
+    let unbusy = ending.elapsed();
+    case.settled(&control, 1).await;
+    let lock = case.root.join(format!("agents/sessions/.{busy}.lock"));
+    let held = kuvo_store::locks::OwnedLock::acquire(&lock, Duration::from_secs(1)).unwrap();
+    let _ = busy_turn.send(Outcome::Succeeded);
+    // (Its run over: its end is under way.)
+    until("the busy one's end", || !case.runs.running().contains(&busy)).await;
+    let ending = std::time::Instant::now();
+    let _ = other_turn.send(Outcome::Succeeded);
+    ended(&mut events, &other).await;
+    let took = ending.elapsed();
+    eprintln!("a turn's end was said {unbusy:?} after it ended; beside a busy conversation, {took:?}");
+    assert!(took < unbusy + Duration::from_millis(800), "held {took:?} by the busy header");
+    // The busy one's end was said too, and noted where a look back finds it.
+    let noted = case.runs.turn_ends().now().last;
+    assert!(noted.contains_key(&busy) && noted.contains_key(&other), "{noted:?}");
+    // Once it's free, what follows its end follows: it's idle.
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let InboxEvent::Idle { session } = events.recv().await.unwrap()
+                && session == busy
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the busy one went idle");
 }
 
 // "Stop holds what waits; steering it starts it"

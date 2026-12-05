@@ -32,10 +32,10 @@ const LATE_AGAIN: Duration = Duration::from_secs(300);
 /// makes a listener miss events, so a session written just before that time may be among those
 /// missed. Only while `told.json` keeps no place in the turns' order (`kuvo_agents::sequence`):
 /// on a box upgraded from one that kept none, or after an older release ran, or while a look holds
-/// a session that ended no turn in the order; and where the order isn't kept at all. Every look
-/// back after the first that keeps it goes by the order, exactly. (It can go only once all of
-/// those can: no released box lacks the order, a held session always has a number, and every
-/// box keeps the order.)
+/// a session whose end isn't among those noted; or where this computer's list of turns' ends no
+/// longer reaches back to it, or isn't kept at all. Every look back after the first that keeps it
+/// goes by the order, exactly. (It can go only once all of those can: no released box lacks the
+/// order, a held session always has a number, and every box keeps the order.)
 const LOOK_BACK_MARGIN: u64 = 10_000;
 
 /// What's been told, to look back from once events went unheard: from `heard` at the latest (the
@@ -55,31 +55,33 @@ pub(super) fn from_heard(told: Option<Value>, heard: kuvo_engine::HeardUntil) ->
 }
 
 /// Whether a followed session changed after what `before` was told of: ended a turn later in the
-/// turns' order than the last end heard (one stamped before the order was kept ended earlier than
-/// any), or was written after its time (one whose end couldn't be stamped); before `told.json`
-/// kept the order, written after its time.
-fn changed_after(before: &Value, data: &Value) -> bool {
-    let written = updated(data) > before["since"].as_u64().unwrap_or(0);
-    match heard_of(before) {
-        Some(heard) => written || ended_at(data).is_some_and(|sequence| sequence > heard),
-        None => written,
+/// turns' order than the last end heard, as this computer noted it (`ends`), or was written after
+/// its time; before `told.json` kept the order, written after its time; and, where the ends noted
+/// don't reach back to the last heard, written after its time less `LOOK_BACK_MARGIN`. (A number
+/// a conversation's header carries, from another computer it was moved or forked from, means
+/// nothing here: only the ends this computer noted count.)
+fn changed_after(before: &Value, data: &Value, ends: Option<&kuvo_engine::TurnEnds>) -> bool {
+    let since = before["since"].as_u64().unwrap_or(0);
+    let Some(heard) = heard_of(before) else {
+        return updated(data) > since;
+    };
+    match ends.filter(|ends| ends.reaches(heard)) {
+        Some(ends) => {
+            let id = data["id"].as_str().unwrap_or_default();
+            updated(data) > since || ends.last(id).is_some_and(|sequence| sequence > heard)
+        }
+        None => updated(data) > since.saturating_sub(LOOK_BACK_MARGIN),
     }
-}
-
-/// Where a session's last turn ended in the turns' order, as stamped on it
-/// (`kuvo_agents::sequence`); none for one that ended none since that was kept.
-fn ended_at(data: &Value) -> Option<u64> {
-    data["time"]["sequence"].as_u64()
 }
 
 /// Until where in the turns' order a look has heard of everything: what it looked back from
 /// (`before`) and those ended by `looked_at` (none: the order isn't kept here), short of those
-/// `held`. One held that ended no turn in the order yet keeps the look back by time, which finds
-/// it.
-fn heard_after(before: Option<u64>, looked_at: Option<u64>, held: &[&Value]) -> Option<u64> {
+/// `held` (each where its last turn ended, as noted here). One held whose end isn't among those
+/// noted keeps the look back by time, which finds it.
+fn heard_after(before: Option<u64>, looked_at: Option<u64>, held: &[Option<u64>]) -> Option<u64> {
     let looked = looked_at?.max(before.unwrap_or(0));
     held.iter()
-        .map(|data| ended_at(data).map(|sequence| sequence.saturating_sub(1)))
+        .map(|ended| ended.map(|sequence| sequence.saturating_sub(1)))
         .try_fold(looked, |heard, held| Some(heard.min(held?)))
 }
 
@@ -159,14 +161,11 @@ impl Watcher {
         };
         let gaps = self.kept().hearing.lock().expect("hearing").gaps();
         // (What changes from here on is looked at the next time, if it isn't heard of as it happens:
-        // every turn's end said by now was stamped where it ended before it was said.)
+        // every turn's end said by now was noted before it was said, so it's among `ends`.)
         let looked = now();
-        let looked_at = self
-            .work()
-            .list
-            .engine()
-            .agent_events()
-            .map(|events| events.heard_until().sequence);
+        let events = self.work().list.engine().agent_events();
+        let looked_at = events.as_ref().map(|events| events.heard_until().sequence);
+        let ends = events.as_ref().and_then(kuvo_engine::AgentEvents::turn_ends);
         let Some(listed) = work_sessions(&engine).await else {
             return false;
         };
@@ -182,7 +181,8 @@ impl Watcher {
             .iter()
             .filter(|data| started_by(data).is_some() && !wakes_of(data).is_empty())
             .filter(|data| {
-                changed_after(before, data) || was_held.iter().any(|id| data["id"] == id.as_str())
+                changed_after(before, data, ends.as_ref())
+                    || was_held.iter().any(|id| data["id"] == id.as_str())
             })
             .collect();
         // One waited for that isn't listed now (deleted, moved, put away): looked at, and let go of.
@@ -240,7 +240,11 @@ impl Watcher {
             .iter()
             .map(|data| updated(data).saturating_sub(1))
             .fold(looked, u64::min);
-        let heard = heard_after(heard_of(before), looked_at, &held);
+        let ended = |data: &&Value| {
+            let id = data["id"].as_str().unwrap_or_default();
+            ends.as_ref().and_then(|ends| ends.last(id))
+        };
+        let heard = heard_after(heard_of(before), looked_at, &held.iter().map(ended).collect::<Vec<_>>());
         let holding = self.inner.holding.lock().expect("holding").clone();
         self.kept().change_told(
             |told| {
@@ -473,14 +477,15 @@ pub(super) async fn asks_in(engine: &BotEngine, session: &str) -> (Vec<Value>, V
 mod tests {
     use super::*;
 
-    use kuvo_engine::HeardUntil;
+    use kuvo_engine::{HeardUntil, TurnEnds};
 
-    fn session(updated: u64, sequence: Option<u64>) -> Value {
-        let mut data = json!({ "id": "ses_a", "time": { "updated": updated } });
-        if let Some(sequence) = sequence {
-            data["time"]["sequence"] = json!(sequence);
-        }
-        data
+    fn session(id: &str, updated: u64) -> Value {
+        json!({ "id": id, "time": { "updated": updated } })
+    }
+
+    /// The ends this computer noted, every one from `reach` on.
+    fn ends(reach: u64, last: &[(&str, u64)]) -> TurnEnds {
+        TurnEnds { reach, last: last.iter().map(|(id, at)| ((*id).to_owned(), *at)).collect() }
     }
 
     // Told until later than the events last heard in order (a finish heard before the gap told
@@ -511,36 +516,71 @@ mod tests {
         let told = json!({ "since": 100_000, "heard": 7, "heardSince": 100_000, "sessions": {} });
         let heard = HeardUntil { sequence: 7, at: 100_000 };
         let before = from_heard(Some(told), heard).unwrap();
-        let written_early = session(100_000 - 2 * LOOK_BACK_MARGIN, Some(8));
-        assert!(changed_after(&before, &written_early));
+        let noted = ends(1, &[("ses_early", 8), ("ses_heard", 7)]);
+        let written_early = session("ses_early", 100_000 - 2 * LOOK_BACK_MARGIN);
+        assert!(changed_after(&before, &written_early, Some(&noted)));
         let by_time = from_heard(Some(json!({ "since": 100_000, "sessions": {} })), heard).unwrap();
-        assert!(!changed_after(&by_time, &written_early), "the margin alone misses it");
-        assert!(!changed_after(&before, &session(99_000, Some(7))), "heard already");
-        assert!(!changed_after(&before, &session(99_000, None)), "ended before the order was kept");
-        assert!(changed_after(&before, &session(100_500, None)), "written since, its end never stamped");
+        assert!(!changed_after(&by_time, &written_early, Some(&noted)), "the margin alone misses it");
+        assert!(!changed_after(&before, &session("ses_heard", 99_000), Some(&noted)), "heard already");
+        assert!(!changed_after(&before, &session("ses_none", 99_000), Some(&noted)), "ended no turn since");
+        assert!(changed_after(&before, &session("ses_none", 100_500), Some(&noted)), "written since");
+    }
+
+    // A turn's end is noted in this computer's own list before it's said, whatever its
+    // conversation's header is doing (busy, or failing to be written): a look back finds it there,
+    // though the conversation wasn't written after what was told (#5596).
+    #[test]
+    fn an_end_whose_conversation_couldnt_be_written_is_found_by_the_look_back() {
+        let before = json!({ "since": 100_000, "heard": 7, "heardSince": 100_000, "sessions": {} });
+        let unwritten = session("ses_unwritten", 10);
+        assert!(changed_after(&before, &unwritten, Some(&ends(1, &[("ses_unwritten", 9)]))));
+        assert!(!changed_after(&before, &unwritten, Some(&ends(1, &[]))));
+        // (Held, it holds where the look got to before its end.)
+        assert_eq!(heard_after(Some(7), Some(12), &[Some(9)]), Some(8));
+    }
+
+    // A conversation moved or forked here keeps whatever its header carried from the computer it
+    // came from (`time.sequence`, as a development build wrote it): a number from another computer's order.
+    // It counts for nothing here, high or low: neither looked at again for it, nor passed by for
+    // it once it ends a turn here (#5596).
+    #[test]
+    fn a_number_from_another_computer_makes_no_end_skipped_or_repeated() {
+        let before = json!({ "since": 100_000, "heard": 40, "heardSince": 100_000, "sessions": {} });
+        let mut moved = session("ses_moved", 10);
+        moved["time"]["sequence"] = json!(u64::MAX / 2);
+        assert!(!changed_after(&before, &moved, Some(&ends(1, &[]))), "not looked at again");
+        assert!(!changed_after(&before, &moved, Some(&ends(1, &[("ses_moved", 30)]))), "heard here");
+        let mut forked = session("ses_forked", 10);
+        forked["time"]["sequence"] = json!(3);
+        assert!(changed_after(&before, &forked, Some(&ends(1, &[("ses_forked", 41)]))), "ended here since");
+        assert_eq!(heard_after(Some(40), Some(50), &[None]), None, "held by time, not its header");
     }
 
     // Upgraded from a box that kept no turns' order: the first look back goes by time (with the
     // margin after a gap); the look then keeps where it got to in the order, and every look back
-    // after goes by that, unless one it holds ended no turn in the order yet, or an older release
-    // ran meanwhile and moved its time on without it.
+    // after goes by that, unless one it holds ended no turn noted here, an older release ran
+    // meanwhile and moved its time on without it, or the ends noted here no longer reach back to
+    // it (the list lost, or far more ends since than it keeps).
     #[test]
     fn an_upgraded_box_looks_back_by_time_once() {
+        let noted = ends(1, &[("ses_a", 21)]);
         let upgraded = json!({ "since": 50_000, "sessions": {} });
-        assert!(changed_after(&upgraded, &session(60_000, None)), "by time");
-        assert!(!changed_after(&upgraded, &session(40_000, Some(9))), "by time, its number unread");
-        let stamped = session(10, Some(12));
-        let unstamped = session(10, None);
+        assert!(changed_after(&upgraded, &session("ses_b", 60_000), Some(&noted)), "by time");
+        assert!(!changed_after(&upgraded, &session("ses_a", 40_000), Some(&noted)), "by time, its end unread");
         assert_eq!(heard_after(None, Some(20), &[]), Some(20));
-        assert_eq!(heard_after(None, Some(20), &[&stamped]), Some(11));
-        assert_eq!(heard_after(None, Some(20), &[&stamped, &unstamped]), None, "by time once more");
+        assert_eq!(heard_after(None, Some(20), &[Some(12)]), Some(11));
+        assert_eq!(heard_after(None, Some(20), &[Some(12), None]), None, "by time once more");
         assert_eq!(heard_after(None, None, &[]), None, "no order kept here");
         let after = json!({ "since": 50_000, "heard": 20, "heardSince": 50_000, "sessions": {} });
-        assert!(!changed_after(&after, &session(40_000, None)), "by the order");
-        assert!(changed_after(&after, &session(40_000, Some(21))));
+        assert!(!changed_after(&after, &session("ses_b", 40_000), Some(&noted)), "by the order");
+        assert!(changed_after(&after, &session("ses_a", 40_000), Some(&noted)));
         let older_ran = json!({ "since": 70_000, "heard": 20, "heardSince": 50_000, "sessions": {} });
-        assert!(!changed_after(&older_ran, &session(40_000, Some(21))), "by time again");
-        assert!(changed_after(&older_ran, &session(70_500, None)));
+        assert!(!changed_after(&older_ran, &session("ses_a", 40_000), Some(&noted)), "by time again");
+        assert!(changed_after(&older_ran, &session("ses_b", 70_500), Some(&noted)));
+        let short = ends(30, &[("ses_a", 31)]);
+        assert!(!changed_after(&after, &session("ses_a", 30_000), Some(&short)), "by time");
+        assert!(changed_after(&after, &session("ses_a", 45_000), Some(&short)), "with the margin");
+        assert!(changed_after(&after, &session("ses_a", 45_000), None), "none kept here");
     }
 
     // Started again, a look back never goes back before where the last one got to, though nothing
@@ -550,6 +590,6 @@ mod tests {
     fn a_look_after_a_restart_keeps_where_the_last_one_got_to() {
         assert_eq!(heard_after(Some(5_000), Some(0), &[]), Some(5_000));
         assert_eq!(heard_after(Some(5_000), Some(6_000), &[]), Some(6_000));
-        assert_eq!(heard_after(Some(5_000), Some(6_000), &[&session(10, Some(4_000))]), Some(3_999));
+        assert_eq!(heard_after(Some(5_000), Some(6_000), &[Some(4_000)]), Some(3_999));
     }
 }
