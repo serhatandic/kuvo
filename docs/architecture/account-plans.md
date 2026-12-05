@@ -20,6 +20,8 @@ All paths below are relative to `kuvo/account/`. Require `account.plans` in `kuv
 authenticated desktop transport, not the agent's tools. POST JSON for routes with inputs. Successful
 204 replies have no body. Other replies are JSON; errors have `reason` (the account service's code),
 `message`, and where applicable `retryAfterSeconds` and `attemptsLeft`. A 503 is not a sign-out.
+The service may add fields: the box drops those its route doesn't list and checks the rest, so a
+known field that is missing or of another type is still a 503.
 
 | Method / path | Request | Success |
 |---|---|---|

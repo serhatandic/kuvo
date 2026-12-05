@@ -331,3 +331,58 @@ fn rust_box_fields_are_in_the_route_contract() {
             .unwrap_or_else(|error| panic!("{method} {path}: {error}"));
     }
 }
+
+#[test]
+fn conforming_leaves_every_matching_value_as_it_was() {
+    let cases: Cases<Value> = serde_json::from_str(SHAPES).unwrap();
+    let mut checked = 0;
+    for raw in cases.cases {
+        let (Some(shape), Some(value)) = (
+            raw.get("shape").and_then(|shape| serde_json::from_value(shape.clone()).ok()),
+            raw.get("value"),
+        ) else {
+            continue;
+        };
+        if check_shape(&shape, Some(value)).is_ok() {
+            let mut conformed = value.clone();
+            assert!(crate::conform_shape(&shape, &mut conformed).is_ok(), "{raw}");
+            assert_eq!(&conformed, value, "{raw}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 0);
+}
+
+#[test]
+fn an_account_answer_with_fields_the_box_does_not_know_keeps_the_ones_it_does() {
+    let plan = json!({"id":"pro","name":"Pro","units":2,"currency":"USD","monthlyCents":4900,"yearlyCents":49000,"available":true,"includesLicence":true});
+    let mut answer = json!({"sales":"open","plans":[plan],"licence":{"name":"Work licence","currency":"USD","monthlyCents":1200,"yearlyCents":12000}});
+    let expected = answer.clone();
+    answer["addedLater"] = json!({"nested": true});
+    answer["plans"][0]["addedLater"] = json!("yes");
+    answer["licence"]["addedLater"] = json!(1);
+    let raw = serde_json::to_vec(&answer).unwrap();
+    assert!(check_answer("GET", "kuvo/account/availability", 200, "application/json", &raw).is_err());
+    crate::conform_answer("GET", "kuvo/account/availability", 200, &mut answer).unwrap();
+    assert_eq!(answer, expected);
+
+    // Inside a union: a subscription's sandbox is an object or null.
+    let sandbox = json!({"id":"sb_1","plan":"max","billing":"yearly","state":"live","pendingPlan":null,"pendingBilling":null,"overCapacity":false,"computerKey":null});
+    let subscription = json!({"id":"sub_1","kind":"sandbox","status":"active","billing":"yearly","periodEnd":null,"sandbox":sandbox});
+    let mut listed = json!({"subscriptions":[subscription.clone()]});
+    listed["subscriptions"][0]["addedLater"] = json!(true);
+    listed["subscriptions"][0]["sandbox"]["addedLater"] = json!({"x": 1});
+    crate::conform_answer("GET", "kuvo/account/subscriptions", 200, &mut listed).unwrap();
+    assert_eq!(listed, json!({"subscriptions":[subscription]}));
+
+    // The fields it knows are still checked: required ones stay required, types stay types.
+    let mut missing = expected.clone();
+    missing["plans"][0].as_object_mut().unwrap().remove("monthlyCents");
+    missing["addedLater"] = json!(true);
+    assert!(crate::conform_answer("GET", "kuvo/account/availability", 200, &mut missing).is_err());
+    let mut retyped = expected.clone();
+    retyped["plans"][0]["monthlyCents"] = json!("4900");
+    assert!(crate::conform_answer("GET", "kuvo/account/availability", 200, &mut retyped).is_err());
+    let mut unknown_state = json!({"id":"checkout-1","state":"refunded","addedLater":1});
+    assert!(crate::conform_answer("GET", "kuvo/account/holds/checkout-1", 200, &mut unknown_state).is_err());
+}

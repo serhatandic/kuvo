@@ -4,7 +4,13 @@ import assert from "node:assert/strict";
 // Mirrors the account service contract, plus the provisioning and checkout-status fields
 // agreed for the app. Payment and provisioning are advanced explicitly by the scenario.
 export async function accountStandIn(t) {
-  let authenticated = false, soldOut = false, paused = false, waiting = false, counter = 0, unavailable = false, reads = 0, signIns = 0;
+  let authenticated = false, soldOut = false, paused = false, waiting = false, counter = 0, unavailable = false, reads = 0, signIns = 0, extra = false;
+  const missing = new Set();
+  // A newer service: every object it answers with carries a field the box doesn't know, and
+  // perhaps lacks one the box requires.
+  const answered = value => Array.isArray(value) ? value.map(answered)
+    : value && typeof value === "object" ? Object.fromEntries([...Object.entries(value).filter(([key]) => !missing.has(key)).map(([key, item]) => [key, answered(item)]), ...(extra ? [["addedLater", { by: "a newer service" }]] : [])])
+    : value;
   const holds = new Map(), subscriptions = [];
   const end = "2027-01-01T00:00:00Z";
   const account = { id: "account-1", email: "test@example.invalid" };
@@ -12,7 +18,7 @@ export async function accountStandIn(t) {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : {};
-    const reply = (status, value) => { res.writeHead(status, {"content-type":"application/json"}); res.end(value === undefined ? "" : JSON.stringify(value)); };
+    const reply = (status, value) => { res.writeHead(status, {"content-type":"application/json"}); res.end(value === undefined ? "" : JSON.stringify(status < 400 ? answered(value) : value)); };
     const route = req.method + " " + req.url;
     if (route === "GET /v1/availability") return reply(200, { sales: paused ? "paused" : "open", sandboxLimit: 5, plans: ["starter","pro","max"].map((id,i) => ({id, name: id, units: 2**i, currency:"USD", monthlyCents:[1900,4900,9900][i],yearlyCents:[19000,49000,99000][i],available:!soldOut && !paused, includesLicence:i>0, launchPrice:true,cpus:2**(i+1),memoryGb:4*2**i,diskGb:40*2**i})), licence:{name:"Work licence",currency:"USD",monthlyCents:1200,yearlyCents:12000,launchPrice:true} });
     if (route === "POST /v1/signin/start") { assert.ok(req.headers["idempotency-key"]); return reply(202,{challengeId:"challenge-1",expiresAt:end,resendAt:end}); }
@@ -91,6 +97,8 @@ export async function accountStandIn(t) {
     soldOut(){soldOut=true;},
     pauseSales(value){paused=value;},
     unavailable(value){unavailable=value;},
+    extraFields(value){extra=value;},
+    omit(field, value){if (value) missing.add(field); else missing.delete(field);},
     get reads(){return reads;},
     get signIns(){return signIns;},
     get waitlisted(){return waiting;}
