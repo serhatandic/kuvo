@@ -125,7 +125,17 @@ pub(super) async fn read(home: &Path, previous: Option<Arc<Databases>>) -> Engin
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join("data/opencode"));
-    let databases = tokio::task::spawn_blocking(move || read_directory(&directory, previous))
+    let native = match kuvo_store::home::read_native_opencode(home) {
+        Ok(native) => native.map(|state| state.database),
+        Err(_) => return EngineFacts::default(),
+    };
+    let databases = tokio::task::spawn_blocking(move || {
+        if let Some(database) = native {
+            read_sources(database.parent().unwrap_or(&directory), Some(&database), previous)
+        } else {
+            read_directory(&directory, previous)
+        }
+    })
         .await
         .unwrap_or_default();
     EngineFacts {
@@ -135,6 +145,9 @@ pub(super) async fn read(home: &Path, previous: Option<Arc<Databases>>) -> Engin
 }
 
 fn read_directory(directory: &Path, previous: Option<Arc<Databases>>) -> Arc<Databases> {
+    read_sources(directory, None, previous)
+}
+fn read_sources(directory: &Path, exact: Option<&Path>, previous: Option<Arc<Databases>>) -> Arc<Databases> {
     let mut facts = Databases::default();
     let Ok(root) = fs::canonicalize(directory) else {
         return previous.unwrap_or_default();
@@ -142,7 +155,9 @@ fn read_directory(directory: &Path, previous: Option<Arc<Databases>>) -> Arc<Dat
     let Ok(entries) = fs::read_dir(&root) else {
         return previous.unwrap_or_default();
     };
-    let sources = entries
+    let sources = if let Some(database) = exact {
+        fs::canonicalize(database).ok().filter(|path| path.starts_with(&root) && path.is_file()).into_iter().collect::<BTreeSet<_>>()
+    } else { entries
         .flatten()
         .filter(|entry| {
             entry
@@ -152,7 +167,7 @@ fn read_directory(directory: &Path, previous: Option<Arc<Databases>>) -> Arc<Dat
         })
         .filter_map(|entry| fs::canonicalize(entry.path()).ok())
         .filter(|path| path != &root && path.starts_with(&root) && path.is_file())
-        .collect::<BTreeSet<_>>();
+        .collect::<BTreeSet<_>>() };
     let stamp = |file: &Path| {
         let metadata = fs::metadata(file).ok()?;
         Some((metadata.len(), metadata.modified().ok()?))

@@ -1,0 +1,628 @@
+//! A one-way cutover from Kuvo's old contained OpenCode database. The old
+//! conversation server must have stopped before entry; the caller holds the
+//! normal server's start gate. The terminal's database is never replaced.
+//! Import through OpenCode's own APIs, preserving IDs and the terminal's
+//! active credentials. The source and a consistent private snapshot remain.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use kuvo_os::platform::{Environment, Platform, env_value};
+use kuvo_store::{files, locks::OwnedLock};
+use reqwest::Method;
+use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{OpenCodeProgram, Server, server::Use};
+
+const MARKER: &str = "data/opencode-native-migration.json";
+const COMPLETED: &str = "data/opencode-native-complete-v1";
+const SNAPSHOT: &str = "data/opencode-migration/private.db";
+const WORKING: &str = "data/opencode-migration/working.db";
+const WAIT: Duration = Duration::from_secs(60);
+
+#[derive(Serialize, Deserialize)]
+struct Journal {
+    version: u32,
+    database: PathBuf,
+    source: PathBuf,
+    complete: bool,
+    sessions: BTreeSet<String>,
+    credentials: BTreeSet<String>,
+    #[serde(default)]
+    pending_credentials: BTreeSet<String>,
+    #[serde(default)]
+    retained_credentials: BTreeMap<String, String>,
+    #[serde(default)]
+    unknown_credentials_retained: bool,
+    #[serde(default)]
+    legacy_auth_retained: bool,
+}
+
+impl Journal {
+    fn save(&self, home: &Path) -> io::Result<()> {
+        if self.complete {
+            files::write_secret(&home.join(COMPLETED), b"1")?;
+        }
+        files::write_secret(
+            &home.join(MARKER),
+            &serde_json::to_vec(self).map_err(io::Error::other)?,
+        )
+    }
+}
+
+fn failed(message: &'static str) -> io::Error {
+    io::Error::other(message)
+}
+
+fn database(env: &Environment) -> io::Result<PathBuf> {
+    let data = env_value(Platform::current(), env, "XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| failed("OpenCode's data folder could not be found."))?
+        .join("opencode");
+    let name = env_value(Platform::current(), env, "OPENCODE_DB")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| "opencode.db".into());
+    let path = data.join(&name);
+    if name == Path::new(":memory:") || !path.is_absolute() {
+        return Err(failed("OpenCode needs a persistent database."));
+    }
+    // Resolve existing ancestors, including symlinks. The file might not be
+    // made yet; a missing file must not conceal an alias of the native store.
+    for parent in path.ancestors() {
+        if let Ok(resolved) = parent.canonicalize() {
+            let suffix = path.strip_prefix(parent).expect("ancestor");
+            return Ok(if suffix.as_os_str().is_empty() { resolved } else { resolved.join(suffix) });
+        }
+    }
+    Ok(path)
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (kuvo_os::files::file_stamp(a), kuvo_os::files::file_stamp(b)) {
+        (Ok(a), Ok(b)) => a.device == b.device && a.file == b.file,
+        _ => false,
+    }
+}
+
+fn readonly(path: &Path) -> io::Result<Connection> {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|_| failed("OpenCode's old database could not be read."))?;
+    db.busy_timeout(Duration::from_secs(5))
+        .map_err(|_| failed("OpenCode's old database is busy."))?;
+    Ok(db)
+}
+
+fn snapshot(source: &Path, dest: &Path) -> io::Result<()> {
+    if dest.is_file() {
+        return Ok(());
+    }
+    let folder = dest.parent().expect("snapshot folder");
+    files::private_folder(folder)?;
+    let temporary = tempfile::NamedTempFile::new_in(folder)?;
+    let path = temporary
+        .path()
+        .to_str()
+        .ok_or_else(|| failed("OpenCode's backup path is invalid."))?;
+    readonly(source)?
+        .execute("VACUUM INTO ?1", [path])
+        .map_err(|_| failed("OpenCode's old database could not be backed up."))?;
+    temporary.as_file().sync_all()?;
+    temporary
+        .persist_noclobber(dest)
+        .map_err(|_| failed("OpenCode's database backup could not be saved."))?;
+    files::sync_parent(dest)
+}
+
+/// Read every legacy session from the snapshot rather than rely on the paged
+/// project list endpoint (which omits children and archived projects).
+fn sessions(path: &Path) -> io::Result<Vec<(String, PathBuf)>> {
+    let db = readonly(path)?;
+    let bad = |_| failed("OpenCode's old conversation inventory could not be read.");
+    // Standalone v2 blobs have their own sidecar files, unlike inline
+    // attachments in the projected transcript. The import API accepts the
+    // latter; until the former are supported, refuse rather than lose them.
+    let has_blobs: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='blob_v2')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(bad)?;
+    if has_blobs
+        && db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM blob_v2 WHERE session_id IS NOT NULL)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(bad)?
+    {
+        return Err(failed(
+            "OpenCode's old conversations contain standalone attachments that cannot yet be moved. The originals have been kept.",
+        ));
+    }
+    let mut statement = db
+        .prepare("SELECT id, parent_id, directory FROM session_v2")
+        .map_err(bad)?;
+    let rows = statement
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (
+                    r.get::<_, Option<String>>(1)?,
+                    PathBuf::from(r.get::<_, String>(2)?),
+                ),
+            ))
+        })
+        .map_err(bad)?
+        .collect::<Result<BTreeMap<_, _>, _>>()
+        .map_err(bad)?;
+    let mut pending = rows;
+    let mut ordered = Vec::with_capacity(pending.len());
+    let mut seen = BTreeSet::new();
+    while !pending.is_empty() {
+        let next: Vec<_> = pending
+            .iter()
+            .filter(|(_, (parent, _))| parent.as_ref().is_none_or(|id| seen.contains(id)))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if next.is_empty() {
+            return Err(failed(
+                "OpenCode's old conversations contain an unresolved parent.",
+            ));
+        }
+        for id in next {
+            let (_, directory) = pending.remove(&id).expect("pending session");
+            if !directory.is_absolute() {
+                return Err(failed("OpenCode's old conversation directory is invalid."));
+            }
+            seen.insert(id.clone());
+            ordered.push((id, directory));
+        }
+    }
+    Ok(ordered)
+}
+
+async fn request(
+    used: &Use,
+    method: Method,
+    path: &str,
+    body: Option<&Value>,
+    directory: Option<&Path>,
+) -> io::Result<Value> {
+    // Never return an upstream error message that might include a secret or
+    // a conversation's contents.
+    let answer = used
+        .call_for(method, path, body, directory, WAIT)
+        .await
+        .map_err(|_| failed("OpenCode couldn't complete the migration request."))?;
+    answer
+        .get("data")
+        .cloned()
+        .ok_or_else(|| failed("OpenCode returned an unreadable migration result."))
+}
+
+fn export_route(id: &str) -> String {
+    format!(
+        "api/experimental/session/{}/export?sanitize=false",
+        percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC)
+    )
+}
+
+async fn existing_session(used: &Use, id: &str, directory: &Path) -> io::Result<Option<Value>> {
+    match used
+        .call_for(Method::GET, &export_route(id), None, Some(directory), WAIT)
+        .await
+    {
+        Ok(answer) => answer
+            .get("data")
+            .cloned()
+            .map(Some)
+            .ok_or_else(|| failed("OpenCode returned an unreadable conversation export.")),
+        Err(error) if error.status == Some(404) => Ok(None),
+        Err(_) => Err(failed(
+            "OpenCode couldn't check the destination conversation.",
+        )),
+    }
+}
+
+fn same_session(old: &Value, imported: &Value) -> bool {
+    old["messages"].is_array()
+        && old["messages"] == imported["messages"]
+        && [
+            "id", "title", "location", "parentID", "agent", "model", "metadata",
+        ]
+        .into_iter()
+        .all(|field| old["info"][field] == imported["info"][field])
+}
+
+async fn move_sessions(
+    home: &Path,
+    journal: &mut Journal,
+    inventory: Vec<(String, PathBuf)>,
+    old: &Use,
+    native: &Use,
+) -> io::Result<()> {
+    for (id, directory) in inventory {
+        if journal.sessions.contains(&id) {
+            continue;
+        }
+        let source = request(old, Method::GET, &export_route(&id), None, Some(&directory)).await?;
+        if source["info"]["id"] != id || !source["messages"].is_array() {
+            return Err(failed("OpenCode returned an incomplete old conversation."));
+        }
+        // Location is a separate top-level import field; omitting it causes
+        // the server to relocate the conversation to its current directory.
+        let body = json!({"info":source["info"],"messages":source["messages"],"location":source["info"]["location"]});
+        if existing_session(native, &id, &directory).await?.is_none() {
+            // Even a lost response can have committed. Re-read by the same ID.
+            let _ = request(
+                native,
+                Method::POST,
+                "api/experimental/session/import",
+                Some(&body),
+                Some(&directory),
+            )
+            .await;
+        }
+        let imported = existing_session(native, &id, &directory).await?;
+        if !imported
+            .as_ref()
+            .is_some_and(|answer| same_session(&source, answer))
+        {
+            return Err(failed(
+                "OpenCode couldn't verify the migrated conversation. Its original has been kept.",
+            ));
+        }
+        journal.sessions.insert(id);
+        journal.save(home)?;
+    }
+    Ok(())
+}
+
+// A provider name alone isn't a safe endpoint identity. Like the retired
+// external-key import, accept ordinary built-in catalogue providers only,
+// and reject overrides or arbitrary plugins at either end.
+fn standard_provider(folder: &Path, provider: &str) -> bool {
+    let check = |path: &Path| {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return true,
+            Err(_) => return false,
+        };
+        let Ok(config) = kuvo_store::settings::settings_object(&bytes) else {
+            return false;
+        };
+        !["provider", "providers", "integration", "integrations"]
+            .into_iter()
+            .any(|field| {
+                config[field].get(provider).is_some()
+                    || (!config[field].is_null() && !config[field].is_object())
+            })
+            && !["plugin", "plugins"].into_iter().any(|field| {
+                !config[field].is_null() && config[field].as_array().is_none_or(|p| !p.is_empty())
+            })
+    };
+    ["opencode.json", "opencode.jsonc"]
+        .into_iter()
+        .all(|name| check(&folder.join(name)))
+        && ["plugin", "plugins"]
+            .into_iter()
+            .all(|name| match fs::read_dir(folder.join(name)) {
+                Ok(mut entries) => entries.next().is_none(),
+                Err(error) => error.kind() == io::ErrorKind::NotFound,
+            })
+}
+
+fn provider_safe(home: &Path, env: &Environment, provider: &str) -> bool {
+    let platform = Platform::current();
+    let configured = env_value(platform, env, "XDG_CONFIG_HOME").map(PathBuf::from);
+    configured.is_some_and(|folder| standard_provider(&folder.join("opencode"), provider))
+        && [
+            "OPENCODE_CONFIG",
+            "OPENCODE_CONFIG_DIR",
+            "OPENCODE_CONFIG_CONTENT",
+        ]
+        .into_iter()
+        .all(|key| env_value(platform, env, key).is_none_or(|v| v.is_empty()))
+        && [
+            home.join("workspace"),
+            home.join("workspace/.opencode"),
+            home.join("box"),
+        ]
+        .iter()
+        .all(|folder| standard_provider(folder, provider))
+}
+
+async fn rows(used: &Use, path: &str) -> io::Result<Vec<Value>> {
+    let answer = request(used, Method::GET, path, None, None).await?;
+    answer
+        .as_array()
+        .cloned()
+        .ok_or_else(|| failed("OpenCode's sign-ins could not be read."))
+}
+
+async fn providers(used: &Use) -> io::Result<Vec<Value>> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let result = rows(used, "api/integration").await?;
+        if !result.is_empty() {
+            return Ok(result);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(failed("OpenCode's providers have not loaded yet."));
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+fn has_method(providers: &[Value], provider: &str, kind: &str, method_id: Option<&str>) -> bool {
+    providers.iter().any(|row| {
+        row["id"] == provider
+            && row["metadata"]["source"] != "mcp"
+            && row["methods"].as_array().is_some_and(|methods| {
+                methods.iter().any(|method| {
+                    method["type"] == kind && method_id.is_none_or(|id| method["id"] == id)
+                })
+            })
+    })
+}
+
+fn same_credential(a: &Value, b: &Value) -> bool {
+    a["integrationID"] == b["integrationID"]
+        && (a["value"] == b["value"]
+            || (a["value"]["type"] == "oauth"
+                && b["value"]["type"] == "oauth"
+                && a["value"]["methodID"] == b["value"]["methodID"]
+                && a["value"]["refresh"].as_str().is_some_and(|refresh| {
+                    !refresh.is_empty() && b["value"]["refresh"] == refresh
+                })))
+}
+
+async fn move_credentials(
+    home: &Path,
+    journal: &mut Journal,
+    old: &Use,
+    native: &Use,
+    private_env: &Environment,
+    native_env: &Environment,
+) -> io::Result<()> {
+    let Ok(mut source) = rows(old, "api/credential").await else {
+        journal.unknown_credentials_retained = true;
+        return journal.save(home);
+    };
+    if source.is_empty() {
+        return Ok(());
+    }
+    let (from, to) = tokio::join!(providers(old), providers(native));
+    // An integration with no credentials automatically activates its first
+    // credential. Put the old active one first, not an arbitrary inactive key.
+    source.sort_by_key(|r| r["active"] != true);
+    for credential in source {
+        let Some(id) = credential["id"].as_str() else {
+            journal.unknown_credentials_retained = true;
+            journal.save(home)?;
+            continue;
+        };
+        if journal.credentials.contains(id) || journal.retained_credentials.contains_key(id) {
+            continue;
+        }
+        let provider = credential["integrationID"].as_str().unwrap_or_default();
+        let kind = credential["value"]["type"].as_str().unwrap_or_default();
+        let method = credential["value"]["methodID"].as_str();
+        let own_oauth = kind == "oauth"
+            && method.is_some_and(|id|
+            // These are connections to another tool's sign-in, not an
+            // independently renewable OpenCode credential.
+            !id.contains("sharing") && !id.contains("external"));
+
+        let outcome = async {
+            let destination = rows(native, "api/credential").await.ok()?;
+            if let Some(collision) = destination.iter().find(|row| row["id"] == id) {
+                return (same_credential(collision,&credential)
+                    // The old value could have been refreshed after the
+                    // pending ID was imported. Do not restore stale tokens.
+                    || (journal.pending_credentials.contains(id) && own_oauth
+                        && collision["integrationID"] == provider
+                        && collision["value"]["type"] == "oauth"
+                        && collision["value"]["methodID"] == credential["value"]["methodID"])).then_some(());
+            }
+            if destination.iter().any(|row| same_credential(row,&credential)) {
+                return Some(());
+            }
+            // Both supported releases coordinate OAuth refresh on the native
+            // state directory by credential ID, and reload the current row
+            // while holding that lock. Keep the same ID, wait until the old
+            // renewal owner stops, and never clone external token sharing.
+            if (kind != "key" && !own_oauth) || provider.is_empty()
+                || !provider_safe(home, private_env, provider)
+                || !provider_safe(home, native_env, provider)
+                || !["OPENCODE_MODELS_PATH", "OPENCODE_MODELS_URL"].into_iter().all(|key|
+                    env_value(Platform::current(),private_env,key) == env_value(Platform::current(),native_env,key))
+                || !from.as_ref().is_ok_and(|rows| has_method(rows,provider,kind,method))
+                || !to.as_ref().is_ok_and(|rows| has_method(rows,provider,kind,method))
+                || journal.pending_credentials.contains(id)
+            {
+                return None;
+            }
+            let previous_active: BTreeSet<_> = destination.iter()
+                .filter(|row| row["integrationID"] == provider && row["active"] == true)
+                .filter_map(|r| r["id"].as_str().map(str::to_owned)).collect();
+            // The first stored credential is always activated by upstream.
+            // Don't accidentally activate a dormant source key, or displace
+            // a terminal's existing env/external connection with it.
+            if previous_active.is_empty()
+                && (credential["active"] != true || to.as_ref().is_ok_and(|providers|
+                    providers.iter().find(|row| row["id"] == provider)
+                        .and_then(|row| row["connections"].as_array())
+                        .is_some_and(|rows| rows.iter().any(|row| row["type"] != "credential"))))
+            {
+                return None;
+            }
+            // Write ahead of the API request: after a crash, the ID might
+            // have been created and then explicitly disconnected. An absent
+            // ID in that ambiguous case must not be created again.
+            journal.pending_credentials.insert(id.to_owned());
+            journal.save(home).ok()?;
+            // activate=false has an atomic check in OpenCode: an existing
+            // active credential is never replaced, even by a concurrent import.
+            let body = json!({"id":id,"integrationID":provider,"label":credential["label"],"value":credential["value"],"activate":false});
+            let _ = request(native, Method::POST, "api/credential", Some(&body), None).await;
+            let destination = rows(native,"api/credential").await.ok()?;
+            (destination.iter().any(|row| row["id"] == id && row["integrationID"] == provider)
+                && previous_active.iter().all(|active| destination.iter().any(|row| row["id"] == *active && row["active"] == true))).then_some(())
+        }.await;
+        journal.pending_credentials.remove(id);
+        if outcome.is_some() {
+            journal.credentials.insert(id.to_owned());
+        } else {
+            journal
+                .retained_credentials
+                .insert(id.to_owned(), provider.to_owned());
+        }
+        journal.save(home)?;
+    }
+    Ok(())
+}
+
+/// Called only at a quiet conversation-server start. Nothing here examines
+/// Claude Code, Codex or their directories; only OpenCode's own APIs are used.
+pub async fn migrate(
+    home: &Path,
+    executable: &Path,
+    private_env: &Environment,
+    native_env: &Environment,
+) -> io::Result<()> {
+    let source = database(private_env)?;
+    let database = database(native_env)?;
+    let _lock = OwnedLock::acquire(&home.join("run/agents/opencode-migration.lock"), WAIT)?;
+    let prior = files::read_json::<Journal>(&home.join(MARKER))?;
+    if prior.is_none() && home.join(COMPLETED).try_exists()? {
+        return Err(failed("OpenCode's completed migration record is missing."));
+    }
+    let mut journal = prior.unwrap_or_else(|| Journal {
+        version: 1,
+        database: database.clone(),
+        source: source.clone(),
+        complete: false,
+        sessions: BTreeSet::new(),
+        credentials: BTreeSet::new(),
+        pending_credentials: BTreeSet::new(),
+        retained_credentials: BTreeMap::new(),
+        unknown_credentials_retained: false,
+        legacy_auth_retained: false,
+    });
+    if journal.version != 1
+        || journal.database != database
+        || (!journal.complete && journal.source != source)
+    {
+        return Err(failed(
+            "OpenCode's database location changed during migration.",
+        ));
+    }
+    if journal.complete {
+        return Ok(());
+    }
+    if same_file(&source, &database) {
+        // Already the terminal's database. Do not claim terminal sessions as
+        // Kuvo's or copy credentials back into the same store.
+        journal.complete = true;
+        return journal.save(home);
+    }
+    let backup = home.join(SNAPSHOT);
+    match fs::metadata(&source) {
+        // Interrupted migration can resume from its immutable backup even
+        // if the original path went away afterwards.
+        Err(error) if error.kind() == io::ErrorKind::NotFound && backup.is_file() => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if !journal.sessions.is_empty() || !journal.credentials.is_empty() {
+                return Err(failed(
+                    "OpenCode's migration source and backup are missing.",
+                ));
+            }
+            if let Some(data) = env_value(Platform::current(), private_env, "XDG_DATA_HOME") {
+                let old_auth = PathBuf::from(data).join("opencode/auth.json");
+                // auth.json by itself is not a supported credential store in
+                // either tested v2 release; leave any nonempty historical
+                // file intact rather than revive stale legacy sign-ins.
+                journal.legacy_auth_retained = match files::read_json::<Value>(&old_auth) {
+                    Ok(None) => false,
+                    Ok(Some(raw)) => raw.as_object().is_none_or(|rows| !rows.is_empty()),
+                    Err(_) => true,
+                };
+            }
+            journal.complete = true;
+            return journal.save(home);
+        }
+        Ok(meta) if meta.is_file() => {}
+        _ => return Err(failed("OpenCode's old database cannot be read.")),
+    }
+    // A divergent external override could be another terminal's database.
+    // Without exclusive source ownership do not copy it or claim its rows.
+    let contained = home.canonicalize().unwrap_or_else(|_| home.to_owned());
+    if !source.starts_with(&contained) {
+        return Err(failed(
+            "OpenCode's old and native database overrides differ. The old database has been kept.",
+        ));
+    }
+    journal.save(home)?;
+    snapshot(&source, &backup)?;
+    let working = home.join(WORKING);
+    snapshot(&backup, &working)?;
+    let mut old_env = private_env.clone();
+    old_env.retain(|key, _| {
+        !key.eq_ignore_ascii_case(std::ffi::OsStr::new("OPENCODE_CONFIG_CONTENT"))
+    });
+    old_env.insert("OPENCODE_DB".into(), working.clone().into_os_string());
+    let old = Server::migration_service(
+        home,
+        "private",
+        OpenCodeProgram {
+            executable: kuvo_store::home::opencode_executable(home)
+                .unwrap_or_else(|| executable.to_owned()),
+            env: old_env,
+        },
+    )?;
+    let native = Server::migration_service(
+        home,
+        "native",
+        OpenCodeProgram {
+            executable: executable.into(),
+            env: native_env.clone(),
+        },
+    )?;
+    let result = async {
+        let old_use = old.use_it().await?;
+        let inventory = sessions(&working)?;
+        let native_use = native.use_it().await?;
+        move_sessions(home, &mut journal, inventory, &old_use, &native_use).await?;
+        let mut source_env = private_env.clone();
+        source_env.retain(|key, _| {
+            !key.eq_ignore_ascii_case(std::ffi::OsStr::new("OPENCODE_CONFIG_CONTENT"))
+        });
+        move_credentials(
+            home,
+            &mut journal,
+            &old_use,
+            &native_use,
+            &source_env,
+            native_env,
+        )
+        .await
+    }
+    .await;
+    old.stop().await;
+    native.stop().await;
+    result?;
+    journal.complete = true;
+    journal.save(home)
+}

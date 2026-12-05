@@ -182,33 +182,3 @@ fn unpack_binary(archive: &Path, executable: &Path) -> io::Result<()> {
     }
     Err(io::Error::other("The agent release has no executable."))
 }
-
-/// Keep the current native release and its predecessor. Leave older, unmarked
-/// legacy engine folders alone: they belong to returning pre-Rust readers.
-pub(super) fn retire(root: &Path) {
-    if !fs::symlink_metadata(root).is_ok_and(|metadata| metadata.is_dir()) {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
-    };
-    let mut releases = entries
-        .flatten()
-        .filter_map(|entry| {
-            if !entry.file_type().ok()?.is_dir() || !entry.path().join(MANAGED).is_file() {
-                return None;
-            }
-            let version = entry.file_name().into_string().ok()?;
-            let parts = version
-                .split('.')
-                .map(str::parse::<u64>)
-                .collect::<Result<Vec<_>, _>>()
-                .ok()?;
-            (parts.len() == 3).then_some((parts, entry.path()))
-        })
-        .collect::<Vec<_>>();
-    releases.sort_by(|a, b| b.0.cmp(&a.0));
-    for (_, path) in releases.into_iter().skip(2) {
-        let _ = fs::remove_dir_all(path);
-    }
-}

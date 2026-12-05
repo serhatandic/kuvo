@@ -109,7 +109,7 @@ fn native_paths_restore_user_overrides_and_refuse_a_private_or_memory_database()
     let home = root.join("kuvo");
     fs::create_dir_all(&home).unwrap();
     let mut inherited = environment(root);
-    for kind in ["DATA", "CONFIG"] {
+    for kind in ["DATA", "CONFIG", "STATE"] {
         let name = format!("XDG_{kind}_HOME");
         let native = inherited[std::ffi::OsStr::new(&name)].clone();
         inherited.insert(format!("KUVO_OWN_{name}").into(), native);
@@ -131,6 +131,12 @@ fn native_paths_restore_user_overrides_and_refuse_a_private_or_memory_database()
     assert_eq!(
         prepared[std::ffi::OsStr::new("XDG_CONFIG_HOME")],
         root.join("account/own-config")
+    );
+    // Both actual OpenCode releases take credential-refresh file locks in
+    // XDG_STATE_HOME/opencode/locks. Sharing the DB alone isn't sufficient.
+    assert_eq!(
+        prepared[std::ffi::OsStr::new("XDG_STATE_HOME")],
+        root.join("account/state")
     );
     assert_eq!(prepared[std::ffi::OsStr::new("OPENCODE_DB")], db);
     assert_eq!(prepared[std::ffi::OsStr::new("OPENCODE_CONFIG")], config);
@@ -554,7 +560,7 @@ async fn prove(
         "XDG_CONFIG_HOME".into(),
         home.join("config").into_os_string(),
     );
-    let private = Server::new(
+    let private = Server::legacy_private(
         &home,
         OpenCodeProgram {
             executable: executable.to_owned(),
@@ -702,4 +708,285 @@ http.createServer((req, res) => {
     );
     drop(session);
     service.stop().await;
+}
+
+/// The cutover moves private sign-ins by identity, not credentials held by
+/// other agents, and keeps the terminal's selected key. A repeated migration
+/// must not revive a key the terminal has since disconnected.
+#[tokio::test]
+async fn cutover_merges_credentials_once_and_preserves_the_terminal_selection() {
+    let releases = [
+        std::env::var_os("KUVO_TEST_OPENCODE_226"),
+        std::env::var_os("KUVO_TEST_OPENCODE_244"),
+    ];
+    if releases.iter().all(Option::is_none) {
+        return;
+    }
+    let releases = releases.map(|p| fs::canonicalize(p.expect("both releases")).unwrap());
+    for target in &releases {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let home = root.join("kuvo");
+        fs::create_dir_all(&home).unwrap();
+        let terminal = environment(root);
+        let prepared = kuvo_engine::native_sign_in_environment(&home, terminal.clone()).unwrap();
+        let mut private_env = terminal;
+        private_env.insert("XDG_DATA_HOME".into(), home.join("data").into_os_string());
+        private_env.insert(
+            "XDG_CONFIG_HOME".into(),
+            home.join("config").into_os_string(),
+        );
+        let old = Server::legacy_private(
+            &home,
+            OpenCodeProgram {
+                executable: releases[0].clone(),
+                env: private_env.clone(),
+            },
+        );
+        let old_use = old.use_it().await.unwrap();
+        let key = |id: &str, provider: &str, secret: &str| {
+            json!({
+                "id":id, "integrationID":provider,"label":"Fixture","value":{"type":"key","key":secret},"activate":true
+            })
+        };
+        for body in [
+            key("cred_old_a", "fixture-a", "fake-old-A"),
+            key("cred_old_b", "fixture-b", "fake-old-B"),
+            key("cred_old_c", "fixture-c", "fake-shared-C"),
+            key("cred_old_d", "fixture-d", "fake-unsafe-D"),
+            key("cred_collision", "fixture-e", "fake-old-E"),
+        ] {
+            old_use
+                .call(Method::POST, "api/credential", Some(&body), None)
+                .await
+                .unwrap();
+        }
+        // Direct API insertion only: future-dated fixture tokens are never
+        // sent to a provider or renewed. This proves the OAuth value and its
+        // renewal-owner ID survive the same migration as ordinary keys.
+        let fake_oauth = json!({"id":"cred_old_oauth","integrationID":"openai","label":"Fixture OAuth",
+            "value":{"type":"oauth","methodID":"chatgpt-browser","refresh":"fake-oauth-refresh",
+                "access":"fake-oauth-access","expires":4102444800000_i64},"activate":true});
+        old_use
+            .call(Method::POST, "api/credential", Some(&fake_oauth), None)
+            .await
+            .unwrap();
+        // Parent-first import and ownership inventory: children do not
+        // disappear just because the top-level list omits them.
+        let parent = old_use.call(Method::POST,"api/session",Some(&json!({"title":"Old parent",
+            "agent":"build","model":{"providerID":"fixture-a","id":"fixture"},"location":{"directory":root}})),Some(root)).await.unwrap()["data"]["id"].as_str().unwrap().to_owned();
+        let child = old_use
+            .call(
+                Method::POST,
+                "api/session",
+                Some(&json!({"title":"Old child","parentID":parent})),
+                Some(root),
+            )
+            .await
+            .unwrap()["data"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        drop(old_use);
+        old.stop().await;
+
+        let config = root.join("account/own-config/opencode/opencode.json");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(
+            &config,
+            json!({"provider":{"fixture-d":{"options":{"baseURL":"http://127.0.0.1:2/v1"}}}})
+                .to_string(),
+        )
+        .unwrap();
+        let staged = store::prepare(&home, "opencode", target, None).unwrap();
+        let executable = staged.executable.clone();
+        // The destination already has a terminal-only conversation. It is
+        // not part of Kuvo's legacy ownership inventory and is not replaced.
+        let terminal_server = Server::legacy_private(
+            &home,
+            OpenCodeProgram {
+                executable: executable.clone(),
+                env: prepared.clone(),
+            },
+        );
+        let terminal_session = terminal_server.use_it().await.unwrap();
+        let terminal_id = terminal_session.call(Method::POST,"api/session",Some(&json!({"title":"Terminal only",
+            "agent":"build","model":{"providerID":"fixture-a","id":"fixture"},"location":{"directory":root}})),Some(root)).await.unwrap()["data"]["id"].as_str().unwrap().to_owned();
+        drop(terminal_session);
+        terminal_server.stop().await;
+        let terminal_service = NativeSignIns::new(&home, staged, prepared.clone()).unwrap();
+        let native = terminal_service.open().await.unwrap();
+        for body in [
+            key("cred_terminal_a", "fixture-a", "fake-terminal-A"),
+            key("cred_terminal_c", "fixture-c", "fake-shared-C"),
+            key("cred_collision", "fixture-e", "fake-terminal-E"),
+        ] {
+            native
+                .call(Method::POST, "api/credential", Some(&body), WAIT)
+                .await
+                .unwrap();
+        }
+        let other = root.join("account/.claude/credentials.json");
+        fs::create_dir_all(other.parent().unwrap()).unwrap();
+        fs::write(&other, b"fake-other-agent").unwrap();
+        kuvo_agents::opencode::migrate(&home, &executable, &private_env, &prepared)
+            .await
+            .unwrap();
+
+        let rows = native
+            .call(Method::GET, "api/credential", None, WAIT)
+            .await
+            .unwrap();
+        let rows = rows["data"].as_array().unwrap();
+        assert_eq!(
+            rows.len(),
+            6,
+            "shared key isn't duplicated, unsafe key retained"
+        );
+        for (id, active) in [
+            ("cred_terminal_a", true),
+            ("cred_terminal_c", true),
+            ("cred_old_a", false),
+            ("cred_old_b", true),
+            ("cred_collision", true),
+            ("cred_old_oauth", true),
+        ] {
+            let row = rows.iter().find(|r| r["id"] == id).unwrap();
+            assert_eq!(row["active"], active, "{id}");
+        }
+        let native_db = rusqlite::Connection::open_with_flags(
+            root.join("account/own-data/opencode/fixture.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let transferred: String = native_db
+            .query_row(
+                "SELECT value FROM credential WHERE id='cred_old_oauth'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&transferred).unwrap(),
+            fake_oauth["value"]
+        );
+        assert_eq!(
+            native_db
+                .query_row("SELECT count(*) FROM session_v2", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            3
+        );
+        assert_eq!(
+            native_db
+                .query_row(
+                    "SELECT parent_id FROM session_v2 WHERE id=?1",
+                    [&child],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+            parent
+        );
+        assert_eq!(
+            native_db
+                .query_row(
+                    "SELECT title FROM session_v2 WHERE id=?1",
+                    [&terminal_id],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+            "Terminal only"
+        );
+        drop(native_db);
+        let marker = home.join("data/opencode-native-migration.json");
+        let journal = fs::read_to_string(&marker).unwrap();
+        assert!(
+            !journal.contains("fake-"),
+            "journal carries no credential values"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&journal).unwrap()["complete"],
+            true
+        );
+        let migrated_ids: std::collections::BTreeSet<String> = serde_json::from_value(
+            serde_json::from_str::<Value>(&journal).unwrap()["sessions"].clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            migrated_ids,
+            std::collections::BTreeSet::from([parent.clone(), child.clone()])
+        );
+        let retained =
+            serde_json::from_str::<Value>(&journal).unwrap()["retained_credentials"].clone();
+        assert_eq!(
+            retained,
+            json!({"cred_old_d":"fixture-d", "cred_collision":"fixture-e"})
+        );
+        assert!(home.join("data/opencode-migration/private.db").is_file());
+        assert_eq!(fs::read(&other).unwrap(), b"fake-other-agent");
+        let original = rusqlite::Connection::open_with_flags(
+            home.join("data/opencode/fixture.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        assert_eq!(
+            original
+                .query_row("SELECT count(*) FROM credential", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            6
+        );
+        drop(original);
+
+        native
+            .call(Method::DELETE, "api/credential/cred_old_b", None, WAIT)
+            .await
+            .unwrap();
+        kuvo_agents::opencode::migrate(&home, &executable, &private_env, &prepared)
+            .await
+            .unwrap();
+        let rows = native
+            .call(Method::GET, "api/credential", None, WAIT)
+            .await
+            .unwrap();
+        assert!(
+            !rows["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["id"] == "cred_old_b")
+        );
+        let held_marker = marker.with_extension("held");
+        fs::rename(&marker, &held_marker).unwrap();
+        assert!(kuvo_agents::opencode::migrate(&home, &executable, &private_env, &prepared).await.is_err(),
+            "A missing completed journal must not revive a disconnected key");
+        fs::rename(&held_marker, &marker).unwrap();
+        drop(native);
+        terminal_service.stop().await;
+
+        // An absolute override already using the native database is not
+        // imported into itself or counted as Kuvo-owned terminal history.
+        let second_home = root.join("second-kuvo");
+        fs::create_dir_all(&second_home).unwrap();
+        let mut same = private_env.clone();
+        same.insert(
+            "OPENCODE_DB".into(),
+            root.join("account/own-data/opencode/fixture.db")
+                .into_os_string(),
+        );
+        kuvo_agents::opencode::migrate(&second_home, &executable, &same, &prepared)
+            .await
+            .unwrap();
+        let same_marker: Value = serde_json::from_slice(
+            &fs::read(second_home.join("data/opencode-native-migration.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(same_marker["complete"], true);
+        assert_eq!(same_marker["sessions"], json!([]));
+        assert!(
+            !second_home
+                .join("data/opencode-migration/private.db")
+                .exists()
+        );
+    }
 }

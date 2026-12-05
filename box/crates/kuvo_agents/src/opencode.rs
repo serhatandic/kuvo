@@ -7,6 +7,8 @@
 mod carried;
 mod events;
 mod native_sign_ins;
+mod migration;
+pub use migration::migrate;
 mod rewind;
 pub mod server;
 mod thread;
@@ -48,6 +50,24 @@ pub use native_sign_ins::{NativeSignIns, NativeSignInSession, ProviderStores};
 pub struct OpenCodeProgram {
     pub executable: PathBuf,
     pub env: Environment,
+}
+
+/// Build a launch descriptor; the live server checks the current PATH when needed.
+pub fn agent_program(home: &Path, env: Environment) -> io::Result<(PathBuf, Environment)> {
+    let executable = crate::program_updates::opencode_definition(home)
+        .map(|found| found.executable)
+        .unwrap_or_else(|| home.join("run/agents/opencode/uninstalled"));
+    Ok((executable, env))
+}
+
+/// Some old sign-ins were preserved in the protected source instead of
+/// being assigned to an unverifiable native provider.
+pub(crate) fn retained_sign_ins(home: &Path) -> bool {
+    kuvo_store::files::read_json::<Value>(&home.join("data/opencode-native-migration.json"))
+        .ok().flatten().is_some_and(|journal| {
+            journal["complete"] == true && (journal["legacy_auth_retained"] == true || journal["unknown_credentials_retained"] == true ||
+                journal["retained_credentials"].as_object().is_some_and(|rows| !rows.is_empty()))
+        })
 }
 
 /// OpenCode asks the box before the tools Ask First is about, and the box answers by the
@@ -154,16 +174,13 @@ impl OpenCode {
     fn installed(&self) -> Option<&Server> {
         self.server
             .as_ref()
-            .filter(|server| server.executable().is_file())
+            .filter(|server| server.installed())
     }
 
     /// Whether the picker has OpenCode's models without it: a list the box keeps of them, or its
     /// own data from a run before (the engine side's kept list, `kuvo_engine::models::kept`).
     fn listed_elsewhere(&self) -> bool {
-        let data = std::env::var_os("KUVO_ENGINE_DATA")
-            .filter(|value| !value.is_empty())
-            .map_or_else(|| self.home.engine_data(), PathBuf::from);
-        self.home.run().join("engine/catalog.json").is_file() || data.join("opencode.db").is_file()
+        self.home.run().join("engine/catalog.json").is_file() || kuvo_store::home::opencode_database(self.home.root()).is_file()
     }
 
     fn catalog_file(&self) -> PathBuf {
@@ -176,17 +193,6 @@ impl Agent for OpenCode {
         crate::program_updates::opencode_definition(self.home.root())
     }
 
-
-    fn program_updated(&self) -> AdapterCall<'_, ()> {
-        Box::pin(async move {
-            if !crate::program_updates::COMPUTER_OPENCODE_MAINTENANCE
-                && let Some(server) = &self.server
-            {
-                server.prune_if_stopped().await;
-            }
-            Ok(())
-        })
-    }
 
     /// Ready once its program is here: its sign-ins are its providers', each its own.
     fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
@@ -459,12 +465,18 @@ async fn delete_on_using(
     home: &Path, directory: &Path, native: &str,
     acquire: impl std::future::Future<Output=io::Result<server::Use>> + Send,
 ) -> io::Result<()> {
+    if kuvo_store::home::read_native_opencode(home)?.is_some() {
+        return kuvo_store::home::forget_native_opencode_session(home, native);
+    }
     let root = home.to_owned();
     let id = native.to_owned();
     if !tokio::task::spawn_blocking(move || deletable_native(&root, &id)).await?? {
         return Err(io::Error::new(io::ErrorKind::NotFound, "No native OpenCode row could be identified."));
     }
     let used = acquire.await?;
+    if kuvo_store::home::read_native_opencode(home)?.is_some() {
+        return kuvo_store::home::forget_native_opencode_session(home, native);
+    }
     // The server might have been starting while its database was checked. Recheck after
     // acquiring it, before permitting a deletion against this native ID.
     let root = home.to_owned();
@@ -497,8 +509,9 @@ fn plain_metadata(meta: &std::fs::Metadata) -> bool {
 /// parent; never ask it to remove a still-present native child (e.g. a fork's).
 fn deletable_native(home: &Path, id: &str) -> io::Result<bool> {
     use std::{fs, io::ErrorKind};
-    let folder = home.join("data/opencode");
-    for directory in [home.to_owned(), home.join("data"), folder.clone()] {
+    let database = kuvo_store::home::opencode_database(home);
+    let folder = database.parent().ok_or_else(|| io::Error::other("OpenCode has no database folder."))?;
+    for directory in folder.ancestors().take(if database.starts_with(home) { 3 } else { 1 }) {
         match fs::symlink_metadata(directory) {
             Ok(meta) if meta.is_dir() && plain_metadata(&meta) => {},
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
@@ -506,11 +519,12 @@ fn deletable_native(home: &Path, id: &str) -> io::Result<bool> {
             _ => return Err(io::Error::other("OpenCode's data folder isn't a plain directory.")),
         }
     }
-    let database = folder.join("opencode.db");
-    for name in ["opencode.db", "opencode.db-wal", "opencode.db-shm", "opencode.db-journal"] {
-        match fs::symlink_metadata(folder.join(name)) {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut filename = database.as_os_str().to_os_string();
+        filename.push(suffix);
+        match fs::symlink_metadata(PathBuf::from(filename)) {
             Ok(meta) if meta.is_file() && plain_metadata(&meta) => {},
-            Err(error) if error.kind() == ErrorKind::NotFound && name == "opencode.db" => return Ok(false),
+            Err(error) if error.kind() == ErrorKind::NotFound && suffix.is_empty() => return Ok(false),
             Err(error) if error.kind() == ErrorKind::NotFound => {},
             Err(error) => return Err(error),
             _ => return Err(io::Error::other("OpenCode's database isn't a plain file.")),
@@ -627,6 +641,7 @@ impl KeepModels {
 }
 
 /// Its settings' permission rules (`{"permission": {…}}`).
+#[cfg(test)]
 pub(crate) fn asks() -> Value {
     Value::Object(
         ASKS.iter()

@@ -3,10 +3,22 @@ use super::*;
 
 impl Service {
     pub(super) fn engine_folder(&self) -> PathBuf {
+        if let Ok(Some(native)) = kuvo_store::home::read_native_opencode(&self.home) {
+            if let Some(folder) = native.database.parent() { return folder.to_owned(); }
+        }
         std::env::var_os("KUVO_ENGINE_DATA")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| self.home.join("data/opencode"))
+    }
+    fn engine_sources(&self) -> Result<Vec<PathBuf>> {
+        if let Some(native) = kuvo_store::home::read_native_opencode(&self.home)? {
+            let path = native.database;
+            if !path.is_file() { return Ok(Vec::new()); }
+            let folder = path.parent().ok_or("OpenCode database has no folder")?;
+            return Ok(super::super::engine_index::owned(folder, &path)?.into_iter().collect());
+        }
+        super::super::engine_index::databases(&self.engine_folder())
     }
     pub async fn recount(&self) {
         let Some(history) = self.history.clone() else {
@@ -34,7 +46,7 @@ impl Service {
                     service.changed_index();
                 }
                 service.fold_engine(
-                    super::super::engine_index::databases(&service.engine_folder())?,
+                    service.engine_sources()?,
                     true,
                 )?;
                 if !service
@@ -62,30 +74,58 @@ impl Service {
     pub fn follow_engine(&self, hub: kuvo_os::watch::WatchHub) -> tokio::task::JoinHandle<()> {
         let service = self.clone();
         tokio::spawn(async move {
-            let root = service.engine_folder();
-            let (send, mut inbox) = tokio::sync::mpsc::channel(8);
-            let task = tokio::spawn(super::super::engine_index::follow(root, hub, send));
-            struct Stop(tokio::task::JoinHandle<()>);
-            impl Drop for Stop {
-                fn drop(&mut self) {
-                    self.0.abort();
+            // Before cutover the old directory can have several release channels;
+            // afterwards watch exactly the verified native database (including an
+            // arbitrary OPENCODE_DB name) and never scan neighboring terminal stores.
+            let marker = service.home.join("data/opencode-native-migration.json");
+            let mut migration = kuvo_os::watch::FileSet::new(hub.clone());
+            migration.set_files(vec![marker]);
+            loop {
+                if let Some(native) = kuvo_store::home::native_opencode(&service.home) {
+                    let mut wal = native.database.as_os_str().to_owned();
+                    wal.push("-wal");
+                    let mut files = kuvo_os::watch::FileSet::new(hub.clone());
+                    files.set_files(vec![native.database, PathBuf::from(wal)]);
+                    loop {
+                        let worker = service.clone();
+                        let result = tokio::task::spawn_blocking(move || {
+                            worker.engine_sources().and_then(|paths| worker.fold_engine(paths, false)).map_err(|e| e.to_string())
+                        }).await;
+                        if !matches!(result, Ok(Ok(()))) {
+                            eprintln!("Couldn't fold native OpenCode usage: {result:?}");
+                        }
+                        if !service.engine_ready.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                            service.changed_index();
+                        }
+                        tokio::select! {
+                            _ = migration.changed() => break,
+                            _ = files.changed() => {}
+                        }
+                    }
+                    continue;
                 }
-            }
-            let _watch = Stop(task);
-            while let Some(paths) = inbox.recv().await {
-                let worker = service.clone();
-                let result = tokio::task::spawn_blocking(move || {
-                    worker.fold_engine(paths, false).map_err(|e| e.to_string())
-                })
-                .await;
-                if !matches!(result, Ok(Ok(()))) {
-                    eprintln!("Couldn't fold engine usage: {result:?}");
+                let (send, mut inbox) = tokio::sync::mpsc::channel(8);
+                let task = tokio::spawn(super::super::engine_index::follow(service.engine_folder(), hub.clone(), send));
+                struct Stop(tokio::task::JoinHandle<()>);
+                impl Drop for Stop {
+                    fn drop(&mut self) { self.0.abort(); }
                 }
-                if !service
-                    .engine_ready
-                    .swap(true, std::sync::atomic::Ordering::AcqRel)
-                {
-                    service.changed_index();
+                let _watch = Stop(task);
+                loop {
+                    let paths = tokio::select! {
+                        _ = migration.changed() => break,
+                        paths = inbox.recv() => match paths { Some(paths) => paths, None => return }
+                    };
+                    let worker = service.clone();
+                    let result = tokio::task::spawn_blocking(move || {
+                        worker.fold_engine(paths, false).map_err(|e| e.to_string())
+                    }).await;
+                    if !matches!(result, Ok(Ok(()))) {
+                        eprintln!("Couldn't fold engine usage: {result:?}");
+                    }
+                    if !service.engine_ready.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                        service.changed_index();
+                    }
                 }
             }
         })
@@ -107,7 +147,7 @@ impl Service {
         // Directory enumeration is tiny and lets a deleted channel lose its history
         // without reopening unchanged databases or touching durable Insights events.
         let mut changed = false;
-        if let Ok(kept) = super::super::engine_index::databases(&folder) {
+        if let Ok(kept) = self.engine_sources() {
             let _gate = self.gate.lock().expect("insights gate");
             let db = self.open()?;
             let keys = kept.iter().map(|path| key_of(path)).collect::<Vec<_>>();
@@ -124,7 +164,12 @@ impl Service {
                 });
         }
         let mut failed = false;
+        let native = kuvo_store::home::read_native_opencode(&self.home)?;
+        let owned = native.as_ref().map(|state| kuvo_agents::session_store::SessionStore::native_opencode_ids_from_disk(&self.home, state)).transpose()?;
         for path in paths {
+            if native.as_ref().is_some_and(|state| state.database.canonicalize().ok().as_ref() != Some(&path)) {
+                continue;
+            }
             if !path.is_file() {
                 continue;
             }
@@ -173,6 +218,7 @@ impl Service {
                     now - 366 * DAY,
                     &checkpoint,
                     &known,
+                    owned.as_ref(),
                     force_headers,
                     |version| {
                         full_scans.borrow_mut().insert(

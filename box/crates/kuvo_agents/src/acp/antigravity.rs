@@ -835,7 +835,6 @@ impl Flavour for Antigravity {
         Some(Definition {
             name: "Antigravity's CLI".into(),
             executable: self.executable(&local::environment())?.path().to_owned(),
-            release_root: None,
             npm_package: None,
             native: Some(Native {
                 args: vec!["update".into()],

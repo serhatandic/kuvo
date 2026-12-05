@@ -10,6 +10,39 @@ import assert from "node:assert/strict";
 import { boxCommand, until } from "./adapter.mjs";
 import { twoReleases, keptListener } from "./claude.mjs";
 
+// Native tests run the terminal's executable on PATH, not a private pinned copy.
+// The frozen reference still needs the engine directory. Both paths are scratch-only.
+export function openCodeProgram(root, home, legacy = false) {
+  return path.join(legacy ? path.join(home, "engine", "2.2.6") : path.join(root, "account", ".opencode", "bin"),
+    process.platform === "win32" ? "opencode.exe" : "opencode");
+}
+
+export function installOpenCode(root, home, executable, { legacy = false, copy = false } = {}) {
+  const program = openCodeProgram(root, home, legacy);
+  fs.mkdirSync(path.dirname(program), { recursive: true });
+  if (copy || process.platform === "win32") {
+    fs.copyFileSync(fs.realpathSync(executable), program);
+    fs.chmodSync(program, 0o755);
+  } else {
+    fs.symlinkSync(fs.realpathSync(executable), program);
+  }
+  return program;
+}
+
+export function openCodeEnv(root, env, legacy = false) {
+  if (legacy) return env;
+  return { ...env, PATH: [path.join(root, "account", ".opencode", "bin"), env.PATH].join(path.delimiter),
+    KUVO_TEST_PATH_ONLY: "1", OPENCODE_DISABLE_AUTOUPDATE: "1" };
+}
+
+export function openCodeConfig(root, home, legacy = false) {
+  return path.join(legacy ? path.join(home, "config") : path.join(root, "account", ".config"), "opencode", "opencode.json");
+}
+
+export function openCodeDatabase(root, home, legacy = false) {
+  return path.join(legacy ? path.join(home, "data") : path.join(root, "account", ".local", "share"), "opencode", "opencode.db");
+}
+
 export const STAND_IN = { providerID: "standin", id: "scripted" };
 
 /** Settings for OpenCode naming the stand-in (merge into its `opencode.json`). */

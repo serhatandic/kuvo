@@ -231,6 +231,13 @@ pub fn stage_current(
     Ok(dir)
 }
 
+/// Lease the exact executable just checked for compatibility.
+pub(crate) fn prepare_checked(
+    home_root: &Path, program: &str, source: &Path, npm_package: Option<&str>, stamp: &FileStamp,
+) -> io::Result<Staged> {
+    prepare_inner(home_root, program, source, npm_package, Some(stamp))
+}
+
 /// Publish only the exact executable just checked for compatibility. Unlike ordinary
 /// staging of an already-supported program, failure must not quietly return an older copy.
 pub(crate) fn stage_checked(
@@ -404,9 +411,31 @@ fn retire_if_unused(program_dir: &Path, version_name: &str) {
     }
 }
 
+/// OpenCode's server is its own holder: its verified process record protects
+/// the staged binary across a resident crash or handover, until adoption
+/// reacquires the normal in-process lease. Never remove on uncertain liveness.
+fn opencode_record_holds(program_dir: &Path, version_dir: &Path) -> bool {
+    if program_dir.file_name() != Some(OsStr::new("opencode")) { return false; }
+    let Some(agents) = program_dir.parent().and_then(Path::parent) else { return false };
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Record {
+        pid: u32,
+        start_identity: String,
+        native_executable: Option<PathBuf>,
+    }
+    ["opencode", "opencode-sign-ins", "opencode-migration-private", "opencode-migration-native"].iter().any(|folder| {
+        let Some(record) = fs::read(agents.join(folder).join("server.json")).ok()
+            .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok()) else { return false; };
+        record.native_executable.as_ref().is_some_and(|path| path.starts_with(version_dir))
+            && kuvo_os::process::ProcessIdentity { pid: record.pid, start_identity: record.start_identity }.state()
+                != kuvo_os::process::ProcessState::Stale
+    })
+}
+
 fn retire_version_locked(program_dir: &Path, version_name: &str) -> Option<PathBuf> {
     let version_dir = program_dir.join(version_name);
-    if !version_dir.is_dir() {
+    if !version_dir.is_dir() || opencode_record_holds(program_dir, &version_dir) {
         return None;
     }
     let lease_path = lease_file(program_dir, version_name);
@@ -747,4 +776,43 @@ fn copy_dir_recursive(from: &Path, to: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod opencode_lease_tests {
+    use super::*;
+
+    #[test]
+    fn a_live_opencode_record_keeps_the_previous_program_across_resident_handover() {
+        let home = tempfile::tempdir().unwrap();
+        let root = program_root(home.path(), "opencode");
+        let old = root.join("v_old");
+        let new = root.join("v_new");
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&new).unwrap();
+        fs::write(root.join(CURRENT_FILE), b"v_new").unwrap();
+        let record = home.path().join("run/agents/opencode/server.json");
+        let executable = old.join("opencode");
+        fs::write(&executable, b"previous program").unwrap();
+        let identity = kuvo_os::process::ProcessIdentity::read(std::process::id()).unwrap().unwrap();
+        files::write_atomic(&record, &serde_json::to_vec(&serde_json::json!({
+            "pid": identity.pid,
+            "startIdentity": identity.start_identity,
+            "nativeExecutable": executable
+        })).unwrap()).unwrap();
+        // A resident has gone away (no OS lease is held), but its server's
+        // process is alive while maintenance publishes the next version.
+        sweep_program(&root);
+        assert!(old.is_dir());
+        assert!(new.is_dir());
+        // The PID alone no longer belongs to the recorded process.
+        files::write_atomic(&record, &serde_json::to_vec(&serde_json::json!({
+            "pid": identity.pid,
+            "startIdentity": "different-start-identity",
+            "nativeExecutable": executable
+        })).unwrap()).unwrap();
+        sweep_program(&root);
+        assert!(!old.exists());
+        assert!(new.is_dir());
+    }
 }

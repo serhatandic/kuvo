@@ -84,7 +84,6 @@ async fn resident_checks_and_retires_update_notices_without_accounts_page() {
         executable: exe.clone(),
         npm_package: None,
         native: None,
-        release_root: None,
     });
     let (agents, _) = ResidentAgents::start(
         Runtime::for_home(&home),

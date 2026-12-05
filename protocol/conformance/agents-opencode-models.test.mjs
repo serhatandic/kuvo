@@ -10,7 +10,7 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { stopFixtureHolders } from "./claude.mjs";
 import { boxBinary, isolatedEnv, launch, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
-import { STAND_IN, standInModel, standInSettings, opencodePid, opencodeExitDump, keptOpenCode, assertOpenCodeStopped } from "./opencode-model.mjs";
+import { installOpenCode, openCodeEnv, openCodeConfig, openCodeProgram, STAND_IN, standInModel, standInSettings, opencodePid, opencodeExitDump, keptOpenCode, assertOpenCodeStopped } from "./opencode-model.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 const version = "2.2.6";
@@ -36,7 +36,7 @@ describe("OpenCode's models", { skip }, () => {
 
   /** The box (and, for the reference, its engine) on `home`. */
   async function serve(final = false) {
-    const program = path.join(home, "engine", version, process.platform === "win32" ? "opencode.exe" : "opencode");
+    const program = openCodeProgram(root, home, binary.typescript);
     if (binary.typescript) {
       const reserve = net.createServer();
       await new Promise(resolve => reserve.listen(0, "127.0.0.1", resolve));
@@ -72,19 +72,16 @@ describe("OpenCode's models", { skip }, () => {
     privateHome(home);
     for (const folder of [work, other]) fs.mkdirSync(folder, { recursive: true });
     write(path.join(home, "folder-version.json"), '{"version":23}\n');
-    const program = path.join(home, "engine", version, process.platform === "win32" ? "opencode.exe" : "opencode");
-    fs.mkdirSync(path.dirname(program), { recursive: true });
-    if (process.platform === "win32") fs.copyFileSync(fs.realpathSync(pinned), program);
-    else fs.symlinkSync(fs.realpathSync(pinned), program);
+    const program = installOpenCode(root, home, pinned, { legacy: binary.typescript });
     model = await standInModel([]);
-    write(path.join(home, "config", "opencode", "opencode.json"), JSON.stringify(settingsFor(model.url)));
+    write(openCodeConfig(root, home, binary.typescript), JSON.stringify(settingsFor(model.url)));
     write(path.join(home, "box", "opencode.json"), "{}\n");
     // A project with a provider of its own.
     write(path.join(home, "box", "projects.json"), JSON.stringify({ projects: [{ directory: work, name: "Work" }] }));
     write(path.join(work, "opencode.json"), JSON.stringify({ provider: { workshop: {
       npm: "@ai-sdk/openai-compatible", name: "Workshop", options: { baseURL: model.url, apiKey: "stand-in" }, models: { bench: { name: "Bench" } },
     } } }));
-    env = { ...isolatedEnv(root), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
+    env = { ...openCodeEnv(root, isolatedEnv(root), binary.typescript), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
     // v2.4.4's provider/opencode.ts no longer overrides the catalogue's
     // OpenCode name with the former OpenCode Console integration name.
     const nativeVersion = execFileSync(program, ["--version"], { env, cwd: root, encoding: "utf8" }).trim();
@@ -274,7 +271,7 @@ describe("OpenCode's models", { skip }, () => {
     await stop();
     const settings = settingsFor(model.url);
     settings.provider.freebie.models = { later: { name: "Later" } };
-    write(path.join(home, "config", "opencode", "opencode.json"), JSON.stringify(settings));
+    write(openCodeConfig(root, home, binary.typescript), JSON.stringify(settings));
     await serve(true);
     // (Its list is read again once OpenCode next runs, as for a turn here: nothing starts it for a
     // list it keeps.)

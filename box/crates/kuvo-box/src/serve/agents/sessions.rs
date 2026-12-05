@@ -283,6 +283,15 @@ fn no_model() -> io::Error {
 }
 
 impl AgentSessionSource for Inventory {
+    fn native_opencode_ids(&self) -> kuvo_engine::AgentCall<'_, BTreeSet<String>> {
+        Box::pin(async {
+            match &self.opencode {
+                Some(history) => history.native_ids().await,
+                None => Ok(BTreeSet::new()),
+            }
+        })
+    }
+
     fn inventory(&self) -> AgentSessionRead<'_> {
         Box::pin(async move {
             let active = self.running.as_ref().map(SessionRuns::running);
