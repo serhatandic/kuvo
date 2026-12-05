@@ -772,16 +772,10 @@ and another ask names its own news. Other computers receive the same Activity fa
 
 ## The coding agents' state
 
-Every route that needs the coding agents' bridge answers from one state the box works out
-(`link/areas/agents-down.ts`):
-
-- **Restarting** (a planned handover, a fresh start, a quick crash). A request waits up to half a
-  minute for the bridge, and only then gets `503 {reason: "agentsRestarting"}`. A client keeps
-  what it last read, asks again, and never shows this as an error.
-- **Down.** `503 {reason: "agentsDown", message, action?}`. The `action` is Try Again
-  (`POST kuvo/agents/start`), which repairs files from the release and starts the bridge again. A
-  client shows `message` as it is.
-- Peers hear the state as `computer.agents: {state, why?}`.
+The Rust resident runs the coding-agent adapters directly, starting agent processes as needed.
+There is no shared bridge restarting/down state: failures are reported by the affected request
+or conversation. On resident replacement, the agent holders and OpenCode server can keep running;
+the next resident takes them up again. Clients reconnect to the resident as usual.
 
 ## Updates
 
