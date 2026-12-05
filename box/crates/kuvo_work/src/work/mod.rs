@@ -579,9 +579,7 @@ async fn reconcile_queue_asks(
         asking.extend(link.waiting_sessions().await.into_iter().filter(|id| catalog.row(id).is_some_and(|row| !row.flag("away"))));
         *recovered = true;
     }
-    let current: std::collections::BTreeSet<String> = catalog.rows()
-        .filter(|(_, row)| row.flag("ownAsk") || row.fact("asked").is_some())
-        .map(|(id, _)| id.to_owned()).collect();
+    let current: std::collections::BTreeSet<String> = catalog.asking().map(|(id, _)| id.to_owned()).collect();
     for session in current.difference(asking) {
         queue_activity(sessions, link, session, Activity::Asked).await;
     }

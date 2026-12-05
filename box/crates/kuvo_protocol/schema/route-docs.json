@@ -1366,7 +1366,7 @@
     },
     "GET kuvo/setup/sessions/list/events": {
       "area": "sessions",
-      "description": "The session list merged across your computers, in `kuvo/sessions/list`'s shape."
+      "description": "The session list merged across your computers, in `kuvo/sessions/list`'s shape; with `changes=rows`, a line without `full: true` has only the sessions changed."
     },
     "GET kuvo/setup/sessions/events": {
       "area": "sessions",

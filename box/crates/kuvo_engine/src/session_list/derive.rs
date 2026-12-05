@@ -13,7 +13,7 @@ use std::{
 
 use serde_json::{Map, Value, json};
 
-use super::{Facts, Filing, Kind, Listed, Project, engine_facts::EngineFacts, facts};
+use super::{Facts, Filing, Kind, Project, engine_facts::EngineFacts, facts};
 use crate::{Engine, sessions::Session};
 use kuvo_store::background::AtWork;
 
@@ -204,6 +204,23 @@ pub(super) struct Derive {
     generation: u64,
     /// The projects listed with no conversation in them (`projects.json`), as last read in full.
     listed: BTreeSet<String>,
+    /// The rows others add to or that add to others (`decorate`): subagents, and the helpers
+    /// whose messages go by their lead. Only those are looked at for what they add, not every
+    /// row (#5346).
+    related: BTreeSet<String>,
+    /// Each project's rows, and the project each row is in: a project's row is made from its own
+    /// rows, not by looking at every row for them (#5346).
+    by_project: BTreeMap<String, BTreeSet<String>>,
+    project_of: HashMap<String, String>,
+    /// The rows with a bot, and those archived: what bots' work and the archived groups are made
+    /// from (#5346).
+    pub(super) with_bot: BTreeSet<String>,
+    pub(super) archived: BTreeSet<String>,
+}
+
+/// Whether a row's own facts make it add to others, or others to it (`decorate`).
+fn related(facts: &Facts) -> bool {
+    facts.kind == Kind::Subagent || facts.extra.get("messages").is_some_and(|messages| messages["via"] == "none")
 }
 
 impl Derive {
@@ -306,8 +323,11 @@ impl Derive {
             background,
             databases: Arc::clone(&engine.databases),
         });
+        for id in dirty.iter().chain(&gone) {
+            self.index(id);
+        }
 
-        let (decor, needs) = decorate(&self.base, home, asks);
+        let (decor, needs) = decorate(&self.base, &self.related, home, asks);
         // (Those whose decoration came, went or changed.)
         let mut old = self.decor.iter().peekable();
         let mut new = decor.iter().peekable();
@@ -373,6 +393,39 @@ impl Derive {
         }
     }
 
+    /// Note a row's own facts, as they are now, in what's kept of every row (`related`,
+    /// `by_project`).
+    fn index(&mut self, id: &str) {
+        let facts = self.base.get(id).map(|base| &base.facts);
+        for (set, belongs) in [
+            (&mut self.related, facts.is_some_and(related)),
+            (&mut self.with_bot, facts.is_some_and(|facts| facts.extra.contains_key("bot"))),
+            (&mut self.archived, facts.is_some_and(|facts| facts.flag("archived"))),
+        ] {
+            if !belongs {
+                set.remove(id);
+            } else if !set.contains(id) {
+                set.insert(id.to_owned());
+            }
+        }
+        let project = facts.and_then(Facts::project);
+        if self.project_of.get(id).map(String::as_str) == project {
+            return;
+        }
+        if let Some(was) = self.project_of.remove(id)
+            && let Some(rows) = self.by_project.get_mut(&was)
+        {
+            rows.remove(id);
+            if rows.is_empty() {
+                self.by_project.remove(&was);
+            }
+        }
+        if let Some(project) = project {
+            self.by_project.entry(project.to_owned()).or_default().insert(id.to_owned());
+            self.project_of.insert(id.to_owned(), project.to_owned());
+        }
+    }
+
     /// Whether a conversation here has this row.
     pub(super) fn has(&self, id: &str) -> bool {
         self.base.contains_key(id)
@@ -389,7 +442,7 @@ impl Derive {
     /// The projects to list again: those the changed rows were or are in, or every one.
     pub(super) fn projects(
         &self,
-        sessions: &BTreeMap<String, Arc<Listed>>,
+        sessions: &super::Sessions,
         previous: &BTreeMap<String, Value>,
         touched: Option<BTreeSet<String>>,
         projects: &[Project],
@@ -405,7 +458,7 @@ impl Derive {
                 );
                 let mut listed = BTreeMap::new();
                 for directory in all {
-                    if let Some(project) = project(sessions, &directory, projects) {
+                    if let Some(project) = project(self.in_project(sessions, &directory), &directory, projects) {
                         listed.insert(directory, project);
                     }
                 }
@@ -415,7 +468,7 @@ impl Derive {
         };
         let mut listed = previous.clone();
         for directory in directories {
-            match project(sessions, &directory, projects) {
+            match project(self.in_project(sessions, &directory), &directory, projects) {
                 Some(project) if self.listed.contains(&directory) || project["total"] != 0 => {
                     listed.insert(directory, project);
                 }
@@ -426,19 +479,28 @@ impl Derive {
         }
         listed
     }
+
+    /// The rows in project `directory`, from those kept of it (`by_project`).
+    fn in_project<'a>(
+        &'a self,
+        sessions: &'a super::Sessions,
+        directory: &str,
+    ) -> impl Iterator<Item = (&'a str, &'a Facts)> {
+        self.by_project
+            .get(directory)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| Some((id.as_str(), &sessions.get(id)?.facts)))
+    }
 }
 
-/// A project's row: what's in it, its first few, and how many more.
-fn project(
-    sessions: &BTreeMap<String, Arc<Listed>>,
+/// A project's row, from its rows: what's in it, its first few, and how many more.
+fn project<'a>(
+    rows: impl Iterator<Item = (&'a str, &'a Facts)>,
     directory: &str,
     projects: &[Project],
 ) -> Option<Value> {
-    let rows = super::project_rows(
-        sessions.iter().map(|(id, row)| (id.as_str(), &row.facts)),
-        directory,
-        Some(6),
-    );
+    let rows = super::project_rows(rows, directory, Some(6));
     let (shown, more) = super::project_page(&rows.rows, 6, 0, rows.total);
     let mut project = json!({ "asking": rows.asking, "working": rows.working,
         "shown": shown, "total": rows.total });
@@ -464,6 +526,7 @@ type Needs = Vec<(String, u64, Value)>;
 /// subagents, and the asks under each. Also who may wait on you, with when and what's asked.
 fn decorate(
     base: &BTreeMap<String, Base>,
+    related: &BTreeSet<String>,
     home: &Path,
     asks: &crate::asks::Book,
 ) -> (BTreeMap<String, Decor>, Needs) {
@@ -471,7 +534,9 @@ fn decorate(
     let parent = |id: &str| -> Option<&str> {
         base.get(id)?.facts.extra.get("parent").and_then(Value::as_str)
     };
-    for (id, row) in base {
+    // (Only the rows that add to others, or others to them: `related`.)
+    let related = || related.iter().filter_map(|id| base.get_key_value(id));
+    for (id, row) in related() {
         if row.facts.extra.get("messages").is_some_and(|messages| messages["via"] == "none") {
             let title = parent(id)
                 .and_then(|up| base.get(up))
@@ -481,7 +546,7 @@ fn decorate(
                 Some(kuvo_store::helper_message_note(title));
         }
     }
-    let subagents = base.iter().filter(|(_, row)| row.facts.kind == Kind::Subagent);
+    let subagents = related().filter(|(_, row)| row.facts.kind == Kind::Subagent);
     let mut busy_ancestors = BTreeSet::new();
     for (_, row) in subagents.clone().filter(|(_, row)| row.facts.flag("running")) {
         let mut current = &row.facts;

@@ -188,7 +188,11 @@ snippets travel in memory and each owner keeps its own transcript index.
 
 Features `line.setup-lists`, `line.merged-sessions` and `line.merged-waiting`. The nearest box
 merges what every computer in the setup last told it. A client follows the merged topics on that
-one box's line (`kuvo/setup/…/events`). Each topic sends a whole snapshot.
+one box's line (`kuvo/setup/…/events`). Each topic sends a whole snapshot. With
+`line.merged-sessions.changes`, a client may follow `kuvo/setup/sessions/list/events?changes=rows`:
+a line with `full: true` is the whole list, which replaces the one kept (the first line always is);
+any other line has only the sessions changed since the line before, and `gone` names those that
+left. Every other field is whole on every line.
 
 Between boxes, `line.setup-list-deltas` negotiates revisioned list mail. A full `setupLists`
 establishes an `at` revision; `setupListsAck: at` acknowledges the kept copy. A

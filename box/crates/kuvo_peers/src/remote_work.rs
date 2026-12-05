@@ -599,19 +599,28 @@ pub fn routing_changed(before: &View, after: &View) -> bool {
             .map(|hint| (hint.session.clone(), hint.key.clone(), hint.at)).collect::<Vec<_>>();
         (peer.key, peer.address, peer.name.clone(), admitted_state(view, peer.key), features, moved)
     }).collect::<Vec<_>>();
-    // (Compared in place: copying every conversation's id twice was most of a list change's
-    // cost here, #5263.)
-    fn held(view: &View) -> impl Iterator<Item = &String> {
-        view.local.list.iter().flat_map(|list| &list.sessions)
-            .filter(|(_, row)| row.facts.away != Some(true)).map(|(id, _)| id)
-    }
     before.relay_connected != after.relay_connected
         || before.roster.here != after.roster.here
         || before.roster.name != after.roster.name
         || members(before) != members(after)
         || before.local.created.keys().ne(after.local.created.keys())
-        || held(before).ne(held(after))
+        || held_changed(before.local.list.as_ref(), after.local.list.as_ref())
         || !before.same_ownership_routes(after)
+}
+
+/// Whether the conversations this computer holds (those not away) differ between two of its lists:
+/// only the rows changed between them are looked at, not every one (#5263, #5346).
+fn held_changed(before: Option<&crate::lists::LocalList>, after: Option<&crate::lists::LocalList>) -> bool {
+    let holds = |row: &std::sync::Arc<crate::lists::LocalSession>| row.facts.away != Some(true);
+    match (before, after) {
+        (None, None) => false,
+        (Some(before), Some(after)) => {
+            let (changed, gone) = after.sessions.changed_since(&before.sessions, std::sync::Arc::ptr_eq);
+            changed.into_iter().any(|(id, row)| holds(row) != before.sessions.get(id.as_str()).is_some_and(holds))
+                || gone.into_iter().any(|id| before.sessions.get(id.as_str()).is_some_and(holds))
+        }
+        (Some(list), None) | (None, Some(list)) => list.sessions.values().any(holds),
+    }
 }
 
 fn decode<T: serde::de::DeserializeOwned>(envelope: &Envelope, field: &str) -> Option<T> {
@@ -701,6 +710,37 @@ mod tests {
     };
     use serde_json::{Value, json};
     use std::sync::atomic::AtomicUsize;
+
+    /// Which conversations this computer holds changes with one come, gone, or away, not with a
+    /// title, and is judged from the rows changed alone (#5346).
+    #[test]
+    fn the_conversations_held_change_only_as_one_comes_goes_or_is_away() {
+        use crate::lists::{LocalList, LocalSession};
+        use std::sync::Arc;
+        let row = |title: &str, away: bool| {
+            let mut facts = json!({"kind": "chat", "directory": "/scratch", "created": 1, "updated": 2, "title": title});
+            if away {
+                facts["away"] = json!(true);
+            }
+            Arc::new(serde_json::from_value::<LocalSession>(json!({"facts": facts})).unwrap())
+        };
+        let mut before = LocalList::default();
+        for n in 0..500 {
+            before.sessions.insert(format!("ses_{n:04}"), row("A conversation", false));
+        }
+        let changed = |change: &dyn Fn(&mut LocalList)| {
+            let mut after = before.clone();
+            change(&mut after);
+            held_changed(Some(&before), Some(&after))
+        };
+        assert!(!changed(&|_| {}));
+        assert!(!changed(&|list| { list.sessions.insert("ses_0100".into(), row("Renamed", false)); }));
+        assert!(changed(&|list| { list.sessions.insert("ses_0100".into(), row("A conversation", true)); }));
+        assert!(changed(&|list| { list.sessions.remove("ses_0499"); }));
+        assert!(changed(&|list| { list.sessions.insert("ses_9999".into(), row("New", false)); }));
+        assert!(!changed(&|list| { list.sessions.insert("ses_9999".into(), row("New, away", true)); }));
+        assert!(held_changed(None, Some(&before)) && !held_changed(None, None));
+    }
 
     struct Engine(AtomicUsize);
 

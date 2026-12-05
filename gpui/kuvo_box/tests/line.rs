@@ -168,9 +168,10 @@ impl Transport for StandIn {
         }
         let local = "kuvo/sessions/list/events";
         let merged = "kuvo/setup/sessions/list/events";
-        if let Some(name) = state.names.get(merged).or_else(|| state.names.get(local)) {
+        let changes = kuvo_box::sessions::MERGED_SESSIONS_CHANGES_ROUTE;
+        if let Some(name) = state.names.get(changes).or_else(|| state.names.get(merged)).or_else(|| state.names.get(local)) {
             let mut sessions = json!({ "ses_here": { "kind": "chat", "directory": "/chats", "created": 1, "updated": 1 } });
-            if state.names.contains_key(merged) {
+            if state.names.contains_key(merged) || state.names.contains_key(changes) {
                 sessions["ses_peer"] = json!({ "kind": "chat", "directory": "/chats", "created": 2, "updated": 2,
                     "on": { "id": "peer", "name": "Another Mac", "away": false, "actions": ["open"] } });
             }
@@ -261,6 +262,38 @@ fn session_list_picks_up_peer_sessions_after_reconnect(status: u16, initial_info
     let ListUpdate::Listing(next) = follow.next_blocking().unwrap() else { panic!("the list after reconnect") };
     assert_eq!(next.sidebar().chats, ["ses_peer", "ses_here"]);
     assert_eq!(next.computer_of("ses_peer").unwrap().name, "Another Mac");
+    follow.stop();
+    box_.drop_stream();
+}
+
+/// A box that can say only what changed in the merged list is asked for that: each line after the
+/// first has only the sessions changed (or gone), and the list taken from them is the box's, the
+/// rest as it was (#5346).
+#[test]
+fn the_merged_list_takes_only_the_sessions_changed_where_its_box_says_only_those() {
+    let box_ = StandIn::default();
+    box_.state().session_info = Some((200, json!({ "kind": "mac", "name": "Mac mini", "features": ["line.merged-sessions", "line.merged-sessions.changes"] })));
+    let client = BoxClient::new(box_.clone());
+    let follow = client.follow_sessions(at_once());
+    let ListUpdate::Listing(first) = follow.next_blocking().unwrap() else { panic!("the merged list") };
+    assert_eq!(first.sidebar().chats, ["ses_peer", "ses_here"]);
+    let route = kuvo_box::sessions::MERGED_SESSIONS_CHANGES_ROUTE;
+    assert!(box_.state().names.contains_key(route), "{:?}", box_.state().names);
+
+    // One renamed: only it comes, and the other stays as it was.
+    box_.push(route, json!({ "at": "line-0", "archivedGroups": [], "sessions": {
+        "ses_here": { "kind": "chat", "directory": "/chats", "created": 1, "updated": 3, "title": "Renamed" },
+    } }));
+    let ListUpdate::Listing(renamed) = follow.next_blocking().unwrap() else { panic!("the list renamed") };
+    assert_eq!(renamed.sidebar().chats, ["ses_here", "ses_peer"]);
+    assert_eq!(renamed.facts("ses_here").unwrap().title.as_deref(), Some("Renamed"));
+    assert_eq!(renamed.computer_of("ses_peer").unwrap().name, "Another Mac");
+
+    // One gone: only it goes.
+    box_.push(route, json!({ "at": "line-0", "archivedGroups": [], "gone": ["ses_peer"] }));
+    let ListUpdate::Listing(left) = follow.next_blocking().unwrap() else { panic!("the list without it") };
+    assert_eq!(left.sidebar().chats, ["ses_here"]);
+    assert_eq!(left.facts("ses_here").unwrap().title.as_deref(), Some("Renamed"));
     follow.stop();
     box_.drop_stream();
 }
