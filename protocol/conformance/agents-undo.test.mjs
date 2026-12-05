@@ -819,11 +819,11 @@ for (const scenario of ["names", "named block in review", "widget closing tag in
       const row = await until(async () => (await claude.rows(id)).find(row => row.id === replacement.id), () => claude.log());
       if (scenario === "names" || isReview) {
         assert.deepEqual(row.metadata?.kuvo?.parts?.agents, [{name: "Mira", session: "ses_mira"}]);
-        assert.match(row.text, /- &Mira \(ses_mira\): bot, here/);
+        assert.match(row.text, /- @Mira \(ses_mira\): bot, here/);
       }
       if (isReview) {
         assert.ok(row.text.endsWith(review), "the literal tags in a review comment stay untouched: " + row.text);
-        assert.ok(row.text.indexOf("- &Mira") < row.text.indexOf("<review-comments>"));
+        assert.ok(row.text.indexOf("- @Mira") < row.text.indexOf("<review-comments>"));
       }
       if (scenario === "pasted") assert.deepEqual(row.metadata?.kuvo?.parts?.pasted, replacement.pasted);
       if (scenario === "only a picture") {
@@ -850,7 +850,7 @@ for (const scenario of ["names", "named block in review", "widget closing tag in
         assert.equal(second.status, 200, second.text);
         const retained = await until(async () => (await claude.rows(id)).find(row => row.id === "msg_changedAgain"), () => claude.log());
         assert.deepEqual(retained.metadata?.kuvo?.parts?.agents, [{name: "Mira", session: "ses_mira"}]);
-        assert.match(retained.text, /- &Mira \(ses_mira\): bot, here/);
+        assert.match(retained.text, /- @Mira \(ses_mira\): bot, here/);
         await claude.idles(id);
         await until(async () => (await claude.rows(id)).some(row => row.id === "msg_changedAgain" && row.canEdit), "Second replacement wasn't editable.");
         const third = await ask({messageID: "msg_changedAgain", id: "msg_withoutName", text: "Write x&Mira"});

@@ -494,7 +494,7 @@ fn named_span(tail: &str) -> Option<std::ops::Range<usize>> {
 fn named_line<'a>(tail: &'a str, session: &str) -> Option<&'a str> {
     tail[named_span(tail)?]
         .lines()
-        .find(|line| line.starts_with("- &") && line.contains(&format!("({session}):")))
+        .find(|line| (line.starts_with("- @") || line.starts_with("- &")) && line.contains(&format!("({session}):")))
 }
 
 /// Replace the old block or insert a new one in the ordinary send's order,
