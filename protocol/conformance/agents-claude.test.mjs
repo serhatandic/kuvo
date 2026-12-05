@@ -191,7 +191,7 @@ test("the app's sign-in action reaches a coding agent's account: a pasted code f
   });
 });
 
-test("cancelling a removed Claude account ends its sign-in process", { timeout: 60000, skip: boxBinary().typescript }, async t => {
+test("cancel a Claude account's sign-in before removing it, and its process ends", { timeout: 60000, skip: boxBinary().typescript }, async t => {
   const added = "claude-code@work";
   const route = `kuvo/agents/api/integration/${encodeURIComponent(added)}/connect/oauth`;
   await withClaude(t, { signedIn: false }, async (listener, _home, env) => {
@@ -205,14 +205,18 @@ test("cancelling a removed Claude account ends its sign-in process", { timeout: 
       const launched = fs.readFileSync(path.join(env.HOME, "claude-processes.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
       pid = launched.find(line => line.args?.[0] === "auth" && line.args?.[1] === "login")?.pid;
       assert.ok(pid && alive(), "The sign-in process was not started.");
-      const removed = await request(listener, "DELETE", `kuvo/agents/api/kuvo/accounts/${encodeURIComponent(added)}`, undefined, headers);
+      const remove = () => request(listener, "DELETE", `kuvo/agents/api/kuvo/accounts/${encodeURIComponent(added)}`, undefined, headers);
+      // A saved account can't be erased under a live credential writer.
+      const refused = await remove();
+      assert.deepEqual([refused.status, refused.json.message], [400, "Finish or cancel the sign-in for this account first."]);
+      const cancelled = await request(listener, "DELETE", `${route}/${started.json.data.attemptID}`, undefined, headers);
+      assert.equal(cancelled.status, 200, cancelled.text);
+      assert.ok(!alive(), "Cancel returned while the sign-in process was still running.");
+      const removed = await remove();
       assert.equal(removed.status, 200, removed.text);
       const accounts = await request(listener, "GET", "kuvo/agents/api/integration", undefined, headers);
       assert.equal(accounts.status, 200, accounts.text);
       assert.ok(!accounts.json.data.some(row => row.id === added), "The account was not removed.");
-      const cancelled = await request(listener, "DELETE", `${route}/${started.json.data.attemptID}`, undefined, headers);
-      assert.equal(cancelled.status, 200, cancelled.text);
-      await until(() => !alive(), "The cancelled sign-in process was still running.");
     } finally {
       if (pid && alive()) await stopPids([pid]); // Only this fixture's own child.
     }
@@ -395,21 +399,26 @@ test("a new Claude account starts a new probe, and an old probe can't change its
       // On Rust sign-in, not a picker read, starts discovery.
       if (boxBinary().typescript) await signIn();
       catalog({ models: [model("old-model", "Old model")], until: "old-goes" });
-      const old = (boxBinary().typescript ? offered() : signIn()).catch(() => undefined);
+      const old = boxBinary().typescript ? offered() : signIn();
       await until(() => marked("claude-catalog-waiting"), "The first account's probe never started.");
+      const probe = Number(fs.readFileSync(path.join(env.HOME, "claude-catalog-waiting"), "utf8"));
+      const alive = () => { try { process.kill(probe, 0); return true; } catch { return false; } };
+      // A read-only catalog probe must not hold the credential writer gate.
+      if (!boxBinary().typescript) await old;
+      assert.ok(alive(), "The probe wasn't still waiting when sign-in completed.");
       // Meanwhile it signs out, and in as another account, with models of its own.
       const out = await request(listener, "POST", "kuvo/agents/api/integration/claude-code/disconnect", {}, headers, 20000);
       assert.equal(out.status, 200, out.text);
+      if (!boxBinary().typescript) assert.ok(!alive(), "Sign-out left the old catalog probe alive.");
       catalog({ models: [model("new-model", "New model")] });
       await signIn();
-      assert.deepEqual(await offered(), ["new-model"]);
+      await until(async () => JSON.stringify(await offered()) === JSON.stringify(["new-model"]),
+        "The new account never listed its own models while the old probe was waiting.");
       // The old probe answers at last, or was stopped: what it says isn't this account's.
-      const probe = Number(fs.readFileSync(path.join(env.HOME, "claude-catalog-waiting"), "utf8"));
-      const alive = () => { try { process.kill(probe, 0); return true; } catch { return false; } };
       write(path.join(env.HOME, "old-goes"), "");
       await until(() => marked("claude-catalog-answered") || !alive(), "The first account's probe neither answered nor stopped.");
       await old;
-      await new Promise(resolve => setTimeout(resolve, 300));
+      await until(() => !alive(), "The old probe did not finish.");
       assert.deepEqual(await offered(""), ["new-model"]);
     } finally {
       write(path.join(env.HOME, "old-goes"), "");

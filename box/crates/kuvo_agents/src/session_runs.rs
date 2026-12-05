@@ -121,6 +121,7 @@ enum Command {
     },
     /// A message handed to a turn: what its agent said.
     Steered(Box<line::Steered>),
+    RetryAnswer { session: String, id: String, turn: String },
     ChildInputFinished {
         parent: String,
         id: String,
@@ -1504,6 +1505,9 @@ impl Service {
             }
             Command::Line(request) => self.line_request(state, request).await,
             Command::Steered(steered) => self.steered(state, *steered).await,
+            Command::RetryAnswer { session, id, turn } => {
+                self.retry_answer(state, &session, &id, &turn).await;
+            }
             Command::ChildInputFinished { parent, id } => {
                 if state
                     .conversations

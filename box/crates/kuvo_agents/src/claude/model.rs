@@ -12,6 +12,7 @@ use kuvo_os::process::{Spawn, Stdio};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 use crate::catalog::{Model, Models};
 
@@ -19,10 +20,23 @@ use super::{program::Program, wire};
 
 type Loading = Shared<BoxFuture<'static, Result<Models, Arc<io::Error>>>>;
 
+struct Discovery {
+    cancel: CancellationToken,
+    result: Loading,
+}
+
+impl Discovery {
+    async fn stop(self) {
+        self.cancel.cancel();
+        let _ = self.result.await;
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Catalog {
     prefix: Arc<str>,
     cache: Arc<Mutex<Cache>>,
+    lifecycle: Arc<Mutex<()>>,
     path: PathBuf,
     feed: Option<crate::feed::Feed>,
 }
@@ -32,7 +46,7 @@ struct Cache {
     generation: u64,
     identity: Option<String>,
     initialized: bool,
-    loading: Option<Loading>,
+    loading: Option<Discovery>,
     models: Option<Models>,
     /// How much each model holds, as Claude Code said: by its value (`default`, `opus`, or an id).
     heard: HashMap<String, u64>,
@@ -52,6 +66,7 @@ impl Catalog {
         Ok(Self {
             prefix: hex::encode(bytes).into(),
             cache: Arc::default(),
+            lifecycle: Arc::default(),
             path,
             feed,
         })
@@ -103,12 +118,35 @@ impl Catalog {
     }
 
     pub async fn clear(&self) {
+        let _lifecycle = self.lifecycle.lock().await;
         let mut cache = self.cache.lock().await;
+        let loading = cache.loading.take();
+        if let Some(loading) = &loading {
+            loading.cancel.cancel();
+        }
         *cache = Cache {
             generation: cache.generation + 1,
             ..Cache::default()
         };
         let _ = tokio::fs::remove_file(&self.path).await;
+        drop(cache);
+        // A native probe owns a process in this account's folder. It must
+        // exit before logout or removal can erase that account's credentials.
+        if let Some(loading) = loading {
+            loading.stop().await;
+        }
+    }
+
+    /// A discovery process belongs to this resident, unlike a held conversation.
+    /// Retire it before replacement without discarding a confirmed catalog.
+    pub async fn stop_pending(&self) {
+        let _lifecycle = self.lifecycle.lock().await;
+        let mut cache = self.cache.lock().await;
+        if let Some(discovery) = cache.loading.take() {
+            cache.generation += 1;
+            drop(cache);
+            discovery.stop().await;
+        }
     }
 
     async fn save(&self, cache: &Cache) {
@@ -133,6 +171,10 @@ impl Catalog {
         if cache.initialized && cache.identity == identity {
             return;
         }
+        let loading = cache.loading.take();
+        if let Some(loading) = &loading {
+            loading.cancel.cancel();
+        }
         *cache = Cache {
             generation: cache.generation + 1,
             identity: identity.clone(),
@@ -146,9 +188,14 @@ impl Catalog {
             cache.models = Some(self.stamp(saved.models, cache.generation));
             cache.heard = saved.heard;
         }
+        drop(cache);
+        if let Some(loading) = loading {
+            loading.stop().await;
+        }
     }
 
     pub async fn read(&self, program: Program, _refresh: bool) -> io::Result<Models> {
+        let _lifecycle = self.lifecycle.lock().await;
         self.prepare(&program).await;
         let cache = self.cache.lock().await;
         Ok(cache
@@ -157,63 +204,67 @@ impl Catalog {
             .unwrap_or_else(|| self.stamp(fallback(), cache.generation)))
     }
 
+    /// Start catalog discovery under the current sign-in generation, without waiting for Claude's
+    /// model/window probe. Signing in must release its credential gate once credentials settle.
+    pub async fn discover(&self, program: Program) {
+        let _ = self.loading(program).await;
+    }
+
     /// A real turn or sign-in, not a read, can discover models and their actual windows.
     pub async fn refresh(&self, program: Program) -> io::Result<Models> {
-        self.prepare(&program).await;
-        loop {
-            let (generation, loading) = {
-                let mut cache = self.cache.lock().await;
-                if let Some(models) = &cache.models {
-                    return Ok(models.clone());
-                }
-                let generation = cache.generation;
-                let loading = cache
-                    .loading
-                    .get_or_insert_with(|| {
-                        let catalog = self.clone();
-                        let program = program.clone();
-                        let task = async move {
-                            let result = load(program).await.map_err(Arc::new);
-                            let mut cache = catalog.cache.lock().await;
-                            if generation == cache.generation {
-                                cache.loading = None;
-                                if let Ok((models, heard)) = &result {
-                                    cache.models = Some(catalog.stamp(models.clone(), generation));
-                                    cache
-                                        .heard
-                                        .extend(heard.iter().map(|(k, v)| (k.clone(), *v)));
-                                    catalog.save(&cache).await;
-                                    if let Some(feed) = &catalog.feed {
-                                        feed.emit("model.updated", json!({"program":"claude"}));
-                                    }
-                                }
-                            }
-                            result.map(|(models, _)| catalog.stamp(models, generation))
-                        }
-                        .boxed()
-                        .shared();
-                        tokio::spawn(task.clone());
-                        task
-                    })
-                    .clone();
-                (generation, loading)
-            };
-            let answer = loading.await;
-            if self.cache.lock().await.generation == generation {
-                return answer.map_err(|error| io::Error::new(error.kind(), error));
-            }
-            // The sign-in changed while this probe ran. It belongs to that old turn.
-            return Err(io::Error::other(
-                "Claude's sign-in changed while listing models.",
-            ));
+        let (generation, loading) = self.loading(program).await;
+        let answer = loading.await;
+        if self.cache.lock().await.generation == generation {
+            return answer.map_err(|error| io::Error::new(error.kind(), error));
         }
+        // The sign-in changed while this probe ran. It belongs to that old turn.
+        Err(io::Error::other(
+            "Claude's sign-in changed while listing models.",
+        ))
+    }
+
+    async fn loading(&self, program: Program) -> (u64, Loading) {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.prepare(&program).await;
+        let mut cache = self.cache.lock().await;
+        let generation = cache.generation;
+        if let Some(models) = &cache.models {
+            return (generation, futures_util::future::ready(Ok(models.clone())).boxed().shared());
+        }
+        let loading = cache.loading.get_or_insert_with(|| {
+            let cancel = CancellationToken::new();
+            let guard = cancel.clone();
+            let catalog = self.clone();
+            let task = async move {
+                let result = load(program, guard).await.map_err(Arc::new);
+                let mut cache = catalog.cache.lock().await;
+                if generation == cache.generation {
+                    cache.loading = None;
+                    if let Ok((models, heard)) = &result {
+                        cache.models = Some(catalog.stamp(models.clone(), generation));
+                        cache.heard.extend(heard.iter().map(|(k, v)| (k.clone(), *v)));
+                        catalog.save(&cache).await;
+                        if let Some(feed) = &catalog.feed {
+                            feed.emit("model.updated", json!({"program":"claude"}));
+                        }
+                    }
+                }
+                result.map(|(models, _)| catalog.stamp(models, generation))
+            }.boxed().shared();
+            tokio::spawn(task.clone());
+            Discovery { cancel, result: task }
+        }).result.clone();
+        (generation, loading)
     }
 }
 
 /// The account's models, and how much each holds as Claude Code said.
-async fn load(program: Program) -> io::Result<(Models, HashMap<String, u64>)> {
-    kuvo_os::process::wait_for_background_memory().await;
-    let (list, windows) = tokio::task::spawn_blocking(move || probe(program)).await??;
+async fn load(program: Program, cancel: CancellationToken) -> io::Result<(Models, HashMap<String, u64>)> {
+    tokio::select! {
+        () = cancel.cancelled() => return Err(cancelled()),
+        () = kuvo_os::process::wait_for_background_memory() => {},
+    }
+    let (list, windows) = tokio::task::spawn_blocking(move || probe(program, cancel)).await??;
     let models = Models {
         complete: true,
         models: named_models(list, &windows),
@@ -225,8 +276,12 @@ async fn load(program: Program) -> io::Result<(Models, HashMap<String, u64>)> {
 /// Claude Code's models on this account, as it lists them, and how much each holds, as its
 /// `/context` says once a model is chosen (an older Claude Code that doesn't say leaves them to its
 /// list's word).
-fn probe(program: Program) -> io::Result<(Vec<Info>, HashMap<String, u64>)> {
-    ask_native(program, true, Asking::models)
+fn cancelled() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "Claude's model probe was cancelled.")
+}
+
+fn probe(program: Program, cancel: CancellationToken) -> io::Result<(Vec<Info>, HashMap<String, u64>)> {
+    ask_native(program, true, Some(cancel), Asking::models)
 }
 
 /// A plan read asks Claude itself; it never extracts the Mac's OAuth token.
@@ -237,7 +292,7 @@ pub(super) async fn usage(
 ) -> io::Result<Value> {
     kuvo_os::process::wait_for_background_memory().await;
     tokio::task::spawn_blocking(move || {
-        ask_native(program, false, |asking| {
+        ask_native(program, false, None, |asking| {
             let wire::ReplyBody::Success { response, .. } = asking.ask(
                 "usage-init",
                 json!({"subtype":"initialize"}),
@@ -287,8 +342,12 @@ pub(super) async fn usage(
 fn ask_native<T>(
     program: Program,
     legacy: bool,
+    cancel: Option<CancellationToken>,
     call: impl FnOnce(&mut Asking) -> io::Result<T>,
 ) -> io::Result<T> {
+    if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+        return Err(cancelled());
+    }
     let mut env = program.environment(legacy);
     if !legacy {
         env.insert("DISABLE_AUTOUPDATER".into(), "1".into());
@@ -324,39 +383,68 @@ fn ask_native<T>(
     let stdin = child.stdin.take().expect("requested stdin");
     let stdout = child.stdout.take().expect("requested stdout");
     let (send, replies) = mpsc::sync_channel(16);
+    let wake = cancel.as_ref().map(|cancel| (cancel.clone(), send.clone()));
     let reader = thread::Builder::new()
         .name("claude-models".into())
-        .spawn(move || read_replies(BufReader::new(stdout), &send))?;
-    let mut asking = Asking { stdin, replies };
+        .spawn(move || {
+            read_replies(BufReader::new(stdout), &send);
+            // The cancellation notifier may still own a sender after the CLI
+            // exits, so EOF must wake the requesting thread explicitly.
+            let _ = send.send(ProbeEvent::Ended);
+        })?;
+    let wake = wake.map(|(cancel, send)| {
+        tokio::spawn(async move {
+            cancel.cancelled().await;
+            // If the channel is full, the pending reply already wakes the reader;
+            // it checks the cancellation token before taking another reply.
+            let _ = send.try_send(ProbeEvent::Cancelled);
+        })
+    });
+    let mut asking = Asking { stdin, replies, cancel };
     let result = call(&mut asking);
+    if let Some(wake) = wake { wake.abort(); }
     drop(asking);
     child.stop(Duration::from_secs(1), |_| {})?;
     let _ = reader.join();
     result
 }
 
+enum ProbeEvent {
+    Reply(String, wire::ReplyBody),
+    Cancelled,
+    Ended,
+}
+
 /// The probe's requests to its Claude Code, each with its answer.
 struct Asking {
     stdin: std::io::PipeWriter,
-    replies: mpsc::Receiver<(String, wire::ReplyBody)>,
+    replies: mpsc::Receiver<ProbeEvent>,
+    cancel: Option<CancellationToken>,
 }
 
 impl Asking {
     fn ask(&mut self, id: &str, request: Value, within: Duration) -> io::Result<wire::ReplyBody> {
+        if self.cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+            return Err(cancelled());
+        }
         writeln!(self.stdin, "{}", wire::control_request(id, request))?;
         let deadline = std::time::Instant::now() + within;
         loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if self.cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                return Err(cancelled());
+            }
             match self.replies.recv_timeout(left) {
-                Ok((answered, body)) if answered == id => return Ok(body),
-                Ok(_) => {}
+                Ok(ProbeEvent::Reply(answered, body)) if answered == id => return Ok(body),
+                Ok(ProbeEvent::Reply(..)) => {}
+                Ok(ProbeEvent::Cancelled) => return Err(cancelled()),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
                         "Claude Code didn't answer in time.",
                     ));
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Ok(ProbeEvent::Ended) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(io::Error::other(
                         "Claude Code stopped before listing its models.",
                     ));
@@ -428,7 +516,7 @@ impl Asking {
 
 /// Each control response Claude Code writes, until it stops (a catalog is short: an unbounded
 /// stream from a broken CLI isn't taken).
-fn read_replies(stdout: impl BufRead, send: &mpsc::SyncSender<(String, wire::ReplyBody)>) {
+fn read_replies(stdout: impl BufRead, send: &mpsc::SyncSender<ProbeEvent>) {
     let mut stdout = stdout.take(8_000_001);
     let mut line = String::new();
     loop {
@@ -438,7 +526,7 @@ fn read_replies(stdout: impl BufRead, send: &mpsc::SyncSender<(String, wire::Rep
         }
         if let Ok(wire::Frame::ControlResponse { response }) =
             serde_json::from_str::<wire::Frame>(&line)
-            && send.send((response.request_id, response.body)).is_err()
+            && send.send(ProbeEvent::Reply(response.request_id, response.body)).is_err()
         {
             return;
         }
