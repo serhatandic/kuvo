@@ -736,10 +736,27 @@ async fn cutover_merges_credentials_once_and_preserves_the_terminal_selection() 
             "XDG_CONFIG_HOME".into(),
             home.join("config").into_os_string(),
         );
+        // A real old distribution, not the terminal's executable. The move must
+        // keep it until all data has been verified, then reclaim only its program.
+        let old_program = home.join("engine/2.2.6").join(if cfg!(windows) { "opencode.exe" } else { "opencode" });
+        fs::create_dir_all(old_program.parent().unwrap()).unwrap();
+        fs::copy(&releases[0], &old_program).unwrap();
+        let cached = home.join("updates/install/engine/2.2.6").join(if cfg!(windows) { "opencode.exe" } else { "opencode" });
+        fs::create_dir_all(cached.parent().unwrap()).unwrap();
+        fs::copy(&releases[0], &cached).unwrap();
+        let interrupted = home.join("updates/install/engine/.fetch.2147483647/engine.tgz");
+        fs::create_dir_all(interrupted.parent().unwrap()).unwrap();
+        fs::write(&interrupted, b"\x1f\x8b\x08\x00abandoned download").unwrap();
+        let repurposed = home.join("engine/2.1.9").join(if cfg!(windows) { "opencode.exe" } else { "opencode" });
+        fs::create_dir_all(repurposed.parent().unwrap()).unwrap();
+        fs::write(&repurposed, b"SQLite format 3\0fixture").unwrap();
+        let old_data = home.join("engine/storage/session/legacy.json");
+        fs::create_dir_all(old_data.parent().unwrap()).unwrap();
+        fs::write(&old_data, b"unmigrated historical data").unwrap();
         let old = Server::legacy_private(
             &home,
             OpenCodeProgram {
-                executable: releases[0].clone(),
+                executable: old_program.clone(),
                 env: private_env.clone(),
             },
         );
@@ -829,9 +846,15 @@ async fn cutover_merges_credentials_once_and_preserves_the_terminal_selection() 
         let other = root.join("account/.claude/credentials.json");
         fs::create_dir_all(other.parent().unwrap()).unwrap();
         fs::write(&other, b"fake-other-agent").unwrap();
-        kuvo_agents::opencode::migrate(&home, &executable, &private_env, &prepared)
+        let previous = home.join("run/previous");
+        fs::create_dir_all(previous.parent().unwrap()).unwrap();
+        fs::write(&previous, b"keeper trial").unwrap();
+        kuvo_agents::opencode::migrate(&home, &executable, &private_env, &prepared, target)
             .await
             .unwrap();
+        assert!(old_program.is_file(), "a trial still needs its rollback program");
+        assert!(cached.is_file());
+        fs::remove_file(&previous).unwrap();
 
         let rows = native
             .call(Method::GET, "api/credential", None, WAIT)
@@ -923,6 +946,9 @@ async fn cutover_merges_credentials_once_and_preserves_the_terminal_selection() 
             json!({"cred_old_d":"fixture-d", "cred_collision":"fixture-e"})
         );
         assert!(home.join("data/opencode-migration/private.db").is_file());
+        assert!(old_program.is_file(), "the trial has not yet triggered the quiet sweep");
+        assert_eq!(fs::read(&old_data).unwrap(), b"unmigrated historical data");
+        assert!(releases[0].is_file(), "the terminal program is untouched");
         assert_eq!(fs::read(&other).unwrap(), b"fake-other-agent");
         let original = rusqlite::Connection::open_with_flags(
             home.join("data/opencode/fixture.db"),
@@ -938,13 +964,29 @@ async fn cutover_merges_credentials_once_and_preserves_the_terminal_selection() 
         );
         drop(original);
 
+        // A live recorded process is enough to defer even if its command line
+        // does not happen to contain the old program's canonical path.
+        let legacy_record = home.join("run/engine.json");
+        let identity = kuvo_os::process::ProcessIdentity::read(std::process::id()).unwrap().unwrap();
+        fs::write(&legacy_record, serde_json::to_vec(&identity).unwrap()).unwrap();
+        kuvo_agents::opencode::migrate(&home, &executable, &private_env, &prepared, target).await.unwrap();
+        assert!(old_program.exists(), "the live legacy record still holds the program");
+        fs::remove_file(&legacy_record).unwrap();
+
         native
             .call(Method::DELETE, "api/credential/cred_old_b", None, WAIT)
             .await
             .unwrap();
-        kuvo_agents::opencode::migrate(&home, &executable, &private_env, &prepared)
+        kuvo_agents::opencode::migrate(&home, &executable, &private_env, &prepared, target)
             .await
             .unwrap();
+        assert!(!old_program.exists(), "the old executable is no longer needed");
+        assert!(!old_program.parent().unwrap().exists());
+        assert!(!cached.exists(), "the old installer cache is retired too");
+        assert!(!interrupted.exists(), "an abandoned download is retired");
+        assert_eq!(fs::read(&repurposed).unwrap(), b"SQLite format 3\0fixture");
+        assert_eq!(fs::read(&old_data).unwrap(), b"unmigrated historical data");
+        assert!(target.is_file(), "the terminal program is untouched");
         let rows = native
             .call(Method::GET, "api/credential", None, WAIT)
             .await
@@ -958,7 +1000,7 @@ async fn cutover_merges_credentials_once_and_preserves_the_terminal_selection() 
         );
         let held_marker = marker.with_extension("held");
         fs::rename(&marker, &held_marker).unwrap();
-        assert!(kuvo_agents::opencode::migrate(&home, &executable, &private_env, &prepared).await.is_err(),
+        assert!(kuvo_agents::opencode::migrate(&home, &executable, &private_env, &prepared, target).await.is_err(),
             "A missing completed journal must not revive a disconnected key");
         fs::rename(&held_marker, &marker).unwrap();
         drop(native);
@@ -974,7 +1016,7 @@ async fn cutover_merges_credentials_once_and_preserves_the_terminal_selection() 
             root.join("account/own-data/opencode/fixture.db")
                 .into_os_string(),
         );
-        kuvo_agents::opencode::migrate(&second_home, &executable, &same, &prepared)
+        kuvo_agents::opencode::migrate(&second_home, &executable, &same, &prepared, target)
             .await
             .unwrap();
         let same_marker: Value = serde_json::from_slice(

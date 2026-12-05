@@ -42,6 +42,7 @@ test("native packs sign together with a separately signed stored bridge", t => {
     const manifest = JSON.parse(fs.readFileSync(path.join(extracted, "box.json")));
     assert.equal(manifest.launch, "rust");
     assert.equal(manifest.version, version);
+    assert.ok(!Object.keys(manifest.files).some(name => name.startsWith("engine/")), "no private OpenCode program in native packs");
     assert.deepEqual(fs.readFileSync(path.join(out, "box.json")), fs.readFileSync(path.join(extracted, "box.json")));
     for (const [name, hash] of Object.entries(manifest.files)) {
       assert.equal(sum(path.join(extracted, name)), hash, name);
@@ -70,6 +71,7 @@ test("native packs sign together with a separately signed stored bridge", t => {
     } else {
       assert.deepEqual(fs.readFileSync(path.join(out, "kuvo-install-bin")), fs.readFileSync(executable));
       assert.deepEqual(fs.readFileSync(path.join(out, "kuvo-install")), resource("install/kuvo-install"));
+      assert.doesNotMatch(fs.readFileSync(path.join(out, "kuvo-install"), "utf8"), /engine\.tgz|BUN_BE_BUN/, "native media must never download or run the private OpenCode");
     }
     fs.copyFileSync(archive, path.join(release, `box-${version}-${target}.tar.gz`));
   }
