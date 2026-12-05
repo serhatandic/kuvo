@@ -68,6 +68,8 @@ pub struct RemoteArchives {
     pub copy: Arc<Archives>,
 }
 const COPY_HEARTBEAT: Duration = Duration::from_secs(60);
+/// How soon ending moves' notices is tried again after it couldn't be saved.
+const EXPIRY_RETRY: Duration = Duration::from_secs(1);
 const HEARD_EVERY: Millis = 300_000;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -672,13 +674,19 @@ impl Resident {
         let mut pending_trust = None;
         let mut setup_rosters = None;
         let mut notice_asks = None;
+        // (Set while ending moves' notices couldn't be saved: when to try again.)
+        let mut expiry_retry: Option<tokio::time::Instant> = None;
         loop {
             let mut beat = false;
             let expiry = self
                 .view
                 .move_notices
                 .next_expiry()
-                .map(|at| Duration::from_millis(at.saturating_sub(clock()).max(0) as u64));
+                .map(|at| Duration::from_millis(at.saturating_sub(clock()).max(0) as u64))
+                .map(|delay| match expiry_retry {
+                    Some(retry) => delay.max(retry.saturating_duration_since(tokio::time::Instant::now())),
+                    None => delay,
+                });
             tokio::select! {
                 Ok(()) = waiting_updates.changed() => {
                     self.view.move_waiting = waiting_updates.borrow_and_update().clone();
@@ -963,9 +971,12 @@ impl Resident {
                     if let Some(publisher) = &mut publisher { publisher.request(self.view.clone(), clock(), Refresh::Moves); }
                 },
                 _ = async { match expiry { Some(delay) => timer_fires::sleep(Timer::PeerMoveExpiry, delay).await, None => std::future::pending().await } } => {
+                    expiry_retry = None;
                     if let Err(error) = Arc::make_mut(&mut self.view.move_notices).expire(&self.run, clock()) {
                         eprintln!("Keeping moves on other computers: {error}");
-                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        // A disk that can't be written tells nothing when it can be again: try in a
+                        // second, while the rest of the lists go on (#5193).
+                        expiry_retry = Some(tokio::time::Instant::now() + EXPIRY_RETRY);
                     }
                 },
                 _ = heartbeat.tick(), if self.view.relay_connected && !self.view.roster.members.is_empty() => {
@@ -1566,5 +1577,80 @@ mod announced_tests {
         let resident = Resident::load(run.path().to_owned(), roster, false, None);
         assert!(resident.view.local.bots.is_none());
         assert!(resident.view.features().contains(&lists::BOT_FEATURE));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod move_expiry_tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+    use crate::{directory::Member, session::ComputerKind};
+
+    fn member(key: ComputerKey, name: &str) -> Member {
+        Member { id: None, key, address: None, name: name.into(), kind: ComputerKind::Machine }
+    }
+
+    /// Ending another computer's move notice that can't be saved (a full or read-only disk) is
+    /// tried again a second later, while the lists take their changes meanwhile: the loop once
+    /// slept that second each time, holding every change up.
+    #[tokio::test(start_paused = true)]
+    async fn the_lists_take_changes_while_an_ended_move_notice_cant_be_saved() {
+        let home = tempfile::tempdir().unwrap();
+        let moves = home.path().join("run/moves");
+        std::fs::create_dir_all(&moves).unwrap();
+        let (peer, other) = ([2; 32], [3; 32]);
+        let roster = Roster {
+            here: Some([1; 32]),
+            name: "Here".into(),
+            main: None,
+            members: vec![member(peer, "Source"), member(other, "Destination")],
+        };
+        let moving = json!({"moves": [{
+            "id": "mov_quiet", "kind": "chat", "thing": "ses_quiet", "name": "Notes",
+            "from": kuvo_wire::keys::encode(&peer), "to": kuvo_wire::keys::encode(&other),
+            "role": "from", "stage": "copying", "sessions": ["ses_quiet"],
+        }]});
+        let told_at = 1_000;
+        crate::moves::Notices::default()
+            .take(&home.path().join("run"), &roster, peer, moving, told_at)
+            .unwrap();
+        // (Past its three minutes, in a folder that can't be written.)
+        let unwritable = Unwritable::make(&moves);
+        if std::fs::write(moves.join("probe"), "").is_ok() {
+            // (Run as root, the folder can still be written: there's nothing to show.)
+            eprintln!("skipped: the read-only folder can be written here");
+            return;
+        }
+        let clock: Clock = Arc::new(move || told_at + 180_001);
+        let peers = ResidentPeers::start(home.path(), roster, None, None, false, clock).await.unwrap();
+        let began = tokio::time::Instant::now();
+        for n in 0..10 {
+            let versions = LocalVersions { version: Some(format!("0.9.{n}")), ..Default::default() };
+            peers.announce_versions(versions).await.unwrap();
+        }
+        let took = began.elapsed();
+        assert!(took < Duration::from_secs(1), "ten changes took {took:?}");
+        // Once it can be written again, the next try (within its second) saves the notice ended.
+        drop(unwritable);
+        tokio::time::sleep(EXPIRY_RETRY + Duration::from_millis(100)).await;
+        peers.announce_versions(LocalVersions::default()).await.unwrap();
+        assert_eq!(crate::moves::Notices::load(&home.path().join("run")).next_expiry(), None);
+    }
+
+    /// A folder that can't be written, until it's dropped (a failed test included).
+    struct Unwritable(std::path::PathBuf);
+
+    impl Unwritable {
+        fn make(folder: &std::path::Path) -> Self {
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+            Self(folder.to_owned())
+        }
+    }
+
+    impl Drop for Unwritable {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
     }
 }

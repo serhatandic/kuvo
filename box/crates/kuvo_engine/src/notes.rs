@@ -16,8 +16,6 @@ use sha2::{Digest, Sha256};
 use crate::{Engine, start_session::Permission, turns::Turn};
 
 const NOTE_STALE: Duration = Duration::from_secs(65);
-const OLD_STALE: Duration = Duration::from_secs(120);
-const OLD_WAIT: Duration = Duration::from_secs(30);
 
 pub(crate) struct NoteTurn {
     // Release the compatible lock before handing off the resident's turn.
@@ -104,15 +102,8 @@ impl Engine {
     pub(crate) async fn note_turn(&self, session: &str) -> NoteTurn {
         let turn = self.turn(session).await;
         let run = self.home.join("run");
-        let old = run.join("work/.notes.lock");
-        let until = tokio::time::Instant::now() + OLD_WAIT;
-        while tokio::time::Instant::now() < until
-            && tokio::fs::metadata(&old)
-                .await
-                .is_ok_and(|metadata| !stale(&metadata, OLD_STALE))
-        {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        // (The TypeScript box's `run/work/.notes.lock` isn't waited on: that box is retired, and
+        // never runs beside this one. One it left behind would only hold every change up.)
         let digest = hex::encode(Sha256::digest(session.as_bytes()));
         let path = run.join("notes").join(format!("{}.lock", &digest[..32]));
         let lock = tokio::task::spawn_blocking(move || {
@@ -153,4 +144,23 @@ fn stale(metadata: &fs::Metadata, after: Duration) -> bool {
         .ok()
         .and_then(|modified| SystemTime::now().duration_since(modified).ok())
         .is_some_and(|age| age > after)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use crate::Engine;
+
+    /// A fresh lock the retired TypeScript writer left behind (as its crash would) no longer holds
+    /// a change to a conversation's notes up: it once waited 30 seconds on it, polling.
+    #[tokio::test(start_paused = true)]
+    async fn a_lock_the_retired_typescript_writer_left_doesnt_hold_a_note_change_up() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("run/work/.notes.lock")).unwrap();
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        let began = tokio::time::Instant::now();
+        let _turn = engine.note_turn("ses_noted").await;
+        assert!(began.elapsed() < Duration::from_secs(1), "waited {:?}", began.elapsed());
+    }
 }

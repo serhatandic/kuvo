@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A read of a conversation on another computer, and your answer to a bot's question, reach the agent waiting on them as soon as they come instead of at its next once-a-second look. An answer to a message sent from another computer is picked up as soon as its words are saved. A change to a conversation's notes no longer waits up to 30 seconds on a lock an older version of Kuvo Code left behind.
 - An OpenCode command's output shows as it prints, as Codex's does, instead of only once it's done. With an older OpenCode it still shows when the command ends. Claude Code doesn't say what a command prints until it ends, so its commands still show their output then.
 - Activity holds up with hundreds of sessions, side chats, commands and outputs: each section shows its first five and "Show all", which opens all of them in a list of their own; headings say what waits on you first and keep it whole; commands keep their ends; finished subagents are counted; and in a small window the card narrows so the chat stays readable.
 - Adding a computer over SSH that stops part way now removes the sign-ins it copied there from that computer's OpenCode (only those; any it had stay), as it says it does. Where they can't be removed, it says they stay in OpenCode there. Its progress shows installing OpenCode, starting it and copying as their own steps, so a failure shows under the step it happened in.

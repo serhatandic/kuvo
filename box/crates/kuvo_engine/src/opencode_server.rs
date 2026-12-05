@@ -121,6 +121,12 @@ impl Engine {
         self
     }
 
+    /// What OpenCode's server says from now on (`type`, `data`), where it's the one: none where
+    /// it isn't.
+    pub fn opencode_events(&self) -> Option<mpsc::UnboundedReceiver<(String, serde_json::Value)>> {
+        self.opencode_server.as_ref().map(|server| server.events())
+    }
+
     /// A lease of the agent's server, where it's the one.
     pub(crate) async fn server_lease(&self, demand: Demand) -> Option<Option<Lease>> {
         let server = self.opencode_server.as_ref()?;

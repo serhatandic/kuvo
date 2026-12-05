@@ -86,22 +86,11 @@ impl Work {
         if engine.stop_agent_background(session).await.is_none() {
             return;
         }
-        let (engine, session) = (self.list.engine().clone(), session.to_owned());
+        let (engine, session) = (self.list.engine().work_engine(), session.to_owned());
         tokio::spawn(async move {
-            if !engine
-                .agent_turn_ended(&session, Duration::from_secs(20))
-                .await
-            {
-                return;
-            }
-            for wait in [200, 1000, 3000] {
-                tokio::time::sleep(Duration::from_millis(wait)).await;
-                if !engine.agent_turn_ended(&session, Duration::ZERO).await {
-                    return;
-                }
-                let stops = engine.work_engine();
-                stops.stop_agent_background(&session).await;
-            }
+            engine
+                .stop_left_running(&session, Duration::from_secs(20), Duration::from_millis(4200))
+                .await;
         });
     }
 
