@@ -47,7 +47,7 @@ impl Service {
         user: &str,
         now: i64,
     ) -> Result<(BTreeMap<i64, bool>, Option<i64>)> {
-        let _gate = self.gate.lock().expect("insights gate");
+        let _gate = self.hold();
         let db = self.open()?;
         Ok((
             super::super::cursor_history_store::kept_days(&db, user, now)?,
@@ -60,7 +60,7 @@ impl Service {
         day: super::super::cursor_history_store::Day,
         now: i64,
     ) -> Result<()> {
-        let _gate = self.gate.lock().expect("insights gate");
+        let _gate = self.hold();
         let mut db = self.open()?;
         let pricing = self.pricing()?;
         super::super::cursor_history_store::save_day(&mut db, user, day, &pricing, now)
@@ -76,7 +76,7 @@ impl Service {
         scanned: Option<i64>,
         mark: &str,
     ) -> Result<()> {
-        let _gate = self.gate.lock().expect("insights gate");
+        let _gate = self.hold();
         let db = self.open()?;
         super::super::cursor_history_store::account(
             &db, provider, account, label, identity, user, scanned, mark,
@@ -85,7 +85,7 @@ impl Service {
         Ok(())
     }
     pub(crate) fn forget_cursor_signin(&self, provider: &str, mark: &str) -> Result<()> {
-        let _gate = self.gate.lock().expect("insights gate");
+        let _gate = self.hold();
         let db = self.open()?;
         if super::super::cursor_history_store::forget_changed(&db, provider, mark)? {
             self.changed_index();
@@ -93,7 +93,7 @@ impl Service {
         Ok(())
     }
     pub(crate) fn retain_cursor_accounts(&self, providers: BTreeSet<String>) -> Result<()> {
-        let _gate = self.gate.lock().expect("insights gate");
+        let _gate = self.hold();
         let db = self.open()?;
         if super::super::cursor_history_store::retain(&db, &providers)? {
             self.changed_index();
@@ -178,6 +178,7 @@ impl Service {
         Ok(accounts)
     }
     pub fn history_snapshot(&self, now: i64) -> Result<history_peers::Snapshot> {
+        // (A timed exchange with a peer, not a request: not Insights activity.)
         let _gate = self.gate.lock().expect("insights gate");
         let mut db = self.open()?;
         self.price_index(&mut db, now)?;
@@ -282,6 +283,7 @@ impl Service {
         if !valid_sender(&scope, sender) {
             return Ok(None);
         }
+        // (A timed exchange with a peer, not a request: not Insights activity.)
         let _gate = self.gate.lock().expect("insights gate");
         let db = self.open()?;
         Ok(Some(Self::peer_cursor_from(&db, sender, &scope)?))
@@ -291,6 +293,7 @@ impl Service {
         if !valid_sender(&scope, sender) {
             return Ok(None);
         }
+        // (A timed exchange with a peer, not a request: not Insights activity.)
         let _gate = self.gate.lock().expect("insights gate");
         let db = self.open()?;
         Ok(get(&db, &format!("served/{sender}"))?.and_then(|v| serde_json::from_value(v).ok()))
@@ -303,7 +306,7 @@ impl Service {
         {
             return Ok(None);
         }
-        let _gate = self.gate.lock().expect("insights gate");
+        let _gate = self.hold();
         let mut db = self.open()?;
         let tx = db.transaction()?;
         if remember {
@@ -428,7 +431,7 @@ impl Service {
         }
         let now = Timestamp::now().as_millisecond();
         let pricing = self.pricing()?;
-        let _gate = self.gate.lock().expect("insights gate");
+        let _gate = self.hold();
         let mut db = self.open()?;
         let tx = db.transaction()?;
         let expected = Self::peer_cursor_from(&tx, sender, &scope)?;
@@ -456,7 +459,6 @@ impl Service {
             &format!("cursor-scope/{sender}"),
             &json!(history_scope(&scope)),
         )?;
-        tx.execute("DELETE FROM event WHERE at<?", [now - 366 * DAY])?;
         let mut observed = None;
         let mut coverage_saved = false;
         if !more && scanned.is_some_and(|at| at > 0 && at <= now + DAY) {

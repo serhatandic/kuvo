@@ -19,6 +19,14 @@ use std::{
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const DAY: i64 = 86_400_000;
 pub const KEEP: i64 = 366 * DAY;
+/// Calls from coding agents run outside Kuvo are read only by the usage history (35 days, counted
+/// in whole UTC days): they're read, and kept, this far back (#5499).
+pub const KEEP_OWN: i64 = 40 * DAY;
+/// How far back a log's calls are read and kept: a year for the logs Kuvo's own turns are read
+/// from, `KEEP_OWN` for the rest.
+pub fn horizon(managed: bool) -> i64 {
+    if managed { KEEP } else { KEEP_OWN }
+}
 const MAX_FILES: usize = 100_000;
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Root {
@@ -519,7 +527,13 @@ pub(super) fn fold_file(
         tx.commit()?;
         return Ok(sessions);
     }
-    if maker_age(path, root.kind).is_some_and(|at| at < now - KEEP) {
+    let managed = root.managed
+        && std::fs::canonicalize(path)
+            .ok()
+            .zip(std::fs::canonicalize(home).ok())
+            .is_some_and(|(path, home)| path.starts_with(home));
+    let since = now - horizon(managed);
+    if maker_age(path, root.kind).is_some_and(|at| at < since) {
         return Ok(BTreeSet::new());
     }
     if root.kind == Kind::Grok && path.file_name().is_none_or(|name| name != "updates.jsonl") {
@@ -533,11 +547,6 @@ pub(super) fn fold_file(
     {
         return Ok(BTreeSet::new());
     }
-    let managed = root.managed
-        && std::fs::canonicalize(path)
-            .ok()
-            .zip(std::fs::canonicalize(home).ok())
-            .is_some_and(|(path, home)| path.starts_with(home));
     let (cursor_body, rewritten, events, limits) = if root.kind == Kind::Antigravity {
         let Some(stamp) = super::engine_index::stamp(path)? else {
             return Ok(BTreeSet::new());
@@ -557,13 +566,13 @@ pub(super) fn fold_file(
         };
         let db = super::engine_index::open_maker(&owned)?;
         let mut events = vec![];
-        super::antigravity_history::read(&db, session, now - KEEP, |index, event| {
+        super::antigravity_history::read(&db, session, since, |index, event| {
             events.push((index, event));
             Ok(())
         })?;
         (serde_json::to_string(&stamp)?, true, events, vec![])
     } else {
-        let Some(changes) = native_logs::read(path, root.kind, &cursor, now - KEEP)? else {
+        let Some(changes) = native_logs::read(path, root.kind, &cursor, since)? else {
             return Ok(reordered);
         };
         (
@@ -620,8 +629,9 @@ pub(super) fn fold_file(
     // A SQLite maker or a rewritten log must still be read to verify its usage.
     // Compare its compact records, not its mutable file timestamps or transcript words.
     let unchanged = if rewritten && before.is_some() {
-        let mut query = db.prepare("SELECT position,ordinal,body,managed FROM native_call WHERE source=? ORDER BY position,ordinal")?;
-        let mut rows = query.query([&source])?;
+        // (Only as far back as it was read: older calls are let go in their own time.)
+        let mut query = db.prepare("SELECT position,ordinal,body,managed FROM native_call WHERE source=? AND at>=? ORDER BY position,ordinal")?;
+        let mut rows = query.query(params![&source, since])?;
         let mut same_calls = true;
         for (position, ordinal, event) in &events {
             let Some(row) = rows.next()? else {
@@ -696,8 +706,10 @@ pub(super) fn fold_file(
             r.get(0)
         })?;
     if rewritten {
-        tx.execute("DELETE FROM native_call WHERE source=?", [&source])?;
-        tx.execute("DELETE FROM native_price WHERE source=?", [&source])?;
+        // (Only as far back as it was read: an older call stays until retention lets it go, so
+        // one kept for its twin in a Kuvo log isn't lost to a rewrite.)
+        tx.execute("DELETE FROM native_price WHERE (source,position,ordinal) IN (SELECT source,position,ordinal FROM native_call WHERE source=?1 AND at>=?2)", params![&source, since])?;
+        tx.execute("DELETE FROM native_call WHERE source=? AND at>=?", params![&source, since])?;
         tx.execute("DELETE FROM native_limit WHERE source=?", [&source])?;
     }
     for (position, ordinal, event) in events {
