@@ -161,6 +161,15 @@ pub enum TextFieldEvent {
     Cancel,
 }
 
+/// ↑ pressed on a field's first line, or ↓ on its last (as it's drawn: a wrapped line's rows
+/// count), told to its owner after the caret moved as it always does: a composer steps through
+/// the messages sent before from there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PastEdge {
+    Up,
+    Down,
+}
+
 /// What ⌘V brought to a field that takes files (`takes_files`), in place of pasting text: files
 /// copied in the Finder, or a picture without text (a copied screenshot, an image copied from a
 /// browser or Preview). Its owner attaches them.
@@ -327,6 +336,7 @@ pub struct TextField {
 impl EventEmitter<TextFieldEvent> for TextField {}
 impl EventEmitter<Pasted> for TextField {}
 impl EventEmitter<AtomsRemoved> for TextField {}
+impl EventEmitter<PastEdge> for TextField {}
 
 impl Focusable for TextField {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -592,6 +602,8 @@ impl TextField {
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.content = self.normalize(&text.into());
         self.selection = self.content.len()..self.content.len();
+        // (A new text's caret keeps no column from the one before.)
+        self.goal_x = None;
         self.marked = None;
         self.pasted.clear();
         self.undo.clear();
@@ -835,18 +847,27 @@ impl TextField {
 
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_layout(window);
+        // (Not while an input method composes: its keys are its own.)
+        let first = self.marked.is_none() && self.line_around(self.cursor()).start == 0;
         let to = self.vertical(-1., cx).unwrap_or(0);
         let goal = self.goal_x;
         self.move_to(to, cx);
         self.goal_x = goal;
+        if first {
+            cx.emit(PastEdge::Up);
+        }
     }
 
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_layout(window);
+        let last = self.marked.is_none() && self.line_around(self.cursor()).end == self.content.len();
         let to = self.vertical(1., cx).unwrap_or(self.content.len());
         let goal = self.goal_x;
         self.move_to(to, cx);
         self.goal_x = goal;
+        if last {
+            cx.emit(PastEdge::Down);
+        }
     }
 
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {

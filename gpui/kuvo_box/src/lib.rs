@@ -57,6 +57,7 @@ pub mod printed;
 pub mod pty;
 pub mod queue;
 pub mod quoting;
+pub mod recall;
 pub mod search;
 pub mod session_actions;
 pub mod session_context;
