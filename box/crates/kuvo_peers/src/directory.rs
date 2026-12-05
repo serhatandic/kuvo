@@ -163,7 +163,23 @@ pub struct AnnouncedAgent {
     pub primary_onboarding_done: Option<bool>,
 }
 
+/// Whether a bot's id is Chief's, the main bot a setup makes (`bot_primary` and 20 hex digits).
+pub fn is_primary_bot(id: &str) -> bool {
+    id.strip_prefix("bot_primary")
+        .is_some_and(|tail| tail.len() == 20 && tail.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 impl AnnouncedAgent {
+    /// Whether it's Chief of `setup`, as its computer announces it: a former one, kept after a
+    /// join, is an ordinary bot.
+    pub fn is_chief_of(&self, setup: Option<&str>) -> bool {
+        self.kind == AgentKind::Bot
+            && self.unfinished != Some(true)
+            && self.id.as_deref().is_some_and(is_primary_bot)
+            && setup.is_some()
+            && self.primary_setup.as_deref() == setup
+    }
+
     /// The id, own session and name of a bot other computers can name in their work.
     pub(crate) fn work_bot(&self) -> Option<(&str, &str, &str)> {
         (self.kind == AgentKind::Bot && self.unfinished != Some(true))

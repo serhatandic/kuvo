@@ -3933,7 +3933,8 @@ test("only its lead can address an old conversation that is no longer listed", {
   assert.deepEqual(await letter("ltr_allowedRecent", unrelated, latest), { id: "ltr_allowedRecent", ok: true });
   assert.deepEqual(await letter("ltr_allowedArrival", unrelated, arrived), { id: "ltr_allowedArrival", ok: true });
   assert.deepEqual((await until(async () => { const rows = await agentUsers(here, old); return rows.length && rows; }, "The lead’s letter did not arrive")).map(row => row.text), [
-    `[Message from Lead · ${lead}] (To answer, use send_message to ${lead}.)\n\nHow is it going?`,
+    // (Its starter, from its own marks, as a letter written on this computer says it.)
+    `[Message from Lead · ${lead}] (Your starter. To answer, use send_message to ${lead}.)\n\nHow is it going?`,
   ]);
   assert.equal((await until(async () => { const rows = await agentUsers(here, latest); return rows.length && rows; }, "The recent conversation did not receive its letter")).length, 1);
   assert.equal((await until(async () => { const rows = await agentUsers(here, arrived); return rows.length && rows; }, "The moved conversation did not receive its letter")).length, 1);
