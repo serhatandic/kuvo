@@ -335,8 +335,12 @@ test("a group moves between computers with its Work Queue still listed, while it
   const record=readJSON(path.join(target.home,"groups",id,"group.json"));
   assert.deepEqual(record.group.seats,{});
   // (The main keeps the Work Queue, #5340: the group's items stay on Source, and Target lists them from its copy.)
-  const queue=readJSON(path.join(source.home,"run/work-queue/queues",id+".json"));
-  assert.ok(queue.items.some(row=>row.id===item&&row.owner===id));
+  // (One file per item, beside its queue's header, #5521.)
+  const queues=path.join(source.home,"run/work-queue/queues");
+  assert.equal(readJSON(path.join(queues,id+".json")).formatVersion,2);
+  const kept=readJSON(path.join(queues,id+"~"+Buffer.from(item).toString("hex")+".json"));
+  assert.equal(kept.owner,id);
+  assert.deepEqual(kept.items.map(row=>row.id),[item]);
   await until(async()=>(await ask(dest,"GET","kuvo/work-queue/items/"+item)).json?.item?.owner===id,log,30000,300);
   target.agents.script('New in "Team"',[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"PASS"}}}]);
   assert.equal((await ask(dest,"POST",route,{text:"Also PASS."})).status,200);
