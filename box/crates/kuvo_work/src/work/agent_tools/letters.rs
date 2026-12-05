@@ -773,59 +773,15 @@ impl Work {
     /// once it's waited long enough or `peer` isn't there. Then it's given up on, and one that
     /// comes later reaches the conversation as a message.
     async fn letter_answer(&self, id: &str, peer: &Member) -> Option<Result<String, String>> {
-        let replies = self.home.join("run/replies");
-        let _ = kuvo_store::files::create_private_dirs(&replies);
-        let (file, alive) = (
-            replies.join(format!("{id}.json")),
-            replies.join(format!("{id}.alive")),
-        );
-        let began = tokio::time::Instant::now();
-        let mut answer = None;
-        while began.elapsed() < READ_WAIT {
-            let _ = std::fs::write(&alive, "");
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            if file.is_file()
-                && let Ok(_claim) = kuvo_store::locks::try_file_lock(&file.with_extension("consume.lock"))
-                && let Some(reply) = std::fs::read(&file)
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            {
-                // The resident's fallback claim shares this lock. Re-seal the
-                // name if its publication was interrupted before consuming it.
-                if kuvo_store::files::seal_file(&file).is_err() {
-                    continue;
+        let (mut peers, key) = (self.peers.clone(), peer.key);
+        let away = async move {
+            while !peers.view().away(&key) {
+                if peers.changed().await.is_err() {
+                    std::future::pending::<()>().await;
                 }
-                // Unlink may succeed before syncing its parent fails. Keep
-                // the parsed reply and retry the barrier, not the file read.
-                loop {
-                    if kuvo_store::files::remove_file_synced(&file).is_ok() {
-                        answer = Some(
-                            match (
-                                reply["text"].as_str(),
-                                reply["failed"].as_str().or(reply["note"].as_str()),
-                            ) {
-                                (Some(text), _) => Ok(text.to_owned()),
-                                (None, why) => Err(why.unwrap_or("it couldn't be read").to_owned()),
-                            },
-                        );
-                        break;
-                    }
-                    if began.elapsed() >= READ_WAIT {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                }
-                break;
             }
-            if self.peers.view().away(&peer.key) {
-                break;
-            }
-        }
-        if answer.is_none() {
-            let _ = std::fs::write(replies.join(format!("{id}.gaveup")), "");
-        }
-        let _ = std::fs::remove_file(&alive);
-        answer
+        };
+        reply_to(&self.home.join("run/replies"), id, READ_WAIT, away).await
     }
 
     /// A bot's conversation telling or reading one of its sessions, for clients to show it
@@ -847,6 +803,103 @@ impl Work {
             self.records.note_oversight(bot, id, kind);
         }
     }
+}
+
+/// How often a tool waiting on a letter's answer says so (`<id>.alive`): the peers forward an
+/// answer as a message once that's 10 seconds old. It's looked for again then, too, in case a
+/// claim on it was let go with nothing written.
+const STILL_WAITING: Duration = Duration::from_secs(3);
+
+/// What became of taking a letter's answer.
+enum Taking {
+    /// None there yet, or another's claim on it.
+    NotYet,
+    /// Its words, or why none will come.
+    Taken(Result<String, String>),
+    /// It couldn't be let go; try again.
+    Again,
+}
+
+/// The answer in `file`, taken (read and let go) under the claim the peers' fallback shares.
+async fn take_reply(file: &std::path::Path, until: tokio::time::Instant) -> Taking {
+    if !file.is_file() {
+        return Taking::NotYet;
+    }
+    let Ok(_claim) = kuvo_store::locks::try_file_lock(&file.with_extension("consume.lock")) else {
+        return Taking::NotYet;
+    };
+    let Some(reply) = std::fs::read(file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    else {
+        return Taking::NotYet;
+    };
+    // The resident's fallback claim shares this lock. Re-seal the
+    // name if its publication was interrupted before consuming it.
+    if kuvo_store::files::seal_file(file).is_err() {
+        return Taking::Again;
+    }
+    // Unlink may succeed before syncing its parent fails. Keep the parsed reply and retry the
+    // barrier, not the file read: a disk tells nothing when it works again, so each second.
+    while kuvo_store::files::remove_file_synced(file).is_err() {
+        if tokio::time::Instant::now() >= until {
+            return Taking::Again;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    Taking::Taken(
+        match (reply["text"].as_str(), reply["failed"].as_str().or(reply["note"].as_str())) {
+            (Some(text), _) => Ok(text.to_owned()),
+            (None, why) => Err(why.unwrap_or("it couldn't be read").to_owned()),
+        },
+    )
+}
+
+/// The answer to letter `id` (`<id>.json` in `replies`), its words or why none will come, taken as
+/// it's written there; none once `wait` goes by or `away` (its computer is) ends first. Then it's
+/// given up on (`<id>.gaveup`), and one that comes later reaches the conversation as a message.
+async fn reply_to(
+    replies: &std::path::Path,
+    id: &str,
+    wait: Duration,
+    away: impl std::future::Future<Output = ()>,
+) -> Option<Result<String, String>> {
+    let _ = kuvo_store::files::create_private_dirs(replies);
+    let (file, alive) = (replies.join(format!("{id}.json")), replies.join(format!("{id}.alive")));
+    let until = tokio::time::Instant::now() + wait;
+    // (Watched before it's first looked for: one written in between is still heard of.)
+    let mut written = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+    written.set_files(vec![file.clone()]);
+    let _ = std::fs::write(&alive, "");
+    let mut still = tokio::time::interval_at(until.min(tokio::time::Instant::now() + STILL_WAITING), STILL_WAITING);
+    tokio::pin!(away);
+    let answer = loop {
+        if let Taking::Taken(answer) = take_reply(&file, until).await {
+            break Some(answer);
+        }
+        if tokio::time::Instant::now() >= until {
+            break None;
+        }
+        let ended = tokio::select! {
+            biased;
+            () = written.changed() => false,
+            _ = still.tick() => { let _ = std::fs::write(&alive, ""); false }
+            () = &mut away => true,
+            () = tokio::time::sleep_until(until) => true,
+        };
+        if ended {
+            // (One written as its computer went away, or as time ran out, is still taken.)
+            break match take_reply(&file, until).await {
+                Taking::Taken(answer) => Some(answer),
+                Taking::NotYet | Taking::Again => None,
+            };
+        }
+    };
+    if answer.is_none() {
+        let _ = std::fs::write(replies.join(format!("{id}.gaveup")), "");
+    }
+    let _ = std::fs::remove_file(&alive);
+    answer
 }
 
 /// What a session is told when it writes to its starter, which gets its turn's end instead.
@@ -874,4 +927,101 @@ fn named_reason(reason: &str, name: &str) -> String {
     reason
         .replacen("that conversation", name, 1)
         .replacen("That conversation", name, 1)
+}
+
+#[cfg(test)]
+mod reply_tests {
+    //! A tool's wait for a letter's answer, as the peers write it to `run/replies` (here, the test
+    //! writes it as they do). Real files and folder watch; the other computer is a future.
+
+    use std::time::Duration;
+
+    use tokio::time::Instant;
+
+    use super::reply_to;
+
+    const ID: &str = "ltr_readBack";
+    /// Well under the second the tool once waited between looks, and its own looks now.
+    const TAKEN_AT_ONCE: Duration = Duration::from_millis(900);
+
+    /// Once the tool watches for it (what's written then is heard of as it's written, not by the
+    /// look its watch takes as it starts), the answer as the peers leave it: a whole file put in
+    /// place. When it was left.
+    async fn answered_once_waiting(replies: std::path::PathBuf, reply: &'static str) -> Instant {
+        let hub = kuvo_os::watch::WatchHub::default();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while hub.watched_folders().await.unwrap_or(0) < 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the tool never watched for its answer");
+        let left = Instant::now();
+        let staged = replies.join(format!("{ID}.staged"));
+        std::fs::write(&staged, reply).unwrap();
+        std::fs::rename(&staged, replies.join(format!("{ID}.json"))).unwrap();
+        left
+    }
+
+    /// The answer is taken as it's written, not on a later look (the tool once looked each
+    /// second). Taken, it's gone, and the tool no longer says it waits.
+    #[tokio::test]
+    async fn an_answer_is_taken_as_its_written() {
+        let home = tempfile::tempdir().unwrap();
+        let replies = home.path().join("run/replies");
+        let (answer, left) = tokio::join!(
+            reply_to(&replies, ID, Duration::from_secs(60), std::future::pending()),
+            answered_once_waiting(replies.clone(), r#"{"text":"Three files changed."}"#),
+        );
+        assert_eq!(answer, Some(Ok("Three files changed.".to_owned())));
+        assert!(left.elapsed() < TAKEN_AT_ONCE, "taken after {:?}", left.elapsed());
+        assert!(!replies.join(format!("{ID}.json")).exists());
+        assert!(!replies.join(format!("{ID}.alive")).exists());
+        assert!(!replies.join(format!("{ID}.gaveup")).exists());
+    }
+
+    /// An answer saying why none will come is that reason.
+    #[tokio::test]
+    async fn an_answer_that_none_will_come_is_its_reason() {
+        let home = tempfile::tempdir().unwrap();
+        let replies = home.path().join("run/replies");
+        let (answer, _) = tokio::join!(
+            reply_to(&replies, ID, Duration::from_secs(60), std::future::pending()),
+            answered_once_waiting(replies.clone(), r#"{"failed":"That conversation isn't there."}"#),
+        );
+        assert_eq!(answer, Some(Err("That conversation isn't there.".to_owned())));
+    }
+
+    /// Its computer going away ends the wait at once, long before its deadline: it's given up on,
+    /// so an answer that comes later reaches the conversation as a message.
+    #[tokio::test]
+    async fn the_wait_ends_as_the_other_computer_goes_away() {
+        let home = tempfile::tempdir().unwrap();
+        let replies = home.path().join("run/replies");
+        let (gone, away) = tokio::sync::oneshot::channel::<()>();
+        let began = Instant::now();
+        let (answer, ()) = tokio::join!(
+            reply_to(&replies, ID, Duration::from_secs(600), async { let _ = away.await; }),
+            async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let _ = gone.send(());
+            },
+        );
+        assert_eq!(answer, None);
+        assert!(began.elapsed() < Duration::from_secs(10), "ended after {:?}", began.elapsed());
+        assert!(replies.join(format!("{ID}.gaveup")).exists());
+        assert!(!replies.join(format!("{ID}.alive")).exists());
+    }
+
+    /// With no answer and its computer still there, it ends at its deadline, given up on.
+    #[tokio::test]
+    async fn the_wait_ends_at_its_deadline() {
+        let home = tempfile::tempdir().unwrap();
+        let replies = home.path().join("run/replies");
+        let began = Instant::now();
+        let answer = reply_to(&replies, ID, Duration::from_millis(300), std::future::pending()).await;
+        assert_eq!(answer, None);
+        assert!(began.elapsed() >= Duration::from_millis(300));
+        assert!(replies.join(format!("{ID}.gaveup")).exists());
+    }
 }

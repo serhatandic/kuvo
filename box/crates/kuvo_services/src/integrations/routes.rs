@@ -59,6 +59,11 @@ impl EngineClient {
         Some(val.get("data").cloned().unwrap_or(val))
     }
 
+    /// What OpenCode says from now on (`type`, `data`), where it's the one.
+    pub fn events(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<(String, Value)>> {
+        self.engine.as_ref()?.opencode_events()
+    }
+
     pub async fn reconnect_everywhere(&self, t: &EngineTarget, id: &str) {
         let connect = format!("/api/experimental/mcp/{}/connect", utf8_percent_encode(id, SEGMENT_ENCODE));
         let _ = self.call(t, reqwest::Method::POST, &connect, None).await;
@@ -67,6 +72,24 @@ impl EngineClient {
             for dir in dirs { let _ = self.call(t, reqwest::Method::POST, &connect, Some(&dir)).await; }
         }
     }
+}
+
+/// How long OpenCode is given to take in new keys' server before it's connected again all the same.
+const SETTLE_AT_MOST: Duration = Duration::from_secs(2);
+
+/// Until OpenCode says it took up server `id` after its settings changed (it reads them again as
+/// the file changes and connects the server anew, telling `mcp.status.changed` as it starts to),
+/// or `most` goes by. It says nothing where only the keys changed, as its settings stay the same:
+/// then `most` is waited. (Connecting it again then only restarts a connection just begun.)
+async fn settled(heard: Option<tokio::sync::mpsc::UnboundedReceiver<(String, Value)>>, id: &str, most: Duration) {
+    let Some(mut heard) = heard else { return tokio::time::sleep(most).await };
+    let _ = tokio::time::timeout(most, async {
+        while let Some((kind, data)) = heard.recv().await {
+            if kind == "mcp.status.changed" && data["server"].as_str() == Some(id) { return; }
+        }
+        // (Its server ended: nothing more will be said.)
+        std::future::pending::<()>().await
+    }).await;
 }
 
 struct EngineServer { name: String, status: Option<String>, integration_id: Option<String> }
@@ -223,11 +246,13 @@ impl IntegrationsService {
         }
         let now = map_value_at(&self.read_settings_ok()?, &[SERVERS[0], SERVERS[1], &entry.id]).cloned();
         if added && now.is_none() { return Err(Refusal::new(StatusCode::CONFLICT, format!("{} was removed meanwhile.", entry.title))); }
+        // (Heard from before the settings change, so OpenCode's answer to it can't come first.)
+        let heard = if new_keys { self.engine.events() } else { None };
         self.change(json!([{ "path": [SERVERS[0], SERVERS[1], &entry.id], "value": now.clone().unwrap_or_else(|| entry_settings.clone()), "was": now.unwrap_or(Value::Null) }])).await?;
         let target = self.engine.target().await;
         if new_keys && let Some(t) = target.clone() {
             let (eng, eid) = (self.engine.clone(), entry.id.clone());
-            tokio::spawn(async move { tokio::time::sleep(Duration::from_secs(2)).await; eng.reconnect_everywhere(&t, &eid).await; });
+            tokio::spawn(async move { settled(heard, &eid, SETTLE_AT_MOST).await; eng.reconnect_everywhere(&t, &eid).await; });
         }
         let (mut entries, _) = self.entries(&[entry], target.as_ref()).await;
         Ok(json!({ "integration": entries.pop().unwrap_or(Value::Null) }))
@@ -300,4 +325,47 @@ pub fn register(routes: &mut Registry, service: Arc<IntegrationsService>) {
         let (s, id) = (service.clone(), decode_id(call.param("id")));
         async move { let _ = s.remove(&id).await?; Ok(RouteReply::json::<200>(delete_kuvo_integrations_id::Status200 {})) }
     });
+}
+
+#[cfg(test)]
+mod settle_tests {
+    use std::time::Duration;
+
+    use serde_json::json;
+    use tokio::{sync::mpsc::unbounded_channel, time::Instant};
+
+    use super::{SETTLE_AT_MOST, settled};
+
+    /// New keys connect their server again as soon as OpenCode says it took up its changed
+    /// settings, not a fixed two seconds later; what it says of other servers doesn't count.
+    #[tokio::test(start_paused = true)]
+    async fn new_keys_connect_again_once_opencode_settles_their_server() {
+        let (say, heard) = unbounded_channel();
+        say.send(("config.updated".to_owned(), json!({}))).unwrap();
+        say.send(("mcp.status.changed".to_owned(), json!({"server": "notion"}))).unwrap();
+        let began = Instant::now();
+        let waiting = tokio::spawn(async move {
+            settled(Some(heard), "todoist", SETTLE_AT_MOST).await;
+            began.elapsed()
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        say.send(("mcp.status.changed".to_owned(), json!({"server": "todoist"}))).unwrap();
+        assert_eq!(waiting.await.unwrap(), Duration::from_millis(300));
+    }
+
+    /// Where OpenCode says nothing (only the keys changed, so its settings didn't; or its server
+    /// ended), the server is connected again at the deadline all the same.
+    #[tokio::test(start_paused = true)]
+    async fn new_keys_connect_again_at_the_deadline_when_opencode_says_nothing() {
+        let (_quiet, heard) = unbounded_channel::<(String, serde_json::Value)>();
+        let began = Instant::now();
+        settled(Some(heard), "todoist", SETTLE_AT_MOST).await;
+        assert_eq!(began.elapsed(), SETTLE_AT_MOST);
+
+        let (ended, heard) = unbounded_channel::<(String, serde_json::Value)>();
+        drop(ended);
+        let began = Instant::now();
+        settled(Some(heard), "todoist", SETTLE_AT_MOST).await;
+        assert_eq!(began.elapsed(), SETTLE_AT_MOST);
+    }
 }
