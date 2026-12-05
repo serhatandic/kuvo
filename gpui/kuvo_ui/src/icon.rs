@@ -333,6 +333,13 @@ const AGENT_MARKS: &[(&str, &str)] = &[
     ("antigravity-cli", "antigravity"),
 ];
 
+/// Whether `provider` is one of a coding agent's accounts (`claude-code`, `codex-cli@w0rk`), not
+/// one of the engine's providers.
+pub fn is_agent_provider(provider: &str) -> bool {
+    let base = provider.split('@').next().unwrap_or(provider).trim().to_lowercase();
+    base == "opencode-agent" || AGENT_MARKS.iter().any(|(id, _)| *id == base)
+}
+
 /// The mark a model's provider is drawn with (an engine provider's, or a coding agent's), and the
 /// one it shares it with, so providers drawn alike sit together; none for one Kuvo has no mark for.
 pub fn provider_mark(provider: &str) -> Option<(&'static str, &'static str)> {

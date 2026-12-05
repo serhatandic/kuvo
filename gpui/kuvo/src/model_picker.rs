@@ -170,6 +170,54 @@ impl AccountChoice {
     }
 }
 
+/// A coding agent's account not signed in on the conversation's computer, as its box says it
+/// (`missing: signIn`, #5579): none of its models is listed, nor any list remembered from before;
+/// where they'd be, one line naming the agent and the computer, with Sign In.
+#[derive(Clone)]
+pub struct SignedOut {
+    /// Its account's provider (`claude-code`, `claude-code@w0rk`): its models are left out.
+    pub provider: SharedString,
+    /// Its agent's name, for its rail where nothing of its is listed ("Claude Code").
+    pub agent: SharedString,
+    /// "Claude Code isn’t signed in on hetzner."
+    pub line: SharedString,
+    /// Sign In, where it can be done from here.
+    pub action: Option<(SharedString, OnAction)>,
+}
+
+impl SignedOut {
+    /// Its rail's id: its mark's group, as `Catalog::new` groups a provider's models.
+    fn rail_id(&self) -> SharedString {
+        kuvo_ui::icon::provider_mark(&self.provider).map_or_else(|| self.provider.clone(), |(group, _)| SharedString::from(group.to_owned()))
+    }
+
+    /// `catalog` without its models, and its rail kept (added where none of its was listed).
+    fn leave_out(&self, mut catalog: Catalog) -> Catalog {
+        catalog.entries.retain(|entry| entry.provider != self.provider);
+        let id = self.rail_id();
+        match catalog.rails.iter().position(|rail| rail.id == id) {
+            Some(at) => {
+                let rail = &mut catalog.rails[at];
+                rail.accounts.retain(|account| account.provider != self.provider);
+                if rail.accounts.len() < 2 && !rail.accounts.is_empty() {
+                    // (One account left: no switch, and its rows as a single account's are.)
+                    rail.accounts.clear();
+                    for entry in catalog.entries.iter_mut().filter(|entry| entry.rail == at && entry.switched) {
+                        entry.switched = false;
+                        entry.detail = None;
+                    }
+                }
+            }
+            None => {
+                let mark = kuvo_ui::icon::provider_mark(&self.provider).map(|(_, path)| path);
+                let color = kuvo_ui::icon::provider_mark_color(&self.provider);
+                catalog.rails.push(RailEntry { id, name: self.agent.clone(), mark, color, accounts: Vec::new() });
+            }
+        }
+        catalog
+    }
+}
+
 /// The choice ahead of the models where a setting can be left to something else ("The engine's
 /// choice", "Same as the conversation").
 #[derive(Clone, Debug)]
@@ -456,6 +504,9 @@ pub struct ModelPicker {
     /// The conversation's model where it can't run here, over the list: why, in its box's words,
     /// and what it offers doing about it ("Sign In").
     unavailable: Option<(SharedString, Option<(SharedString, OnAction)>)>,
+    /// The conversation's agent not signed in on its computer: its models left out, and one line
+    /// with Sign In where they'd be.
+    signed_out: Option<SignedOut>,
     height: f32,
     /// The account each rail with an account switch shows, by rail id (none chosen: the current
     /// model's, else the first).
@@ -551,6 +602,7 @@ impl ModelPicker {
             catalog_note: None,
             problem: None,
             unavailable: None,
+            signed_out: None,
             on_pick,
             reasoning: None,
             on_starred: None,
@@ -704,6 +756,7 @@ impl ModelPicker {
     }
 
     pub(crate) fn replace_catalog(&mut self, catalog: Catalog, window: &mut Window, cx: &mut Context<Self>) {
+        let catalog = self.leave_out(catalog);
         self.follow_catalog_rail(&catalog);
         self.height = list_rows(&catalog) as f32 * ROW + 8.;
         self.catalog = Arc::new(catalog);
@@ -735,6 +788,35 @@ impl ModelPicker {
         self
     }
 
+    /// The conversation's agent isn't signed in on its computer (#5579): its models left out of
+    /// every list, and its rail shown, with one line and Sign In where they'd be.
+    pub fn signed_out(mut self, signed_out: Option<SignedOut>) -> Self {
+        self.signed_out = signed_out;
+        let Some(id) = self.signed_out.as_ref().map(SignedOut::rail_id) else { return self };
+        let catalog = self.leave_out((*self.catalog).clone());
+        self.height = list_rows(&catalog) as f32 * ROW + 8.;
+        self.shown = Shown::Rail(catalog.rails.iter().position(|rail| rail.id == id).unwrap_or(0));
+        self.catalog = Arc::new(catalog);
+        self.show_list();
+        self.selected = (!self.rows.is_empty()).then_some(0);
+        self
+    }
+
+    /// `catalog` as this picker lists it: without a signed-out agent's models.
+    fn leave_out(&self, catalog: Catalog) -> Catalog {
+        match &self.signed_out {
+            Some(signed_out) => signed_out.leave_out(catalog),
+            None => catalog,
+        }
+    }
+
+    /// The line said where a signed-out agent's models would be, while its rail shows (tests).
+    pub fn signed_out_shown(&self) -> Option<&SharedString> {
+        let signed_out = self.signed_out.as_ref()?;
+        let Shown::Rail(at) = self.shown else { return None };
+        (self.query.trim().is_empty() && self.notice.is_none() && self.catalog.rails.get(at).is_some_and(|rail| rail.id == signed_out.rail_id())).then_some(&signed_out.line)
+    }
+
     /// Why the conversation's model can't run here, as the open picker says it over its list
     /// (tests).
     pub fn unavailable_shown(&self) -> Option<&SharedString> {
@@ -763,6 +845,7 @@ impl ModelPicker {
     pub fn set_side(&mut self, side: Option<Side>, catalog: Catalog, current: Option<ModelRef>, note: Option<SharedString>, cx: &mut Context<Self>) {
         self.side = side;
         self.note = note;
+        let catalog = self.leave_out(catalog);
         let current_changed = self.current != current;
         self.current = current;
         self.follow_catalog_rail(&catalog);
@@ -803,8 +886,10 @@ impl ModelPicker {
     }
 
     /// Reasoning shows beside the list, not beside what's said instead of it.
+    /// (Nor beside a signed-out agent's line, its model's levels not known here.)
     fn reasoning_shown(&self) -> Option<&Reasoning> {
-        self.reasoning.as_ref().filter(|_| self.notice.is_none())
+        let signed_out = self.signed_out.as_ref().zip(self.current.as_ref()).is_some_and(|(signed_out, current)| current.provider_id == signed_out.provider.as_ref());
+        self.reasoning.as_ref().filter(|_| self.notice.is_none() && !signed_out)
     }
 
     /// Said under the list.
@@ -1824,6 +1909,35 @@ impl ModelPicker {
         )
     }
 
+    /// Where a signed-out agent's models would be: one line naming it and the computer, with Sign
+    /// In (#5579).
+    fn signed_out_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let line = self.signed_out_shown()?.clone();
+        let action = self.signed_out.as_ref()?.action.clone();
+        let c = cx.theme().colors.clone();
+        Some(
+            div()
+                .debug_selector(|| "model-signed-out".into())
+                .flex()
+                .items_center()
+                .gap(space::S2)
+                .min_h(scaled(px(ROW + 8.)))
+                .mx(space::S1)
+                .mt(space::S1)
+                .pl(space::S2)
+                .pr(space::S1)
+                .child(div().flex_1().min_w_0().text_ui(TypeSize::Body).text_color(c.text).child(line))
+                .children(action.map(|(label, on_action)| {
+                    div().flex_none().debug_selector(|| "model-signed-out-action".into()).child(
+                        kuvo_ui::button::Button::new("model-signed-out-action", label)
+                            .size(kuvo_ui::button::ButtonSize::Small)
+                            .on_click(move |_, window, cx| on_action(window, cx)),
+                    )
+                }))
+                .into_any_element(),
+        )
+    }
+
     /// What the list says where it has no rows.
     fn empty_words(&self) -> SharedString {
         if let Some(notice) = &self.notice {
@@ -1857,7 +1971,11 @@ impl Render for ModelPicker {
         let rows_tall = if self.reasoning_shown().is_some() { (self.height - 8.).max(6. * ROW) + 8. } else { self.height };
         let height = scaled(px(rows_tall));
         let rows = if self.notice.is_some() { 0 } else { self.rows.len() };
-        let list = if rows == 0 {
+        let signed_out = self.signed_out_line(cx);
+        let list = if rows == 0 && signed_out.is_some() {
+            // (Its line says it: nothing more where the models would be.)
+            div().h(height - scaled(px(ROW + 8.))).into_any_element()
+        } else if rows == 0 {
             div()
                 .debug_selector(|| "model-picker-empty".into())
                 .h(height)
@@ -1902,6 +2020,7 @@ impl Render for ModelPicker {
                 div().px(space::S3).pt(space::S2).child(notice)
             }))
             .children(self.account_switch(cx))
+            .children(signed_out)
             .child(div().relative().child(list).children(self.account_list(cx)))
             .children(self.problem.clone().map(|problem| div().px(space::S3).pb(space::S1).child(kuvo_ui::Notice::said("model-picker-problem", kuvo_ui::Tone::Warning, problem))))
             .children(self.catalog_note.clone().or_else(|| self.note.clone()).map(|note| div().px(space::S3).py(space::S2).border_t_1().border_color(c.border).text_ui(TypeSize::Caption).text_color(c.text_faint).child(note)));
@@ -2118,6 +2237,39 @@ mod tests {
         assert_eq!(catalog.entries.iter().map(|entry| entry.detail.as_deref().unwrap_or("").to_owned()).collect::<Vec<_>>(), ["", "", "", "OpenCode Zen · Free", "OpenCode Go", ""]);
         // A model named by another id it's known by is that one.
         assert_eq!(catalog.position(&ModelRef { provider_id: "claude-code".into(), id: "default".into(), variant: None }), Some(5));
+    }
+
+    /// An agent not signed in on the conversation's computer (#5579): none of its account's models
+    /// is listed, even from a list read before; its rail stays, or is added where nothing of it was
+    /// listed, for its line. Every agent alike; other providers' as they were.
+    #[test]
+    fn a_signed_out_agents_models_are_left_out_and_its_rail_kept() {
+        let out = |provider: &str, agent: &str| SignedOut { provider: provider.into(), agent: agent.into(), line: format!("{agent} isn’t signed in on hetzner.").into(), action: None };
+        let claude = out("claude-code", "Claude Code").leave_out(catalog());
+        assert_eq!(claude.entries.iter().map(|entry| entry.name.to_string()).collect::<Vec<_>>(), ["Claude Opus 5.5", "Claude Sonnet 5.5", "GPT-6", "Big Pickle", "Beam"]);
+        assert_eq!(claude.rails.iter().map(|rail| rail.id.to_string()).collect::<Vec<_>>(), ["anthropic", "openai", "opencode", "claude"]);
+        assert!(matching(&claude, "opus", &AtomicBool::new(false)).unwrap().iter().all(|ix| claude.entries[*ix].provider != "claude-code"));
+        // Two accounts, the signed-out one left out: the other's rows as a single account's are.
+        let offered: Offered = serde_json::from_value(json!({
+            "models": [
+                { "providerID": "claude-code", "id": "opus", "name": "Opus", "side": "agents", "efforts": [], "aliases": [] },
+                { "providerID": "claude-code@w0rk", "id": "opus", "name": "Opus", "side": "agents", "efforts": [], "aliases": [] }
+            ],
+            "providers": [
+                { "id": "claude-code", "name": "Claude Code", "account": { "agent": "claude", "id": "default", "agentName": "Claude Code", "name": "sam@example.com" } },
+                { "id": "claude-code@w0rk", "name": "Claude Code", "label": "Work", "account": { "agent": "claude", "id": "w0rk", "agentName": "Claude Code", "name": "Work", "plan": "Max" } }
+            ],
+            "known": { "engine": true, "agents": true }
+        })).unwrap();
+        let both = Catalog::new(&offered, |_| true);
+        assert_eq!(both.rails[0].accounts.len(), 2);
+        let work = out("claude-code", "Claude Code").leave_out(both);
+        assert!(work.rails[0].accounts.is_empty());
+        assert_eq!(work.entries.iter().map(|entry| (entry.provider.to_string(), entry.switched, entry.detail.clone())).collect::<Vec<_>>(), [("claude-code@w0rk".to_owned(), false, None)]);
+        let codex = out("codex-cli", "Codex").leave_out(catalog());
+        assert_eq!(codex.entries.len(), catalog().entries.len());
+        let rail = codex.rails.last().unwrap();
+        assert_eq!((rail.id.as_ref(), rail.name.as_ref(), rail.mark.is_some()), ("codex", "Codex", true));
     }
 
     #[test]
