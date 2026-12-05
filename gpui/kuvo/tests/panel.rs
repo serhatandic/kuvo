@@ -6,7 +6,7 @@
 //!
 //! The views read the box at once here, as the follows would hand them what it says.
 
-use gpui::{Bounds, Entity, Focusable as _, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{AppContext as _, Bounds, Entity, Focusable as _, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, point, px, size};
 use kuvo::panel::Kind;
 use kuvo::panel::changes::CommitSaid;
 use kuvo::panel::files::Shown;
@@ -964,9 +964,14 @@ fn a_conversation_on_a_machine_offers_that_machines_browser_from_a_macs_window(c
 /// The agent's reply on `machine`'s conversation `session`, showing `path` in the side panel, taken
 /// as the conversation's follow would hand it over.
 fn agent_shows(workspace: &Entity<Workspace>, machine: &StandIn, session: &str, id: &str, path: &str, cx: &mut VisualTestContext) {
+    agent_shows_a(workspace, machine, session, id, "file", path, cx);
+}
+
+/// As `agent_shows`, of `what` ("file" or "folder"), as its box's answer names it.
+fn agent_shows_a(workspace: &Entity<Workspace>, machine: &StandIn, session: &str, id: &str, what: &str, path: &str, cx: &mut VisualTestContext) {
     machine.add_message(session, json!({ "type": "assistant", "id": format!("msg_{id}"), "time": { "created": NOW, "completed": NOW + 1000.0 }, "agent": "build", "finish": "stop", "content": [
         { "type": "tool", "id": id, "name": "kuvo-browser_show_in_panel", "state": { "status": "completed", "input": { "path": path },
-            "content": [{ "type": "text", "text": format!("Sent: the file {path} opens in Kuvo Code's side panel beside this conversation, at once if the user is looking at it, or else when they come back to it.") }] } },
+            "content": [{ "type": "text", "text": format!("Sent: the {what} {path} opens in Kuvo Code's side panel beside this conversation, at once if the user is looking at it, or else when they come back to it.") }] } },
     ] }));
     let conversation = kuvo::conversation::read_now(&BoxClient::new(machine.clone()), session).expect("the conversation");
     let view = workspace.read_with(cx, |workspace, _| workspace.bot_chat().map(|(_, view)| view.clone()).or_else(|| workspace.conversation().cloned())).expect("in view");
@@ -988,6 +993,107 @@ fn a_file_its_agent_shows_in_the_panel_opens_beside_a_conversation_on_another_co
     click(cx, "toggle-panel");
     agent_shows(&workspace, &machine, "ses_releases", "prt_notes", "/home/sam/releases/notes.md", cx);
     assert!(bounds(cx, "side-panel").is_none(), "shown once");
+}
+
+/// The rows of the Files tree in view: each folder (whether it's open) and file, by its path.
+fn tree(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Vec<(String, bool)>, Option<String>) {
+    workspace.read_with(cx, |workspace, cx| {
+        let files = workspace.panel().read(cx).files().expect("Files").read(cx);
+        let rows = files.rows().iter().filter_map(|row| match row {
+            kuvo::panel::files::Row::Folder { path, open, .. } => Some((path.clone(), *open)),
+            kuvo::panel::files::Row::File { path, .. } => Some((path.clone(), false)),
+            kuvo::panel::files::Row::Note { .. } => None,
+        }).collect();
+        (rows, files.selected().map(str::to_owned))
+    })
+}
+
+/// The user's (12-04): an agent showed a folder and Files opened at the conversation's top
+/// folder, the one named nowhere in sight. It opens down to it, selected, its files showing,
+/// from a closed panel and from one already open on another folder.
+#[gpui::test]
+fn a_folder_its_agent_shows_opens_in_files_down_to_it_selected(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    let root = website();
+    assert!(bounds(cx, "side-panel").is_none());
+    let components = format!("{root}/src/components");
+    agent_shows_a(&workspace, &stand_in, "ses_signup", "prt_components", "folder", &components, cx);
+    assert!(bounds(cx, "side-panel").is_some(), "it opens at once");
+    assert_eq!(showing(&workspace, cx), Some(Kind::Files));
+    let (rows, selected) = tree(&workspace, cx);
+    assert!(rows.contains(&(format!("{root}/src"), true)) && rows.contains(&(components.clone(), true)), "opened down to it: {rows:?}");
+    assert_eq!(selected.as_deref(), Some(components.as_str()));
+    assert!(bounds(cx, &format!("tree-{components}/SignupForm.tsx")).is_some(), "its files show");
+
+    // Already open on that one: another, elsewhere in the tree.
+    let workflows = format!("{root}/.github/workflows");
+    agent_shows_a(&workspace, &stand_in, "ses_signup", "prt_workflows", "folder", &workflows, cx);
+    let (rows, selected) = tree(&workspace, cx);
+    assert!(rows.contains(&(format!("{root}/.github"), true)) && rows.contains(&(workflows.clone(), true)), "{rows:?}");
+    assert_eq!(selected.as_deref(), Some(workflows.as_str()));
+    assert!(bounds(cx, &format!("tree-{workflows}/ci.yml")).is_some());
+}
+
+#[gpui::test]
+fn a_folder_its_agent_shows_on_another_computer_opens_scrolled_into_view(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let machine = stand_in.peer_box("key_devbox").expect("the machine");
+    // Below many folders: out of sight until it's scrolled to.
+    let mut top: Vec<&'static str> = (0..60).map(|n| &*Box::leak(format!("archive-{n:02}").into_boxed_str())).collect();
+    top.push("notes");
+    machine.put_folder("/home/sam/billing", top, vec!["README.md"]);
+    machine.put_folder("/home/sam/billing/notes", vec!["drafts-1204", "old"], vec!["index.md"]);
+    machine.put_folder("/home/sam/billing/notes/drafts-1204", vec![], vec!["plan.md", "rates.md"]);
+    machine.put_folder("/home/sam/billing/notes/old", vec![], vec!["2025.md"]);
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_releases");
+    assert!(bounds(cx, "side-panel").is_none());
+    let drafts = "/home/sam/billing/notes/drafts-1204";
+    agent_shows_a(&workspace, &machine, "ses_releases", "prt_drafts", "folder", &format!("{drafts}/"), cx);
+    assert_eq!(showing(&workspace, cx), Some(Kind::Files));
+    let (rows, selected) = tree(&workspace, cx);
+    assert!(rows.contains(&("/home/sam/billing/notes".into(), true)) && rows.contains(&(drafts.into(), true)), "{rows:?}");
+    assert_eq!(selected.as_deref(), Some(drafts));
+    assert!(bounds(cx, &format!("tree-{drafts}")).is_some(), "scrolled into view");
+    assert!(bounds(cx, &format!("tree-{drafts}/plan.md")).is_some(), "its files show");
+    assert!(bounds(cx, "tree-/home/sam/billing/archive-00").is_none(), "scrolled past the top");
+    assert!(machine.seen_at("GET", "kuvo/folders").iter().any(|seen| seen.path.contains("drafts-1204")), "read on its own computer");
+
+    // Already open, scrolled back to its top: another folder, further down, is scrolled to.
+    click(cx, &format!("tree-{drafts}"));
+    workspace.update(cx, |workspace, cx| workspace.panel().update(cx, |panel, cx| panel.reveal_folder("/home/sam/billing", cx)));
+    cx.run_until_parked();
+    assert!(bounds(cx, "tree-/home/sam/billing/archive-00").is_some(), "the top folder shown: scrolled to its top");
+    let old = "/home/sam/billing/notes/old";
+    agent_shows_a(&workspace, &machine, "ses_releases", "prt_old", "folder", old, cx);
+    let (_, selected) = tree(&workspace, cx);
+    assert_eq!(selected.as_deref(), Some(old));
+    assert!(bounds(cx, &format!("tree-{old}/2025.md")).is_some(), "scrolled into view, its files showing");
+    assert!(bounds(cx, "tree-/home/sam/billing/archive-00").is_none());
+}
+
+/// A folder shown before the conversation's folder is known is held until it is, however often
+/// the tree is told there's none yet.
+#[gpui::test]
+fn a_folder_shown_before_the_place_is_known_opens_once_it_is(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let client = BoxClient::new(stand_in);
+    let files = cx.new(|cx| kuvo::panel::FilesView::new(client, false, cx));
+    let root = website();
+    let components = format!("{root}/src/components");
+    files.update(cx, |files, cx| {
+        files.set_place(None, true, cx);
+        files.reveal(&components, cx);
+        files.set_place(None, true, cx);
+        files.set_place(Some(kuvo::panel::Place { directory: root.clone(), session: Some("ses_signup".into()) }), true, cx);
+    });
+    cx.run_until_parked();
+    files.read_with(cx, |files, _| {
+        assert_eq!(files.selected(), Some(components.as_str()));
+        assert!(files.rows().iter().any(|row| matches!(row, kuvo::panel::files::Row::Folder { path, open: true, .. } if *path == components)));
+        assert!(files.rows().iter().any(|row| matches!(row, kuvo::panel::files::Row::File { path, .. } if path.ends_with("components/Button.tsx"))));
+    });
 }
 
 #[gpui::test]

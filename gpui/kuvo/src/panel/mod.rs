@@ -467,6 +467,14 @@ impl SidePanel {
         self.after_move(cx);
     }
 
+    /// Shows Files at a folder an agent showed (#5544): opened down to it and selected.
+    pub fn reveal_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
+        self.open(Kind::Files, cx);
+        if let Some(files) = self.files() {
+            files.update(cx, |files, cx| files.reveal(folder, cx));
+        }
+    }
+
     /// Puts `kind` in the showing tab's place (a tile on the New tab page, a file picked in Files).
     pub fn replace_active(&mut self, kind: Kind, cx: &mut Context<Self>) {
         let next = &mut self.next;

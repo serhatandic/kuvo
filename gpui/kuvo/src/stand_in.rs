@@ -1894,6 +1894,12 @@ impl StandIn {
         self.state().drops_files = true;
     }
 
+    /// A folder on its computer, at `path`, as `kuvo/folders?files=1` lists it: its folders' and
+    /// files' names.
+    pub fn put_folder(&self, path: &str, folders: Vec<&'static str>, files: Vec<&'static str>) {
+        self.state().git.get_or_insert_with(git::Git::new).folders.insert(path.to_owned(), Ok((folders, files)));
+    }
+
     /// A file on its computer, at `path`, for `kuvo/file`.
     pub fn put_file(&self, path: &str, bytes: Vec<u8>) {
         self.state().files.insert(path.to_owned(), bytes);
