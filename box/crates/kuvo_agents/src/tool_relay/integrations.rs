@@ -86,7 +86,7 @@ fn prefix(server: &ComputerServer) -> String {
 /// rules. The generic call has the same action whenever its arguments are
 /// available; the relay also checks the original action against Blocks.
 pub(crate) fn permission_action(name: &str, args: &Value) -> Option<String> {
-    let named = name.strip_prefix("kuvo-browser_")?;
+    let named = kuvo_store::own_tools::tool(name)?;
     if named == CALL {
         let integration = args["integration"].as_str()?;
         let tool = args["tool"].as_str()?;

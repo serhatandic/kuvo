@@ -153,9 +153,12 @@ impl ServerHost for SettingsServers {
                 return false;
             }
             let action = format!("{server}_{tool}");
-            let named = format!("kuvo-browser_integration_{}__{tool}", server.strip_prefix("marketplace-").unwrap_or(server));
-            [action.as_str(), named.as_str(), "kuvo-browser_integration_call"]
-                .into_iter().all(|action| strictest(rules.iter(), action, &["*"]) != Some(Effect::Deny))
+            // (A block saved for the tools' old name still holds.)
+            let integration = server.strip_prefix("marketplace-").unwrap_or(server);
+            let named = [kuvo_store::own_tools::SERVER, kuvo_store::own_tools::OLD_SERVER]
+                .map(|own| [format!("{own}_integration_{integration}__{tool}"), format!("{own}_integration_call")]);
+            std::iter::once(action.as_str()).chain(named.iter().flatten().map(String::as_str))
+                .all(|action| strictest(rules.iter(), action, &["*"]) != Some(Effect::Deny))
         }.boxed()
     }
 
@@ -278,6 +281,7 @@ fn servers_in(layers: &[Value], apps: &Option<Vec<String>>, private_catalog: boo
             };
             !left_out
                 && name.as_str() != TOOL_SERVER_NAME
+                && name.as_str() != kuvo_store::own_tools::OLD_SERVER
                 && valid_name
                 && entry.is_object()
                 && entry["disabled"] != true

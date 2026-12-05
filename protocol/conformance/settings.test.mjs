@@ -1460,7 +1460,7 @@ test("reading catalog-backed Settings pages does not start an absent OpenCode", 
 // Settings › MCP Servers, with the servers a user keeps: one on this computer, one on the web, and
 // Kuvo Code's own browser tools, which aren't listed.
 const mcpServers = {files:{type:"local",command:["sh","-c","serve files"],environment:{ROOT:"/srv"},codemode:false},
-  tracker:{type:"remote",url:"https://tracker.example.com/mcp"},"kuvo-browser":{type:"local",command:["kuvo-browser"]}};
+  tracker:{type:"remote",url:"https://tracker.example.com/mcp"},"kuvo":{type:"local",command:["kuvo"]}};
 const mcpHere = process.platform==="darwin"?"this Mac":"this computer";
 const mcpBox = async (t,name,settings={mcp:{servers:mcpServers}}) => {
   const {computer}=await bench(t);
@@ -1647,7 +1647,7 @@ test("a server added whose sign-in can't be started says so and leaves Sign In o
 });
 
 test("MCP Edit keeps what its form doesn't show and goes stale, Remove keeps the rest, and the page follows the file", async t => {
-  const {box,record,page,config,submit}=await mcpBox(t,"MCP Edit",{mcp:{servers:{files:{type:"local",command:["sh"],timeout:9000,codemode:true},tracker:mcpServers.tracker,"kuvo-browser":mcpServers["kuvo-browser"]}}});
+  const {box,record,page,config,submit}=await mcpBox(t,"MCP Edit",{mcp:{servers:{files:{type:"local",command:["sh"],timeout:9000,codemode:true},tracker:mcpServers.tracker,"kuvo":mcpServers["kuvo"]}}});
   const files=item(await page(),"server-files");
   const edit=action(files,"edit");
   assert.deepEqual([edit.form.title,edit.form.submit],["files","Save"]);
@@ -1661,7 +1661,7 @@ test("MCP Edit keeps what its form doesn't show and goes stale, Remove keeps the
   assert.equal(config().mcp.servers.files.type,"remote");
   const removed=await submit(item(await page(),"server-files"),"remove");
   assert.equal(removed.status,200,removed.text);
-  assert.deepEqual(Object.keys(config().mcp.servers).sort(),["kuvo-browser","tracker"]);
+  assert.deepEqual(Object.keys(config().mcp.servers).sort(),["kuvo","tracker"]);
   assert.equal(item(removed.json,"server-files"),undefined);
   const lines=await openLine(record,"","kuvo/settings/mcp/events");
   try {

@@ -353,7 +353,7 @@ async fn opening_a_long_conversation_reads_its_newest_page_not_its_history() {
         .collect();
     assert_eq!(
         shown,
-        ["Made ", "[kuvo-browser_show_file /w/moon.pdf]", " for you."]
+        ["Made ", "[kuvo_show_file /w/moon.pdf]", " for you."]
     );
 }
 

@@ -598,7 +598,7 @@ describe("Codex, more of what it does", { skip }, () => {
     ]);
     const rows = await box.codex.idles(id);
     assert.equal(texts(rows).join(""), "Made  from `data.csv`.");
-    assertMatch(toolCalls(rows), [{ name: "kuvo-browser_show_file", state: { status: "completed", input: { path: "/tmp/chart.png" } } }]);
+    assertMatch(toolCalls(rows), [{ name: "kuvo_show_file", state: { status: "completed", input: { path: "/tmp/chart.png" } } }]);
   });
 
   test("nothing dropped: an image it looked at, a function's output, and an item kind the box doesn't know", { timeout: 60000 }, async () => {
@@ -1134,7 +1134,7 @@ test("a reply kept from before its citations were read shows as one does now: th
     const reply = rows.find((row) => row.id === "msg_kept");
     assert.deepEqual(reply.content.map((part) => (part.type === "text" ? part.text : `[${part.name} ${part.state.status} ${part.state.input.path}]`)), [
       "Created the field note: one page.\n\n",
-      `[kuvo-browser_show_file completed ${pdf}]`,
+      `[kuvo_show_file completed ${pdf}]`,
       "\n\nIt follows `/w/notes.md`.",
     ]);
     // Another agent's words quoting one (Auto went on with Claude Code): words, as they were.
@@ -1816,7 +1816,7 @@ describe("Codex in the session's modes, and MCP asks", { skip }, () => {
   });
 
   test("Ask First: another server's MCP tool asks as a permission card (No declines it); Kuvo Code's own tools don't ask", { timeout: 60000 }, async () => {
-    const { id } = await box.begin([mcpAsk("af1", "kuvo-browser", "show_file"), mcpAsk("af2", "docs", "write_page")], { ask: true });
+    const { id } = await box.begin([mcpAsk("af1", "kuvo", "show_file"), mcpAsk("af2", "docs", "write_page")], { ask: true });
     assertMatch((await box.codex.answeredFor("af1")).result, { action: "accept" });
     const card = await until(async () => (await box.codex.permissions(id))[0], "No card for the other server's tool.");
     assertMatch(card, { action: "docs_write_page" });
@@ -1827,15 +1827,15 @@ describe("Codex in the session's modes, and MCP asks", { skip }, () => {
 
   test("Ask First still asks about an integration call on Kuvo's shared MCP server", { timeout: 60000, skip: boxBinary().typescript }, async () => {
     const { id } = await box.begin([
-      mcpAsk("integration-named", "kuvo-browser", "integration_docs__write_page"),
-      mcpAsk("integration-generic", "kuvo-browser", "integration_call"),
+      mcpAsk("integration-named", "kuvo", "integration_docs__write_page"),
+      mcpAsk("integration-generic", "kuvo", "integration_call"),
     ], { ask: true });
     const named = await until(async () => (await box.codex.permissions(id))[0], "No card for the integration's named tool.");
     assertMatch(named, { action: "marketplace-docs_write_page" });
     await box.codex.replyPermission(id, named.id, "reject");
     assertMatch((await box.codex.answeredFor("integration-named")).result, { action: "decline" });
     const generic = await until(async () => (await box.codex.permissions(id)).find(card => card.id !== named.id), "No card for the generic integration call.");
-    assertMatch(generic, { action: "kuvo-browser_integration_call" });
+    assertMatch(generic, { action: "kuvo_integration_call" });
     await box.codex.replyPermission(id, generic.id, "reject");
     assertMatch((await box.codex.answeredFor("integration-generic")).result, { action: "decline" });
     await box.codex.idles(id);

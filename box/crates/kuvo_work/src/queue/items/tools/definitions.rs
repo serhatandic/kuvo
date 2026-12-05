@@ -4,7 +4,6 @@ use serde_json::{Value, json};
 use std::path::Path;
 use kuvo_store::queue_preferences;
 
-const INSTRUCTIONS: &str = " Unless the user instructs otherwise, Keep work items in your Work Queue (queue_*), not files. Add GitHub issues and PRs with queue_add issue:, Done when closed. Read or edit any item on the user's computers. Edits record your name and session. Use #243 in chat and gh:owner/repo#12 for GitHub. Omit local IDs in commits, branches and PRs. Set working: true, leave a progress_note, then set Done when closed, In review when your work is finished and a person should check it, or Needs you if only the user can proceed.";
 
 pub(super) fn offered(home: &Path) -> Value {
     let item = field(
@@ -69,7 +68,7 @@ pub(super) fn offered(home: &Path) -> Value {
     let add = tool(
         "queue_add",
         "Add to the Work Queue",
-        "Add an item to your Work Queue (Todo and Normal unless you say); you get its number. With issue, it's that GitHub issue or PR (no title). With parent, it's a sub-item.",
+        "Add an item (Todo and Normal unless you say); you get its number. With issue, it's that GitHub issue or PR; with parent, a sub-item.",
         json!({
             "title":field(json!("string"),"One short line."),
             "issue":field(json!("string"),"gh:owner/repo#12 or its URL."),
@@ -83,7 +82,7 @@ pub(super) fn offered(home: &Path) -> Value {
     let update = tool(
         "queue_update",
         "Update a Work Queue item",
-        "Change supplied fields. note appends a note, or replaces it with edit_note; delete_note removes your note. issue sets the GitHub issue or PR; parent, relate and unrelate link it to other items.",
+        "Change the fields you give. note appends a note, edit_note replaces yours, delete_note removes it.",
         json!({
             "item":item,"issue":string,"title":string,"body":field(json!("string"),"Replaces the description."),
             "status":status,"priority":priority,"labels":labels,"assignee":assignee,"due":due,"top":top,
@@ -101,28 +100,28 @@ pub(super) fn offered(home: &Path) -> Value {
     let hand = tool(
         "queue_hand",
         "Hand off a Work Queue item",
-        "Move an item to a session or bot's queue and link it to them.",
+        "Move an item to a session's or bot's queue and link it to them.",
         json!({"item":item,"to":field(json!("string"),"Its address, or a bot's name.")}),
         &["item", "to"],
     );
     let remove = tool(
         "queue_remove",
         "Remove a Work Queue item",
-        "Soft-delete an item. undo restores agent deletions for 30 days. The user can also restore their deletions. Use Canceled for abandoned work.",
+        "Delete an item; undo restores it for 30 days. For abandoned work, set Canceled instead.",
         json!({"item":item,"undo":boolean}),
         &["item"],
     );
     let labeling = tool(
         "queue_labels",
         "Manage labels",
-        "List shared labels. On request add, rename, recolor, or remove from all items.",
+        "List shared labels; on request add, rename, recolor or remove one.",
         json!({"add":string,"rename":string,"to":string,"recolor":string,"remove":string,"color":field(json!("string"),"coral, orange, amber, lime, mint, sky, indigo, violet, pink or graphite.")}),
         &[],
     );
     let import = tool(
         "queue_import",
         "Import items",
-        "Import an old backlog's items with their numbers (read the files yourself); up to 200 a call.",
+        "Import an old backlog's items with their numbers, up to 200 a call.",
         json!({"items":{"type":"array","items":{"type":"object","properties":{
             "number":{"type":"integer"},"title":string,"body":string,
             "status":field(json!("string"),"Todo if none."),
@@ -134,14 +133,14 @@ pub(super) fn offered(home: &Path) -> Value {
     let preference = tool(
         "queue_use",
         "Set this conversation's Work Queue preference",
-        "Use only when the user asks to change this conversation's Work Queue preference. Turn Work Queue use and automatic status changes off for this conversation (including a bot's conversation), or resume following the setup's setting.",
+        "Only when the user asks: stop using the Work Queue in this conversation (false), or resume (true).",
         json!({"enabled":field(json!("boolean"),"False to stop using the Work Queue, true to resume.")}),
         &["enabled"],
     );
     let mut tools = [list, show, add, update, hand, remove, labeling, import, preference];
-    let instructions = if queue_preferences::enabled(home) {
-        INSTRUCTIONS.to_owned()
-    } else {
+    // (What an agent is told of the Work Queue comes with its instructions, kept up to date
+    // turn by turn: queue_preferences.)
+    if !queue_preferences::enabled(home) {
         for tool in &mut tools {
             if tool["name"] == "queue_use" { continue; }
             tool["description"] = format!(
@@ -149,9 +148,8 @@ pub(super) fn offered(home: &Path) -> Value {
                 tool["description"].as_str().unwrap_or_default()
             ).into();
         }
-        format!(" {}", queue_preferences::instructions(home))
-    };
-    json!({"tools":tools,"instructions":instructions})
+    }
+    json!({"tools":tools,"instructions":""})
 }
 
 fn tool(name: &str, title: &str, description: &str, properties: Value, required: &[&str]) -> Value {

@@ -378,6 +378,40 @@ async fn a_watch_wakes_its_conversation_once_a_change_is_seen_twice() {
     assert_eq!(text(&watch.join("next")), (NOW + 600).to_string());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_watch_whose_check_prints_something_new_every_run_is_paused_and_its_conversation_told_why() {
+    let home = home();
+    let folder = bot_folder(&home.roots, "bot_ada", "ses_ada");
+    let watch = folder.join("watches/Wt1");
+    fs::create_dir_all(&watch).unwrap();
+    fs::write(watch.join("every"), "5m").unwrap();
+    fs::write(watch.join("note"), "Tell me when the deploy is done").unwrap();
+    fs::write(watch.join("check"), "cat value").unwrap();
+    fs::write(folder.join("directory"), "/nowhere").unwrap();
+    let engine = engine_with(&[]);
+    let env = check::environment();
+    let round = |now| Round { roots: &home.roots, reach: &engine, now };
+    // Like a page with a clock on it: each run prints something it didn't before.
+    for (now, value) in [(NOW, "10:00"), (NOW + 300, "10:05"), (NOW + 420, "10:07")] {
+        fs::write(folder.join("value"), value).unwrap();
+        round(now).watches(&Fence::Off, &env).await;
+        assert!(engine.sent.lock().unwrap().is_empty(), "a change that doesn't hold isn't one ({value})");
+    }
+    fs::write(folder.join("value"), "10:09").unwrap();
+    round(NOW + 540).watches(&Fence::Off, &env).await;
+    let sent = engine.sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].1,
+        "Your watch (Wt1, every 5m) is paused: its check, cat value, printed something different on each of its last 3 runs, so a real change can't be told apart. Make the check print only what you watch, then cancel Wt1 and set it again. It was for: Tell me when the deploy is done\nIt now prints:\n10:09"
+    );
+    // Paused, it isn't run again.
+    fs::write(folder.join("value"), "10:20").unwrap();
+    round(NOW + 1200).watches(&Fence::Off, &env).await;
+    assert_eq!(engine.sent.lock().unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn a_saved_watch_alert_is_replayed_before_its_future_check() {
     let home = home();

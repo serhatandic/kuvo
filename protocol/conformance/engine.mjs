@@ -409,7 +409,7 @@ export async function standInEngine(root, env, { worktreeRoot = path.join(root, 
         return send({ data: {} });
       }
       // Its tools connected (Kuvo Code's own browser's, no integration's), so nothing waits for them.
-      if (route === "GET /api/mcp") return send({ data: [{ name: "kuvo-browser", status: { status: "connected" } }] });
+      if (route === "GET /api/mcp") return send({ data: [{ name: "kuvo", status: { status: "connected" } }] });
       if (["GET /api/skill", "GET /api/provider"].includes(route)) return send({ data: [] });
       // Worktrees, made and removed with git as the engine does, beside the scenario's repositories:
       // a folder's project is its repository's, by an id of its own, and a worktree is made of the

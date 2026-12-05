@@ -188,13 +188,20 @@ impl Writer {
             "queue_add" => {
                 let links = self.resolve_links(relate::Links::of(&args, true)?).await?;
                 let who = actor(&caller);
+                // (An issue's item goes by the issue's own title: say so where one was given.)
+                let titled = args.get("issue").is_some()
+                    && args["title"].as_str().is_some_and(|title| !title.trim().is_empty());
                 let (answer, id) = if args.get("issue").is_some() {
                     self.add_issue(args, caller, operation).await?
                 } else {
                     self.add_ordinary(args, caller, operation).await?
                 };
                 let linked = self.apply_links(id, links, who).await?;
-                Ok(with_links(answer, &linked))
+                let mut answer = with_links(answer, &linked);
+                if titled && let Some(text) = answer["text"].as_str() {
+                    answer["text"] = format!("{text} It goes by the issue's own title, not the one you gave.").into();
+                }
+                Ok(answer)
             }
             "queue_update" => {
                 let links = relate::Links::of(&args, false)?;

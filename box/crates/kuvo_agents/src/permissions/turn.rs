@@ -123,7 +123,7 @@ impl TurnRules {
             // A Work Queue write is classified here, not by the vendor's
             // native permission hook. Treat Ask First as its default rule:
             // explicit queue rules and remembered approvals still take effect.
-            let queue_write = ask.unclassified && ask.action.starts_with("kuvo-browser_queue_");
+            let queue_write = ask.unclassified && kuvo_store::own_tools::tool(&ask.action).is_some_and(|tool| tool.starts_with("queue_"));
             if queue_write && asks_first {
                 policy.agent_rules.insert(0, Rule::new(&ask.action, "*", Effect::Ask));
             }

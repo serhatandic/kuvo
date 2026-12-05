@@ -70,7 +70,7 @@ async fn help_an_agent_asks_offline_about_this_release_and_setup() {
     };
     let opened = call("initialize", json!({"protocolVersion":"2025-06-18"})).await;
     let instructions = opened["instructions"].as_str().unwrap();
-    assert!(instructions.contains("call kuvo_help"));
+    assert!(instructions.contains("How to use Kuvo itself (a setting, a button, bots, computers): kuvo_help, before you answer."));
     assert!(!instructions.contains("webfetch"));
     let listed = call("tools/list", json!({})).await;
     assert!(

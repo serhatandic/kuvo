@@ -314,19 +314,19 @@ describe("OpenCode conversations", { skip }, () => {
     timeout: 90000, skip: (binary.typescript || process.platform === "win32") && "The Rust box, as a Unix release starts it.",
   }, async () => {
     script.push(
-      { tools: [{ name: "kuvo-browser_list_wake_ups", args: {} }] },
-      { tools: [{ name: "kuvo-browser_integration_list", args: {} }] },
+      { tools: [{ name: "kuvo_list_wake_ups", args: {} }] },
+      { tools: [{ name: "kuvo_integration_list", args: {} }] },
       { text: "Listed them." },
     );
     const id = await begin();
     await send(id, "List my wake-ups.");
     const rows = await answered(id, "Listed them.");
-    const listed = tools(rows).find(part => part.name === "kuvo-browser_list_wake_ups");
+    const listed = tools(rows).find(part => part.name === "kuvo_list_wake_ups");
     const offered = (lastTurn()?.tools ?? []).map(tool => tool.function?.name ?? tool.name);
     assert.equal(listed?.state?.status, "completed", JSON.stringify({ offered, tools: tools(rows) }).slice(0, 2500));
-    assert.ok(offered.includes("kuvo-browser_integration_list"), JSON.stringify(offered));
-    assert.ok(offered.includes("kuvo-browser_integration_call"), JSON.stringify(offered));
-    const integrations = tools(rows).find(part => part.name === "kuvo-browser_integration_list");
+    assert.ok(offered.includes("kuvo_integration_list"), JSON.stringify(offered));
+    assert.ok(offered.includes("kuvo_integration_call"), JSON.stringify(offered));
+    const integrations = tools(rows).find(part => part.name === "kuvo_integration_list");
     assert.equal(integrations?.state?.status, "completed", JSON.stringify(integrations));
     assert.ok(integrations.state.content?.some(part => part.type === "text" && part.text === "[]"), JSON.stringify(integrations.state));
   });
@@ -584,8 +584,8 @@ describe("OpenCode conversations", { skip }, () => {
     const item = made.json.item.id;
     script.push(
       {tools:[{name:"subagent",args:{agent:"general",description:"Update queue",prompt:"Read and update the queue."}}]},
-      {when:childRequest("Read and update the queue."), tools:[{name:"kuvo-browser_queue_show",args:{item}}]},
-      {when:childRequest("Read and update the queue."), tools:[{name:"kuvo-browser_queue_update",args:{item,note:"From OpenCode child"}}]},
+      {when:childRequest("Read and update the queue."), tools:[{name:"kuvo_queue_show",args:{item}}]},
+      {when:childRequest("Read and update the queue."), tools:[{name:"kuvo_queue_update",args:{item,note:"From OpenCode child"}}]},
       {when:childRequest("Read and update the queue."),text:"Child finished."},
       {when:childResult("Child finished."),text:"Parent finished."},
     );
@@ -597,7 +597,7 @@ describe("OpenCode conversations", { skip }, () => {
       parentRows = await messages(id);
       const child = tools(parentRows).find(part=>part.name==="subagent")?.state?.metadata?.sessionID;
       if (child) childRows = await messages(child);
-      return pending?.find(row=>row.action==="kuvo-browser_queue_update");
+      return pending?.find(row=>row.action==="kuvo_queue_update");
     },()=>["The child did not ask the parent.",JSON.stringify({parentRows,childRows,pending}).slice(-6000),box.log()].join("\n"),30000);
     assert.deepEqual((await call("GET","kuvo/work-queue/items/"+item)).json.item.notes,[]);
     const reply = await call("POST",`kuvo/agents/api/session/${id}/permission/${permission.id}/reply`,{decision:"once"});
@@ -606,7 +606,7 @@ describe("OpenCode conversations", { skip }, () => {
     const child = tools(rows).find(part=>part.name==="subagent")?.state?.metadata?.sessionID;
     assert.ok(child,JSON.stringify(tools(rows)));
     childRows = await messages(child);
-    const read = tools(childRows).find(part=>part.name==="kuvo-browser_queue_show");
+    const read = tools(childRows).find(part=>part.name==="kuvo_queue_show");
     assert.equal(read?.state?.status,"completed",JSON.stringify(read));
     assert.match(JSON.stringify(read.state),/Parent queue work/);
     const changed = (await call("GET","kuvo/work-queue/items/"+item)).json.item;
