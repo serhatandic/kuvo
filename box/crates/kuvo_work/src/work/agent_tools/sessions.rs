@@ -424,6 +424,8 @@ impl Work {
             });
             if let Some(same) = same {
                 same.as_object_mut().map(|same| same.shift_remove("late"));
+                // (Asked again now: what its late answer answers was asked now, too.)
+                same["lastAsked"] = json!(jiff::Timestamp::now().as_millisecond());
                 return same["id"].as_str().unwrap_or_default().to_owned();
             }
             let mut bytes = [0u8; 12];

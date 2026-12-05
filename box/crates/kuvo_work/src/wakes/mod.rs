@@ -10,7 +10,7 @@ pub mod check;
 pub mod clock;
 pub(crate) mod fire;
 pub mod folder;
-mod inbox;
+pub(crate) mod inbox;
 mod routes;
 pub mod verbs;
 

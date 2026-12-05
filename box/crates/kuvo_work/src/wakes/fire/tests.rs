@@ -205,7 +205,7 @@ async fn a_repeating_one_still_waiting_from_last_time_isnt_sent_again() {
     let previous = format!("{}-Ab1-30m", NOW - 5 - 1800);
     // The previous occurrence of this very series was accepted and remains queued.
     files::write_atomic_through(&folder.join(".occurrences/Ab1"), &serde_json::to_vec(&Completion {
-        name: previous.clone(), next: Some(format!("{}-Ab1-30m", NOW - 5)), delivery: None, delivery_session: None,
+        name: previous.clone(), next: Some(format!("{}-Ab1-30m", NOW - 5)), delivery: None, delivery_session: None, made: None,
     }).unwrap(), &folder).unwrap();
     let engine = Stand {
         inbox: vec![("ses_ada".into(), previous)],

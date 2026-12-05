@@ -119,6 +119,12 @@ impl WakeEngine {
         Ok(false)
     }
 
+    /// Whether the wake-up `occurrence` sent to `session` still waits for its turn (`waits`),
+    /// changing nothing.
+    pub async fn wake_waits(&self, session: &str, occurrence: &str) -> bool {
+        self.waits(session, &occurrence_id(session, occurrence)).await
+    }
+
     /// Whether the box's message `id` still waits for its turn: in the line its coding agent keeps,
     /// or on the box while you stopped the conversation.
     pub async fn waits(&self, session: &str, id: &str) -> bool {

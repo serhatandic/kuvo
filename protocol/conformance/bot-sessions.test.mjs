@@ -69,6 +69,8 @@ function botHarness(env = {}) {
   before(async () => {
     claude = await scriptedClaude({ env });
     write(path.join(claude.home, "bin", "bot-words.json"), fs.readFileSync(words));
+    // (A session's own wake-ups, as an install keeps the command its tools run.)
+    write(path.join(claude.home, "bin", "kuvo-wake"), fs.readFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url)), { mode: 0o755 });
     write(path.join(claude.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
     listener = await claude.start();
     await until(async () => (await ask("GET", "kuvo/models/offered?refresh=1")).json?.models?.some(each => each.providerID === provider && each.id === "opus"),
@@ -288,6 +290,74 @@ describe("a bot and the sessions it starts", () => {
     assert.equal(wakes(session).filter(text => text.includes("Done before the restart.")).length, 1, "told more than once");
   });
 
+  // A session that schedules its own wake-up within the request ("I'll look at CI in an hour") is
+  // finished once that wake-up's turn ends, with what it says then (#5584); one that schedules a
+  // repeating wake-up is finished at once.
+  test("a wake-up the session schedules for itself within the request holds its finish, which carries the wake-up's report", async () => {
+    const report = `CI report: ${"every job on the branch passed, and the release build and its checks are green; ".repeat(3)}done.`;
+    const session = await start("Watch CI", [{ until: "ci-scheduled" }, say("CI runs; I'll look at it in an hour."), result(["$UUID"])]);
+    const told = () => `told:\n${wakes(session).join("\n---\n")}`;
+    const made = await tool("schedule_wake_up", { when: "+1h", note: "Look at CI.\nci-wake-up" }, session);
+    assert.equal(made.isError, false, made.text);
+    claude.go("ci-scheduled");
+    await claude.idles(session, 1);
+    await new Promise(resolve => setTimeout(resolve, 6000));
+    assert.deepEqual(wakes(session), [], `told while its wake-up was due: ${told()}`);
+    // Its wake-up comes (Wake Up Now): its turn is the request's, and its finish.
+    claude.script("ci-wake-up", [say(report), result(["$UUID"])]);
+    const route = `kuvo/wakes/${encodeURIComponent(session)}`;
+    const listed = (await ask("GET", route)).json.wakes;
+    assert.equal(listed.length, 1, JSON.stringify(listed));
+    assert.equal((await ask("POST", `${route}/now`, { wake: listed[0].id })).status, 200);
+    const done = await until(() => wakes(session).find(text => text.startsWith("[Session finished]")), () => `Its finish never came after its wake-up.\n${told()}`, 20000, 100);
+    assert.ok(done.endsWith(`:\n${report}`), done);
+    await new Promise(resolve => setTimeout(resolve, 6000));
+    assert.equal(wakes(session).length, 1, told());
+
+    // A repeating one doesn't hold it: finished at once.
+    const daily = await start("Watch CI daily", [{ until: "daily-scheduled" }, say("I'll look at CI every day."), result(["$UUID"])]);
+    const every = await tool("schedule_wake_up", { when: "+1h", every: "1d", note: "Look at CI again." }, daily);
+    assert.equal(every.isError, false, every.text);
+    claude.go("daily-scheduled");
+    const once = await until(() => wakes(daily).find(text => text.startsWith("[Session finished]")), () => `A repeating wake-up held its finish.\n${wakes(daily).join("\n---\n")}`, 20000, 100);
+    assert.match(once, /I'll look at CI every day\.$/);
+  });
+
+  // The box restarts while a finish is held (here by the session's own wake-up): it's held on, and
+  // told once, as the wake-up's turn ends; a restart after that tells it no more (#5584).
+  test("a restart while a finish is held: told once, when what holds it is over, and never again", async () => {
+    const report = `Deploy report: ${"the deploy reached every region, the health checks passed and nothing rolled back; ".repeat(3)}done.`;
+    const session = await start("Deploy and check", [{ until: "deploy-scheduled" }, say("Deploying; I'll check it in an hour."), result(["$UUID"])]);
+    const finished = () => wakes(session).filter(text => text.startsWith("[Session finished]"));
+    const told = () => `told:\n${wakes(session).join("\n---\n")}`;
+    const made = await tool("schedule_wake_up", { when: "+1h", note: "Check the deploy.\ndeploy-wake-up" }, session);
+    assert.equal(made.isError, false, made.text);
+    claude.go("deploy-scheduled");
+    await claude.idles(session, 1);
+    const kept = path.join(claude.home, "run", "work", "told.json");
+    await until(() => fs.existsSync(kept) && JSON.parse(fs.readFileSync(kept, "utf8")).waiting?.[session], "Its finish was never held.", 20000, 100);
+    await claude.stop();
+    h.listener = listener = await claude.start();
+    await new Promise(resolve => setTimeout(resolve, 8000));
+    assert.deepEqual(finished(), [], `told after the restart while still held: ${told()}`);
+    claude.script("deploy-wake-up", [say(report), result(["$UUID"])]);
+    const route = `kuvo/wakes/${encodeURIComponent(session)}`;
+    const listed = (await ask("GET", route)).json.wakes;
+    assert.equal(listed.length, 1, JSON.stringify(listed));
+    // (Wake Up Now, once the coding agents are back.)
+    let sent;
+    await until(async () => (sent = await ask("POST", `${route}/now`, { wake: listed[0].id })).status === 200,
+      () => `Wake Up Now never went: ${sent?.status} ${sent?.text}`, 20000, 250);
+    const done = await until(() => finished()[0], () => `Its held finish never came after the restart.\n${told()}`, 30000, 100);
+    assert.ok(done.endsWith(`:\n${report}`), done);
+    await new Promise(resolve => setTimeout(resolve, 6000));
+    assert.equal(finished().length, 1, told());
+    await claude.stop();
+    h.listener = listener = await claude.start();
+    await new Promise(resolve => setTimeout(resolve, 8000));
+    assert.equal(finished().length, 1, `told again after another restart: ${told()}`);
+  });
+
   test("three sessions finishing together while the bot is mid-turn: each reaches the bot once", async () => {
     claude.script("Stay busy for a while", [say("Busy."), { until: "bot-free" }, say("Free."), result(["$UUID"])]);
     await claude.prompt(bot.session, "Stay busy for a while");
@@ -434,6 +504,33 @@ describe("a bot whose box hears none of its sessions' events", () => {
     const done = await until(() => wakes(session).find(text => text.startsWith("[Session finished]")),
       () => `Its finish never reached the bot.\n${wakes(session).join("\n---\n")}`, 30000, 100);
     assert.match(done, /All done, unheard\./);
+  });
+});
+
+// The user answers what a session asked within the bot's request after its tool stopped waiting,
+// and after the request's finish was told: the turn their answer begins carries on that request,
+// whose finish is told once more, with what it says then (#5584).
+describe("a bot whose session's ask is answered late", () => {
+  const h = botHarness({ KUVO_WORK_ASK_WAIT: "1000" });
+  const { ask, tool, wakes, start } = h;
+
+  test("a late answer to what it asked within the request is told as that request's finish once more", async () => {
+    const session = await start("Make the project", [{ until: "asked-late" }, say("Asked the user to make Lagoon; waiting on their answer."), result(["$UUID"])]);
+    const finished = () => wakes(session).filter(text => text.startsWith("[Session finished]"));
+    const told = () => `told:\n${wakes(session).join("\n---\n")}`;
+    const asked = await tool("make_project", { name: "Lagoon" }, session);
+    assert.match(asked.text, /The user hasn't answered yet/);
+    h.claude.go("asked-late");
+    const first = await until(() => finished()[0], () => `Its first finish never came.\n${told()}`, 20000, 100);
+    assert.match(first, /waiting on their answer\.$/);
+    const card = await until(async () => (await ask("GET", "kuvo/work/asks")).json?.asks?.find(each => each.project === "Lagoon"), "The ask was never kept.", 10000, 100);
+    const report = `Went on without Lagoon: ${"the work now lives in the existing project, its tests pass and nothing new was made; ".repeat(3)}done.`;
+    h.claude.script("[The user answered] The user said no to making Lagoon. Don't ask again for it: go on without it, or ask them in a line what they'd like instead.", [say(report), result(["$UUID"])]);
+    assert.equal((await ask("POST", `kuvo/work/asks/${card.id}`, { answer: "deny" })).status, 200);
+    const again = await until(() => finished()[1], () => `The turn its late answer began was never told.\n${told()}\n${h.claude.log().split("\n").slice(-20).join("\n")}`, 20000, 100);
+    assert.ok(again.endsWith(`:\n${report}`), again);
+    await new Promise(resolve => setTimeout(resolve, 6000));
+    assert.equal(finished().length, 2, told());
   });
 });
 
