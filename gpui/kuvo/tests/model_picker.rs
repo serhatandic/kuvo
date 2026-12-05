@@ -755,9 +755,19 @@ fn a_model_that_cant_run_here_says_so_on_its_chip_and_in_the_picker(cx: &mut Tes
     assert!(!shown(cx, "model-chip-effort-High"));
     click(cx, "model-chip");
     assert!(shown(cx, "model-picker"));
-    assert_eq!(composer.read_with(cx, |composer, cx| composer.open_picker_unavailable(cx)).as_deref(), Some(refusal));
-    assert!(shown(cx, "model-unavailable") && shown(cx, "model-unavailable-action"), "why, with Sign In");
-    click(cx, "model-unavailable-action");
+    // (#5579) Where its models would be: one line naming the agent and the computer, with Sign
+    // In; none of its models, nor a "Pick a model" beside it.
+    assert_eq!(composer.read_with(cx, |composer, cx| composer.open_picker_signed_out(cx)).as_deref(), Some("Claude Code isn’t signed in on this computer."));
+    assert!(composer.read_with(cx, |composer, cx| composer.open_picker_models(cx)).is_empty(), "none of its models listed");
+    assert!(shown(cx, "model-signed-out") && shown(cx, "model-signed-out-action"), "its line, with Sign In");
+    assert!(!shown(cx, "model-unavailable") && !shown(cx, "model-reasoning"));
+    cx.simulate_input("opus");
+    cx.run_until_parked();
+    assert!(composer.read_with(cx, |composer, cx| composer.open_picker_models(cx)).iter().all(|id| !["opus", "sonnet", "haiku"].contains(&id.as_str())), "nor found by a search");
+    assert!(!shown(cx, "model-signed-out"), "a search lists every provider's");
+    cx.simulate_keystrokes("backspace backspace backspace backspace");
+    cx.run_until_parked();
+    click(cx, "model-signed-out-action");
     assert!(!shown(cx, "model-picker"), "Sign In closes it");
     let place = workspace.read_with(cx, |workspace, cx| {
         let area = if workspace.area() == kuvo::area::Area::Computers { kuvo::area::Area::Computers } else { kuvo::area::Area::Settings };
