@@ -550,6 +550,11 @@ impl Inner {
         if let Some(model) = chosen(model) {
             body["model"] = model;
         }
+        if let Some(offer) = self.server.tool_offer(&self.session).await
+            && !offer.withheld.is_empty()
+        {
+            body["permissions"] = tool_rules(&Value::Null, &offer.withheld).into();
+        }
         if kept.as_deref() != Some(&self.session) {
             body["id"] = self.session.clone().into();
         }
@@ -607,6 +612,21 @@ impl Inner {
             )
             .await?;
         }
+        // Kuvo's tools it's offered, as the box decides for the session its calls name (a session
+        // made before, or whose conversation became a bot's, is set again here).
+        let offer = self.server.tool_offer(native).await;
+        if let Some(offer) = &offer {
+            let rules = tool_rules(&info["permissions"], &offer.withheld);
+            let now = info["permissions"].as_array().map_or(&[][..], Vec::as_slice);
+            if now != rules.as_slice()
+                && let Err(failure) = used
+                    .call(Method::PATCH, &at, Some(&json!({"permissions": rules})), Some(&self.directory))
+                    .await
+            {
+                // (Each call is still checked by the box.)
+                eprintln!("OpenCode's session rules for Kuvo's tools weren't set: {}", failure.message);
+            }
+        }
         if info["agent"].as_str() == Some("plan") {
             used.call(
                 Method::POST,
@@ -616,14 +636,22 @@ impl Inner {
             )
             .await?;
         }
+        // (With what its conversation's Kuvo tools are for: its one connection to them can't say.
+        // Its subagents' sessions aren't given these entries; they keep the tools, and rules,
+        // of the session they work for.)
+        let instructions = match offer.filter(|offer| !offer.routes.is_empty()) {
+            Some(offer) if input.instructions.is_empty() => format!("Kuvo's tools, also:{}", offer.routes),
+            Some(offer) => format!("{}\n\nKuvo's tools, also:{}", input.instructions, offer.routes),
+            None => input.instructions.clone(),
+        };
         let mut state = self.state.lock().await;
         let told = state
             .get(INSTRUCTIONS)
             .and_then(Value::as_str)
             .unwrap_or("");
-        if told != input.instructions {
+        if told != instructions {
             let entry = format!("api/experimental/session/{native}/instructions/entries/kuvo");
-            match input.instructions.is_empty() {
+            match instructions.is_empty() {
                 true => {
                     let _ = used
                         .call(Method::DELETE, &entry, None, Some(&self.directory))
@@ -633,16 +661,32 @@ impl Inner {
                     used.call(
                         Method::PUT,
                         &entry,
-                        Some(&json!({"value": input.instructions})),
+                        Some(&json!({"value": instructions})),
                         Some(&self.directory),
                     )
                     .await?;
                 }
             }
-            state.insert(INSTRUCTIONS.into(), input.instructions.clone().into());
+            state.insert(INSTRUCTIONS.into(), instructions.into());
         }
         Ok(())
     }
+}
+
+/// A session's own rules, with Kuvo's tools it isn't offered (`withheld`) denied for everything,
+/// which OpenCode leaves out of what the model is shown, and those it is offered let in again.
+/// Its other rules stay as they are.
+fn tool_rules(rules: &Value, withheld: &[String]) -> Vec<Value> {
+    use kuvo_store::own_tools::{BOT_ONLY, named};
+    let ours = |rule: &&Value| {
+        rule["resource"] == "*"
+            && rule["effect"] == "deny"
+            && rule["action"].as_str().is_some_and(|action| BOT_ONLY.iter().any(|tool| named(tool) == action))
+    };
+    let mut kept: Vec<Value> = rules.as_array().into_iter().flatten().filter(|rule| !ours(rule)).cloned().collect();
+    // (After the rest: its last matching rule decides.)
+    kept.extend(withheld.iter().map(|action| json!({"action": action, "resource": "*", "effect": "deny"})));
+    kept
 }
 
 /// The model to set, as OpenCode names it; none for its own pick.
@@ -2104,6 +2148,178 @@ mod tests {
             !text.contains("Remove these original words") && !text.contains("Discard this answer"),
             "{text}"
         );
+    }
+
+    /// The box's tool server, as far as it says who's a bot's (a stand-in for the box's bots).
+    struct Bots(&'static [&'static str]);
+    impl crate::tool_relay::NativeTools for Bots {
+        fn offers_bot_tools<'a>(&'a self, session: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+            Box::pin(async move { self.0.contains(&session) })
+        }
+        fn routes(&self, bot: bool) -> String {
+            if bot { "\n- Later: schedule_wake_up.".into() } else { "\n- Later: suggest a bot.".into() }
+        }
+        fn request<'a>(
+            &'a self,
+            _: Option<&'a str>,
+            _: bool,
+            message: Value,
+            _: tokio_util::sync::CancellationToken,
+            _: Option<mpsc::UnboundedSender<Value>>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+            Box::pin(async move { json!({"jsonrpc":"2.0","id":message["id"],"result":{}}) })
+        }
+    }
+    struct NoProgram;
+    impl crate::tool_relay::ToolSource for NoProgram {
+        fn tools(&self, _: &str) -> Option<crate::tool_relay::Tools> { None }
+    }
+    struct Sink;
+    impl AskSink for Sink {
+        fn preflight(&self, _: PermissionAsk, _: bool) -> AdapterCall<'_, Preflight> { Box::pin(async { Ok(Preflight::NoOverride) }) }
+        fn permission(&self, _: PermissionAsk) -> AdapterCall<'_, Decision> { Box::pin(async { Ok(Decision::Once) }) }
+        fn question(&self, _: QuestionAsk) -> AdapterCall<'_, Answer> { Box::pin(async { Ok(Answer::Dismissed { reason: None }) }) }
+        fn cancel_ask<'a>(&'a self, _: &'a str) -> AdapterCall<'a, ()> { Box::pin(async { Ok(()) }) }
+    }
+    impl TurnSink for Sink {
+        fn event(&self, _: EventEnvelope) -> AdapterCall<'_, ()> { Box::pin(async { Ok(()) }) }
+        fn save_state(&self, _: VendorState) -> AdapterCall<'_, ()> { Box::pin(async { Ok(()) }) }
+    }
+
+    // OpenCode's one connection to Kuvo's tools lists them for all its sessions: each session's
+    // own rules leave out what the box doesn't offer its conversation. Only OpenCode's HTTP
+    // server is a stand-in; it keeps each session's rules as OpenCode does.
+    #[tokio::test]
+    async fn each_opencode_session_is_shown_only_the_kuvo_tools_its_conversation_is_offered() {
+        use http_body_util::{BodyExt, Full};
+        use hyper::{Request, Response, body::{Bytes, Incoming}, service::service_fn};
+        use std::{convert::Infallible, sync::Mutex as Plain};
+
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path();
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let bot_only: Vec<String> = kuvo_store::own_tools::BOT_ONLY.iter().map(|tool| format!("kuvo_{tool}")).collect();
+        let deny = |action: &str| json!({"action": action, "resource": "*", "effect": "deny"});
+        let own = json!({"action": "bash", "resource": "rm *", "effect": "ask"});
+        // Sessions made before, by their rules: an old plain one with none of Kuvo's, and a bot's
+        // that was once denied them.
+        let rules = Arc::new(Plain::new(HashMap::<String, Value>::from([
+            ("ses_old".to_owned(), json!([own])),
+            ("ses_bot".to_owned(), json!([own, deny("kuvo_set_job"), deny("kuvo_notify_user")])),
+        ])));
+        let heard = Arc::new(Plain::new(Vec::<(String, Value)>::new()));
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (kept, said) = (rules.clone(), heard.clone());
+        let http = tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let (rules, heard) = (kept.clone(), said.clone());
+                tokio::spawn(async move {
+                    let service = service_fn(move |request: Request<Incoming>| {
+                        let (rules, heard) = (rules.clone(), heard.clone());
+                        async move {
+                            let (method, path) = (request.method().to_string(), request.uri().path().to_owned());
+                            let bytes = request.into_body().collect().await.unwrap().to_bytes();
+                            let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                            heard.lock().unwrap().push((format!("{method} {path}"), body.clone()));
+                            let mut rules = rules.lock().unwrap();
+                            let answer = match (method.as_str(), path.strip_prefix("/api/session")) {
+                                ("POST", Some("")) => {
+                                    let id = body["id"].as_str().unwrap().to_owned();
+                                    rules.insert(id.clone(), body.get("permissions").cloned().unwrap_or(json!([])));
+                                    json!({"data": {"id": id}})
+                                }
+                                ("GET", Some(id)) => {
+                                    let id = id.trim_start_matches('/');
+                                    json!({"data": {"id": id, "agent": "build", "permissions": rules.get(id).cloned().unwrap_or(json!([]))}})
+                                }
+                                ("PATCH", Some(id)) => {
+                                    rules.insert(id.trim_start_matches('/').to_owned(), body["permissions"].clone());
+                                    json!({})
+                                }
+                                _ => json!({}),
+                            };
+                            Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(answer.to_string()))))
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(hyper_util::rt::TokioIo::new(tcp), service)
+                        .await;
+                });
+            }
+        });
+        let server = Server::new(
+            home,
+            super::super::OpenCodeProgram { executable: home.join("unused-opencode"), env: Default::default() },
+        );
+        let relay = crate::tool_relay::ToolRelay::new(None, Arc::new(NoProgram)).unwrap();
+        relay.set_native(Arc::new(Bots(&["ses_bot", "ses_newbot"])));
+        server.tools_from(relay);
+        let used = Use::test_http(server.clone(), port);
+        let store = crate::session_store::SessionStore::new(home.join("agents/sessions"));
+        let model = ModelRef { provider: "opencode-agent".into(), id: "default".into(), variant: None };
+        let sink: Arc<dyn TurnSink> = Arc::new(Sink);
+        let conversation = async |id: &str| {
+            let folder = home.join("agents/sessions").join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            let now = crate::turn_projection::now();
+            std::fs::write(folder.join("session.json"), json!({
+                "id": id, "projectID": "test", "agent": "build", "location": {"directory": project},
+                "model": {"providerID": "opencode-agent", "id": "default"}, "time": {"created": now, "updated": now},
+            }).to_string()).unwrap();
+            let context = store.context(id, "opencode-agent").await.unwrap().unwrap();
+            Conversation::new(server.clone(), context, Box::new(|_| Box::pin(async {})), Arc::new(Carried::load(home)))
+        };
+        let turn = TurnInput {
+            id: "turn".into(),
+            kind: TurnKind::Compact,
+            model: model.clone(),
+            instructions: String::new(),
+            permissions: crate::session::PermissionMode::AskFirst,
+            plan: false,
+            start_cancel: Default::default(),
+        };
+        let told = |id: &str| {
+            let entry = format!("PUT /api/experimental/session/{id}/instructions/entries/kuvo");
+            let heard = heard.lock().unwrap();
+            heard.iter().rev().find(|(said, _)| *said == entry).map(|(_, body)| body["value"].as_str().unwrap().to_owned())
+        };
+        let shown = |id: &str| {
+            let rules = rules.lock().unwrap()[id].clone();
+            let denied = |action: &str| rules.as_array().unwrap().iter().rev()
+                .find(|rule| rule["action"] == action)
+                .is_some_and(|rule| rule["resource"] == "*" && rule["effect"] == "deny");
+            bot_only.iter().filter(|tool| !denied(tool)).cloned().collect::<Vec<_>>()
+        };
+
+        // A plain conversation's new session is made without them; a bot's, with them.
+        for (id, offered) in [("ses_plain", vec![]), ("ses_newbot", bot_only.clone())] {
+            let started = conversation(id).await;
+            let (native, fresh) = started.0.native(&used, &model, &sink).await.unwrap();
+            assert_eq!((native.as_str(), fresh), (id, true));
+            started.0.prepare(&used, &native, &turn).await.unwrap();
+            assert_eq!(shown(id), offered, "{id}");
+            // (What they're for, told as its own instructions.)
+            let later = if offered.is_empty() { "suggest a bot" } else { "schedule_wake_up" };
+            assert_eq!(told(id).as_deref(), Some(format!("Kuvo's tools, also:\n- Later: {later}.").as_str()), "{id}");
+        }
+        // An old plain session is set at its next turn, a bot's given them back: their other
+        // rules kept.
+        for (id, offered) in [("ses_old", vec![]), ("ses_bot", bot_only.clone())] {
+            conversation(id).await.0.prepare(&used, id, &turn).await.unwrap();
+            assert_eq!(shown(id), offered, "{id}");
+            assert_eq!(rules.lock().unwrap()[id][0], own, "{id}");
+        }
+        // A session OpenCode named itself (its ID was taken) is decided by that ID, as its calls
+        // are: one that names no conversation of the box's is a plain session's.
+        conversation("ses_bot").await.0.prepare(&used, "ses_named", &turn).await.unwrap();
+        assert_eq!(shown("ses_named"), Vec::<String>::new());
+        // Set once: a session whose rules already say so isn't changed again.
+        heard.lock().unwrap().clear();
+        conversation("ses_old").await.0.prepare(&used, "ses_old", &turn).await.unwrap();
+        assert!(!heard.lock().unwrap().iter().any(|(said, _)| said.starts_with("PATCH")));
+        http.abort();
     }
 
     #[test]

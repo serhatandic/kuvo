@@ -84,6 +84,14 @@ pub trait NativeTools: Send + Sync + 'static {
     /// A specialized conversation (e.g. the unsaved skill editor) may use
     /// only its own tool, not the regular integration catalog.
     fn exclusive(&self, _session: Option<&str>) -> bool { false }
+    /// Whether `session` is offered the tools only a bot is (`own_tools::BOT_ONLY`): what an
+    /// agent whose one connection serves every conversation narrows each conversation's list by.
+    fn offers_bot_tools<'a>(&'a self, _session: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        Box::pin(async { true })
+    }
+    /// What the tools a bot's conversation (`bot`), or another, is offered are for: the part of
+    /// the server's instructions a connection shared by both kinds leaves out.
+    fn routes(&self, _bot: bool) -> String { String::new() }
     fn request<'a>(
         &'a self,
         session: Option<&'a str>,
@@ -109,6 +117,17 @@ pub struct RelayedTools {
     /// The `Authorization` header: the conversation's key.
     pub authorization: String,
     pub timeout: Duration,
+}
+
+/// Kuvo's tools as one conversation of the engine is offered them: its one connection lists
+/// them all, without what they're for, for every conversation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EngineOffer {
+    /// The engine's names of those it isn't offered (`kuvo_set_job`): the bot-only ones, unless
+    /// it's a bot's.
+    pub withheld: Vec<String>,
+    /// What those it is offered are for, as instructions' lines.
+    pub routes: String,
 }
 
 /// Kuvo Code's tools as an agent is given them.
@@ -406,6 +425,18 @@ impl ToolRelay {
             return Ok(None);
         }
         self.relayed_tools(ENGINE_SESSION, 0).await
+    }
+
+    /// Kuvo's tools as `session` is offered them, which the engine's one connection lists for
+    /// every conversation. None where the engine isn't given Kuvo's tools.
+    pub async fn engine_offer(&self, session: &str) -> Option<EngineOffer> {
+        let native = self.native()?;
+        let bot = native.offers_bot_tools(session).await;
+        let withheld = match bot {
+            true => Vec::new(),
+            false => kuvo_store::own_tools::BOT_ONLY.iter().map(|tool| kuvo_store::own_tools::named(tool)).collect(),
+        };
+        Some(EngineOffer { withheld, routes: native.routes(bot) })
     }
 
     /// Kuvo Code's tools as `session`'s agent is given them, held by
