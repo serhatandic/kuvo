@@ -252,12 +252,33 @@ impl Runner {
                             let _ = answer.send(reply);
                             if done { break; }
                         }
-                        Command::RemoteState {generation,state}=>if let Err(error) = self.remote_state(generation,state) { self.persistence_failed(&error); },
-                        Command::RemoteFinished {generation,result}=>if let Err(error) = self.remote_finished(generation,result).await { self.persistence_failed(&error); },
-                        Command::Progress {generation,progress} => if let Err(error) = self.progress(generation,progress) { self.persistence_failed(&error); },
-                        Command::Finished {generation,result} => if let Err(error) = self.finished(generation,result).await { self.persistence_failed(&error); },
-                        Command::Held{task,ticket,bot,stopped}=>if self.working.get(&task).is_some_and(|(current,_)|*current==ticket){self.state.stopped.retain(|id|id!=&bot);if stopped{self.state.stopped.push(bot);}self.publish();},
-                        Command::Report {wrap_up,task,ticket,result} => if self.working.get(&task).is_some_and(|(current,_)|*current==ticket) && let Err(error) = self.report(&wrap_up,&task,result) { self.persistence_failed(&error); },
+                        Command::RemoteState { generation, state } => {
+                            let done = self.remote_state(generation, state);
+                            self.unless_failed(done);
+                        }
+                        Command::RemoteFinished { generation, result } => {
+                            let done = self.remote_finished(generation, result).await;
+                            self.unless_failed(done);
+                        }
+                        Command::Progress { generation, progress } => {
+                            let done = self.progress(generation, progress);
+                            self.unless_failed(done);
+                        }
+                        Command::Finished { generation, result } => {
+                            let done = self.finished(generation, result).await;
+                            self.unless_failed(done);
+                        }
+                        Command::Held { task, ticket, bot, stopped } => {
+                            if self.is_working(&task, ticket) {
+                                self.work_held(bot, stopped);
+                            }
+                        }
+                        Command::Report { wrap_up, task, ticket, result } => {
+                            if self.is_working(&task, ticket) {
+                                let done = self.report(&wrap_up, &task, result);
+                                self.unless_failed(done);
+                            }
+                        }
                     }
                 }
                 _ = tokio::time::sleep(delay), if due.is_some() => {
@@ -271,6 +292,27 @@ impl Runner {
         for (_, (_, cancel)) in self.working {
             cancel.cancel();
         }
+    }
+
+    /// A step that couldn't keep what it changed holds the chat.
+    fn unless_failed(&mut self, done: io::Result<()>) {
+        if let Err(error) = done {
+            self.persistence_failed(&error);
+        }
+    }
+
+    /// Whether part `task` is still the one handed out as `ticket`, not one since replaced.
+    fn is_working(&self, task: &str, ticket: u64) -> bool {
+        self.working.get(task).is_some_and(|(current, _)| *current == ticket)
+    }
+
+    /// The bot working on a part was stopped in its own conversation (true), or let go on.
+    fn work_held(&mut self, bot: String, stopped: bool) {
+        self.state.stopped.retain(|id| id != &bot);
+        if stopped {
+            self.state.stopped.push(bot);
+        }
+        self.publish();
     }
 
     fn publish(&self) {
@@ -883,17 +925,23 @@ impl Runner {
 
     /// What `bot` is told for its turn, ending with its turn, and what the card in its own
     /// conversation shows. A bot whose own conversation hasn't heard this chat yet (or heard it
-    /// only in a seat from before) is told all of it that fits.
+    /// only in a seat from before) is told all of it that fits. A guest answers whoever wrote
+    /// message `guest_of`, or the latest message's author.
     fn turn_words(
         &self,
         bot: &str,
         guest: bool,
         wrap_up: bool,
         split: bool,
-        asker: Option<&str>,
+        guest_of: Option<&str>,
     ) -> (String, String) {
         let group = &self.kept.record.group;
         let all = &self.kept.messages;
+        let asker = guest_of.and_then(|id| {
+            all.iter()
+                .find(|message| message.id == id)
+                .and_then(|message| message.author.as_deref())
+        });
         let names: std::collections::HashMap<_, _> = self
             .members()
             .into_iter()
@@ -1026,15 +1074,8 @@ impl Runner {
         self.generation += 1;
         let generation = self.generation;
         let cancel = CancellationToken::new();
-        let asker = guest_of.as_deref().and_then(|id| {
-            self.kept
-                .messages
-                .iter()
-                .find(|message| message.id == id)
-                .and_then(|message| message.author.clone())
-        });
         let (said, card) =
-            self.turn_words(&bot, guest, wrap_up, split.is_some(), asker.as_deref());
+            self.turn_words(&bot, guest, wrap_up, split.is_some(), guest_of.as_deref());
         let told = Told {
             from: self.kept.record.group.name.clone(),
             text: rules::told(&bot, &self.context(), &said),
@@ -1112,15 +1153,8 @@ impl Runner {
     ) -> io::Result<()> {
         use super::peer::{Kind as TurnKind, Turn as PeerTurn};
         let id = super::peer::turn_id()?;
-        let asker = guest_of.as_deref().and_then(|id| {
-            self.kept
-                .messages
-                .iter()
-                .find(|message| message.id == id)
-                .and_then(|message| message.author.clone())
-        });
         let (text, card) =
-            self.turn_words(&peer.id, guest, wrap_up, split.is_some(), asker.as_deref());
+            self.turn_words(&peer.id, guest, wrap_up, split.is_some(), guest_of.as_deref());
         let kind = if guest {
             TurnKind::Guest
         } else if split.is_some() {
@@ -1724,6 +1758,7 @@ impl Runner {
                 started: task
                     .started
                     .unwrap_or_else(|| jiff::Timestamp::now().to_string()),
+                name: Some(self.kept.record.group.name.clone()),
             };
             tokio::spawn(async move {
                 let events = commands.clone();

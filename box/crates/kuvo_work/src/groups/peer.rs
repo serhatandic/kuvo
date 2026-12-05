@@ -255,6 +255,18 @@ pub struct WorkGiven {
     pub bot: String,
     pub text: String,
     pub started: String,
+    /// The group's name, which its message to the bot is from. COMPAT (2026-12-05): a host from
+    /// before it was sent leaves it out; the message is then from "Group chat", never the id.
+    /// Goes, with the fallback, once no computer runs a release from before the one this ships in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl WorkGiven {
+    /// Who the bot's conversation shows the work is from: its group, by name.
+    fn from(&self) -> String {
+        self.name.clone().filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "Group chat".into())
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MemoryGiven {
@@ -987,6 +999,7 @@ impl Network {
                     bot: work.bot,
                     started: work.started,
                     text: String::new(),
+                    name: None,
                 },
                 None,
                 true,
@@ -1006,6 +1019,7 @@ impl Network {
         let network = self.clone();
         tokio::spawn(async move {
             let id = work.task.clone();
+            let from = work.from();
             let host = kuvo_wire::keys::encode(&key);
             let known = network.change_work(|all| all.get(&id).cloned());
             let Ok(known) = known else {
@@ -1081,7 +1095,7 @@ impl Network {
                 network.receipt(key, letter, true).await;
                 if send {
                     let told = Told {
-                        from: work.chat.clone(),
+                        from,
                         text: work.text,
                         card: None,
                         group: None,
@@ -1911,5 +1925,21 @@ mod letter_tests {
         let frames = kuvo_peers::peer_mails(written["seat"].clone(), 42, Some("letter_a")).unwrap();
         assert_eq!(frames[0].0["seat"], earlier["seat"]);
         assert_eq!(frames[0].0["seatID"], "letter_a");
+    }
+
+    /// Work from a host that names its group is from that name; from an earlier host, which
+    /// doesn't, it's from "Group chat", never the group's id. (An earlier receiver ignores the
+    /// name: no group mail refuses a field it doesn't know.)
+    #[test]
+    fn work_is_from_its_group_by_name_and_an_earlier_hosts_from_group_chat() {
+        let earlier = json!({"kind":"work","work":{"task":"gt_a","wrapUp":"gm_a","chat":"grp_a",
+            "bot":"bot_a","text":"[Work from Team · Ada]","started":"2026-12-05T10:00:00Z"}});
+        let Mail::Work { work } = serde_json::from_value(earlier.clone()).unwrap() else { panic!("work") };
+        assert_eq!(work.from(), "Group chat");
+        assert_eq!(serde_json::to_value(Mail::Work { work: work.clone() }).unwrap(), earlier);
+        let named = WorkGiven { name: Some("Team".into()), ..work.clone() };
+        assert_eq!(named.from(), "Team");
+        assert_eq!(serde_json::to_value(Mail::Work { work: named }).unwrap()["work"]["name"], "Team");
+        assert_eq!(WorkGiven { name: Some("  ".into()), ..work }.from(), "Group chat");
     }
 }
