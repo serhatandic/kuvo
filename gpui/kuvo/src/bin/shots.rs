@@ -4650,15 +4650,15 @@ fn main() -> anyhow::Result<()> {
                         { "at": NOW - 2. * HOUR, "by": mira, "text": "The email field keeps its value now. How it looks:\n\n![taken.png](kuvo-attachment:file/taken)" },
                     ],
                     "files": [{ "name": "taken.png", "type": "image/png", "anchor": "taken", "size": 48_000, "at": 7 }],
-                }), Some(("taken.png", include_bytes!("../../../shots/screens-composer-row-light.png").to_vec())));
+                }), Some(("taken.png", encode_png(checkout_desktop_image(false)))));
             }
             if screen.slug == "queue-edit-pictures" {
                 stand_in.work_item_fixture("wqi_231", serde_json::json!({
                     "body": "The email field should keep its value if the address is taken.\n\n![signup.png](kuvo-attachment:file/signup)\n\nCheck the other fields after submitting.\n\n![signup-wide.png](kuvo-attachment:file/signup-wide)",
                     "files": [{"name": "signup.png", "type": "image/png", "anchor": "signup", "at": 1},
                               {"name": "signup-wide.png", "type": "image/png", "anchor": "signup-wide", "at": 2}],
-                }), Some(("signup.png", include_bytes!("../../../shots/screens-composer-row-light.png").to_vec())));
-                stand_in.work_item_fixture("wqi_231", serde_json::json!({}), Some(("signup-wide.png", include_bytes!("../../../shots/screens-composer-row-dark.png").to_vec())));
+                }), Some(("signup.png", encode_png(checkout_desktop_image(false)))));
+                stand_in.work_item_fixture("wqi_231", serde_json::json!({}), Some(("signup-wide.png", encode_png(checkout_desktop_image(true)))));
             }
             if matches!(screen.slug, "queue-item-references" | "queue-item-links" | "queue-item-hover-card") {
                 let body = "Coordinate the error copy with #234 before merging. The page ranked #1.";
