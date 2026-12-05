@@ -18,12 +18,38 @@ export interface Plan {
   includesLicence: boolean;
   /** Its price is a launch price: whoever subscribes at it keeps it while they stay subscribed. */
   launchPrice: boolean;
+  /** What it's for, in one line, as Plans says it under its name. */
+  pitch: string;
+  /** What it gets you, in a few short points. */
+  points: string[];
+  /** A limit worth knowing, said quietly under the points; none: nothing to say. */
+  note: string | null;
+  /** The plan Plans raises as the one to pick. */
+  recommended: boolean;
 }
 
 export const PLANS: Record<PlanId, Plan> = {
-  starter: { id: "starter", name: "Starter", units: 1, cents: { monthly: 1900, yearly: 19000 }, boatSize: "small", includesLicence: false, launchPrice: true },
-  pro: { id: "pro", name: "Pro", units: 2, cents: { monthly: 4900, yearly: 49000 }, boatSize: "default", includesLicence: true, launchPrice: true },
-  max: { id: "max", name: "Max", units: 4, cents: { monthly: 9900, yearly: 99000 }, boatSize: "large", includesLicence: true, launchPrice: true },
+  starter: {
+    id: "starter", name: "Starter", units: 1, cents: { monthly: 1900, yearly: 19000 }, boatSize: "small", includesLicence: false, launchPrice: true,
+    pitch: "One always-on sandbox for overnight jobs and personal builds.",
+    points: ["Works while your laptop sleeps", "Joins your Computers list"],
+    note: "Personal projects only",
+    recommended: false,
+  },
+  pro: {
+    id: "pro", name: "Pro", units: 2, cents: { monthly: 4900, yearly: 49000 }, boatSize: "default", includesLicence: true, launchPrice: true,
+    pitch: "A faster sandbox and the work licence, for commercial work and parallel agents.",
+    points: ["Everything in Starter", "Twice the CPUs and memory", "Work licence included"],
+    note: null,
+    recommended: true,
+  },
+  max: {
+    id: "max", name: "Max", units: 4, cents: { monthly: 9900, yearly: 99000 }, boatSize: "large", includesLicence: true, launchPrice: true,
+    pitch: "A heavy sandbox for big repos, long builds and full bot teams.",
+    points: ["Everything in Pro", "Twice Pro's CPUs and memory", "Room for big repos and builds"],
+    note: null,
+    recommended: false,
+  },
 };
 
 /** The work licence: per person, its own subscription, no capacity. */

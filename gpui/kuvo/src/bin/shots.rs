@@ -719,7 +719,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-edit-avatar-hover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bot-edit-long-personality", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bot-edit-personality-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
-    Screen { slug: "bot-edit-all-options", width: 1280., height: 1320., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
+    Screen { slug: "bot-edit-all-options", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     // Delete Bot hovered, its fill the card's shape (#5327); the title bar in a wide window, back
     // and forward at the sidebar side's end (#5315); a priority mark's tooltip and the queue's
     // total (#5174, #5173); a long Chats list, open and folded (#5170).
@@ -870,6 +870,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "c2a-sandbox", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c2a_sandbox) },
     Screen { slug: "c2a-add", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
     Screen { slug: "p1b-plans", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1b-plans-picked", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_picked) },
+    // A narrow window: the preview under the words, the cards two to a row.
+    Screen { slug: "p1b-plans-narrow", width: 900., height: 2100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "p1b-plans-yearly", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_yearly) },
     Screen { slug: "p1b-sign-in", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1b-waiting", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_buy) },
@@ -882,6 +885,8 @@ const SCREENS: &[Screen] = &[
     // out and signed in (after joining the waitlist).
     Screen { slug: "p1-paused-account-signed-out", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1_account) },
     Screen { slug: "p1-paused-plans-signed-out", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
+    // What people see first, on a 1440×900 window: everything without scrolling.
+    Screen { slug: "p1-paused-plans-1440", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "p1-paused-plans-signed-in", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1_paused_waitlisted) },
     Screen { slug: "p1-card-none", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1_card) },
     Screen { slug: "computers-alone", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
@@ -2013,6 +2018,13 @@ fn p1b_plans(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
     account_read(workspace, cx);
     workspace.show_in_computers("plans", window, cx);
 }
+/// On sale, signed in: only the licence picked, the glow on its row.
+fn p1b_picked(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    p1b_plans(workspace, window, cx);
+    if let Some(plans) = plans_view(workspace, cx) {
+        plans.update(cx, |plans, cx| plans.pick(Some(kuvo::plans::page::Choice::Licence), cx));
+    }
+}
 /// Yearly, Max picked, with a work licence bought on its own (it ends with Max).
 fn p1b_yearly(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     p1b_plans(workspace, window, cx);
@@ -2052,7 +2064,7 @@ fn p1b_change(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
 fn p1_paused_waitlisted(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     p1b_plans(workspace, window, cx);
     if let Some(plans) = plans_view(workspace, cx) {
-        plans.update(cx, |plans, cx| plans.join_waitlist("starter".into(), cx));
+        plans.update(cx, |plans, cx| plans.join_waitlist("pro".into(), cx));
     }
 }
 fn p1_account(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -4924,10 +4936,10 @@ fn main() -> anyhow::Result<()> {
                     Sandbox::new("scratch", "starter", "monthly", "starting", "2027-01-03T00:00:00.000Z"),
                 ];
                 let mut cloud = match screen.slug {
-                    "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" | "p1-paused-account-signed-out" | "p1-paused-plans-signed-out" => Cloud::signed_out(),
+                    "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" | "p1-paused-account-signed-out" | "p1-paused-plans-signed-out" | "p1-paused-plans-1440" => Cloud::signed_out(),
                     "p1-paused-plans-signed-in" => Cloud::signed_in(Vec::new(), Licence::None),
                     "p1b-plans-yearly" | "p1-account-licence" => Cloud::signed_in(Vec::new(), Licence::Own),
-                    "p1b-waiting" | "p1b-declined" => Cloud::signed_in(Vec::new(), Licence::None),
+                    "p1b-waiting" | "p1b-declined" | "p1b-plans-picked" => Cloud::signed_in(Vec::new(), Licence::None),
                     _ => Cloud::signed_in(three(), Licence::Included),
                 };
                 if screen.slug == "p1b-declined" {

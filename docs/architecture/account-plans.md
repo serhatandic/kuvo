@@ -30,7 +30,7 @@ still a 503.
 
 | Method / path | Request | Success |
 |---|---|---|
-| GET availability | — | 200: `sales: open / paused`, `plans[]` (id, name, units, currency, monthlyCents, yearlyCents, available, includesLicence; optional cpus, memoryGb, diskGb, launchPrice), `licence` (name, currency, monthlyCents, yearlyCents; optional launchPrice), optional sandboxLimit |
+| GET availability | — | 200: `sales: open / paused`, `plans[]` (id, name, units, currency, monthlyCents, yearlyCents, available, includesLicence; optional cpus, memoryGb, diskGb, launchPrice, and the words Plans shows: pitch, points[], note, recommended), `licence` (name, currency, monthlyCents, yearlyCents; optional launchPrice, available), optional sandboxLimit |
 | POST signin/start | email, optional idempotencyKey (stable across retry of the same send) | 202: challengeId, expiresAt, resendAt |
 | POST signin/verify | challengeId, code (8 characters) | 200: account {id,email,created?}, sessionId; never token |
 | GET me | — | 200: account {id,email} and sessionId; both null if signed out |

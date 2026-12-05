@@ -1388,6 +1388,27 @@ mod tests {
         assert_eq!(conform("GET", "kuvo/account/availability", json!({"sales":"closing","plans":[plan("pro")],"licence":licence})), None);
     }
 
+    /// Each plan's words for Plans (#5586), and whether the licence alone can be bought, come from
+    /// the service and reach the app as they came; a service from before them still shows its
+    /// plans, and words of another type are a broken answer.
+    #[test]
+    fn a_plans_words_reach_the_app_as_the_service_says_them() {
+        let licence = json!({"name":"Work licence","currency":"USD","monthlyCents":1200,"yearlyCents":12000,"available":false});
+        let offer = |plans: Vec<serde_json::Value>| json!({"sales":"paused","plans":plans,"licence":licence});
+        let mut pro = plan("pro");
+        pro["pitch"] = json!("A faster sandbox and the work licence.");
+        pro["points"] = json!(["Everything in Starter", "Work licence included"]);
+        pro["note"] = json!("Personal projects only");
+        pro["recommended"] = json!(true);
+        let said = conform("GET", "kuvo/account/availability", offer(vec![plan("starter"), pro.clone()])).expect("shown");
+        assert_eq!(said, offer(vec![plan("starter"), pro.clone()]));
+        for (field, wrong) in [("pitch", json!(1)), ("points", json!("Everything in Starter")), ("note", json!(["Personal"])), ("recommended", json!("yes"))] {
+            let mut broken = pro.clone();
+            broken[field] = wrong;
+            assert_eq!(conform("GET", "kuvo/account/availability", offer(vec![plan("starter"), broken])), None, "{field}");
+        }
+    }
+
     #[test]
     fn a_sandbox_in_a_state_the_service_adds_later_shows_as_getting_ready() {
         let mut scheduled = subscription("sub_2", "pro", "ready");
