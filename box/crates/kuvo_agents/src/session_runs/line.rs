@@ -22,6 +22,13 @@ use std::{
 
 /// How often uncertain handoffs are looked at again.
 const CHECK_STEERS: Duration = Duration::from_secs(1);
+/// An answer whose handoff was in flight at Stop. Keep its receipt until the
+/// native agent proves acceptance or refusal; only the latter may discard it.
+const STOPPED_ANSWER: &str = "askAnswerStopped";
+
+fn stopped_answer(input: &Input) -> bool {
+    input.card_answer.is_some() && input.other.get(STOPPED_ANSWER) == Some(&Value::Bool(true))
+}
 
 pub(super) enum Request {
     ArchiveIdle {
@@ -166,6 +173,7 @@ pub(super) struct Relay {
 }
 pub(super) struct Steered {
     session: String,
+    turn: String,
     input: Input,
     provider: String,
     /// The receipt saved before the handoff, if the agent gave one.
@@ -327,14 +335,41 @@ impl Service {
             } => {
                 let answer = async {
                     if !resume {
-                        self.store.edit_line(&session, |line| {
+                        let handing: BTreeSet<_> = state.conversation(&session).handing.keys().cloned().collect();
+                        let stopped = self.store.edit_line(&session, move |line| {
                             let mut changed = false;
+                            let mut removed = Vec::new();
+                            let mut pending = Vec::new();
                             for input in &mut line.inputs {
                                 changed |= input.send_now;
                                 input.send_now = false;
+                                // A card's answer is scoped to the turn that asked it. Stop
+                                // cancels its retry, not the user's ordinary waiting messages.
+                                if input.card_answer.is_some() && input.start_state.is_none() {
+                                    changed = true;
+                                    if input.steer_receipt.is_none() && !handing.contains(&input.id) {
+                                        removed.push(input.id.clone());
+                                    } else {
+                                        input.other.insert(STOPPED_ANSWER.into(), true.into());
+                                        input.held = false;
+                                        input.delivery = Delivery::Queue;
+                                        pending.push(input.id.clone());
+                                    }
+                                }
                             }
-                            ((), changed)
+                            for id in &removed { line.take(id); }
+                            ((removed, pending), changed)
                         }).await?;
+                        if let Some((removed, pending)) = stopped {
+                            for id in pending {
+                                if let Some(flag) = state.conversation(&session).handing.get(&id) {
+                                    flag.store(true, Ordering::SeqCst);
+                                }
+                            }
+                            for id in removed {
+                                let _ = self.events.send(InboxEvent::Cancelled { session: session.clone(), id });
+                            }
+                        }
                     }
                     Ok(self.interrupt(state, &session, resume).await)
                 }.await;
@@ -1035,7 +1070,7 @@ impl Service {
                 // by the receipt, never by sending it again.
                 handed = store
                     .edit_line(&session, move |line| match line.find_mut(&id) {
-                        Some(waiting) if !flag.load(Ordering::SeqCst) => {
+                        Some(waiting) if !flag.load(Ordering::SeqCst) && !stopped_answer(waiting) => {
                             if let Some(holder) = &keep.receipt.holder {
                                 // Older readers keep unknown input fields but may
                                 // rewrite their narrower receipt object.
@@ -1081,6 +1116,7 @@ impl Service {
                 let _ = commands
                     .send(Command::Steered(Box::new(Steered {
                         session,
+                        turn: live.id,
                         input,
                         provider: control.model.provider.clone(),
                         receipt,
@@ -1095,6 +1131,7 @@ impl Service {
     pub(super) async fn steered(&self, state: &mut State, steered: Steered) {
         let Steered {
             session,
+            turn,
             input,
             provider,
             receipt,
@@ -1149,6 +1186,27 @@ impl Service {
                 return;
             }
         };
+        if !taken && line.iter().any(|waiting| waiting.id == id && stopped_answer(waiting)) {
+            // A confirmed refusal after Stop is safe to cancel. An uncertain
+            // handoff took the branch above; an accepted one is still recorded.
+            let wanted = id.clone();
+            match self.store.edit_line(&session, move |line| {
+                let removed = line.find(&wanted).is_some_and(stopped_answer);
+                if removed { line.take(&wanted); }
+                (removed, removed)
+            }).await {
+                Ok(Some(true)) => {
+                    let _ = self.events.send(InboxEvent::Cancelled { session: session.clone(), id });
+                    self.advance(state, &session, None).await;
+                }
+                Err(error) => {
+                    eprintln!("Kuvo could not cancel the refused answer in {session}: {error}");
+                    self.check_steers_soon(state, &session);
+                }
+                _ => {}
+            }
+            return;
+        }
         if !taken && receipt.is_some() {
             let id = id.clone();
             let cleared = self
@@ -1192,7 +1250,7 @@ impl Service {
                 let _ = self
                     .set_delivery(state, &session, &id, Delivery::Steer, false, true, false)
                     .await;
-                if id.starts_with("msg_ask_") {
+                if input.card_answer.is_some() {
                     // A native refusal (not an uncertain receipt) can mean
                     // Codex hasn't entered its sleep yet. Retry the durable
                     // answer rather than waiting for a step a sleep won't emit.
@@ -1200,17 +1258,8 @@ impl Service {
                     tokio::spawn(async move {
                         tokio::time::sleep(CHECK_STEERS).await;
                         if let Some(commands) = commands.upgrade() {
-                            let (reply, _) = tokio::sync::oneshot::channel();
                             let _ = commands
-                                .send(Command::Line(Request::SetDelivery {
-                                    session,
-                                    id,
-                                    delivery: Delivery::Steer,
-                                    into: true,
-                                    now: true,
-                                    retry: false,
-                                    reply,
-                                }))
+                                .send(Command::RetryAnswer { session, id, turn })
                                 .await;
                         }
                     });
@@ -1236,6 +1285,17 @@ impl Service {
             .await;
         if continue_after_exit {
             self.advance(state, &session, None).await;
+        }
+    }
+
+    pub(super) async fn retry_answer(&self, state: &mut State, session: &str, id: &str, turn: &str) {
+        if !matches!(&state.conversation(session).doing, Doing::Running(live) if live.id == turn && !live.turn.is_finishing()) {
+            return;
+        }
+        if self.store.line(session).await.is_ok_and(|line| line.is_some_and(|line| line.iter().any(|input| {
+            input.id == id && input.card_answer.is_some() && input.send_now && !stopped_answer(input)
+        }))) {
+            let _ = self.set_delivery(state, session, id, Delivery::Steer, true, true, false).await;
         }
     }
 
@@ -1369,6 +1429,26 @@ impl Service {
             }
         };
         let mut retry = false;
+        // Stop may have been committed just before the resident disappeared,
+        // before a native receipt was saved. Such an answer was never handed
+        // over, and no later turn or restart should send it.
+        for input in line.iter().filter(|input| stopped_answer(input)
+            && input.steer_receipt.is_none() && input.start_state.is_none()) {
+            let id = input.id.clone();
+            match self.store.edit_line(session, move |line| {
+                let removed = line.find(&id).is_some_and(|waiting| stopped_answer(waiting)
+                    && waiting.steer_receipt.is_none() && waiting.start_state.is_none());
+                if removed { line.take(&id); }
+                (removed, removed)
+            }).await {
+                Ok(Some(true)) => {
+                    retry = true; // re-evaluate the remaining ordinary line
+                    let _ = self.events.send(InboxEvent::Cancelled { session: session.to_owned(), id: input.id.clone() });
+                }
+                Err(error) => eprintln!("Kuvo could not cancel the stopped answer in {session}: {error}"),
+                _ => {}
+            }
+        }
         for input in line
             .into_iter()
             .filter(|input| input.steer_receipt.is_some() || input.start_state == Some(StartState::Handing))
@@ -1441,28 +1521,35 @@ impl Service {
                 .store
                 .edit_line(session, move |line| {
                     let Some(waiting) = line.find_mut(&id) else {
-                        return (false, false);
+                        return (None, false);
                     };
                     // A second controller may already have started another
                     // attempt. A refusal proves only the receipt we checked.
                     if waiting.steer_receipt != observed
                         || waiting.other.get("askAnswerHolder") != source.as_ref()
                     {
-                        return (false, false);
+                        return (None, false);
+                    }
+                    if stopped_answer(waiting) {
+                        line.take(&id);
+                        return (Some(true), true);
                     }
                     waiting.steer_receipt = None;
-                    (true, true)
+                    (Some(false), true)
                 })
                 .await;
             match changed {
-                Ok(Some(true)) => retry = true,
+                Ok(Some(Some(true))) => {
+                    let _ = self.events.send(InboxEvent::Cancelled { session: session.to_owned(), id: input.id });
+                }
+                Ok(Some(Some(false))) => retry = true,
                 Err(error) => eprintln!("Kuvo could not keep the message's retry in {session}: {error}"),
                 _ => {}
             }
         }
         let remaining = match self.store.line(session).await {
             Ok(line) => line.is_some_and(|line| {
-                line.iter().any(|input| input.steer_receipt.is_some() || input.start_state == Some(StartState::Handing))
+                line.iter().any(|input| input.steer_receipt.is_some() || input.start_state == Some(StartState::Handing) || stopped_answer(input))
             }),
             Err(error) => {
                 eprintln!("Kuvo could not read what waits in {session}: {error}");
@@ -1552,6 +1639,7 @@ impl Service {
                 let wanted = id.to_owned();
                 self.store.edit_line(session, move |line| {
                     match line.find_mut(&wanted) {
+                        Some(input) if stopped_answer(input) => (Err(missing(&wanted)), false),
                         Some(input) => {input.send_now = true; (Ok(()), true)}
                         None => (Err(missing(&wanted)), false),
                     }
@@ -1585,6 +1673,9 @@ impl Service {
                     return (Err(ErrorKind::NotFound), false);
                 };
                 let input = &mut line.inputs[at];
+                if stopped_answer(input) {
+                    return (Err(ErrorKind::NotFound), false);
+                }
                 if input.start_state == Some(StartState::Handing) {
                     if retry {
                         input.start_state = Some(StartState::Preparing);
@@ -2075,6 +2166,10 @@ impl Service {
         else {
             return;
         };
+        if line.iter().any(|input| stopped_answer(input) && input.steer_receipt.is_none() && input.start_state.is_none()) {
+            self.check_steers_soon(state, session);
+            return;
+        }
         let conversation = state.conversation(session);
         // (One the box holds isn't started: it waits until it's steered.)
         let handing =
@@ -2383,7 +2478,7 @@ impl Service {
             {
                 state.conversation(&session).step_waiting = true;
             }
-            if line.iter().any(|input| input.steer_receipt.is_some() || input.start_state == Some(StartState::Handing)) {
+            if line.iter().any(|input| input.steer_receipt.is_some() || input.start_state == Some(StartState::Handing) || stopped_answer(input)) {
                 self.check_steers_soon(state, &session);
             }
             if let Ok(Some((_, held, _))) = self.store.admitted_line(&session).await {

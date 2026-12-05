@@ -1348,9 +1348,24 @@ describe("Claude Code's background commands", { skip }, () => {
   const live = tasks => ({ type: "system", subtype: "background_tasks_changed", tasks: tasks.map(task => ({ task_id: task, task_type: "local_bash", description: "In the background" })), session_id: "$SESSION" });
   const ended = (task, call, more = {}) => ({ type: "system", subtype: "task_notification", task_id: task, status: "completed", tool_use_id: call, summary: "exit code 0", session_id: "$SESSION", ...more });
   const listed = id => until(async () => (await box.claude.work()).sessions[id], "The command it left running was never listed.");
+  // The aggregate count is immediate; a bar row settles for one second so
+  // momentary commands never flash into the conversation.
+  const settledBar = id => {
+    let bar;
+    return until(async () => {
+      bar = await box.claude.work(`/${id}`);
+      return bar.commands.length === 1 && bar;
+    }, () => "The running command never appeared in the bar: " + JSON.stringify(bar));
+  };
   const gone = id => until(async () => !(await box.claude.work()).sessions[id], "The command it left running stayed listed.");
   const words = text => text.replace(/\n\n<from-phone>[\s\S]*<\/from-phone>$/, "");
-  const took = (id, text) => box.claude.heard().find(line => line.type === "user" && words(line.message.content.findLast(part => part.type === "text")?.text ?? "") === `${text} ${id}`)?.pid;
+  const took = (id, text) => box.claude.heard().find(line => {
+    if (line.type !== "user") return false;
+    const sent = words(line.message.content.findLast(part => part.type === "text")?.text ?? "");
+    const message = `${text} ${id}`;
+    // A new process may carry the saved conversation before the actual prompt.
+    return sent === message || (sent.startsWith("This conversation began with another agent,") && sent.endsWith(`\n\nUser message:\n${message}`));
+  })?.pid;
 
   test("a command it leaves running shows in the bar with what it printed, until it ends", async () => {
     const { id } = box.next();
@@ -1360,7 +1375,7 @@ describe("Claude Code's background commands", { skip }, () => {
     await box.claude.prompt(id, `go ${id}`);
     await box.claude.idles(id, 1);
     assertMatch(await listed(id), { commands: 1, subagents: 0, tasks: 0 });
-    const bar = await box.claude.work(`/${id}`);
+    const bar = await settledBar(id);
     assert.equal(bar.commands.length, 1);
     assertMatch(bar.commands[0], { command: "npm run dev", agents: true });
     // What's at work under it besides itself, as the session lists say: nothing.
@@ -1529,7 +1544,7 @@ describe("Claude Code's background commands", { skip }, () => {
     await box.claude.prompt(id, `go ${id}`);
     await box.claude.idles(id, 1);
     await listed(id);
-    const [command] = (await box.claude.work(`/${id}`)).commands;
+    const [command] = (await settledBar(id)).commands;
     const output = `/${id}/commands/${command.id}/output`;
     assertMatch(await box.claude.work(output), { command: { id: command.id, agents: true }, output: "Compiling", state: "running" });
     fs.writeFileSync(file, "Compiling\nFinished\n");
@@ -1554,7 +1569,7 @@ describe("Claude Code's background commands", { skip }, () => {
     await new Promise(resolve => setTimeout(resolve, 400));
     box.claude.go("moves");
     await listed(id);
-    const [command] = (await box.claude.work(`/${id}`)).commands;
+    const [command] = (await settledBar(id)).commands;
     assert.ok(command.started >= before && command.started < startedBy + 250, JSON.stringify({ before, startedBy, command }));
     box.claude.go("moved-ends");
     await gone(id);
@@ -1579,11 +1594,22 @@ describe("Claude Code's background commands", { skip }, () => {
       // Once they're done, the next starts one with the new setting.
       box.claude.go("tests-end");
       await gone(id);
+      // Rust now continues a background completion as its own turn. Finish
+      // that turn before checking which process takes the next user message.
+      let completed = 2;
+      if (!boxBinary().typescript) {
+        await until(() => heardUser(box.claude, "Claude Code reported these background task notifications:").some(line =>
+          line.message.content.some(part => part.type === "text" && part.text.includes('"task_id":"t_tests"'))),
+        "Claude never took the background completion.");
+        await box.claude.idles(id, ++completed);
+      }
       box.claude.script(`then ${id}`, [result(["$UUID"])]);
       await box.claude.prompt(id, `then ${id}`);
-      await box.claude.idles(id, 3);
-      assert.notEqual(took(id, "then"), took(id, "go"));
-      const launched = box.claude.heard().find(line => line.argv && line.pid === took(id, "then"));
+      await box.claude.idles(id, completed + 1);
+      const next = took(id, "then");
+      assert.ok(next, JSON.stringify(box.claude.heard().filter(line => line.type === "user").slice(-5)));
+      assert.notEqual(next, took(id, "go"));
+      const launched = box.claude.heard().find(line => line.argv && line.pid === next);
       assert.equal(launched.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, "233000");
     } finally {
       fs.rmSync(setting, { force: true });

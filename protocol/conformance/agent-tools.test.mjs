@@ -202,13 +202,14 @@ test("a wake-up's command runs once for its operation: sent again it says the sa
 });
 
 // Row 4.11 deliberately changes the reference's delivery choice.
-test("a letter to a busy agent conversation is sent now, and an idle one starts a turn", { timeout: 60000, skip: boxBinary().typescript }, async t => {
+test("a letter to a busy Grok waits for its natural turn end, and an idle one starts a turn", { timeout: 60000, skip: boxBinary().typescript }, async t => {
   const lab = await labWith(t, [["ses_lead", "lead"], ["ses_busy", "busy"], ["ses_idle", "idle"]]);
   const record = await lab.start().ready();
   const ask = lab.connect(record);
   lab.agents.script("Initial busy task", [
     { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Busy first." } } },
-    "hang",
+    { until: "finish-first" },
+    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "First task finished." } } },
   ]);
   const first = await ask("POST", "kuvo/agents/api/session/ses_busy/prompt", { id: "msg_busyFirst", text: "Initial busy task" }, { "x-kuvo-from": "app" });
   assert.equal(first.status, 200, first.text);
@@ -225,9 +226,17 @@ test("a letter to a busy agent conversation is sent now, and an idle one starts 
   const busy = await send("ses_busy", "Check this now.");
   assert.equal(busy.status, 200, busy.text);
   assert.equal(busy.json.delivery, "steered", busy.text);
+  // ACP has no mid-turn steering receipt. Send Now selects the next input but
+  // must not interrupt Grok's current prompt.
+  assert.equal(heard("Check this now.").length, 0);
+  assert.equal(cancels(), 0);
+  lab.agents.go("finish-first");
   await until(() => heard("Check this now.").length === 1,
-    () => "Send Now didn't reach the active agent: " + JSON.stringify(lab.agents.heard().slice(-12)));
-  assert.equal(cancels(), 1);
+    () => "Send Now didn't reach Grok after its turn: " + JSON.stringify(lab.agents.heard().slice(-12)));
+  assert.equal(cancels(), 0);
+  assert.ok((await lab.agents.rows(record, "ses_busy")).some(row =>
+    row.type === "assistant" && row.content?.some(part => part.type === "text" && part.text.includes("First task finished."))),
+  "The first prompt was cut short");
   const idle = await send("ses_idle", "Check this idle.");
   assert.equal(idle.json.delivery, "started a turn", idle.text);
   const rows = await until(async () => {
@@ -239,11 +248,11 @@ test("a letter to a busy agent conversation is sent now, and an idle one starts 
   const queued = await send("ses_busy", "Check this later.", "queue");
   assert.equal(queued.json.delivery, "queued", queued.text);
   assert.equal(inbox().find(row => row.text.includes("Check this later."))?.delivery, "queue");
-  assert.equal(cancels(), 1);
+  assert.equal(cancels(), 0);
   const step = await send("ses_busy", "Check this next step.", "steer");
   assert.equal(step.json.delivery, "queued", step.text);
   assert.equal(inbox().find(row => row.text.includes("Check this next step."))?.delivery, "steer");
-  assert.equal(cancels(), 1, "An explicit next-step message does not Send Now");
+  assert.equal(cancels(), 0, "An explicit next-step message does not cancel the turn");
   assert.equal(heard("Check this later.").length, 0);
   assert.equal(heard("Check this next step.").length, 0);
   lab.agents.go("finish-now");
