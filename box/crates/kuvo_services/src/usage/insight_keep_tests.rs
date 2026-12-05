@@ -898,7 +898,7 @@ fn bodies_written_before_they_were_slimmed_are_slimmed_in_batches_and_read_the_s
 }
 
 #[test]
-fn the_older_index_is_moved_to_its_new_path_once_and_kept_for_going_back_until_the_release_is_confirmed() {
+fn the_older_index_is_moved_to_its_new_path_once_the_release_is_confirmed_and_a_rollback_loses_nothing() {
     let fixture = fixture();
     old_usage(&fixture, 1500, 30);
     let whole = make_whole(&fixture);
@@ -923,37 +923,21 @@ fn the_older_index_is_moved_to_its_new_path_once_and_kept_for_going_back_until_t
     let mut written = whole.clone();
     written.extend(bodies(&fixture));
     assert_eq!(fixture.count("SELECT COUNT(*) FROM event WHERE body LIKE '%\"key\":0%'"), 0);
-    let before_written = fixture.views();
-    // A release that can still be gone back from: it moves at a long quiet, and leaves the older
-    // index as it was.
-    let previous = fixture.service.home.join("run/previous");
-    std::fs::create_dir_all(previous.parent().unwrap()).unwrap();
-    std::fs::write(&previous, "release").unwrap();
-    let older = |db: &Connection| -> String {
-        let mut digest = Sha256::new();
-        let mut query = db.prepare("SELECT key,body FROM event ORDER BY key").unwrap();
-        let mut rows = query.query([]).unwrap();
-        while let Some(row) = rows.next().unwrap() {
-            digest.update(row.get::<_, String>(0).unwrap());
-            digest.update(row.get::<_, String>(1).unwrap());
-        }
-        hex::encode(digest.finalize())
-    };
-    // (Kept bounded as before first, the year let go there; then the move waits for its quiet.)
-    let mut pass = Pass::default();
-    while fixture.service.keep_step(fixture.now, &mut pass, Bounds::default()).unwrap() == Step::Worked {}
-    assert_eq!(index_path(&fixture.service.home), folder.join(OLDER_INDEX));
-    assert_eq!(fixture.count("SELECT COUNT(*) FROM event WHERE body LIKE '%\"key\":0%'"), 0);
-    let older_before = older(&Connection::open(folder.join(OLDER_INDEX)).unwrap());
-    fixture.keep(Bounds { floor: 1 << 20, ..Bounds::default() });
-    assert_eq!(index_path(&fixture.service.home), folder.join(INDEX));
-    assert_eq!(fixture.views(), before_written);
-    assert!(before != before_written);
-    for (key, body) in bodies(&fixture) {
-        assert_eq!(written[&key], body, "{key}");
+    assert!(before != fixture.views());
+    // A release that can still be gone back from (on trial, or going back) keeps it bounded as
+    // before, the year let go there, and never moves it, even at a long quiet.
+    let run = fixture.service.home.join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    for marker in ["previous", "keeper-rollback"] {
+        std::fs::write(run.join(marker), "release").unwrap();
+        fixture.keep(Bounds { floor: 1 << 20, ..Bounds::default() });
+        assert_eq!(index_path(&fixture.service.home), folder.join(OLDER_INDEX), "{marker}");
+        assert!(!folder.join(INDEX).exists(), "{marker}");
+        std::fs::remove_file(run.join(marker)).unwrap();
     }
-    assert!(fixture.count("SELECT COUNT(*) FROM event WHERE body LIKE '%\"key\":0%'") > 1000);
-    // Going back a version finds the older index as it was, and reads it.
+    // The trial went back: the earlier release goes on writing to the older index. (Moved on
+    // trial, this record was missing once a later release came back to the moved index, and was
+    // gone with the older one.)
     let older_db = kuvo_store::sqlite::open_wal(
         &folder.join(OLDER_INDEX),
         kuvo_store::sqlite::INSIGHTS_BUSY,
@@ -961,10 +945,22 @@ fn the_older_index_is_moved_to_its_new_path_once_and_kept_for_going_back_until_t
         &[|db| db.execute_batch(SQL)],
     )
     .unwrap();
-    assert_eq!(older(&older_db), older_before);
+    let mut seq = older_db.query_row("SELECT COALESCE(MAX(seq),0) FROM event", [], |r| r.get::<_, i64>(0)).unwrap() as u64;
+    usage(&older_db, &mut seq, fixture.now - HOUR / 2, "while-gone-back", "ses_today", "first", json!({}));
     drop(older_db);
-    // Once the release is confirmed, the older index goes.
-    std::fs::remove_file(&previous).unwrap();
+    written.extend(bodies(&fixture));
+    let before_written = fixture.views();
+    assert!(written.keys().any(|key| key.contains("while-gone-back")));
+    // Confirmed: it moves at a long quiet, with everything the older index held.
+    fixture.keep(Bounds { floor: 1 << 20, ..Bounds::default() });
+    assert_eq!(index_path(&fixture.service.home), folder.join(INDEX));
+    assert_eq!(fixture.views(), before_written);
+    for (key, body) in bodies(&fixture) {
+        assert_eq!(written[&key], body, "{key}");
+    }
+    assert!(bodies(&fixture).keys().any(|key| key.contains("while-gone-back")));
+    assert!(fixture.count("SELECT COUNT(*) FROM event WHERE body LIKE '%\"key\":0%'") > 1000);
+    // No longer needed for going back, the older index goes.
     fixture.keep(Bounds::default());
     assert!(!folder.join(OLDER_INDEX).exists());
     assert_eq!(fixture.views(), before_written);

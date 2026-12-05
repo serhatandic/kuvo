@@ -704,6 +704,7 @@ impl Vault {
             return Err(bad_intent());
         }
         self.make_for_copy()?;
+        super::super::cut("vault made")?;
         let _writer = Writer::acquire(&self.home)?;
         self.recover_locked()?;
         let roster: Option<Vec<Item>> = self.read_for_change(File::Items)?;
@@ -849,5 +850,92 @@ mod scenarios {
                 .unwrap()
                 .can_adopt()
         );
+    }
+
+    /// The first shared copy a new computer is given makes its vault key, then keeps the copy
+    /// in one transaction. A kill at any step leaves a computer that either has no vault yet,
+    /// or one whose key opens it; never a half-written key, a key file it can't use, or an
+    /// item listed without its value. The main asks again until the copy is kept, and the
+    /// copy that arrives again is kept once.
+    #[test]
+    fn a_first_copy_to_a_new_computer_survives_a_kill_at_every_step() {
+        use super::super::super::{cut_at, system_key::{Missing, Store}};
+        let steps = [
+            "key kept", "key wrapped", "vault made", "intent kept", "pause", "values", "items",
+            "grants", "activity",
+        ];
+        let ways: [(&str, fn(&std::path::Path) -> Vault); 2] = [
+            ("a test safe store", Vault::open_fixture),
+            ("a key file, no safe store", |home| {
+                Vault::open_with_key(home, |folder| Store::with_file(folder, Missing))
+            }),
+        ];
+        for (way, open) in ways {
+            for step in steps {
+                let home = tempfile::tempdir().unwrap();
+                let given = json!({"kind":"login","name":"Shared","sites":["fixture.test"]});
+                let mut item = Item::new(given.as_object().unwrap(), &[], 1).unwrap();
+                item.fields = vec!["password".into()];
+                item.fleet_setup = Some("setup-a".into());
+                item.revision = Some("r1".into());
+                item.origin = Some("main".into());
+                let grant = Grant::default_for(&item, 1).unwrap();
+                let catalogue = Catalogue {
+                    items: vec![item.clone()],
+                    grants: vec![grant.clone()],
+                    ..Default::default()
+                };
+                let deliver = |vault: &mut Vault| {
+                    vault.set_fleet_fence("setup-a", "here", &catalogue)?;
+                    vault.install_fleet_copy(
+                        item.clone(),
+                        BTreeMap::from([("password".into(), Secret::new("fixture-secret".into()))]),
+                        Some(vec![grant.clone()]),
+                        None,
+                        false,
+                        "here",
+                    )
+                };
+                let reopen = || {
+                    let mut vault = open(home.path());
+                    vault.prime().unwrap();
+                    vault
+                };
+                let kept = |vault: &mut Vault| -> Vec<String> {
+                    vault.set_fleet_fence("setup-a", "here", &catalogue).unwrap();
+                    vault.items().unwrap().into_iter().map(|item| {
+                        assert_eq!(vault.values(&item.id).unwrap()["password"].expose(), "fixture-secret",
+                            "{way}, killed at {step}: an item listed without its value");
+                        item.id
+                    }).collect()
+                };
+
+                let mut vault = reopen();
+                cut_at(Some(step));
+                let killed = deliver(&mut vault);
+                cut_at(None);
+                assert!(killed.is_err_and(|error| error.message.contains(step)), "{way}: {step} never ran");
+                drop(vault);
+
+                // The next start: what the computer says it has is what it has.
+                let mut vault = reopen();
+                assert!(!vault.locked(), "{way}, killed at {step}: the new vault's key was lost: {:?}", vault.locked_why());
+                let before = kept(&mut vault);
+                assert!(before.is_empty() || before == [item.id.clone()], "{way}, killed at {step}");
+                assert_eq!(vault.state(false).unwrap().made, vault.made());
+
+                // The main sends the copy again (reconcile asks until it's kept), then once more.
+                deliver(&mut vault).unwrap();
+                deliver(&mut vault).unwrap();
+                assert_eq!(kept(&mut vault), [item.id.clone()], "{way}, killed at {step}");
+                assert_eq!(vault.grants().unwrap().len(), 1, "{way}, killed at {step}");
+                let key = std::fs::read(home.path().join("box/vault/key.json")).unwrap();
+                drop(vault);
+                let mut vault = reopen();
+                assert_eq!(kept(&mut vault), [item.id.clone()], "{way}, killed at {step}");
+                assert!(!home.path().join("box/vault/transaction-v1").exists());
+                assert_eq!(std::fs::read(home.path().join("box/vault/key.json")).unwrap(), key, "never re-keyed");
+            }
+        }
     }
 }
