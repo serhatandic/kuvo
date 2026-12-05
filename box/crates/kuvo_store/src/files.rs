@@ -156,6 +156,58 @@ pub fn write_atomic_unflushed(path: &Path, bytes: &[u8]) -> io::Result<()> {
     replaced.map_err(|error| at("replacing", path, error))
 }
 
+/// `write_atomic` for many files of one folder, and names taken out of it, flushed together:
+/// each file's draft is written, the drafts are flushed at once, each replaces its file, then
+/// the folder is flushed once. Thousands of files each flushed with its folder take minutes.
+/// Each file is old or new, never partly written, as with `write_atomic`; which of them are new
+/// after a crash before it returns is for the caller's journal to settle. `done` is told of each
+/// file replaced or name taken out. The folder's own entry in its parent isn't flushed here.
+pub fn write_atomic_batch(
+    folder: &Path,
+    writes: &[(PathBuf, Vec<u8>)],
+    gone: &[PathBuf],
+    mut done: impl FnMut(&Path),
+) -> io::Result<()> {
+    crate::fence::check()?;
+    for path in writes.iter().map(|(path, _)| path).chain(gone) {
+        if parent(path)? != folder {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is not in {}", path.display(), folder.display())));
+        }
+    }
+    platform::private_dirs(folder).map_err(|error| at("making private folders at", folder, error))?;
+    let mut drafts = Vec::with_capacity(writes.len());
+    for (path, bytes) in writes {
+        let mut temp = tempfile::Builder::new()
+            .prefix(DRAFT_PREFIX)
+            .tempfile_in(folder)
+            .map_err(|error| at("drafting", path, error))?;
+        platform::private_file(temp.as_file()).map_err(|error| at("drafting", path, error))?;
+        temp.write_all(bytes).map_err(|error| at("drafting", path, error))?;
+        drafts.push((temp.into_temp_path(), path));
+    }
+    let entries: Vec<(PathBuf, bool)> = drafts.iter().map(|(temp, _)| (temp.to_path_buf(), false)).collect();
+    sync_entries(&entries, folder)?;
+    for (temp, path) in drafts {
+        crate::fence::check()?;
+        cut("rename", path)?;
+        platform::replace(&temp, path).map_err(|error| at("replacing", path, error))?;
+        drop(temp);
+        done(path);
+    }
+    for path in gone {
+        crate::fence::check()?;
+        match platform::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(at("retiring", path, error)),
+        }
+        done(path);
+    }
+    cut("directory", folder)?;
+    platform::sync_dir(folder).map_err(|error| at("syncing", folder, error))?;
+    platform::settle_disk(folder).map_err(|error| at("syncing", folder, error))
+}
+
 /// Atomically install a record only if no entry is already there.
 pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     publish(path, bytes, None, platform::publish_new).map_err(|error| at("publishing", path, error))

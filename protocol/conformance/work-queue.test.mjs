@@ -4851,6 +4851,95 @@ test("a provisional label preview restores the saved definitions of 344 items on
   assert.deepEqual((await ask("GET","kuvo/work-queue/labels")).json.labels,library.slice(1));
 });
 
+test("a member's Work Queue answers reads and writes while its copy of 1,200 items is written and changed", { timeout: 240000 }, async t => {
+  const { computer, relay, leases } = await bench(t);
+  const studio = await computer("Studio"), lab = await computer("Lab");
+  const { main, member } = seedPeerSetup(studio.home, relay.url);
+  seedPeerSetup(lab.home, relay.url, 2);
+  const run = path.join(studio.home, "run");
+  const setup = JSON.parse(readFileSync(path.join(run, "link.json"))).setup;
+  const lease = leases.seed(setup, { [main.key]: main.sign, [member.key]: member.sign }, 1000);
+  recordRelayLease(run, setup, { high: 1000, floor: 0, relay: lease });
+  const root = path.join(run, "work-queue");
+  const stamp = { at: Date.now(), by: { user: true } };
+  const body = "Work details. ".repeat(200);
+  const items = Array.from({ length: 1200 }, (_, index) => ({ id: "wqi_" + String(index + 1).padStart(20, "0"),
+    owner: "usr_you", title: `Saved work ${index + 1}`, body, number: index + 1, status: "todo", order: index + 1,
+    labels: [], notes: [], files: [], links: [], sessions: [], created: stamp, updated: stamp }));
+  write(path.join(root, "model.json"), '{"formatVersion":1,"model":2}');
+  write(path.join(root, "queues", "usr_you.json"), JSON.stringify({ formatVersion: 1, owner: "usr_you", items }));
+  const a = studio.start(), b = lab.start();
+  const [ar, br] = await Promise.all([a.ready(), b.ready()]);
+  // (Each request names itself if it fails.)
+  const named = (name, call) => async (method, route, ...rest) => {
+    const started = performance.now();
+    try { return await call(method, route, ...rest); }
+    catch (error) { throw new Error(`${name} ${method} ${route} after ${Math.round(performance.now() - started)} ms: ${error.message}`); }
+  };
+  const ask = named("Studio", studio.connect(ar)), far = named("Lab", lab.connect(br)), route = "kuvo/work-queue?owner=all&glance=1";
+  const app = { "x-kuvo-from": "app" };
+  // Lab's list is read all along: its first copy is written meanwhile, then changed.
+  // (Its copy comes whole, in one step: a list shows none of it or all of it, never part.)
+  const refused = [];
+  let reads = 0, reading = true;
+  const poll = (async () => {
+    while (reading) {
+      try {
+        const reply = await far("GET", route);
+        reads++;
+        const count = reply.json?.items?.length;
+        if (reply.status !== 200) refused.push(`${reply.status} ${reply.text.slice(0, 200)}`);
+        else if (count !== 0 && count !== items.length) refused.push(`a list of ${count} items`);
+      } catch (error) {
+        if (reading) refused.push(error.message);
+      }
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  })();
+  t.after(() => { reading = false; });
+  await until(async () => (await far("GET", route)).json?.items?.length === items.length,
+    "Lab never listed its copy of Studio's 1,200 items.", 120000, 100);
+  // (Studio's own queue moves over to a file per item once, #5521, before its writes are timed.)
+  await until(() => itemFilesReady(root), "Studio's queue did not move over to item files.", 60000);
+  // Studio's first edit gives every seeded item its mention index, a change to all 1,200 that
+  // Lab copies whole again (still read all along); then Lab holds all of it as Studio counts it.
+  // (A main's writes wait while it mails a member the whole queue: a separate matter.)
+  const first = await ask("PATCH", `kuvo/work-queue/items/${items[1].id}`, { priority: "low" }, app, 60000);
+  assert.equal(first.status, 200, first.text);
+  await until(() => {
+    const kept = readIf(path.join(queueRoot(lab), "copy", "state.json")), counted = readIf(path.join(root, "main.json"));
+    return kept && counted && kept.term === counted.term && kept.seq === counted.seq;
+  }, "Lab's copy never caught up with Studio's count.", 60000, 100);
+  // Studio changes items while Lab's app and agents write: each change is copied to Lab.
+  const edits = items.slice(0, 20);
+  const writes = items.slice(100, 110);
+  await Promise.all([
+    (async () => {
+      for (const [index, item] of edits.entries()) {
+        const changed = await ask("PATCH", `kuvo/work-queue/items/${item.id}`, { title: `Changed on Studio ${index}` }, app);
+        assert.equal(changed.status, 200, changed.text);
+      }
+    })(),
+    (async () => {
+      for (const item of writes) {
+        const written = await far("PATCH", `kuvo/work-queue/items/${item.id}`, { priority: "high" }, app);
+        assert.equal(written.status, 200, `Lab's write: ${written.text}`);
+        const shown = await far("GET", `kuvo/work-queue/items/${item.id}`);
+        assert.equal(shown.status, 200, `Lab's read of one item: ${shown.text}`);
+      }
+    })(),
+  ]);
+  await until(async () => {
+    const listed = new Map((await far("GET", route)).json?.items?.map(row => [row.id, row]) ?? []);
+    return edits.every((item, index) => listed.get(item.id)?.title === `Changed on Studio ${index}`)
+      && writes.every(item => listed.get(item.id)?.priority === "high");
+  }, "Lab did not show Studio's changes and its own writes.", 30000, 100);
+  reading = false;
+  await poll;
+  assert.ok(reads > 10, `Lab's list was read ${reads} times`);
+  assert.deepEqual(refused, [], "Lab's Work Queue refused a read while its copy was written");
+});
+
 test("a lead sees delegated work, and a subagent writes in the lead's own queue", { timeout: 65000 }, async t => {
   const { computer, leases } = await bench(t, { agents: true });
   const studio = await computer("Studio");

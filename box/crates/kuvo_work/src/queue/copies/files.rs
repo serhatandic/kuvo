@@ -247,10 +247,7 @@ fn save_patches(folder: &Path, patches: Patches) -> Result<(), Error> {
         }
         patch.validate()?;
     }
-    for (owner, patch) in &patches {
-        storage::apply_patch(folder, owner, patch)?;
-    }
-    Ok(())
+    storage::apply_patches(folder, &patches)
 }
 
 fn put_plan(folder: &Path, rows: Vec<Row>, gone: &[String], newer: bool) -> Result<Changes, Error> {
@@ -372,7 +369,64 @@ enum Transition {
     OwnItems { patches: Patches },
 }
 
-fn transition_path(store: &Store) -> PathBuf {
+/// What a pending transition makes of the queue's two folders once it's applied: what reads show
+/// while it's written, or waits to be after a crash (`Store::stable_read`).
+pub(in crate::queue) struct Pending {
+    /// This computer's own queues (`queues`), where it changes them.
+    pub own: Option<Folder>,
+    /// The read copy (`copy/queues`), where it changes it.
+    pub copy: Option<Folder>,
+    /// The copy's mark once it's applied, where it changes it (`Some(None)`: the copy goes).
+    pub mark: Option<Option<Mark>>,
+    /// Items the main took out: an earlier main's rows of them are retired with it.
+    pub gone: Vec<String>,
+}
+
+pub(in crate::queue) enum Folder {
+    /// Each queue's rows put in and IDs taken out; the others as they are.
+    Patched(Patches),
+    /// The queues named with exactly these rows (none: it goes); the others as they are.
+    Owners(Changes),
+    /// Exactly these queues and rows.
+    Exactly(Changes),
+}
+
+/// What the journal `bytes` makes of the queue.
+pub(in crate::queue) fn pending_of(bytes: &[u8]) -> Result<Pending, Error> {
+    let by_owner = |rows: Vec<Row>| {
+        // (As `replace_plan` keeps them: the first of an ID, in a valid queue.)
+        let mut queues = Changes::new();
+        let mut ids = std::collections::HashSet::new();
+        for row in rows {
+            if store::owner_id(&row.owner) && row.id().is_some_and(|id| ids.insert(id.to_owned())) {
+                queues.entry(row.owner).or_default().push(row.item);
+            }
+        }
+        queues
+    };
+    let transition: Transition = serde_json::from_slice(bytes).map_err(io::Error::other)?;
+    let none = Pending { own: None, copy: None, mark: None, gone: Vec::new() };
+    Ok(match transition {
+        Transition::StepDown { mark, rows } => Pending {
+            own: Some(Folder::Exactly(Changes::new())),
+            copy: Some(Folder::Exactly(by_owner(rows))),
+            mark: Some(Some(mark)),
+            ..none
+        },
+        Transition::TakeOver { rows, .. } => Pending {
+            own: Some(Folder::Exactly(by_owner(rows))),
+            copy: Some(Folder::Exactly(Changes::new())),
+            mark: Some(None),
+            ..none
+        },
+        Transition::Copy { mark, changes, gone } => Pending { copy: Some(Folder::Owners(changes)), mark: Some(Some(mark)), gone, ..none },
+        Transition::OwnChanges { changes } => Pending { own: Some(Folder::Owners(changes)), ..none },
+        Transition::CopyItems { mark, patches, gone } => Pending { copy: Some(Folder::Patched(patches)), mark: Some(Some(mark)), gone, ..none },
+        Transition::OwnItems { patches } => Pending { own: Some(Folder::Patched(patches)), ..none },
+    })
+}
+
+pub(in crate::queue) fn transition_path(store: &Store) -> PathBuf {
     store.root.join("copy-transition.json")
 }
 
@@ -403,7 +457,11 @@ pub fn merged_rows(kept: Vec<Row>, incoming: Vec<Row>) -> Vec<Row> {
 
 fn begin_transition(store: &Store, transition: &Transition) -> Result<(), Error> {
     let bytes = serde_json::to_vec(transition).map_err(io::Error::other)?;
-    disk::write_atomic(&transition_path(store), &bytes)?;
+    {
+        let _turn = store::journal_turn();
+        disk::write_atomic(&transition_path(store), &bytes)?;
+    }
+    storage::kill::reached(&store.root, "journal");
     recover_transition(store)
 }
 
@@ -448,11 +506,14 @@ pub fn recover_transition(store: &Store) -> Result<(), Error> {
         Transition::OwnChanges { changes } => save_changes(&own_queues(store), changes)?,
         Transition::CopyItems { mark, patches, gone } => {
             save_patches(&copy_queues(store), patches)?;
+            storage::kill::reached(&store.root, "patched");
             write_mark(store, &mark)?;
             settle_merges(store, &mark.setup, &gone)?;
+            storage::kill::reached(&store.root, "marked");
         }
         Transition::OwnItems { patches } => save_patches(&own_queues(store), patches)?,
     }
+    let _turn = store::journal_turn();
     disk::remove_file_synced(&path)?;
     store::wrote();
     Ok(())
@@ -651,6 +712,9 @@ pub(in crate::queue) fn save_local_owner(store: &Store, owner: &str, before: &[V
 }
 
 fn undo_local_owner(store: &Store, owner: &str, before: &[Value]) -> Result<(), Error> {
+    // (Reads here wait the moment it takes rather than show, from the journal, the edit being
+    // taken back. One it can't take back stays to be finished, and reads show it made.)
+    let _turn = store::journal_turn();
     let folder = own_queues(store);
     let now = storage::read_owner(&folder.join(format!("{owner}.json")), owner)?
         .map(|fields| store::array(fields.get("items")).to_vec())
@@ -762,6 +826,12 @@ mod tests {
         all
     }
 
+    fn item_titles(items: &[store::Item]) -> Vec<(String, String)> {
+        let mut all: Vec<_> = items.iter().map(|item| (item.owner.clone(), item.title.clone())).collect();
+        all.sort();
+        all
+    }
+
     /// A local edit refused while its items can't be written is told it wasn't made, so it never is:
     /// the next writer doesn't replay it from the journal.
     #[cfg(unix)]
@@ -860,7 +930,9 @@ mod tests {
         let written: Vec<_> = after.iter().filter(|(file, stamp)| before.get(*file) != Some(*stamp)).collect();
         assert_eq!(written.len(), 1);
         assert!(fs::metadata(written[0].0).unwrap().len() < 5000);
-        assert!(store.copy_items().is_err());
+        // (Until it's finished, reads show what its journal makes of the copy.)
+        let shown = store.copy_items().unwrap();
+        assert_eq!((shown.len(), shown[0].title.as_str()), (1200, "New title"));
         fs::remove_dir(&state).unwrap();
         let restarted = Store::new(home.path());
         recover_transition(&restarted).unwrap();
@@ -869,6 +941,275 @@ mod tests {
         assert_eq!(copy_rows(&restarted).unwrap(), expected);
         assert_eq!(checked_mark(&restarted).unwrap(), Some(next));
         assert!(!transition_pending(&restarted).unwrap());
+    }
+
+    /// A computer's item files, as a large queue's are: about 3 KB each, spread over queues.
+    fn large_queue(count: usize) -> Vec<Row> {
+        (0..count).map(|i| Row {
+            owner: if i % 3 == 0 { "usr_you".into() } else { format!("ses_lead{}", i % 40) },
+            item: json!({"id":format!("wqi_{i:020}"),"title":format!("Item {i}"),"status":"todo",
+                "body":"Work details. ".repeat(200),"updated":{"at":1}}),
+        }).collect()
+    }
+
+    fn per_item_store(home: &Path) -> (Store, kuvo_store::locks::OwnedLock) {
+        let store = Store::new(home);
+        migration::migrate(&store.root).unwrap();
+        let lock = crate::queue::store::exclusive(&store.root.join(".lock"), std::time::Duration::from_secs(3)).unwrap();
+        assert!(migration::upgrade_storage_locked(&store.root).unwrap());
+        (store, lock)
+    }
+
+    /// How long a member's first copy of a large queue takes (#5567): run by hand with --ignored.
+    #[test]
+    #[ignore = "timing, run by hand"]
+    fn time_a_first_copy() {
+        for count in [344, 1200] {
+            let home = tempfile::tempdir().unwrap();
+            let (store, _lock) = per_item_store(home.path());
+            let mark = Mark { setup: "lab".into(), main: "main".into(), term: 2, seq: 1 };
+            let started = std::time::Instant::now();
+            replace_marked(&store, mark, large_queue(count)).unwrap();
+            eprintln!("first copy of {count} items: {:?}", started.elapsed());
+            assert_eq!(copy_rows(&store).unwrap().len(), count);
+            // A main's own queue moved over to a file per item (#5521), once.
+            let home = tempfile::tempdir().unwrap();
+            let store = Store::new(home.path());
+            replace_own(&store, large_queue(count)).unwrap();
+            migration::migrate(&store.root).unwrap();
+            let _lock = crate::queue::store::exclusive(&store.root.join(".lock"), std::time::Duration::from_secs(3)).unwrap();
+            let started = std::time::Instant::now();
+            assert!(migration::upgrade_storage_locked(&store.root).unwrap());
+            eprintln!("own queue of {count} items to item files: {:?}", started.elapsed());
+            assert_eq!(own_rows(&store).unwrap().len(), count);
+        }
+    }
+
+    /// The main's queue after a change of each kind: items edited, handed to another queue,
+    /// taken out, and new ones in a queue the copy hasn't had.
+    fn changed_queue(rows: &[Row]) -> (Vec<Row>, Vec<String>) {
+        let mut changed = Vec::new();
+        let mut gone = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            let mut row = row.clone();
+            match i % 40 {
+                1 => row.item["title"] = format!("Edited {i}").into(),
+                2 => row.owner = "grp_handed".into(),
+                3 => { gone.push(row.id().unwrap().to_owned()); continue }
+                _ => continue,
+            }
+            row.item["updated"] = json!({"at":2});
+            changed.push(row);
+        }
+        changed.extend((0..30).map(|i| Row {
+            owner: "ses_newqueue".into(),
+            item: json!({"id":format!("wqi_new{i:017}"),"title":format!("New {i}"),"status":"todo","updated":{"at":2}}),
+        }));
+        (changed, gone)
+    }
+
+    /// The rows a copy holds once `changed` and `gone` are applied to `rows`.
+    fn applied(rows: &[Row], changed: &[Row], gone: &[String]) -> Vec<Row> {
+        let mut all: BTreeMap<String, Row> = rows.iter().map(|row| (row.id().unwrap().to_owned(), row.clone())).collect();
+        for id in gone { all.remove(id); }
+        for row in changed { all.insert(row.id().unwrap().to_owned(), row.clone()); }
+        all.into_values().collect()
+    }
+
+    /// What a computer shows of `rows`: each ID once, with its queue and title.
+    fn shown(items: &[store::Item]) -> Vec<(String, String, String)> {
+        let mut all: Vec<_> = items.iter().map(|item| (item.id.clone(), item.owner.clone(), item.title.clone())).collect();
+        all.sort();
+        all
+    }
+
+    fn expected(rows: &[Row]) -> Vec<(String, String, String)> {
+        let mut all: Vec<_> = rows.iter()
+            .map(|row| (row.id().unwrap().to_owned(), row.owner.clone(), row.item["title"].as_str().unwrap().to_owned()))
+            .collect();
+        all.sort();
+        all
+    }
+
+    fn copy_mark(seq: u64) -> Mark {
+        Mark { setup: "lab".into(), main: "main".into(), term: 2, seq }
+    }
+
+    /// A member's Work Queue reads answer while its copy is written, its first and an ordinary
+    /// change alike (#5567): at each point of writing it, from this process (as the box's routes
+    /// and agents' tools read) and from another reader of the same files, each read shows the
+    /// whole new copy, never the old and new mixed, nor "still updating".
+    #[test]
+    fn reads_answer_with_the_whole_new_copy_at_every_point_of_writing_it() {
+        let home = tempfile::tempdir().unwrap();
+        let (store, _lock) = per_item_store(home.path());
+        let first = large_queue(600);
+        let (changed, gone) = changed_queue(&first);
+        let second = applied(&first, &changed, &gone);
+        let (reached, points) = std::sync::mpsc::channel::<String>();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Mutex::new(wait);
+        let files = std::sync::atomic::AtomicUsize::new(0);
+        storage::kill::at(&store.root, move |point| {
+            // (Every 50th file replaced, and every other point.)
+            if point == "replaced" && files.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 50 != 0 {
+                return;
+            }
+            reached.send(point.to_owned()).unwrap();
+            wait.lock().unwrap().recv().unwrap();
+        });
+        for (rows, mark, want) in [(first.clone(), copy_mark(1), &first), (changed, copy_mark(2), &second)] {
+            let (writer, gone) = (store.clone(), gone.clone());
+            let (done, finished) = std::sync::mpsc::channel();
+            let copying = std::thread::spawn(move || {
+                let result = if mark.seq == 1 { replace_marked(&writer, mark, rows) } else { apply_marked(&writer, mark, rows, &gone) };
+                done.send(()).unwrap();
+                result
+            });
+            let mut seen = BTreeSet::new();
+            loop {
+                match points.recv_timeout(std::time::Duration::from_millis(20)) {
+                    Ok(point) => {
+                        assert!(transition_pending(&store).unwrap());
+                        for reader in [&store, &Store::new(home.path())] {
+                            let items = reader.items().unwrap_or_else(|error| panic!("a read at {point}: {error}"));
+                            assert_eq!(shown(&items), expected(want), "a read at {point}");
+                        }
+                        seen.insert(point);
+                        go.send(()).unwrap();
+                    }
+                    // (Done, or stopped by a panic: `join` says which.)
+                    Err(_) if !matches!(finished.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) => break,
+                    Err(_) if copying.is_finished() => break,
+                    Err(_) => {}
+                }
+            }
+            copying.join().unwrap().unwrap();
+            assert_eq!(seen, BTreeSet::from(["journal", "headers", "replaced", "flushed", "patched", "marked"].map(String::from)));
+            assert!(!transition_pending(&store).unwrap());
+            assert_eq!(shown(&store.items().unwrap()), expected(want));
+        }
+    }
+
+    /// A member joining a setup whose main has no items takes an empty copy, and the next copy
+    /// (here, only an item taken out) finishes too: nothing is left pending to refuse writes.
+    #[test]
+    fn an_empty_first_copy_and_a_copy_of_only_removals_finish() {
+        let home = tempfile::tempdir().unwrap();
+        let (store, _lock) = per_item_store(home.path());
+        replace_marked(&store, copy_mark(1), Vec::new()).unwrap();
+        assert!(!transition_pending(&store).unwrap());
+        apply_marked(&store, copy_mark(2), Vec::new(), &["wqi_00000000000000000001".into()]).unwrap();
+        assert!(!transition_pending(&store).unwrap());
+        assert_eq!(checked_mark(&store).unwrap(), Some(copy_mark(2)));
+        assert!(store.items().unwrap().is_empty());
+    }
+
+    /// A process this test started, killed by its PID and waited for however the test ends.
+    struct Killed(std::process::Child);
+
+    impl Drop for Killed {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// The copy run in a process a test kills (`a_copy_killed_at_any_point_recovers_whole`).
+    #[test]
+    #[ignore = "subprocess the copy crash scenario kills"]
+    fn copy_child() {
+        let home = PathBuf::from(std::env::var_os("KUVO_TEST_QUEUE_HOME").unwrap());
+        let stop = std::env::var("KUVO_TEST_QUEUE_KILL").unwrap();
+        let (point, nth) = stop.split_once('#').unwrap();
+        let (point, nth) = (point.to_owned(), nth.parse::<usize>().unwrap());
+        let store = Store::new(&home);
+        let _lock = crate::queue::store::exclusive(&store.root.join(".lock"), std::time::Duration::from_secs(3)).unwrap();
+        recover_transition(&store).unwrap();
+        let count = std::sync::atomic::AtomicUsize::new(0);
+        storage::kill::at(&store.root, move |reached| {
+            if reached == point && count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 == nth {
+                use std::io::Write;
+                println!("\ncheckpoint");
+                std::io::stdout().flush().unwrap();
+                // (Paused till it's killed, or its test is gone and its input with it.)
+                let _ = std::io::Read::read(&mut std::io::stdin(), &mut [0]);
+                std::process::exit(1);
+            }
+        });
+        let first = large_queue(600);
+        if checked_mark(&store).unwrap().is_none() {
+            replace_marked(&store, copy_mark(1), first).unwrap();
+        } else {
+            let (changed, gone) = changed_queue(&first);
+            apply_marked(&store, copy_mark(2), changed, &gone).unwrap();
+        }
+        panic!("the copy finished before {stop}");
+    }
+
+    /// A copy killed at any point, first or ordinary, is the old copy or the new one after a
+    /// restart, never a mix that loses or repeats an item (#836, #5521, #5567): the killed
+    /// process's files are read as the new copy at once, and its journal finishes it whole.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_killed_at_any_point_recovers_whole() {
+        use std::io::BufRead;
+        let first = large_queue(600);
+        let (changed, gone) = changed_queue(&first);
+        let second = applied(&first, &changed, &gone);
+        // A first copy writes 41 queues' headers, then its 600 items in batches of 256; an ordinary
+        // one 2 new queues' headers, its 60 items put, then its 30 taken out. Each point is just
+        // after: the journal written, a header or item replaced, a batch flushed, all of them
+        // done, the copy's mark written.
+        let first_points = ["journal#1", "replaced#1", "flushed#1", "headers#1", "replaced#100", "flushed#2", "replaced#300", "patched#1", "marked#1"];
+        let ordinary_points = ["journal#1", "replaced#1", "headers#1", "replaced#30", "flushed#2", "replaced#70", "flushed#3", "patched#1", "marked#1"];
+        for (incremental, want, mark, points) in [(false, &first, copy_mark(1), first_points), (true, &second, copy_mark(2), ordinary_points)] {
+            for point in points {
+                let home = tempfile::tempdir().unwrap();
+                let (store, lock) = per_item_store(home.path());
+                if incremental {
+                    replace_marked(&store, copy_mark(1), first.clone()).unwrap();
+                }
+                drop(lock);
+                let mut child = Killed(std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "queue::copies::files::tests::copy_child", "--ignored", "--nocapture", "--test-threads=1"])
+                    .env("KUVO_TEST_QUEUE_HOME", home.path())
+                    .env("KUVO_TEST_QUEUE_KILL", point)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap());
+                let lines = std::io::BufReader::new(child.0.stdout.take().unwrap()).lines();
+                let (said, heard) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let paused = lines.map_while(Result::ok).any(|line| line == "checkpoint");
+                    let _ = said.send(paused);
+                });
+                let case = format!("{} copy killed at {point}", if incremental { "an ordinary" } else { "a first" });
+                let paused = heard.recv_timeout(std::time::Duration::from_secs(120)).unwrap_or(false);
+                assert!(paused, "{case}: the copy never got there");
+                // A read while it's paused there, then once it's killed.
+                assert_eq!(shown(&Store::new(home.path()).items().unwrap()), expected(want), "{case}: read during the copy");
+                drop(child);
+                let restarted = Store::new(home.path());
+                assert_eq!(shown(&restarted.items().unwrap()), expected(want), "{case}: read after the kill");
+                let _lock = crate::queue::store::exclusive(&restarted.root.join(".lock"), std::time::Duration::from_secs(3)).unwrap();
+                recover_transition(&restarted).unwrap();
+                assert!(!transition_pending(&restarted).unwrap(), "{case}");
+                let mut rows = copy_rows(&restarted).unwrap();
+                rows.sort_by(|a, b| a.id().cmp(&b.id()));
+                assert_eq!(rows, *want, "{case}: the copy after its replay");
+                assert_eq!(checked_mark(&restarted).unwrap(), Some(mark.clone()), "{case}");
+                let files = store::queue_files_checked(&copy_queues(&restarted)).unwrap();
+                // (A queue emptied keeps its header.)
+                let owners = first.iter().chain(want.iter()).map(|row| &row.owner).collect::<BTreeSet<_>>().len();
+                assert_eq!(files.len(), want.len() + owners, "{case}: one file per item and per queue, none left over");
+                let drafts = disk::list_checked(&copy_queues(&restarted)).unwrap().into_iter().filter(|name| disk::is_write_draft(name)).count();
+                assert_eq!(drafts, 0, "{case}: the killed copy's drafts are gone");
+                assert_eq!(shown(&restarted.items().unwrap()), expected(want), "{case}: read after the replay");
+            }
+        }
     }
 
     #[test]
@@ -918,7 +1259,8 @@ mod tests {
         assert_eq!(own_rows(&store).unwrap().len(), 1, "the former main still owes its rows");
         assert!(read_main(&store).is_some());
         assert!(transition_pending(&store).unwrap());
-        assert!(store.items().is_err(), "no partially rewritten authority is shown");
+        // (No partly rewritten queue is shown: until it's finished, what its journal makes of it.)
+        assert_eq!(item_titles(&store.items().unwrap()), [("usr_you".into(), "Confirmed".into())]);
         fs::remove_dir(&blocked).unwrap();
         let store = Store::new(home.path());
         recover_transition(&store).unwrap();
@@ -950,7 +1292,7 @@ mod tests {
         // but the new item hadn't. The transition must finish on replay.
         replace_at(&own_queues(&store), vec![another]).unwrap();
         disk::write_atomic(&own_queues(&store).join("ses_other.json"), br#"{"formatVersion":2,"owner":"ses_other"}"#).unwrap();
-        assert!(store.items().is_err());
+        assert_eq!(item_titles(&store.items().unwrap()), [("ses_other".into(), "After".into()), ("usr_you".into(), "Another".into())]);
         let store = Store::new(home.path());
         recover_transition(&store).unwrap();
         recover_transition(&store).unwrap();
@@ -994,7 +1336,7 @@ mod tests {
         fs::create_dir(&blocked).unwrap();
         let next = Mark { seq: 2, ..mark };
         assert!(apply_marked(&store, next.clone(), vec![moved.clone()], &[]).is_err());
-        assert!(store.items().is_err());
+        assert_eq!(item_titles(&store.items().unwrap()), [("ses_other".into(), "After".into())], "the item once, where it's moved");
         fs::remove_dir(&blocked).unwrap();
         let store = Store::new(home.path());
         recover_transition(&store).unwrap();

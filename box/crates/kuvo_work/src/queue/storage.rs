@@ -195,13 +195,25 @@ fn read_item(path: &Path, owner: &str) -> Result<Option<Value>, Error> {
 }
 
 pub(super) fn read_owner(path: &Path, owner: &str) -> Result<Option<Fields>, Error> {
+    read_owner_except(path, owner, &BTreeSet::new())
+}
+
+/// `read_owner` without reading the item files of `skip`: the ones a pending journal is
+/// rewriting, which may be half way there (gone, or after a power cut empty). The caller puts
+/// those rows in from the journal; rows of a legacy owner file it takes out itself.
+pub(super) fn read_owner_except(path: &Path, owner: &str, skip: &BTreeSet<String>) -> Result<Option<Fields>, Error> {
     // Item files without their owner's header belong to no queue (see owner_paths).
     let Some(mut record) = header(path, owner)? else {
         return Ok(None);
     };
     if record.version == 2 {
+        let folder = path.parent().unwrap();
+        let skipped: BTreeSet<PathBuf> = skip.iter().map(|id| item_path(folder, owner, id)).collect();
         let mut rows = Vec::new();
-        for file in item_files(path.parent().unwrap(), owner)? {
+        for file in item_files(folder, owner)? {
+            if skipped.contains(&file) {
+                continue;
+            }
             if let Some(row) = read_item(&file, owner)? {
                 rows.push(row);
             }
@@ -229,26 +241,34 @@ fn map_rows(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, Error> {
     Ok(keyed)
 }
 
-fn write_item(folder: &Path, owner: &str, item: &Value) -> Result<(), Error> {
+fn item_file(folder: &Path, owner: &str, item: &Value) -> Result<(PathBuf, Fields), Error> {
     let id = item["id"]
         .as_str()
         .filter(|_| store::valid_item(item))
         .ok_or_else(|| invalid(folder))?;
-    store::write(
-        &item_path(folder, owner, id),
-        QUEUE,
+    Ok((
+        item_path(folder, owner, id),
         Fields::from_iter([
             ("owner".into(), owner.into()),
             ("items".into(), json!([item])),
         ]),
-    )?;
+    ))
+}
+
+fn write_item(folder: &Path, owner: &str, item: &Value) -> Result<(), Error> {
+    let (path, fields) = item_file(folder, owner, item)?;
+    store::write(&path, QUEUE, fields)?;
     Ok(())
 }
 
-fn write_header(path: &Path, owner: &str, mut fields: Fields) -> Result<(), Error> {
+fn header_fields(owner: &str, mut fields: Fields) -> Fields {
     fields.insert("owner".into(), owner.into());
     fields.remove("items");
-    store::write(path, HEADER, fields)?;
+    fields
+}
+
+fn write_header(path: &Path, owner: &str, fields: Fields) -> Result<(), Error> {
+    store::write(path, HEADER, header_fields(owner, fields))?;
     Ok(())
 }
 
@@ -274,14 +294,20 @@ fn upgrade_owner(path: &Path, owner: &str, fields: Fields) -> Result<(), Error> 
     // Preserve that same visible winner rather than making the queue uneditable.
     let mut seen = BTreeSet::new();
     // Clean leftovers from a conversion interrupted before the header commit.
-    for file in item_files(folder, owner)? {
-        files::remove_file_synced(&file)?;
-    }
+    write_batch(folder, Vec::new(), &item_files(folder, owner)?)?;
+    // (Flushed by the batch, as a copy's are (#5567): until the header below is written, the
+    // legacy file is what's read, and an interrupted conversion starts again from it.)
+    let mut items = Vec::new();
     for row in rows {
         let id = row["id"].as_str().expect("validated legacy row");
         if seen.insert(id) {
-            write_item(folder, owner, row)?;
+            let (path, fields) = item_file(folder, owner, row)?;
+            items.push((path, QUEUE, fields));
         }
+    }
+    let mut items = items.into_iter().peekable();
+    while items.peek().is_some() {
+        write_batch(folder, items.by_ref().take(BATCH).collect(), &[])?;
     }
     write_header(path, owner, fields)
 }
@@ -344,8 +370,8 @@ pub(super) fn save_owner(
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct OwnerPatch {
-    put: Vec<Value>,
-    remove: Vec<String>,
+    pub(super) put: Vec<Value>,
+    pub(super) remove: Vec<String>,
 }
 
 impl OwnerPatch {
@@ -410,6 +436,115 @@ pub(super) fn apply_patch(folder: &Path, owner: &str, patch: &OwnerPatch) -> Res
     }
     // Keep an empty owner header as a format fence, except on authority retirement.
     Ok(())
+}
+
+/// How many item files are written before they're flushed together.
+const BATCH: usize = 256;
+
+/// The patches of a journaled transition (`copies::files`), each owner's as `apply_patch` makes
+/// it, but flushed by the batch (`write_atomic_batch`) rather than each file and its folder on
+/// their own: a first copy of 344 items took over 30 s that way (#5567). Until the journal is
+/// removed, a crash may leave any of them old or new: its replay writes them all again, and
+/// reads take those rows from the journal (`read_owner_except`). New owners' headers are
+/// in place before any item, as an item without its header belongs to no queue.
+pub(super) fn apply_patches(folder: &Path, patches: &BTreeMap<String, OwnerPatch>) -> Result<(), Error> {
+    for (owner, patch) in patches {
+        if !store::owner_id(owner) {
+            return Err(invalid(folder));
+        }
+        patch.validate()?;
+    }
+    let mut headers = Vec::new();
+    let mut owners = Vec::new();
+    for (owner, patch) in patches {
+        let path = owner_path(folder, owner);
+        match header(&path, owner)? {
+            Some(record) if record.version < 2 => upgrade_owner(&path, owner, record.fields)?,
+            None if patch.put.is_empty() => continue,
+            None => {
+                set_aside_items(folder, owner)?;
+                headers.push((path, HEADER, header_fields(owner, Fields::new())));
+            }
+            _ => {}
+        }
+        owners.push((owner, patch));
+    }
+    // (Nothing to write, as in an empty first copy: its folder may not even be there.)
+    if owners.is_empty() {
+        return Ok(());
+    }
+    // (Drafts an interrupted batch left: only a writer holding the queue's lock makes them.)
+    files::sweep_drafts(folder, std::time::Duration::ZERO)?;
+    write_batch(folder, headers, &[])?;
+    kill::reached(folder, "headers");
+    let mut items = Vec::new();
+    for (owner, patch) in &owners {
+        for row in &patch.put {
+            let (path, fields) = item_file(folder, owner, row)?;
+            items.push((path, QUEUE, fields));
+        }
+    }
+    let gone: Vec<_> = owners
+        .iter()
+        .flat_map(|(owner, patch)| patch.remove.iter().map(|id| item_path(folder, owner, id)))
+        .collect();
+    let mut items = items.into_iter().peekable();
+    while items.peek().is_some() {
+        write_batch(folder, items.by_ref().take(BATCH).collect(), &[])?;
+    }
+    for batch in gone.chunks(BATCH) {
+        write_batch(folder, Vec::new(), batch)?;
+    }
+    // (The folder's own entry, once: it may have been made for these.)
+    files::sync_folder_through(folder, folder.parent().expect("queue folder parent"))?;
+    Ok(())
+}
+
+fn write_batch(folder: &Path, writes: Vec<(PathBuf, ObjectFormat, Fields)>, gone: &[PathBuf]) -> Result<(), Error> {
+    if writes.is_empty() && gone.is_empty() {
+        return Ok(());
+    }
+    let writes = writes
+        .into_iter()
+        .map(|(path, format, fields)| Ok((path, serde_json::to_vec(&format.encode(fields)).map_err(io::Error::other)?)))
+        .collect::<Result<Vec<_>, Error>>()?;
+    // (Counted before, so a read meanwhile is read again; told after, once it's there to read.)
+    store::writing();
+    files::write_atomic_batch(folder, &writes, gone, |_| kill::reached(folder, "replaced"))?;
+    store::wrote();
+    kill::reached(folder, "flushed");
+    Ok(())
+}
+
+/// Where a test stops a transition as a crash would: a process paused at one of these is killed
+/// (`copies::files` tests). Each is named for what has just happened.
+pub(super) mod kill {
+    use std::path::Path;
+    #[cfg(test)]
+    type Hook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+    #[cfg(test)]
+    static HOOKS: std::sync::Mutex<Vec<(std::path::PathBuf, Hook)>> = std::sync::Mutex::new(Vec::new());
+
+    /// Calls `hook` at each point a transition under `root` reaches, in any thread.
+    #[cfg(test)]
+    pub fn at(root: &Path, hook: impl Fn(&str) + Send + Sync + 'static) {
+        HOOKS.lock().unwrap().push((root.to_owned(), std::sync::Arc::new(hook)));
+    }
+
+    #[cfg(test)]
+    pub fn reached(path: &Path, point: &str) {
+        let hooks: Vec<Hook> = HOOKS.lock().unwrap().iter()
+            .filter(|(root, _)| path.starts_with(root))
+            .map(|(_, hook)| hook.clone())
+            .collect();
+        for hook in hooks {
+            hook(point);
+        }
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    pub fn reached(_: &Path, _: &str) {}
 }
 
 pub(super) fn remove_owner(path: &Path, owner: &str) -> Result<(), Error> {
