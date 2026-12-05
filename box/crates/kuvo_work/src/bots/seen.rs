@@ -9,9 +9,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use super::{Bots, here::BotHere};
-
-const GONE: &str = "That bot isn’t there any more.";
+use super::{BOT_GONE, Bots, here::BotHere};
 
 impl Bots {
     /// `id` seen at `at` (ms; a time before the one kept leaves that), kept.
@@ -38,7 +36,7 @@ impl Bots {
     /// `POST kuvo/bots/<id>/seen`.
     pub(super) async fn seen_now(&self, id: &str) -> Result<(), (u16, String)> {
         let Some(bot) = BotHere::read(&self.inner.bots, id) else {
-            return Err((404, GONE.into()));
+            return Err((404, BOT_GONE.into()));
         };
         let bots = self.clone();
         let noted = {

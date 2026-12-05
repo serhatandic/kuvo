@@ -3,6 +3,10 @@
 // is still writing; its thinking and tool calls as they go; a summary it makes by itself. On scripted
 // stand-ins of every agent: Codex, Claude Code, Grok, Antigravity and Cursor (OpenCode's case is in
 // agents-opencode.test.mjs, on its stand-in model).
+// A command's output shows as it's printed for those that say it while it runs: Codex, Grok,
+// Antigravity and Cursor. Claude Code says a command's output only once it's done (its
+// `tool_progress` carries only the time gone by). OpenCode's isn't covered here: its stand-in
+// model runs no command.
 import assert from "node:assert/strict";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -27,13 +31,36 @@ async function promptAndWatch(fixture, id, text, gate) {
   }
 }
 
+const [printed, later] = ["1 passed\n", "2 passed\n"];
+/**
+ * Prompts `text` on `fixture`'s conversation `id`, whose agent runs a command that prints `printed`
+ * and is held at `gate` before it prints `later`: what it printed shows on the feed while it's
+ * still running, and all of it as it's done.
+ */
+async function promptAndRun(fixture, id, text, gate) {
+  const feed = await feedOf(fixture.listener, id);
+  try {
+    await fixture.prompt(id, text);
+    const called = await feed.next((event) => event.type === "session.tool.called", "its command called");
+    const call = called.data.id;
+    const shown = await feed.next((event) => event.type === "session.tool.progress" && event.data.id === call && event.data.metadata?.output, "its output, while it runs");
+    assert.equal(shown.data.metadata.output, printed);
+    fixture.go(gate);
+    const done = await feed.next((event) => event.type === "session.tool.success" && event.data.id === call, "its command done");
+    assert.deepEqual(done.data.content, [{ type: "text", text: printed + later }]);
+    await fixture.idles(id);
+  } finally {
+    feed.close();
+  }
+}
+
 describe("Codex's reply on the feed", { skip }, () => {
   let codex;
   const item = (method, value) => [method, { item: value }];
   before(async () => {
     if (skip) return;
     codex = await scriptedCodex();
-    for (const id of ["ses_stream_words", "ses_stream_tools"]) codex.seed(id);
+    for (const id of ["ses_stream_words", "ses_stream_tools", "ses_stream_output"]) codex.seed(id);
     await codex.start();
   });
   after(async () => codex?.close());
@@ -90,6 +117,18 @@ describe("Codex's reply on the feed", { skip }, () => {
     } finally {
       feed.close();
     }
+  });
+
+  test("a command's output shows as it's printed", { timeout: 60000 }, async () => {
+    codex.script("run slowly", [
+      item("item/started", { type: "commandExecution", id: "c2", command: "npm test", cwd: "/w", status: "inProgress" }),
+      ["item/commandExecution/outputDelta", { itemId: "c2", delta: printed }],
+      { until: "codex-printed" },
+      ["item/commandExecution/outputDelta", { itemId: "c2", delta: later }],
+      item("item/completed", { type: "commandExecution", id: "c2", command: "npm test", status: "completed", exitCode: 0, aggregatedOutput: printed + later }),
+      item("item/completed", { type: "agentMessage", id: "m2", text: "They pass." }),
+    ]);
+    await promptAndRun(codex, "ses_stream_output", "run slowly", "codex-printed");
   });
 });
 
@@ -148,7 +187,7 @@ describe("Grok's and Antigravity's replies on the feed", { skip }, () => {
   before(async () => {
     if (skip) return;
     acp = await scriptedAcp({ names: ["grok", "agy"] });
-    for (const [id, provider] of [["ses_stream_grok", providers.grok], ["ses_stream_agy", providers.agy]]) {
+    for (const [id, provider] of [["ses_stream_grok", providers.grok], ["ses_stream_agy", providers.agy], ["ses_output_grok", providers.grok], ["ses_output_agy", providers.agy]]) {
       const directory = path.join(acp.home, "projects", id);
       write(path.join(directory, ".keep"), "");
       acp.seed(id, provider, { directory });
@@ -163,17 +202,35 @@ describe("Grok's and Antigravity's replies on the feed", { skip }, () => {
       await promptAndWatch(acp, id, `write slowly ${id}`, `${id}-rest`);
     });
   }
+
+  for (const [name, id] of [["Grok", "ses_output_grok"], ["Antigravity", "ses_output_agy"]]) {
+    test(`a command ${name} runs shows its output as it's printed`, { timeout: 60000 }, async () => {
+      const run = { toolCallId: "run1", title: "npm test", kind: "execute", rawInput: { command: "npm test" } };
+      const output = (status, text) => ({ update: { sessionUpdate: "tool_call_update", toolCallId: "run1", status, content: [{ type: "content", content: { type: "text", text } }] } });
+      acp.script(`run slowly ${id}`, [
+        { update: { sessionUpdate: "tool_call", ...run, status: "in_progress" } },
+        output("in_progress", printed),
+        { until: `${id}-printed` },
+        output("completed", printed + later),
+        words("They pass."),
+      ]);
+      await promptAndRun(acp, id, `run slowly ${id}`, `${id}-printed`);
+    });
+  }
 });
 
 describe("Cursor's reply on the feed", { skip }, () => {
   let cursor;
   const id = "ses_stream_cursor";
+  const running = "ses_output_cursor";
   before(async () => {
     if (skip) return;
     cursor = await scriptedCursor({ signedIn: true });
-    const directory = path.join(cursor.home, "projects", id);
-    write(path.join(directory, ".keep"), "");
-    cursor.seed(id, { directory });
+    for (const each of [id, running]) {
+      const directory = path.join(cursor.home, "projects", each);
+      write(path.join(directory, ".keep"), "");
+      cursor.seed(each, { directory });
+    }
     await cursor.start();
   });
   after(async () => cursor?.close());
@@ -184,6 +241,23 @@ describe("Cursor's reply on the feed", { skip }, () => {
       result: { status: "finished" },
     });
     await promptAndWatch(cursor, id, "write slowly", "cursor-rest");
+  });
+
+  test("a command's output shows as it's printed", { timeout: 60000 }, async () => {
+    const shell = { type: "shell", args: { command: "npm test" } };
+    const printing = (content) => ({ type: "shell-tool-call-delta", callId: "s1", modelCallId: "m1", stream: "stdout", content });
+    cursor.script("run slowly", {
+      steps: [
+        { type: "tool-call-started", callId: "s1", toolCall: shell },
+        printing(printed),
+        { until: "cursor-printed" },
+        printing(later),
+        { type: "tool-call-completed", callId: "s1", toolCall: { ...shell, result: { status: "success", value: { exitCode: 0, stdout: printed + later, stderr: "" } } } },
+        { type: "text-delta", text: "They pass." },
+      ],
+      result: { status: "finished" },
+    });
+    await promptAndRun(cursor, running, "run slowly", "cursor-printed");
   });
 });
 
@@ -207,7 +281,6 @@ test("a conversation on another of your computers streams its words to the app o
   owner.agents.seed(session, { directory: owner.home });
   const words = (text) => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
   owner.agents.script("write slowly from there", [words(first), { until: "elsewhere-rest" }, words(rest)]);
-  for (let n = 1; n <= 6; n++) owner.agents.script(`warm up ${n}`, [words("Ready.")]);
   const target = owner.connect(await owner.start().ready());
   const key = (await target("GET", "kuvo/setup")).json.you.key;
   const app = { "x-kuvo-from": "app" };
@@ -216,18 +289,10 @@ test("a conversation on another of your computers streams its words to the app o
     return scope.json?.currentOwner === key && scope.json.canSubmit;
   }, "Listing never learned where the conversation lives.", 30000, 50);
 
-  const feed = await feedOf(listingRecord, session, `kuvo/peer-session/${key}/${session}/events`, { connected: false });
+  // Followed once Owner says its feed is: nothing of the turn is missed from then on.
+  const feed = await feedOf(listingRecord, session, `kuvo/peer-session/${key}/${session}/events`);
   const send = (id, text) => primary("POST", `kuvo/sessions/${session}/delivery?computer=${key}`, { id, text, message: {} }, app);
   try {
-    // Followed once a turn's end shows (its follow across the relay takes a moment to open).
-    for (let n = 1; ; n++) {
-      assert.equal((await send(`msg_warmUp${n}`, `warm up ${n}`)).status, 202);
-      const ended = await feed.next((event) => event.type === "session.execution.succeeded", `warm-up ${n}`, 8000).catch((error) => {
-        if (n === 6) throw error;
-      });
-      if (ended) break;
-    }
-    feed.seen.length = 0;
     const sent = await send("msg_streamElsewhere", "write slowly from there");
     assert.equal(sent.status, 202, sent.text);
     await wordsGrow(feed, () => owner.agents.go("elsewhere-rest"));

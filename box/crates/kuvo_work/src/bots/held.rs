@@ -34,7 +34,7 @@ use serde_json::{Map, Value, json};
 use sha2::Sha256;
 
 use super::{
-    Bots,
+    BOT_GONE, Bots,
     edit::AsOf,
     here::{BotHere, plain_name_of},
     job::{given_job, given_job_fields},
@@ -76,7 +76,6 @@ const MOST_TAKEN: usize = 1_000;
 const MOST_CHANGE: usize = 32_000;
 /// How many times a computer may say a bot isn't there before a change held for it is refused.
 const NOT_THERE_TRIES: u32 = 3;
-const GONE: &str = "That bot isn’t there any more.";
 
 type Answer = Result<(u16, Value), (u16, String)>;
 
@@ -537,7 +536,7 @@ impl Bots {
     ) -> Answer {
         let no = |status: u16, message: &str| Err((status, message.to_owned()));
         if !is_bot(bot) {
-            return no(404, GONE);
+            return no(404, BOT_GONE);
         }
         let Some(link) = self.link() else {
             return no(503, "The computer's secret isn't available");
@@ -549,7 +548,7 @@ impl Bots {
             _ => String::new(),
         };
         if keeper.is_none() && named.is_empty() {
-            return no(404, GONE);
+            return no(404, BOT_GONE);
         }
         let paired = caller.pairing().is_some();
         let Some(submitter) = submitter_of(caller).filter(|_| !paired || link.setup.is_some())
@@ -1531,7 +1530,7 @@ impl Bots {
 
 /// What a bot moved away answers: not here.
 fn moved() -> Answer {
-    Err((404, GONE.into()))
+    Err((404, BOT_GONE.into()))
 }
 
 /// The bot a held edit or a refusal is for, as its computer says it now, else as known then.

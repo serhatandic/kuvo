@@ -44,6 +44,10 @@ pub const FEATURES: &[&str] = &["bots.import", "bots.elsewhere", "bots.held", "b
 /// What's said while a bot runs with the coding agents, whose bridge isn't in this box yet.
 pub const AGENTS_DOWN: &str = "The coding agents are restarting. This takes a few seconds.";
 
+/// What a bot's routes answer (404) for a bot that isn't on this computer: one deleted, moved away,
+/// or never here. Every such answer says this; clients show it as it's said.
+pub const BOT_GONE: &str = "That bot isn’t there any more.";
+
 /// This computer's bots.
 #[derive(Clone)]
 pub struct Bots {

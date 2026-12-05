@@ -311,7 +311,7 @@ impl Bots {
     /// `POST kuvo/bots/<id>/arrived`: a bot just brought here from another computer, made this
     /// box's: its folder, its rules here, and what it's told here.
     pub(super) async fn settle(&self, id: &str) -> Result<Value, (u16, String)> {
-        let gone = || (404, "That bot isn’t there any more.".to_owned());
+        let gone = || (404, super::BOT_GONE.to_owned());
         let here = BotHere::read(&self.inner.bots, id).ok_or_else(gone)?;
         let _one = self.one_at_a_time(&here.session).await;
         let here = BotHere::read(&self.inner.bots, id).filter(|current| current.session == here.session).ok_or_else(gone)?;

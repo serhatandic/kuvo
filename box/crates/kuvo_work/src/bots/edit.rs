@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{
-    AGENTS_DOWN, Bots,
+    AGENTS_DOWN, BOT_GONE, Bots,
     here::{BotHere, MOVING, change_description, plain_name_of},
     job::{given_job, given_job_fields, job_checked, set_job, settle_job, stamp},
     kit::NO_KIT,
@@ -33,7 +33,6 @@ const EDITED_FIELDS: &[&str] = &[
 ];
 /// How long a field's time is kept.
 const EDITED_KEPT: i64 = 30 * 86_400_000;
-const GONE: &str = "That bot isn’t there any more.";
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -256,7 +255,7 @@ impl Bots {
         as_of: Option<AsOf<'_>>,
     ) -> Answer {
         let Some(session) = BotHere::read(&self.inner.bots, id).map(|here| here.session) else {
-            return no(404, GONE);
+            return no(404, BOT_GONE);
         };
         // (One at a time with what else tells it or writes in its folder: a retell as the engine starts.)
         let _one = self.one_at_a_time(&session).await;
@@ -273,7 +272,7 @@ impl Bots {
         let _ownership = kuvo_store::locks::OwnedLock::acquire(&claim, std::time::Duration::from_secs(10))
             .map_err(|error| (503, error.to_string()))?;
         let Some(mut here) = BotHere::read(&self.inner.bots, id) else {
-            return no(404, GONE);
+            return no(404, BOT_GONE);
         };
         if here.moving() || self.delete_intent(id).map_err(|error| (503, error.to_string()))?.is_some() {
             return no(409, MOVING);
@@ -290,7 +289,7 @@ impl Bots {
         }
         if here.described.contains_key("offlineJob") || ["job", "jobLine", "jobDetails"].iter().any(|field| given.contains_key(*field)) {
             super::job::reconcile_job(&here).map_err(|error| (503, error.to_string()))?;
-            here = BotHere::read(&self.inner.bots, id).ok_or_else(|| (404, GONE.to_owned()))?;
+            here = BotHere::read(&self.inner.bots, id).ok_or_else(|| (404, BOT_GONE.to_owned()))?;
             project_edited(&here).map_err(|error| (503, error.to_string()))?;
         }
         let described = here.described.clone();
@@ -543,7 +542,7 @@ impl Bots {
             if retold {
                 if new_job {
                     super::job::project_saved_job(&here.folder).map_err(|error| (503, error.to_string()))?;
-                    here = BotHere::read(&self.inner.bots, id).ok_or_else(|| (404, GONE.to_owned()))?;
+                    here = BotHere::read(&self.inner.bots, id).ok_or_else(|| (404, BOT_GONE.to_owned()))?;
                 }
                 let text = self.told_now(&kit, &here, &here.described).map_err(|error| (503, error.to_string()))?;
                 let already = reach::told_there(&engine, &here.session).await
@@ -644,7 +643,7 @@ impl Bots {
         let saved = self.delete_intent(id).map_err(|error| (503, error.to_string()))?;
         let session = saved.as_ref().map(|intent| intent.session.clone())
             .or_else(|| BotHere::read_any(&self.inner.bots, id).map(|here| here.session))
-            .ok_or_else(|| (404, GONE.to_owned()))?;
+            .ok_or_else(|| (404, BOT_GONE.to_owned()))?;
         let _one = self.one_at_a_time(if session.is_empty() { id } else { &session }).await;
         // The mover uses the same lock to publish its paused marker. Either
         // the move owns the bot, or deletion does, never both.
@@ -658,7 +657,7 @@ impl Bots {
             }
             Some(intent) => intent,
             None => {
-                let here = BotHere::read_any(&self.inner.bots, id).ok_or_else(|| (404, GONE.to_owned()))?;
+                let here = BotHere::read_any(&self.inner.bots, id).ok_or_else(|| (404, BOT_GONE.to_owned()))?;
                 if here.moving() { return no(409, MOVING); }
                 if here.session != session { return no(409, "The bot changed meanwhile."); }
                 let when = jiff::Zoned::now().strftime("%Y%m%d-%H%M%S").to_string();
