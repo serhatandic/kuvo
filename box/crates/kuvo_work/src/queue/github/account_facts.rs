@@ -54,8 +54,33 @@ pub fn describe(listed: &[Value], agents: bool, ended: &Map<String, Value>, comp
         let mut indexed: Vec<(usize, (Value, Value))> = described.into_iter().enumerate().collect();
         indexed.sort_by_key(|(at, _)| order[*at].unwrap_or(*at));
         described = indexed.into_iter().map(|(_, each)| each).collect();
+        quiet_unused_own(&mut described);
     }
     described
+}
+
+/// A coding agent's own sign-in on this computer (its default folder, always listed, never in the
+/// added accounts' index) with no one signed in, while an account added beside it is (#5578):
+/// it's no other account. It stays the agent's own row, quieter: Sign In (a conversation on its
+/// models is sent here to sign in), its update, and Remove in its menu; Add Another Account goes
+/// to the signed-in account's menu. Every agent alike.
+fn quiet_unused_own(described: &mut [(Value, Value)]) {
+    let signed_in_added = |facts: &Value, service: &Value| facts["service"] == *service && facts["added"] == true && facts["state"] == "signedIn";
+    for own in 0..described.len() {
+        let (account, facts) = &described[own];
+        let service = facts["service"].clone();
+        if service.is_null() || facts["added"] == true || facts["state"] != "signedOut" || account["metadata"]["removed"] == true {
+            continue;
+        }
+        let Some(signed_in) = described.iter().position(|(_, each)| signed_in_added(each, &service)) else { continue };
+        let Some(actions) = described[own].1["actions"].as_array_mut() else { continue };
+        let another = actions.iter().position(|action| action["id"] == "addAnother").map(|at| actions.remove(at));
+        if let Some(another) = another
+            && let Some(actions) = described[signed_in].1["actions"].as_array_mut()
+        {
+            actions.insert(0, another);
+        }
+    }
 }
 
 /// The coding agent whose accounts are OpenCode's providers, by its service.
@@ -681,6 +706,39 @@ mod tests {
         let (rows, _) = rows(vec![row("grok-cli", REMOVED_SECTION), row("claude-code", "codingAgents"), row("codex-cli", "codingAgents")], Some(Vec::new()));
         let order: Vec<&str> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
         assert_eq!(order, ["claude-code", "codex-cli", "grok-cli"]);
+    }
+
+    /// Signed out of Claude Code's own sign-in while an added Claude account stays signed in
+    /// (#5578, hetzner): the agent's own row, always listed, is no full row of three buttons: its
+    /// Sign In (where a conversation on its models is sent), its update and Remove; Add Another
+    /// Account is on the signed-in account's. An agent with no other account signed in is as it
+    /// was.
+    #[test]
+    fn an_agents_own_sign_in_signed_out_beside_a_signed_in_account_is_a_quiet_row() {
+        let methods = json!([{"type": "oauth", "id": "browser", "label": "Sign in"}]);
+        let own = |id: &str, name: &str, agent: &str, signed_in: bool| json!({
+            "id": id, "name": name, "methods": methods,
+            "connections": if signed_in { json!([{"type": "agent", "label": "sam@example.com", "method": "oauth", "status": {"status": "connected", "message": "Signed in as sam@example.com"}}]) } else { json!([]) },
+            "metadata": {"source": "agent", "agent": agent, "accountID": "default", "addedAccounts": true, "installed": true, "signsOut": true, "removable": true,
+                "version": "2.1.336", "latestVersion": "2.1.337", "outdated": true, "updates": true},
+        });
+        let added = json!({
+            "id": "claude-code@5e9389de", "name": "Claude Code", "methods": methods,
+            "connections": [{"type": "agent", "label": "sam@example.com", "method": "oauth", "status": {"status": "connected", "message": "Signed in as sam@example.com"}}],
+            "metadata": {"source": "agent", "agent": "claude", "accountID": "5e9389de", "addedAccounts": true, "installed": true, "signsOut": true, "version": "2.1.336"},
+        });
+        let listed = [own("claude-code", "Claude Code", "claude", false), own("codex-cli", "Codex", "codex", false), added];
+        let described = describe(&listed, true, &Default::default(), "hetzner", &BTreeSet::new());
+        let actions = |id: &str| -> Vec<String> {
+            let (_, facts) = described.iter().find(|(account, _)| account["id"] == id).unwrap();
+            facts["actions"].as_array().unwrap().iter().map(|action| action["id"].as_str().unwrap().to_owned()).collect()
+        };
+        assert_eq!(actions("claude-code"), ["signIn", "update", "remove"], "its own row: no Add Another Account");
+        assert_eq!(actions("claude-code@5e9389de"), ["addAnother", "signInAgain", "rename", "remove"]);
+        let (_, another) = described.iter().find(|(account, _)| account["id"] == "claude-code@5e9389de").unwrap();
+        assert_eq!(another["actions"][0], json!({"id": "addAnother", "label": "Add Another Account", "here": true, "sheetTitle": "Sign In to Claude Code"}));
+        // (Codex has no other account: its own row signs in as before.)
+        assert_eq!(actions("codex-cli"), ["signIn", "addAnother", "update", "remove"]);
     }
 
     fn rows_of(agents: &[Value], engine: &[Value], catalog: &dyn Fn(&[Value], bool) -> Vec<Value>) -> (Vec<Value>, Vec<Value>) {
