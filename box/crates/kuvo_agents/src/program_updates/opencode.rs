@@ -312,11 +312,13 @@ async fn install_windows(home: &Path) -> InstallResult {
             installed: true,
             version: installed_version(&executable).await,
             message: None,
+            ran_installer: false,
         },
         Err(error) => InstallResult {
             installed: false,
             version: None,
             message: Some(error.to_string()),
+            ran_installer: false,
         },
     }
 }

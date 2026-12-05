@@ -25,6 +25,7 @@ use crate::{
         notices::{ProgramNow, Served, UpdateNotices, agents_update_themselves},
         store,
     },
+    removed::ProgramPlan,
     resident::ResidentAgents,
     roster::Entry,
 };
@@ -233,6 +234,8 @@ fn accounts_of(agents: &ResidentAgents) -> Vec<Arc<dyn Program>> {
         .roster()
         .all()
         .iter()
+        // (One removed here isn't updated, nor said to need it.)
+        .filter(|entry| !agents.removed().has(entry.account.kind))
         .map(|entry| Arc::new(entry.clone()) as Arc<dyn Program>)
         .collect()
 }
@@ -312,7 +315,7 @@ impl AccountRows {
                 first = false;
                 let mut programs: Vec<Entry> = Vec::new();
                 for entry in rows.0.agents.roster().all() {
-                    if !programs
+                    if !rows.0.agents.removed().has(entry.account.kind) && !programs
                         .iter()
                         .any(|each| each.account.kind == entry.account.kind)
                     {
@@ -555,6 +558,7 @@ impl AccountRows {
                     "install":facts.install,
                     "signInEnded":status.as_ref().is_some_and(|status|status.ended),
                     "unchecked":status.is_none(),
+                    "removed":self.0.agents.removed().has(kind).then_some(true),
                 }))
             }));
         }
@@ -569,8 +573,11 @@ impl AccountRows {
     }
 
     async fn row(&self, entry: &Entry, fresh: bool) -> Value {
-        let (account, maintained) =
-            tokio::join!(entry.status(fresh), self.maintained_soon(entry, fresh));
+        // (One removed here isn't read for its version or update.)
+        let removed = self.0.agents.removed().has(entry.account.kind);
+        let (account, maintained) = tokio::join!(entry.status(fresh), async {
+            if removed { None } else { self.maintained_soon(entry, fresh).await }
+        });
         let mut account = Account::from(account);
         let kind = entry.account.kind;
         let provider = entry.account.provider().to_string();
@@ -621,6 +628,13 @@ impl AccountRows {
         } else {
             Vec::new()
         };
+        // Removed here: off Accounts until it's added back. Its own row says what Remove would do
+        // with its program (the one Kuvo Code installed goes; any other stays).
+        let found = own.then(|| match self.0.agents.removed().plan(kind, entry.agent.program().map(|found| found.executable).as_deref()) {
+            ProgramPlan::None => json!(null),
+            ProgramPlan::Removes(path) => json!({ "path": crate::removed::shown(&path), "installedByKuvo": true }),
+            ProgramPlan::Stays(path) => json!({ "path": crate::removed::shown(&path) }),
+        });
         let mut row = json!({
             "id": provider,
             "name": kind.display_name(),
@@ -650,6 +664,9 @@ impl AccountRows {
                 "updateAll": updates && command && outdated && !self.0.updates.is_updating(program),
                 "remoteSignIn": facts.remote_sign_in,
                 "modelsComplete": lists_every_model,
+                "removable": own.then_some(true),
+                "removed": removed.then_some(true),
+                "program": found,
             },
             "methods": facts.methods,
             "connections": connections,
@@ -719,10 +736,22 @@ impl AccountRows {
             message: format!("No agent {provider}."),
         })?;
         let kind = entry.account.kind;
+        // Added back where it was removed ("Add a Coding Agent"): installed again where it isn't.
+        let removed = self.0.agents.removed().has(kind);
+        let add_back = || {
+            self.0.agents.add_back(kind).map_err(|error| Refused {
+                status: 503,
+                message: format!("{} couldn’t be added back: {error}", kind.display_name()),
+            })
+        };
         let Some(command) = facts(kind, true)
             .install
             .filter(|_| facts(kind, true).program)
         else {
+            if removed {
+                add_back()?;
+                return Ok(InstallResult { installed: true, ..InstallResult::default() });
+            }
             return Err(Refused {
                 status: 400,
                 message: format!("Install {} the way its maker says.", kind.display_name()),
@@ -737,6 +766,16 @@ impl AccountRows {
             }).await
         };
         if result.installed {
+            // Where its maker's installer put it, so Remove takes away only what Kuvo Code installed.
+            if result.ran_installer
+                && let Some(found) = entry.agent.program()
+                && let Err(error) = self.0.agents.removed().record_install(kind, &found.executable)
+            {
+                eprintln!("Kuvo could not note where it installed {}: {error}", kind.display_name());
+            }
+            if removed {
+                add_back()?;
+            }
             // How an update went before is no longer news.
             self.0.updates.forget(kind.name(), None);
             for each in self

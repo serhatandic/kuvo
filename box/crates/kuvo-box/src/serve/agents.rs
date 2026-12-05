@@ -259,8 +259,11 @@ impl AgentModelSource for Models {
             // where it never ran, with the one it picks itself.)
             let rows = roster.catalog(refresh).await.into_iter();
             let mut plans = self.plans();
+            let removed = self.agents.removed().clone();
             let listed = |row: &kuvo_agents::catalog::CatalogEntry| {
                 row.account.kind.in_accounts()
+                    // (OpenCode removed here: said, for its providers' models too.)
+                    || removed.has(row.account.kind)
                     || row
                         .models
                         .as_ref()
@@ -293,6 +296,7 @@ impl AgentModelSource for Models {
                     installed: status.is_some_and(|status| status.installed),
                     signed_in: status.is_some_and(|status| status.signed_in),
                     complete: row.models.as_ref().is_some_and(|models| models.complete),
+                    removed: self.agents.removed().has(row.account.kind),
                 });
                 let Some(models) = row.models else { continue };
                 if let Some(generation) = models.generation {

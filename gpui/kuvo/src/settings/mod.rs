@@ -1071,7 +1071,8 @@ impl SettingsView {
         self.items.iter().flat_map(Item::rows).map(|row| row.key.clone()).collect()
     }
 
-    /// Every word on the page open: its rows' titles, lines and whys, and its notes.
+    /// Every word on the page open: its groups' headings, its rows' titles, lines and whys, and its
+    /// notes.
     pub fn page_words(&self) -> String {
         let mut words = String::new();
         for item in &self.items {
@@ -1081,8 +1082,10 @@ impl SettingsView {
                     words.extend([notice.as_str(), "\n"]);
                 }
             }
-            if let Item::Note { words: note, .. } = item {
-                words.extend([note.as_str(), "\n"]);
+            match item {
+                Item::Note { words: note, .. } => words.extend([note.as_str(), "\n"]),
+                Item::Group { label, .. } => words.extend([label.as_str(), "\n"]),
+                _ => {}
             }
         }
         words

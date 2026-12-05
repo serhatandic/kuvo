@@ -938,6 +938,14 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bell5534-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5534_states) },
     Screen { slug: "chip5533-unavailable", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_unavailable) },
     Screen { slug: "chip5533-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_picker) },
+    // #993: a coding agent removed from its computer: Remove in each agent's ⋯ menu, its sheet in
+    // the box's words, the agent under Add a Coding Agent, and a conversation on it offering Add Back.
+    Screen { slug: "remove993-menu", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
+    Screen { slug: "remove993-sheet", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove993_sheet) },
+    Screen { slug: "remove993-sheet-kept", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove993_sheet_kept) },
+    Screen { slug: "remove993-removed", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove993_removed) },
+    Screen { slug: "remove993-composer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_unavailable) },
+    Screen { slug: "remove993-composer-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_picker) },
     Screen { slug: "wake5532-replies", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(wake5532_replies) },
     Screen { slug: "queue5261-note-hover", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item_activity) },
     Screen { slug: "queue5261-note-editing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue5261_note_editing) },
@@ -2292,6 +2300,30 @@ fn chip5533_picker(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
     if let Some((_, view)) = workspace.bot_chat() {
         view.read(cx).composer().clone().update(cx, |composer, cx| composer.open_model_picker(window, cx));
     }
+}
+
+/// Remove's sheet for an agent (#993), in its box's words: `account`'s.
+fn remove993_asked(w: &mut Workspace, account: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "Accounts", window, cx);
+    let confirm = w.client().account_rows().ok().and_then(|accounts| {
+        let entry = accounts.agents.iter().find(|entry| entry.integration.id == account)?;
+        entry.actions.iter().find(|action| action.id == "remove")?.confirm.clone()
+    });
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::RemoveAgent { account: account.into(), confirm }, cx));
+}
+/// Codex, installed by Kuvo Code: named by its path, gone for the terminal too.
+fn remove993_sheet(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove993_asked(w, "codex-cli", window, cx);
+}
+/// Claude Code, installed with Homebrew: where it stays.
+fn remove993_sheet_kept(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove993_asked(w, "claude-code", window, cx);
+}
+/// Codex removed: under Add a Coding Agent, with Add.
+fn remove993_removed(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let _ = w.client().remove_agent_account("codex-cli");
+    let _ = w.client().remove_agent_account("grok-cli");
+    settings(w, "Accounts", window, cx);
 }
 
 /// Mira woken twice by a session still working (#5532): each turn a reply of its own, after the
@@ -4437,6 +4469,18 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "bell5382-kept" {
                 stand_in.keep_bell(bell5382_rows());
             }
+            if screen.slug.starts_with("remove993") {
+                // Each agent's own row offers Remove (#993), and says whose its program is.
+                for agent in ["claude-code", "codex-cli", "antigravity", "cursor", "grok-cli", "opencode-agent"] {
+                    stand_in.set_agent_metadata(agent, serde_json::json!({ "removable": true }));
+                }
+                stand_in.set_agent_metadata("claude-code", serde_json::json!({ "program": { "path": "/opt/homebrew/bin/claude" } }));
+                stand_in.set_agent_metadata("codex-cli", serde_json::json!({ "program": { "path": "~/.local/bin/codex", "installedByKuvo": true } }));
+                stand_in.set_model_state("ses_mira", serde_json::json!({
+                    "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": "removed",
+                    "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": "Claude Code was removed from this computer: add it back to use opus, or choose another model.",
+                    "action": { "do": "add", "label": "Add Back", "help": "Add Claude Code back" } }));
+            }
             if screen.slug.starts_with("chip5533") {
                 stand_in.set_model_state("ses_mira", serde_json::json!({
                     "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": "signIn",
@@ -5751,6 +5795,8 @@ fn main() -> anyhow::Result<()> {
                 "settings-a-models-picker" => Some(gpui::point(px(1056.), px(196.))),
                 // A computer's Agents › New Sessions › Agent: its menu (#5209).
                 "settings1130-agent-menu" => Some(gpui::point(px(1057.), px(534.))),
+                // Accounts › Cursor's ⋯, Remove in it, though it isn't signed in (#993).
+                "remove993-menu" => Some(gpui::point(px(1126.), px(542.))),
                 // Appearance › Light theme: its menu (#5268).
                 "themes1202-trying" => Some(gpui::point(px(1037.), px(267.))),
                 _ => None,

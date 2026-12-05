@@ -541,6 +541,25 @@ impl Settings {
         }
         if agents_side && api.len() == 3 && api[0..2] == ["kuvo", "accounts"] && method == "DELETE" {
             let account = path_part(api[2]);
+            // An agent's own account: the agent removed from the computer, every account of it
+            // signed out, and the program Kuvo Code installed gone (as the box does).
+            if !account.contains('@') && query("onlyUnsigned").is_none() {
+                let prefix = format!("{account}@");
+                self.agents.retain(|each| !each["id"].as_str().is_some_and(|id| id.starts_with(&prefix)));
+                let Some(agent) = self.agents.iter_mut().find(|each| each["id"] == account.as_str()) else {
+                    return Some((404, json!({ "message": "No such account." })));
+                };
+                agent["connections"] = json!([]);
+                agent["metadata"]["removed"] = json!(true);
+                if agent["metadata"]["program"]["installedByKuvo"] == true {
+                    if let Some(metadata) = agent["metadata"].as_object_mut() {
+                        metadata.remove("program");
+                        metadata.remove("version");
+                    }
+                    agent["metadata"]["installed"] = json!(false);
+                }
+                return Some((200, json!({})));
+            }
             self.agents.retain(|each| each["id"] != account.as_str() || (query("onlyUnsigned").as_deref() == Some("1") && each["connections"].as_array().is_some_and(|connections| !connections.is_empty())));
             return Some((200, json!({})));
         }
@@ -577,7 +596,7 @@ impl Settings {
                             metadata["programUpdate"] = update.iter().filter(|(name, _)| matches!(name.as_str(), "state" | "version" | "message")).map(|(name, value)| (name.clone(), value.clone())).collect::<Map<_, _>>().into();
                         }
                         row["metadata"] = metadata;
-                        row["section"] = json!(if agents { "codingAgents" } else if row["state"] == "signedOut" { "addProvider" } else { "providers" });
+                        row["section"] = json!(if agents && said["removed"] == true { "addCodingAgent" } else if agents { "codingAgents" } else if row["state"] == "signedOut" { "addProvider" } else { "providers" });
                         Some(row)
                     }).collect();
                     catalog[key] = json!(rows);
@@ -919,6 +938,10 @@ impl Settings {
                 if let Some(found) = self.agents.iter_mut().find(|each| each["id"] == account.as_str()) {
                     found["metadata"]["installed"] = json!(true);
                     found["metadata"]["version"] = json!("1.2.0");
+                    // (One removed before is added back.)
+                    if let Some(metadata) = found["metadata"].as_object_mut() {
+                        metadata.remove("removed");
+                    }
                 }
                 (200, json!({ "data": { "installed": true, "version": "1.2.0" } }))
             }
@@ -955,7 +978,8 @@ fn rows_together(agents: Vec<Value>, engine: Option<Vec<Value>>) -> (Vec<Value>,
             accounts.push(row);
         }
     }
-    let mut rows = agents;
+    // (Those removed from the computer go last, under Add a Coding Agent.)
+    let (mut rows, removed): (Vec<Value>, Vec<Value>) = agents.into_iter().partition(|row| row["section"] != "addCodingAgent");
     let at = rows.iter().position(|row| row["service"] == "opencode");
     if let Some(agent) = at.map(|at| &mut rows[at]).filter(|row| readable && row["state"] != "notInstalled") {
         if accounts.is_empty() && agent["line"] == "Installed" {
@@ -968,6 +992,7 @@ fn rows_together(agents: Vec<Value>, engine: Option<Vec<Value>>) -> (Vec<Value>,
     }
     let under = at.map_or(rows.len(), |at| at + 1);
     rows.splice(under..under, accounts);
+    rows.extend(removed);
     (rows, kuvo)
 }
 
@@ -1076,6 +1101,14 @@ pub fn said_of(account: &Value, offered: &Value, agents: bool, ended: Option<&st
         ("Sign In", "Sign In Again", "Add Another Account")
     };
     let added = agents && (id.contains('@') || meta["accountID"].as_str().is_some_and(|account| !account.is_empty() && account != "default"));
+    // Removed from this computer: listed apart, to add back (the box's `account_facts::state`).
+    if agents && meta["removed"] == true {
+        let line = match meta["program"]["path"].as_str() {
+            Some(path) => format!("Removed · still installed at {path}"),
+            None => format!("Removed from {computer}"),
+        };
+        return json!({ "state": "signedOut", "line": line, "actions": [{ "id": "install", "label": "Add" }], "connections": [] });
+    }
     let installs = agents && meta["installed"] == false && meta["install"].as_str().is_some_and(|install| !install.is_empty());
     let state = if installs {
         "notInstalled"
@@ -1139,6 +1172,17 @@ pub fn said_of(account: &Value, offered: &Value, agents: bool, ended: Option<&st
                 format!("{name} is signed out in Kuvo Code on {computer}, and its models leave the model picker. {stays}; sign in again to use it. Outside Kuvo Code, {name} stays as it is.")
             };
             actions.push(json!({ "id": "signOut", "label": "Sign Out", "confirm": { "title": format!("Sign out of {name}?"), "message": message, "label": "Sign Out" } }));
+        }
+        // The agent itself, from this computer, in the box's words.
+        if !added && meta["removable"] == true {
+            let shared = if meta["signOutShared"] == true && (!said.is_empty() || state == "ended") { " Its sign-in is the one the terminal uses, so it’s signed out there too." } else { "" };
+            let program = match (meta["program"]["path"].as_str(), meta["program"]["installedByKuvo"] == true) {
+                (Some(path), true) => format!(" Kuvo Code installed it, so its program at {path} is deleted, for the terminal too."),
+                (Some(path), false) => format!(" It stays at {path}: Kuvo Code removes only a program it installed itself."),
+                (None, _) => String::new(),
+            };
+            let message = format!("Every account of {name} is signed out on {computer}, and it leaves Accounts and the model picker there. A turn running on it stops.{shared}{program} Your sessions on it stay, to read. Add it back from Add a Coding Agent.");
+            actions.push(json!({ "id": "remove", "label": "Remove", "confirm": { "title": format!("Remove {name} from {computer}?"), "message": message, "label": "Remove" } }));
         }
         if added {
             actions.push(json!({ "id": "rename", "label": "Rename" }));

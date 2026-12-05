@@ -1,0 +1,196 @@
+#![cfg(unix)]
+//! Removing a coding agent from a computer (#993), through the real resident, its account index,
+//! Accounts' rows and Kuvo Code's own folders, with fake agent programs in a scratch home: every
+//! account of it signed out (one added beside its own, forgotten), the program Kuvo Code's
+//! Install put there deleted and one installed another way kept, Kuvo Code's copies let go, its
+//! conversations still there to read, and it added back from Add a Coding Agent.
+//!
+//! Every agent is removed alike; Grok, Claude Code and Cursor stand for the three cases (a program
+//! Kuvo Code installed, one installed with Homebrew, and one with no program of its own on PATH).
+
+use kuvo_agents::{
+    account_check::{AccountStatus, CheckFailure},
+    account_rows::AccountRows,
+    accounts::{Account, AgentKind, Provider},
+    catalog::Models,
+    feed::Feed,
+    hold::{Controller, Record, TurnNote},
+    program_updates::Definition,
+    removed::shown,
+    resident::ResidentAgents,
+    roster::{Agent, Factory},
+    runtime::{AdapterCall, Adoption, Runtime},
+    session_store::SessionStore,
+};
+use serde_json::json;
+use std::os::unix::fs::PermissionsExt;
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+};
+
+/// How one agent stands, shared by each account of it.
+#[derive(Default)]
+struct Stands {
+    signed_in: AtomicBool,
+    sign_outs: AtomicUsize,
+}
+
+#[derive(Clone)]
+struct Fake {
+    name: &'static str,
+    program: Option<PathBuf>,
+    stands: Arc<Stands>,
+}
+
+impl Factory for Fake {
+    fn create(&self, _: &Account, _: Option<PathBuf>) -> std::io::Result<Arc<dyn Agent>> {
+        Ok(Arc::new(self.clone()))
+    }
+}
+
+impl Adoption for Fake {
+    fn accepts(&self, _: &Record, _: &BTreeMap<String, TurnNote>) -> bool {
+        false
+    }
+    fn attach<'a>(&'a self, _: &'a Account, _: Record, _: BTreeMap<String, TurnNote>, _: Controller) -> AdapterCall<'a, ()> {
+        Box::pin(async { unreachable!() })
+    }
+}
+
+impl Agent for Fake {
+    fn probe_account(&self) -> futures_util::future::BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
+        Box::pin(async {
+            Ok(AccountStatus {
+                installed: true,
+                signed_in: self.stands.signed_in.load(Ordering::SeqCst),
+                label: Some("sam@example.com".into()),
+                identity: None,
+                label_describes_method: false,
+                message: None,
+                ended: false,
+                unchecked: false,
+            })
+        })
+    }
+    fn models(&self, _: bool) -> AdapterCall<'_, Models> {
+        Box::pin(async { Ok(Models::default()) })
+    }
+    fn sign_out(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async {
+            self.stands.signed_in.store(false, Ordering::SeqCst);
+            self.stands.sign_outs.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+    }
+    fn shutdown(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+    fn program(&self) -> Option<Definition> {
+        let executable = self.program.clone().filter(|program| program.exists())?;
+        Some(Definition { name: self.name.into(), executable, npm_package: None, native: None })
+    }
+}
+
+fn script(path: &Path, body: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+fn provider(id: &str) -> Provider {
+    Provider::parse(id).unwrap()
+}
+
+#[tokio::test]
+async fn an_agent_removed_is_signed_out_loses_only_kuvos_program_and_comes_back() {
+    let temp = tempfile::tempdir().unwrap();
+    let prefix = temp.path().canonicalize().unwrap();
+    let home = kuvo_store::home::Home::new(prefix.join("box")).unwrap();
+    // Grok's program, put there by Kuvo Code's Install; Claude Code's, installed with Homebrew.
+    let ours = prefix.join("local/bin/grok");
+    let theirs = prefix.join("homebrew/bin/claude");
+    script(&ours, "echo 1.0.0");
+    script(&theirs, "echo 2.0.0");
+    let stands: HashMap<AgentKind, Arc<Stands>> = [AgentKind::Grok, AgentKind::Claude, AgentKind::Cursor]
+        .into_iter()
+        .map(|kind| (kind, Arc::new(Stands { signed_in: AtomicBool::new(kind != AgentKind::Cursor), ..Stands::default() })))
+        .collect();
+    let fake = |kind: AgentKind, name: &'static str, program: Option<&Path>| -> Arc<dyn Factory> {
+        Arc::new(Fake { name, program: program.map(Path::to_owned), stands: stands[&kind].clone() })
+    };
+    let (agents, _) = ResidentAgents::start(
+        Runtime::for_home(&home),
+        HashMap::from([
+            (AgentKind::Grok, fake(AgentKind::Grok, "Grok", Some(&ours))),
+            (AgentKind::Claude, fake(AgentKind::Claude, "Claude Code", Some(&theirs))),
+            (AgentKind::Cursor, fake(AgentKind::Cursor, "Cursor", None)),
+        ]),
+    )
+    .await
+    .unwrap();
+    let agents = agents.with_feed(Feed::default());
+    agents.removed().record_install(AgentKind::Grok, &ours).unwrap();
+    // Kuvo Code's own copies of Grok: its staged program and an SDK of its.
+    let staged = home.root().join("run/agents/programs/grok");
+    std::fs::create_dir_all(staged.join("v_1")).unwrap();
+    std::fs::write(staged.join("v_1/grok"), "").unwrap();
+    std::fs::write(staged.join("current"), "v_1").unwrap();
+    let sdk = home.root().join("agents/runtime/grok-1.0");
+    std::fs::create_dir_all(&sdk).unwrap();
+    // Another Grok account, beside its own, and a conversation on Grok.
+    let added = agents.add(AgentKind::Grok, Some("Work".into())).await.unwrap().provider();
+    assert!(agents.roster().find(&added).is_some());
+    let store = SessionStore::new(home.root().join("agents/sessions"));
+    store
+        .create(json!({ "id": "ses_grok", "location": { "directory": prefix }, "model": { "providerID": "grok-cli", "id": "grok-5" }, "time": { "created": 1, "updated": 1 } }).as_object().unwrap().clone())
+        .await
+        .unwrap();
+    store.write_messages("ses_grok", vec![json!({ "type": "user", "id": "msg_1", "text": "Tidy the branches", "time": { "created": 1 } })]).await.unwrap();
+
+    let rows = AccountRows::new(home.root().to_owned(), agents.clone());
+    // Before: Grok's own row says its program is Kuvo Code's, by its path; Claude Code's, where it
+    // stays.
+    let grok = rows.one(&provider("grok-cli")).await.unwrap();
+    assert_eq!(grok["metadata"]["program"], json!({ "path": shown(&ours), "installedByKuvo": true }));
+    assert_eq!(grok["metadata"]["removable"], true);
+    assert_eq!(rows.one(&provider("claude-code")).await.unwrap()["metadata"]["program"], json!({ "path": shown(&theirs) }));
+
+    agents.remove(provider("grok-cli"), false).await.unwrap();
+    // Every account signed out: its own by its sign-out, the added one forgotten.
+    assert_eq!(stands[&AgentKind::Grok].sign_outs.load(Ordering::SeqCst), 1);
+    assert!(agents.roster().find(&added).is_none());
+    // Kuvo Code's program and its copies gone; it's removed here.
+    assert!(!ours.exists() && !staged.join("v_1").exists() && !sdk.exists());
+    assert!(agents.removed().has(AgentKind::Grok));
+    let grok = rows.one(&provider("grok-cli")).await.unwrap();
+    assert_eq!(grok["metadata"]["removed"], true);
+    assert!(grok["metadata"].get("program").is_none(), "none left to name");
+    // Its conversation stays, to read.
+    assert!(store.read("ses_grok").await.unwrap().is_some());
+    let kept = store.retention_transcript("ses_grok").await.unwrap().unwrap();
+    assert!(kept.iter().any(|row| row["text"] == "Tidy the branches"), "{kept:?}");
+
+    // Installed with Homebrew: signed out, and its program stays.
+    agents.remove(provider("claude-code"), false).await.unwrap();
+    assert_eq!(stands[&AgentKind::Claude].sign_outs.load(Ordering::SeqCst), 1);
+    assert!(theirs.exists());
+    assert!(agents.removed().has(AgentKind::Claude));
+    assert_eq!(rows.one(&provider("claude-code")).await.unwrap()["metadata"]["program"], json!({ "path": shown(&theirs) }));
+
+    // Not signed in: nothing to sign out. Added back from Add a Coding Agent (its program comes
+    // with Kuvo Code: nothing to install), on Accounts again.
+    agents.remove(provider("cursor"), false).await.unwrap();
+    assert_eq!(stands[&AgentKind::Cursor].sign_outs.load(Ordering::SeqCst), 0);
+    assert!(agents.removed().has(AgentKind::Cursor));
+    let back = rows.install(&provider("cursor")).await.unwrap_or_else(|refused| panic!("{}", refused.message));
+    assert!(back.installed);
+    assert!(!agents.removed().has(AgentKind::Cursor));
+    assert!(rows.one(&provider("cursor")).await.unwrap()["metadata"].get("removed").is_none());
+    // The others stay removed.
+    assert!(agents.removed().has(AgentKind::Grok) && agents.removed().has(AgentKind::Claude));
+}

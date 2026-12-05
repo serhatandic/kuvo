@@ -709,6 +709,9 @@ pub struct InstallResult {
     /// What went wrong, in the installer's words (its last lines).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// Its maker's installer ran and put the program there (it wasn't there before).
+    #[serde(skip)]
+    pub ran_installer: bool,
 }
 
 /// Installs an agent's program with its maker's own installer (`curl … | sh`), run as you'd run
@@ -729,6 +732,7 @@ pub async fn install(
             installed: true,
             version: installed_version(&there).await,
             message: None,
+            ran_installer: false,
         };
     }
     let _ = files::private_folder(temporary);
@@ -753,6 +757,7 @@ pub async fn install(
             installed: true,
             version: installed_version(&executable).await,
             message: None,
+            ran_installer: ran.is_some(),
         };
     }
     let output = ran.as_ref().map(last_lines).unwrap_or_default();
@@ -768,6 +773,7 @@ pub async fn install(
         installed: false,
         version: None,
         message: Some(message),
+        ran_installer: false,
     }
 }
 
