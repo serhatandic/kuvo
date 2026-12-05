@@ -119,6 +119,7 @@ impl Unavailable {
             Some("signIn") => "not signed in",
             Some("install") => "not installed",
             Some("key") => "no key",
+            Some("removed") => "removed",
             _ => "can’t run",
         };
         let said = match on {

@@ -782,7 +782,8 @@ fn account_row(entry: &AccountEntry, facts: &Facts) -> Row {
         let mut menu = Vec::new();
         for action in offered {
             let mut item = Push { label: action.label.clone(), act: act_of(entry, action) };
-            if more && action.id != "update" {
+            // (Removing the agent itself is always in its ⋯ menu, never a button beside Sign In.)
+            if (more && action.id != "update") || (action.id == "remove" && !entry.added) {
                 if item.act.is_some() && (action.confirm.is_some() || action.signs_in() || action.id == "rename") {
                     item.label.push('…');
                 }
@@ -815,7 +816,9 @@ fn accounts(facts: &Facts) -> Vec<Block> {
     let Reading::Ready(accounts) = facts.accounts else { return Vec::new() };
     // One list, as the box orders it: each coding agent, its accounts right under it.
     let mut blocks = Vec::new();
-    let rows: Vec<Row> = accounts.agents.iter().map(|entry| account_row(entry, facts)).collect();
+    let rows: Vec<Row> = accounts.agents.iter().filter(|entry| !entry.removed).map(|entry| account_row(entry, facts)).collect();
+    // Those removed from the computer, apart, to add back.
+    let removed: Vec<Row> = accounts.agents.iter().filter(|entry| entry.removed).map(|entry| account_row(entry, facts)).collect();
     if let Some(state) = &accounts.agents_down {
         blocks.push(agents_state("Coding Agents", state, facts));
         // (Those the box still lists under its state: accounts that need no agent running.)
@@ -824,6 +827,9 @@ fn accounts(facts: &Facts) -> Vec<Block> {
         }
     } else if !rows.is_empty() {
         blocks.push(Block::Group("Coding Agents".into(), String::new(), rows));
+    }
+    if !removed.is_empty() {
+        blocks.push(Block::Group("Add a Coding Agent".into(), String::new(), removed));
     }
     // Those that are no coding agent's, as the box lists them apart.
     let apart: Vec<Row> = accounts.engine.iter().map(|entry| account_row(entry, facts)).collect();

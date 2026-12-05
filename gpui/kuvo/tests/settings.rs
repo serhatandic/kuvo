@@ -1426,6 +1426,54 @@ fn an_agent_signs_out_and_an_added_account_is_removed_asked_first(cx: &mut TestA
     assert!(!shown(cx, "account-claude-code@w0rk1a2b"));
 }
 
+/// Remove takes a coding agent off its computer (#993): always in its ⋯ menu, signed in or not;
+/// asked first in the box's words, which name the program Kuvo Code installed by its path, gone
+/// for the terminal too, or say where one installed another way stays; then it's listed apart,
+/// under Add a Coding Agent, until Add brings it back.
+#[gpui::test]
+fn a_coding_agent_is_removed_from_its_menu_asked_first_and_added_back(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_agent_metadata("cursor", json!({ "removable": true }));
+    stand_in.set_agent_metadata("claude-code", json!({ "removable": true, "program": { "path": "/opt/homebrew/bin/claude" } }));
+    stand_in.set_agent_metadata("codex-cli", json!({ "removable": true, "program": { "path": "~/.local/bin/codex", "installedByKuvo": true } }));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "Accounts");
+    let deleted = |path: &str| stand_in.seen_at("DELETE", path).len();
+    // Not signed in: Sign In stays a button beside its menu, which has Remove.
+    assert!(shown(cx, "account-cursor-sign-in") && shown(cx, "account-cursor-add-another-account"));
+    click(cx, "account-cursor-menu");
+    assert!(shown(cx, "menu-item-Remove…"));
+    cx.simulate_keystrokes("escape");
+    // Installed with Homebrew: the sheet says where it stays.
+    click(cx, "account-claude-code-menu");
+    click(cx, "menu-item-Remove…");
+    let (title, message, button) = view.read_with(cx, |view, _| view.confirm_words()).expect("Remove asks first");
+    assert_eq!((title.as_str(), button.as_str()), (format!("Remove Claude Code from {}?", kuvo::stand_in::NAME).as_str(), "Remove"));
+    assert!(message.contains("It stays at /opt/homebrew/bin/claude: Kuvo Code removes only a program it installed itself."), "{message}");
+    assert!(message.contains("Your sessions on it stay, to read."), "{message}");
+    click(cx, "confirm-cancel");
+    assert_eq!(deleted("kuvo/agents/api/kuvo/accounts/claude-code"), 0, "nothing until it's confirmed");
+    // Installed by Kuvo Code: named by its path, and gone for the terminal too; so is its sign-in.
+    click(cx, "account-codex-cli-menu");
+    click(cx, "menu-item-Remove…");
+    let (_, message, _) = view.read_with(cx, |view, _| view.confirm_words()).expect("Remove asks first");
+    assert!(message.contains("Kuvo Code installed it, so its program at ~/.local/bin/codex is deleted, for the terminal too."), "{message}");
+    assert!(message.contains("signed out there too"), "{message}");
+    click(cx, "confirm-go");
+    assert_eq!(deleted("kuvo/agents/api/kuvo/accounts/codex-cli"), 1);
+    // Off the coding agents: last, under Add a Coding Agent, saying so.
+    let listed: Vec<String> = view.read_with(cx, |view, _| view.page_rows()).into_iter().filter(|key| key.starts_with("account-") && !key.contains("github") && !key.contains("openrouter") && !key.contains("gitlab")).collect();
+    assert_eq!(listed.last().map(String::as_str), Some("account-codex-cli"));
+    assert!(view.read_with(cx, |view, _| view.page_words()).contains("Add a Coding Agent"));
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("account-codex-cli")).as_deref(), Some(format!("Removed from {}", kuvo::stand_in::NAME).as_str()));
+    assert!(!shown(cx, "account-codex-cli-menu"), "nothing else to do with it but Add");
+    // Add brings it back: installed again, then on to signing in.
+    click(cx, "account-codex-cli-add");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/agents/api/integration/codex-cli/install").len(), 1);
+    assert!(!view.read_with(cx, |view, _| view.page_words()).contains("Add a Coding Agent"));
+    assert!(matches!(step(&view, cx), Some(Step::Waiting { .. } | Step::Choose)), "on to signing in: {:?}", step(&view, cx));
+}
+
 // MARK: The other sections
 
 #[gpui::test]

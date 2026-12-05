@@ -266,6 +266,9 @@ pub struct AccountEntry {
     /// An account you added beside its agent's own (`added`): a first run lists each agent once,
     /// by its own.
     pub added: bool,
+    /// A coding agent removed from its computer (`section: "addCodingAgent"`): listed apart, under
+    /// Add a Coding Agent, to add it back.
+    pub removed: bool,
 }
 
 
@@ -436,7 +439,7 @@ struct AccountFacts {
 impl AccountFacts {
     fn entry(self, side: Side, integration: Integration) -> AccountEntry {
         let Self { ways, plan, service, state, line, actions, added } = self;
-        AccountEntry { side, integration, service, plan, ways, state, line, actions, added }
+        AccountEntry { side, integration, service, plan, ways, state, line, actions, added, removed: false }
     }
 }
 
@@ -447,6 +450,9 @@ struct CatalogRow {
     /// Where it is, where the box says (`layout=rows`): else its list's side.
     #[serde(default)]
     side: Option<Side>,
+    /// Where Accounts lists it, where the box says (`addCodingAgent`: removed from the computer).
+    #[serde(default)]
+    section: Option<String>,
     #[serde(flatten)]
     facts: AccountFacts,
 }
@@ -464,7 +470,11 @@ struct Catalog {
 
 impl Catalog {
     fn accounts(self) -> Accounts {
-        let entries = |rows: Vec<CatalogRow>, side| rows.into_iter().map(|row| row.facts.entry(row.side.unwrap_or(side), row.integration)).collect();
+        let entries = |rows: Vec<CatalogRow>, side| {
+            rows.into_iter()
+                .map(|row| AccountEntry { removed: row.section.as_deref() == Some("addCodingAgent"), ..row.facts.entry(row.side.unwrap_or(side), row.integration) })
+                .collect()
+        };
         let refusal = |value: Value| Refusal::from_answer(503, value.to_string().as_bytes());
         Accounts {
             agents: entries(self.agents, Side::Agents),

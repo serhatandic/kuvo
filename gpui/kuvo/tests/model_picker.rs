@@ -781,6 +781,52 @@ fn a_model_that_cant_run_here_says_so_on_its_chip_and_in_the_picker(cx: &mut Tes
     assert_eq!((text.as_str(), error.as_deref()), ("Check the build", Some(refusal)));
 }
 
+/// A conversation on a coding agent removed from its computer (#993): still there to read, its
+/// chip says the agent was removed, the picker offers the box's Add Back, which opens that
+/// computer's Accounts (where it's added back), and a message on it stays, saying why.
+#[gpui::test]
+fn a_model_whose_agent_was_removed_offers_adding_it_back(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let refusal = "Claude Code was removed from this computer: add it back to use opus, or choose another model.";
+    stand_in.set_model_state("ses_mira", json!({
+        "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": "removed",
+        "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": refusal,
+        "action": { "do": "add", "label": "Add Back", "help": "Add Claude Code back" },
+    }));
+    let (workspace, cx) = conversation(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx));
+    cx.run_until_parked();
+    let composer = workspace.read_with(cx, |workspace, cx| workspace.bot_chat().unwrap().1.read(cx).composer().clone());
+    composer.update(cx, |composer, cx| composer.read_at_once(cx));
+    cx.run_until_parked();
+    let words = composer.read_with(cx, |composer, _| composer.chip_words(composer.chip_label().unwrap()));
+    assert_eq!(words.unavailable, Some(("removed here".to_owned(), refusal.into())));
+    assert!(shown(cx, "model-chip-effort-removed here"));
+    // The box's offer, over the models that run: Add Back, to that computer's Accounts.
+    click(cx, "model-chip");
+    assert_eq!(composer.read_with(cx, |composer, cx| composer.open_picker_unavailable(cx)).as_deref(), Some(refusal));
+    assert!(shown(cx, "model-unavailable-action"));
+    let action = composer.read_with(cx, |composer, _| composer.unavailable().and_then(|unavailable| unavailable.action));
+    assert_eq!(action.map(|action| action.label).as_deref(), Some("Add Back"));
+    click(cx, "model-unavailable-action");
+    let place = workspace.read_with(cx, |workspace, cx| {
+        let area = if workspace.area() == kuvo::area::Area::Computers { kuvo::area::Area::Computers } else { kuvo::area::Area::Settings };
+        workspace.area_view(area).and_then(|view| view.read(cx).settings().map(|settings| settings.read(cx).place()))
+    });
+    assert!(place.as_deref().is_some_and(|place| place.ends_with("/accounts")), "its computer's accounts: {place:?}");
+    // A message on it is kept, saying why: nothing sent.
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx));
+    cx.run_until_parked();
+    let field = composer.read_with(cx, |composer, _| composer.field().clone());
+    cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+    cx.simulate_input("Carry on");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_mira/send").is_empty());
+    let error = composer.read_with(cx, |composer, cx| composer.field().read(cx).error().map(|error| error.to_string()));
+    assert_eq!(error.as_deref(), Some(refusal));
+}
+
 /// Sign In for a bot on another of your computers, before the session list says where its
 /// conversation is (#5545): it opens that computer's accounts, never this one's; and the chip
 /// names that computer instead of saying "here".

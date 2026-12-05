@@ -227,6 +227,8 @@ async fn agent_account_routes_keep_the_models_and_signup_on_their_own_account() 
     let remaining = source.catalog(false).await.unwrap();
     assert_eq!(remaining.accounts.len(), 1);
     assert_eq!(remaining.models[0].provider, "codex-cli");
+    // Its own account: the agent itself, removed from this computer (#993). It stays listed to the
+    // model picker, removed, and none of its models runs.
     assert_eq!(
         request(
             &dispatcher,
@@ -234,10 +236,13 @@ async fn agent_account_routes_keep_the_models_and_signup_on_their_own_account() 
             &format!("{ACCOUNTS}/codex-cli"),
             json!(null)
         )
-        .await
-        .0,
-        StatusCode::BAD_REQUEST
+        .await,
+        (StatusCode::OK, json!({}))
     );
+    let removed = source.catalog(false).await.unwrap();
+    assert_eq!(removed.accounts.len(), 1);
+    assert!(removed.accounts[0].removed);
+    assert!(source.agents.removed().has(AgentKind::Codex));
 }
 
 #[tokio::test]

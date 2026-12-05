@@ -467,6 +467,7 @@ impl SignIn {
                 .filter(|(account, facts)| facts["listed"] == true && account["name"].is_string())
                 .map(|(account, mut facts)| {
                     let section = match (agents, facts["state"].as_str()) {
+                        (true, _) if account["metadata"]["removed"] == true => super::account_facts::REMOVED_SECTION,
                         (true, _) => "codingAgents",
                         (false, Some("signedOut")) => "addProvider",
                         (false, _) => "providers",

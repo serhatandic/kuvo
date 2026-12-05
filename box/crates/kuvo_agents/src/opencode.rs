@@ -201,6 +201,21 @@ impl OpenCode {
     }
 }
 
+/// The providers whose sign-ins signing out of OpenCode takes, of the integrations it lists: not
+/// an integration's server, a search service or Kuvo Code's GitHub for Work Queue. None listed
+/// yet (its plugins still loading) is said, never taken as nothing to keep.
+fn signed_out_providers(integrations: &[Value]) -> io::Result<Vec<&str>> {
+    if integrations.is_empty() {
+        return Err(io::Error::other("OpenCode's providers couldn't be read just now. Try again."));
+    }
+    Ok(integrations
+        .iter()
+        .filter(|integration| integration["metadata"]["source"] != "mcp")
+        .filter_map(|integration| integration["id"].as_str())
+        .filter(|id| !matches!(*id, "github-work-queue" | "exa" | "firecrawl" | "parallel" | "tavily" | "tinyfish"))
+        .collect())
+}
+
 impl Agent for OpenCode {
     fn program(&self) -> Option<crate::program_updates::Definition> {
         crate::program_updates::opencode_definition(self.home.root())
@@ -352,8 +367,41 @@ impl Agent for OpenCode {
         })
     }
 
+    /// Signed out of each of its providers, on its server as OpenCode signs out of one: only a
+    /// credential of a provider it lists now, never an integration's server's sign-in, a search
+    /// service's key, Kuvo Code's own GitHub for Work Queue, or one whose integration it doesn't
+    /// list (said, rather than guessed, when it lists none yet). Its accounts are its providers.
     fn sign_out(&self) -> AdapterCall<'_, ()> {
-        Box::pin(async { Ok(()) })
+        Box::pin(async {
+            // (Nothing of its own to sign out with where its program isn't here.)
+            let Some(server) = self.installed().filter(|_| self.program().is_some()) else { return Ok(()) };
+            let used = server.use_it().await?;
+            let wait = Duration::from_secs(15);
+            let read = |path: &'static str| {
+                let used = &used;
+                async move {
+                    used.call_for(Method::GET, path, None, None, wait)
+                        .await
+                        .ok()
+                        .and_then(|answer| answer.get("data").and_then(Value::as_array).cloned())
+                        .ok_or_else(|| io::Error::other("OpenCode's sign-ins couldn't be read."))
+                }
+            };
+            let (integrations, credentials) = tokio::try_join!(read("api/integration"), read("api/credential"))?;
+            let providers = signed_out_providers(&integrations)?;
+            let mut refused = 0;
+            for credential in credentials.iter().filter(|credential| credential["integrationID"].as_str().is_some_and(|id| providers.contains(&id))) {
+                let Some(id) = credential["id"].as_str() else { continue };
+                let path = format!("api/credential/{}", percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC));
+                if used.call_for(Method::DELETE, &path, None, None, wait).await.is_err() {
+                    refused += 1;
+                }
+            }
+            match refused {
+                0 => Ok(()),
+                _ => Err(io::Error::other("OpenCode couldn't sign out of every provider. Try again.")),
+            }
+        })
     }
 
     fn shutdown(&self) -> AdapterCall<'_, ()> {
@@ -666,6 +714,19 @@ pub(crate) fn asks() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Removing OpenCode (#993) signs out of its providers only: never an integration's server's
+    /// sign-in, a search key or GitHub for Work Queue; nothing while it lists none yet.
+    #[test]
+    fn signing_out_of_opencode_takes_only_its_providers_sign_ins() {
+        let integrations = [
+            json!({ "id": "anthropic" }), json!({ "id": "opencode-go" }),
+            json!({ "id": "linear", "metadata": { "source": "mcp" } }),
+            json!({ "id": "tavily" }), json!({ "id": "github-work-queue" }),
+        ];
+        assert_eq!(signed_out_providers(&integrations).unwrap(), ["anthropic", "opencode-go"]);
+        assert!(signed_out_providers(&[]).is_err(), "none listed yet: said, never all taken");
+    }
 
     // Stand-in native maker's HTTP API and a scratch database. The resident's exact
     // native-ID checks and request path are real, including the shared-child guard.
