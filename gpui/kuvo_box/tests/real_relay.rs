@@ -81,13 +81,13 @@ fn blast(total: usize, piece: usize, pause: Duration, every: usize) -> (usize, b
 }
 
 #[test]
-#[ignore]
+#[ignore = "run by hand against the real relay (KUVO_REAL_RELAY): it reaches the network"]
 fn thirteen_megabytes_at_full_speed() {
     blast(13_500_000, 65_000, Duration::ZERO, 0);
 }
 
 #[test]
-#[ignore]
+#[ignore = "run by hand against the real relay (KUVO_REAL_RELAY): it reaches the network"]
 fn one_megabyte_at_full_speed() {
     blast(1_000_000, 65_000, Duration::ZERO, 0);
 }
@@ -97,7 +97,7 @@ fn one_megabyte_at_full_speed() {
 /// attaches them, to `KUVO_SESSION`, `KUVO_TRIES` times. Each must be answered by the box (any
 /// status: the body arrived whole), never "Couldn't connect".
 #[test]
-#[ignore]
+#[ignore = "run by hand: needs a box paired over the real relay (KUVO_PAIR)"]
 fn pictures_sent_the_desktop_apps_way_reach_the_box() {
     use kuvo_box::link::{Host, LinkBox, LinkClient, Timing};
     use kuvo_box::{BoxClient, Draft};
@@ -250,7 +250,7 @@ impl Dial for Through {
 /// other facts changed, as the list's follow brings it every few seconds). Each must reach the box:
 /// never "Not sent". `KUVO_LINK_LOG=<file>`: the link's log, as the app keeps it.
 #[test]
-#[ignore]
+#[ignore = "run by hand: needs a box paired over the real relay (KUVO_PAIR)"]
 fn sends_reach_the_box_over_a_slow_uplink_a_dropped_connection_and_a_list_refreshed() {
     use kuvo_box::areas::Computer;
     use kuvo_box::boxes::{Boxes, Options, Timing as BoxesTiming};

@@ -1,22 +1,16 @@
 // The app's terminals (`api/pty`, and `api/pty/:id/connect` as a socket, PROTOCOL.md "Sockets"),
-// as the app reaches them on a computer's own server. The reference box passes them to its engine,
-// the pinned OpenCode; the Rust box runs them itself, with no OpenCode at all. Both must give the
-// app the same: the routes' answers, the socket's frames and its close codes.
+// as the app reaches them on a computer's own server. The box runs them itself, with no OpenCode at
+// all: the routes' answers, the socket's frames and its close codes.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { boxBinary, isolatedEnv, launch, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { boxBinary, isolatedEnv, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
 
-const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
-const version = "2.2.6";
 const binary = boxBinary();
-// (The reference's terminals are its engine's: it needs the pinned OpenCode.)
 const windows = process.platform === "win32";
-const skip = (binary.typescript && windows && "The reference doesn't run on Windows.")
-  || (binary.typescript && !pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode (used in place).");
 const basic = password => "Basic " + Buffer.from(`opencode:${password}`).toString("base64");
 const units = text => text.length;
 
@@ -38,8 +32,8 @@ class Arrivals {
   }
 }
 
-describe("Terminals", { skip }, () => {
-  let root, home, work, other, box, listener, worker, engine, relay, env;
+describe("Terminals", () => {
+  let root, home, work, other, box, listener, relay, env;
 
   before(async () => {
     root = fs.realpathSync(scratch());
@@ -49,25 +43,8 @@ describe("Terminals", { skip }, () => {
     privateHome(home);
     for (const folder of [work, other]) fs.mkdirSync(folder, { recursive: true });
     write(path.join(home, "folder-version.json"), '{"version":23}\n');
-    // A shell with no profile to ask questions: the same one for both boxes and OpenCode.
+    // A shell with no profile to ask questions.
     env = { ...isolatedEnv(root), SHELL: "/bin/bash", BASH_SILENCE_DEPRECATION_WARNING: "1", KUVO_SANDBOX: "off" };
-    if (binary.typescript) {
-      const program = path.join(home, "engine", version, "opencode");
-      fs.mkdirSync(path.dirname(program), { recursive: true });
-      fs.symlinkSync(fs.realpathSync(pinned), program);
-      const reserve = net.createServer();
-      await new Promise(resolve => reserve.listen(0, "127.0.0.1", resolve));
-      const port = reserve.address().port;
-      await new Promise(resolve => reserve.close(resolve));
-      const password = "scratch-engine";
-      const dirs = Object.fromEntries(["data", "config", "state", "cache"].map(sub => [`XDG_${sub.toUpperCase()}_HOME`, path.join(home, sub)]));
-      for (const folder of [...Object.values(dirs), path.join(home, "workspace")]) fs.mkdirSync(folder, { recursive: true });
-      worker = launch(program, ["serve", "--port", String(port), "--hostname", "127.0.0.1"],
-        { ...env, ...dirs, OPENCODE_PASSWORD: password, OPENCODE_SERVER_PASSWORD: password }, path.join(home, "workspace"));
-      engine = { port, password };
-      await until(async () => (await request(engine, "GET", "api/pty").catch(() => null))?.status === 200, "The reference's engine", 30000);
-      write(path.join(home, "run", "engine.json"), JSON.stringify({ port, password, pid: worker.child.pid, version }));
-    }
     relay = await localRelay();
     box = startBox({ binary, home, env, relay });
     listener = await box.ready();
@@ -75,7 +52,6 @@ describe("Terminals", { skip }, () => {
 
   after(async () => {
     await box?.stop();
-    await worker?.stop?.();
     await relay?.close();
     if (root) fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   });
@@ -173,8 +149,7 @@ describe("Terminals", { skip }, () => {
     // Kuvo's own settings and secrets aren't in its shell; a terminal's TERM is.
     terminal.socket.send("echo \"term:$TERM secret:${OPENCODE_SERVER_PASSWORD}${KUVO_AGENTS_PASSWORD}:end\"\r");
     await terminal.shows("term:xterm-256color secret:");
-    // (The reference's shell is its engine's, with the engine's password.)
-    if (!binary.typescript) await terminal.shows("term:xterm-256color secret::end");
+    await terminal.shows("term:xterm-256color secret::end");
     // The client closes its socket: the code it closed with comes back, and the shell runs on.
     terminal.socket.close(4001, "panel closed");
     assert.deepEqual(await terminal.ended, { code: 4001, reason: "panel closed" });
@@ -262,7 +237,7 @@ describe("Terminals", { skip }, () => {
 
   // (#5240: the Rust box took sockets only on its own server, and answered one asked through the relay
   // as a plain request.)
-  test("A terminal opened from another of your computers, through the relay, takes what's typed and shows what it prints", { skip: (binary.typescript && "The reference takes sockets through the relay in its link, a process this area doesn't set up.") || (!hasWire() && "Provide the stored release wire fixture.") }, async (t) => {
+  test("A terminal opened from another of your computers, through the relay, takes what's typed and shows what it prints", { skip: !hasWire() && "Provide the stored release wire fixture." }, async (t) => {
     const made = (await call("POST", "api/pty", { cwd: work })).json.data;
     const ask = (method, route, body, headers) => request(listener, method, route, body, headers, 15000);
     const laptop = await relayDesktop(t, relay, { home, env }, ask, Buffer.alloc(32, 77), 418, "Laptop");
@@ -303,7 +278,6 @@ describe("Terminals", { skip }, () => {
     const upgrade = `api/pty/${made.id}/connect`;
     assert.equal(await refusal(upgrade, [`Authorization: ${basic("wrong")}`]), "HTTP/1.1 401");
     assert.equal(await refusal(upgrade, []), "HTTP/1.1 401");
-    if (engine) assert.equal(await refusal(upgrade, [`Authorization: ${basic(engine.password)}`]), "HTTP/1.1 401");
     const serve = `Authorization: ${basic(listener.password)}`;
     assert.equal(await refusal(`api/pty/${made.id}`, [serve]), "HTTP/1.1 403");
     assert.equal(await refusal("api/event", [serve]), "HTTP/1.1 403");

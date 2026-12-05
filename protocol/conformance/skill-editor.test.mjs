@@ -4,10 +4,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { boxBinary, callKuvoTool, listKuvoTools, until, write } from "./adapter.mjs";
+import { callKuvoTool, listKuvoTools, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
-const opts = { skip: boxBinary().typescript, timeout: 120000 };
+const opts = { timeout: 120000 };
 const app = {"x-kuvo-from":"app"};
 const route = "kuvo/marketplace/skill-editor";
 const nameRoute = "kuvo/marketplace/skill-name";

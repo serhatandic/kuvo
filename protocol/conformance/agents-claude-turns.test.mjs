@@ -12,13 +12,12 @@ import {
   answerSessionAsk, askFirst, assertCommandCard, assertMatch, canUse, headers, sessionAsks, hook, idles, result, scriptedClaude, steps, streams, texts,
   stopFixtureHolders, toolCalls, toolResult,
 } from "./claude.mjs";
-import { boxBinary, request, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
+import { request, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 
-const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 
 for (const mode of ["edit", "undo", "crash"]) {
   test(`Claude Code: ${mode === "crash" ? "Interrupted fork" : mode === "edit" ? "Edit and resend" : "Undo then send"} keeps the native context before the cut`, {
-    skip: boxBinary().typescript && "Native rewind is a Rust box feature.", timeout: 90000,
+    timeout: 90000,
   }, async t => {
     const claude = await scriptedClaude({ nativeHistory: true });
     t.after(() => claude.close());
@@ -109,14 +108,13 @@ for (const mode of ["edit", "undo", "crash"]) {
 }
 
 /**
- * One resident for a describe's cases, with sessions seeded before it starts (the reference
- * bridge reads its sessions as it starts): plain ones, and Ask First ones.
+ * One resident for a describe's cases, with sessions seeded before it starts: plain ones, and
+ * Ask First ones.
  */
 function resident(fixture = {}) {
   const pool = { plain: [], ask: [], slot: [] };
   const box = {};
   before(async () => {
-    if (skip) return;
     box.claude = await scriptedClaude(fixture);
     for (const [kind, permissions] of [["plain", undefined], ["ask", askFirst]]) {
       for (let index = 1; index <= 12; index++) {
@@ -162,7 +160,7 @@ function resident(fixture = {}) {
 const heardUser = (claude, text) => claude.heard().filter(line => line.type === "user"
   && line.message.content.some(part => part.type === "text" && part.text.startsWith(text)));
 
-describe("Claude Code's context and usage", { skip }, () => {
+describe("Claude Code's context and usage", () => {
   const box = resident();
 
   test("how full its context is, as its last request was: what the context ring counts", async () => {
@@ -187,7 +185,7 @@ describe("Claude Code's context and usage", { skip }, () => {
   });
 });
 
-describe("Claude Code's usage with an API key", { skip }, () => {
+describe("Claude Code's usage with an API key", () => {
   const box = resident({ authMethod: "console_api_key" });
 
   test("a turn's usage: each request's tokens, and with an API key, what Claude Code says it cost since the turn before", async () => {
@@ -214,7 +212,7 @@ describe("Claude Code's usage with an API key", { skip }, () => {
   });
 });
 
-describe("Claude Code's reply", { skip }, () => {
+describe("Claude Code's reply", () => {
   const box = resident();
 
   test("in steps: its words, a command that failed, the edit it made with what changed, the command passing, then its answer", async () => {
@@ -278,9 +276,7 @@ describe("Claude Code's reply", { skip }, () => {
     for (const part of thinking(rows)) assert.ok(part.time?.completed, JSON.stringify(part));
   });
 
-  test("thinking saved open in a step that ended reads done", {
-    skip: boxBinary().typescript ? "The reference box saved thinking closed as it ended; only rows Rust boxes saved before this fix are open." : false,
-  }, async () => {
+  test("thinking saved open in a step that ended reads done", async () => {
     const session = box.next();
     const saved = [
       { type: "user", id: "msg_saved_open_user", text: "What about the price feed?", time: { created: 1 } },
@@ -312,9 +308,8 @@ describe("Claude Code's reply", { skip }, () => {
     assert.ok(texts(rows).includes("Building it."), JSON.stringify(rows));
     await box.claude.prompt(id, "try again");
     await box.claude.idles(id, 2);
-    // The same Claude Code takes it. (The reference bridge, under its holder, starts it again here,
-    // going on with the conversation; unheld, its own test has the same one.)
-    if (!boxBinary().typescript) assert.equal(heardUser(box.claude, "try again")[0].pid, heardUser(box.claude, `go ${id}`)[0].pid);
+    // The same Claude Code takes it.
+    assert.equal(heardUser(box.claude, "try again")[0].pid, heardUser(box.claude, `go ${id}`)[0].pid);
   });
 
   test("Stop while it asks: the card goes, Claude Code is told no, and the turn ends stopped", async () => {
@@ -334,9 +329,7 @@ describe("Claude Code's reply", { skip }, () => {
   });
 });
 
-// (The reference bridge runs here on its own, without the tools relay its link would give it: it
-// tells Claude Code no servers.)
-describe("Kuvo Code's tools for Claude Code", { skip: boxBinary().typescript ? "The reference bridge runs without its link's tools relay here." : skip }, () => {
+describe("Kuvo Code's tools for Claude Code", () => {
   const box = resident();
 
   test("before your message reaches it, Claude Code is told Kuvo Code's tools over its pipe, never on its command line, and they answer", async () => {
@@ -376,7 +369,7 @@ describe("Kuvo Code's tools for Claude Code", { skip: boxBinary().typescript ? "
     const listed = await call({ jsonrpc: "2.0", id: 2, method: "tools/list" }, opened.session);
     const names = (listed.json.result?.tools ?? []).map(tool => tool.name);
     assert.ok(names.includes("start_session"), JSON.stringify(listed.json).slice(0, 400));
-    if (!boxBinary().typescript) assert.doesNotMatch(JSON.stringify(listed.json.result.tools), /sandbox/i);
+    assert.doesNotMatch(JSON.stringify(listed.json.result.tools), /sandbox/i);
   });
 });
 
@@ -386,7 +379,7 @@ describe("Kuvo Code's tools for Claude Code", { skip: boxBinary().typescript ? "
 const releasedTools = JSON.stringify({ mcp: { servers: { "kuvo-browser": { codemode: false, command: ["sh", "-c",
   'K="$HOME/.kuvo-code"; E="$K/engine/2.2.6/opencode"; KUVO_HOME="$K" BUN_BE_BUN=1 exec "$E" --config=/dev/null --no-env-file "$HOME/.kuvo-code/bin/kuvo-browser.js" mcp'] } } } });
 
-describe("Kuvo Code's tools for Claude Code, as a released box starts", { skip: boxBinary().typescript ? "The reference bridge runs without its link's tools relay here." : skip }, () => {
+describe("Kuvo Code's tools for Claude Code, as a released box starts", () => {
   const box = resident({ env: { OPENCODE_CONFIG_CONTENT: releasedTools } });
 
   test("with the released engine settings, Claude Code's Kuvo Code tools answer", async () => {
@@ -414,7 +407,7 @@ describe("Kuvo Code's tools for Claude Code, as a released box starts", { skip: 
   });
 });
 
-describe("summarizing on its own, as the conversation fills up", { skip }, () => {
+describe("summarizing on its own, as the conversation fills up", () => {
   const box = resident();
   // What Claude Code 2.1.319 sends as it summarizes by itself partway through a turn.
   const compacting = { type: "system", subtype: "status", status: "compacting", session_id: "$SESSION" };
@@ -541,7 +534,7 @@ describe("summarizing on its own, as the conversation fills up", { skip }, () =>
   });
 });
 
-describe("Claude Code's context window and its summaries", { skip }, () => {
+describe("Claude Code's context window and its summaries", () => {
   const box = resident();
   /** What the Claude Code that took the session's message `text` was started with. */
   const started = (text) => {
@@ -607,7 +600,7 @@ describe("Claude Code's context window and its summaries", { skip }, () => {
   });
 });
 
-describe("Claude Code, nothing dropped", { skip }, () => {
+describe("Claude Code, nothing dropped", () => {
   const box = resident();
   async function turn(frames) {
     const { id } = await box.begin([...frames, result(["$UUID"])]);
@@ -668,7 +661,7 @@ describe("Claude Code, nothing dropped", { skip }, () => {
   });
 });
 
-describe("summarizing when you ask (/compact)", { skip }, () => {
+describe("summarizing when you ask (/compact)", () => {
   const box = resident();
   // What Claude Code 2.1.318 sends for it, in order.
   const compacts = (more = {}) => [
@@ -787,7 +780,7 @@ describe("summarizing when you ask (/compact)", { skip }, () => {
   });
 });
 
-describe("Claude Code's permissions", { skip }, () => {
+describe("Claude Code's permissions", () => {
   const box = resident();
   const decision = answer => answer.response?.hookSpecificOutput?.permissionDecision;
   const cards = async (id, count = 1) => until(async () => {
@@ -980,7 +973,7 @@ describe("Claude Code's permissions", { skip }, () => {
   });
 
   test("your Blocks refuse a tool before it runs, under Approve All too: any command in a line counts, and Claude Code is told why", async () => {
-    const settings = path.join(box.claude.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json");
+    const settings = path.join(box.claude.home, "box/kuvo-settings-v1.json");
     fs.writeFileSync(settings, JSON.stringify({ policies: [{ action: "tool.use", resource: "shell:rm *", effect: "deny" }] }));
     try {
       const { id } = await box.begin([
@@ -1034,9 +1027,9 @@ describe("Claude Code's permissions", { skip }, () => {
   });
 });
 
-describe("Claude Code, instructions that changed as its conversation goes on", { skip }, () => {
+describe("Claude Code, instructions that changed as its conversation goes on", () => {
   const box = resident();
-  /** A message's words, without the block the reference's link adds for a phone. */
+  /** A message's words, without the block a link adds for a phone. */
   const words = text => text.replace(/\n\n<from-phone>[\s\S]*<\/from-phone>$/, "");
   /** The session's last message as Claude Code was sent it. */
   const lastSent = id => {
@@ -1066,7 +1059,7 @@ describe("Claude Code, instructions that changed as its conversation goes on", {
     return box.claude.idles(id, turns);
   }
 
-  test("your instructions for every session are what a new conversation starts with", { skip: boxBinary().typescript && "The Rust box keeps them." }, async () => {
+  test("your instructions for every session are what a new conversation starts with", async () => {
     const { id } = box.next();
     const remove = yourInstructions(box.claude.home, "Answer in Turkish, always.");
     try {
@@ -1147,10 +1140,7 @@ describe("Claude Code, instructions that changed as its conversation goes on", {
     // It takes it, and fails on it (Claude's API overloaded).
     const rows = await answered(id, "second", 2, [result(["$UUID"], "error_during_execution", { result: "Overloaded" })]);
     assert.ok(lastSent(id).includes("/elsewhere"));
-    // The reference's SDK closes Claude Code on an error result, so there the turn ends as that
-    // exit and the line hands the message over again (4.1b): the rest is the Rust resident's, whose
-    // Claude Code goes on and fails the turn in Claude's words, as the reference adapter's test has it.
-    if (boxBinary().typescript) return assertMatch(idles(rows)[1], { outcome: "interrupted", reason: "agent-exit" });
+    // Claude Code goes on, and the turn fails in Claude's words.
     assertMatch(idles(rows)[1], { outcome: "failed", error: { message: "Overloaded" } });
     await answered(id, "third", 3);
     assert.equal(lastSent(id), `third ${id}`);
@@ -1172,7 +1162,7 @@ describe("Claude Code, instructions that changed as its conversation goes on", {
   });
 });
 
-describe("what Claude Code says as it stops", { skip }, () => {
+describe("what Claude Code says as it stops", () => {
   const box = resident();
   const windows = process.platform === "win32";
   const plain = "Claude Code process exited with code 1";
@@ -1185,17 +1175,15 @@ describe("what Claude Code says as it stops", { skip }, () => {
     const before = starts().length;
     // A single exited process is retried and no longer ends the logical turn.
     // The user sees the startup diagnostic only if recovery keeps failing.
-    box.claude.stopsAsItStarts(stderr, { ...more, repeat: !boxBinary().typescript });
+    box.claude.stopsAsItStarts(stderr, { ...more, repeat: true });
     const text = `go ${turns} ${id}`;
     box.claude.script(text, [result(["$UUID"])]);
     try {
       await box.claude.prompt(id, text);
       const rows = await box.claude.idles(id, turns);
       assert.equal(idles(rows).length, turns, "Recovery must not create extra logical turns");
-      if (!boxBinary().typescript) {
-        assert.equal(starts().length - before, 4,
-          `One original start and three recovery attempts: ${JSON.stringify(starts().slice(before))}\n${box.claude.log()}`);
-      }
+      assert.equal(starts().length - before, 4,
+        `One original start and three recovery attempts: ${JSON.stringify(starts().slice(before))}\n${box.claude.log()}`);
       return idles(rows)[turns - 1];
     } finally {
       fs.rmSync(path.join(box.claude.env.HOME, "claude-start.json"), { force: true });
@@ -1286,12 +1274,7 @@ describe("what Claude Code says as it stops", { skip }, () => {
     box.claude.script(carryOn, [{ exit: 1 }]);
     await box.claude.prompt(id, `second ${id}`);
     const ended = idles(await box.claude.idles(id, 2))[1];
-    if (boxBinary().typescript) {
-      assertMatch(ended, { outcome: "interrupted", reason: "agent-exit" });
-      assert.equal(ended.error, undefined);
-    } else {
-      assertMatch(ended, { outcome: "failed", error: { message: "The agent's process repeatedly stopped before finishing the turn." } });
-    }
+    assertMatch(ended, { outcome: "failed", error: { message: "The agent's process repeatedly stopped before finishing the turn." } });
   });
 
   test("Claude Code quitting after it took your message resumes the same turn without a failure", async () => {
@@ -1301,14 +1284,10 @@ describe("what Claude Code says as it stops", { skip }, () => {
     await box.claude.prompt(id, `go ${id}`);
     const rows = await box.claude.idles(id, 1);
     const ended = idles(rows)[0];
-    if (boxBinary().typescript) {
-      assertMatch(ended, { outcome: "interrupted", reason: "agent-exit" });
-    } else {
-      assertMatch(ended, { outcome: "succeeded" });
-      assert.equal(idles(rows).length, 1);
-      assert.equal(rows.filter(row => row.type === "user").length, 1);
-      assert.ok(texts(rows).includes("Recovered and finished."), JSON.stringify(rows));
-    }
+    assertMatch(ended, { outcome: "succeeded" });
+    assert.equal(idles(rows).length, 1);
+    assert.equal(rows.filter(row => row.type === "user").length, 1);
+    assert.ok(texts(rows).includes("Recovered and finished."), JSON.stringify(rows));
     assert.equal(ended.error, undefined);
   });
 
@@ -1363,7 +1342,7 @@ describe("what Claude Code says as it stops", { skip }, () => {
   });
 });
 
-test("background output during model configuration reaches the conversation", { skip: boxBinary().typescript, timeout: 60000 }, async t => {
+test("background output during model configuration reaches the conversation", { timeout: 60000 }, async t => {
   const claude = await scriptedClaude();
   t.after(() => claude.close());
   const id = "ses_controlOutput";
@@ -1382,7 +1361,7 @@ test("background output during model configuration reaches the conversation", { 
   assertMatch(await claude.work(), { sessions: { [id]: { commands: 1 } } });
 });
 
-describe("Claude Code's background commands", { skip }, () => {
+describe("Claude Code's background commands", () => {
   const box = resident();
   const bash = (call, command) => ({ type: "assistant", message: { id: `m_${call}`, role: "assistant", model: "opus", content: [{ type: "tool_use", id: call, name: "Bash", input: { command, run_in_background: true } }] }, parent_tool_use_id: null, session_id: "$SESSION" });
   const started = (task, call, more = {}) => ({ type: "system", subtype: "task_started", task_id: task, task_type: "local_bash", description: "In the background", tool_use_id: call, is_backgrounded: true, session_id: "$SESSION", ...more });
@@ -1432,7 +1411,7 @@ describe("Claude Code's background commands", { skip }, () => {
     }, "Its end never showed."), { command: { command: "npm run dev" }, state: "ended" });
   });
 
-  test("stopping a background command uses its own description in the conversation", { skip: boxBinary().typescript }, async () => {
+  test("stopping a background command uses its own description in the conversation", async () => {
     const { id } = await box.begin([
       bash("tool_build", "npm run build"),
       started("t_build", "tool_build", { description: "Build the project" }),
@@ -1470,7 +1449,7 @@ describe("Claude Code's background commands", { skip }, () => {
     assert.deepEqual(rows.flatMap(row => row.type === "synthetic" ? [row.text] : []), ["A command left running in the background finished."]);
   });
 
-  // (The reference's `lastHooks`: between turns there's no one to ask, so what your rules ask about
+  // (The last turn's rules: between turns there's no one to ask, so what your rules ask about
   // is refused, and what they let go goes.)
   for (const ask of [false, true]) test(`a tool it runs between turns goes by the last turn's rules: ${ask ? "Ask First refuses a command" : "nothing asked first lets it run"}`, async () => {
     const { id } = box.next({ ask });
@@ -1534,9 +1513,9 @@ describe("Claude Code's background commands", { skip }, () => {
     assert.deepEqual(idles(after).map(idle => idle.outcome).filter(outcome => outcome !== "succeeded"), [], JSON.stringify(after));
   });
 
-  // (The reference says a turn runs while only what it left running goes, so a client shows
-  // "Working…" and Stop under a reply that's done: fixed in the Rust box only.)
-  test("a turn that ended with a command left running isn't said to run, though the command is at work", { skip: skip || (boxBinary().typescript && "The reference says it runs.") }, async () => {
+  // (Were it said to run while only what it left running goes, a client would show "Working…" and
+  // Stop under a reply that's done.)
+  test("a turn that ended with a command left running isn't said to run, though the command is at work", async () => {
     const { id } = box.next();
     box.claude.script(`go ${id}`, [bash("tool_preview", "npm run preview"), started("t_preview", "tool_preview"), live(["t_preview"]), result(["$UUID"]),
       { until: "preview-ends" }, ended("t_preview", "tool_preview"), live([])]);
@@ -1638,12 +1617,10 @@ describe("Claude Code's background commands", { skip }, () => {
       // Rust now continues a background completion as its own turn. Finish
       // that turn before checking which process takes the next user message.
       let completed = 2;
-      if (!boxBinary().typescript) {
-        await until(() => heardUser(box.claude, "Claude Code reported these background task notifications:").some(line =>
-          line.message.content.some(part => part.type === "text" && part.text.includes('"task_id":"t_tests"'))),
-        "Claude never took the background completion.");
-        await box.claude.idles(id, ++completed);
-      }
+      await until(() => heardUser(box.claude, "Claude Code reported these background task notifications:").some(line =>
+        line.message.content.some(part => part.type === "text" && part.text.includes('"task_id":"t_tests"'))),
+      "Claude never took the background completion.");
+      await box.claude.idles(id, ++completed);
       box.claude.script(`then ${id}`, [result(["$UUID"])]);
       await box.claude.prompt(id, `then ${id}`);
       await box.claude.idles(id, completed + 1);
@@ -1658,7 +1635,7 @@ describe("Claude Code's background commands", { skip }, () => {
   });
 });
 
-test("opening a legacy picture keeps its bytes under attachments, and the next turn never rewrites old rows", {skip,timeout:120000},async()=>{
+test("opening a legacy picture keeps its bytes under attachments, and the next turn never rewrites old rows", {timeout:120000},async()=>{
   const claude=await scriptedClaude();
   const id="ses_legacyPicture",folder=path.join(claude.home,"agents/sessions",id),old=path.join(folder,"messages.json"),dbFile=path.join(folder,"messages-v1.sqlite");
   const raw=Buffer.from("A screenshot with bytes. ".repeat(16384)),data=raw.toString("base64");

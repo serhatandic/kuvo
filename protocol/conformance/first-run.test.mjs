@@ -5,14 +5,13 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { boxBinary, until } from "./adapter.mjs";
+import { until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { installOpenCode, openCodeEnv } from "./opencode-model.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 
-const skip = (boxBinary().typescript && "The reference runs its engine for the first run.")
-  || (!pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode.");
+const skip = !pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode.";
 
 /** The processes under `pid`, itself included, as `ps` names them. */
 function under(pid) {
@@ -57,7 +56,7 @@ test("a fresh computer is ready for its first run with OpenCode installed and no
 });
 
 test("a fresh computer with another signed-in agent is ready without OpenCode", {
-  timeout: 60000, skip: boxBinary().typescript,
+  timeout: 60000,
 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const lab = await computer("Fresh without OpenCode");

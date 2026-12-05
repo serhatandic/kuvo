@@ -43,7 +43,6 @@ import { relayDesktop } from './paired.mjs';
 import { scriptedCodex, standInCodex, seedCodexSession } from './codex.mjs';
 
 test('a stale Codex window cannot replace the current ring (Rust correction)', async t => {
-  if (boxBinary().typescript) return t.skip('The stale window correction is Rust-only.');
   const codex = await scriptedCodex();
   t.after(() => codex.close());
   // Real adapter credential parsing, with a made-up JWT containing only fixture identifiers.
@@ -108,7 +107,6 @@ async function noticeFixture(t) {
   return {read,sample,reset,setting,codex};
 }
 test('a crossing of ten percent remaining is told only once in its current window (Rust correction)',async t=>{
-  if(boxBinary().typescript)return t.skip('Repeated crossing correction is Rust-only.');
   const {sample,reset}=await noticeFixture(t);
   await sample(89);
   const crossed=await sample(91);
@@ -118,7 +116,6 @@ test('a crossing of ten percent remaining is told only once in its current windo
   assert.deepEqual(repeated.notices.map(n=>n.id),crossed.notices.map(n=>n.id));
 });
 test('ordinary turn readings stay live without rewriting the cache, while new warnings are durable immediately',async t=>{
-  if(boxBinary().typescript)return t.skip('The fixture reads the Rust accepted-window journal.');
   const fs=await import('node:fs');
   const {sample,codex}=await noticeFixture(t);
   await sample(89);
@@ -131,7 +128,6 @@ test('ordinary turn readings stay live without rewriting the cache, while new wa
   assert.ok(Object.values(saved.entries).some(entry=>entry.notices?.some(n=>n.id===fact.id)));
 });
 test('usage warnings arrive through the existing in-app notice history (Rust correction)',async t=>{
-  if(boxBinary().typescript)return t.skip('The resident notice correction is Rust-only.');
   const {sample,read}=await noticeFixture(t);
   await sample(89);
   const crossed=await sample(91);
@@ -145,7 +141,6 @@ test('usage warnings arrive through the existing in-app notice history (Rust cor
   assert.equal(notice.notice.title,'Almost Out');
 });
 test('a hidden limit learns a new baseline without a stale warning when shown again',async t=>{
-  if(boxBinary().typescript)return t.skip('The Rust fixture uses accepted Codex turn samples.');
   const layout=placed=>({layout:{placed,providerOrder:[],metricOrder:{},pinned:[],expanded:[],expandOnEnable:[],seeded:[]}});
   for(const [hide,show] of [[{providers:{known:['codex'],enabled:[]}},{providers:{known:['codex'],enabled:['codex']}}],[layout([]),layout(['codex.session'])]]){
     const {sample,setting,codex}=await noticeFixture(t);
@@ -158,7 +153,6 @@ test('a hidden limit learns a new baseline without a stale warning when shown ag
   }
 });
 test('turn notice toggles suppress the disabled warning without consuming it',async t=>{
-  if(boxBinary().typescript)return t.skip('The fixture uses the Rust accepted-turn path.');
   for(const other of [false,true]){
     const {sample,setting,codex}=await noticeFixture(t);
     await setting({notifications:{underTenPercent:false,healthyToClose:other,closeToRunningOut:other}});
@@ -173,7 +167,6 @@ test('turn notice toggles suppress the disabled warning without consuming it',as
   }
 });
 test('a retained usage alert catches up after restart with the maker time, not the restart time',async t=>{
-  if(boxBinary().typescript)return t.skip('The fixture exercises the Rust retained facts and shared notice history.');
   const fs=await import('node:fs');
   const {sample,codex}=await noticeFixture(t);
   await sample(89);
@@ -211,7 +204,6 @@ test('a retained usage alert catches up after restart with the maker time, not t
   await codex.stop();listener=await codex.start();assert.equal((await read()).length,1);
 });
 test('the Helper menu and warning facts use the same accepted reading (Rust correction)',async t=>{
-  if(boxBinary().typescript)return t.skip('The common reading correction is Rust-only.');
   const {sample,read}=await noticeFixture(t);
   await sample(89);
   const crossed=await sample(91);
@@ -222,7 +214,6 @@ test('the Helper menu and warning facts use the same accepted reading (Rust corr
   assert.equal(ring.level,'over');
 });
 test('a remote usage warning is visible in the existing merged notice feed without a second local copy',{timeout:120000},async t=>{
-  if(boxBinary().typescript)return t.skip('The reference scratch resident disables provider reads.');
   const http=await import('node:http');
   const {openLine}=await import('./adapter.mjs');
   const now=Date.now(),reset=Math.floor(now/1000)+7200;
@@ -287,7 +278,6 @@ test('usage import is once-only and older clients preserve settings they do not 
 });
 
 test('manual refresh reads Codex on demand, not on an idle startup (Rust reader)',async t=>{
-  if(boxBinary().typescript)return t.skip('The idle-cost change is Rust-only.');
   const codex=await scriptedCodex();
   t.after(()=>codex.close());
   const jwt=['e30',Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:'fixture',chatgpt_user_id:'fixture-user'}})).toString('base64url'),'fixture'].join('.');
@@ -321,7 +311,6 @@ test('Insights with an index that cannot be opened says so in plain words',async
 });
 
 test('Insights catches up before first open and folds changed transcripts without double-counting (Rust reader)',async t=>{
-  if(boxBinary().typescript)return t.skip('The file-driven index is a Rust change.');
   const {computer}=await bench(t);
   const box=await computer('Insights',undefined,isolated);
   const now=Date.now();
@@ -366,7 +355,6 @@ test('Insights catches up before first open and folds changed transcripts withou
 });
 
 test('a subscribed rail reads Codex logs without starting an app-server (Rust reader)',async t=>{
-  if(boxBinary().typescript)return t.skip('The demand-driven reader is Rust-only.');
   const codex=await scriptedCodex();
   t.after(()=>codex.close());
   const jwt=['e30',Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:'fixture',chatgpt_user_id:'fixture-user'}})).toString('base64url'),'fixture'].join('.');
@@ -418,23 +406,21 @@ test('the empty limits answer states every service and refresh state in the cont
   const answer=await request(listener,'GET','kuvo/agents/api/kuvo/limits');
   assert.equal(answer.status,200,answer.text);
   const data=answer.json.data;
-  // Intended difference: Kuvo leaves Antigravity out while its plan limits are off (Google's
-  // terms); the frozen TypeScript reference still names it.
+  // Kuvo leaves Antigravity out while its plan limits are off (Google's terms).
   const services=['claude','codex','cursor','grok','antigravity','copilot','openrouter','zai','opencode'];
-  assert.deepEqual(data.services,boxBinary().typescript?services:services.filter(s=>s!=='antigravity'));
+  assert.deepEqual(data.services,services.filter(s=>s!=='antigravity'));
   assert.equal(data.refreshFailed,false);
   assert.equal(data.refreshPending,false);
   assert.deepEqual(data.accounts,[]);
   assert.deepEqual(data.rows,[]);
   const settings=await request(listener,'GET',route);assert.equal(settings.status,200,settings.text);
-  // (Rust says nothing of Devin, which Kuvo doesn't offer; the frozen reference still does.)
-  const availability=boxBinary().typescript?[{provider:'devin',available:false,message:'Devin alerts are unavailable because Devin is not connected to Kuvo Code’s background service.'}]:[];
+  // (Nothing of Devin, which Kuvo doesn't offer.)
+  const availability=[];
   assert.deepEqual(data.notificationAvailability,availability);
   assert.deepEqual(settings.json.data.notificationAvailability,availability);
 });
 
 test('an unreadable accepted-limit cache cannot prevent the resident from opening or be overwritten (Rust reader)',async t=>{
-  if(boxBinary().typescript)return t.skip('The acceptance cache is a Rust format.');
   const {computer}=await bench(t);
   const box=await computer('FutureLimits',undefined,isolated);
   const file=path.join(box.home,'agents','usage','accepted-limits.json');
@@ -449,7 +435,6 @@ test('an unreadable accepted-limit cache cannot prevent the resident from openin
 });
 
 test('engine credential plans are read with their own sign-ins and display bounded counts and credits (Rust reader)',async t=>{
-  if(boxBinary().typescript)return t.skip('This conformance fixture injects the Rust reader’s provider endpoints.');
   const http=await import('node:http');
   const crypto=await import('node:crypto');
   const answered=[];
@@ -530,7 +515,6 @@ test('engine credential plans are read with their own sign-ins and display bound
 });
 
 test('Claude Code answers its plan via its own demand-started control process (Rust reader)',async t=>{
-  if(boxBinary().typescript)return t.skip('This fixture supplies the Rust native usage-control reader.');
   const {scriptedClaude}=await import('./claude.mjs');
   const claude=await scriptedClaude();
   // (Claude's own folder, given as Claude Code is given one: no Keychain to read on a Mac.)
@@ -562,7 +546,6 @@ test('Claude Code answers its plan via its own demand-started control process (R
 });
 
 test('a Codex reset is offered without spending, journaled before the maker, and replayed once after restart (Rust reader)', async t=>{
-  if(boxBinary().typescript)return t.skip('This fixture supplies the Rust reset journal and native Codex account reader.');
   const codex=await scriptedCodex();
   t.after(()=>codex.close());
   const makeAuth=id=>['e30',Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:id,chatgpt_user_id:'fixture-user'}})).toString('base64url'),'fixture'].join('.');
@@ -622,7 +605,6 @@ test('a Codex reset is offered without spending, journaled before the maker, and
 });
 
 test('an agent has to ask before spending a reset, and Always Allow is account-specific (Rust reader)',async t=>{
-  if(boxBinary().typescript)return t.skip('This fixture supplies the Rust reset journal and native Codex reader.');
   const codex=await scriptedCodex();
   t.after(()=>codex.close());
   const jwt=['e30',Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:'fixture',chatgpt_user_id:'fixture-user'}})).toString('base64url'),'fixture'].join('.');
@@ -678,7 +660,6 @@ test('an agent has to ask before spending a reset, and Always Allow is account-s
 });
 
 test('a bot reset appears in another computer’s conversation asks, and can be answered, withdrawn or expired', {timeout:90000}, async t => {
-  if (boxBinary().typescript) return t.skip('Conversation reset cards are a Rust-box fix.');
   const { computer, leases, relay } = await bench(t);
   const main = await computer('Main', undefined, isolated);
   const other = await computer('Lab', undefined, folder => {
@@ -796,7 +777,6 @@ test('a bot reset appears in another computer’s conversation asks, and can be 
 });
 
 test('a connected Helper menu displays fresh log rings without launching Codex (Rust reader)',async t=>{
-  if(boxBinary().typescript)return t.skip('This case supplies the Rust native demand reader.');
   const codex=await scriptedCodex();
   t.after(()=>codex.close());
   const jwt=['e30',Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:'fixture',chatgpt_user_id:'fixture-user'}})).toString('base64url'),'fixture'].join('.');
@@ -837,7 +817,6 @@ test('reset routes refuse missing or unknown accounts without creating a spend (
 });
 
 test('standalone Grok, Cursor and Antigravity read their own fixture accounts, the Antigravity switch on (Rust reader)',async t=>{
-  if(boxBinary().typescript)return t.skip('The TypeScript scratch bridge disables live provider reads.');
   const http=await import('node:http');
   const fs=await import('node:fs');
   const now=Date.now();
@@ -973,7 +952,6 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
 });
 
 test('a Cursor or Grok sign-in without a paid plan has no circle, and Cursor never makes up a total (Rust correction)',{timeout:120000},async t=>{
-  if(boxBinary().typescript)return t.skip('The no-plan correction is Rust-only; the frozen TypeScript box still draws a full circle.');
   const http=await import('node:http');
   const fs=await import('node:fs');
   const now=Date.now();
@@ -1116,7 +1094,6 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
 });
 
 test('Antigravity’s plan limits are off: a full refresh asks Google and a running Antigravity nothing, and shows none (Rust reader)',async t=>{
-  if(boxBinary().typescript)return t.skip('The TypeScript scratch bridge disables live provider reads; the frozen reference still reads Antigravity’s limits (intended difference).');
   const http=await import('node:http');
   const net=await import('node:net');
   const fs=await import('node:fs');
@@ -1201,7 +1178,6 @@ test('old Grok transcripts are history, never proof of a current sign-in',async 
 });
 
 test('Insights decodes only changed SQLite transcript projections (Rust writer)',async t=>{
-  if(boxBinary().typescript)return t.skip('The Rust transcript writer adds a compatible revision index.');
   const codex=await scriptedCodex();
   t.after(()=>codex.close());
   const id='ses_usagecursor';
@@ -1304,12 +1280,11 @@ test('native Claude calls replace portable estimates without counting private lo
   let resident=box.start();
   let call=box.connect(await resident.ready());
   const tokens=async()=>{
-    const answer=await call('GET','kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC'+(boxBinary().typescript?'&refresh=1':''));
+    const answer=await call('GET','kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC');
     assert.equal(answer.status,200,answer.text);
     return answer.json.data.totals.tokens;
   };
   await until(async()=>await tokens()===130,'The native calls did not replace the portable estimate');
-  if(boxBinary().typescript)return;
   fs.appendFileSync(log,JSON.stringify(entry('second',30))+'\n');
   await until(async()=>await tokens()===190,'Appended native calls did not reach Insights');
   await resident.stop();
@@ -1321,7 +1296,6 @@ test('native Claude calls replace portable estimates without counting private lo
 });
 
 test('two computers keep one account ring and never replace it with a peer’s older reset',{timeout:120000},async t=>{
-  if(boxBinary().typescript)return t.skip('The fixture exercises the Rust direct provider reader and correction.');
   const http=await import('node:http');
   const now=Date.now();
   const reset=Math.floor(now/1000)+7200;
@@ -1398,17 +1372,15 @@ test('Insights watches the engine SQLite channel and counts only new or changed 
   // Seed the first watermark well before the new call, as the maker's old history was written.
   db.prepare('UPDATE session_message SET time_updated=time_created').run();
   db.close();
-  if(!boxBinary().typescript){
-    // OpenCode can have a portable session header too. Its actual maker
-    // database is the authority for its completed calls, not a portable copy.
-    const portable=path.join(box.home,'agents','sessions','ses_engine_usage'),model={providerID:'opencode-go',id:'claude-opus-4-6'};
-    write(path.join(portable,'session.json'),JSON.stringify({id:'ses_engine_usage',title:'Engine usage fixture',model,agent:'build',projectID:'fixture',time:{created:now-5*3600000,updated:now},location:{directory:box.home}}));
-    write(path.join(portable,'messages.json'),JSON.stringify([{id:'portable-copy',type:'assistant',time:{created:now-1000,completed:now},model,agent:'build',tokens:{input:999,output:1},content:[]}]));
-  }
+  // OpenCode can have a portable session header too. Its actual maker
+  // database is the authority for its completed calls, not a portable copy.
+  const portable=path.join(box.home,'agents','sessions','ses_engine_usage'),model={providerID:'opencode-go',id:'claude-opus-4-6'};
+  write(path.join(portable,'session.json'),JSON.stringify({id:'ses_engine_usage',title:'Engine usage fixture',model,agent:'build',projectID:'fixture',time:{created:now-5*3600000,updated:now},location:{directory:box.home}}));
+  write(path.join(portable,'messages.json'),JSON.stringify([{id:'portable-copy',type:'assistant',time:{created:now-1000,completed:now},model,agent:'build',tokens:{input:999,output:1},content:[]}]));
   let resident=box.start();
   let call=box.connect(await resident.ready());
   const totals=async()=>{
-    const reply=await call('GET','kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC'+(boxBinary().typescript?'&refresh=1':''));
+    const reply=await call('GET','kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC');
     assert.equal(reply.status,200,reply.text);
     return reply.json.data.totals;
   };
@@ -1418,7 +1390,6 @@ test('Insights watches the engine SQLite channel and counts only new or changed 
   assert.equal(spend.json.data.rows.find(row=>row.provider==='opencode-go')?.estimated,false);
   assert.equal(spend.json.data.totals.opencode.reduce((sum,day)=>sum+day.tokens,0),169);
   assert.equal(spend.json.data.totals.opencode.reduce((sum,day)=>sum+day.cost,0),0.026);
-  if(boxBinary().typescript)return;
   db=new DatabaseSync(source);
   try{
     insert('new',now-100,20,5);
@@ -1470,12 +1441,11 @@ test('Antigravity generation metadata supplies native calls without reading conv
   const resident=box.start();
   const call=box.connect(await resident.ready());
   const tokens=async()=>{
-    const response=await call('GET','kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC'+(boxBinary().typescript?'&refresh=1':''));
+    const response=await call('GET','kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC');
     assert.equal(response.status,200,response.text);
     return response.json.data.totals.tokens;
   };
   await until(async()=>await tokens()===1350,'Antigravity native generation did not reach Insights');
-  if(boxBinary().typescript)return;
   db=new DatabaseSync(source);
   try{
     db.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(2,generation(50));
@@ -1527,11 +1497,11 @@ test('Antigravity history reads only usable generation stores, follows WAL chang
     try{return {kept:db.prepare("SELECT source_order,cursor FROM native_file WHERE kind='antigravity' ORDER BY source_order").all(),files:['first.db','live.db','live.db-wal'].map(name=>{const s=fs.statSync(path.join(folder,name),{bigint:true});return {name,ino:String(s.ino),mtime:String(s.mtimeNs),ctime:String(s.ctimeNs),bytes:String(s.size)};})};}finally{db.close();}
   };
   await refresh();await settle(170);
-  const firstReads=boxBinary().typescript?null:revisions();
-  if(firstReads){const before=stamps();await refresh();await settle(170);assert.deepEqual(revisions(),firstReads,'Unchanged stores were decoded again: '+JSON.stringify({before,after:stamps()}));}
+  const firstReads=revisions();
+  const before=stamps();await refresh();await settle(170);assert.deepEqual(revisions(),firstReads,'Unchanged stores were decoded again: '+JSON.stringify({before,after:stamps()}));
   live.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(2,generation(30));
   await refresh();await settle(210);
-  if(firstReads){const changed=revisions();for(const prior of firstReads){const next=changed.find(r=>r.source===prior.source);assert.ok(next);if(prior.source.endsWith('live.db'))assert.ok(next.revision>prior.revision);else assert.equal(next.revision,prior.revision);}}
+  const changed=revisions();for(const prior of firstReads){const next=changed.find(r=>r.source===prior.source);assert.ok(next);if(prior.source.endsWith('live.db'))assert.ok(next.revision>prior.revision);else assert.equal(next.revision,prior.revision);}
   const legacy=new DatabaseSync(path.join(folder,'legacy.db'));
   legacy.exec('CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB)');
   legacy.prepare('INSERT INTO steps VALUES (?,?)').run(1,bytes(1,integer(1,at/1000)));legacy.close();
@@ -1552,7 +1522,6 @@ test('Antigravity history reads only usable generation stores, follows WAL chang
 });
 
 test('OpenCode Go limits read the engine’s saved credentials without starting the engine',async t=>{
-  if(boxBinary().typescript)return t.skip('The Rust box reads the engine’s local credential database.');
   const fs=await import('node:fs');
   const http=await import('node:http');
   const {DatabaseSync}=await import('node:sqlite');
@@ -1673,7 +1642,6 @@ test('Codex fallback pricing uses the saved counts without reparsing its logs',a
 });
 
 test('a changed price feed reprices saved history and a bad feed does not replace a good cache',async t=>{
-  if(boxBinary().typescript)return t.skip('The Rust isolated price-feed endpoint fixture is loopback-only.');
   const http=await import('node:http');
   const fs=await import('node:fs');
   const requests=[];
@@ -1752,21 +1720,19 @@ test('usage and Insights merge only admitted peer records, retain them across re
   await until(()=>leases.leaseFor(setup.json.setup),'History Studio did not claim its relay lease');
   const joined=await lab.join(invite.json.code);
   assert.equal(joined.code,0,joined.log);
-  if(!boxBinary().typescript){
-    // Lab has joined but its resident is still away. Studio's committed part
-    // is already readable without waiting for Lab's first usage page.
-    await until(async()=>{
-      const response=await main('GET','kuvo/agents/api/kuvo/insights?period=7&zone=UTC');
-      return response.status===200&&response.json.data.totals.processed===115
-        &&response.json.data.computers.some(c=>c.name==='HistoryLab');
-    },'Studio did not learn the joined, away computer and index its own usage',30000,250);
-    const started=performance.now();
-    const local=await main('GET','kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC');
-    assert.ok(performance.now()-started<1000,'The away computer delayed the local Insights summary');
-    assert.equal(local.status,200,local.text);
-    assert.equal(local.json.data.state,'ready');
-    assert.equal(local.json.data.totals.tokens,115);
-  }
+  // Lab has joined but its resident is still away. Studio's committed part
+  // is already readable without waiting for Lab's first usage page.
+  await until(async()=>{
+    const response=await main('GET','kuvo/agents/api/kuvo/insights?period=7&zone=UTC');
+    return response.status===200&&response.json.data.totals.processed===115
+      &&response.json.data.computers.some(c=>c.name==='HistoryLab');
+  },'Studio did not learn the joined, away computer and index its own usage',30000,250);
+  const started=performance.now();
+  const local=await main('GET','kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC');
+  assert.ok(performance.now()-started<1000,'The away computer delayed the local Insights summary');
+  assert.equal(local.status,200,local.text);
+  assert.equal(local.json.data.state,'ready');
+  assert.equal(local.json.data.totals.tokens,115);
   seed(lab,'ses_lab_history',40,0.02);
   let resident=lab.start();
   let view=lab.connect(await resident.ready());
@@ -1784,7 +1750,7 @@ test('usage and Insights merge only admitted peer records, retain them across re
     return response.json.data;
   };
   // The signed setup and each usage service's own directory are separate
-  // handshakes on the TS oracle. Wait for the directory, not a wall-clock delay.
+  // handshakes. Wait for the directory, not a wall-clock delay.
   const known=async call=>(await call('GET','kuvo/agents/api/kuvo/insights?period=7&zone=UTC')).json?.data?.computers??[];
   await until(async()=>(await known(main)).some(c=>c.name==='HistoryLab')&&(await known(view)).some(c=>c.name==='HistoryStudio'),'The usage directories did not learn both computers',30000,250);
   // An explicit refresh is allowed to read now; the later updates and kept
@@ -1808,7 +1774,7 @@ test('usage and Insights merge only admitted peer records, retain them across re
   assert.equal((await insight(main,'&computer='+encodeURIComponent(key))).totals.tokens,55);
   assert.equal((await insight(main,'&computer=unknown')).totals.tokens,0);
   let kept=170;
-  if(!boxBinary().typescript&&!other?.typescript){
+  if(!other?.typescript){
     // A new call must be sent from the retained cursor and recent history slots,
     // not wait for another full history scan or client query. Publication batches
     // actual index changes at most once a minute (#5165).
@@ -1851,7 +1817,7 @@ test('Insights groups model aliases and ranks named sessions from indexed usage'
   const call=box.connect(await box.start().ready());
   const base='kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC';
   const read=async filter=>{
-    const reply=await call('GET',base+filter+(boxBinary().typescript?'&refresh=1':''));
+    const reply=await call('GET',base+filter);
     assert.equal(reply.status,200,reply.text);
     return reply.json.data;
   };
@@ -1869,7 +1835,6 @@ test('Insights groups model aliases and ranks named sessions from indexed usage'
 });
 
 test('Cursor keeps complete account-wide UTC days, reprices saved counts and refuses an incomplete page',async t=>{
-  if(boxBinary().typescript)return t.skip('The TypeScript scratch bridge disables Cursor maker calls.');
   const fs=await import('node:fs');
   const http=await import('node:http');
   const {DatabaseSync}=await import('node:sqlite');
@@ -1974,7 +1939,6 @@ test('Cursor keeps complete account-wide UTC days, reprices saved counts and ref
 });
 
 test('engine ChatGPT history uses read-only OAuth windows, not paid API calls or duplicate channels',async t=>{
-  if(boxBinary().typescript)return t.skip('The TypeScript scratch bridge disables engine sign-in reads; Rust reads the isolated maker database directly.');
   const fs=await import('node:fs');
   const {DatabaseSync}=await import('node:sqlite');
   const {computer}=await bench(t);
@@ -2013,7 +1977,6 @@ test('engine ChatGPT history uses read-only OAuth windows, not paid API calls or
 });
 
 test('Claude file-owned reset grants spend the maker’s named next grant once, with a saved request',{timeout:120000},async t=>{
-  if(boxBinary().typescript)return t.skip('The TypeScript Mac scratch bridge does not read Linux file-owned grant fixtures.');
   const http=await import('node:http');
   const {scriptedClaude}=await import('./claude.mjs');
   const org='00000000-0000-4000-8000-000000000001';
@@ -2071,7 +2034,6 @@ test('Claude file-owned reset grants spend the maker’s named next grant once, 
 });
 
 test('a peer remembers a crossing even after its visible notice expires (Rust correction)',{timeout:120000},async t=>{
-  if(boxBinary().typescript)return t.skip('Tests the corrected accepted-window handoff.');
   const fs=await import('node:fs');
   const http=await import('node:http');
   const now=Date.now(),reset=Math.floor(now/1000)+7200;
@@ -2121,7 +2083,6 @@ test('a peer remembers a crossing even after its visible notice expires (Rust co
 });
 
 test('a computer without the plan sign-in spends once on the holder, and shares Always Allow decisions',{timeout:120000},async t=>{
-  if(boxBinary().typescript)return t.skip('The scratch bridge cannot read the isolated Linux Claude grants.');
   const http=await import('node:http');
   const {claudeEnvironment}=await import('./claude.mjs');
   const {isolatedEnv}=await import('./adapter.mjs');
@@ -2217,16 +2178,13 @@ test('a copied billed engine message uses the first channel and falls back when 
   const initial=await until(async()=>{const row=await read();return row?.days?.[0]?.tokens===100&&row;},'The first maker channel should own a copied billed message');
   assert.equal(initial.days[0].cost,0.25);
   fs.unlinkSync(first);
-  if(boxBinary().typescript)await call('POST',base+'/refresh?zone=UTC',{});
   const retained=await until(async()=>{const row=await read();return row?.days?.[0]?.tokens===200&&row;},'The remaining channel did not replace the removed one');
   assert.equal(retained.days[0].cost,0.5);
   fs.unlinkSync(second);
-  if(boxBinary().typescript)await call('POST',base+'/refresh?zone=UTC',{});
   await until(async()=>!(await read()),'Removing all channels left billed history');
 });
 
 test('Antigravity never resends a refused bearer or refresh token after restart',async t=>{
-  if(boxBinary().typescript)return t.skip('Scratch bridge disables provider requests.');
   const fs=await import('node:fs');
   const http=await import('node:http');
   const {computer}=await bench(t);
@@ -2265,7 +2223,6 @@ test('Antigravity never resends a refused bearer or refresh token after restart'
 });
 
 test('Antigravity keeps another host’s usable windows while one quota call is held',async t=>{
-  if(boxBinary().typescript)return t.skip('Scratch bridge disables provider requests.');
   const http=await import('node:http');
   const at=Date.now(),calls=[];
   const maker=http.createServer((req,res)=>{
@@ -2285,7 +2242,6 @@ test('Antigravity keeps another host’s usable windows while one quota call is 
 });
 
 test('Antigravity reads only its running profile’s owned loopback TLS server without a bearer token',async t=>{
-  if(boxBinary().typescript)return t.skip('The TypeScript scratch bridge disables provider requests.');
   if(process.platform==='win32')return t.skip('The synthetic /proc fixture is Unix-only; the native Windows case exercises actual process ownership.');
   const fs=await import('node:fs');
   const https=await import('node:https');
@@ -2377,7 +2333,6 @@ test('Antigravity reads only its running profile’s owned loopback TLS server w
 });
 
 test('the engine ChatGPT reset credit uses the saved OAuth identity without starting the engine',async t=>{
-  if(boxBinary().typescript)return t.skip('The TS scratch bridge disables engine sign-in calls.');
   const fs=await import('node:fs');
   const http=await import('node:http');
   const {DatabaseSync}=await import('node:sqlite');
@@ -2422,7 +2377,6 @@ test('the engine ChatGPT reset credit uses the saved OAuth identity without star
 });
 
 test('an older unsettled reset is settled before a later confirmation spends another credit',async t=>{
-  if(boxBinary().typescript)return t.skip('Rust native fixture.');
   const fs=await import('node:fs');
   const codex=await scriptedCodex();t.after(()=>codex.close());
   const jwt=['e30',Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:'fixture',chatgpt_user_id:'fixture-user'}})).toString('base64url'),'fixture'].join('.');
@@ -2469,7 +2423,7 @@ test('Codex history prefers a live session’s tier to its copied archive and re
 });
 
 test('native Windows finds only the listening language server of its own Antigravity ACP profile',async t=>{
-  if(boxBinary().typescript||process.platform!=='win32')return t.skip('Native Windows process and TCP ownership fixture.');
+  if(process.platform!=='win32')return t.skip('Native Windows process and TCP ownership fixture.');
   const fs=await import('node:fs');const {spawn}=await import('node:child_process');const {computer}=await bench(t);
   const box=await computer('AntigravityWindowsProfile',undefined,folder=>({...antigravityOn(folder),KUVO_TEST_AG_WINDOWS_ROOT:path.join(folder,'account','fixture agy windows'),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:1/'}));
   const root=box.env.KUVO_TEST_AG_WINDOWS_ROOT;fs.mkdirSync(root,{recursive:true});
@@ -2514,7 +2468,6 @@ const stop=()=>{if(child.exitCode===null)child.kill();};process.on('message',m=>
 
 
 test('Antigravity retains a missing reset-less pool only for its first partial reading, across restart',async t=>{
-  if(boxBinary().typescript)return t.skip('Scratch bridge disables provider requests.');
   const http=await import('node:http');
   const {computer}=await bench(t);let partial=false;
   const at=Date.now();
@@ -2543,7 +2496,6 @@ test('Antigravity retains a missing reset-less pool only for its first partial r
 });
 
 test('Antigravity’s menu takes both rings from the same tightest quota pool',async t=>{
-  if(boxBinary().typescript)return t.skip('Scratch bridge disables provider requests.');
   const http=await import('node:http');const {computer}=await bench(t);let second=false;
   const at=Date.now();const maker=http.createServer((req,res)=>{
     const buckets=[['gemini-5h',0.8],['gemini-weekly',0.09],['3p-5h',0.2],['3p-weekly',second?0.04:0.3]].map(([bucketId,remainingFraction])=>({bucketId,remainingFraction,resetTime:new Date(at+7200000).toISOString()}));
@@ -2561,7 +2513,6 @@ test('Antigravity’s menu takes both rings from the same tightest quota pool',a
 
 
 test('an upgrade retains the old accepted reading only for the still-signed-in account',async t=>{
-  if(boxBinary().typescript)return t.skip('The old box owns this cache; the upgrade path is Rust-only.');
   const crypto=await import('node:crypto');
   const codex=await scriptedCodex();t.after(()=>codex.close());
   const sign=(account)=>["e30",Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:account,chatgpt_user_id:'fixture-user'}})).toString('base64url'),"fixture"].join('.');
@@ -2609,7 +2560,6 @@ test('Insights groups bot chats, overseen starts and nested subagents without ex
 });
 
 test('accepted pace and the emptiest of three named accounts determine cards and rail, even after restart',async t=>{
-  if(boxBinary().typescript)return t.skip('The fixture seeds a legacy cache to exercise the Rust restart path.');
   const crypto=await import('node:crypto');
   const codex=await scriptedCodex();t.after(()=>codex.close());
   const latest=Math.floor(Date.now()/300000)*300000,start=latest-30*60000,reset=start+3*3600000;
@@ -2659,7 +2609,6 @@ test('accepted pace and the emptiest of three named accounts determine cards and
 });
 
 test('different provider window names for the same account do not create a second or stale ring (Rust correction)',async t=>{
-  if(boxBinary().typescript)return t.skip('The legacy-reading fixture uses Rust’s credential admission; this checks the stale-window correction.');
   const crypto=await import('node:crypto');const codex=await scriptedCodex();t.after(()=>codex.close());
   const maker='same-fixture-account',user='same-fixture-user';
   const jwt=['e30',Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:maker,chatgpt_user_id:user}})).toString('base64url'),'fixture'].join('.');
@@ -2746,7 +2695,6 @@ test('Insights lists only completed skill use from compact portable and engine r
 });
 
 test('engine credentials omit inactive keys, read the Z.ai alias, and distinguish ended subscriptions from lapsed sign-ins',async t=>{
-  if(boxBinary().typescript)return t.skip('Rust reads the isolated engine database rather than starting a maker.');
   const fs=await import('node:fs');
   const http=await import('node:http');
   const {DatabaseSync}=await import('node:sqlite');
@@ -2799,7 +2747,6 @@ test('engine credentials omit inactive keys, read the Z.ai alias, and distinguis
 });
 
 test('an engine maker’s dated hold survives restart without fetching again',async t=>{
-  if(boxBinary().typescript)return t.skip('The scratch bridge disables engine provider reads.');
   const fs=await import('node:fs');
   const http=await import('node:http');
   const {DatabaseSync}=await import('node:sqlite');
@@ -2860,7 +2807,6 @@ async function engineQuotaFixture(t,name,respond,credentials) {
 const engineSign=(integrationID,value)=>({integrationID,active:true,value});
 
 test('OpenRouter spend periods end at the UTC day, Monday and month boundaries, with no fabricated zero',async t=>{
-  if(boxBinary().typescript)return t.skip('The scratch bridge disables engine provider reads.');
   let complete=true;
   const now=Date.now(),today=new Date(now);today.setUTCHours(0,0,0,0);
   const week=new Date(today);week.setUTCDate(week.getUTCDate()+7-((week.getUTCDay()+6)%7));
@@ -2879,7 +2825,6 @@ test('OpenRouter spend periods end at the UTC day, Monday and month boundaries, 
 });
 
 test('Copilot organization credits ignore seat fees, retain usable answers through failure and stop on a GitHub hold',async t=>{
-  if(boxBinary().typescript)return t.skip('The scratch bridge disables engine provider reads.');
   let mode='hold';
   const sign=refresh=>engineSign('github-copilot',{type:'oauth',access:'short',refresh,expires:Date.now()-1000});
   const orgPrefix='/githubBilling/';
@@ -2921,7 +2866,6 @@ test('Copilot organization credits ignore seat fees, retain usable answers throu
 });
 
 test('a malformed SuperGrok answer retains the previous window, but an ended plan removes all rings',async t=>{
-  if(boxBinary().typescript)return t.skip('The scratch bridge disables engine provider reads.');
   let mode='active';
   const now=Date.now(),start=new Date(now-3*86400000).toISOString(),end=new Date(now+4*86400000).toISOString();
   const jwt=['e30',Buffer.from(JSON.stringify({sub:'fixture-grok'})).toString('base64url'),'fixture'].join('.');
@@ -2944,7 +2888,6 @@ test('a malformed SuperGrok answer retains the previous window, but an ended pla
 });
 
 test('a turned-away engine OAuth sign-in waits for renewal of that credential, then reads the same account',async t=>{
-  if(boxBinary().typescript)return t.skip('The scratch bridge disables engine provider reads.');
   const fs=await import('node:fs');
   const http=await import('node:http');
   const {DatabaseSync}=await import('node:sqlite');
@@ -2994,7 +2937,6 @@ test('a turned-away engine OAuth sign-in waits for renewal of that credential, t
 });
 
 test('a connected menu borrows a fresh account reading from another computer without asking the maker again',{timeout:120000},async t=>{
-  if(boxBinary().typescript)return t.skip('Scratch TS provider reads are disabled; the Rust reader must reuse actual peer mail.');
   const http=await import('node:http');
   const {openLine}=await import('./adapter.mjs');
   const now=Date.now(),reset=Math.floor(now/1000)+7200;
@@ -3062,7 +3004,6 @@ test('a connected menu borrows a fresh account reading from another computer wit
 });
 
 test('a mixed provider refresh succeeds, and a wholly failed refresh retains its last successful completion',async t=>{
-  if(boxBinary().typescript)return t.skip('The scratch bridge disables engine provider reads.');
   let mode='good';
   const {refresh}=await engineQuotaFixture(t,'RefreshSuccess',req=>{
     if(req.url.startsWith('/openrouter')){
@@ -3086,7 +3027,6 @@ test('a mixed provider refresh succeeds, and a wholly failed refresh retains its
 });
 
 test('a slow maker keeps the previous ring while refresh is pending and publishes completion on the existing feed',async t=>{
-  if(boxBinary().typescript)return t.skip('The scratch bridge disables engine provider reads.');
   let slow=false;
   const {refresh,call,listener}=await engineQuotaFixture(t,'SlowRefresh',()=>({
     delay:slow?3000:0,
@@ -3253,16 +3193,8 @@ test('a Claude account keeps complete appended usage, replaces shorter logs and 
   assert.deepEqual((await settle(1507)).days,grown.days);
   write(log,reply('replacement',42));await refresh();const replaced=await settle(42);
   assert.equal(replaced.days.length,1);
-  if(boxBinary().typescript){
-    // The isolated reference resident has no account-mutation bridge. Seed
-    // the same resulting roster on restart, leaving the historical log in
-    // place so it cannot by itself create an active account row.
-    await resident.stop();write(accounts,JSON.stringify([{formatVersion:1}]));
-    resident=box.start();call=box.connect(await resident.ready());
-  }else{
-    const removed=await call('DELETE','kuvo/agents/api/kuvo/accounts/claude-code%40work');
-    assert.equal(removed.status,200,removed.text);
-  }
+  const removed=await call('DELETE','kuvo/agents/api/kuvo/accounts/claude-code%40work');
+  assert.equal(removed.status,200,removed.text);
   await refresh();await until(async()=>!(await read()),'A removed account still appears in usage');
 });
 
@@ -3319,19 +3251,17 @@ test('the shared Codex corpus keeps running-total deltas, forks, tiers and unkno
   const denied=await call('PUT',base+'/pricing?zone=UTC',{codex:{fallback:'gpt-nope'}});
   assert.equal(denied.status,400,denied.text);
   await resident.stop();
-  if(!boxBinary().typescript){
-    // A previous Rust checkpoint might contain the rejected record. An old
-    // parser generation must replace its derived rows, not skip an unchanged
-    // file. Removing one priced row models stale derived data without editing
-    // the underlying provider log.
-    const {DatabaseSync}=await import('node:sqlite');
-    const kept=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'));
-    try{
-      const source=kept.prepare("SELECT source FROM native_file WHERE kind='codex' ORDER BY source LIMIT 1").get().source;
-      kept.prepare("UPDATE native_file SET cursor=json_remove(cursor,'$.codex_format') WHERE source=?").run(source);
-      kept.prepare('DELETE FROM native_price WHERE source=?').run(source);
-    }finally{kept.close();}
-  }
+  // A previous Rust checkpoint might contain the rejected record. An old
+  // parser generation must replace its derived rows, not skip an unchanged
+  // file. Removing one priced row models stale derived data without editing
+  // the underlying provider log.
+  const {DatabaseSync}=await import('node:sqlite');
+  const kept=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'));
+  try{
+    const source=kept.prepare("SELECT source FROM native_file WHERE kind='codex' ORDER BY source LIMIT 1").get().source;
+    kept.prepare("UPDATE native_file SET cursor=json_remove(cursor,'$.codex_format') WHERE source=?").run(source);
+    kept.prepare('DELETE FROM native_price WHERE source=?').run(source);
+  }finally{kept.close();}
   resident=box.start();call=box.connect(await resident.ready());
   const saved=await until(async()=>{const data=await read();return data.pricing.codex.fallback===expected.fallback.model&&JSON.stringify(data.totals.codex?.map(d=>d.tokens))===JSON.stringify(expected.fallback.days.map(d=>d.tokens))&&data;},'The fallback and its usage did not survive restart');
   check(saved.totals.codex,expected.fallback);
@@ -3341,7 +3271,6 @@ test('the shared Codex corpus keeps running-total deltas, forks, tiers and unkno
 });
 
 test('one signed-in account adds distinct computers’ logs but never counts the same physical folder twice',{timeout:120000},async t=>{
-  if(boxBinary().typescript)return t.skip('The scratch reference cannot confirm live Codex account identities.');
   const {computer,leases}=await bench(t);
   const studio=await computer('AccountStudio',undefined,isolated);
   const lab=await computer('AccountLab',undefined,isolated);
@@ -3413,7 +3342,6 @@ test('one signed-in account adds distinct computers’ logs but never counts the
 });
 
 test('Cursor exchanges only its own key, retries a refused access token once, and keeps a held request-based plan',async t=>{
-  if(boxBinary().typescript)return t.skip('The isolated TS resident disables maker requests.');
   const http=await import('node:http');
   const fs=await import('node:fs');
   const now=Date.now(),day=86400000;
@@ -3479,7 +3407,6 @@ test('Cursor exchanges only its own key, retries a refused access token once, an
 });
 
 test('Cursor plan meters match the shared subscription, team, credit and Grok Bot corpus',async t=>{
-  if(boxBinary().typescript)return t.skip('The isolated TS resident disables Cursor provider reads.');
   const {readFileSync}=await import('node:fs');
   const http=await import('node:http'),crypto=await import('node:crypto');
   const corpus=JSON.parse(readFileSync(new URL('../../box/test/fixtures/usage/cursor-plan-cases.json',import.meta.url),'utf8')).cases;
@@ -3603,7 +3530,6 @@ test('Cursor plan meters match the shared subscription, team, credit and Grok Bo
 });
 
 test('a corrupt saved ring cannot panic the resident or invent fresh usage',async t=>{
-  if(boxBinary().typescript)return t.skip('The accepted-reading cache is a Rust format.');
   const now=Date.now(),reset=Math.floor(now/1000)+7200;
   const {box,refresh,resident,seen}=await engineQuotaFixture(t,'CorruptRing',()=>({body:{plan_type:'plus',rate_limit:{primary_window:{used_percent:25,limit_window_seconds:18000,reset_at:reset}}}}),[engineSign('openai',{type:'oauth',access:'fixture-corrupt-ring',expires:now+3600000,metadata:{accountID:'fixture-account'}})]);
   assert.equal((await refresh()).rows[0].rings.short.used,0.25);
@@ -3685,7 +3611,6 @@ test('older clients preserve newer usage cards and meters until a whole layout i
 });
 
 test('a future usage-preference format is refused rather than replaced by this resident',async t=>{
-  if(boxBinary().typescript)return t.skip('The TS unit fixture validates the unsupported format when constructing the settings store.');
   const fs=await import('node:fs');
   const {computer}=await bench(t);const box=await computer('FuturePreferences',undefined,isolated);
   const file=path.join(box.home,'agents','usage','settings.json'),future=JSON.stringify({kuvo:2,units:{something:{data:['keep']}}});
@@ -3726,18 +3651,16 @@ test('a large portable backfill counts every call and keeps its completed checkp
   await resident.stop();resident=box.start();call=box.connect(await resident.ready());
   const after=await read();assert.deepEqual(after.totals,result.totals);
   assert.deepEqual(checkpoint(),before,'Completed backfill checkpoints must not change on an unchanged restart');
-  if(!boxBinary().typescript){
-    // The previous projection dropped every bucket when a cache field was
-    // absent. An unchanged source must be repaired once on upgrade.
-    await resident.stop();
-    const old=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'));
-    try{
-      old.prepare("UPDATE event SET tokens=NULL,input=NULL,cache_read=NULL,cache_write=NULL,output=NULL,processed=NULL,cost=NULL,partial=1,body=json_remove(body,'$.tokens') WHERE session='ses_batch_0'").run();
-      old.prepare("UPDATE state SET body=json_set(body,'$.header','previous-projection') WHERE key='scan/rust-transcript-v1/ses_batch_0'").run();
-    }finally{old.close();}
-    resident=box.start();call=box.connect(await resident.ready());
-    assert.deepEqual((await read()).totals,result.totals);
-  }
+  // The previous projection dropped every bucket when a cache field was
+  // absent. An unchanged source must be repaired once on upgrade.
+  await resident.stop();
+  const old=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'));
+  try{
+    old.prepare("UPDATE event SET tokens=NULL,input=NULL,cache_read=NULL,cache_write=NULL,output=NULL,processed=NULL,cost=NULL,partial=1,body=json_remove(body,'$.tokens') WHERE session='ses_batch_0'").run();
+    old.prepare("UPDATE state SET body=json_set(body,'$.header','previous-projection') WHERE key='scan/rust-transcript-v1/ses_batch_0'").run();
+  }finally{old.close();}
+  resident=box.start();call=box.connect(await resident.ready());
+  assert.deepEqual((await read()).totals,result.totals);
 });
 
 test('portable usage retains each known token bucket without pricing an incomplete call',async t=>{
@@ -3848,17 +3771,15 @@ test('engine usage keeps known partial buckets and the maker’s reported total 
   assert.equal(overview.json.data.totals.tokens,15);assert.equal(overview.json.data.totals.processed,100);assert.equal(overview.json.data.totals.cost,null);
   assert.equal(summary.json.data.totals.tokens,100);
   const detail=await call('GET','kuvo/agents/api/kuvo/insights/sessions/ses_engine_partial?period=7&zone=UTC');assert.equal(detail.status,200,detail.text);assert.equal(detail.json.data.calls[0].partial,undefined);
-  if(!boxBinary().typescript){
-    await resident.stop();
-    const old=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'));
-    try{
-      old.prepare("UPDATE event SET tokens=0,input=NULL,output=NULL,body=json_set(body,'$.tokens.input',NULL,'$.tokens.output',NULL,'$.partial',json('true')) WHERE session='ses_engine_partial'").run();
-      old.prepare("UPDATE state SET body=json_set(body,'$.token_version',0) WHERE key LIKE 'scan/rust-engine-v1/%' AND key NOT LIKE '%/decoded'").run();
-    }finally{old.close();}
-    resident=box.start();call=box.connect(await resident.ready());
-    const refreshed=await call('GET','kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC&refresh=1');assert.equal(refreshed.status,200,refreshed.text);
-    const repaired=await call('GET','kuvo/agents/api/kuvo/insights?period=7&zone=UTC');assert.equal(repaired.json.data.totals.tokens,15);assert.equal(repaired.json.data.totals.processed,100);
-  }
+  await resident.stop();
+  const old=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'));
+  try{
+    old.prepare("UPDATE event SET tokens=0,input=NULL,output=NULL,body=json_set(body,'$.tokens.input',NULL,'$.tokens.output',NULL,'$.partial',json('true')) WHERE session='ses_engine_partial'").run();
+    old.prepare("UPDATE state SET body=json_set(body,'$.token_version',0) WHERE key LIKE 'scan/rust-engine-v1/%' AND key NOT LIKE '%/decoded'").run();
+  }finally{old.close();}
+  resident=box.start();call=box.connect(await resident.ready());
+  const refreshed=await call('GET','kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC&refresh=1');assert.equal(refreshed.status,200,refreshed.text);
+  const repaired=await call('GET','kuvo/agents/api/kuvo/insights?period=7&zone=UTC');assert.equal(repaired.json.data.totals.tokens,15);assert.equal(repaired.json.data.totals.processed,100);
 });
 
 test('Insights breakdown order and detail agree for mixed priced and partial calls',async t=>{
@@ -3894,7 +3815,7 @@ test('a retained peer reading from a newer computer keeps its service and bounde
   const joined=await lab.join(invite.json.code);assert.equal(joined.code,0,joined.log);
   const member=await until(async()=>{const reply=await call('GET','kuvo/setup');return reply.json.computers?.find(c=>c.name==='FutureLab');},'Joined computer was not admitted',30000,100);
   await resident.stop();
-  // The old reference resident retained this file before either process can
+  // An older resident retained this file before either process can
   // learn today's roster. All account identifiers and readings are fixtures.
   const heard=Date.now()-30*60000,reset=Date.now()+3600000;
   const accounts=[{provider:'kimi',service:'kimi-code',identity:'abcdefabcdefabcd',windows:[{id:'week',used:.25,minutes:10080,read:heard,source:'usage',resetsAt:reset}],checked:heard,extras:[{kind:'spent',id:'on_demand',name:'On-demand',amount:43.21,unit:'usd',private:'not a meter'},{kind:'grants',id:'x',name:'X',amount:1,unit:'usd',nested:{not:'plain'}}]},{provider:'invalid',service:'Not A Name!',windows:[]}];
@@ -3926,13 +3847,8 @@ test('old fallback preferences count as a choice and survive a newer settings ed
   const choice=choices.choices[0];
   const importing={codexFallback:choice,totalSpend:{show:true}};
   let imported=await call('POST',route+'/import',importing);
-  // The TS authority seeds its kept file while handling the first save. A
+  // The authority seeds its kept file while handling the first save. A
   // client refreshes the newly accepted revision before submitting again.
-  if(boxBinary().typescript&&imported.status===409){
-    assert.equal(imported.json.message,'The setup changed before this could be saved.');
-    assert.deepEqual((await read()).settings,before.settings);
-    imported=await call('POST',route+'/import',importing);
-  }
   assert.equal(imported.status,200,imported.text);
   assert.deepEqual(imported.json.data.took,['totalSpend']);assert.equal(imported.json.data.settings.codexFallback,null);
   const changed=await call('PUT',route,{codexFallback:choice});assert.equal(changed.status,200,changed.text);
@@ -3956,11 +3872,6 @@ test('valid future preference parts survive an older client edit without making 
   assert.equal(stale.status,200,stale.text);assert.deepEqual(stale.json.data.stale,['notifications']);
   const editing={notifications:{underTenPercent:false,healthyToClose:false,closeToRunningOut:false},based:{notifications:before.versions.notifications}};
   let changed=await call('PUT',route,editing);
-  if(boxBinary().typescript&&changed.status===409){
-    assert.equal(changed.json.message,'The setup changed before this could be saved.');
-    assert.deepEqual((await get()).settings,before.settings);
-    changed=await call('PUT',route,editing);
-  }
   assert.equal(changed.status,200,changed.text);const wanted={...notifications,underTenPercent:false};
   assert.deepEqual(changed.json.data.settings,{notifications:wanted});
   // Accepted setup-wide state or the independent preferences file owns the units.
@@ -4018,7 +3929,6 @@ test('a temporarily unreadable setup record does not turn accepted preferences i
 });
 
 test('each Claude account refreshes its own plan without passing tokens and keeps its last reading when the maker fails',async t=>{
-  if(boxBinary().typescript)return t.skip('This fixture supplies the native Claude usage-control reader.');
   const {scriptedClaude}=await import('./claude.mjs');
   const fs=await import('node:fs');const crypto=await import('node:crypto');
   const claude=await scriptedClaude();t.after(()=>claude.close());
@@ -4104,25 +4014,20 @@ test('old Claude turn events keep only the named quota window and say the actual
   claude.script('old window',[event('seven_day',.25,.25),event('seven_day',.25,.25),result(['$UUID'])]);
   await claude.prompt(id,'old window');let rows=await claude.idles(id);
   const get=async()=>{const r=await request(listener,'GET',base);assert.equal(r.status,200,r.text);return r.json.data.accounts.find(a=>a.provider==='claude-code');};
-  // The TS scratch bridge supplies the turn transcript, not the resident's
-  // separate native-usage feed. Its original unit case checks window parsing.
-  if(!boxBinary().typescript){
-    const first=await until(async()=>{const account=await get();return account?.windows?.some(w=>w.used===.25)&&account;},'Claude old limit event did not reach the resident');
-    assert.deepEqual(first.windows.map(w=>[w.id,w.used,w.minutes,w.resetsAt]),[['seven_day',.25,10080,reset*1000]]);
-  }
+  // The turn's transcript supplies the event, not the resident's separate
+  // native-usage feed. Its original unit case checks window parsing.
+  const first=await until(async()=>{const account=await get();return account?.windows?.some(w=>w.used===.25)&&account;},'Claude old limit event did not reach the resident');
+  assert.deepEqual(first.windows.map(w=>[w.id,w.used,w.minutes,w.resetsAt]),[['seven_day',.25,10080,reset*1000]]);
   assert.equal(JSON.stringify(rows).split("You've used 25% of your weekly Claude limit.").length-1,1);
   claude.script('near window',[event('seven_day_opus',.756,.75),event('five_hour',.9,.9),result(['$UUID'])]);
   await claude.prompt(id,'near window');rows=await claude.idles(id,2);
   assert.ok(JSON.stringify(rows).includes("You've used 76% of your weekly Opus limit."));
   assert.ok(JSON.stringify(rows).includes("You're close to your 5-hour Claude limit: 90% used."));
-  if(!boxBinary().typescript){
-    const latest=await until(async()=>{const a=await get();return a?.windows.find(w=>w.id==='five_hour')?.used===.9&&a;},'Claude close limit was not accepted');
-    assert.deepEqual(Object.fromEntries(latest.windows.map(w=>[w.id,w.used])),{seven_day:.25,seven_day_opus:.756,five_hour:.9});
-  }
+  const latest=await until(async()=>{const a=await get();return a?.windows.find(w=>w.id==='five_hour')?.used===.9&&a;},'Claude close limit was not accepted');
+  assert.deepEqual(Object.fromEntries(latest.windows.map(w=>[w.id,w.used])),{seven_day:.25,seven_day_opus:.756,five_hour:.9});
 });
 
 test('a Claude turn that hears a newer quota while refresh waits keeps its newer window',async t=>{
-  if(boxBinary().typescript)return t.skip('Requires the native usage-control fixture and accepted-turn resident path.');
   const {scriptedClaude,result}=await import('./claude.mjs');const fs=await import('node:fs');
   const claude=await scriptedClaude({signedIn:true});t.after(()=>claude.close());
   const own=claude.env.CLAUDE_CONFIG_DIR??=path.join(claude.env.HOME,'claude-config'),file=path.join(own,'claude-usage.json');
@@ -4158,7 +4063,6 @@ test('a Claude turn that hears a newer quota while refresh waits keeps its newer
 });
 
 test('Claude’s default account uses the Terminal sign-in when there is no config folder override',async t=>{
-  if(boxBinary().typescript)return t.skip('Requires the native usage-control fixture.');
   const {scriptedClaude}=await import('./claude.mjs');const claude=await scriptedClaude();t.after(()=>claude.close());
   delete claude.env.CLAUDE_CONFIG_DIR;
   write(path.join(claude.env.HOME,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:'fixture-terminal',organizationUuid:'fixture-org'}}));
@@ -4173,7 +4077,6 @@ test('Claude’s default account uses the Terminal sign-in when there is no conf
 });
 
 test('Codex uses each account’s own folder and only ChatGPT sign-ins have plan windows',async t=>{
-  if(boxBinary().typescript)return t.skip('Requires the native account app-server fixture.');
   const crypto=await import('node:crypto');const fs=await import('node:fs');const http=await import('node:http');const {DatabaseSync}=await import('node:sqlite');
   const codex=await scriptedCodex();t.after(()=>codex.close());
   const own=path.join(codex.root,'.codex'),work=path.join(codex.home,'agents','codex','accounts','a1'),key=path.join(codex.home,'agents','codex','accounts','a2');
@@ -4243,7 +4146,6 @@ test('Codex uses each account’s own folder and only ChatGPT sign-ins have plan
 });
 
 test('a Codex usage refresh follows a live sign-in switch without ending the old turn',async t=>{
-  if(boxBinary().typescript)return t.skip('Rust native account app-server fixture.');
   const {seedCodexAuth}=await import('./codex.mjs');
   const {createHash}=await import('node:crypto');
   const codex=await scriptedCodex({signedIn:false});t.after(()=>codex.close());
@@ -4291,7 +4193,6 @@ test('a Codex usage refresh follows a live sign-in switch without ending the old
 });
 
 test('a Codex circle on another computer follows a sign-in switch even across a resident replacement',{timeout:120000},async t=>{
-  if(boxBinary().typescript)return t.skip('Rust native holder and limit reader.');
   const {standInCodex,seedCodexAuth}=await import('./codex.mjs');
   const {isolatedEnv}=await import('./adapter.mjs');
   const {createHash}=await import('node:crypto');
@@ -4335,7 +4236,6 @@ test('a Codex circle on another computer follows a sign-in switch even across a 
 });
 
 test('an engine API key with no coding plan is omitted and an expired OAuth account is not contacted',async t=>{
-  if(boxBinary().typescript)return t.skip('The scratch bridge disables engine quota calls.');
   const {refresh,seen}=await engineQuotaFixture(t,'NoCodingPlan',req=>{
     assert.equal(req.url,'/zai');return {body:{success:false,msg:'No coding plan found for this key'}};
   },[engineSign('openai',{type:'api',key:'fixture-no-plan'}),engineSign('zai',{type:'api',key:'fixture-zai-no-plan'}),engineSign('xai',{type:'oauth',access:'fixture-old-oauth',expires:Date.now()-1000})]);
@@ -4344,7 +4244,6 @@ test('an engine API key with no coding plan is omitted and an expired OAuth acco
 });
 
 test('a reset is refused when Codex itself reports another account, and zero inventory cannot be offered',async t=>{
-  if(boxBinary().typescript)return t.skip('Requires the native Codex account and reset journal fixture.');
   const codex=await scriptedCodex();t.after(()=>codex.close());
   const token=['e30',Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:'fixture-reset-account',chatgpt_user_id:'fixture-member'}})).toString('base64url'),'fixture'].join('.');
   write(path.join(codex.root,'.codex','auth.json'),JSON.stringify({tokens:{access_token:token,account_id:'fixture-reset-account'}}));
@@ -4367,7 +4266,6 @@ test('a reset is refused when Codex itself reports another account, and zero inv
 });
 
 test('a second manual refresh joins a short running native read instead of starting the round again',async t=>{
-  if(boxBinary().typescript)return t.skip('Exercises the resident’s explicit native refresh round.');
   const {scriptedClaude}=await import('./claude.mjs');const fs=await import('node:fs');
   const claude=await scriptedClaude();t.after(()=>claude.close());
   const own=claude.env.CLAUDE_CONFIG_DIR??=path.join(claude.env.HOME,'claude-config'),file=path.join(own,'claude-usage.json');
@@ -4388,7 +4286,6 @@ test('a second manual refresh joins a short running native read instead of start
 });
 
 test('an accepted quota expires on the open limits feed without starting another native reader', {timeout:25000},async t=>{
-  if(boxBinary().typescript)return t.skip('Exercises the demand-driven resident deadline.');
   const {scriptedClaude}=await import('./claude.mjs');const {openLine}=await import('./adapter.mjs');
   const claude=await scriptedClaude();t.after(()=>claude.close());
   const own=claude.env.CLAUDE_CONFIG_DIR??=path.join(claude.env.HOME,'claude-config');
@@ -4420,7 +4317,6 @@ test('an accepted quota expires on the open limits feed without starting another
 });
 
 test('three account holders borrow one reading, a remote-only refresh chooses one holder, and a returning link catches up',{timeout:120000},async t=>{
-  if(boxBinary().typescript)return t.skip('The isolated TypeScript bridge disables provider reads.');
   const http=await import('node:http');const fs=await import('node:fs');const {openLine,relayAddress}=await import('./adapter.mjs');
   const now=Date.now(),reset=Math.floor(now/1000)+7200,asked=[];let common=23;
   const maker=http.createServer((req,res)=>{
@@ -4469,7 +4365,6 @@ test('three account holders borrow one reading, a remote-only refresh chooses on
 });
 
 test('accepted session pace warnings publish their exact named account and milestone once',async t=>{
-  if(boxBinary().typescript)return t.skip('The fixture seeds the resident’s retained pace, then uses its real turn reader.');
   const crypto=await import('node:crypto');const codex=await scriptedCodex();t.after(()=>codex.close());
   const maker='fixture-paced-account',user='fixture-member',jwt=['e30',Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:maker,chatgpt_user_id:user}})).toString('base64url'),'fixture'].join('.');
   write(path.join(codex.root,'.codex','auth.json'),JSON.stringify({tokens:{access_token:jwt,account_id:maker}}));
@@ -4490,7 +4385,6 @@ test('accepted session pace warnings publish their exact named account and miles
 });
 
 test('a setup change invalidates kept warning decisions without removing its account readings',async t=>{
-  if(boxBinary().typescript)return t.skip('Exercises the resident’s accepted notice state across a setup change.');
   const fs=await import('node:fs');const {sample,codex}=await noticeFixture(t);
   await sample(89);const crossed=await sample(91);const fact=crossed.notices.find(n=>n.milestone==='underTenPercent');assert.ok(fact);
   await codex.stop();
@@ -4506,7 +4400,6 @@ test('a setup change invalidates kept warning decisions without removing its acc
 });
 
 test('two local warning decisions for one account converge on the smaller pin and retain it through restart',{timeout:120000},async t=>{
-  if(boxBinary().typescript)return t.skip('The isolated TS resident disables provider requests.');
   const http=await import('node:http');const fs=await import('node:fs');const now=Date.now(),reset=Math.floor(now/1000)+7200;let used=89;
   const maker=http.createServer((req,res)=>{res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({plan_type:'plus',rate_limit:{primary_window:{used_percent:used,limit_window_seconds:18000,reset_at:reset}}}));});
   await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
@@ -4543,7 +4436,6 @@ test('two local warning decisions for one account converge on the smaller pin an
 });
 
 test('one computer’s refused sign-in cannot stand in for another computer’s successful reading',{timeout:90000},async t=>{
-  if(boxBinary().typescript)return t.skip('The isolated TS bridge disables provider requests.');
   const http=await import('node:http');const {openLine}=await import('./adapter.mjs');const now=Date.now(),reset=Math.floor(now/1000)+7200,asked=[];
   const maker=http.createServer((req,res)=>{const token=req.headers.authorization;asked.push(token);const ok=token==='Bearer fixture-good';res.writeHead(ok?200:401,{'Content-Type':'application/json'});res.end(JSON.stringify(ok?{plan_type:'plus',rate_limit:{primary_window:{used_percent:23,limit_window_seconds:18000,reset_at:reset}}}:{}));});
   await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
@@ -4563,7 +4455,6 @@ test('one computer’s refused sign-in cannot stand in for another computer’s 
 });
 
 test('a switched Copilot sign-in with unknown login reads its own plan rather than borrowing its old peer identity',{timeout:90000},async t=>{
-  if(boxBinary().typescript)return t.skip('The isolated TS bridge disables provider requests.');
   const http=await import('node:http');const {openLine}=await import('./adapter.mjs');const now=Date.now(),asked=[];
   const maker=http.createServer((req,res)=>{const token=req.headers.authorization;asked.push(token);const different=token==='token fixture-new';res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({login:different?'NewLogin':'SharedLogin',copilot_plan:'individual_pro',quota_reset_date:new Date(now+86400000).toISOString(),quota_snapshots:{premium_interactions:{entitlement:100,remaining:different?30:60,percent_remaining:different?30:60}}}));});
   await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
@@ -4585,7 +4476,6 @@ test('a switched Copilot sign-in with unknown login reads its own plan rather th
 });
 
 test('a secondary Claude account uses its own configured card, not the family card, for warning visibility',async t=>{
-  if(boxBinary().typescript)return t.skip('Exercises the native accepted-turn reader and current settings authority.');
   const {scriptedClaude,result}=await import('./claude.mjs');const crypto=await import('node:crypto');
   const card='claude@'+crypto.createHash('sha256').update('user-secondary|organization').digest('hex').slice(0,8);
   const layout=placed=>({placed,providerOrder:[],metricOrder:{},pinned:[],expanded:[],expandOnEnable:[],seeded:[]});
@@ -4607,7 +4497,6 @@ test('a secondary Claude account uses its own configured card, not the family ca
 });
 
 test('before any card layout is configured, only Claude’s default meters decide notices',async t=>{
-  if(boxBinary().typescript)return t.skip('Exercises the native accepted-turn reader.');
   const {scriptedClaude,result}=await import('./claude.mjs');const claude=await scriptedClaude({signedIn:true});t.after(()=>claude.close());
   claude.env.CLAUDE_CONFIG_DIR??=path.join(claude.env.HOME,'claude-config');
   write(path.join(claude.env.CLAUDE_CONFIG_DIR,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:'fixture-default-meters',organizationUuid:'fixture-org'}}));
@@ -4621,7 +4510,6 @@ test('before any card layout is configured, only Claude’s default meters decid
 });
 
 test('a Claude account heard only through turns inherits the peer’s earlier warning decision',{timeout:120000},async t=>{
-  if(boxBinary().typescript)return t.skip('The resident accepts native turn readings without a usage poll.');
   const {claudeEnvironment,seedSession,result,stopFixtureHolders}=await import('./claude.mjs');
   const {isolatedEnv}=await import('./adapter.mjs');
   const {computer,leases}=await bench(t);
@@ -4658,7 +4546,6 @@ test('a Claude account heard only through turns inherits the peer’s earlier wa
 // Hold the maker's account confirmation, not its spend, so the resident can
 // be stopped at the real durable-before-send boundary.
 test('a stopped reset between its saved sending journal and the maker request resumes once',{timeout:90000},async t=>{
-  if(boxBinary().typescript)return t.skip('Exercises the native reset journal.');
   const fs=await import('node:fs');const codex=await scriptedCodex();t.after(()=>codex.close());
   const token=['e30',Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:'fixture-send',chatgpt_user_id:'fixture-member'}})).toString('base64url'),'fixture'].join('.');
   write(path.join(codex.root,'.codex','auth.json'),JSON.stringify({tokens:{access_token:token,account_id:'fixture-send'}}));
@@ -4687,7 +4574,6 @@ test('a stopped reset between its saved sending journal and the maker request re
 });
 
 test('a maker turns an expired credit away and a new offer can pick the next credit instead',async t=>{
-  if(boxBinary().typescript)return t.skip('Exercises the native reset journal.');
   const codex=await scriptedCodex();t.after(()=>codex.close());
   const id='fixture-credit-expiry',token=['e30',Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:id,chatgpt_user_id:'fixture-member'}})).toString('base64url'),'fixture'].join('.');write(path.join(codex.root,'.codex','auth.json'),JSON.stringify({tokens:{access_token:token,account_id:id}}));
   const reset=Math.floor(Date.now()/1000)+7200,file=path.join(codex.root,'codex-limits.json'),outcome=path.join(codex.root,'codex-reset-answer.json');
@@ -4705,7 +4591,6 @@ test('a maker turns an expired credit away and a new offer can pick the next cre
 });
 
 test('Always Allow is revoked when the account in a native slot changes and does not return with the old sign-in',async t=>{
-  if(boxBinary().typescript)return t.skip('Exercises the native account decisions.');
   const codex=await scriptedCodex();t.after(()=>codex.close());const reset=Math.floor(Date.now()/1000)+7200;
   const sign=id=>{const token=['e30',Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:id,chatgpt_user_id:'fixture-member'}})).toString('base64url'),'fixture'].join('.');write(path.join(codex.root,'.codex','auth.json'),JSON.stringify({tokens:{access_token:token,account_id:id}}));write(path.join(codex.root,'codex-limits.json'),JSON.stringify({accountId:id,rateLimits:{planType:'plus',primary:{usedPercent:100,windowDurationMins:300,resetsAt:reset}},rateLimitResetCredits:{availableCount:1,credits:[{id:'fixture-credit',status:'available',expiresAt:reset+3600}]}}));};
   sign('fixture-first');const listener=await codex.start(),base='kuvo/agents/api/kuvo/limits';
@@ -4717,7 +4602,6 @@ test('Always Allow is revoked when the account in a native slot changes and does
 });
 
 test('a lost remote reset answer is recovered and two signed-in computers share and revoke the same allowance',{timeout:150000},async t=>{
-  if(boxBinary().typescript)return t.skip('Uses isolated engine account credentials and the resident reset mail.');
   const http=await import('node:http'),fs=await import('node:fs');const {relayAddress}=await import('./adapter.mjs');
   const {computer,leases,relay}=await bench(t,{presenceEvents:true});
   const at=Date.now(),reset=Math.floor(at/1000)+7200,received=[],consumed=new Set();
@@ -4789,7 +4673,6 @@ test('a lost remote reset answer is recovered and two signed-in computers share 
 
 
 test('Antigravity accepts either cloud host, preserves all three pools, and a held plan lookup does not hold its quotas',async t=>{
-  if(boxBinary().typescript)return t.skip('Reads the Rust account’s local fixture credential, not a real provider.');
   const http=await import('node:http'),fs=await import('node:fs');const {computer}=await bench(t);
   const at=Date.now();let mode='primary',used=.25;const calls=[];
   const buckets=(ids,used)=>({groups:ids.map(id=>id==='argon-weekly'?{displayName:'Gemini 4 Argon',buckets:[{bucketId:'argon',window:'weekly',remainingFraction:.1,resetTime:new Date(at+7*86400000).toISOString()}]}:{buckets:[{bucketId:id,remainingFraction:1-used,resetTime:new Date(at+7200000).toISOString()}]})});
@@ -4831,7 +4714,6 @@ test('Antigravity accepts either cloud host, preserves all three pools, and a he
 });
 
 test('Antigravity renews a refused access once with its own OAuth metadata and reuses the renewed token',async t=>{
-  if(boxBinary().typescript)return t.skip('Uses the Rust account credential fixture.');
   const http=await import('node:http'),fs=await import('node:fs');const {computer}=await bench(t);
   const at=Date.now(),calls=[],forms=[];let serial=0;
   const maker=http.createServer((req,res)=>{
@@ -4902,7 +4784,6 @@ test('Antigravity generation stores price the shared expected days and ignore ol
 });
 
 test('Cursor account-wide history on two computers is one account even without a subscription',{timeout:120000},async t=>{
-  if(boxBinary().typescript)return t.skip('Uses resident loopback Cursor provider fixture.');
   const http=await import('node:http'), crypto=await import('node:crypto');
   const {computer,leases}=await bench(t);
   const at=Date.now(),day=86400000,today=Math.floor(at/day)*day,user='fixture-wide-user';
@@ -4943,7 +4824,6 @@ test('Cursor account-wide history on two computers is one account even without a
 });
 
 test('Cursor shares the plan and history exchange, renews a page once and holds both readers off',async t=>{
-  if(boxBinary().typescript)return t.skip('Uses the resident loopback Cursor sign-in fixture.');
   const {computer}=await bench(t);const http=await import('node:http'),fs=await import('node:fs');const {DatabaseSync}=await import('node:sqlite');
   const at=Date.now(),day=86400000,today=Math.floor(at/day)*day;let key='fixture-cursor-shared',user='fixture-shared-user',exchange=0,mode='renew-page',pages=0;
   const calls=[];
@@ -5003,7 +4883,6 @@ test('Cursor shares the plan and history exchange, renews a page once and holds 
 });
 
 test('Cursor history parses the shared maker pages, prices ordinary context, and names model families',async t=>{
-  if(boxBinary().typescript)return t.skip('Scratch TS disables maker requests.');
   const fs=await import('node:fs'),http=await import('node:http');const {computer}=await bench(t);
   const fixture=name=>JSON.parse(fs.readFileSync(new URL('../../box/test/fixtures/usage/'+name,import.meta.url),'utf8'));
   const expected=fixture('cursor-events-expected.json'),corpus=fixture('cursor-events.json');
@@ -5068,7 +4947,6 @@ test('OpenCode hosted usage prices the shared billed corpus and keeps known chan
   for(const provider of ['opencode-go','opencode']){const row=first.rows.find(r=>r.provider===provider);assert.equal(row.estimated,false);assert.deepEqual(normalize(row.days),shifted(expected.providers[provider]));}
   assert.deepEqual(normalize(first.totals.opencode),shifted(expected.days));
   assert.deepEqual(files.map(file=>[fs.statSync(file).mtimeMs,fs.readFileSync(file)]),original);
-  if(boxBinary().typescript)return;
   const limits='kuvo/agents/api/kuvo/limits';assert.equal((await call('POST',limits+'/refresh',{})).status,200);
   const plan=await until(async()=>{const data=(await call('GET',limits)).json.data;return !data.refreshPending&&data.rows.find(r=>r.provider==='opencode-go'&&r.identity);},'The Go plan identity was not read');
   await until(async()=> (await read()).rows.some(r=>r.provider==='opencode-go'&&r.id===plan.id&&r.estimated===false),'Go history did not use its plan identity');
@@ -5094,7 +4972,6 @@ test('OpenCode hosted usage prices the shared billed corpus and keeps known chan
 });
 
 test('Engine ChatGPT history prices the shared zero-billed corpus, including closed WAL and old sign-in files',async t=>{
-  if(boxBinary().typescript)return t.skip('The TS scratch bridge does not read isolated engine credentials.');
   const fs=await import('node:fs'),{DatabaseSync}=await import('node:sqlite');const {computer}=await bench(t);
   const box=await computer('EngineCodexCorpus',undefined,isolated), folder=path.join(box.home,'data','opencode');fs.mkdirSync(folder,{recursive:true});
   const fixture=name=>JSON.parse(fs.readFileSync(new URL('../../box/test/fixtures/usage/'+name,import.meta.url),'utf8'));
@@ -5164,7 +5041,6 @@ test('Codex’s running totals are folded through append, restart and complete l
 });
 
 test('The same ChatGPT identity merges native Codex and engine OAuth history, including completed compaction',async t=>{
-  if(boxBinary().typescript)return t.skip('Scratch TS cannot confirm the isolated engine’s OAuth sign-in.');
   const fs=await import('node:fs'),{DatabaseSync}=await import('node:sqlite'),http=await import('node:http');const {computer}=await bench(t);
   const now=Date.now(),at=now-10000,account='fixture-combined-chatgpt',user='fixture-combined-user';
   const jwt=['e30',Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:account,chatgpt_user_id:user}})).toString('base64url'),'fixture'].join('.');
@@ -5195,7 +5071,6 @@ test('The same ChatGPT identity merges native Codex and engine OAuth history, in
 });
 
 test('One Claude sign-in adds its history on two computers, then an account removed here leaves the other’s usage',{timeout:120000},async t=>{
-  if(boxBinary().typescript)return t.skip('The scratch TS bridge cannot confirm the actual native account identities.');
   const {claudeEnvironment,stopFixtureHolders}=await import('./claude.mjs');const {isolatedEnv}=await import('./adapter.mjs');const {computer,leases}=await bench(t);
   const env=folder=>claudeEnvironment(boxBinary(),path.join(folder,'box'),{...isolatedEnv(folder),...isolated(folder)},{signedIn:true,turns:true});
   const studio=await computer('ClaudeHistoryStudio',undefined,env),lab=await computer('ClaudeHistoryLab',undefined,env),at=Date.now()-5000;
@@ -5266,7 +5141,6 @@ test('Managed Codex and Grok observations join their own saved steps, including 
 });
 
 test('Historical provider slots and observed account IDs do not change when a local account signs into another identity',async t=>{
-  if(boxBinary().typescript)return t.skip('The TS scratch bridge cannot confirm live native sign-in identity.');
   const crypto=await import('node:crypto');const {computer}=await bench(t);const box=await computer('InsightAccountPin',undefined,isolated),at=Date.now()-5000;
   const auth=path.join(box.env.CODEX_HOME,'auth.json'),sign=id=>{const jwt=['e30',Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:id,chatgpt_user_id:'fixture-member'}})).toString('base64url'),'fixture'].join('.');write(auth,JSON.stringify({tokens:{access_token:jwt,account_id:id}}));};
   sign('fixture-account-a');const pinned='codex#'+crypto.createHash('sha256').update('kuvo-code plan limits account v1\nchatgpt:fixture-account-a/fixture-member').digest('hex').slice(0,16);
@@ -5283,7 +5157,6 @@ test('Historical provider slots and observed account IDs do not change when a lo
 });
 
 test('A cold yearly Insights read and a price change do not hold the resident’s other routes',async t=>{
-  if(boxBinary().typescript)return t.skip('Exercises the resident’s real SQLite writer and off-thread query.');
   const fs=await import('node:fs'),{DatabaseSync}=await import('node:sqlite');const {computer}=await bench(t);const box=await computer('ResponsiveInsights',undefined,isolated);
   const price=path.join(box.home,'agents','usage','pricing','litellm.json'),model='fixture-insight-price',rates=n=>JSON.stringify({models:{[model]:{i:n,o:2*n,cw:n,cr:.1*n}}});write(price,rates(1));
   const at=Date.now()-1000,headerModel={providerID:'claude-code',id:model};
@@ -5326,7 +5199,6 @@ test('A cold yearly Insights read and a price change do not hold the resident’
 });
 
 for(const viewFrom of ['current','old','manual-old','remote'])test(viewFrom==='current'?'two Codex holders rejudge saved old windows and refresh stale readings while the rail is open':viewFrom==='old'?'opening the rail on the older Codex holder refreshes the accepted week':viewFrom==='manual-old'?'manual refresh on the older Codex holder refreshes the accepted week':'opening the rail refreshes a stale Codex reading from another computer',{timeout:120000},async t=>{
-  if(boxBinary().typescript)return t.skip('Rust accepted readings and native readers.');
   const localHolder=viewFrom!=='remote';
   const {standInCodex}=await import('./codex.mjs');
   const {isolatedEnv,releasedStart,openLine}=await import('./adapter.mjs');
@@ -5371,7 +5243,6 @@ import "./usage-go-regression.test.mjs";
 import "./usage-grok-regressions.test.mjs";
 
 test('OpenUsage-shaped Codex readings use explicit duration and the header only when the value is missing', async t=>{
-  if(boxBinary().typescript)return t.skip('Rust WHAM reader.');
   const at=Date.now(),reset=Math.floor(at/1000)+86400;
   const {refresh}=await engineQuotaFixture(t,'CodexSlots',()=>({
     headers:{'x-codex-primary-used-percent':'23','x-codex-secondary-used-percent':'90'},
@@ -5387,7 +5258,6 @@ test('OpenUsage-shaped Codex readings use explicit duration and the header only 
 });
 
 test('OpenUsage-shaped Go rolling windows omit only the untouched full-period reset',async t=>{
-  if(boxBinary().typescript)return t.skip('Rust Go mapper.');
   const at=Math.floor(Date.now()/1000)*1000,period=5*3600000;
   let percent=0,age=0;
   const {refresh}=await engineQuotaFixture(t,'GoRolling',()=>({
@@ -5403,7 +5273,6 @@ test('OpenUsage-shaped Go rolling windows omit only the untouched full-period re
 });
 
 test('OpenUsage-shaped Antigravity quota uses its own project and prefers the daily host',async t=>{
-  if(boxBinary().typescript)return t.skip('Rust Antigravity reader.');
   const http=await import('node:http'),{computer}=await bench(t);
   const at=Date.now(),calls=[];
   const maker=http.createServer((req,res)=>{
@@ -5443,7 +5312,6 @@ test('OpenUsage-shaped Antigravity quota uses its own project and prefers the da
 });
 
 test('Cursor displays unified plan usage and keeps different failure reasons in the card and Ledger',async t=>{
-  if(boxBinary().typescript)return t.skip('Rust Cursor reader.');
   const http=await import('node:http'),{computer}=await bench(t);
   const at=Date.now(),calls=[];let mode='unified';
   const access=['e30',Buffer.from(JSON.stringify({sub:'auth0|fixture-user',exp:Math.floor(at/1000)+3600})).toString('base64url'),'fixture'].join('.');
@@ -5497,7 +5365,6 @@ test('Cursor displays unified plan usage and keeps different failure reasons in 
 });
 
 test('Claude uses its OAuth organization plan and rejects usage for a different signed-in account',async t=>{
-  if(boxBinary().typescript)return t.skip('Exercises the Rust Claude file-owned profile reader.');
   const http=await import('node:http');
   const {scriptedClaude}=await import('./claude.mjs');
   const org='00000000-0000-4000-8000-000000000001',account='fixture-profile-account';
@@ -5544,7 +5411,6 @@ test('Claude uses its OAuth organization plan and rejects usage for a different 
 });
 
 test('opening the limits feed reads a complete Claude plan after a turn reported only one window',async t=>{
-  if(boxBinary().typescript)return t.skip('Exercises the Rust native reader on client demand.');
   const {scriptedClaude,result}=await import('./claude.mjs');
   const {openLine}=await import('./adapter.mjs');
   const claude=await scriptedClaude({signedIn:true});t.after(()=>claude.close());
@@ -5566,7 +5432,6 @@ test('opening the limits feed reads a complete Claude plan after a turn reported
 });
 
 test('each Claude account refreshes its own plan across two computers with one shared and one separate subscription', {timeout:90000}, async t=>{
-  if(boxBinary().typescript)return t.skip('Rust native usage reader and peer identity merge.');
   const {claudeEnvironment,stopFixtureHolders}=await import('./claude.mjs');
   const {isolatedEnv}=await import('./adapter.mjs');
   const {computer,leases}=await bench(t);

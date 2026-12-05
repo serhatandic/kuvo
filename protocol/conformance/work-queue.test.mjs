@@ -74,7 +74,6 @@ const ownerless = (queues) => {
 // that artificial turn boundary from inserting automatic review moves between
 // the explicit tool operations under test.
 async function manualQueue(ask) {
-  if (boxBinary().typescript) return;
   const answer = await ask("PATCH", "kuvo/work-queue/preferences", { useWorkQueue: false }, { "x-kuvo-from": "app" });
   assert.equal(answer.status, 200, answer.text);
   assert.equal(answer.json.useWorkQueue, false);
@@ -107,7 +106,7 @@ async function withQueue(run) {
 
 test("an idle Work Queue parks until a durable edit needs numbering", { timeout: 30000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript || !["darwin", "linux"].includes(process.platform)) {
+  if (!["darwin", "linux"].includes(process.platform)) {
     return t.skip("The Rust debug timer reporter uses a Unix signal.");
   }
   const root = scratch();
@@ -200,7 +199,7 @@ for (const [name, relative, original, message] of [
       write(file, original);
       write(path.join(home, "folder-version.json"), '{"version":23}\n');
       box = boxCommand(binary, home, isolatedEnv(root), relay,
-        ["serve", ...(binary.typescript ? ["--resident"] : [])]);
+        ["serve"]);
       assert.notEqual((await box.exited).code, 0);
       assert.match(box.log(), message);
       assert.equal(readFileSync(file, "utf8"), original);
@@ -241,19 +240,17 @@ test("existing item details, history, saved mentions and links reopen together",
     assert.equal(detail.status, 200, detail.text);
     assert.equal(detail.json.item.id, origin);
     assert.deepEqual(detail.json.item.bodyMentions, [mention]);
-    assert.deepEqual(detail.json.item.notes, [{ ...stamp, id: "note-1", ...(!boxBinary().typescript ? {number:1} : {}), text: "See #7", mentions: [mention] }]);
+    assert.deepEqual(detail.json.item.notes, [{ ...stamp, id: "note-1", number:1, text: "See #7", mentions: [mention] }]);
     // (The Rust box lists an item once: a mention of one that's linked too is left out, #5247.)
-    const once = !boxBinary().typescript;
     assert.deepEqual(detail.json.item.itemRelations, [
       { id: target, title: "Fix startup", number: 7, kind: "blocks" },
-      ...once ? [] : [{ id: target, title: "Fix startup", number: 7, kind: "mentions" }],
     ]);
     assert.equal(detail.json.item.events[0].fromLabel, "lbl_parked");
     assert.equal(detail.json.item.can.attach, true);
     assert.equal(detail.json.item.canLinkItems, true);
     const backlink = await ask("kuvo/work-queue/items/7");
     assert.equal(backlink.status, 200, backlink.text);
-    assert.deepEqual(backlink.json.item.itemRelations.map(link => link.kind), once ? ["blocked-by"] : ["blocked-by", "mentioned-in"]);
+    assert.deepEqual(backlink.json.item.itemRelations.map(link => link.kind), ["blocked-by"]);
     const refs = await ask("kuvo/work-queue/refs?refs=12,%237,set_abcdefghijklmnopqrstuv:12,13");
     assert.equal(refs.status, 200, refs.text);
     assert.equal(refs.json.refs["#7"].id, target);
@@ -303,10 +300,8 @@ test("a glance uses a saved GitHub closure while keeping the item's own status o
     assert.equal(item.source.name, "project#14");
     assert.equal(item.can.set, false);
     assert.equal(answer.json.counts.open, 0);
-    if (!boxBinary().typescript) {
-      assert.equal(answer.json.counts.open_total, 0);
-      assert.equal(answer.json.counts.open_matching, 0);
-    }
+    assert.equal(answer.json.counts.open_total, 0);
+    assert.equal(answer.json.counts.open_matching, 0);
     keptAsWritten(path.dirname(file), "usr_you", original);
   }));
 
@@ -397,7 +392,7 @@ test("a queue follower sees a saved change by another writer", { timeout: 30000 
     const frames = line.frames();
     try {
       assert.deepEqual((await frames.next()).value.items.map(item => item.title), ["First title"]);
-      if (process.platform === "win32" && !boxBinary().typescript) {
+      if (process.platform === "win32") {
         // Node's rename uses the legacy Windows replace operation, which can
         // refuse an open destination. Another Rust writer uses the store's
         // actual POSIX rename seam; exercise that same writer here.
@@ -611,7 +606,7 @@ test("editing a local item changes status and keeps its links and history", { ti
     assert.equal(inverse.status, 200, inverse.text);
     // (The Rust box lists an item once: a mention of one that's linked too is left out, #5247.)
     assert.deepEqual(inverse.json.item.itemRelations.map(({ id, kind }) => ({ id, kind })), [
-      { id: first.id, kind: "blocked-by" }, ...boxBinary().typescript ? [{ id: first.id, kind: "mentioned-in" }] : [],
+      { id: first.id, kind: "blocked-by" },
     ]);
     const unlinked = await ask(source, "PATCH", { itemRelation: { item: second.id, kind: null } }, app);
     assert.equal(unlinked.status, 200, unlinked.text);
@@ -619,7 +614,6 @@ test("editing a local item changes status and keeps its links and history", { ti
   }));
 
 test("an item page's comments, replies, sub-items, history and a save over a newer item", { timeout: 30000 }, async t => {
-  if (boxBinary().typescript) return t.skip("Added in the Rust box.");
   await withQueue(async (queue, start) => {
     write(path.join(queue, "model.json"), '{"formatVersion":1,"model":2}');
     const ask = await start();
@@ -683,7 +677,6 @@ test("an item page's comments, replies, sub-items, history and a save over a new
 });
 
 test("a list places each sub-item under its parent, counts lanes as drawn, and an item page lists each related item once", { timeout: 30000 }, async t => {
-  if (boxBinary().typescript) return t.skip("The frozen TypeScript box leaves sub-items and duplicate mentions to its client.");
   await withQueue(async (queue, start) => {
     const stamp = { at: 1760000000000, by: { user: true } };
     const id = name => `wqi_${name.padEnd(20, "0")}`;
@@ -910,20 +903,16 @@ test("setup waiting counts follow Needs you and linked questions on both compute
   }, app);
   assert.equal(sent.status, 200, sent.text);
   await queueFrame(3);
-  if (!boxBinary().typescript) {
-    await until(async () => (await member("GET", "kuvo/work-queue/items/" + rows[1].id)).json.item.status === "needs-you",
-      "An open question didn't move the linked item to Needs you.");
-  }
+  await until(async () => (await member("GET", "kuvo/work-queue/items/" + rows[1].id)).json.item.status === "needs-you",
+    "An open question didn't move the linked item to Needs you.");
   await check(member, 3, "The asking session's open linked item counts once, not the closed or removed items");
   const asks = await member("GET", `kuvo/sessions/${session}/asks`, undefined, app);
   assert.equal(asks.status, 200, asks.text);
   const dismissed = await member("POST", `kuvo/sessions/${session}/asks/${asks.json.asks[0].id}`, { dismiss: true }, app);
   assert.equal(dismissed.status, 200, dismissed.text);
   await queueFrame(2);
-  if (!boxBinary().typescript) {
-    await until(async () => (await member("GET", "kuvo/work-queue/items/" + rows[1].id)).json.item.status === "in-progress",
-      "Answering the question didn't return the linked item to In progress.");
-  }
+  await until(async () => (await member("GET", "kuvo/work-queue/items/" + rows[1].id)).json.item.status === "in-progress",
+    "Answering the question didn't return the linked item to In progress.");
   const edited = await member("PATCH", "kuvo/work-queue/items/" + rows[0].id, { status: "todo" }, app);
   assert.equal(edited.status, 200, edited.text);
   await queueFrame(1);
@@ -931,7 +920,6 @@ test("setup waiting counts follow Needs you and linked questions on both compute
 });
 
 test("linked work waits for all its questions, and an unlinked question stops holding it", { timeout: 45000 }, async t => {
-  if (boxBinary().typescript) return t.skip("Rust linked ask lifecycle");
   const { computer } = await bench(t, { agents: true });
   const lab = await computer("Lab");
   const first = "ses_QueueAskFirst", second = "ses_QueueAskSecond", editor = "ses_QueueAskEditor";
@@ -1044,7 +1032,7 @@ test("a Markdown backlog keeps its numbers, headings and previous imports", { ti
   const route = studio.connect(await studio.start().ready());
   const setup = await route("GET", "kuvo/setup");
   assert.equal(setup.status, 200, setup.text);
-  if (boxBinary().typescript || setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
+  if (setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
   const ask = (url, method = "GET", body, headers) => route(method, url, body, headers);
   const source = path.join(queue, "..", "..", "backlog.md");
   write(source, [
@@ -1090,7 +1078,6 @@ test("a Markdown backlog keeps its numbers, headings and previous imports", { ti
 // The Work Queue lives on the main computer (#5340): the main keeps every item in its own
 // `queues/`, every other computer keeps a read copy in `copy/queues/` and makes its writes on the
 // main, and what it writes while the main is away waits in `to-main/` until it's back.
-const onMainSkip = boxBinary().typescript && "The TypeScript box is frozen: the Work Queue on the main is the Rust box's.";
 const queueRoot = computer => path.join(computer.home, "run", "work-queue");
 const ownQueues = computer => path.join(queueRoot(computer), "queues");
 const copyQueues = computer => path.join(queueRoot(computer), "copy", "queues");
@@ -1141,7 +1128,7 @@ async function mainAndMember(t, { agents = false, handover = false, sessions = [
 }
 
 test("notes edited and deleted by their author on a member and by the user on either computer", {
-  timeout: 120000, skip: onMainSkip,
+  timeout: 120000,
 }, async t => {
   const editor = { id: "ses_LabNoteEditor", title: "Lab editor", time: { created: 1, updated: 2 } };
   const other = { id: "ses_LabOtherWriter", title: "Other writer", time: { created: 1, updated: 2 } };
@@ -1264,7 +1251,7 @@ test("notes edited and deleted by their author on a member and by the user on ei
 });
 
 test("the main's read copy pages all matching items and counts unselected statuses", {
-  timeout: 120000, skip: onMainSkip,
+  timeout: 120000,
 }, async t => {
   const { studio, lab, main, member } = await mainAndMember(t);
   const answer = await main("POST", "kuvo/work-queue/labels", { add: "Paged" }, { "x-kuvo-from": "app" });
@@ -1306,7 +1293,7 @@ test("the main's read copy pages all matching items and counts unselected status
 });
 
 test("label open counts and status chips stay whole while the main queue is filtered and paged", {
-  timeout: 150000, skip: onMainSkip,
+  timeout: 150000,
 }, async t => {
   const { main, member, lab } = await mainAndMember(t);
   const app = { "x-kuvo-from": "app" };
@@ -1369,7 +1356,7 @@ test("label open counts and status chips stay whole while the main queue is filt
 });
 
 test("a member's app and agents write the Work Queue on the main and list it from their copy", {
-  timeout: 150000, skip: onMainSkip,
+  timeout: 150000,
 }, async t => {
   const author = { id: "ses_LabQueueAuthor", title: "Lab author", time: { created: 1, updated: 2 } };
   const { studio, lab, main, member, labKey } = await mainAndMember(t, { agents: true, sessions: [author] });
@@ -1423,7 +1410,7 @@ test("a member's app and agents write the Work Queue on the main and list it fro
   assert.deepEqual(row.sessions.map(link => [link.session, link.computer]), [[author.id, labKey]]);
 });
 
-test("a member's import is made on the main, with the numbers of its backlog", { timeout: 150000, skip: onMainSkip }, async t => {
+test("a member's import is made on the main, with the numbers of its backlog", { timeout: 150000 }, async t => {
   const { studio, lab, main, member } = await mainAndMember(t);
   const source = path.join(lab.home, "backlog.md");
   write(source, "- #240 Follow up on the member's backlog.\n");
@@ -1448,7 +1435,7 @@ test("a member's import is made on the main, with the numbers of its backlog", {
 });
 
 test("a new item made on a member while the main is away waits for it and lands there numbered once it's back", {
-  timeout: 180000, skip: onMainSkip,
+  timeout: 180000,
 }, async t => {
   const { studio, lab, primary, main, member, relay, studioAddress } = await mainAndMember(t);
   const app = { "x-kuvo-from": "app" };
@@ -1489,7 +1476,7 @@ test("a new item made on a member while the main is away waits for it and lands 
 });
 
 test("the main changing hands loses no confirmed Work Queue change, and the old main writes on the new one", {
-  timeout: 180000, skip: onMainSkip,
+  timeout: 180000,
 }, async t => {
   const { studio, lab, main, member, labKey, setup } = await mainAndMember(t, { handover: true });
   const app = { "x-kuvo-from": "app" };
@@ -1535,7 +1522,7 @@ test("the main changing hands loses no confirmed Work Queue change, and the old 
 });
 
 test("a waiting Work Queue change the main refuses is dropped and told to the conversation that made it", {
-  timeout: 180000, skip: onMainSkip,
+  timeout: 180000,
 }, async t => {
   const editor = { id: "ses_LabQueueEditor", title: "Lab editor", time: { created: 1, updated: 2 } };
   const { studio, lab, primary, main, member, relay, studioAddress } = await mainAndMember(t, { agents: true, sessions: [editor] });
@@ -1894,7 +1881,7 @@ test("an expired deletion retains its fence and prunes the old item links", { ti
   const ask = computerHere.connect(await computerHere.start().ready());
   const setup = await ask("GET", "kuvo/setup");
   assert.equal(setup.status, 200, setup.text);
-  if (boxBinary().typescript || setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "The resident did not acquire the setup lease.");
+  if (setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "The resident did not acquire the setup lease.");
   const changed = await ask("PATCH", "kuvo/work-queue/items/" + live, { title: "Still here" }, app);
   assert.equal(changed.status, 200, changed.text);
   const saved = savedRows(path.dirname(file), "usr_you");
@@ -1935,7 +1922,7 @@ test("a session an agent starts is linked to the item it names before it sees it
   const ask = lab.connect(await lab.start().ready());
   const setup = await ask("GET", "kuvo/setup");
   assert.equal(setup.status, 200, setup.text);
-  if (boxBinary().typescript || setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "The resident never received its number lease.");
+  if (setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "The resident never received its number lease.");
   const app = { "x-kuvo-from": "app" };
   const warm = await ask("POST", "kuvo/work-queue/items", { operation: "start-link-lease-fixture", title: "Number lease fixture" }, app);
   assert.equal(warm.status, 200, warm.text);
@@ -1983,7 +1970,6 @@ test("a session an agent starts is linked to the item it names before it sees it
 });
 
 test("a linked turn ending leaves work in progress until the agent explicitly requests review", { timeout: 45000 }, async t => {
-  if (boxBinary().typescript) return t.skip("Rust linked turn lifecycle");
   const { computer } = await bench(t, { agents: true });
   const lab = await computer("Lab");
   const author = "ses_QueueTurnAuthor", barrier = "ses_QueueTurnBarrier";
@@ -2026,7 +2012,6 @@ test("a linked turn ending leaves work in progress until the agent explicitly re
 // #5568: with automatic status changes on, a handed item moved whenever the session it was handed
 // to started any turn. Real box and Work Queue; the sessions' turns are the scripted agent's.
 test("a linked item's status follows its session's turns only while the session is on it", { timeout: 45000 }, async t => {
-  if (boxBinary().typescript) return t.skip("Rust linked turn lifecycle");
   const { computer } = await bench(t, { agents: true });
   const lab = await computer("Lab");
   const bot = "ses_QueueOnItBot", barrier = "ses_QueueOnItBarrier";
@@ -2087,7 +2072,7 @@ test("a running agent adds, lists and reads its numbered work with an attachment
   const ask = lab.connect(await lab.start().ready());
   const setup = await ask("GET", "kuvo/setup");
   assert.equal(setup.status, 200, setup.text);
-  if (boxBinary().typescript || setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "The resident never received its number lease.");
+  if (setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "The resident never received its number lease.");
   const app = { "x-kuvo-from": "app" };
   const warm = await ask("POST", "kuvo/work-queue/items", { operation: "agent-tool-lease-fixture", title: "Number lease fixture" }, app);
   assert.equal(warm.status, 200, warm.text);
@@ -2099,7 +2084,7 @@ test("a running agent adds, lists and reads its numbered work with an attachment
   assert.equal(shown.status, 200, shown.text);
   assert.deepEqual(shown.json.tools.map(tool => tool.name), [
     "queue_list", "queue_show", "queue_add", "queue_update", "queue_hand", "queue_remove", "queue_labels", "queue_import",
-    ...(!boxBinary().typescript ? ["queue_use"] : []),
+    "queue_use",
   ]);
   assert.equal(shown.json.tools.find(tool => tool.name === "queue_add").title, "Add to the Work Queue");
   const call = async (name, args, operation) => {
@@ -2127,10 +2112,8 @@ test("a running agent adds, lists and reads its numbered work with an attachment
   assert.deepEqual(replay.json, added.json);
 
   const status = "In progress";
-  if (!boxBinary().typescript) {
-    const ended = (await ask("GET", "kuvo/work-queue/items/" + number)).json.item;
-    assert.equal(ended.status, "in-progress");
-  }
+  const ended = (await ask("GET", "kuvo/work-queue/items/" + number)).json.item;
+  assert.equal(ended.status, "in-progress");
   // Starting another turn leaves the item working.
   const callWhileWorking = async (name, args) => {
     await lab.agents.holdTurn(session.id, { name, args });
@@ -2170,13 +2153,11 @@ test("a running agent adds, lists and reads its numbered work with an attachment
   const repeatedImport = await call("queue_import", imports);
   assert.equal(repeatedImport.json.isError, false, repeatedImport.text);
   assert.match(repeatedImport.json.text, /#171 \(already in the Work Queue here\)/);
-  if (!boxBinary().typescript) {
-    const reviewed = await call("queue_update", { item: Number(number), status: "In review" });
-    assert.equal(reviewed.json.isError, false, reviewed.text);
-    await lab.agents.finishTurn(session.id);
-    await lab.agents.holdTurn(session.id);
-    assert.equal((await ask("GET", "kuvo/work-queue/items/" + number)).json.item.status, "in-review");
-  }
+  const reviewed = await call("queue_update", { item: Number(number), status: "In review" });
+  assert.equal(reviewed.json.isError, false, reviewed.text);
+  await lab.agents.finishTurn(session.id);
+  await lab.agents.holdTurn(session.id);
+  assert.equal((await ask("GET", "kuvo/work-queue/items/" + number)).json.item.status, "in-review");
 });
 
 test("an agent records work edits and only restores agent deletions", { timeout: 45000 }, async t => {
@@ -2205,7 +2186,7 @@ test("an agent records work edits and only restores agent deletions", { timeout:
   let saved = read();
   assert.deepEqual(saved.updated.by, { session: session.id, name: session.title });
   // (A link names the computer its conversation is on: #5340.)
-  const here = boxBinary().typescript ? {} : { computer: (await ask("GET", "kuvo/setup")).json.you.key };
+  const here = { computer: (await ask("GET", "kuvo/setup")).json.you.key };
   // (It took the item up itself, so it's on it: #812.)
   assert.deepEqual(saved.sessions, [{ session: session.id, since: saved.updated.at, onIt: true, ...here }]);
   assert.equal(saved.notes.at(-1).text, "Task picked up.");
@@ -2242,7 +2223,7 @@ test("an agent records work edits and only restores agent deletions", { timeout:
 });
 
 // 11-29: the tools couldn't make a sub-item or set any link the app sets.
-test("an agent makes a sub-item, and sets and takes away each link the app sets", { timeout: 45000, skip: boxBinary().typescript && "The TypeScript box is frozen: its tools set no links." }, async t => {
+test("an agent makes a sub-item, and sets and takes away each link the app sets", { timeout: 45000 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const lab = await computer("Lab");
   const session = { id: "ses_QueueLinker", title: "Linker", time: { created: 1, updated: 2 } };
@@ -2578,7 +2559,7 @@ test("linking a numbered item to GitHub retains its number and previous descript
   const ask = lab.connect(await lab.start().ready());
   const setup = await ask("GET", "kuvo/setup");
   assert.equal(setup.status, 200, setup.text);
-  if (boxBinary().typescript || setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "No accepted number lease.");
+  if (setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "No accepted number lease.");
   const app = { "x-kuvo-from": "app" };
   const add = await ask("POST", "kuvo/work-queue/items", { operation: "local-before-gh", title: "Original title", body: "Decided here." }, app);
   assert.equal(add.status, 200, add.text);
@@ -2611,7 +2592,7 @@ test("an agent manages shared labels and records which items it changed", { time
   const ask = lab.connect(await lab.start().ready());
   const setup = await ask("GET", "kuvo/setup");
   assert.equal(setup.status, 200, setup.text);
-  if (boxBinary().typescript || setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
+  if (setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
   const app = { "x-kuvo-from": "app" };
   const labels = "kuvo/work-queue/labels";
   const shared = await ask("POST", labels, { add: "Already there", color: "mint" }, app);
@@ -2711,7 +2692,7 @@ test("queue writers use the resident PID to reclaim a dead owner and wait for a 
   const studio = await computer("Studio");
   const ask = studio.connect(await studio.start().ready());
   const setup = await ask("GET", "kuvo/setup");
-  if (boxBinary().typescript || setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
+  if (setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
   const queue = path.join(studio.home, "run", "work-queue");
   const app = { "x-kuvo-from": "app" };
   const add = operation => ask("POST", "kuvo/work-queue/items", { operation, title: operation }, app);
@@ -2780,8 +2761,7 @@ test("queue writers use the resident PID to reclaim a dead owner and wait for a 
 });
 
 test("migrated work waits for an authoritative active-session list and settles once", { timeout: 60000 }, async t => {
-  const rust = !boxBinary().typescript;
-  const { computer } = await bench(t, { agents: rust });
+  const { computer } = await bench(t, { agents: true });
   const studio = await computer("Studio");
   const root = path.join(studio.home, "run", "work-queue");
   const model = path.join(root, "model.json");
@@ -2802,24 +2782,12 @@ test("migrated work waits for an authoritative active-session list and settles o
   }));
   // The Rust box's coding agents run inside it, so none is at work when it starts and its list of
   // who is can't be held back: there the author is at work through a task it left running.
-  if (rust) {
-    seedSessions(studio, ...[author, observer].map(id => ({ id, title: id })));
-    write(path.join(studio.home, "run", "work", "background.json"), JSON.stringify({
-      engine: { sessions: { [author]: { commands: [], subagents: [], tasks: [{ id: "tsk_review", since: Date.now() }] } } },
-    }));
-  } else {
-    studio.engine.sessions.push(...[author, observer].map(id => ({ id, title: id, location: { directory: studio.home }, time: { created: 1, updated: 2 } })));
-    studio.engine.activeUnavailable = true;
-    studio.engine.running.add(author);
-  }
+  seedSessions(studio, ...[author, observer].map(id => ({ id, title: id })));
+  write(path.join(studio.home, "run", "work", "background.json"), JSON.stringify({
+    engine: { sessions: { [author]: { commands: [], subagents: [], tasks: [{ id: "tsk_review", since: Date.now() }] } } },
+  }));
   const ask = studio.connect(await studio.start().ready());
   const find = async id => (await ask("GET", "kuvo/work-queue/items/" + id)).json.item;
-  if (!rust) {
-    assert.equal((await find(working)).status, "todo");
-    assert.equal((await find(later)).status, "todo");
-    assert.deepEqual(JSON.parse(readFileSync(model)).started, [working, later]);
-    studio.engine.activeUnavailable = false;
-  }
   const settled = await until(async () => {
     const change = await find(working);
     return change.status === "in-progress" && JSON.parse(readFileSync(model)).started === undefined && change;
@@ -2845,7 +2813,7 @@ test("an agent removes a kept file and a web link from an item", { timeout: 4500
   seedSessions(studio, session);
   const ask = studio.connect(await studio.start().ready());
   const setup = await ask("GET", "kuvo/setup");
-  if (boxBinary().typescript || setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
+  if (setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
   const apply = async (name, args, operation) => {
     await studio.agents.holdTurn(session.id, { name, args });
     return ask("POST", "kuvo/work-queue/tools", { name, arguments: args, session: session.id, operation });
@@ -2858,7 +2826,7 @@ test("an agent removes a kept file and a web link from an item", { timeout: 4500
   const route = "kuvo/work-queue/items/" + id;
   const saved = path.join(studio.home, "run", "work-queue", "files", id, "review.txt");
   assert.equal(readFileSync(saved, "utf8"), "Review notes");
-  if (!boxBinary().typescript && process.platform !== "win32" && process.getuid?.() !== 0) {
+  if (process.platform !== "win32" && process.getuid?.() !== 0) {
     // Refuse the owner-document replacement, but leave the attachment directory writable.
     // An unsuccessful edit must never delete bytes referenced by the old confirmed row.
     const queues = path.join(studio.home, "run", "work-queue", "queues");
@@ -2890,7 +2858,7 @@ test("starting fourth item work drops the oldest session link with a stop event"
   const ask = studio.connect(await studio.start().ready());
   await manualQueue(ask);
   const setup = await ask("GET", "kuvo/setup");
-  if (boxBinary().typescript || setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
+  if (setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
   const call = async (name, args, index) => {
     await studio.agents.holdTurn(session.id, { name, args });
     return ask("POST", "kuvo/work-queue/tools", { name, arguments: args, session: session.id, operation: "work-link-" + index });
@@ -3073,7 +3041,7 @@ test("client status edits validate fields atomically and keep the untouched fiel
   const lab = await computer("Lab");
   const ask = lab.connect(await lab.start().ready());
   const setup = await ask("GET", "kuvo/setup");
-  if (boxBinary().typescript || setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "No numbering lease.");
+  if (setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "No numbering lease.");
   const app = { "x-kuvo-from": "app" };
   const route = "kuvo/work-queue/items";
   const ok = async (method, route, body) => {
@@ -3178,17 +3146,15 @@ test("search and filters use precisely the matching live and deleted work", { ti
   assert.deepEqual((await view("&computers=other-computer")).items, []);
   const narrowed = await view("&labels=lbl_billing,lbl_design&q=invoices");
   assert.deepEqual(narrowed.filters, { labels: ["lbl_billing", "lbl_design"] });
-  if (!boxBinary().typescript) {
-    assert.deepEqual(narrowed.counts.labels_open, { lbl_billing: 2, lbl_design: 1 });
-    assert.equal(narrowed.counts.open_total, 4);
-    const statuses = await view("&q=CRON&statuses=done&rows=1");
-    assert.deepEqual(statuses.items.map(row => row.number), [3]);
-    assert.equal(statuses.counts.open, 0);
-    assert.equal(statuses.counts.open_matching, 1);
-    assert.equal(statuses.counts.statuses.todo, 1);
-    assert.equal(statuses.counts.statuses.done, 1);
-    assert.equal(statuses.more, undefined);
-  }
+  assert.deepEqual(narrowed.counts.labels_open, { lbl_billing: 2, lbl_design: 1 });
+  assert.equal(narrowed.counts.open_total, 4);
+  const statuses = await view("&q=CRON&statuses=done&rows=1");
+  assert.deepEqual(statuses.items.map(row => row.number), [3]);
+  assert.equal(statuses.counts.open, 0);
+  assert.equal(statuses.counts.open_matching, 1);
+  assert.equal(statuses.counts.statuses.todo, 1);
+  assert.equal(statuses.counts.statuses.done, 1);
+  assert.equal(statuses.more, undefined);
   assert.deepEqual([narrowed.counts.open, narrowed.counts.statuses.todo, narrowed.counts.labels.lbl_billing, narrowed.counts.labels.lbl_design], [2, 2, 2, 0]);
 });
 
@@ -3209,7 +3175,7 @@ test("assigning personal work to a bot moves it to the bot's queue only once", {
   );
   const ask = lab.connect(await lab.start().ready());
   const setup = await ask("GET", "kuvo/setup");
-  if (boxBinary().typescript || setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "No numbering lease.");
+  if (setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "No numbering lease.");
   const app = { "x-kuvo-from": "app" };
   const items = "kuvo/work-queue/items";
   const assigned = { kind: "bot", id: botId };
@@ -3465,7 +3431,7 @@ test("a one-shot queue read returns cached GitHub state while a refresh settles 
   const held = path.join(gh.root, "hold");
   write(held, "");
   try {
-    const args = boxBinary().typescript ? ["box", "route"] : ["route"];
+    const args = ["route"];
     const answer = await lab.command(args, JSON.stringify({ method: "GET", path: route }));
     assert.equal(answer.code, 0, answer.log);
     const response = JSON.parse(answer.text.trim().split("\n").at(-1));
@@ -3584,33 +3550,25 @@ test("a busy status migration remains readable, refuses writes, and recovers wit
   };
   const route = "kuvo/work-queue?owner=all&glance=1";
   const first = await ask("GET", route);
-  if (boxBinary().typescript) {
-    assert.equal(first.status, 200, first.text);
-    assert.deepEqual(first.json.items.map(row => [row.number, row.status]), [[1, "backlog"]]);
-  } else {
-    assert.notEqual(first.status, 200, first.text, "An unreadable owner must not be shown as absent");
-  }
+  assert.notEqual(first.status, 200, first.text, "An unreadable owner must not be shown as absent");
   const app = { "x-kuvo-from": "app" };
   const refused = await ask("PATCH", "kuvo/work-queue/items/" + id, { status: "done" }, app);
   assert.equal(refused.status, 400, refused.text);
-  assert.match(refused.json.message, boxBinary().typescript
-    ? /being moved over to statuses.*nothing was changed/ : /being moved over to statuses.*nothing was changed|Work Queue file can't be read, so nothing was changed/);
+  assert.match(refused.json.message, /being moved over to statuses.*nothing was changed|Work Queue file can't be read, so nothing was changed/);
   assert.equal(readFileSync(valid, "utf8"), original);
   assert.equal(existsSync(path.join(queue, "before-statuses")), false);
   const old = new Date(Date.now() - 10 * 60_000);
   utimesSync(lock, old, old);
   await until(async () => {
     const answer = await ask("GET", route);
-    return (boxBinary().typescript ? answer.status === 200 : answer.status !== 200)
+    return (answer.status !== 200)
       && existsSync(path.join(queue, "model.json"));
   }, "The stale migration did not recover.", 20000);
   assert.equal(readFileSync(corrupt, "utf8"), invalid);
   assert.equal(readFileSync(path.join(queue, "before-statuses", "queues", "ses_BadOwner.json"), "utf8"), invalid);
-  if (!boxBinary().typescript) {
-    // The owner is repaired explicitly before another mutation; until then the
-    // migration backup keeps the exact corrupt bytes.
-    write(corrupt, JSON.stringify({ owner: "ses_BadOwner", items: [] }));
-  }
+  // The owner is repaired explicitly before another mutation; until then the
+  // migration backup keeps the exact corrupt bytes.
+  write(corrupt, JSON.stringify({ owner: "ses_BadOwner", items: [] }));
   const changed = await until(async () => {
     const answer = await ask("PATCH", "kuvo/work-queue/items/" + id, { status: "done" }, app);
     return answer.status === 200 && answer.json.item;
@@ -3679,15 +3637,7 @@ test("an unreadable queue owner keeps its bytes and cannot become an empty queue
   const refused = await ask("POST", route, { owner, operation: "after-corruption", title: "New" }, app);
   assert.equal(refused.status, 400, refused.text);
   assert.match(refused.json.message, /Work Queue file can't be read, so nothing was changed/);
-  if (boxBinary().typescript) {
-    // The frozen reference sets aside corrupt owner bytes; Rust now refuses
-    // to infer that this permits an empty queue on retry.
-    const folder = path.join(queue, "queues", "aside");
-    const copies = readdirSync(folder);
-    assert.equal(copies.length, 1);
-    assert.equal(readFileSync(path.join(folder, copies[0]), "utf8"), broken);
-    assert.equal(existsSync(file), false);
-  } else {
+  {
     const retry = await ask("POST", route, { owner, operation: "after-corruption", title: "New" }, app);
     assert.equal(retry.status, 400, retry.text);
     assert.equal(readFileSync(file, "utf8"), broken);
@@ -3697,9 +3647,7 @@ test("an unreadable queue owner keeps its bytes and cannot become an empty queue
   }
   const retry = await ask("POST", route, { owner, operation: "after-corruption", title: "New" }, app);
   assert.equal(retry.status, 200, retry.text);
-  if (!boxBinary().typescript) {
-    assert.deepEqual(savedRows(path.dirname(file), owner).map(row => row.title).sort(), ["New", "Precious"]);
-  }
+  assert.deepEqual(savedRows(path.dirname(file), owner).map(row => row.title).sort(), ["New", "Precious"]);
 });
 
 test("an inaccessible GitHub issue is retried only when due and node lookup failure does not mark it gone", { timeout: 45000 }, async t => {
@@ -4056,7 +4004,7 @@ test("imports retain valid near numbers and renumber outliers without jumping th
   seedSessions(studio, { id: owner, title: "Importer", location: { directory: studio.home }, time: { created: 1, updated: 2 } });
   const ask = studio.connect(await studio.start().ready());
   const setup = await ask("GET", "kuvo/setup");
-  if (boxBinary().typescript || setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "No numbering lease.");
+  if (setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "No numbering lease.");
   const tool = async (name, args) => {
     await studio.agents.holdTurn(owner, { name, args });
     const answer = await ask("POST", "kuvo/work-queue/tools", { name, arguments: args, session: owner });
@@ -4206,15 +4154,13 @@ test("reviewing held Work Queue items saves one decision and does not revive a d
   assert.equal(listed.status, 200, listed.text);
   assert.deepEqual(Object.fromEntries(listed.json.queueItems.map(item => [item.id, item.canKeep])), { [ids[0]]: true, [ids[1]]: true, [ids[2]]: false, [ids[3]]: true });
   const decide = (id, operation, decision) => ask("POST", route, { kind: "queueItem", id, operation, decision }, app);
-  if (!boxBinary().typescript) {
-    // An incomplete recovered item is not a license to erase its attachment
-    // reference. Keep the review pending until its missing bytes are available.
-    const refused = await decide(ids[0], "keep-held", "keep");
-    assert.notEqual(refused.status, 200, refused.text);
-    assert.equal((await ask("GET", "kuvo/work-queue/items/" + ids[0])).status, 404);
-    assert.equal(readFileSync(path.join(recovered, "home", "run", "work-queue", "files", ids[0], "note.txt"), "utf8"), "note");
-    write(path.join(recovered, "home", "run", "work-queue", "files", ids[0], "missing.txt"), "ok");
-  }
+  // An incomplete recovered item is not a license to erase its attachment
+  // reference. Keep the review pending until its missing bytes are available.
+  const refused = await decide(ids[0], "keep-held", "keep");
+  assert.notEqual(refused.status, 200, refused.text);
+  assert.equal((await ask("GET", "kuvo/work-queue/items/" + ids[0])).status, 404);
+  assert.equal(readFileSync(path.join(recovered, "home", "run", "work-queue", "files", ids[0], "note.txt"), "utf8"), "note");
+  write(path.join(recovered, "home", "run", "work-queue", "files", ids[0], "missing.txt"), "ok");
   const kept = await decide(ids[0], "keep-held", "keep");
   assert.equal(kept.status, 200, kept.text);
   assert.deepEqual(kept.json, { id: ids[0], operation: "keep-held", decision: "keep", status: "committed" });
@@ -4228,9 +4174,9 @@ test("reviewing held Work Queue items saves one decision and does not revive a d
   assert.equal(detail.status, 200, detail.text);
   assert.equal(detail.json.item.number, 80);
   assert.equal(detail.json.item.handing, undefined);
-  assert.deepEqual(detail.json.item.files.map(file => file.name), boxBinary().typescript ? ["note.txt"] : ["note.txt", "missing.txt"]);
+  assert.deepEqual(detail.json.item.files.map(file => file.name), ["note.txt", "missing.txt"]);
   assert.equal((await ask("GET", "kuvo/work-queue/items/" + ids[0] + "/files/note.txt")).text, "note");
-  if (!boxBinary().typescript) assert.equal((await ask("GET", "kuvo/work-queue/items/" + ids[0] + "/files/missing.txt")).text, "ok");
+  assert.equal((await ask("GET", "kuvo/work-queue/items/" + ids[0] + "/files/missing.txt")).text, "ok");
   assert.equal((await decide(ids[1], "discard-held", "discard")).status, 200);
   assert.notEqual((await decide(ids[2], "keep-deleted", "keep")).status, 200);
   const collision = await decide(ids[3], "keep-conflicting-file", "keep");
@@ -4244,7 +4190,6 @@ test("reviewing held Work Queue items saves one decision and does not revive a d
 });
 
 test("ordinary resident file writes do not make a saved queue attachment disappear", { timeout: 45000 }, async t => {
-  if (boxBinary().typescript) return t.skip("The frozen TypeScript box compares directory revisions and can refuse an unchanged file during unrelated writes.");
   const { computer } = await bench(t);
   const studio = await computer("Studio");
   const run = path.join(studio.home, "run");
@@ -4344,7 +4289,7 @@ test("the first item on a new computer creates no migration copy and defaults to
   const queue = path.join(studio.home, "run", "work-queue");
   const ask = studio.connect(await studio.start().ready());
   const setup = await ask("GET", "kuvo/setup");
-  if (boxBinary().typescript || setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "No number lease.");
+  if (setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "No number lease.");
   assert.deepEqual((await ask("GET", "kuvo/work-queue?owner=all&glance=1")).json.items, []);
   const added = await ask("POST", "kuvo/work-queue/items", { title: "The first", operation: "new-queue" }, { "x-kuvo-from": "app" });
   assert.equal(added.status, 200, added.text);
@@ -4421,7 +4366,6 @@ test("a temporarily unreadable owner file remains in place without losing its wo
 });
 
 test("open sidebar counts include known rows even when an older peer left rows out", { timeout: 60000 }, async t => {
-  if (boxBinary().typescript) return t.skip("Rust box sidebar counts.");
   const { computer, relay } = await bench(t);
   const studio = await computer("Studio");
   const { member } = seedPeerSetup(studio.home, relay.url);
@@ -4561,7 +4505,7 @@ test("a surrounding project folder does not make the computer's bookkeeping an a
 });
 
 test("a picture pasted into a conversation is kept with an item; a file outside its places is refused in plain words", {
-  timeout: 45000, skip: boxBinary().typescript && "The frozen TypeScript box refuses the conversation's own pasted pictures (#807).",
+  timeout: 45000,
 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const studio = await computer("Studio");
@@ -4648,7 +4592,7 @@ test("revision-aware queue edits merge large passages and require a fresh choice
   const studio = await computer("Studio");
   const ask = studio.connect(await studio.start().ready());
   const setup = await ask("GET", "kuvo/setup");
-  if (boxBinary().typescript || setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "No numbering lease.");
+  if (setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "No numbering lease.");
   const app = { "x-kuvo-from": "app" };
   const id = "wqi_" + "A".repeat(20), ref = { kind: "queueItems", id, queue: "usr_you", computer: setup.json.you.key };
   const route = "kuvo/work-queue/items/" + id;
@@ -4917,7 +4861,7 @@ test("a lead sees delegated work, and a subagent writes in the lead's own queue"
   const record = await studio.start().ready();
   const ask = studio.connect(record);
   const setup = await ask("GET","kuvo/setup");
-  if (boxBinary().typescript || setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup),"No number lease.");
+  if (setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup),"No number lease.");
   const tool = async (who, name, args) => {
     await studio.agents.holdTurn(who.id, { name, args });
     const reply=await ask("POST","kuvo/work-queue/tools",{name,arguments:args,session:who.id});
@@ -4982,7 +4926,7 @@ test("with automatic Work Queue use off, links do not set status; an agent can s
   const ask = studio.connect(record);
   await manualQueue(ask);
   const setup = await ask("GET","kuvo/setup");
-  if (boxBinary().typescript || setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup),"No number lease.");
+  if (setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup),"No number lease.");
   const tool = async (name,args) => {
     await studio.agents.holdTurn(worker.id, { name, args });
     const answer=await ask("POST","kuvo/work-queue/tools",{name,arguments:args,session:worker.id});
@@ -5005,7 +4949,7 @@ test("with automatic Work Queue use off, links do not set status; an agent can s
   assert.equal(first.status,"in-progress");
   assert.deepEqual([first.priority,first.assignee?.id,first.due,first.owner],["urgent",botId,"2026-12-24",worker.id]);
   // (A link names the computer its conversation is on: #5340.)
-  const onRust = boxBinary().typescript ? {} : { computer: setup.json.you.key };
+  const onRust = { computer: setup.json.you.key };
   assert.deepEqual(first.sessions,[{session:worker.id,title:worker.title,working:false,...onRust}]);
   const events = await openLine(record, "?owner="+worker.id+"&glance=1&counts=1", "kuvo/work-queue/events");
   t.after(() => events.close());
@@ -5050,7 +4994,7 @@ test("a newer number ledger written while the resident runs prevents a new alloc
   const studio = await computer("Studio");
   const ask=studio.connect(await studio.start().ready());
   const setup=await ask("GET","kuvo/setup");
-  if (boxBinary().typescript || setup.json.computers.length > 1) await until(()=>leases.leaseFor(setup.json.setup),"No numbering lease.");
+  if (setup.json.computers.length > 1) await until(()=>leases.leaseFor(setup.json.setup),"No numbering lease.");
   const app={"x-kuvo-from":"app"};
   const first=await ask("POST","kuvo/work-queue/items",{title:"Kept",operation:"first-future-ledger"},app);
   assert.equal(first.status,200,first.text);
@@ -5073,8 +5017,8 @@ test("the one-shot route delivers a verified queue tool and replays its accepted
   seedSessions(studio, worker);
   const resident=await studio.start().ready(), ask=studio.connect(resident);
   const setup=await ask("GET","kuvo/setup");
-  if (boxBinary().typescript || setup.json.computers.length > 1) await until(()=>leases.leaseFor(setup.json.setup),"No numbering lease.");
-  const args=boxBinary().typescript?["box","route"]:["route"];
+  if (setup.json.computers.length > 1) await until(()=>leases.leaseFor(setup.json.setup),"No numbering lease.");
+  const args=["route"];
   const route="kuvo/work-queue/tools", given={name:"queue_add",arguments:{title:"From the route command"},session:worker.id,operation:"verified-one-shot"};
   await studio.agents.holdTurn(worker.id, { name: "queue_add", args: given.arguments });
   const call=async()=>{
@@ -5181,7 +5125,7 @@ test("linking an issue with no description keeps the prior text, and GitHub's ow
   const worker={id:"ses_GitHubFinal",title:"Author",location:{directory:studio.home},time:{created:1,updated:2}};
   seedSessions(studio, worker);
   const ask=studio.connect(await studio.start().ready()),setup=await ask("GET","kuvo/setup");
-  if (boxBinary().typescript || setup.json.computers.length > 1) await until(()=>leases.leaseFor(setup.json.setup),"No numbering lease.");
+  if (setup.json.computers.length > 1) await until(()=>leases.leaseFor(setup.json.setup),"No numbering lease.");
   const tool=async(name,args)=>{await studio.agents.holdTurn(worker.id, { name, args });const answer=await ask("POST","kuvo/work-queue/tools",{name,session:worker.id,arguments:args});assert.equal(answer.status,200,answer.text);return answer.json;};
   const app={"x-kuvo-from":"app"};
   const original=await ask("POST","kuvo/work-queue/items",{operation:"gh-empty-description",title:"Original",body:"The original description."},app);
@@ -5534,18 +5478,16 @@ test("a not-planned GitHub issue is Done with every local setting held until reo
   item = await view();
   assert.deepEqual([item.status, item.seen.state], ["done", "not_planned"]);
   assert.equal(readFileSync(file, "utf8"), bytes);
-  if (!boxBinary().typescript) {
-    // A GitHub closure protects its status and description, not its Kuvo notes.
-    assert.equal((await tool("queue_update", { item: ref, note: "Review complete" })).isError, false);
-    const detail = (await ask("GET", route)).json.item;
-    assert.equal(detail.canEditNotes, true);
-    const note = detail.notes[0];
-    assert.equal((await ask("PATCH", route, { noteEdit: { id: note.id, text: "Review corrected" } }, app)).status, 200);
-    assert.equal((await ask("GET", route)).json.item.notes[0].text, "Review corrected");
-    assert.equal((await ask("PATCH", route, { noteDelete: { id: note.id } }, app)).status, 200);
-    assert.deepEqual((await ask("GET", route)).json.item.notes, []);
-    assert.equal((await view()).status, "done");
-  }
+  // A GitHub closure protects its status and description, not its Kuvo notes.
+  assert.equal((await tool("queue_update", { item: ref, note: "Review complete" })).isError, false);
+  const detail = (await ask("GET", route)).json.item;
+  assert.equal(detail.canEditNotes, true);
+  const note = detail.notes[0];
+  assert.equal((await ask("PATCH", route, { noteEdit: { id: note.id, text: "Review corrected" } }, app)).status, 200);
+  assert.equal((await ask("GET", route)).json.item.notes[0].text, "Review corrected");
+  assert.equal((await ask("PATCH", route, { noteDelete: { id: note.id } }, app)).status, 200);
+  assert.deepEqual((await ask("GET", route)).json.item.notes, []);
+  assert.equal((await view()).status, "done");
 });
 
 test("an agent names the latest GitHub title when adding or editing work that already exists", { timeout: 45000 }, async t => {
@@ -5583,7 +5525,6 @@ async function nativeQueueMcp(home, session, name, args, claim) {
 }
 
 test("Kuvo tools refuse unknown parameters before doing work", { timeout: 45000 }, async t => {
-  if (boxBinary().typescript) return t.skip("Rust native MCP");
   const { computer } = await bench(t, { agents: true });
   const lab = await computer("Lab");
   const session = "ses_ToolFields";
@@ -5663,7 +5604,6 @@ async function nativeQueueChild(t, askFirst = false, extraRules = []) {
 }
 
 test("native subagent queue tools use the running parent's relay identity and history", { timeout: 65000 }, async t => {
-  if (boxBinary().typescript) return t.skip("Rust native tool relay.");
   const {lead,other,show,update,mcp,detail,finish} = await nativeQueueChild(t);
   const seen = await mcp(lead, "queue_show", show, other);
   assert.equal(seen.isError, false, JSON.stringify(seen));
@@ -5677,7 +5617,6 @@ test("native subagent queue tools use the running parent's relay identity and hi
 });
 
 test("native subagent queue tools use Ask First on the parent before a write", { timeout: 65000 }, async t => {
-  if (boxBinary().typescript) return t.skip("Rust native tool relay.");
   const {lead,other,child,ask,update,updateAgain,mcp,detail,finish} = await nativeQueueChild(t,true);
   let answered;
   const waiting = mcp(lead, "queue_update", update, other).then(result => (answered=result));
@@ -5704,7 +5643,6 @@ test("native subagent queue tools use Ask First on the parent before a write", {
 });
 
 test("native subagent queue tools use one parent approval for a retried operation", { timeout: 65000 }, async t => {
-  if (boxBinary().typescript) return t.skip("Rust native tool relay.");
   const {lead,child,ask,update,detail,finish} = await nativeQueueChild(t,true);
   const body = {name:"queue_update",session:child,arguments:update,operation:"same-child-queue-write"};
   const waiting = ask("POST","kuvo/work-queue/tools",body);
@@ -5730,7 +5668,6 @@ test("native subagent queue tools use one parent approval for a retried operatio
 });
 
 test("native subagent queue tools use the parent's denial rule on both call paths", { timeout: 65000 }, async t => {
-  if (boxBinary().typescript) return t.skip("Rust native tool relay.");
   const {lead,other,child,ask,show,update,mcp,detail,finish} = await nativeQueueChild(t,false,[
     {action:"kuvo_queue_update",resource:"*",effect:"deny"}
   ]);
@@ -5746,7 +5683,6 @@ test("native subagent queue tools use the parent's denial rule on both call path
 });
 
 test("native subagent queue tools use only the parent authenticated by the relay", { timeout: 65000 }, async t => {
-  if (boxBinary().typescript) return t.skip("Rust native tool relay.");
   const {studio,lead,other,child,ask,show,mcp,finish} = await nativeQueueChild(t);
   await studio.agents.holdTurn(other);
   const forged = await mcp(other, "queue_show", show, lead);
@@ -5773,7 +5709,6 @@ test("native subagent queue tools use only the parent authenticated by the relay
 // conversation, while their MCP server configuration retains the root key.
 for (const kind of ["Claude", "Codex", "Cursor"]) {
   test(`native subagent queue tools use the ${kind} parent's MCP key`, {timeout:65000}, async t => {
-    if (boxBinary().typescript) return t.skip("Rust native tool relay.");
     const {scriptedClaude,streams,toolResult,result,toolCalls} = await import("./claude.mjs");
     const {scriptedCodex} = await import("./codex.mjs");
     const {scriptedCursor} = await import("./cursor.mjs");
@@ -5828,7 +5763,7 @@ for (const kind of ["Claude", "Codex", "Cursor"]) {
   });
 }
 
-test("an unreadable waiting Work Queue change isn't silently forgotten while other work remains", { timeout: 45000, skip: boxBinary().typescript }, async t => {
+test("an unreadable waiting Work Queue change isn't silently forgotten while other work remains", { timeout: 45000 }, async t => {
   const { computer } = await bench(t);
   const lab = await computer("Lab");
   const root = path.join(lab.home, "run", "work-queue");
@@ -5845,7 +5780,7 @@ test("an unreadable waiting Work Queue change isn't silently forgotten while oth
   assert.equal((await read()).status, 200);
 });
 
-test("a Work Queue whose owner folder cannot be read is not shown as empty", { timeout: 45000, skip: boxBinary().typescript }, async t => {
+test("a Work Queue whose owner folder cannot be read is not shown as empty", { timeout: 45000 }, async t => {
   if (process.platform === "win32" || process.getuid?.() === 0) return t.skip("POSIX permission denial requires an unprivileged Unix account.");
   const { computer } = await bench(t);
   const lab = await computer("Lab");
@@ -5866,7 +5801,7 @@ test("a Work Queue whose owner folder cannot be read is not shown as empty", { t
   assert.deepEqual(restored.json.items.map(item => item.title), ["A confirmed item"]);
 });
 
-test("a malformed item in an otherwise readable owner document is not forgotten", { timeout: 45000, skip: boxBinary().typescript }, async t => {
+test("a malformed item in an otherwise readable owner document is not forgotten", { timeout: 45000 }, async t => {
   const { computer } = await bench(t);
   const lab = await computer("Lab");
   const ask = lab.connect(await lab.start().ready());
@@ -5890,7 +5825,7 @@ test("a malformed item in an otherwise readable owner document is not forgotten"
   assert.deepEqual((await read()).json.items.map(item => item.title), ["Confirmed work"]);
 });
 
-test("a label removal refuses an unreadable owner before changing any of the other owners", { timeout: 45000, skip: boxBinary().typescript }, async t => {
+test("a label removal refuses an unreadable owner before changing any of the other owners", { timeout: 45000 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const lab = await computer("Lab");
   const first = "ses_AOwner", last = "ses_ZOwner";

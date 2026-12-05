@@ -6,11 +6,10 @@ import path from "node:path";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
 import { offShape } from "./match.mjs";
-import { boxBinary, openLine, request, until, write } from "./adapter.mjs";
+import { openLine, request, until, write } from "./adapter.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
 
 const app = { "x-kuvo-from": "app" };
-const rust = !boxBinary().typescript;
 const sha = "1234567890123456789012345678901234567890";
 const fixture = folder => {
   const bin = path.join(folder, "fixture");
@@ -90,7 +89,7 @@ const push = (here, folder, branch) => {
   return git(here.env, folder, "rev-parse", "HEAD");
 };
 
-test("one CLI read covers several sessions, and a pushed branch's PR changes on the list and detail", { skip: !rust, timeout: 60000 }, async t => {
+test("one CLI read covers several sessions, and a pushed branch's PR changes on the list and detail", { timeout: 60000 }, async t => {
   const { computer } = await bench(t, {agents: true});
   const here = await computer("Studio", undefined, fixture);
   allowFixtureGit(process.env, here.env);
@@ -174,7 +173,7 @@ test("one CLI read covers several sessions, and a pushed branch's PR changes on 
   assert.equal(switched.pull,undefined);
 });
 
-test("the other computer supplies its PR and no gh is one computer-wide reason", {skip:!rust, timeout:90000}, async t => {
+test("the other computer supplies its PR and no gh is one computer-wide reason", {timeout:90000}, async t => {
   const {computer, leases} = await bench(t,{agents:true});
   const studio = await computer("Studio");
   const lab = await computer("Lab",undefined,fixture);
@@ -238,7 +237,7 @@ test("the other computer supplies its PR and no gh is one computer-wide reason",
   assert.fail("The other computer's PR never appeared");
 });
 
-test("auto archive distinguishes merged and closed PRs and respects restore", {skip: !rust, timeout:90000}, async t => {
+test("auto archive distinguishes merged and closed PRs and respects restore", {timeout:90000}, async t => {
   const {computer} = await bench(t,{agents:true});
   const here = await computer("PR archive",undefined,fixture);
   allowFixtureGit(process.env,here.env);

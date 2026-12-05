@@ -3,14 +3,13 @@
 // the sessions the lead starts; once the account changes it's no longer held back.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { boxBinary, request, until } from "./adapter.mjs";
+import { request, until } from "./adapter.mjs";
 import { seedGrokAuth } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { headers } from "./claude.mjs";
 
-const skip = boxBinary().typescript && "The reference holds models back from its engine's conversations only.";
 
-test("a lead's session that fails at its account's limit holds the account back until it changes", { timeout: 90000, skip }, async t => {
+test("a lead's session that fails at its account's limit holds the account back until it changes", { timeout: 90000 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const lab = await computer("Lab");
   const work = { startedBy: "ses_lead", wake: ["finished"] };

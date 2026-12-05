@@ -6,14 +6,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, test } from "node:test";
-import { boxBinary, callKuvoTool, listKuvoTools, request, write } from "./adapter.mjs";
+import { callKuvoTool, listKuvoTools, request, write } from "./adapter.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
 import { result, scriptedClaude, streams } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
 import { CURSOR_PROVIDER, resolveCursorBun, seedCursorAuth, scriptedCursor, writeStandInCursorSdk } from "./cursor.mjs";
 
-const skip = boxBinary().typescript ? "The reference bridge runs without its link's tools relay here."
-  : process.platform === "win32" ? "A released start's environment is Unix's here." : false;
+const skip = process.platform === "win32" ? "A released start's environment is Unix's here." : false;
 
 /** What an agent was given of Kuvo's tools, as `callKuvoTool` takes it. */
 const fromEnv = (env) => Array.isArray(env) ? Object.fromEntries(env.map(({ name, value }) => [name, value])) : env ?? {};

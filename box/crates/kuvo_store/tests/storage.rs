@@ -489,8 +489,8 @@ fn sqlite_adopts_its_schema_once_in_wal_and_leaves_a_future_database_untouched()
     assert!(db.execute_batch("CREATE TABLE unexpected(v);").is_err());
 }
 
-/// Kinds declared here alone, as `protocol/conformance/reference-gaps.mjs` names the routes:
-/// what came after the TypeScript box was frozen.
+/// Kinds declared here alone: what came after the TypeScript box was frozen (its released
+/// versions never stored them).
 const RUST_ONLY_KINDS: &[(&str, &str)] = &[
     ("primaryBotReceipt", "the native fresh-setup primary bot receipt is local link state"),
     ("setupSubagents", "the shared subagent library came after the TypeScript box was frozen"),

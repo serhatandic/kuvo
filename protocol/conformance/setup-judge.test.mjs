@@ -235,7 +235,7 @@ test("installer status distinguishes a fresh account, a machine, and an interrup
   }
   write(path.join(home, "updates", "install", "release", "box.json"), "{}");
   await check("fresh", "new");
-  const launcher = process.platform === "win32" && !binary.typescript ? "kuvo-box.exe" : "kuvo-start";
+  const launcher = process.platform === "win32" ? "kuvo-box.exe" : "kuvo-start";
   write(path.join(home, "bin", launcher), "");
   await check(mac ? "fresh" : "machine", mac ? "new" : null);
   const making = path.join(home, "updates", "install", "making");
@@ -252,7 +252,7 @@ test("installer status distinguishes a fresh account, a machine, and an interrup
     const notes = path.join(legacy, "Chats", "c1", "notes.md");
     write(notes, "keep the old work");
     const separate = await check("two", null);
-    assert.equal(separate.message, (boxBinary().typescript ? "This Mac is set up as one of your machines, and has an earlier Kuvo Code's sessions too: putting them together isn't in this version yet." : "This Mac is part of another setup. Unlink it there first (its conversations, projects and bots stay on it), then add it here."));
+    assert.equal(separate.message, "This Mac is part of another setup. Unlink it there first (its conversations, projects and bots stay on it), then add it here.");
     assert.equal(fs.readFileSync(notes, "utf8"), "keep the old work");
     assert.equal(fs.readFileSync(link, "utf8"), saved);
     assert.equal(fs.existsSync(path.join(home, "box", "kind")), false);

@@ -14,8 +14,7 @@ const modelCache = process.env.KUVO_CONFORMANCE_CODEX_CACHE;
 const binary = boxBinary();
 
 test("GPT-6-Luna answers a side question from a saved conversation without writing a parent turn", {
-  skip: (!(program && signIn) && "Set KUVO_CONFORMANCE_CODEX and KUVO_CONFORMANCE_CODEX_AUTH to the isolated live test inputs.")
-    || (binary.typescript && "The live verification exercises the Rust one-off adapter.")
+  skip: !(program && signIn) && "Set KUVO_CONFORMANCE_CODEX and KUVO_CONFORMANCE_CODEX_AUTH to the isolated live test inputs."
     || (process.platform === "win32" && "The live launcher is run on Unix."), timeout: 240000,
 }, async () => {
   const root = fs.realpathSync(scratch());
@@ -71,8 +70,7 @@ const claudeCredentials = process.env.KUVO_CONFORMANCE_CLAUDE_CREDENTIALS;
 const claudeAccount = process.env.KUVO_CONFORMANCE_CLAUDE_ACCOUNT;
 
 test("Haiku 5.5 answers a saved conversation's side question without writing a native turn", {
-  skip: (!(claude && claudeCredentials && claudeAccount) && "Set the isolated live Claude test inputs.")
-    || (binary.typescript && "The live verification exercises the Rust one-off adapter.")
+  skip: !(claude && claudeCredentials && claudeAccount) && "Set the isolated live Claude test inputs."
     || (process.platform === "win32" && "The live launcher is run on Unix."), timeout: 240000,
 }, async () => {
   const root = fs.realpathSync(scratch()), home = path.join(root, "box"), project = path.join(root, "project");

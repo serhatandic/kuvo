@@ -5,11 +5,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, firstTold, isolatedEnv, readJSON, request, until, write } from "./adapter.mjs";
+import { firstTold, isolatedEnv, readJSON, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
 
-const rust = !boxBinary().typescript;
 const headers = { "x-kuvo-from": "app" };
 const model = { providerID: "grok-cli", id: "acp-test" };
 
@@ -106,7 +105,7 @@ test("a new worktree is recorded under its project before the conversation is re
   const project = path.join(home, "project");
   repository(env, project);
   write(path.join(home, "box", "projects.json"), JSON.stringify({ version: 1, projects: [{ directory: project, name: "Fixture" }] }));
-  write(path.join(home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), JSON.stringify({ branch_prefix: " -ada:/ " }));
+  write(path.join(home, "box/kuvo-settings-v1.json"), JSON.stringify({ branch_prefix: " -ada:/ " }));
   await start();
   const response = await begin({ project: "Fixture", worktree: true, title: "New worktree", approval: "askFirst" });
   assert.equal(response.status, 200, response.text);
@@ -246,10 +245,10 @@ test("session Delete and Delete All confirm which worktrees and saved changes go
     "the still-open conversation to keep its worktree");
 });
 
-// The reference can lose the engine's create reply. The native store owns the create, so its
-// equivalent boundary is a refused conversation (unknown provider) and a successfully kept one.
+// The box's own store makes the worktree, so the boundary is a refused conversation (unknown
+// provider) and a successfully kept one.
 test("an interrupted start removes an unused worktree and keeps the one a conversation took", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t, { agents: rust });
+  const { computer } = await bench(t, { agents: true });
   const { home, engine, start, env: residentEnv } = await computer("failed-session-worktree");
   const project = path.join(home, "project");
   const env = isolatedEnv(path.dirname(home));
@@ -260,13 +259,13 @@ test("an interrupted start removes an unused worktree and keeps the one a conver
   git(env, project, "commit", "-qm", "Fixture");
   write(path.join(home, "box", "projects.json"), JSON.stringify({ version: 1, projects: [{ directory: project, name: "Fixture" }] }));
   const checkoutParent = path.join(home, "checkouts");
-  if (rust) write(path.join(home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), JSON.stringify({ worktree: { directory: checkoutParent } }));
+  write(path.join(home, "box/kuvo-settings-v1.json"), JSON.stringify({ worktree: { directory: checkoutParent } }));
   const record = await start().ready();
   const given = { project: "Fixture", worktree: true, title: "Interrupted start" };
 
   engine.failStart = "before";
   const refused = await request(record, "POST", "kuvo/sessions", { ...given,
-    ...(rust ? { model: { providerID: "missing/provider-fixture", id: "missing" } } : {}),
+    model: { providerID: "missing/provider-fixture", id: "missing" },
   });
   assert.equal(refused.status, 502, refused.text);
   assert.equal(git(env, project, "branch", "--list", "kuvo/*"), "");
@@ -275,26 +274,16 @@ test("an interrupted start removes an unused worktree and keeps the one a conver
   assert.deepEqual(stored().restorable, []);
   assert.equal(git(env, project, "worktree", "list", "--porcelain").split("\n").filter(line => line.startsWith("worktree ")).length, 1);
 
-  if (rust) {
-    assert.deepEqual(fs.readdirSync(checkoutParent), []);
-    const kept = await request(record, "POST", "kuvo/sessions", { ...given, model });
-    assert.equal(kept.status, 200, kept.text);
-    assert.equal(fs.readFileSync(path.join(kept.json.folder, "file"), "utf8"), "Fixture\n");
-    assert.equal(stored().worktrees[0].folder, kept.json.folder);
-    assert.equal(engine.asked.some(row => row.path === "/api/worktree"), false);
-    return;
-  }
-  engine.failStart = "after";
-  const lost = await request(record, "POST", "kuvo/sessions", given);
-  assert.equal(lost.status, 502, lost.text);
-  assert.equal(engine.sessions.length, 1);
-  const folder = engine.sessions[0].location.directory;
-  assert.equal(fs.readFileSync(path.join(folder, "file"), "utf8"), "Fixture\n");
-  assert.equal(stored().worktrees[0].folder, folder);
+  assert.deepEqual(fs.readdirSync(checkoutParent), []);
+  const kept = await request(record, "POST", "kuvo/sessions", { ...given, model });
+  assert.equal(kept.status, 200, kept.text);
+  assert.equal(fs.readFileSync(path.join(kept.json.folder, "file"), "utf8"), "Fixture\n");
+  assert.equal(stored().worktrees[0].folder, kept.json.folder);
+  assert.equal(engine.asked.some(row => row.path === "/api/worktree"), false);
 });
 
 test("a cancelled client leaves a worktree only if it created its conversation", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t, { agents: rust });
+  const { computer } = await bench(t, { agents: true });
   const { home, engine, start, env: residentEnv } = await computer("cancelled-worktree-start");
   const project = path.join(home, "project");
   const env = isolatedEnv(path.dirname(home));
@@ -305,67 +294,46 @@ test("a cancelled client leaves a worktree only if it created its conversation",
   git(env, project, "commit", "-qm", "Fixture");
   write(path.join(home, "box/projects.json"), JSON.stringify({ projects: [{ directory: project, name: "Fixture" }] }));
   const checkoutParent = path.join(home, "checkouts");
-  if (rust) write(path.join(home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), JSON.stringify({ worktree: { directory: checkoutParent } }));
+  write(path.join(home, "box/kuvo-settings-v1.json"), JSON.stringify({ worktree: { directory: checkoutParent } }));
   const record = await start().ready();
   const given = { project: "Fixture", worktree: true, title: "Cancelled start" };
   const stored = path.join(home, "box", "worktrees.json");
-  if (rust) {
-    const gate = checkoutGate(home, project);
-    const make = async selected => {
-      gate.reset();
-      const client = new AbortController();
-      const replied = assert.rejects(request(record, "POST", "kuvo/sessions", { ...given, model: selected }, {},
-        AbortSignal.any([client.signal, AbortSignal.timeout(20000)])), { name: "AbortError" });
-      try {
-        await gate.entered();
-        client.abort();
-        await replied;
-      } finally {
-        client.abort();
-        gate.open();
-        await replied;
-      }
-    };
-    await make({ providerID: "missing/provider-fixture", id: "missing" });
-    await until(() => fs.existsSync(stored) && readJSON(stored).worktrees.length === 0
-      && fs.existsSync(checkoutParent) && fs.readdirSync(checkoutParent).length === 0,
-      "the unused worktree and its record to be removed");
-    assert.equal(git(env, project, "branch", "--list", "kuvo/*"), "");
-    assert.equal(git(env, project, "worktree", "list", "--porcelain").split("\n").filter(line => line.startsWith("worktree ")).length, 1);
-    assert.deepEqual(fs.readdirSync(checkoutParent), []);
-    await make(model);
-    const folder = await until(() => {
-      const tree = readJSON(stored).worktrees[0];
-      const sessionFolder = path.join(home, "agents", "sessions");
-      if (!fs.existsSync(sessionFolder)) return false;
-      const sessions = fs.readdirSync(sessionFolder);
-      return tree && sessions.some(id => {
-        const file = path.join(home, "agents", "sessions", id, "session.json");
-        return fs.existsSync(file) && readJSON(file).location?.directory === tree.folder;
-      }) && tree.folder;
-    }, "the worktree with a conversation to be retained");
-    assert.equal(fs.readFileSync(path.join(folder, "file"), "utf8"), "Fixture\n");
-    assert.equal(engine.asked.some(row => row.path === "/api/worktree"), false);
-    return;
-  }
-  const make = async failure => {
+  const gate = checkoutGate(home, project);
+  const make = async selected => {
+    gate.reset();
     const client = new AbortController();
-    engine.failStart = failure;
-    engine.startCutShort = () => client.abort();
-    await assert.rejects(request(record, "POST", "kuvo/sessions", given, {}, AbortSignal.any([
-      client.signal, AbortSignal.timeout(10000),
-    ])), { name: "AbortError" });
-    engine.startCutShort = null;
+    const replied = assert.rejects(request(record, "POST", "kuvo/sessions", { ...given, model: selected }, {},
+      AbortSignal.any([client.signal, AbortSignal.timeout(20000)])), { name: "AbortError" });
+    try {
+      await gate.entered();
+      client.abort();
+      await replied;
+    } finally {
+      client.abort();
+      gate.open();
+      await replied;
+    }
   };
-  await make("before");
-  await until(() => fs.existsSync(stored) && readJSON(stored).worktrees.length === 0, "the unused worktree record to be removed");
-  assert.equal(fs.existsSync(path.join(path.dirname(home), "worktrees", "brave-otter-1")), false);
+  await make({ providerID: "missing/provider-fixture", id: "missing" });
+  await until(() => fs.existsSync(stored) && readJSON(stored).worktrees.length === 0
+    && fs.existsSync(checkoutParent) && fs.readdirSync(checkoutParent).length === 0,
+    "the unused worktree and its record to be removed");
   assert.equal(git(env, project, "branch", "--list", "kuvo/*"), "");
-  await make("after");
-  const [made] = engine.sessions;
-  const folder = made.location.directory;
-  await until(() => readJSON(stored).worktrees.some(tree => tree.folder === folder), "the worktree with a conversation to be retained");
+  assert.equal(git(env, project, "worktree", "list", "--porcelain").split("\n").filter(line => line.startsWith("worktree ")).length, 1);
+  assert.deepEqual(fs.readdirSync(checkoutParent), []);
+  await make(model);
+  const folder = await until(() => {
+    const tree = readJSON(stored).worktrees[0];
+    const sessionFolder = path.join(home, "agents", "sessions");
+    if (!fs.existsSync(sessionFolder)) return false;
+    const sessions = fs.readdirSync(sessionFolder);
+    return tree && sessions.some(id => {
+      const file = path.join(home, "agents", "sessions", id, "session.json");
+      return fs.existsSync(file) && readJSON(file).location?.directory === tree.folder;
+    }) && tree.folder;
+  }, "the worktree with a conversation to be retained");
   assert.equal(fs.readFileSync(path.join(folder, "file"), "utf8"), "Fixture\n");
+  assert.equal(engine.asked.some(row => row.path === "/api/worktree"), false);
 });
 
 test("a new worktree from a folder in a project is made whatever model is named; with the project named too, a folder apart from it is refused", { timeout: 60000 }, async t => {
@@ -388,7 +356,7 @@ test("a new worktree from a folder in a project is made whatever model is named;
 });
 
 test("a cancelled start_session tool keeps its conversation in one checkout and answers the same call once", {
-  timeout: 60000, skip: !rust && "The reference's interrupted create reply is covered above.",
+  timeout: 60000,
 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const here = await computer("cancelled-tool-checkout");

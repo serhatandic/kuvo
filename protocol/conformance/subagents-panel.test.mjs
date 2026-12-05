@@ -3,13 +3,13 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, openLine, readJSON, request, until, write } from "./adapter.mjs";
+import { openLine, readJSON, request, until, write } from "./adapter.mjs";
 import { scriptedClaude, streams, toolResult, result, toolCalls } from "./claude.mjs";
 import { offShape } from "./match.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 test("the subagent panel lists active and finished work and follows it as a child ends", {
-  timeout: 60000, skip: boxBinary().typescript && process.platform === "win32" && "The reference bridge runs on Unix",
+  timeout: 60000,
 }, async t => {
   const claude = await scriptedClaude();
   t.after(() => claude.close());
@@ -67,11 +67,11 @@ test("the subagent panel lists active and finished work and follows it as a chil
   const since = first.json.active.find(row => row.session === active).since;
   assert.ok(since > 0);
   const expected = {
-    active: [{ session: active, title: "Write the migration", since, asking: false, model: "Sonnet", ...(!boxBinary().typescript ? {provider: "claude"} : {}) }],
+    active: [{ session: active, title: "Write the migration", since, asking: false, model: "Sonnet", provider: "claude" }],
     done: [
-      { session: "ses_nested", title: "Read the failing test", started: 410, ended: 450, state: "finished", model: "Gemini Flash (requested)", ...(!boxBinary().typescript ? {provider: "google"} : {}) },
+      { session: "ses_nested", title: "Read the failing test", started: 410, ended: 450, state: "finished", model: "Gemini Flash (requested)", provider: "google" },
       { session: "ses_tests", title: "Run the tests", started: 200, ended: 400, state: "failed" },
-      { session: "ses_explore", title: "Explore the auth code", started: 100, ended: 300, state: "finished", model: "Claude Sonnet 4.5", ...(!boxBinary().typescript ? {provider: "claude"} : {}) },
+      { session: "ses_explore", title: "Explore the auth code", started: 100, ended: 300, state: "finished", model: "Claude Sonnet 4.5", provider: "claude" },
       { session: "ses_stopped", title: "Look for flaky tests", started: 150, ended: 250, state: "stopped" },
     ],
   };
@@ -92,7 +92,7 @@ test("the subagent panel lists active and finished work and follows it as a chil
     const child = claude.saved(active);
     const ended = child.time.idle ?? child.time.updated;
     assert.ok(ended >= final.at(-1).time.created);
-    assert.deepEqual(line.done[0], { session: active, title: "Write the migration", started: child.time.created, ended, state: "finished", model: "Sonnet", ...(!boxBinary().typescript ? {provider: "claude"} : {}) });
+    assert.deepEqual(line.done[0], { session: active, title: "Write the migration", started: child.time.created, ended, state: "finished", model: "Sonnet", provider: "claude" });
     return;
   }
   assert.fail("The followed panel closed before the child ended");

@@ -17,7 +17,7 @@ for (const [kind, marker, error] of [
     const binary = boxBinary();
     const relay = await localRelay();
     write(file, marker);
-    const proc = boxCommand(binary, home, isolatedEnv(root), relay, ["serve", ...(binary.typescript ? ["--resident"] : [])]);
+    const proc = boxCommand(binary, home, isolatedEnv(root), relay, ["serve"]);
     try {
       const { code } = await proc.exited;
       assert.notEqual(code, 0);

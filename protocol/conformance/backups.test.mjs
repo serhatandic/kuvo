@@ -31,7 +31,7 @@ async function waitForRelayBackups(first, firstKey, second, secondKey) {
 
 test("the before-Rust backup preserves work beside a Unix route socket", async t => {
   const binary = boxBinary();
-  if (process.platform === "win32" || binary.typescript) return t.skip("Uses the Rust Unix switch backup.");
+  if (process.platform === "win32") return t.skip("Uses the Rust Unix switch backup.");
   const root = fs.realpathSync(scratch());
   const env = isolatedEnv(root);
   const home = path.join(env.HOME, ".kuvo-code");

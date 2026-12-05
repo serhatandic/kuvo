@@ -5,7 +5,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { copyFileSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { bench, setEngineCredentials } from './bench.mjs';
-import { boxBinary, until, write } from './adapter.mjs';
+import { until, write } from './adapter.mjs';
 
 const usageReply = (percent, reset, now=Date.now()) => ({
   usage: {
@@ -16,7 +16,6 @@ const usageReply = (percent, reset, now=Date.now()) => ({
 });
 
 test('OpenCode Go reports an ended subscription in Accounts but has no rail circle', async t => {
-  if (boxBinary().typescript) return t.skip('Rust reports the key’s subscription state.');
   let ended = false, badKey = false;
   let reads = 0;
   const maker = http.createServer((req, res) => {
@@ -137,7 +136,6 @@ http.createServer((req,res) => {
 });
 
 test('OpenCode Go ended entitlement supersedes an older reading kept from an offline computer', {timeout:90000}, async t => {
-  if (boxBinary().typescript) return t.skip('Rust entitlement merge.');
   let ended = false, unreachable = false;
   const captured = Math.floor(Date.now()/1000)*1000;
   const reset = new Date(captured+3600000).toISOString();
@@ -219,7 +217,6 @@ test('OpenCode Go ended entitlement supersedes an older reading kept from an off
 });
 
 test('OpenCode Go reads the same Console account on two computers with independently renewed sign-ins', {timeout:90000}, async t => {
-  if (boxBinary().typescript) return t.skip('Rust Console account reader.');
   const at = Date.now();
   const resets = [at+3600000, at+3*86400000, at+20*86400000];
   const times = resets.map(ms=>new Date(ms).toISOString());
@@ -293,7 +290,6 @@ test('OpenCode Go reads the same Console account on two computers with independe
 });
 
 test('OpenCode Go rejects incomplete snapshots and keeps all three maker window meanings', async t => {
-  if (boxBinary().typescript) return t.skip('Rust Go reader.');
   const at=Date.now(), reset=new Date(at+3600000).toISOString();
   let body=usageReply(12,reset,at);
   delete body.usage.monthly.resetsAt;

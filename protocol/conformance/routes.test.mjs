@@ -10,7 +10,6 @@ import { stopFixtureHolders } from "./claude.mjs";
 import { allowFixtureGit, standInEngine } from "./engine.mjs";
 import { routeFixtures, seed } from "./fixtures.mjs";
 import { filled, mismatch, offShape, pathIn, unnamed } from "./match.mjs";
-import { referenceGaps } from "./reference-gaps.mjs";
 
 const vectors = new URL("../../box/test/fixtures/routes/", import.meta.url);
 const area = process.env.KUVO_CONFORMANCE_AREA;
@@ -47,7 +46,6 @@ test("routes", { concurrency: 3 }, async t => {
       for (const kind of ["machine", ...(macFiles.has(file) ? ["mac"] : [])]) {
         const name = `${file.slice(0, -5)} [${kind}] ${scenario.name}`;
         const skip = !isOurs(scenario.only, kind) ? scenario.why
-          : binary.typescript ? referenceGaps.get(name)
           : rustExceptions.scenarios[name] ?? onAgents.get(scenario.name);
         runs.push(t.test(name, { skip, timeout: 60000 }, t => run(t, scenario, kind, file === "features.json", file === "worktrees.json")));
       }
@@ -64,11 +62,10 @@ async function run(t, scenario, kind, features, worktrees) {
   const engine = await standInEngine(root, env);
   const relay = await localRelay();
   const children = [];
-  let agents;
   t.after(async () => {
     for (const child of children.reverse()) await child.stop();
     // (What holds the scripted Grok for the box goes too; Windows lets a folder go a moment later.)
-    if (agents) await stopFixtureHolders(home);
+    await stopFixtureHolders(home);
     await Promise.all([engine.close(), relay.close()]);
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
@@ -80,11 +77,9 @@ async function run(t, scenario, kind, features, worktrees) {
     write(path.join(root, ".kuvo-code-adding"), "");
   }
   // (The Rust box has no engine: its conversations are the scripted Grok's, its coding agent here.)
-  agents = binary.typescript ? undefined : agentsOn(home, env);
-  if (agents) {
-    if (worktrees) allowFixtureGit(env, agents.env);
-    Object.assign(env, agents.env);
-  }
+  const agents = agentsOn(home, env);
+  if (worktrees) allowFixtureGit(env, agents.env);
+  Object.assign(env, agents.env);
   let record;
   // The resident, started at the first step that needs it running.
   const live = async () => {
@@ -96,7 +91,7 @@ async function run(t, scenario, kind, features, worktrees) {
     return record;
   };
   live.running = () => Boolean(record);
-  const { fixtures, vars } = routeFixtures({ binary, home, root, env, engine, children, agents, live, scenario });
+  const { fixtures, vars } = routeFixtures({ home, root, env, engine, children, agents, live, scenario });
   // The old runner injected this name. The resident announces the computer's actual hostname.
   vars.computer = os.hostname();
   for (const [index, step] of scenario.steps.entries()) {
@@ -112,9 +107,9 @@ async function run(t, scenario, kind, features, worktrees) {
       const [method, rawRoute] = step.send.split(" ");
       const route = filled(rawRoute, vars);
       // (`rust`: what the Rust box answers instead, where its run differs by design, as said.)
-      const expectation = features && !binary.typescript ? step.expect.machine : ((!binary.typescript && step.expect.rust) || (step.expect[kind] ?? step.expect));
+      const expectation = features ? step.expect.machine : (step.expect.rust || (step.expect[kind] ?? step.expect));
       const expect = filled(expectation, vars);
-      if (features && !binary.typescript) {
+      if (features) {
         const { cut, pending, conditional } = rustExceptions;
         const omitted = new Set([...Object.keys(cut), ...Object.keys(pending), ...Object.entries(conditional)
           .filter(([, entry]) => entry.kinds.includes(kind)).map(([name]) => name)]);
@@ -142,7 +137,7 @@ async function run(t, scenario, kind, features, worktrees) {
       // Wait for the expected projection once it can answer, without replaying mutations.
       // (An agent's tool that only reads, too.)
       const projection = method === "GET" && ["kuvo/named", "kuvo/groups/joinable", "kuvo/worktrees", "kuvo/work/unanswering", "kuvo/work/background", "kuvo/notices"].includes(route.split("?")[0])
-        || !binary.typescript && method === "GET" && route === "kuvo/setup/ready"
+        || method === "GET" && route === "kuvo/setup/ready"
         || route === "kuvo/agent-tools" && ["list_sessions", "list_projects", "list_models", "list_agents", "read_conversation", "list_wake_ups"].includes(step.body?.name);
       if (projection && answer.status === expect.status && mismatch(expect.json, answer.json)) {
         await until(async () => {
@@ -151,15 +146,8 @@ async function run(t, scenario, kind, features, worktrees) {
         }, () => `${where}: ${mismatch(expect.json, answer.json)}`, 25000, 100);
       }
       assert.equal(answer.status, expect.status, `${where}: ${answer.text.slice(0, 400)}`);
-      let shapeProblem = offShape(method, route, answer);
-      if (binary.typescript && shapeProblem?.includes("serverGeneration isn't a field") && route.split("?")[0] === "kuvo/info") {
-        // TS reference green: the resident adds these fields to its in-process reply shape.
-        const { serverGeneration, serverBuild, ...json } = answer.json;
-        assert.match(serverGeneration, /^[0-9a-f-]{36}$/);
-        assert.equal(typeof serverBuild, "string");
-        shapeProblem = offShape(method, route, { ...answer, json });
-      }
-      if (!binary.typescript && method === "GET" && route === "kuvo/worktrees" && answer.status === 200) {
+      const shapeProblem = offShape(method, route, answer);
+      if (method === "GET" && route === "kuvo/worktrees" && answer.status === 200) {
         for (const row of answer.json.worktrees) {
           assert.ok(Number.isSafeInteger(row.archived) && row.archived >= 0 && row.archived <= row.sessions, where);
         }
@@ -179,7 +167,7 @@ async function run(t, scenario, kind, features, worktrees) {
         assert.notEqual(value, undefined, `${where}: nothing at ${dotted} to save as ${name}`);
         vars[name] = value;
       }
-    } else if (step.engineGot && !binary.typescript) {
+    } else if (step.engineGot) {
       // (The Rust box has no engine: what it was to be sent is looked for where the conversation
       // keeps it, the coding agents' store.)
       // (`rust`: what the Rust box sends instead, where it differs by design, as said.)
@@ -211,14 +199,6 @@ async function run(t, scenario, kind, features, worktrees) {
       const found = async () => (seen = await kept()).find(each => mismatch(wanted.json ?? {}, each, "kept") === null);
       await until(found, () => `${where}: ${wanted.method} ${wanted.path} isn't kept: ${JSON.stringify(seen).slice(-1500)}\n`
         + children.map(child => child.log?.() ?? "").join("\n").slice(-3000), 30000, 100);
-    } else if (step.engineGot) {
-      const wanted = filled(step.engineGot, vars);
-      const last = () => engine.asked.findLast(each => each.method === wanted.method && each.path === wanted.path);
-      // (What the box sends on its own, a moment later, is waited for.)
-      await until(() => last() && mismatch(wanted.json ?? {}, last().json, "sent") === null, where, 30000, 100).catch(() => {});
-      const got = last();
-      assert.ok(got, `${where}: engine received no ${wanted.method} ${wanted.path}, only ${engine.asked.map(each => `${each.method} ${each.path}`).slice(-20).join(", ")}`);
-      assert.equal(mismatch(wanted.json ?? {}, got.json, "sent"), null, where);
     } else {
       assert.fail(`${where}: expected given, send, or engineGot`);
     }

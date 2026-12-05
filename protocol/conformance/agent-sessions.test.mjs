@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { boxBinary, request, scratch, until, write } from "./adapter.mjs";
+import { request, scratch, until, write } from "./adapter.mjs";
 import { generateCurrent } from "./compat/generate.mjs";
 import { withAgentFixture } from "./agent-fixture.mjs";
 
@@ -43,8 +43,8 @@ test("saved agent transcript pages honor order and cursor without reopening the 
     }, async (listener, home) => {
       const log = [];
       // (A box with Edit and resend, `agents.edit-resend`, says of each of your messages whether it
-      // can be: this one, with no snapshot of its files kept, can't. The reference has no Edit and resend.)
-      const shown = message => !boxBinary().typescript && message.type === "user" ? { ...message, canEdit: false } : message;
+      // can be: this one, with no snapshot of its files kept, can't.)
+      const shown = message => message.type === "user" ? { ...message, canEdit: false } : message;
       for (const [query, data, next] of [
         ["limit=1", [messages[2]], "desc:msg_c"],
         ["cursor=desc%3Amsg_c&limit=2", [messages[1], messages[0]]],
@@ -123,7 +123,7 @@ test("a saved agent conversation's menu, rename, pin, archive and delete",
   });
 
 test("Storage's Clean Up deletes sessions not used for its age but never a pinned one, and empties the logs",
-  { timeout: 60000, skip: boxBinary().typescript && "The Rust box cleans up." }, t => {
+  { timeout: 60000 }, t => {
     const now = Date.now();
     const seed = (home, id, updated, metadata = {}) => {
       const folder = path.join(home, "agents", "sessions", id);

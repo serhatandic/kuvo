@@ -19,8 +19,7 @@ import { standInEngine } from "./engine.mjs";
 
 const rust = boxBinary();
 const referenceFile = process.env.KUVO_CONFORMANCE_TS_BIN ?? releasedFixture("kuvo-link.js");
-const skip = (rust.typescript && "The switch is the Rust box's first start; the reference is what it replaces.")
-  || (process.platform === "win32" && "No computer runs the TypeScript beta on native Windows.")
+const skip = process.platform === "win32" && "No computer runs the TypeScript beta on native Windows."
   || (!fs.existsSync(referenceFile) && "Set KUVO_CONFORMANCE_BRIDGE to the stored release: it runs the beta home.");
 const app = { "x-kuvo-from": "app" };
 const turnID = "ses_switchturn";

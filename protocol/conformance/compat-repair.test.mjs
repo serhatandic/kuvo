@@ -127,7 +127,7 @@ test("an earlier Mac's files are put back from the selected signed release", { t
 });
 
 test("native Windows refuses a signed release without its runtime library", {
-  timeout: 60000, skip: process.platform !== "win32" || boxBinary().typescript,
+  timeout: 60000, skip: process.platform !== "win32",
 }, t => {
   const { bin, repair } = fixture(t, { withoutRuntime: true });
   const file = path.join(bin, "kuvo-launch");
@@ -173,7 +173,7 @@ test("a damaged copy is refused, and repair fetches only the running signed rele
 });
 
 test("the saved keeper restores its overwritten launcher and leaves the resident answering", {
-  timeout: 60000, skip: process.platform === "win32" || boxBinary().typescript,
+  timeout: 60000, skip: process.platform === "win32",
 }, async t => {
   const relay = await localRelay();
   t.after(() => relay.close());
@@ -233,7 +233,7 @@ test("the saved keeper restores its overwritten launcher and leaves the resident
 
 
 test("a WSL login task keeps its account and trigger but starts the saved keeper", {
-  timeout: 60000, skip: !onWsl || boxBinary().typescript,
+  timeout: 60000, skip: !onWsl,
 }, async t => {
   const { home, bin, repairing } = fixture(t, { wsl: true });
   const side = windowsSide(process.env.WSL_DISTRO_NAME, home);
@@ -265,7 +265,6 @@ Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Princi
 test("WSL 2 starts at Windows sign-in by its own task, which uninstall takes away", {
   timeout: 60000, skip: !onWsl,
 }, async t => {
-  const binary = boxBinary();
   const { home, launchEnv, command, runArgs } = fixture(t, { wsl: true });
   const side = windowsSide(process.env.WSL_DISTRO_NAME, home);
   assert.equal(side.details(), null);
@@ -283,13 +282,13 @@ test("WSL 2 starts at Windows sign-in by its own task, which uninstall takes awa
   const registered = run("box", "wsl-startup", process.env.WSL_DISTRO_NAME);
   assert.equal(registered.status, 0, registered.stdout + registered.stderr);
   assert.equal(fs.readFileSync(path.join(home, "run/wsl-task"), "utf8"), side.task + "\n");
-  const keeper = binary.typescript ? "kuvo-start" : ".kuvo-start-keeper";
+  const keeper = ".kuvo-start-keeper";
   const task = side.details();
   assert.equal(task.action, side.action(keeper));
   assert.equal(task.hidden, true);
   assert.ok(task.user && task.trigger, JSON.stringify(task));
   // Registered, it starts at once: Windows runs the keeper inside this distribution.
-  const marker = path.join(home, "run", binary.typescript ? "wsl-started-ordinary" : "wsl-started");
+  const marker = path.join(home, "run", "wsl-started");
   await until(() => fs.existsSync(marker), "Windows did not start the keeper", 20000);
   assert.equal(fs.readFileSync(path.join(home, "run/launch.env"), "utf8"), "PATH=/usr/bin:/bin\nOPENCODE_CLIENT=desktop\n");
   const check = run("uninstall", "--check");
@@ -321,8 +320,7 @@ test("both boxes give the same repair outcome for the same overwritten tools", {
 
 test("a 0.7 Mac's phone link can't put its bridge over the installed release or rewrite the computer's link", {
   timeout: 60000,
-  skip: (process.platform === "win32" && "0.7 Macs reach Linux machines over SSH only") ||
-    (boxBinary().typescript && "The TypeScript box is frozen: only Rust keeps the place of an earlier Mac's bridge"),
+  skip: process.platform === "win32" && "0.7 Macs reach Linux machines over SSH only",
 }, async t => {
   const { home, bin, folder, repair, launchEnv } = fixture(t);
   const delegate = fs.readFileSync(new URL("../../box/resources/keeper/legacy-link.js", import.meta.url));

@@ -6,21 +6,17 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { bench } from "./bench.mjs";
-import { boxBinary, readJSON, until, write } from "./adapter.mjs";
+import { readJSON, until, write } from "./adapter.mjs";
 import { sessionOf } from "./engine.mjs";
 
-const native = !boxBinary().typescript;
 const operationKey = nonce => crypto.createHash("sha256").update(JSON.stringify([JSON.stringify(["tool", "kuvo/agent-tools", "ses_lead"]), nonce])).digest("base64url");
 const progress = (lab, id) => path.join(lab.home, "run", "tool-calls", operationKey(id) + ".json");
 async function labWith(t, sessions) {
-  const { computer } = await bench(t, { agents: native });
+  const { computer } = await bench(t, { agents: true });
   const lab = await computer("Lab");
   const directory = path.join(lab.home, "..", "work");
   fs.mkdirSync(directory, { recursive: true });
-  for (const [id, title] of sessions) {
-    if (native) lab.agents.seed(id, { title, directory });
-    else lab.engine.sessions.push(sessionOf({ id, title, directory }));
-  }
+  for (const [id, title] of sessions) lab.agents.seed(id, { title, directory });
   return lab;
 }
 function madeOn(lab, title) {
@@ -48,47 +44,39 @@ test("a start cut short and sent again makes one session, given its task once; s
   const record = await lab.start().ready();
   const ask = lab.connect(record);
   const args = { chat: true, title: "One", task: "Do it." };
-  if (native) {
-    // Linking a real Work Queue item is between saving the new conversation
-    // and delivering its task. Hold the writer lock at that durable boundary.
-    const item = await ask("POST", "kuvo/work-queue/items", { title: "Task item", operation: "start-task-item" }, { "x-kuvo-from": "app" });
-    assert.equal(item.status, 200, item.text);
-    args.item = item.json.item.id;
-    // Only an actual active call on the lead may link the item.
-    await lab.agents.holdTurn("ses_lead", { name: "start_session", args });
-  }
+  // Linking a real Work Queue item is between saving the new conversation
+  // and delivering its task. Hold the writer lock at that durable boundary.
+  const item = await ask("POST", "kuvo/work-queue/items", { title: "Task item", operation: "start-task-item" }, { "x-kuvo-from": "app" });
+  assert.equal(item.status, 200, item.text);
+  args.item = item.json.item.id;
+  // Only an actual active call on the lead may link the item.
+  await lab.agents.holdTurn("ses_lead", { name: "start_session", args });
   const start = (operation, given = args) => ask("POST", "kuvo/agent-tools", { name: "start_session", arguments: given, session: "ses_lead", operation });
   let cut, made, message;
-  if (native) {
-    const lock = path.join(lab.home, "run", "work-queue", ".lock");
-    const owner = path.join(lock, `owner-${process.pid}-ee00ee00ee00ee00`);
-    await until(() => {
-      try { fs.mkdirSync(lock); write(owner, ""); return true; }
-      catch (error) { if (error.code === "EEXIST") return false; throw error; }
-    }, "The fixture didn't take the free Work Queue writer lock.");
-    let unblock;
-    const attempt = start("start-cut-1");
-    void attempt.catch(() => {});
-    try {
-      const saved = await until(() => {
-        try { const saved = readJSON(progress(lab, "start-cut-1")); return saved.making?.prompt?.id && saved; }
-        catch (error) { if (error.code === "ENOENT") return false; throw error; }
-      }, "The start never saved its created conversation and task", 1800, 20);
-      made = madeOn(lab, "One");
-      assert.equal(made.length, 1, "made before the cut");
-      assert.equal(saved.making.session, made[0].id);
-      message = saved.making.prompt.id;
-      unblock = blockInbox(lab, made[0].id);
-    } finally {
-      fs.rmSync(lock, { recursive: true, force: true });
-    }
-    try { cut = await attempt; }
-    finally { unblock?.(); }
-  } else {
-    lab.engine.refusePrompt = { any: true, status: 503 };
-    cut = await start("start-cut-1");
-    made = lab.engine.sessions.filter(each => each.title === "One");
+  const lock = path.join(lab.home, "run", "work-queue", ".lock");
+  const owner = path.join(lock, `owner-${process.pid}-ee00ee00ee00ee00`);
+  await until(() => {
+    try { fs.mkdirSync(lock); write(owner, ""); return true; }
+    catch (error) { if (error.code === "EEXIST") return false; throw error; }
+  }, "The fixture didn't take the free Work Queue writer lock.");
+  let unblock;
+  const attempt = start("start-cut-1");
+  void attempt.catch(() => {});
+  try {
+    const saved = await until(() => {
+      try { const saved = readJSON(progress(lab, "start-cut-1")); return saved.making?.prompt?.id && saved; }
+      catch (error) { if (error.code === "ENOENT") return false; throw error; }
+    }, "The start never saved its created conversation and task", 1800, 20);
+    made = madeOn(lab, "One");
+    assert.equal(made.length, 1, "made before the cut");
+    assert.equal(saved.making.session, made[0].id);
+    message = saved.making.prompt.id;
+    unblock = blockInbox(lab, made[0].id);
+  } finally {
+    fs.rmSync(lock, { recursive: true, force: true });
   }
+  try { cut = await attempt; }
+  finally { unblock?.(); }
   assert.equal(cut.status, 503, cut.text);
   assert.equal(cut.json.retryToolCall, true);
   assert.equal(made.length, 1, "made before the cut");
@@ -96,29 +84,21 @@ test("a start cut short and sent again makes one session, given its task once; s
   assert.equal(again.status, 200, again.text);
   assert.equal(again.json.isError, false, again.json.text);
   assert.match(again.json.text, new RegExp(`^Started "One" \\(address ${made[0].id}\\)`));
-  const count = () => native ? madeOn(lab, "One").length : lab.engine.sessions.filter(each => each.title === "One").length;
+  const count = () => madeOn(lab, "One").length;
   assert.equal(count(), 1, "not made twice");
-  if (native) {
-    const rows = await until(async () => {
-      const rows = await lab.agents.rows(record, made[0].id);
-      return rows.some(row => row.type === "idle") &&
-        lab.agents.prompts().some(text => text.includes("Do it.")) && rows.filter(row => row.type === "user");
-    }, "The task didn't reach its actual agent");
-    assert.deepEqual(rows.map(row => row.id), [message], "as one message");
-    assert.ok(rows[0].text.includes("Do it."));
-    assert.equal(lab.agents.prompts().filter(text => text.includes("Do it.")).length, 1);
-  } else {
-    const prompts = lab.engine.asked.filter(each => each.method === "POST" && each.path === `/api/session/${made[0].id}/prompt`);
-    assert.ok(prompts.length >= 1, "its task reached it");
-    assert.equal(new Set(prompts.map(each => each.json.id)).size, 1, "as one message");
-  }
+  const rows = await until(async () => {
+    const rows = await lab.agents.rows(record, made[0].id);
+    return rows.some(row => row.type === "idle") &&
+      lab.agents.prompts().some(text => text.includes("Do it.")) && rows.filter(row => row.type === "user");
+  }, "The task didn't reach its actual agent");
+  assert.deepEqual(rows.map(row => row.id), [message], "as one message");
+  assert.ok(rows[0].text.includes("Do it."));
+  assert.equal(lab.agents.prompts().filter(text => text.includes("Do it.")).length, 1);
   // Its answer lost on the way: sent again, the same answer, nothing done again.
   assert.deepEqual((await start("start-cut-1")).json, again.json);
   assert.equal(count(), 1);
-  if (native) {
-    assert.equal(lab.agents.prompts().filter(text => text.includes("Do it.")).length, 1);
-    assert.deepEqual((await lab.agents.rows(record, made[0].id)).filter(row => row.type === "user").map(row => row.id), [message]);
-  }
+  assert.equal(lab.agents.prompts().filter(text => text.includes("Do it.")).length, 1);
+  assert.deepEqual((await lab.agents.rows(record, made[0].id)).filter(row => row.type === "user").map(row => row.id), [message]);
   // The same id for another call is refused.
   assert.equal((await start("start-cut-1", { ...args, title: "Two" })).status, 409);
 });
@@ -130,25 +110,22 @@ test("a message cut short and sent again reaches its conversation once; sent aga
   const ask = lab.connect(record);
   const args = { to: "ses_target", text: "Look at this." };
   const send = (operation, given = args) => ask("POST", "kuvo/agent-tools", { name: "send_message", arguments: given, session: "ses_lead", operation });
-  if (native) {
-    // Serve readiness precedes recovery of the saved lines. The idle actor's
-    // reply proves recovery is finished; otherwise the artificial unreadable
-    // inbox could retire the conversation at startup instead of cutting a send.
-    const ready = await ask("POST", "kuvo/agents/api/session/ses_target/interrupt", {}, { "x-kuvo-from": "app" });
-    assert.equal(ready.status, 200, ready.text);
-    assert.equal(ready.json.interrupted, false);
-    await lab.agents.rows(record, "ses_target"); // finish its deferred transcript repair too
-  }
+  // Serve readiness precedes recovery of the saved lines. The idle actor's
+  // reply proves recovery is finished; otherwise the artificial unreadable
+  // inbox could retire the conversation at startup instead of cutting a send.
+  const ready = await ask("POST", "kuvo/agents/api/session/ses_target/interrupt", {}, { "x-kuvo-from": "app" });
+  assert.equal(ready.status, 200, ready.text);
+  assert.equal(ready.json.interrupted, false);
+  await lab.agents.rows(record, "ses_target"); // finish its deferred transcript repair too
   // Its delivery isn't confirmed the first time: the call is to be sent again.
-  const unblock = native ? blockInbox(lab, "ses_target") : () => { lab.engine.refusePrompt = undefined; };
-  if (!native) lab.engine.refusePrompt = { any: true, status: 503 };
+  const unblock = blockInbox(lab, "ses_target");
   let cut;
   try { cut = await send("message-cut-1"); }
   finally { unblock(); }
   assert.equal(cut.status, 503, cut.text);
   assert.equal(cut.json.retryToolCall, true);
-  const message = native ? readJSON(progress(lab, "message-cut-1")).message : undefined;
-  if (native) assert.ok(message);
+  const message = readJSON(progress(lab, "message-cut-1")).message;
+  assert.ok(message);
   const again = await send("message-cut-1");
   if (again.status !== 200) {
     const file = path.join(lab.home, "agents", "sessions", "ses_target", "agent.json");
@@ -157,26 +134,19 @@ test("a message cut short and sent again reaches its conversation once; sent aga
   }
   assert.equal(again.json.isError, false, again.json.text);
   assert.match(again.json.text, /^Sent to Target\./);
-  const enginePrompts = () => lab.engine.asked.filter(each => each.method === "POST" && each.path === "/api/session/ses_target/prompt");
-  if (native) {
-    const rows = await until(async () => {
-      const rows = await lab.agents.rows(record, "ses_target");
-      return rows.some(row => row.type === "idle") &&
-        lab.agents.prompts().some(text => text.includes("Look at this.")) && rows.filter(row => row.type === "user");
-    }, "The message didn't reach its actual agent");
-    assert.deepEqual(rows.map(row => row.id), [message], "as one message");
-    assert.ok(rows[0].text.includes("Look at this."));
-    assert.equal(lab.agents.prompts().filter(text => text.includes("Look at this.")).length, 1);
-  } else {
-    const prompts = enginePrompts();
-    assert.ok(prompts.length >= 1, "it reached its conversation");
-    assert.equal(new Set(prompts.map(each => each.json.id)).size, 1, "as one message");
-  }
-  const sent = native ? lab.agents.prompts().length : enginePrompts().length;
+  const rows = await until(async () => {
+    const rows = await lab.agents.rows(record, "ses_target");
+    return rows.some(row => row.type === "idle") &&
+      lab.agents.prompts().some(text => text.includes("Look at this.")) && rows.filter(row => row.type === "user");
+  }, "The message didn't reach its actual agent");
+  assert.deepEqual(rows.map(row => row.id), [message], "as one message");
+  assert.ok(rows[0].text.includes("Look at this."));
+  assert.equal(lab.agents.prompts().filter(text => text.includes("Look at this.")).length, 1);
+  const sent = lab.agents.prompts().length;
   // Its answer lost on the way: sent again, the same answer, nothing sent again.
   assert.deepEqual((await send("message-cut-1")).json, again.json);
-  assert.equal(native ? lab.agents.prompts().length : enginePrompts().length, sent);
-  if (native) assert.deepEqual((await lab.agents.rows(record, "ses_target")).filter(row => row.type === "user").map(row => row.id), [message]);
+  assert.equal(lab.agents.prompts().length, sent);
+  assert.deepEqual((await lab.agents.rows(record, "ses_target")).filter(row => row.type === "user").map(row => row.id), [message]);
 });
 
 test("a wake-up's command runs once for its operation: sent again it says the same, and one the box was cut off running isn't run again", { timeout: 60000 }, async t => {
@@ -201,8 +171,8 @@ test("a wake-up's command runs once for its operation: sent again it says the sa
   assert.equal(listed.split("\n").filter(line => line.includes("Look again.")).length, 1, listed);
 });
 
-// Row 4.11 deliberately changes the reference's delivery choice.
-test("a letter to a busy Grok waits for its natural turn end, and an idle one starts a turn", { timeout: 60000, skip: boxBinary().typescript }, async t => {
+// (Row 4.11 of the Rust box's plan deliberately changed the TypeScript box's delivery choice.)
+test("a letter to a busy Grok waits for its natural turn end, and an idle one starts a turn", { timeout: 60000 }, async t => {
   const lab = await labWith(t, [["ses_lead", "lead"], ["ses_busy", "busy"], ["ses_idle", "idle"]]);
   const record = await lab.start().ready();
   const ask = lab.connect(record);
@@ -261,32 +231,28 @@ test("a letter to a busy Grok waits for its natural turn end, and an idle one st
 // An imported conversation may still be listed by the old engine during the switch to the
 // resident's agent store. Its address belongs to only one conversation, and its lead sees it once.
 test("list_sessions counts an imported conversation once", { timeout: 60000 }, async t => {
-  const native = !boxBinary().typescript;
-  const { computer } = await bench(t, { agents: native });
+  const { computer } = await bench(t, { agents: true });
   const lab = await computer("Imported");
   const directory = path.join(lab.home, "..", "api");
   fs.mkdirSync(directory, { recursive: true });
   const metadata = { kuvo: { startedBy: "ses_lead" } };
   lab.engine.sessions.push(sessionOf({ id: "ses_lead", title: "Lead", directory }),
     { ...sessionOf({ id: "ses_build", title: "Build", directory }), metadata });
-  if (native) {
-    lab.agents.seed("ses_lead", { title: "Lead", directory });
-    lab.agents.seed("ses_build", { title: "Build", directory, metadata });
-  }
+  lab.agents.seed("ses_lead", { title: "Lead", directory });
+  lab.agents.seed("ses_build", { title: "Build", directory, metadata });
   const ask = lab.connect(await lab.start().ready());
   const response = await until(async () => {
     const read = await ask("POST", "kuvo/agent-tools", { name: "list_sessions", arguments: {}, session: "ses_lead" });
     assert.equal(read.status, 200, read.text);
-    return read.json.text.includes(native ? "grok-cli/acp-test" : "ses_build") && read;
+    return read.json.text.includes("grok-cli/acp-test") && read;
   }, "The imported conversation did not appear in its lead's list.", 25000);
-  assert.deepEqual(response.json, { isError: false, text: "Your sessions, the latest first:\n- Build (address ses_build), in api: idle" + (native ? " · grok-cli/acp-test" : "") });
+  assert.deepEqual(response.json, { isError: false, text: "Your sessions, the latest first:\n- Build (address ses_build), in api: idle" + (" · grok-cli/acp-test") });
 });
 
 // A project kept without a name, as one moved from 0.7.2 can be (only its folder, its folders and
 // who made it): its sessions are named by the project's folder.
 test("list_sessions names a session in a project kept without a name by the project's folder", { timeout: 60000 }, async t => {
-  const native = !boxBinary().typescript;
-  const { computer } = await bench(t, { agents: native });
+  const { computer } = await bench(t, { agents: true });
   const lab = await computer("Moved");
   const directory = path.join(lab.home, "..", "api");
   fs.mkdirSync(directory, { recursive: true });
@@ -297,23 +263,21 @@ test("list_sessions names a session in a project kept without a name by the proj
   const metadata = { kuvo: { startedBy: "ses_lead" } };
   lab.engine.sessions.push(sessionOf({ id: "ses_lead", title: "Lead", directory }),
     { ...sessionOf({ id: "ses_build", title: "Build", directory }), metadata });
-  if (native) {
-    lab.agents.seed("ses_lead", { title: "Lead", directory });
-    lab.agents.seed("ses_build", { title: "Build", directory, metadata });
-  }
+  lab.agents.seed("ses_lead", { title: "Lead", directory });
+  lab.agents.seed("ses_build", { title: "Build", directory, metadata });
   const ask = lab.connect(await lab.start().ready());
   let last;
   const response = await until(async () => {
     last = await ask("POST", "kuvo/agent-tools", { name: "list_sessions", arguments: {}, session: "ses_lead" });
-    return last.status === 200 && last.json.text.includes(native ? "grok-cli/acp-test" : "ses_build") && last;
+    return last.status === 200 && last.json.text.includes("grok-cli/acp-test") && last;
   }, () => `The lead's list never came: ${last?.status} ${last?.text}`, 25000);
-  assert.deepEqual(response.json, { isError: false, text: "Your sessions, the latest first:\n- Build (address ses_build), in api: idle" + (native ? " · grok-cli/acp-test" : "") });
+  assert.deepEqual(response.json, { isError: false, text: "Your sessions, the latest first:\n- Build (address ses_build), in api: idle" + (" · grok-cli/acp-test") });
   assert.equal((await ask("GET", "kuvo/info")).status, 200, "the computer is still up");
 });
 
 // The real relay supplies an operation ID. A malformed send and a failed
 // preflight were never delivered, but the latter can be retried with the same ID.
-test("a refused send stays not sent and a retry reaches its target once", { timeout: 60000, skip: !native }, async t => {
+test("a refused send stays not sent and a retry reaches its target once", { timeout: 60000 }, async t => {
   const lab = await labWith(t, [["ses_lead", "Lead"], ["ses_target", "Planning"]]);
   const record = await lab.start().ready();
   const ask = lab.connect(record);
@@ -405,7 +369,7 @@ test("a refused send stays not sent and a retry reaches its target once", { time
 
 // A never-used OpenCode installation must not be launched to find another agent's model.
 test("an agent starts another coding agent without launching OpenCode", {
-  skip: !native || process.platform === "win32", timeout: 150000,
+  skip: process.platform === "win32", timeout: 150000,
 }, async t => {
   const lab = await labWith(t, [["ses_lead", "Lead"]]);
   const program = path.join(lab.home, "engine", "2.2.6", "opencode");

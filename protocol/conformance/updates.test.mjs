@@ -7,7 +7,6 @@ import { createHash, createHmac, createPrivateKey, createPublicKey, generateKeyP
 import { once } from "node:events";
 import { createServer } from "node:http";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -60,7 +59,7 @@ function box(t) {
   const home = path.join(env.HOME, "update-home");
   const release = path.join(root, "release");
   const key = keypair();
-  if (!binary.typescript) privateWindowsHome(home);
+  privateWindowsHome(home);
   write(path.join(home, "bin/box-version"), "0.8.0-beta.1\n");
   const body = {
     kuvo: "box/1", version: "0.8.0", engine: "2.2.6",
@@ -149,7 +148,6 @@ test("an update cannot move to an earlier release or spread a private build", t 
 
 test("the resident retires only expired legacy engine backup copies", { timeout: 30000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript) return t.skip("The TypeScript own-home Helper reference checks the same retention.");
   const { computer, relay } = await bench(t);
   const here = await computer("Backup retention");
   const { home } = here;
@@ -186,7 +184,6 @@ test("the resident retires only expired legacy engine backup copies", { timeout:
 
 test("legacy backup cleanup does not follow a linked backup directory", { timeout: 30000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript) return t.skip("Checks native footprint containment.");
   const { computer } = await bench(t);
   const here = await computer("Linked backup folder");
   const { home } = here;
@@ -227,7 +224,7 @@ test("a replaced signed Mac Helper leaves for its selected bundle and the next H
 
 async function macHelperRelease(t, swift, renew = false) {
   const binary = boxBinary();
-  if (binary.typescript || process.platform !== "darwin") return t.skip("This is the Mac Helper's native foreground resident.");
+  if (process.platform !== "darwin") return t.skip("This is the Mac Helper's native foreground resident.");
   const { computer, relay } = await bench(t);
   const here = await computer("Helper signed switch");
   const home = path.join(here.env.HOME, ".kuvo-code");
@@ -449,7 +446,7 @@ test("released beta.57 updates itself from the signed feed with a held turn and 
 
 async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false) {
   const binary = boxBinary();
-  if (binary.typescript || process.platform !== "darwin") return t.skip("A signed switch of the native box, with the Mac's engine build.");
+  if (process.platform !== "darwin") return t.skip("A signed switch of the native box, with the Mac's engine build.");
   const { computer, relay } = await bench(t);
   const here = await computer(`Held across a ${keeper} switch`);
   const home = path.join(here.env.HOME, ".kuvo-code");
@@ -678,25 +675,20 @@ test("the Mac app registers its desktop and browser authority, keeps them separa
       await check({ desktop: invalid }, app, 400, "Say where the desktop app is: a whole path to it (…/Kuvo.app).");
     await check({}, app, 400, "Say where its tools answer (tools), or that it quits (tools: null).");
     await check("[", app, 400, "Say where its tools answer (tools), or that it quits (tools: null).");
-    let events, frames;
-    if (!binary.typescript) {
-      events = await openLine(resident, "", "kuvo/computers/events");
-      t.after(() => events.close());
-      frames = events.frames();
-      assert.equal((await frames.next()).value.computers.find(row => row.here).appCheck, undefined);
-    }
+    const events = await openLine(resident, "", "kuvo/computers/events");
+    t.after(() => events.close());
+    const frames = events.frames();
+    assert.equal((await frames.next()).value.computers.find(row => row.here).appCheck, undefined);
     assert.deepEqual((await register({ desktop: desktop + "/", version: desktopVersion })).json, { ...empty, desktop });
-    if (frames) {
-      // The desktop actually follows this event line; the new registration is
-      // published without waiting for a release-feed check or a new resident.
-      let changed;
-      do { changed = await frames.next(); assert.equal(changed.done, false); }
-      while (changed.value.computers.find(row => row.here).appCheck !== installed);
-      events.close();
-    }
+    // The desktop actually follows this event line; the new registration is
+    // published without waiting for a release-feed check or a new resident.
+    let changed;
+    do { changed = await frames.next(); assert.equal(changed.done, false); }
+    while (changed.value.computers.find(row => row.here).appCheck !== installed);
+    events.close();
     let local = (await request(resident, "GET", "kuvo/computers")).json.computers.find(row => row.here);
     assert.deepEqual([local.version, local.kuvo, local.appCheck], [desktopVersion, installed, installed]);
-    const routeArgs = binary.typescript ? ["box", "route"] : ["route"];
+    const routeArgs = ["route"];
     const routed = async body => {
       const result = await here.command(routeArgs, JSON.stringify({ method: "POST", path: "kuvo/box/app", body, headers: { "x-kuvo-from": "app" } }));
       assert.equal(result.code, 0, result.log);
@@ -773,12 +765,10 @@ test("the Mac app registers its desktop and browser authority, keeps them separa
     assert.deepEqual((await read()).json, { ...empty, bundle, desktop });
     assert.equal((await request(resident, "GET", "kuvo/computers")).json.computers.find(row => row.here).appCheck, installed);
     let cleared, clearing;
-    if (!binary.typescript) {
-      cleared = await openLine(resident, "", "kuvo/computers/events");
-      t.after(() => cleared.close());
-      clearing = cleared.frames();
-      assert.equal((await clearing.next()).value.computers.find(row => row.here).appCheck, installed);
-    }
+    cleared = await openLine(resident, "", "kuvo/computers/events");
+    t.after(() => cleared.close());
+    clearing = cleared.frames();
+    assert.equal((await clearing.next()).value.computers.find(row => row.here).appCheck, installed);
     assert.equal((await register({ desktop, version: installed })).status, 200);
     local = (await request(resident, "GET", "kuvo/computers")).json.computers.find(row => row.here);
     assert.equal(local.appCheck, undefined);
@@ -859,8 +849,7 @@ test("the registered app host is proved before browser sign-in facts are read", 
 });
 
 for (const mac of [false, true]) test(mac ? "the Mac announces its app and installed Kuvo version but keeps appCheck local" : "a machine announces its installed version even without a release feed worker", async t => {
-  const binary = boxBinary();
-  if (binary.typescript || mac && process.platform !== "darwin") return t.skip("A native resident's signed peer announcement.");
+  if (mac && process.platform !== "darwin") return t.skip("A native resident's signed peer announcement.");
   const { computer, relay } = await bench(t);
   const here = await computer("Version announcement");
   const { main } = seedPeerSetup(here.home, relay.url);
@@ -889,17 +878,9 @@ test("a Mac app-owned home refuses the own-home app registration", async t => {
   const env = { ...here.env, KUVO_BOX: "mac", KUVO_ENGINE_CONFIG: path.join(here.env.HOME, "config"),
     OPENCODE_PASSWORD: "conformance-local", KUVO_TEST_NO_PEERS: "1" };
   // The predecessor's app-owned server is foreground, not its installed resident.
-  const child = binary.typescript ? boxCommand(binary, here.home, env, relay, ["serve"], {}, "pipe") :
-    startBox({ binary, home: here.home, relay, env, mac: true });
-  let output = "";
-  if (binary.typescript) child.child.stdout.on("data", chunk => { output += chunk; });
+  const child = startBox({ binary, home: here.home, relay, env, mac: true });
   try {
-    const resident = binary.typescript ? await until(() => {
-      if (child.child.exitCode !== null) throw new Error(child.log());
-      if (!output.includes("\n")) return;
-      const { url } = JSON.parse(output.split("\n")[0]);
-      return { port: Number(new URL(url).port), password: env.OPENCODE_PASSWORD };
-    }, () => child.log()) : await child.ready();
+    const resident = await child.ready();
     for (const method of ["GET", "POST"]) {
       const answer = await request(resident, method, "kuvo/box/app", method === "POST" ? { desktop: path.join(here.env.HOME, "Kuvo.app") } : undefined, { "x-kuvo-from": "app" });
       assert.equal(answer.status, 409, answer.text);
@@ -942,7 +923,7 @@ test("the update status reports the installed release and a keeper's failed tria
 
 test("a discarded release signature does not stop the next signed feed check", async t => {
   const binary = boxBinary();
-  if (binary.typescript || process.platform === "win32") return t.skip("This uses a Rust resident in a disposable Unix account.");
+  if (process.platform === "win32") return t.skip("This uses a Rust resident in a disposable Unix account.");
   const { computer } = await bench(t);
   const here = await computer("Standalone");
   const key = keypair();
@@ -1002,7 +983,7 @@ async function fixtureReleaseFeed(t, packBytes, { holdPack = false, engines = {}
 // not be mistaken for a successful unattended migration; use signed repair.
 test("released beta.1 refuses a direct Rust pack without replacing its data", { timeout: 90000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript || process.platform !== "darwin") return t.skip("Uses the released beta.1 Mac link and Bun");
+  if (process.platform !== "darwin") return t.skip("Uses the released beta.1 Mac link and Bun");
   const runtime = typescriptRuntime();
   if (!fs.existsSync(runtime)) return t.skip("Supply the released-link runtime in KUVO_CONFORMANCE_BUN");
   const { withTag } = await import("./compat/tagged.mjs");
@@ -1053,10 +1034,8 @@ test("the live update status reports checks, downloading and their actual saved 
   const binary = boxBinary();
   const { computer, relay } = await bench(t);
   const here = await computer("Live update status");
-  // Keep the TS resident blocked from its real automatic feed; its actual
-  // standalone updater has the existing test-key/local-URL seam.
-  const home = binary.typescript ? here.home : path.join(here.env.HOME, ".kuvo-code");
-  if (!binary.typescript) fs.renameSync(here.home, home);
+  const home = path.join(here.env.HOME, ".kuvo-code");
+  fs.renameSync(here.home, home);
   const version = "0.8.0-beta.1", fresh = "0.8.0", older = "0.7.2", engine = here.engine.record.version;
   write(path.join(home, "bin/box-version"), version + "\n");
   const key = keypair();
@@ -1071,16 +1050,13 @@ test("the live update status reports checks, downloading and their actual saved 
   const env = { ...here.env, KUVO_HOME: home, KUVO_TEST_RELEASE_FEED: `${url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key };
   const start = () => startBox({ binary, home, relay, env });
   const state = path.join(home, "run/update.json");
-  let child = start(), updater;
+  let child = start();
   try {
     let resident = await child.ready();
     const status = async () => (await request(resident, "GET", "kuvo/update")).json;
     const sendNow = async () => request(resident, "POST", "kuvo/update", { now: true });
     const begin = async manual => {
-      if (binary.typescript) {
-        if (updater) assert.equal((await updater.exited).code, 0, updater.log());
-        updater = launch(typescriptRuntime(), [`--config=${os.devNull}`, "--no-env-file", binary.file, "update", "--key", key.key, "--url", `${url}/boxes.json`, ...(manual ? ["--now"] : ["--round", "fixture-round"])], { ...env, BUN_BE_BUN: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" }, home);
-      } else if (manual) {
+      if (manual) {
         const answer = await sendNow();
         assert.equal(answer.status, 202, answer.text);
         assert.equal(answer.json.updating, "checking");
@@ -1090,15 +1066,13 @@ test("the live update status reports checks, downloading and their actual saved 
       const current = await status();
       return predicate(current) && current;
     }, why, 12000);
-    const expectedBase = { setUp: true, version, engine, latest: null, last: null, updating: "checking", blocked: binary.typescript ? "Only a machine's own Kuvo Code folder updates itself." : null };
+    const expectedBase = { setUp: true, version, engine, latest: null, last: null, updating: "checking", blocked: null };
     await begin(false);
     await until(() => checks.length === 1, "the first automatic check is in flight");
     assert.deepEqual(await status(), expectedBase);
-    if (!binary.typescript) {
-      const busy = await sendNow();
-      assert.equal(busy.status, 409, busy.text);
-      assert.deepEqual(busy.json, { message: "It's updating already." });
-    }
+    const busy = await sendNow();
+    assert.equal(busy.status, 409, busy.text);
+    assert.deepEqual(busy.json, { message: "It's updating already." });
     const at = Date.now();
     checks[0].writeHead(404).end();
     const empty = await waitStatus(s => s.last?.result === "current" && s.updating === null, "404 is the current release, not a failure");
@@ -1123,39 +1097,31 @@ test("the live update status reports checks, downloading and their actual saved 
     await until(() => packs.length === 1, "pack response is held open");
     const downloading = await waitStatus(s => s.updating === "downloading", "actual pack download is underway");
     assert.equal(downloading.latest, fresh);
-    if (!binary.typescript) {
-      assert.equal((await sendNow()).status, 409);
-      assert.equal(checks.length, 4);
-      assert.equal(packs.length, 1);
-    }
+    assert.equal((await sendNow()).status, 409);
+    assert.equal(checks.length, 4);
+    assert.equal(packs.length, 1);
     packs[0].end("different bytes from the signed digest");
     const failed = await waitStatus(s => s.last?.result === "failed" && s.updating === null, "damaged signed pack failure is settled");
     assert.deepEqual(failed.last, { at: failed.last.at, result: "failed", message: "The release's files aren't what it says." });
     assert.deepEqual(readJSON(state).last, failed.last);
-    if (updater) assert.equal((await updater.exited).code, 0, updater.log());
     await child.stop();
     child = start();
     resident = await child.ready();
-    if (binary.typescript) {
-      assert.deepEqual(await status(), failed);
-      assert.equal(checks.length, 4);
-    } else {
-      await until(() => checks.length === 5, "the restarted keeper checks immediately");
-      const checking = await status();
-      assert.deepEqual(checking.last, failed.last);
-      assert.equal(checking.updating, "checking");
-      checks[4].writeHead(404).end();
-      await waitStatus(current => current.updating === null, "the restarted keeper settles its check");
-    }
-  } finally { await updater?.stop(); await child.stop(); }
+    await until(() => checks.length === 5, "the restarted keeper checks immediately");
+    const checking = await status();
+    assert.deepEqual(checking.last, failed.last);
+    assert.equal(checking.updating, "checking");
+    checks[4].writeHead(404).end();
+    await waitStatus(current => current.updating === null, "the restarted keeper settles its check");
+  } finally { await child.stop(); }
 });
 
 test("unknown and stopped versions settle a blocked update without contacting the feed", { timeout: 35000 }, async t => {
   const binary = boxBinary();
   const { computer, relay } = await bench(t);
   const here = await computer("Blocked update status");
-  const home = binary.typescript ? here.home : path.join(here.env.HOME, ".kuvo-code");
-  if (!binary.typescript) fs.renameSync(here.home, home);
+  const home = path.join(here.env.HOME, ".kuvo-code");
+  fs.renameSync(here.home, home);
   const key = keypair();
   let fetches = 0;
   const feed = createServer((_req, res) => { fetches++; res.writeHead(404).end(); });
@@ -1165,14 +1131,10 @@ test("unknown and stopped versions settle a blocked update without contacting th
   const url = `http://127.0.0.1:${feed.address().port}/boxes.json`;
   const env = { ...here.env, KUVO_HOME: home, KUVO_TEST_RELEASE_FEED: url, KUVO_TEST_RELEASE_KEY: key.key };
   const child = startBox({ binary, home, relay, env });
-  let updater;
   try {
     const resident = await child.ready();
     const begin = async manual => {
-      if (binary.typescript) {
-        if (updater) assert.equal((await updater.exited).code, 0, updater.log());
-        updater = launch(typescriptRuntime(), [`--config=${os.devNull}`, "--no-env-file", binary.file, "update", "--key", key.key, "--url", url, ...(manual ? ["--now"] : ["--round", "fixture-round"])], { ...env, BUN_BE_BUN: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" }, home);
-      } else if (manual) {
+      if (manual) {
         const answer = await request(resident, "POST", "kuvo/update", { now: true });
         assert.equal(answer.status, 202, answer.text);
       }
@@ -1190,20 +1152,12 @@ test("unknown and stopped versions settle a blocked update without contacting th
     assert.equal(typeof round, "string");
     write(path.join(home, "bin/box-version"), "0.8.0-beta.1\n");
     write(path.join(home, "run/off"), "");
-    if (binary.typescript) {
-      await begin(true);
-      const stopped = await wait("This computer’s box is stopped.");
-      assert.equal(stopped.version, "0.8.0-beta.1");
-      assert.deepEqual(stopped.last, { at: stopped.last.at, result: "blocked", message: "This computer’s box is stopped." });
-      assert.equal(stopped.latest, null);
-    } else {
-      const stopped = await request(resident, "POST", "kuvo/update", { now: true });
-      assert.equal(stopped.status, 409);
-      assert.equal(stopped.json.message, "This computer’s box is stopped.");
-    }
+    const stopped = await request(resident, "POST", "kuvo/update", { now: true });
+    assert.equal(stopped.status, 409);
+    assert.equal(stopped.json.message, "This computer’s box is stopped.");
     assert.equal(readJSON(state).round, round);
     assert.equal(fetches, 0);
-  } finally { await updater?.stop(); await child.stop(); }
+  } finally { await child.stop(); }
 });
 
 test("a legacy trial that gave up reports its partial rollback once without changing kept data", async t => {
@@ -1236,7 +1190,6 @@ test("a legacy trial that gave up reports its partial rollback once without chan
 
 test("an empty release feed is checked on each keeper startup", { timeout: 35000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript) return t.skip("Uses the native automatic release worker.");
   const { computer } = await bench(t);
   const here = await computer("Empty feed");
   write(path.join(here.home, "bin/box-version"), "0.8.0-beta.1\n");
@@ -1291,7 +1244,6 @@ async function runsOn(record) {
 
 test("the returning bridge stays out of work placement during its Rust trial", { timeout: 60000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript) return t.skip("Uses the Rust resident's trial announcement.");
   // (Their conversations are the coding agents', on the scripted Grok.)
   const { main, member, relay } = await pairedUpdateComputers(t, { agents: true });
   const { body, key } = box(t);
@@ -1532,7 +1484,7 @@ test("the returning bridge stays out of work placement during its Rust trial", {
 // A computer that comes back on runs its release repair as it starts; a release it prepares in the
 // same moment meets the repair's hold on the staging files. That's no failure: it waits, then goes on.
 test("a release prepared while the staging files are held is tried again by itself, not left failed", {
-  timeout: 90000, skip: boxBinary().typescript || process.platform === "win32" || !fs.existsSync("/usr/bin/python3"),
+  timeout: 90000, skip: process.platform === "win32" || !fs.existsSync("/usr/bin/python3"),
 }, async t => {
   const binary = boxBinary();
   const { main, member } = await pairedUpdateComputers(t);
@@ -1560,7 +1512,6 @@ test("a release prepared while the staging files are held is tried again by itse
 
 test("the computers list keeps the update visible from trial to settlement", { timeout: 45000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript) return t.skip("Uses the Rust fleet worker.");
   const { computer } = await bench(t);
   const make = name => computer(name, undefined, folder => {
     privateWindowsHome(path.join(folder, "box"));
@@ -1643,99 +1594,8 @@ test("a machine refuses the Mac Helper's Stop request", async t => {
   assert.equal(fs.existsSync(path.join(here.home, "run/paused")), false);
 });
 
-// (The Rust box has no engine release to hold: OpenCode updates beside the one running, as a
-// coding agent does.)
-const noEngineHold = !boxBinary().typescript && "The Rust box has no engine release to hold: OpenCode updates side by side, as a coding agent.";
-
-async function releaseHeldSession(t) {
-  const binary = boxBinary();
-  const { computer } = await bench(t);
-  const here = await computer("release-queue-controls", undefined, folder => {
-    privateWindowsHome(path.join(folder, "box"));
-    return {};
-  });
-  const session = "ses_releaseQueue";
-  here.engine.sessions.push(sessionOf({ id: session, title: "Held work", directory: here.home }));
-  here.engine.running.add(session);
-  const ready = await here.start().ready();
-  const run = path.join(here.home, "run");
-  const now = Date.now();
-  const change = { from: "0.0.0", to: "2.2.6", since: now, stage: "holding" };
-  // Reopen the durable release state used by each implementation. No feed or
-  // keeper changes are needed to exercise the normal queue and update routes.
-  if (binary.typescript) {
-    write(path.join(run, ".updating/pid"), String(process.pid));
-    write(path.join(run, "update-engine-hold.json"), encode({ formatVersion: 1, ...change, holding: now, pid: process.pid }));
-  } else {
-    write(path.join(run, "fleet-engine-hold.json"), encode({ formatVersion: 1, ...change, release: "0.8.0:fixture",
-      owner: { pid: process.pid, startIdentity: "fixture" }, retryAt: null }));
-  }
-  return { ...here, ready, session, route: `kuvo/sessions/${session}/queue`, app: { "x-kuvo-from": "app" } };
-}
-
-test("a release hold lets the waiting queue be edited without starting a turn", { skip: noEngineHold }, async t => {
-  const { engine, ready, session, route, app } = await releaseHeldSession(t);
-  const ids = ["msg_holdFirst", "msg_holdSecond", "msg_holdThird"];
-  for (const id of ids) {
-    const sent = await request(ready, "POST", `api/session/${session}/prompt`, { id, text: id, delivery: "queue" }, app);
-    assert.equal(sent.status, 200, sent.text);
-    assert.deepEqual(sent.json, { waits: true });
-  }
-  const pause = async () => {
-    const held = await request(ready, "POST", route + "/hold", {}, app);
-    assert.equal(held.status, 200, held.text);
-    assert.equal(held.json.paused, true);
-  };
-  await pause();
-  const now = await request(ready, "POST", `${route}/${ids[2]}/now`, {}, app);
-  assert.equal(now.status, 200, now.text);
-  assert.equal(now.json.paused, false);
-  assert.deepEqual(now.json.waiting.map(row => row.id), [ids[2], ids[0], ids[1]]);
-  await pause();
-  const steer = await request(ready, "POST", `${route}/${ids[1]}/steer`, {}, app);
-  assert.equal(steer.status, 200, steer.text);
-  assert.equal(steer.json.paused, false);
-  assert.deepEqual(steer.json.waiting.map(row => row.id), [ids[1], ids[2], ids[0]]);
-  await pause();
-  const resumed = await request(ready, "POST", route + "/resume", {}, app);
-  assert.equal(resumed.status, 200, resumed.text);
-  assert.equal(resumed.json.paused, false);
-  assert.deepEqual(resumed.json.waiting.map(row => row.id), [ids[1], ids[2], ids[0]]);
-  assert.equal((await request(ready, "POST", route + "/msg_missing/now", {}, app)).status, 404);
-  assert.deepEqual(engine.messages.get(session) ?? [], []);
-  assert.deepEqual(engine.inboxes.get(session) ?? [], []);
-  assert.deepEqual(engine.interrupted, []);
-});
-
-test("the update status explains the engine release hold", { skip: noEngineHold }, async t => {
-  const { ready, app } = await releaseHeldSession(t);
-  const answer = await request(ready, "GET", "kuvo/update", undefined, app);
-  assert.equal(answer.status, 200, answer.text);
-  assert.deepEqual(answer.json.engineChange, { stage: "holding", from: "0.0.0", to: "2.2.6",
-    line: "Kuvo’s engine is updating once the running sessions finish. New messages wait and go right after." });
-});
-
-test("a release hold saves a raw prompt's inline attachment", { skip: noEngineHold }, async t => {
-  const { engine, home, ready, session, app } = await releaseHeldSession(t);
-  const id = "msg_heldAttachment";
-  const words = "the attached note";
-  const inline = { name: "note.txt", uri: "data:text/plain;base64," + Buffer.from(words).toString("base64") };
-  const answer = await request(ready, "POST", `api/session/${session}/prompt`, { id, text: "Read the note", delivery: "queue", files: [inline] }, app);
-  assert.equal(answer.status, 200, answer.text);
-  assert.deepEqual(answer.json, { waits: true });
-  const root = path.join(home, "attachments", session);
-  const saved = fs.readdirSync(root).map(folder => path.join(root, folder, "note.txt"));
-  assert.equal(saved.length, 1);
-  assert.equal(fs.readFileSync(saved[0], "utf8"), words);
-  const payload = readJSON(path.join(home, "run/waiting", id + ".json"));
-  assert.ok(payload.text.includes(saved[0]));
-  assert.deepEqual(engine.messages.get(session) ?? [], []);
-  assert.deepEqual(engine.inboxes.get(session) ?? [], []);
-});
-
 test("an unusable signed Rust executable leaves the earlier release and agent in place", t => {
   const binary = boxBinary();
-  if (binary.typescript) return t.skip("Uses the Rust executable probe.");
   const { home, release, key, body, update } = box(t);
   const before = { pid: process.pid, version: "2.2.5", password: "fixture", port: 12345 };
   write(path.join(home, "run/engine.json"), encode(before));
@@ -1761,7 +1621,6 @@ test("an unusable signed Rust executable leaves the earlier release and agent in
 
 test("Rust prepares an otherwise valid signed release even when its legacy engine is unavailable", { timeout: 180000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript) return t.skip("Uses the Rust fleet worker.");
   const { computer } = await bench(t);
   const here = await computer("Standalone", undefined, folder => {
     privateWindowsHome(path.join(folder, "box"));
@@ -1811,7 +1670,6 @@ test("Rust prepares an otherwise valid signed release even when its legacy engin
 
 test("Rust prepares its target without changing the selected release and its keeper can start it", async t => {
   const { binary, home, key, release, body, update, env } = box(t);
-  if (binary.typescript) return t.skip("A TypeScript stager still reads the additive manifest's legacy pack.");
   if (!target) return t.skip("This platform has no Rust release pack.");
   const executable = process.platform === "win32" ? "bin/kuvo-box.exe" : "bin/kuvo-box";
   const packRoot = path.join(release, "source");
@@ -2011,7 +1869,7 @@ test("Rust prepares its target without changing the selected release and its kee
 // requests. The native keeper and signed replacement are real.
 test("the independent keeper follows the signed switch time despite a silent resident", { timeout: 180000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript || process.platform === "win32") return t.skip("Uses a Unix stand-in resident");
+  if (process.platform === "win32") return t.skip("Uses a Unix stand-in resident");
   const { home, release, key, body, env } = box(t);
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   const initial = "versions/0.8.0-beta.1-000000000000/bin";
@@ -2126,7 +1984,7 @@ test("the independent keeper follows the signed switch time despite a silent res
 // the fixture lease and release clocks and invoke the OS job's entrypoint.
 test("rescue takes over an expired live keeper lease and switches without its help", { timeout: 150000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript || process.platform === "win32") return t.skip("Unix process suspension and rescue entrypoint");
+  if (process.platform === "win32") return t.skip("Unix process suspension and rescue entrypoint");
   const { home, release, body, env } = box(t);
   const run = path.join(home, "run");
   const initial = "versions/0.8.0-beta.57-111111111111/bin";
@@ -2190,7 +2048,7 @@ test("rescue takes over an expired live keeper lease and switches without its he
 // The keeper must restore the real earlier resident and retain its failure verdict.
 test("a scheduled release that never answers rolls back and its repeated offer stays refused", { timeout: 240000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript || process.platform === "win32") return t.skip("Unix health-failure stand-in");
+  if (process.platform === "win32") return t.skip("Unix health-failure stand-in");
   const { home, release, body, env } = box(t);
   const run = path.join(home, "run");
   const initial = "versions/0.8.0-beta.57-111111111111/bin";
@@ -2258,7 +2116,7 @@ test("a scheduled release that never answers rolls back and its repeated offer s
 test("scheduled keepers switch independently with a mixed earlier released resident", { timeout: 240000 }, async t => {
   const binary = boxBinary();
   const older = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
-  if (binary.typescript || process.platform === "win32" || !older) return t.skip("Requires the earlier released Unix Rust executable");
+  if (process.platform === "win32" || !older) return t.skip("Requires the earlier released Unix Rust executable");
   const { computer, leases, relay } = await bench(t);
   const [main, member] = await Promise.all([computer("Studio"), computer("Lab")]);
   const initialMain = main.start();
@@ -2370,7 +2228,7 @@ test("scheduled keepers switch independently with a mixed earlier released resid
 
 test("a feed-isolated connected computer reports the keeper's warning locally and to its peers", { timeout: 60000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript || process.platform === "win32") return t.skip("Uses the Rust keeper's file clock");
+  if (process.platform === "win32") return t.skip("Uses the Rust keeper's file clock");
   const { main, member, relay } = await pairedUpdateComputers(t);
   const key = keypair();
   let reachable = false;
@@ -2460,7 +2318,7 @@ async function releaseMailPeer(t, relay, observer, seed) {
 test("a member starts after switching releases with a large older Work Queue", { timeout: 240000 }, async t => {
   const binary = boxBinary();
   const predecessor = process.env.KUVO_CONFORMANCE_BETA56_BOX_BIN;
-  if (binary.typescript || process.platform === "win32" || !predecessor) {
+  if (process.platform === "win32" || !predecessor) {
     return t.skip("Supply released beta.56 in KUVO_CONFORMANCE_BETA56_BOX_BIN (the fixture uses its pre-strict Outputs index).");
   }
   const { computer, relay } = await bench(t);
@@ -2591,7 +2449,6 @@ test("a member starts after switching releases with a large older Work Queue", {
 
 test("resident-info explains which step a non-answering release reached", async t => {
   const binary = boxBinary();
-  if (binary.typescript) return t.skip("The Rust keeper checks its resident's generation.");
   const root = scratch();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const env = isolatedEnv(root);
@@ -2627,7 +2484,7 @@ test("resident-info explains which step a non-answering release reached", async 
 });
 
 test("the shell keeper records a failed first Rust launch without selecting TypeScript again", async t => {
-  if (boxBinary().typescript || process.platform === "win32") {
+  if (process.platform === "win32") {
     return t.skip("This boundary is the Unix keeper's one-time Rust switch.");
   }
   const root = scratch();
@@ -2807,7 +2664,7 @@ function engineDownloadInstallerStatus(install, home, { archive, calls }) {
 
 test("Windows installer status checks signed media without downloading OpenCode or making a home", { timeout: 120000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript || process.platform !== "win32") return t.skip("Uses native Windows status.");
+  if (process.platform !== "win32") return t.skip("Uses native Windows status.");
   const root = fs.realpathSync(scratch());
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const env = isolatedEnv(root);
@@ -2905,8 +2762,7 @@ test("Linux installer status distinguishes a machine launcher from an interrupte
   const linkBody = JSON.stringify({ mac: "A".repeat(43), macs: ["A".repeat(43)], phones: [] });
   const command = ["install", "--status", "--root", ".kuvo-code"];
   const ask = (verdict, verb) => {
-    const result = spawnSync(binary.typescript ? typescriptRuntime() : binary.file,
-      binary.typescript ? ["--config=/dev/null", "--no-env-file", binary.file, ...command] : command,
+    const result = spawnSync(binary.file, command,
       { cwd: env.HOME, env: { ...env, KUVO_HOME: home }, encoding: "utf8", timeout: 15000 });
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -2930,7 +2786,7 @@ test("Linux installer status distinguishes a machine launcher from an interrupte
 
 test("kuvo-install join installs a Linux computer from its Rust release, joins it with the code and keeps it running", { timeout: 180_000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript || process.platform !== "linux") return t.skip("Uses the native Linux installer.");
+  if (process.platform !== "linux") return t.skip("Uses the native Linux installer.");
   const { computer, leases, relay } = await bench(t);
   const main = await computer("Studio");
   const ask = main.connect(await main.start().ready());
@@ -2986,7 +2842,7 @@ test("kuvo-install join installs a Linux computer from its Rust release, joins i
 
 test("signed Linux installer makes a fresh machine and keeps unrelated reboot jobs", { timeout: 120000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript || process.platform !== "linux") return t.skip("Uses the native Linux installer.");
+  if (process.platform !== "linux") return t.skip("Uses the native Linux installer.");
   const { env, home, cron, cronBefore, version, pack, media, key, install, begin, stop, feed } = await freshLinuxInstaller(t, binary);
   damagedInstallerStatus(install, media, home);
   fileEngineInstallerStatus(install, media, home, key);
@@ -3053,7 +2909,7 @@ test("signed Linux installer makes a fresh machine and keeps unrelated reboot jo
 
 test("signed Windows installer makes a fresh computer that starts at sign-in", { timeout: 240000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript || process.platform !== "win32") return t.skip("Uses the native Windows installer.");
+  if (process.platform !== "win32") return t.skip("Uses the native Windows installer.");
   const root = fs.realpathSync(scratch());
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const env = isolatedEnv(root);
@@ -3130,7 +2986,7 @@ test("signed Windows installer makes a fresh computer that starts at sign-in", {
 
 test("a Linux installer retries a failed first start and keeps its earlier files", { timeout: 180000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript || process.platform !== "linux") return t.skip("Uses the native Linux installer.");
+  if (process.platform !== "linux") return t.skip("Uses the native Linux installer.");
   const interruptedLink = JSON.stringify({ mac: "A".repeat(43), macs: ["A".repeat(43)], phones: [] });
   const { env, home, cron, install, stop } = await freshLinuxInstaller(t, binary, `
 if [ "$1" = box ] && [ -f "$HOME/refuse-start" ]; then
@@ -3179,7 +3035,7 @@ fi
 
 test("a fresh Linux install leaves the earlier home alone while its keeper is still running", { timeout: 15000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript || process.platform !== "linux") return t.skip("Uses the native Linux installer.");
+  if (process.platform !== "linux") return t.skip("Uses the native Linux installer.");
   const { env, home, cron, cronBefore, install } = await freshLinuxInstaller(t, binary);
   write(path.join(home, "run/off"), "");
   write(path.join(home, "workspace/old-work"), "keep earlier work");
@@ -3207,7 +3063,7 @@ test("a Linux installer resumes while setting earlier files aside", { timeout: 1
 
 async function resumeLinuxInstall(t, boundary = "startup") {
   const binary = boxBinary();
-  if (binary.typescript || process.platform !== "linux") return t.skip("Uses the native Linux installer.");
+  if (process.platform !== "linux") return t.skip("Uses the native Linux installer.");
   const { home, cron, cronBefore, install, begin, stop } = await freshLinuxInstaller(t, binary);
   const hold = path.join(path.dirname(cron), "hold-crontab");
   const oldWork = path.join("workspace", "old-work");
@@ -3281,7 +3137,7 @@ async function resumeLinuxInstall(t, boundary = "startup") {
 
 test("a Linux installer clears an earlier incomplete installation after making the new home", { timeout: 120000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript || process.platform !== "linux") return t.skip("Uses the native Linux installer.");
+  if (process.platform !== "linux") return t.skip("Uses the native Linux installer.");
   const { home, install, stop } = await freshLinuxInstaller(t, binary);
   const making = path.join(home, "updates/install/making");
   write(making, "1\n");
@@ -3304,7 +3160,7 @@ test("a Linux installer clears an earlier incomplete installation after making t
 
 test("a Linux install stays complete when retired installer files cannot be removed", { timeout: 120000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript || process.platform !== "linux") return t.skip("Uses the native Linux installer.");
+  if (process.platform !== "linux") return t.skip("Uses the native Linux installer.");
   const { home, install, stop } = await freshLinuxInstaller(t, binary);
   const updates = path.join(home, "updates");
   const abandoned = path.join(updates, "install/abandoned");
@@ -3337,7 +3193,7 @@ test("a Linux install stays complete when retired installer files cannot be remo
 test("signed Linux media moves the two released machines after they return", { timeout: 240000 }, async t => {
   const binary = boxBinary();
   const cache = process.env.KUVO_CONFORMANCE_RELEASED_MACHINES;
-  if (binary.typescript || process.platform !== "linux" || !cache) {
+  if (process.platform !== "linux" || !cache) {
     return t.skip("Supply the released machine fixtures for the Linux installer.");
   }
   const root = fs.realpathSync(scratch());
@@ -3421,7 +3277,7 @@ test("a signed installer takes over a live released 0.7.2 machine", { timeout: 2
   const binary = boxBinary();
   const cache = process.env.KUVO_CONFORMANCE_RELEASED_MACHINES;
   const prior = process.env.KUVO_CONFORMANCE_RELEASED_ENGINE;
-  if (binary.typescript || process.platform !== "linux" || !cache || !prior) {
+  if (process.platform !== "linux" || !cache || !prior) {
     return t.skip("Supply the released 0.7.2 engine and programs.");
   }
   const root = fs.realpathSync(scratch());
@@ -3482,7 +3338,7 @@ test("a signed installer takes over a live released 0.7.2 machine", { timeout: 2
 test("the main sends signed installer media to a returning 0.7.2 machine", { timeout: 150000 }, async t => {
   const binary = boxBinary();
   const cache = process.env.KUVO_CONFORMANCE_RELEASED_MACHINES;
-  if (binary.typescript || process.platform !== "linux" || !cache) {
+  if (process.platform !== "linux" || !cache) {
     return t.skip("Supply the released machine fixture for the Linux SSH installer.");
   }
   const root = fs.realpathSync(scratch());
@@ -3597,7 +3453,7 @@ async function broughtAlong(t, { tag = "v0.7.2", phone = false, online = true, t
   const cache = process.env.KUVO_CONFORMANCE_RELEASED_MACHINES;
   const programs = live === "v0.8.0-beta.1" ? process.env.KUVO_CONFORMANCE_RELEASED_BETA1
     : live === "v0.7.2" ? process.env.KUVO_CONFORMANCE_RELEASED_ENGINE : "";
-  if (binary.typescript || process.platform !== "linux" || !cache || programs === undefined) {
+  if (process.platform !== "linux" || !cache || programs === undefined) {
     t.skip("Supply the released machine fixture (and, live, its programs) for the Linux SSH installer.");
     return undefined;
   }
@@ -3903,7 +3759,7 @@ function macInstallerBundle(profile, identifier) {
 }
 
 test("the Mac installer recognizes another spelling of the same home", t => {
-  if (boxBinary().typescript || process.platform !== "darwin") return t.skip("Uses the native Mac installer.");
+  if (process.platform !== "darwin") return t.skip("Uses the native Mac installer.");
   const { binary, env } = box(t);
   const bundle = macInstallerBundle(env.HOME, "run.kuvo.code.alias-fixture");
   const home = path.join(env.HOME, ".kuvo-code");
@@ -3928,7 +3784,7 @@ test("the Mac installer recognizes another spelling of the same home", t => {
 });
 
 test("the Mac installer preserves a machine and the earlier app's home", t => {
-  if (boxBinary().typescript || process.platform !== "darwin") return t.skip("Uses the native Mac installer.");
+  if (process.platform !== "darwin") return t.skip("Uses the native Mac installer.");
   const { binary, env, key, release, body } = box(t);
   const identifier = "run.kuvo.code.installer-fixture";
   const bundle = macInstallerBundle(env.HOME, identifier);
@@ -3955,8 +3811,8 @@ test("the Mac installer preserves a machine and the earlier app's home", t => {
     return [run.status, verdict, offered ?? result, message];
   });
   assert.deepEqual(replies, [
-    [0, "two", undefined, (boxBinary().typescript ? "This Mac is set up as one of your machines, and has an earlier Kuvo Code's sessions too: putting them together isn't in this version yet." : "This Mac is part of another setup. Unlink it there first (its conversations, projects and bots stay on it), then add it here.")],
-    [1, "two", "refused", (boxBinary().typescript ? "This Mac is set up as one of your machines, and has an earlier Kuvo Code's sessions too: putting them together isn't in this version yet." : "This Mac is part of another setup. Unlink it there first (its conversations, projects and bots stay on it), then add it here.")],
+    [0, "two", undefined, "This Mac is part of another setup. Unlink it there first (its conversations, projects and bots stay on it), then add it here."],
+    [1, "two", "refused", "This Mac is part of another setup. Unlink it there first (its conversations, projects and bots stay on it), then add it here."],
     [1, "two", "refused", "This Mac is set up as one of your machines, and has an earlier Kuvo Code's sessions too: both stay as they are."],
   ]);
   assert.equal(fs.readFileSync(path.join(home, "workspace/notes"), "utf8"), "machine's own work");
@@ -3988,10 +3844,8 @@ test("a release that starts Rust is never installed from its compatibility pack,
 function macInstallerRequest({ binary, env, release }, bundle, verb) {
   const home = path.join(env.HOME, ".kuvo-code");
   const install = ["install", `--${verb}`, "--root", ".kuvo-code", "--app", bundle];
-  const args = binary.typescript
-    ? ["--config=/dev/null", "--no-env-file", binary.file, ...install, "--release", release, "--engine", path.join(env.HOME, "engine")]
-    : verb === "status" ? install : ["install-media", release, ".kuvo-code", bundle, ...(verb === "new" ? ["--start"] : [])];
-  const run = spawnSync(binary.typescript ? typescriptRuntime() : binary.file, args, {
+  const args = verb === "status" ? install : ["install-media", release, ".kuvo-code", bundle, ...(verb === "new" ? ["--start"] : [])];
+  const run = spawnSync(binary.file, args, {
     cwd: env.HOME, env: { ...env, KUVO_HOME: home }, encoding: "utf8", timeout: 15000,
   });
   assert.ifError(run.error);
@@ -4002,16 +3856,14 @@ test("installer refuses future or unreadable making markers before acting", t =>
   const fixture = box(t);
   const { env, binary, release } = fixture;
   const home = path.join(env.HOME, ".kuvo-code");
-  if (!binary.typescript) privateWindowsHome(home);
+  privateWindowsHome(home);
   const bundle = process.platform === "darwin" ? macInstallerBundle(env.HOME, "run.kuvo.code.making-fixture") : undefined;
   const ask = verb => {
     if (bundle && verb !== "media-status") return macInstallerRequest(fixture, bundle, verb);
     const install = ["install", `--${verb}`, "--root", ".kuvo-code"];
-    const args = binary.typescript
-      ? ["--config=/dev/null", "--no-env-file", binary.file, ...install]
-      : verb === "media-status" ? ["install", "--status", "--root", ".kuvo-code", "--media", release, ...(bundle ? ["--app", bundle] : [])]
+    const args = verb === "media-status" ? ["install", "--status", "--root", ".kuvo-code", "--media", release, ...(bundle ? ["--app", bundle] : [])]
       : verb === "status" ? install : ["install-linux", verb === "shell-status" ? "status" : verb, release, ".kuvo-code"];
-    const result = spawnSync(binary.typescript ? typescriptRuntime() : binary.file, args, {
+    const result = spawnSync(binary.file, args, {
       cwd: env.HOME, env: { ...env, KUVO_HOME: home }, encoding: "utf8", timeout: 15000,
     });
     assert.ifError(result.error);
@@ -4023,7 +3875,7 @@ test("installer refuses future or unreadable making markers before acting", t =>
     return [relative, fs.statSync(file).isDirectory() ? null : digest(fs.readFileSync(file))];
   });
   const verbs = process.platform === "win32" ? ["status"] : ["status", "new", "move"];
-  if (!binary.typescript) verbs.push("media-status", ...(process.platform === "linux" ? ["shell-status"] : []));
+  verbs.push("media-status", ...(process.platform === "linux" ? ["shell-status"] : []));
   for (const installed of [false, true]) {
     if (installed) {
       write(path.join(home, "box/kind"), "machine\n");
@@ -4061,21 +3913,20 @@ test("installer checks the selected installed receipt before judging or staging"
   const { env, binary, release } = fixture;
   env.HOME = env.USERPROFILE = fs.realpathSync(env.HOME);
   const home = path.join(env.HOME, ".kuvo-code");
-  if (!binary.typescript) privateWindowsHome(home);
+  privateWindowsHome(home);
   const bundle = process.platform === "darwin" ? macInstallerBundle(env.HOME, "run.kuvo.code.receipt-fixture") : undefined;
   const ask = verb => {
     if (bundle && verb !== "media-status") return macInstallerRequest(fixture, bundle, verb);
-    const args = binary.typescript ? ["--config=/dev/null", "--no-env-file", binary.file, "install", `--${verb}`, "--root", ".kuvo-code"]
-      : verb === "media-status" ? ["install", "--status", "--root", ".kuvo-code", "--media", release, ...(bundle ? ["--app", bundle] : [])]
+    const args = verb === "media-status" ? ["install", "--status", "--root", ".kuvo-code", "--media", release, ...(bundle ? ["--app", bundle] : [])]
       : verb === "status" ? ["install", "--status", "--root", ".kuvo-code"] : ["install-linux", verb === "shell-status" ? "status" : verb, release, ".kuvo-code"];
-    const result = spawnSync(binary.typescript ? typescriptRuntime() : binary.file, args, { cwd: env.HOME, env: { ...env, KUVO_HOME: home }, encoding: "utf8", timeout: 15000 });
+    const result = spawnSync(binary.file, args, { cwd: env.HOME, env: { ...env, KUVO_HOME: home }, encoding: "utf8", timeout: 15000 });
     assert.ifError(result.error);
     assert.ok(result.stdout, result.stderr);
     return [result.status, JSON.parse(result.stdout)];
   };
   const primary = path.join(home, "bin/.installed.json"), legacy = path.join(home, "updates/installed.json");
   const verbs = process.platform === "win32" ? ["status"] : ["status", "new", "move"];
-  if (!binary.typescript) verbs.push("media-status", ...(process.platform === "linux" ? ["shell-status"] : []));
+  verbs.push("media-status", ...(process.platform === "linux" ? ["shell-status"] : []));
   for (const file of [legacy, primary]) {
     for (const bytes of ['{}', '{"formatVersion":0}', '{"formatVersion":1}']) {
       write(file, bytes);
@@ -4095,12 +3946,10 @@ test("installer checks the selected installed receipt before judging or staging"
   write(primary, '{"formatVersion":1}');
   assert.equal(ask("status")[0], 0, "the selected receipt wins over legacy");
   assert.equal(fs.readFileSync(legacy, "utf8"), '{"formatVersion":2}');
-  if (!binary.typescript) {
-    const selected = "versions/0.8.0-111111111111/bin";
-    write(path.join(home, "active-release"), selected);
-    write(path.join(home, selected, ".installed.json"), '{"formatVersion":2}');
-    assert.deepEqual(ask("status"), [1, { result: "refused", message: "Installed Box receipt format version 2 is unsupported (this build writes 1)." }]);
-  }
+  const selected = "versions/0.8.0-111111111111/bin";
+  write(path.join(home, "active-release"), selected);
+  write(path.join(home, selected, ".installed.json"), '{"formatVersion":2}');
+  assert.deepEqual(ask("status"), [1, { result: "refused", message: "Installed Box receipt format version 2 is unsupported (this build writes 1)." }]);
 });
 
 // Directory identity is read from the same native metadata as the wipe journal.
@@ -4156,10 +4005,8 @@ test("installer resumes only the authorized detached wipe and offers reinstall",
   const ask = verb => {
     if (bundle) return macInstallerRequest(fixture, bundle, verb);
     const install = ["install", `--${verb}`, "--root", ".kuvo-code"];
-    const args = binary.typescript
-      ? ["--config=/dev/null", "--no-env-file", binary.file, ...install, "--release", release, "--engine", release]
-      : verb === "status" ? install : ["install-linux", verb, release, ".kuvo-code"];
-    const result = spawnSync(binary.typescript ? typescriptRuntime() : binary.file, args, {
+    const args = verb === "status" ? install : ["install-linux", verb, release, ".kuvo-code"];
+    const result = spawnSync(binary.file, args, {
       cwd: env.HOME, env: { ...env, KUVO_HOME: home }, encoding: "utf8", timeout: 15000,
     });
     assert.ifError(result.error);
@@ -4169,7 +4016,7 @@ test("installer resumes only the authorized detached wipe and offers reinstall",
   const setup = "set_" + Buffer.alloc(16, 15).toString("base64url"), operation = Buffer.alloc(16, 91).toString("base64url");
   const receipts = path.join(env.HOME, ".kuvo-code-removal-receipts");
   const marker = path.join(receipts, "last-setup-wipe"), detached = path.join(receipts, `erase-${operation}`);
-  if (!binary.typescript) { privateWindowsHome(receipts); privateWindowsHome(home); }
+  privateWindowsHome(receipts); privateWindowsHome(home);
   const old = path.join(detached, "data/old.txt"), replacement = path.join(home, "desktop/marker");
   write(old, "the old installation"); write(replacement, "keep for reinstall");
   fs.chmodSync(receipts, 0o700);
@@ -4226,7 +4073,6 @@ test("installer resumes only the authorized detached wipe and offers reinstall",
 test("installer completes the real standalone wipe after its owner stops", { timeout: 60000 }, async t => {
   const fixture = box(t);
   const { env, binary } = fixture;
-  if (binary.typescript) return t.skip("The native signed standalone removal receipt is the carried authority.");
   const home = path.join(env.HOME, ".kuvo-code");
   privateWindowsHome(home);
   const bundle = process.platform === "darwin" ? macInstallerBundle(env.HOME, "run.kuvo.code.wipe-owner-fixture") : undefined;
@@ -4491,7 +4337,7 @@ for (const tag of ["v0.7.2", "v0.8.0-beta.1"]) {
   test(`${tag} repairs to the stored bridge and then updates unattended to Rust`, { timeout: 420000 }, async t => {
     const binary = boxBinary(), bridgeFolder = process.env.KUVO_CONFORMANCE_BRIDGE;
     const engineProgram = process.env.KUVO_CONFORMANCE_OPENCODE;
-    if (binary.typescript || process.platform !== "darwin" || !bridgeFolder || !engineProgram)
+    if (process.platform !== "darwin" || !bridgeFolder || !engineProgram)
       return t.skip("Supply the stored signed bridge and its pinned OpenCode executable on a Mac.");
     const bridge = releasedPack(bridgeFolder);
     assert.equal(bridge.manifest.version, "0.8.0-beta.49");
@@ -4688,7 +4534,7 @@ esac
 
 test("kuvo-install creates a new Mac home and moves the released homes", { timeout: 420000 }, async t => {
   const binary = boxBinary();
-  if (binary.typescript || process.platform !== "darwin") {
+  if (process.platform !== "darwin") {
     return t.skip("The released Mac installer fixture needs the Rust Mac bootstrap and APFS.");
   }
   const { generateRelease } = await import("./compat/generate.mjs");
@@ -4899,50 +4745,7 @@ esac
   }
 });
 
-test("a TypeScript updater stages the signed Rust pack for its own target", t => {
-  const { binary, home, release, key, body, update } = box(t);
-  const rust = process.env.KUVO_CONFORMANCE_RUST_BIN;
-  if (!binary.typescript || !rust || process.platform === "win32" || !target) {
-    return t.skip("This transition needs the TypeScript updater and a native Rust executable.");
-  }
-  const source = path.join(release, "transition");
-  const starter = fileURLToPath(new URL("../../box/resources/keeper/kuvo-start", import.meta.url));
-  const keeper = fs.readFileSync(starter, "utf8").replaceAll("@ENGINE@", body.engine);
-  const version = "0.8.0";
-  const payload = {
-    "bin/box-version": Buffer.from(version + "\n"),
-    "bin/kuvo-start": Buffer.from(keeper),
-    "bin/kuvo-box": fs.readFileSync(rust),
-  };
-  write(path.join(home, "bin/kuvo-start"), keeper, { mode: 0o700 });
-  write(path.join(home, "engine", body.engine, "opencode"), '#!/bin/sh\n[ "$1" = --version ]\n', { mode: 0o700 });
-  for (const [file, bytes] of Object.entries(payload)) write(path.join(source, file), bytes, { mode: 0o700 });
-  write(path.join(source, "box.json"), encode({
-    kuvo: "box/1", version, engine: body.engine, launch: "rust",
-    files: Object.fromEntries(Object.entries(payload).map(([file, bytes]) => [file, digest(bytes)])),
-  }));
-  const archive = path.join(release, "transition.tar");
-  const packed = spawnSync("tar", ["cf", archive, "-C", source, "box.json", "bin"], { encoding: "utf8", timeout: 90000 });
-  assert.equal(packed.status, 0, packed.stderr);
-  const bytes = gzipSync(fs.readFileSync(archive), { level: 1 });
-  const hash = digest(bytes);
-  write(path.join(release, "transition.tar.gz"), bytes);
-  const signed = envelope({
-    ...body, version, launch: "rust",
-    packs: { [target]: { url: "https://example.invalid/transition.tar.gz", sha256: hash } },
-  }, key);
-  if (process.env.KUVO_CONFORMANCE_DEPLOYED_TS_BIN) {
-    const old = boxBinary(process.env.KUVO_CONFORMANCE_DEPLOYED_TS_BIN);
-    assert.equal(old.typescript, true);
-    assert.deepEqual(update(signed, "pack", old), { result: "failed", version, message: "no box.json" });
-  }
-  assert.deepEqual(update(signed), { result: "waiting", version });
-  const prepared = path.join(home, "versions", `${version}-${hash.slice(0, 12)}`);
-  assert.equal(readJSON(path.join(prepared, "box.json")).launch, "rust");
-  assert.deepEqual(readJSON(path.join(home, "run/fleet-ready.json")), { version, sha256: hash });
-  assert.equal(fs.readFileSync(path.join(home, "bin/box-version"), "utf8"), "0.8.0-beta.1\n");
-});
-
+// The stored bridge (a TypeScript release older computers update through) stages the signed Rust pack.
 // Add the test producer's part without racing the actual engine/agent background writers.
 async function menuBackground(file, sessions) {
   const folder = path.dirname(file), lock = path.join(folder, ".background.lock");
@@ -4965,8 +4768,7 @@ async function menuBackground(file, sessions) {
 test("the Helper menu counts local turns, asks and background work and follows changes", { timeout: 45000 }, async t => {
   // (On the Rust box the conversations are the coding agents', on the scripted Grok: their turns
   // held, the ask one of its own.)
-  const rust = !boxBinary().typescript;
-  const { computer } = await bench(t, { agents: rust });
+  const { computer } = await bench(t, { agents: true });
   const here = await computer("Helper menu facts");
   const now = Date.now();
   const work = Array.from({ length: 25 }, (_, n) => sessionOf({ id: `ses_work${n}`, title: `Work ${n}`, directory: here.home, updated: now - 100 + n }));
@@ -4986,11 +4788,9 @@ test("the Helper menu counts local turns, asks and background work and follows c
   write(path.join(here.home, "run/work-queue/queues/usr_you.json"), JSON.stringify({ formatVersion: 1, items: [
     { id: "wqi_" + "a".repeat(20), title: "Needs you", status: "needs-you" },
   ] }));
-  if (rust) {
-    for (const each of [...work, asking, finished, archived, sub, lead]) {
-      here.agents.seed(each.id, { title: each.title, directory: each.location.directory, created: each.time.created,
-        updated: each.time.updated, parent: each.parentID, metadata: each.metadata, ...(each === asking && { permissions: askFirst }) });
-    }
+  for (const each of [...work, asking, finished, archived, sub, lead]) {
+    here.agents.seed(each.id, { title: each.title, directory: each.location.directory, created: each.time.created,
+      updated: each.time.updated, parent: each.parentID, metadata: each.metadata, ...(each === asking && { permissions: askFirst }) });
   }
   const resident = await here.start().ready();
   const read = async () => {
@@ -4998,23 +4798,16 @@ test("the Helper menu counts local turns, asks and background work and follows c
     assert.equal(reply.status, 200, reply.text);
     return reply.json;
   };
-  if (rust) {
-    // (A subagent's turn is its parent's agent's to run: here it's only listed. The archived one
-    // isn't written to.)
-    for (const each of work) await here.agents.holdTurn(each.id);
-    const options = [{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "no", kind: "reject_once", name: "No" }];
-    here.agents.script("Choose the next step.", [
-      { update: { sessionUpdate: "tool_call", toolCallId: "call_helper", status: "pending", kind: "edit", title: "Edit plan.md", locations: [{ path: "plan.md" }], rawInput: {} } },
-      { ask: ["session/request_permission", { toolCall: { toolCallId: "call_helper" }, options }] },
-    ]);
-    const asked = await request(resident, "POST", `kuvo/agents/api/session/${asking.id}/prompt`, { id: "msg_helperAsk", text: "Choose the next step." }, { "x-kuvo-from": "app" });
-    assert.equal(asked.status, 200, asked.text);
-  } else {
-    await until(() => here.engine.subscribers() > 0, "the resident to follow asks and sessions");
-    const form = { id: "form_helper", sessionID: asking.id, title: "Choose next step", fields: [] };
-    here.engine.forms.set(asking.id, [form]);
-    here.engine.emit({ type: "form.created", data: { form } });
-  }
+  // (A subagent's turn is its parent's agent's to run: here it's only listed. The archived one
+  // isn't written to.)
+  for (const each of work) await here.agents.holdTurn(each.id);
+  const options = [{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "no", kind: "reject_once", name: "No" }];
+  here.agents.script("Choose the next step.", [
+    { update: { sessionUpdate: "tool_call", toolCallId: "call_helper", status: "pending", kind: "edit", title: "Edit plan.md", locations: [{ path: "plan.md" }], rawInput: {} } },
+    { ask: ["session/request_permission", { toolCall: { toolCallId: "call_helper" }, options }] },
+  ]);
+  const asked = await request(resident, "POST", `kuvo/agents/api/session/${asking.id}/prompt`, { id: "msg_helperAsk", text: "Choose the next step." }, { "x-kuvo-from": "app" });
+  assert.equal(asked.status, 200, asked.text);
   let last;
   const initial = await until(async () => {
     const facts = last = await read();
@@ -5034,7 +4827,7 @@ test("the Helper menu counts local turns, asks and background work and follows c
   assert.deepEqual(initial.computers[0].sessions, initial.sessions);
   assert.deepEqual(initial.computers[0].asking, initial.asking);
   // (The scripted Grok's account has its plan's rings.)
-  assert.deepEqual(initial.rings.filter(ring => !rust || ring.service !== "grok"), []);
+  assert.deepEqual(initial.rings.filter(ring => ring.service !== "grok"), []);
   assert.equal((await request(resident, "POST", "kuvo/box/at-work", {})).status, 405);
   const background = path.join(here.home, "run/work/background.json");
   const task = id => ({ tasks: [{ id, since: Date.now() }] });
@@ -5054,11 +4847,7 @@ test("the Helper menu counts local turns, asks and background work and follows c
     const first = (await frames.next()).value;
     assert.equal(first.working, 25);
     assert.equal(first.background, 0);
-    if (rust) await here.agents.finishTurn(work[1].id);
-    else {
-      here.engine.running.delete(work[1].id);
-      here.engine.emit({ type: "session.execution.succeeded", data: { sessionID: work[1].id } });
-    }
+    await here.agents.finishTurn(work[1].id);
     await until(async () => (await read()).working === 24, "the finished turn to leave the active list");
     let changed;
     do { changed = await frames.next(); assert.equal(changed.done, false); } while (changed.value.working !== 24);
@@ -5073,8 +4862,7 @@ test("the Helper menu counts local turns, asks and background work and follows c
 
 test("the Helper menu uses authenticated peer facts, and omits unknown and away counts", { timeout: 45000 }, async t => {
   // (On the Rust box the conversations are the coding agents', on the scripted Grok.)
-  const rust = !boxBinary().typescript;
-  const { computer, relay } = await bench(t, { agents: rust, presenceEvents: rust });
+  const { computer, relay } = await bench(t, { agents: true, presenceEvents: true });
   const here = await computer("Helper peer facts");
   const { main, member, spare } = seedPeerSetup(here.home, relay.url, 1, 3);
   let peer = await releaseMailPeer(t, relay, main, 2);
@@ -5082,13 +4870,11 @@ test("the Helper menu uses authenticated peer facts, and omits unknown and away 
   const local = sessionOf({ id: "ses_local", title: "Local work", directory: here.home });
   const bot = "bot_menu", folder = path.join(here.home, "bots", bot);
   const lead = sessionOf({ id: "ses_menulead", directory: folder });
-  if (rust) for (const each of [local, lead]) here.agents.seed(each.id, { title: each.title, directory: each.location.directory });
-  else here.engine.sessions.push(local, lead);
+  for (const each of [local, lead]) here.agents.seed(each.id, { title: each.title, directory: each.location.directory });
   write(path.join(folder, "bot.json"), encode({ kuvo: 1, id: bot, name: "Menu bot" }));
   write(path.join(folder, "session"), lead.id);
-  if (!rust) here.engine.running.add(local.id);
   const resident = await here.start().ready();
-  if (rust) await here.agents.holdTurn(local.id);
+  await here.agents.holdTurn(local.id);
   await peer.ready();
   const menu = async () => {
     const answer = await request(resident, "GET", "kuvo/box/at-work");
@@ -5122,37 +4908,30 @@ test("the Helper menu uses authenticated peer facts, and omits unknown and away 
   peer.activity([]);
   await until(async () => (await menu()).waiting.bots === 0, "the remote ask to clear");
   const announced = await peer.receiveComputer(facts => facts.working === 1 && facts.waiting === 0);
-  if (rust) {
-    assert.equal(announced.atWork[0].id, local.id);
-    assert.equal(announced.atWork[0].title, "Local work");
-    assert.equal(announced.atWork[0].agent, "Grok");
-    assert.ok(Number.isFinite(announced.atWork[0].since));
-  } else {
-    assert.deepEqual(announced.atWork, [{ id: local.id, title: "Local work" }]);
-  }
+  assert.equal(announced.atWork[0].id, local.id);
+  assert.equal(announced.atWork[0].title, "Local work");
+  assert.equal(announced.atWork[0].agent, "Grok");
+  assert.ok(Number.isFinite(announced.atWork[0].since));
   assert.deepEqual(announced.asking, []);
-  if (rust) peer.leave();
-  else write(path.join(here.home, "run/peer-reach.json"), JSON.stringify({ [member.key]: Date.now() }));
+  peer.leave();
   const away = await until(async () => (await read()).find(row => row.key === member.key && row.reach === "away"), "the peer should be found away");
   assert.equal(away.working, undefined);
   assert.equal(away.waiting, undefined);
   assert.deepEqual(away.sessions, []);
   assert.deepEqual(away.asking, []);
-  if (rust) {
-    const {computers, row} = await until(async () => {
-      const computers = (await request(resident, "GET", "kuvo/computers")).json;
-      const row = computers.computers.find(row => row.key === member.key);
-      return row?.reach === "away" && {computers, row};
-    }, "the Computers list must hear the relay departure");
-    assert.ok(Number.isFinite(row.lastSeen));
-    assert.equal(row.atWork[0].id, "ses_one");
-    assert.equal(row.atWork[0].waiting, true);
-    assert.ok(computers.setupUpdate.away.some(row => row.key === member.key));
-  }
+  const {computers, row} = await until(async () => {
+    const computers = (await request(resident, "GET", "kuvo/computers")).json;
+    const row = computers.computers.find(row => row.key === member.key);
+    return row?.reach === "away" && {computers, row};
+  }, "the Computers list must hear the relay departure");
+  assert.ok(Number.isFinite(row.lastSeen));
+  assert.equal(row.atWork[0].id, "ses_one");
+  assert.equal(row.atWork[0].waiting, true);
+  assert.ok(computers.setupUpdate.away.some(row => row.key === member.key));
   write(path.join(here.home, "run/reach-again.json"), JSON.stringify({ [member.key]: Date.now() }));
   const connecting = await until(async () => (await read()).find(row => row.key === member.key && row.reach === "connecting"), "the active Connect request should be visible");
   assert.equal(connecting.working, undefined);
-  if (rust) peer = await releaseMailPeer(t, relay, main, 2);
+  peer = await releaseMailPeer(t, relay, main, 2);
   peer.announce({ working: 1, atWork: [{ id: "ses_back" }], waiting: 0, asking: [] });
   const back = await until(async () => (await read()).find(row => row.key === member.key && row.working === 1 && row.reach === "connected"), "the returning peer should be heard");
   assert.deepEqual(back.sessions, [{ id: "ses_back" }]);
@@ -5161,8 +4940,7 @@ test("the Helper menu uses authenticated peer facts, and omits unknown and away 
 });
 
 test("the Helper menu projects account rings and follows readings and sign-out", { timeout: 60000 }, async t => {
-  const binary = boxBinary();
-  if (!binary.typescript && process.env.KUVO_CONFORMANCE_AGENT_FIXTURE !== "1") {
+  if (process.env.KUVO_CONFORMANCE_AGENT_FIXTURE !== "1") {
     return t.skip("Use the agent-runtime-fixture build for the plan-limit source stand-in.");
   }
   const { computer, relay } = await bench(t);
@@ -5172,35 +4950,9 @@ test("the Helper menu projects account rings and follows readings and sign-out",
   const other = { service: "codex", title: "Codex · Work", boxes: [{ key: main.key }], rings: { short: { used: 1.4, level: "over" }, long: { used: "bad", level: "calm" } } };
   let rows = [claude, other, { service: "ended", title: "Ended", ended: true }, { service: "invalid" },
     { service: "gemini", title: "Gemini", boxes: [], rings: { short: { used: -0.2, level: "calm" } } }];
-  const streams = new Set();
-  if (binary.typescript) {
-    const service = createServer((req, res) => {
-      if (req.url === "/api/kuvo/limits") {
-        res.writeHead(200, { "content-type": "application/json" });
-        return res.end(encode({ rows }));
-      }
-      if (req.url === "/api/kuvo/usage-events") {
-        res.writeHead(200, { "content-type": "text/event-stream" });
-        res.write('data: {"type":"server.connected"}\n\n');
-        streams.add(res);
-        res.once("close", () => streams.delete(res));
-        return;
-      }
-      res.writeHead(404).end();
-    });
-    service.listen(0, "127.0.0.1");
-    await once(service, "listening");
-    t.after(() => { service.close(); service.closeAllConnections(); });
-    // The TypeScript resident leaves a running services owner in place.
-    const serviceOwner = launch(process.execPath, ["-e", "setTimeout(() => {}, 120_000)", "box-services"], here.env, here.home);
-    t.after(() => serviceOwner.stop());
-    write(path.join(here.home, "run/box-services.json"), encode({ formatVersion: 1, pid: serviceOwner.child.pid, port: service.address().port, password: "a".repeat(48) }));
-  }
   const publish = next => {
     rows = next;
-    if (binary.typescript) {
-      for (const stream of streams) stream.write('data: {"type":"kuvo.limits.updated","data":{}}\n\n');
-    } else write(path.join(here.home, "run/plan-limit-rows-fixture.json"), encode(rows));
+    write(path.join(here.home, "run/plan-limit-rows-fixture.json"), encode(rows));
   };
   publish(rows);
   const resident = await here.start().ready();
@@ -5222,7 +4974,6 @@ test("the Helper menu projects account rings and follows readings and sign-out",
   try {
     const frames = events.frames();
     assert.deepEqual((await frames.next()).value.rings, expected);
-    if (binary.typescript) await until(() => streams.size > 0, "the resident to follow its services limits events");
     const reading = { ...claude, rings: { short: { used: 0.62, level: "calm" }, long: { used: 0.34, level: "calm" } } };
     publish([reading]);
     let changed;
@@ -5259,13 +5010,11 @@ test("the Helper menu applies only to an own-home Mac", async t => {
 
 test("the Helper menu includes a known session's background work in the list", { timeout: 45000 }, async t => {
   // (On the Rust box the conversation is a coding agent's, on the scripted Grok.)
-  const rust = !boxBinary().typescript;
-  const { computer } = await bench(t, { agents: rust });
+  const { computer } = await bench(t, { agents: true });
   const here = await computer("Helper retained background");
   const bot = "bot_background", folder = path.join(here.home, "bots", bot);
   const session = sessionOf({ id: "ses_background", title: "Background task", directory: folder });
-  if (rust) here.agents.seed(session.id, { title: session.title, directory: folder });
-  else here.engine.sessions.push(session);
+  here.agents.seed(session.id, { title: session.title, directory: folder });
   write(path.join(folder, "bot.json"), encode({ kuvo: 1, id: bot, name: "Background bot" }));
   write(path.join(folder, "session"), session.id);
   const file = path.join(here.home, "run/work/background.json");
@@ -5290,7 +5039,6 @@ test("the Helper menu includes a known session's background work in the list", {
     await menuBackground(file, {});
     // The engine's next session event observes the new background inventory too (the Rust box
     // follows the inventory itself).
-    if (!rust) here.engine.emit({ type: "session.updated", data: { sessionID: session.id, info: session } });
     let changed;
     do { changed = await frames.next(); assert.equal(changed.done, false); } while (changed.value.busy);
     assert.equal(changed.value.working, 0);

@@ -316,6 +316,19 @@ pub async fn run(
     }
 }
 
+/// How far a test has moved the shared login read's clock on: with the login read turned on for a
+/// test (`KUVO_TEST_LOGIN_ENV=on`), `KUVO_TEST_LOGIN_ENV_CLOCK` names a file of milliseconds (none,
+/// or unreadable: not at all), so its one-minute refresh is tested without waiting a minute.
+fn moved_on() -> Duration {
+    if std::env::var_os("KUVO_TEST_LOGIN_ENV").as_deref() != Some(std::ffi::OsStr::new("on")) {
+        return Duration::ZERO;
+    }
+    std::env::var_os("KUVO_TEST_LOGIN_ENV_CLOCK")
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .and_then(|text| text.trim().parse().ok())
+        .map_or(Duration::ZERO, Duration::from_millis)
+}
+
 /// Share a login read across requested Git commands. The initial read is waited for;
 /// subsequent refreshes have one second to answer, falling back to the last good read.
 async fn login_environment(
@@ -326,6 +339,8 @@ async fn login_environment(
 
     struct Read {
         at: Instant,
+        /// How far a test had moved the clock on when it was made (`moved_on`).
+        moved: Duration,
         environment: Option<Environment>,
     }
     struct Cache {
@@ -341,12 +356,14 @@ async fn login_environment(
         && cache
             .last
             .as_ref()
-            .is_none_or(|read| read.at.elapsed() > Duration::from_secs(60))
+            .is_none_or(|read| {
+                read.at.elapsed() + moved_on().saturating_sub(read.moved) > Duration::from_secs(60)
+            })
     {
         let (done, reading) = watch::channel(false);
         cache.reading = Some(reading);
         let original = original.clone();
-        let at = Instant::now();
+        let (at, moved) = (Instant::now(), moved_on());
         tokio::spawn(async move {
             let environment = tokio::task::spawn_blocking(move || {
                 let account = kuvo_os::platform::Account::current().ok()?;
@@ -365,7 +382,7 @@ async fn login_environment(
             let mut cache = CACHE.lock().await;
             let environment =
                 environment.or_else(|| cache.last.take().and_then(|read| read.environment));
-            cache.last = Some(Read { at, environment });
+            cache.last = Some(Read { at, moved, environment });
             cache.reading = None;
             let _ = done.send(true);
         });

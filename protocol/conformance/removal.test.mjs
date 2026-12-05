@@ -67,11 +67,6 @@ test("an offline wipe stays pending across a restart until a lost disk is record
   write(work, "Lab remains offline");
   const operation = Buffer.alloc(16, 77).toString("base64url");
   const route = `kuvo/computers/${key}/unlink-and-wipe`;
-  if (boxBinary().typescript) {
-    await until(async () => (await copy("GET", "kuvo/computers")).json.computers
-      .some(peer => peer.key === state().setup.primary && peer.features?.includes("computers.removal")),
-    "Workshop did not learn the main's removal capability.", 20000);
-  }
   const queued = await copy("POST", route, { operation }, fromApp);
   assert.equal(queued.status, 200, queued.text);
   assert.deepEqual(queued.json.removal, { operation, state: "wipe-pending", accessRemoved: true });
@@ -365,11 +360,6 @@ test("a live Unix member uninstalls after its main revokes the local desktop", {
   const desktop = generateKeyPairSync("x25519");
   const key = desktop.publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64url");
   const privateKey = desktop.privateKey.export({ format: "der", type: "pkcs8" }).subarray(-32).toString("base64url");
-  if (boxBinary().typescript) {
-    await until(async () => (await member("GET", "kuvo/computers")).json.computers.some(peer =>
-      peer.key === setup.you.key && peer.features?.includes("devices.remove.forward")),
-    "Lab did not learn the main computer's device revocation capability.", 20000);
-  }
   const paired = await member("POST", "kuvo/devices/pair", { key, name: "Local desktop", kind: "desktop" }, { "x-kuvo-from": "app" });
   assert.equal(paired.status, 200, paired.text);
   const identity = path.join(lab.home, "desktop", "identity");
@@ -439,7 +429,7 @@ test("uninstalling a stopped machine clears its desktop identity and sign-ins bu
 });
 
 test("uninstall reports the desktop identity failure first and can be retried", {
-  skip: process.getuid?.() === 0 || process.platform === "win32" && boxBinary().typescript,
+  skip: process.getuid?.() === 0,
 }, async t => {
   const { computer } = await bench(t);
   const local = await computer("Studio");
@@ -561,28 +551,26 @@ test("the only computer commits a wipe and erases only its old installation", {
   assert.equal(fs.existsSync(home), false);
   assert.equal(fs.readFileSync(outside, "utf8"), "outside the installation");
 
-  if (!binary.typescript) {
-    const { computer, leases, relay: newRelay } = await bench(t);
-    const main = await computer("New setup");
-    const ask = main.connect(await main.start().ready());
-    const nextSetup = (await ask("GET", "kuvo/setup")).json.setup;
-    const invite = await ask("POST", "kuvo/computers/add/code", {}, fromMac);
-    assert.equal(invite.status, 201, invite.text);
-    await until(() => leases.leaseFor(nextSetup), "The replacement setup did not claim a relay lease.");
-    fs.mkdirSync(home);
-    const installer = boxCommand(binary, home, env, newRelay, ["install", "--join"]);
-    children.push(installer);
-    installer.child.stdin.end(invite.json.code + "\n");
-    assert.equal((await installer.exited).code, 0, installer.log());
-    assert.equal(fs.existsSync(marker), false, "successful reinstall consumes the former setup's offer");
-    const next = startBox({ binary, home, env, relay: newRelay });
-    children.push(next);
-    const adopted = await request(await next.ready(), "GET", "kuvo/setup");
-    assert.equal(adopted.json.setup, nextSetup);
-    assert.equal(adopted.json.you.role, "member");
-    assert.notEqual(adopted.json.you.key, key);
-    assert.equal(fs.existsSync(local), false);
-  }
+  const { computer, leases, relay: newRelay } = await bench(t);
+  const main = await computer("New setup");
+  const ask = main.connect(await main.start().ready());
+  const nextSetup = (await ask("GET", "kuvo/setup")).json.setup;
+  const invite = await ask("POST", "kuvo/computers/add/code", {}, fromMac);
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(nextSetup), "The replacement setup did not claim a relay lease.");
+  fs.mkdirSync(home);
+  const installer = boxCommand(binary, home, env, newRelay, ["install", "--join"]);
+  children.push(installer);
+  installer.child.stdin.end(invite.json.code + "\n");
+  assert.equal((await installer.exited).code, 0, installer.log());
+  assert.equal(fs.existsSync(marker), false, "successful reinstall consumes the former setup's offer");
+  const next = startBox({ binary, home, env, relay: newRelay });
+  children.push(next);
+  const adopted = await request(await next.ready(), "GET", "kuvo/setup");
+  assert.equal(adopted.json.setup, nextSetup);
+  assert.equal(adopted.json.you.role, "member");
+  assert.notEqual(adopted.json.you.key, key);
+  assert.equal(fs.existsSync(local), false);
 });
 
 test("the last app-owned Mac stops its keeper and clears its identity before erasing its directory", {
@@ -679,11 +667,10 @@ async function appOwnedWipe(t, member, { resumeWithoutHelper = false, diskDiscon
   });
   await new Promise(resolve => helper.listen(0, "127.0.0.1", resolve));
   const keeperFile = path.join(home, "run", "keeper.json");
-  const ownedResident = path.join(root, "fixture-resident-pid");
   const keeperScript = path.join(root, "keeper.mjs");
   write(keeperScript, `import fs from "node:fs";
 import http from "node:http";
-const [record, marker, work, steps, ownedResident, disk, unplugged] = process.argv.slice(3);
+const [record, marker, work, steps, disk, unplugged] = process.argv.slice(3);
 const keeper = http.createServer((req, res) => {
   if (req.method !== "POST" || req.url !== "/stop" || req.headers.authorization !== "Bearer fixture-keeper") {
     return res.writeHead(403).end();
@@ -697,16 +684,12 @@ const keeper = http.createServer((req, res) => {
   }
   if (disk) fs.renameSync(disk, unplugged);
   fs.appendFileSync(steps, "keeper\\n");
-  if (fs.existsSync(ownedResident)) {
-    const pid = Number(fs.readFileSync(ownedResident, "utf8"));
-    try { process.kill(pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; }
-  }
   res.writeHead(204, { Connection: "close" }).end(() => keeper.close());
 });
 keeper.listen(0, "127.0.0.1", () => fs.writeFileSync(record,
   JSON.stringify({ pid: process.pid, url: "http://127.0.0.1:" + keeper.address().port, password: "fixture-keeper" }), { mode: 0o600 }));
 `);
-  const keeper = launch(process.execPath, [keeperScript, "--box", keeperFile, marker, work, steps, ownedResident,
+  const keeper = launch(process.execPath, [keeperScript, "--box", keeperFile, marker, work, steps,
     ...(diskDisconnects ? [disk, unplugged] : [])], env, root);
   const tools = path.join(env.HOME, "tools");
   // Use a fixture tool on this test account. It cannot reach the account Keychain.
@@ -727,10 +710,7 @@ printf 'keychain %s\\n' "$5" >> '${steps}'
     ...env, KUVO_BOX: "mac", KUVO_KEYS_ON_HOST: "1", KUVO_ENGINE_CONFIG: path.join(app, "engine-config"),
     KUVO_TEST_UNINSTALL_TOOLS: tools, OPENCODE_PASSWORD: "fixture-serve",
   };
-  const resident = binary.typescript
-    ? boxCommand(binary, home, residentEnv, relay, ["serve"])
-    : startBox({ binary, home, relay, env: residentEnv });
-  if (binary.typescript) write(ownedResident, String(resident.child.pid), { mode: 0o600 });
+  const resident = startBox({ binary, home, relay, env: residentEnv });
   t.after(async () => {
     await Promise.all([resident.stop(), keeper.stop()]);
     helper.closeAllConnections();
@@ -738,10 +718,7 @@ printf 'keychain %s\\n' "$5" >> '${steps}'
     fs.rmSync(root, { recursive: true, force: true });
   });
   await until(() => fs.existsSync(keeperFile), "The test app's keeper did not start.");
-  const toolHttp = path.join(home, "run", "tool-http.json");
-  const record = binary.typescript
-    ? await until(() => fs.existsSync(toolHttp) && readJSON(toolHttp), resident.log, 10000)
-    : await resident.ready();
+  const record = await resident.ready();
   const role = member ? "member" : "primary";
   const before = await until(async () => {
     const reply = await request(record, "GET", "kuvo/setup");
@@ -891,7 +868,7 @@ test("the installer waits for an authorized wipe before offering reinstall", {
 });
 
 test("a Rust wipe resumes against its detached directory and leaves a replacement alone", {
-  skip: (process.platform === "win32" || boxBinary().typescript) && "The Rust stopped-machine recovery command.",
+  skip: process.platform === "win32" && "The Rust stopped-machine recovery command.",
 }, async t => {
   const root = fs.realpathSync(scratch());
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

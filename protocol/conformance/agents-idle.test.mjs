@@ -8,7 +8,6 @@ import { heldClaude, holderRecords, scriptedClaude, result, streams, toolResult,
 import { scriptedCodex, provider as codexProvider } from "./codex.mjs";
 import { scriptedAcp, providers } from "./acp.mjs";
 
-const skip = boxBinary().typescript && "The frozen reference has no short idle setting on its binary boundary.";
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const shortIdle = fixture => { fixture.env.KUVO_TEST_AGENT_IDLE_MS = "2500"; };
 const quiet = [result(["$UUID"])];
@@ -29,7 +28,7 @@ async function withClaude(check) {
   }
 }
 
-test("a quiet Claude conversation releases its process, and its next message resumes its history", { skip, timeout: 60000 }, async () => {
+test("a quiet Claude conversation releases its process, and its next message resumes its history", { timeout: 60000 }, async () => {
   await withClaude(async claude => {
     claude.script("first message", [...streams("$UUID", [{ type: "text", text: "First answer." }]), ...quiet]);
     await claude.prompt(session, "first message");
@@ -56,7 +55,7 @@ test("a quiet Claude conversation releases its process, and its next message res
 });
 
 for (const child of [false, true]) {
-  test(`a quiet Claude conversation keeps its ${child ? "unfinished subagent" : "running shell"} until it ends`, { skip, timeout: 60000 }, async () => {
+  test(`a quiet Claude conversation keeps its ${child ? "unfinished subagent" : "running shell"} until it ends`, { timeout: 60000 }, async () => {
     await withClaude(async claude => {
       const call = "tool_background", task = "task_background", kind = child ? "local_agent" : "local_bash";
       const system = { type: "system", session_id: "$SESSION", task_id: task, tool_use_id: call };
@@ -101,7 +100,7 @@ for (const child of [false, true]) {
 }
 
 for (const acp of [false, true]) {
-  test(`${acp ? "Grok" : "Codex"} shares a process until its last conversation releases it, including a switch within the grace`, { skip, timeout: 60000 }, async () => {
+  test(`${acp ? "Grok" : "Codex"} shares a process until its last conversation releases it, including a switch within the grace`, { timeout: 60000 }, async () => {
     const fixture = acp ? await scriptedAcp({ names: ["grok"], agy: false }) : await scriptedCodex();
     try {
       shortIdle(fixture);
@@ -143,7 +142,7 @@ for (const acp of [false, true]) {
   });
 }
 
-test("a quiet Codex conversation is unloaded by Codex, which lets go of its files and its tool processes", { skip, timeout: 60000 }, async () => {
+test("a quiet Codex conversation is unloaded by Codex, which lets go of its files and its tool processes", { timeout: 60000 }, async () => {
   const codex = await scriptedCodex();
   try {
     shortIdle(codex);
@@ -165,7 +164,7 @@ test("a quiet Codex conversation is unloaded by Codex, which lets go of its file
   }
 });
 
-test("a message that arrives while Codex is still closing the quiet thread continues the same conversation", { skip, timeout: 60000 }, async () => {
+test("a message that arrives while Codex is still closing the quiet thread continues the same conversation", { timeout: 60000 }, async () => {
   const codex = await scriptedCodex();
   try {
     shortIdle(codex);
@@ -189,7 +188,7 @@ test("a message that arrives while Codex is still closing the quiet thread conti
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 test("OpenCode's shared server releases only after the last conversation, and is reused in the grace", {
-  skip: skip || (!pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode."),
+  skip: !pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode.",
   timeout: 120000,
 }, async () => {
   const { default: fs } = await import("node:fs");
@@ -204,7 +203,7 @@ test("OpenCode's shared server releases only after the last conversation, and is
     fs.mkdirSync(work, { recursive: true });
     write(path.join(home, "folder-version.json"), '{"version":23}\n');
     write(path.join(home, "box", "opencode.json"), "{}\n");
-    write(openCodeConfig(root, home), JSON.stringify(standInSettings(model.url)));
+    write(openCodeConfig(root), JSON.stringify(standInSettings(model.url)));
     installOpenCode(root, home, pinned);
     const env = { ...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1", KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_AGENT_IDLE_MS: "1500" };
     box = startBox({ binary: boxBinary(), home, env, relay });
@@ -327,7 +326,7 @@ test("OpenCode's shared server releases only after the last conversation, and is
   }
 });
 
-test("Codex keeps a sign-in alive until its catalog is ready", { skip, timeout: 60000 }, async () => {
+test("Codex keeps a sign-in alive until its catalog is ready", { timeout: 60000 }, async () => {
   const { request } = await import("./adapter.mjs");
   const { headers } = await import("./claude.mjs");
   const codex = await scriptedCodex({ signedIn: false });
@@ -354,7 +353,7 @@ test("Codex keeps a sign-in alive until its catalog is ready", { skip, timeout: 
   }
 });
 
-test("a fresh Codex model list starts and releases its own server", { skip, timeout: 60000 }, async () => {
+test("a fresh Codex model list starts and releases its own server", { timeout: 60000 }, async () => {
   const { request } = await import("./adapter.mjs");
   const { headers } = await import("./claude.mjs");
   const codex = await scriptedCodex();
@@ -373,7 +372,7 @@ test("a fresh Codex model list starts and releases its own server", { skip, time
   }
 });
 
-test("a quiet Cursor conversation releases and resumes its own worker", { skip, timeout: 60000 }, async () => {
+test("a quiet Cursor conversation releases and resumes its own worker", { timeout: 60000 }, async () => {
   const { scriptedCursor, CURSOR_PROVIDER } = await import("./cursor.mjs");
   const cursor = await scriptedCursor();
   try {

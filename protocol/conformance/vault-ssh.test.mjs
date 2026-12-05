@@ -15,10 +15,9 @@ import { scriptedCodex } from "./codex.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const vault = "kuvo/vault";
-const rust = !boxBinary().typescript;
 const unix = process.platform !== "win32";
 
-test("pasting a private key preserves its lines and generation returns only a public key", { skip: !rust, timeout: 30000 }, async t => {
+test("pasting a private key preserves its lines and generation returns only a public key", { timeout: 30000 }, async t => {
   const { computer } = await bench(t);
   const box = await computer("Vault SSH");
   const proc = box.start();
@@ -62,7 +61,7 @@ test("pasting a private key preserves its lines and generation returns only a pu
   assert.ok(!imported.text.includes("PRIVATE KEY"));
 });
 
-test("checking pasted SSH keys needs a client and never makes or changes a vault", { skip: !rust, timeout: 30000 }, async t => {
+test("checking pasted SSH keys needs a client and never makes or changes a vault", { timeout: 30000 }, async t => {
   const { computer } = await bench(t);
   const box = await computer("Vault SSH checks");
   const proc = box.start();
@@ -116,7 +115,7 @@ test("checking pasted SSH keys needs a client and never makes or changes a vault
   }
 });
 
-test("a bot's real holder signs with a vault key through its inherited private socket", { skip: !rust || !unix, timeout: 30000 }, async t => {
+test("a bot's real holder signs with a vault key through its inherited private socket", { skip: !unix, timeout: 30000 }, async t => {
   const { computer } = await bench(t);
   const box = await computer("Vault SSH");
   const folder = path.join(box.home, "run", "agents", "hold");
@@ -260,7 +259,7 @@ for await (const line of createInterface({input:process.stdin})) {
 
 // Codex's app-server is shared. Its native thread configuration gets the
 // exact conversation socket, distinct from the holder's shared fallback.
-test("Codex's native thread config names its own SSH socket", { skip: !rust || !unix, timeout: 60000 }, async () => {
+test("Codex's native thread config names its own SSH socket", { skip: !unix, timeout: 60000 }, async () => {
   const codex = await scriptedCodex({});
   const session = "ses_vault_codex";
   try {

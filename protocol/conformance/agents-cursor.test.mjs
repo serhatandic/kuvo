@@ -1,4 +1,4 @@
-// Cursor conformance suite against both the TypeScript reference and Rust boxes.
+// Cursor conformance suite.
 // Covers: lazy startup (no download/start), catalog without start, sign-in (browser & API key)
 // and sign-out (including usage withdrawal), new conversation, streaming turn & tools, Stop,
 // model switch with effort parameter, steer & next-step, asks target, and usage counted once.
@@ -44,10 +44,8 @@ function storedZip(entryName, data) {
   return Buffer.concat([local, data, cd, eocd]);
 }
 
-const typescript = boxBinary().typescript;
-const skip = typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 
-test("Cursor discovers Auto and runs a saved default session on it", { skip: typescript, timeout: 60000 }, async (t) => {
+test("Cursor discovers Auto and runs a saved default session on it", { timeout: 60000 }, async (t) => {
   const cur = await scriptedCursor();
   t.after(() => cur.close());
   const id = "ses_cursor_old_default";
@@ -67,7 +65,7 @@ test("Cursor discovers Auto and runs a saved default session on it", { skip: typ
   assert.deepEqual(models.map(m => m.id), ["auto", "composer-2.5"]);
 });
 
-test("Cursor refuses a withdrawn model before calling the SDK and refreshes its list", { skip: typescript, timeout: 60000 }, async (t) => {
+test("Cursor refuses a withdrawn model before calling the SDK and refreshes its list", { timeout: 60000 }, async (t) => {
   const cur = await scriptedCursor();
   t.after(() => cur.close());
   const id = "ses_cursor_withdrawn";
@@ -90,7 +88,7 @@ test("Cursor refuses a withdrawn model before calling the SDK and refreshes its 
   assert.deepEqual(offered.json.models.filter(m => m.providerID === CURSOR_PROVIDER).map(m => m.id), ["grok-4.7", "composer-2.5"]);
 });
 
-test("Cursor retries a failed catalog read without offering a guessed default", { skip: typescript, timeout: 60000 }, async (t) => {
+test("Cursor retries a failed catalog read without offering a guessed default", { timeout: 60000 }, async (t) => {
   const cur = await scriptedCursor();
   t.after(() => cur.close());
   cur.go("models-unavailable");
@@ -113,7 +111,7 @@ test("Cursor retries a failed catalog read without offering a guessed default", 
   assert.ok((await passive()).json.models.some(m => m.providerID === CURSOR_PROVIDER && m.id === "composer-2"));
 });
 
-describe("Cursor (not set up)", { skip }, () => {
+describe("Cursor (not set up)", () => {
   test("opening the app with Cursor not set up starts nothing and downloads nothing", { timeout: 60000 }, async (t) => {
     const cur = await scriptedCursor({ signedIn: false, installSdk: false });
     t.after(() => cur.close());
@@ -139,7 +137,6 @@ describe("Cursor (not set up)", { skip }, () => {
 
   test("pinned Bun downloads only on first Cursor setup, verifies SHA-256, stages side by side, and runs real Bun", {
     timeout: 90000,
-    skip: typescript && "Pinned Bun runtime download is Rust-only.",
   }, async (t) => {
     const probeDir = scratch();
     t.after(() => fs.rmSync(probeDir, { recursive: true, force: true }));
@@ -212,7 +209,7 @@ describe("Cursor (not set up)", { skip }, () => {
   });
 });
 
-describe("Cursor (sign-in, sign-out and lazy catalog)", { skip }, () => {
+describe("Cursor (sign-in, sign-out and lazy catalog)", () => {
   test("browser OAuth sign-in, cancel, API key sign-in, lazy catalog without start, and sign-out", { timeout: 90000 }, async (t) => {
     const cur = await scriptedCursor({ signedIn: false });
     t.after(() => cur.close());
@@ -256,9 +253,7 @@ describe("Cursor (sign-in, sign-out and lazy catalog)", { skip }, () => {
     assert.equal(offered.status, 200, offered.text);
     const cursorModels = offered.json.models.filter((m) => m.providerID === CURSOR_PROVIDER);
     assert.ok(cursorModels.some((m) => m.id === "composer-2"), JSON.stringify(cursorModels));
-    if (!typescript) {
-      assert.equal(cur.heard().length, heardBeforeList, "Listing accounts and models started Cursor");
-    }
+    assert.equal(cur.heard().length, heardBeforeList, "Listing accounts and models started Cursor");
 
     // Sign out removes auth.json and clears connections.
     const out = await request(cur.listener, "POST", `kuvo/agents/api/integration/${CURSOR_PROVIDER}/disconnect`, {}, headers);
@@ -279,7 +274,6 @@ describe("Cursor (sign-in, sign-out and lazy catalog)", { skip }, () => {
 
   test("Accounts disconnect withdraws Cursor's live usage limits rows", {
     timeout: 60000,
-    skip: typescript && "Standalone Cursor limits reader is Rust-only in this fixture.",
   }, async (t) => {
     const now = Date.now();
     const payload = Buffer.from(JSON.stringify({ sub: "workos|user_cursor_disconnect", exp: Math.floor(now / 1000) + 3600 })).toString("base64url");
@@ -329,12 +323,11 @@ describe("Cursor (sign-in, sign-out and lazy catalog)", { skip }, () => {
   });
 });
 
-describe("Cursor (conversations, turns, Stop, model switch, asks and usage)", { skip }, () => {
+describe("Cursor (conversations, turns, Stop, model switch, asks and usage)", () => {
   let cur;
   const pool = { plain: [], ask: [] };
 
   before(async () => {
-    if (skip) return;
     cur = await scriptedCursor({ signedIn: true });
     for (const [kind, permissions] of [["plain"], ["ask", askFirst]]) {
       for (let i = 1; i <= 8; i++) {
@@ -472,9 +465,7 @@ describe("Cursor (conversations, turns, Stop, model switch, asks and usage)", { 
       steps: [
         { type: "text-delta", text: "Starting long command." },
         { type: "tool-call-started", callId: "s1", toolCall: { type: "shell", args: { command: "sleep 60" } } },
-        typescript
-          ? { type: "shell-output-delta", event: { case: "stdout", value: { data: "partial\n" } } }
-          : { type: "shell-tool-call-delta", callId: "s1", modelCallId: "m1", stream: "stdout", content: "partial\n" },
+        { type: "shell-tool-call-delta", callId: "s1", modelCallId: "m1", stream: "stdout", content: "partial\n" },
         "hang",
       ],
     });
@@ -492,7 +483,7 @@ describe("Cursor (conversations, turns, Stop, model switch, asks and usage)", { 
     assertMatch(toolCalls(rows)[0], { state: { status: "error", error: { type: "aborted", message: "Stopped." } } });
   });
 
-  test("your instructions for every session go with a new conversation's first message", { timeout: 60000, skip: typescript && "The Rust box keeps them." }, async () => {
+  test("your instructions for every session go with a new conversation's first message", { timeout: 60000 }, async () => {
     const id = nextSession();
     const remove = yourInstructions(cur.home, "Answer in Turkish, always.");
     try {
@@ -582,7 +573,6 @@ describe("Cursor (conversations, turns, Stop, model switch, asks and usage)", { 
 
   test("usage is counted once in Insights for a Cursor turn", {
     timeout: 60000,
-    skip: typescript && "Insights index comparison is verified in Rust.",
   }, async () => {
     const id = nextSession();
     const beforeSum = await request(cur.listener, "GET", "kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC&refresh=1", undefined, headers);
@@ -623,7 +613,7 @@ describe("Cursor (conversations, turns, Stop, model switch, asks and usage)", { 
 
 // A real keeper, two releases, and a single held SDK worker. The external SDK is scripted:
 // the runner opens an absolute gate path outside the SDK's control directory after switching.
-test("a Cursor turn held on an absolute gate finishes once across a resident replacement", { timeout: 90000, skip: typescript && "Rust-to-Rust recovery only." }, async () => {
+test("a Cursor turn held on an absolute gate finishes once across a resident replacement", { timeout: 90000 }, async () => {
   const binary = boxBinary();
   const root = scratch();
   const home = path.join(root, "box");
@@ -639,8 +629,8 @@ test("a Cursor turn held on an absolute gate finishes once across a resident rep
     const route = `kuvo/agents/api/session/${session}`;
     const env = { ...base, KUVO_CURSOR_BUN: resolveCursorBun(path.join(root, "bin")), KUVO_TEST_PATH_ONLY: "1", KUVO_SANDBOX: "off", KUVO_TEST_PRICE_FEEDS: "off" };
     writeStandInCursorSdk(home, sdk);
-    // beta.55 still used the same unversioned 1.0.35 runtime layout as
-    // the reference. Seed both layouts so neither release fetches packages.
+    // beta.55 still used the unversioned 1.0.35 runtime layout the TypeScript box had. Seed both
+    // layouts so neither release fetches packages.
     writeStandInCursorSdk(home, sdk, { typescript: true });
     seedCursorAuth(home);
     seedCursorSession(home, session);
@@ -697,7 +687,7 @@ test("a Cursor turn held on an absolute gate finishes once across a resident rep
 // Unix directory modes keep the native record readable but prevent publishing its replacement.
 test("Cursor does not send a prompt when its native conversation ID cannot be saved", {
   timeout: 60000,
-  skip: typescript || process.platform === "win32" || process.getuid?.() === 0
+  skip: process.platform === "win32" || process.getuid?.() === 0
     ? "The Rust adapter's Unix read-only-folder fault requires an unprivileged process." : false,
 }, async (t) => {
   const cur = await scriptedCursor();

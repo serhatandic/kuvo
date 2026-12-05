@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import {test} from "node:test";
-import {boxBinary, readJSON, request, until, write} from "./adapter.mjs";
+import { readJSON, request, until, write } from "./adapter.mjs";
 import {bench} from "./bench.mjs";
 
 const headers = {"x-kuvo-from":"app"};
-const opts = {skip: boxBinary().typescript, timeout:45000};
+const opts = {timeout:45000};
 async function bot(t, name, fields={}) {
   const {computer}=await bench(t,{agents:true});
   const here=await computer(name), id="bot_durable", session="ses_botDurable";

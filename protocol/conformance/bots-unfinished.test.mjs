@@ -8,14 +8,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, readJSON, request, until, write } from "./adapter.mjs";
+import { readJSON, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { provider, scriptedCodex } from "./codex.mjs";
 
 const headers = { "x-kuvo-from": "app" };
-const skip = boxBinary().typescript
-  ? "The reference (frozen) reads no bot without its description: it lists none and its Delete says it isn't there (#5227)."
-  : false;
 
 /** A conversation of the coding agents' in `directory`, titled `title`, as a bot's is kept. */
 function conversation(home, id, directory, title, bot) {
@@ -52,7 +49,7 @@ async function withBox(prepare, check) {
   }
 }
 
-test("a bot folder its making left without a description is listed as unfinished, and Delete takes it whole", { skip, timeout: 60000 }, () => {
+test("a bot folder its making left without a description is listed as unfinished, and Delete takes it whole", { timeout: 60000 }, () => {
   const [id, session] = ["bot_1gsvs4vlas", "ses_15a1becbc001YqNDhk8yGy5IYu"];
   return withBox((home) => unfinished(home, id, session, "testbot"), async (home, ask) => {
     const listed = await ask("GET", "kuvo/bots");
@@ -80,7 +77,7 @@ test("a bot folder its making left without a description is listed as unfinished
   });
 });
 
-test("a making a stopped box cut short is cleared as the next one starts; a bot made whole keeps everything", { skip, timeout: 60000 }, () => {
+test("a making a stopped box cut short is cleared as the next one starts; a bot made whole keeps everything", { timeout: 60000 }, () => {
   const cut = ["bot_cutshort1", "ses_cutshort1"];
   const whole = ["bot_madewhole1", "ses_madewhole1"];
   return withBox((home) => {
@@ -105,7 +102,7 @@ test("a making a stopped box cut short is cleared as the next one starts; a bot 
   });
 });
 
-test("your other computer lists it as unfinished too, and its Delete there takes it whole here", { timeout: 300000, skip }, async (t) => {
+test("your other computer lists it as unfinished too, and its Delete there takes it whole here", { timeout: 300000 }, async (t) => {
   const { computer, leases } = await bench(t, { agents: true });
   const studio = await computer("Studio");
   const lab = await computer("Lab");

@@ -1,6 +1,5 @@
 //! What waits for a coding agent and when it goes, through the resident's
-//! sessions with a scripted stand-in agent. Each case names the bridge's
-//! `sessions.test.ts` case it ports.
+//! sessions with a scripted stand-in agent.
 
 use kuvo_agents::{
     account_check::{AccountStatus, CheckFailure},
@@ -497,7 +496,7 @@ async fn a_user_instruction_turns_the_work_queue_off_for_this_session() {
     assert_eq!(words[2], words[5]);
 }
 
-// sessions.test.ts: "a message starts at once, and one sent meanwhile waits for it"
+// "a message starts at once, and one sent meanwhile waits for it"
 #[tokio::test]
 async fn a_message_starts_at_once_and_one_sent_meanwhile_waits_for_it() {
     let mut case = Case::new().await;

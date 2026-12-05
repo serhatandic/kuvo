@@ -15,8 +15,7 @@ const launcher = process.env.KUVO_CONFORMANCE_CLAUDE;
 const binary = boxBinary();
 
 test("a real Claude Code turn on Haiku waits on an approval across a Rust release switch", {
-  skip: (!launcher && "Set KUVO_CONFORMANCE_CLAUDE to an isolated, signed-in Claude Code launcher.")
-    || (binary.typescript && "A Rust-to-Rust release switch uses the Rust holder and resident."),
+  skip: !launcher && "Set KUVO_CONFORMANCE_CLAUDE to an isolated, signed-in Claude Code launcher.",
   timeout: 300000,
 }, async () => {
   const root = fs.realpathSync(scratch());

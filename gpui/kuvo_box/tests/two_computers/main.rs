@@ -900,6 +900,20 @@ fn box_cpu_seconds(home: &std::path::Path) -> f64 {
     String::from_utf8(out.stdout).unwrap().trim().split(':').fold(0.0, |total, part| total * 60.0 + part.parse::<f64>().unwrap())
 }
 
+/// Until the box in `home` has settled: two seconds in a row with under a tenth of a second of
+/// processor time in each. Panics if it's still busy after `limit`.
+fn box_settled(home: &std::path::Path, limit: Duration) {
+    let deadline = std::time::Instant::now() + limit;
+    let (mut last, mut quiet) = (box_cpu_seconds(home), 0);
+    while quiet < 2 {
+        std::thread::sleep(Duration::from_secs(1));
+        let now = box_cpu_seconds(home);
+        quiet = if now - last < 0.1 { quiet + 1 } else { 0 };
+        assert!(quiet == 2 || std::time::Instant::now() < deadline, "the box was still busy after {limit:?}: {:.2}s of processor time in its last second", now - last);
+        last = now;
+    }
+}
+
 /// B's conversation made 50,000 outputs. The app on A lists every one of them, a page at a time,
 /// each page asked of B as it's shown (filtered and ordered there), never a copy of them all (too
 /// large for any mail, so A showed none of them); and B stays quiet meanwhile. A search reaches
@@ -946,7 +960,7 @@ fn bs_fifty_thousand_outputs_are_paged_on_a_and_searched_on_both_with_b_named_wh
     assert!(!copy.exists(), "A keeps no copy of B's outputs");
 
     // B, asked nothing, stays quiet.
-    std::thread::sleep(Duration::from_secs(3));
+    box_settled(&two.b.home, Duration::from_secs(60));
     let quiet = box_cpu_seconds(&two.b.home);
     std::thread::sleep(Duration::from_secs(10));
     let quiet = box_cpu_seconds(&two.b.home) - quiet;

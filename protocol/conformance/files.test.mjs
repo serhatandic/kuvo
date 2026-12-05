@@ -1,4 +1,4 @@
-// Files and folders (rust-box.md row 6.3a): a file's info, text and bytes, the same from both boxes.
+// Files and folders (rust-box.md row 6.3a): a file's info, text and bytes.
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -394,7 +394,7 @@ test("a file through the computer's own route command, its mode with its bytes w
   const binary = boxBinary();
   const env = { ...isolatedEnv(path.dirname(box.home)), KUVO_SANDBOX: "off" };
   const routed = async route => {
-    const command = boxCommand(binary, box.home, env, bench_.relay, binary.typescript ? ["box", "route"] : ["route"], {}, "pipe");
+    const command = boxCommand(binary, box.home, env, bench_.relay, ["route"], {}, "pipe");
     let out = "";
     command.child.stdout?.on("data", chunk => { out += chunk; });
     command.child.stdin.end(JSON.stringify({ method: "GET", path: route }));

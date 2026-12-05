@@ -106,22 +106,20 @@ test("an unsupported installer code leaves the new computer’s home untouched",
   privateHome(home);
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   for (const version of [0, 2]) {
-    const args = implementation.typescript ? ["join"] : ["install", "--join"];
+    const args = ["install", "--join"];
     const process = boxCommand(implementation, home, isolatedEnv(root), { url: "ws://127.0.0.1:1" }, args);
     t.after(() => process.stop());
     process.child.stdin.end(`kuvo-add-${version}.e30\n`);
     assert.equal((await process.exited).code, 1);
     assert.match(process.log(), new RegExp(`kuvo-add format version ${version} is unsupported`));
     assert.deepEqual(fs.readdirSync(home), []);
-    if (!implementation.typescript) {
-      const fresh = path.join(root, `fresh-${version}`);
-      const going = launch(implementation.file, args, { ...isolatedEnv(root), KUVO_HOME: fresh }, root);
-      t.after(() => going.stop());
-      going.child.stdin.end(`kuvo-add-${version}.e30\n`);
-      assert.equal((await going.exited).code, 1);
-      assert.match(going.log(), new RegExp(`kuvo-add format version ${version} is unsupported`));
-      assert.equal(fs.existsSync(fresh), false, "a rejected code does not make an installation directory");
-    }
+    const fresh = path.join(root, `fresh-${version}`);
+    const going = launch(implementation.file, args, { ...isolatedEnv(root), KUVO_HOME: fresh }, root);
+    t.after(() => going.stop());
+    going.child.stdin.end(`kuvo-add-${version}.e30\n`);
+    assert.equal((await going.exited).code, 1);
+    assert.match(going.log(), new RegExp(`kuvo-add format version ${version} is unsupported`));
+    assert.equal(fs.existsSync(fresh), false, "a rejected code does not make an installation directory");
   }
 });
 
@@ -138,7 +136,6 @@ test("ordinary installer enrollment keeps a used independent computer’s work",
   const work = path.join(independent.home, "agents", "sessions", "ses_here", "session.json");
   write(work, session, { mode: 0o600 });
   const link = path.join(independent.home, "run", "link.json");
-  const before = readJSON(link);
   const ask = issuer.connect(await issuer.start().ready());
   const original = await ask("GET", "kuvo/setup");
   assert.notEqual(original.json.setup, own.json.setup);
@@ -147,33 +144,14 @@ test("ordinary installer enrollment keeps a used independent computer’s work",
   assert.equal(invite.status, 201, invite.text);
   await until(() => leases.leaseFor(original.json.setup), "Studio did not claim its lease.");
 
-  const ts = boxBinary().typescript;
-  const result = await independent.command(ts ? ["join"] : ["install", "--join"], invite.json.code + "\n");
-  if (!ts) {
-    assert.equal(result.code, 0, result.log);
-    assert.equal(readJSON(link).setup.id, original.json.setup);
-    assert.equal(fs.readFileSync(work, "utf8"), session);
-    assert.ok((await ask("GET", "kuvo/setup")).json.computers.some(row => row.name === "Independent"));
-    return;
-  }
-  assert.equal(result.code, 1, result.log);
-  assert.match(result.log, /setup merge/i);
-  if (process.platform !== "win32") {
-    const from = readJSON(path.join(issuer.home, "run", "link.json"));
-    const token = `guarded-${"56".repeat(24)}`;
-    fs.symlinkSync(token, path.join(path.dirname(independent.home), ".kuvo-code-adding"));
-    const ssh = await independent.command(["setup", token], JSON.stringify({ mac: from.setup.primary, macSign: from.setup.sign, relay: from.relay }));
-    assert.notEqual(ssh.code, 0, ssh.log);
-    assert.match(ssh.log, /already has a Kuvo setup/i);
-  }
-  assert.deepEqual(readJSON(link), before);
+  const result = await independent.command(["install", "--join"], invite.json.code + "\n");
+  assert.equal(result.code, 0, result.log);
+  assert.equal(readJSON(link).setup.id, original.json.setup);
   assert.equal(fs.readFileSync(work, "utf8"), session);
-  assert.deepEqual((await ask("GET", "kuvo/setup")).json.computers, original.json.computers);
+  assert.ok((await ask("GET", "kuvo/setup")).json.computers.some(row => row.name === "Independent"));
 });
 
-test("a Rust applicant leaves an older home for the move", {
-  skip: boxBinary().typescript,
-}, async t => {
+test("a Rust applicant leaves an older home for the move", async t => {
   const root = fs.realpathSync(scratch());
   const home = path.join(root, "box");
   privateHome(home);
@@ -311,7 +289,7 @@ test("a seed keeps existing sign-ins and keys and takes portable credentials jus
   assert.deepEqual(copy, { status: 200, taken: 1, keys: 1 });
   assert.deepEqual(remote.engine.credentials, [own, { ...credentials[2], activate: true }]);
   assert.equal(fs.readFileSync(key, "utf8"), keys.KUVO_KEY_GITHUB_TOKEN);
-  const integration = readJSON(path.join(remote.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json")).mcp.github;
+  const integration = readJSON(path.join(remote.home, "box/kuvo-settings-v1.json")).mcp.github;
   assert.equal(integration.disabled, true);
   assert.equal(integration.url, "https://api.githubcopilot.com/mcp/");
   assert.ok(integration.headers.Authorization.endsWith("/KUVO_KEY_GITHUB_TOKEN}"));
@@ -740,7 +718,7 @@ test("a new main can retire a provisional installer computer from its replicated
 
 // An SSH add puts a Windows PC's programs in its bin and the record of the release they came from
 // beside it (so its first release is named by that record), then enrolls it there.
-test("a computer added over SSH joins with its release record beside its programs", { skip: boxBinary().typescript, timeout: 90000 }, async t => {
+test("a computer added over SSH joins with its release record beside its programs", { timeout: 90000 }, async t => {
   const { computer, leases, relay } = await bench(t);
   const main = await computer("Studio");
   const pc = await computer("Workshop");

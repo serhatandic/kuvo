@@ -6,7 +6,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { boxBinary, request, until } from "./adapter.mjs";
+import { request, until } from "./adapter.mjs";
 import { headers, result, scriptedClaude, stopFixtureHolders, streams, texts } from "./claude.mjs";
 
 function gitOnFixture(claude) {
@@ -18,9 +18,8 @@ function gitOnFixture(claude) {
 
 import { scriptedAcp, providers } from "./acp.mjs";
 
-const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 
-test("Undo and Redo restore the turn's repository files without changing the Git index or unrelated edits", { skip, timeout: 120000 }, async () => {
+test("Undo and Redo restore the turn's repository files without changing the Git index or unrelated edits", { timeout: 120000 }, async () => {
   const claude = await scriptedClaude();
   gitOnFixture(claude);
   const id = "ses_undo_repo";
@@ -111,7 +110,7 @@ test("Undo and Redo restore the turn's repository files without changing the Git
   }
 });
 
-test("Undo in a repository subfolder leaves ignored files, the rest of the repository and nested repositories alone", { skip, timeout: 120000 }, async () => {
+test("Undo in a repository subfolder leaves ignored files, the rest of the repository and nested repositories alone", { timeout: 120000 }, async () => {
   const claude = await scriptedClaude();
   gitOnFixture(claude);
   const id = "ses_undo_subfolder";
@@ -168,7 +167,7 @@ test("Undo in a repository subfolder leaves ignored files, the rest of the repos
   }
 });
 
-test("Undo from a steered message restores the repository as it was before that message", {skip,timeout:120000},async()=>{
+test("Undo from a steered message restores the repository as it was before that message", {timeout:120000},async()=>{
   const {scriptedCodex}=await import("./codex.mjs");
   const codex=await scriptedCodex();gitOnFixture(codex);
   const id="ses_steeredUndo", first="msg_beforeSteer", steer="msg_steeredUndo";
@@ -199,7 +198,7 @@ test("Undo from a steered message restores the repository as it was before that 
   }finally{await codex.close();}
 });
 
-test("a recent interrupted snapshot can be undone, but an old one leaves later edits alone", {skip,timeout:120000},async()=>{
+test("a recent interrupted snapshot can be undone, but an old one leaves later edits alone", {timeout:120000},async()=>{
   const claude=await scriptedClaude();gitOnFixture(claude);
   const cases=[{id:"ses_recentCut",message:"Recent cut",old:false},{id:"ses_oldCut",message:"Old cut",old:true}];
   try{
@@ -243,8 +242,8 @@ test("a recent interrupted snapshot can be undone, but an old one leaves later e
       await claude.rows(item.id);
       await until(()=>{try{const note=JSON.parse(fs.readFileSync(item.file,"utf8")).snapshots[item.input];return item.old?note.failed===true:Array.isArray(note.files)}catch{return false}},()=>{let note,header;try{note=JSON.parse(fs.readFileSync(item.file,"utf8")).snapshots?.[item.input];header=JSON.parse(fs.readFileSync(path.join(item.record,"session.json"),"utf8"));}catch{}return ["The interrupted snapshot wasn't settled: "+item.id,JSON.stringify({old:item.old,input:item.input,note,time:header?.time,outcome:header?.outcome}),claude.log()].join("\n");},20000);
       const undo=await request(claude.listener,"POST",claude.route(item.id)+"/revert/stage",{messageID:item.first},headers,45000);
-      assert.equal(undo.status,item.old && boxBinary().typescript ? 400 : 200,undo.text);
-      if (item.old && !boxBinary().typescript) {
+      assert.equal(undo.status,200,undo.text);
+      if (item.old) {
         assert.equal(undo.json.data.canRestoreFiles, false);
         assert.equal(undo.json.data.canRestoreConversation, true);
         assert.match(undo.json.data.warning, /your files stay as they are now/);
@@ -255,7 +254,7 @@ test("a recent interrupted snapshot can be undone, but an old one leaves later e
   }catch(error){throw new Error(error.message+"\n"+claude.log(),{cause:error});}finally{await claude.close();}
 });
 
-test("Undo shows the file's own lines, and literal Git pathspec-looking names are restored or removed", {skip,timeout:120000},async()=>{
+test("Undo shows the file's own lines, and literal Git pathspec-looking names are restored or removed", {timeout:120000},async()=>{
   const claude=await scriptedClaude();gitOnFixture(claude);
   const id="ses_undoGitLines",folder=path.join(claude.home,"project-lines"),settings=path.join(claude.home,"gitconfig");
   const literal=":(new)";
@@ -289,7 +288,7 @@ test("Undo shows the file's own lines, and literal Git pathspec-looking names ar
   }finally{await claude.close();}
 });
 
-test("Undo keeps a held queue stopped until Resume, so it is not made final immediately", {skip,timeout:120000},async()=>{
+test("Undo keeps a held queue stopped until Resume, so it is not made final immediately", {timeout:120000},async()=>{
   const claude=await scriptedClaude();gitOnFixture(claude);
   const id="ses_undoHeld",folder=path.join(claude.home,"held-project"),file=path.join(folder,"a.txt");
   const api=(method,suffix,body)=>request(claude.listener,method,"kuvo/sessions/"+id+suffix,body,headers,45000);
@@ -327,7 +326,7 @@ test("Undo keeps a held queue stopped until Resume, so it is not made final imme
 });
 
 test("a message sent while a stopped turn's file snapshot is closing goes exactly once after it", {
-  skip:skip||(process.platform==="win32"&&"The controlled Git shim is a Unix fixture."),timeout:120000,
+  skip:process.platform==="win32"&&"The controlled Git shim is a Unix fixture.",timeout:120000,
 },async()=>{
   const claude=await scriptedClaude();
   const id="ses_undoFinishSend",folder=path.join(claude.home,"finish-project"),gate=path.join(claude.home,"git-gate"),bin=path.join(claude.home,"git-bin");
@@ -376,7 +375,7 @@ exec "$KUVO_TEST_GIT_REAL" "$@"
   }
 });
 
-test("Undo restores a replaced file and link without deleting through that link", {skip,timeout:120000},async()=>{
+test("Undo restores a replaced file and link without deleting through that link", {timeout:120000},async()=>{
   const claude=await scriptedClaude();gitOnFixture(claude);
   const id="ses_undoLink",folder=path.join(claude.home,"link-project"),outside=path.join(claude.home,"outside-fixture");
   const config=path.join(folder,"config"),lib=path.join(folder,"lib");
@@ -408,7 +407,7 @@ test("Undo restores a replaced file and link without deleting through that link"
 });
 
 for(const during of [true,false])test(during?"an agent's own turn during Undo is turned away without committing the Undo":"an agent's own turn after Undo is staged is turned away without committing it",{
-  skip:skip||(process.platform==="win32"&&"The controlled Git shim is a Unix fixture."),timeout:120000
+  skip:process.platform==="win32"&&"The controlled Git shim is a Unix fixture.",timeout:120000
 },async()=>{
   const acp=await scriptedAcp({names:["grok"],agy:false});
   const id="ses_undoOwn"+(during?"During":"After"),folder=path.join(acp.home,"own-project"),gate=path.join(acp.home,"git-gate"),bin=path.join(acp.home,"git-bin");
@@ -457,7 +456,7 @@ exec "$KUVO_TEST_GIT_REAL" "$@"
   }finally{if(fs.existsSync(gate))fs.writeFileSync(marker("release"),"");await acp.close();}
 });
 
-test("Stop before a native own turn is taken interrupts it even during repository capture",{skip:skip||(process.platform==="win32"&&"The controlled Git shim is a Unix fixture."),timeout:90000},async()=>{
+test("Stop before a native own turn is taken interrupts it even during repository capture",{skip:process.platform==="win32"&&"The controlled Git shim is a Unix fixture.",timeout:90000},async()=>{
   const acp=await scriptedAcp({names:["grok"],agy:false});
   const id="ses_ownStopCapture",folder=path.join(acp.home,"own-project"),gate=path.join(acp.home,"git-gate"),bin=path.join(acp.home,"git-bin");
   const real=execFileSync("which",["git"],{encoding:"utf8"}).trim(),marker=name=>path.join(gate,name);
@@ -502,7 +501,7 @@ for (const scenario of ["expired", "missing", "redo"]) {
   const missing = scenario !== "expired";
   test(scenario === "redo" ? "Redo refuses to claim files were restored when its store has gone" :
     `Undo warns before confirming when ${missing ? "the store is missing" : "the message is older than seven days"}`, {
-    skip: skip || boxBinary().typescript, timeout: 120000,
+    timeout: 120000,
   }, async () => {
     const claude = await scriptedClaude();
     gitOnFixture(claude);
@@ -573,7 +572,7 @@ for (const scenario of ["expired", "missing", "redo"]) {
 }
 
 for (const scenario of ["idle", "running", "expired", "running-expired", "missing", "failure", "tree"]) {
-  test("Edit and resend: " + scenario, { skip: skip || boxBinary().typescript, timeout: 120000 }, async () => {
+  test("Edit and resend: " + scenario, { timeout: 120000 }, async () => {
     const claude = await scriptedClaude();
     gitOnFixture(claude);
     const id = "ses_editResend", folder = path.join(claude.home, "project");
@@ -697,7 +696,7 @@ exec "$EDIT_REAL_GIT" "$@"
   });
 }
 
-test("Edit and resend: new words alone keep the message's files, pasted part and blocks", { skip: skip || boxBinary().typescript, timeout: 120000 }, async () => {
+test("Edit and resend: new words alone keep the message's files, pasted part and blocks", { timeout: 120000 }, async () => {
   const claude = await scriptedClaude();
   gitOnFixture(claude);
   const id = "ses_editKeeps", folder = path.join(claude.home, "project");
@@ -758,7 +757,7 @@ test("Edit and resend: new words alone keep the message's files, pasted part and
 // The same durable input line serves all native adapters; Claude's stand-in
 // makes the transcript and the file it receives observable without a sign-in.
 for (const scenario of ["names", "named block in review", "widget closing tag in review", "pasted", "only a picture", "original file type"]) {
-  test("Edit and resend: " + scenario, { skip: skip || boxBinary().typescript, timeout: 120000 }, async () => {
+  test("Edit and resend: " + scenario, { timeout: 120000 }, async () => {
     const claude = await scriptedClaude();
     gitOnFixture(claude);
     const id = "ses_editParts", folder = path.join(claude.home, "project");
@@ -864,7 +863,7 @@ for (const scenario of ["names", "named block in review", "widget closing tag in
 }
 
 for (const afterCut of [false, true]) test("Edit and resend: Codex recovers a crash " + (afterCut ? "after cutting the transcript" : "during restoration") + ", then starts a new native thread", {
-  skip: skip || boxBinary().typescript || process.platform === "win32", timeout: 120000,
+  skip: process.platform === "win32", timeout: 120000,
 }, async () => {
   const { scriptedCodex } = await import("./codex.mjs");
   const codex = await scriptedCodex();
@@ -970,7 +969,7 @@ exec "$EDIT_REAL_GIT" "$@"
 // ACP has no native rewind operation in this adapter. When editing the middle
 // of a conversation it must start fresh, but only replay the retained history.
 test("Edit and resend: a maker without rewind receives only retained history", {
-  skip: skip || boxBinary().typescript, timeout: 90000,
+  timeout: 90000,
 }, async t => {
   const acp = await scriptedAcp({ names: ["grok"], agy: false });
   t.after(() => acp.close());

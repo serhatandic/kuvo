@@ -8,13 +8,8 @@ import { boxBinary, isolatedEnv, openLine, request, until, write } from "./adapt
 import { bench } from "./bench.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
 
-// Both computers make real checkouts; the Rust box uses Git directly and its conversations
-// are the scripted Grok's, without an OpenCode server.
-const rust = !boxBinary().typescript;
-// The resident following its conversations: the stand-in engine's feed for the reference.
-const following = async here => {
-  if (!rust) await until(() => here.engine.subscribers() > 0, "the resident to follow conversations");
-};
+// The box makes real checkouts with Git directly, and its conversations are the scripted Grok's,
+// without an OpenCode server.
 
 test("worktree locations use the main checkout, distinguish projects and never create folders", { timeout: 45000 }, async t => {
   const { computer } = await bench(t);
@@ -33,7 +28,7 @@ test("worktree locations use the main checkout, distinguish projects and never c
   write(path.join(here.home, "box", "projects.json"), JSON.stringify({ projects: [nested, other, plain, unborn].map(directory => ({ directory })) }));
   here.engine.projects.set("123456abcdef", shop);
   // (The id OpenCode gave the repository, kept in it: the Rust box reads it without starting OpenCode.)
-  if (!boxBinary().typescript) write(path.join(shop, ".git", "opencode"), "123456abcdef");
+  write(path.join(shop, ".git", "opencode"), "123456abcdef");
   const record = await here.start().ready();
   const where = async directory => {
     const route = "kuvo/worktrees/where" + (directory === undefined ? "" : "?directory=" + encodeURIComponent(directory));
@@ -64,7 +59,7 @@ test("worktree locations use the main checkout, distinguish projects and never c
 });
 
 test("archiving the last session saves its edits and restoring puts them back", { timeout: 60000 }, async t => {
-  const { computer } = await bench(t, { agents: rust });
+  const { computer } = await bench(t, { agents: true });
   const here = await computer("worktree-archive");
   const env = isolatedEnv(path.dirname(here.home));
   allowFixtureGit(env, here.env);
@@ -75,8 +70,7 @@ test("archiving the last session saves its edits and restoring puts them back", 
   git(env, project, "commit", "-qm", "First");
   write(path.join(here.home, "box", "projects.json"), JSON.stringify({ projects: [{ directory: project, name: "Fixture" }] }));
   const record = await here.start().ready();
-  await following(here);
-  const started = await request(record, "POST", "kuvo/sessions", { project: "Fixture", worktree: true, title: "Worktree edits", ...(rust ? { model: { providerID: "grok-cli", id: "acp-test" } } : {}) }, {}, 45000);
+  const started = await request(record, "POST", "kuvo/sessions", { project: "Fixture", worktree: true, title: "Worktree edits", model: { providerID: "grok-cli", id: "acp-test" } }, {}, 45000);
   assert.equal(started.status, 200, started.text);
   const { session, worktree } = started.json;
   assert.equal(worktree.folder, worktree.root);
@@ -101,7 +95,7 @@ test("archiving the last session saves its edits and restoring puts them back", 
 });
 
 test("the first worktree leaves staged files alone, followers see it and its last deleted session takes it away", { timeout: 60000 }, async t => {
-  const { computer } = await bench(t, { agents: rust });
+  const { computer } = await bench(t, { agents: true });
   const here = await computer("first-worktree");
   const env = isolatedEnv(path.dirname(here.home));
   allowFixtureGit(env, here.env);
@@ -110,7 +104,6 @@ test("the first worktree leaves staged files alone, followers see it and its las
   git(env, project, "init", "-q", "-b", "main");
   git(env, project, "add", "staged.txt");
   const record = await here.start().ready();
-  await following(here);
   const line = await openLine(record, "", "kuvo/worktrees/events", {}, 30000);
   try {
     assert.equal(line.status, 200);
@@ -126,19 +119,13 @@ test("the first worktree leaves staged files alone, followers see it and its las
     assert.equal(fs.existsSync(path.join(tree.root, "staged.txt")), false);
     let visible;
     do { visible = (await frames.next()).value; } while (!visible?.worktrees.some(row => row.root === tree.root));
-    // (A conversation there: the engine's for the reference, a coding agent's for the Rust box.)
+    // (A coding agent's conversation there.)
     let id = "ses_firstTree";
-    if (rust) here.agents.seed(id, { directory: tree.folder });
-    else {
-      const session = await request(record, "POST", "api/session", { location: { directory: tree.folder } });
-      assert.equal(session.status, 200, session.text);
-      id = session.json.data.id;
-    }
+    here.agents.seed(id, { directory: tree.folder });
     const records = () => JSON.parse(fs.readFileSync(path.join(here.home, "box", "worktrees.json"), "utf8"));
     await until(() => records().worktrees.some(row => row.root === tree.root && row.used), "the worktree to be used");
     write(path.join(tree.root, "draft.txt"), "No session will use this\n");
-    const removed = rust ? await request(record, "DELETE", "kuvo/sessions/" + id, undefined, { "x-kuvo-from": "app" }, 30000)
-      : await request(record, "DELETE", "api/session/" + id);
+    const removed = await request(record, "DELETE", "kuvo/sessions/" + id, undefined, { "x-kuvo-from": "app" }, 30000);
     assert.equal(removed.status, 200, removed.text);
     await until(() => !fs.existsSync(tree.root) && records().worktrees.length === 0 && records().restorable.length === 0, "the deleted session's worktree to be removed");
     assert.equal(git(env, project, "branch", "--list", "kuvo/*"), "");
@@ -168,7 +155,7 @@ test("worktree records written by a newer version are refused without changes", 
 });
 
 test("a title heard after restart names an unpushed branch once, avoiding names in use", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t, { agents: rust });
+  const { computer } = await bench(t, { agents: true });
   const here = await computer("worktree-branch-names");
   const env = isolatedEnv(path.dirname(here.home));
   allowFixtureGit(env, here.env);
@@ -188,8 +175,7 @@ test("a title heard after restart names an unpushed branch once, avoiding names 
   const { sessionOf } = await import("./engine.mjs");
   const first = sessionOf({ id:"ses_treeTitle", directory:tree, title:"Исправить вход" });
   const second = sessionOf({ id:"ses_pushedTitle", directory:pushed, title:"Another title" });
-  if (rust) for (const row of [first, second]) here.agents.seed(row.id, { title: row.title, directory: row.location.directory });
-  else here.engine.sessions.push(first, second);
+  for (const row of [first, second]) here.agents.seed(row.id, { title: row.title, directory: row.location.directory });
   const record = await here.start().ready();
   await until(() => {
     const saved = JSON.parse(fs.readFileSync(recordFile,"utf8")).worktrees;
@@ -207,7 +193,7 @@ test("a title heard after restart names an unpushed branch once, avoiding names 
 });
 
 test("removing and restoring a checkout preserves a commit on detached HEAD", { timeout: 60000 }, async t => {
-  const { computer } = await bench(t, { agents: rust });
+  const { computer } = await bench(t, { agents: true });
   const here = await computer("worktree-detached");
   const env = isolatedEnv(path.dirname(here.home));
   allowFixtureGit(env, here.env);
@@ -220,11 +206,7 @@ test("removing and restoring a checkout preserves a commit on detached HEAD", { 
   const made = await request(record,"POST","kuvo/worktrees",{project},{},45000);
   assert.equal(made.status,200,made.text);
   const {root,folder} = made.json;
-  if (rust) here.agents.seed("ses_detached",{directory:folder});
-  else {
-    const session = await request(record,"POST","api/session",{location:{directory:folder}});
-    assert.equal(session.status,200,session.text);
-  }
+  here.agents.seed("ses_detached",{directory:folder});
   await until(() => JSON.parse(fs.readFileSync(path.join(here.home,"box","worktrees.json"),"utf8")).worktrees.some(tree => tree.root===root && tree.used), "session to use checkout");
   git(env,root,"checkout","--detach","-q");
   write(path.join(root,"file"),"Detached edit\n");
@@ -242,9 +224,9 @@ test("removing and restoring a checkout preserves a commit on detached HEAD", { 
 
 // (On the Rust box the refused archive is its agents' store refusing the change: a folder it can't
 // write, which Windows doesn't refuse.)
-const refusesWrites = rust && process.platform === "win32" && "Windows doesn't refuse a write to a read-only folder.";
+const refusesWrites = process.platform === "win32" && "Windows doesn't refuse a write to a read-only folder.";
 test("project removal archives its filed conversations and keeps the project on a refused archive", { timeout: 45000, skip: refusesWrites }, async t => {
-  const { computer } = await bench(t, { agents: rust });
+  const { computer } = await bench(t, { agents: true });
   const here = await computer("archive-project");
   const project = path.join(here.home,"project");
   const other = path.join(here.home,"other-folder");
@@ -257,32 +239,29 @@ test("project removal archives its filed conversations and keeps the project on 
   for (const [id,directory] of [["ses_project",project],["ses_otherFolder",other],["ses_removedTree",oldTree],["ses_filed",filedFolder],["ses_unrelated",unrelated]]) {
     const row=sessionOf({id,directory});
     if (id==="ses_filed") row.metadata={kuvo:{filed:{folder:filedFolder,project}}};
-    if (rust) here.agents.seed(id,{directory,...(row.metadata?{metadata:row.metadata}:{})});
-    else here.engine.sessions.push(row);
+    here.agents.seed(id,{directory,...(row.metadata?{metadata:row.metadata}:{})});
   }
   const record=await here.start().ready();
   const route="kuvo/projects?directory="+encodeURIComponent(project);
   const held=path.join(here.home,"agents","sessions","ses_removedTree");
-  if (rust) fs.chmodSync(held,0o555);
-  else here.engine.holdSessionPatch={id:"ses_removedTree",accepted(){},release:Promise.resolve(),status:503};
+  fs.chmodSync(held,0o555);
   const refused=await request(record,"DELETE",route);
   assert.equal(refused.status,409,refused.text);
   assert.equal(refused.json.archived,3);
   assert.equal(refused.json.kept,1);
   assert.deepEqual(refused.json.sessions.toSorted(),["ses_filed","ses_otherFolder","ses_project"]);
   assert.equal((await request(record,"GET","kuvo/projects")).json.projects[0].removed,undefined);
-  if (rust) fs.chmodSync(held,0o755);
-  else here.engine.holdSessionPatch=null;
+  fs.chmodSync(held,0o755);
   const retry=await request(record,"DELETE",route);
   assert.equal(retry.status,200,retry.text);
   assert.deepEqual(retry.json,{archived:1,sessions:["ses_removedTree"]});
   assert.equal((await request(record,"GET","kuvo/projects")).json.projects[0].removed,true);
-  const unrelatedNow=rust?JSON.parse(fs.readFileSync(path.join(here.home,"agents","sessions","ses_unrelated","session.json"),"utf8")):here.engine.sessions.find(row=>row.id==="ses_unrelated");
+  const unrelatedNow=JSON.parse(fs.readFileSync(path.join(here.home,"agents","sessions","ses_unrelated","session.json"),"utf8"));
   assert.equal(unrelatedNow.metadata?.["kuvo.archived"],undefined);
 });
 
 test("a shared checkout stays for its open or working sessions and when the run list cannot be read", { timeout: 90000 }, async t => {
-  const { computer } = await bench(t, { agents: rust });
+  const { computer } = await bench(t, { agents: true });
   const here=await computer("shared-worktree");
   const env=isolatedEnv(path.dirname(here.home));
   allowFixtureGit(env, here.env);
@@ -292,20 +271,14 @@ test("a shared checkout stays for its open or working sessions and when the run 
   git(env,project,"add","-A");
   git(env,project,"commit","-qm","First");
   const record=await here.start().ready();
-  await following(here);
   const made=await request(record,"POST","kuvo/worktrees",{project},{},45000);
   assert.equal(made.status,200,made.text);
   const {root,folder}=made.json;
   let made_=0;
   const create=async title=>{
-    if (rust) {
-      const id="ses_shared"+(++made_);
-      here.agents.seed(id,{title,directory:folder});
-      return id;
-    }
-    const answer=await request(record,"POST","api/session",{title,location:{directory:folder}});
-    assert.equal(answer.status,200,answer.text);
-    return answer.json.data.id;
+    const id="ses_shared"+(++made_);
+    here.agents.seed(id,{title,directory:folder});
+    return id;
   };
   const first=await create("First session");
   const second=await create("Second session");
@@ -319,27 +292,17 @@ test("a shared checkout stays for its open or working sessions and when the run 
   await archive(first);
   assert.equal(fs.statSync(root).isDirectory(),true);
   fs.writeFileSync(path.join(root,"draft.txt"),"Second session's edit\n");
-  if (rust) await here.agents.holdTurn(second);
-  else here.engine.running.add(second);
+  await here.agents.holdTurn(second);
   await archive(second);
   const busy=await request(record,"POST","kuvo/worktrees/remove",{path:root});
   assert.equal(busy.status,409,busy.text);
   // (The Rust box's coding agents run inside it: who's at work can always be said there.)
-  if (!rust) {
-    here.engine.running.delete(second);
-    here.engine.refuseActive=true;
-    const unknown=await request(record,"POST","kuvo/worktrees/remove",{path:root});
-    assert.equal(unknown.status,503,unknown.text);
-    assert.equal(fs.readFileSync(path.join(root,"draft.txt"),"utf8"),"Second session's edit\n");
-    here.engine.refuseActive=false;
-  }
-  if (rust) await here.agents.finishTurn(second);
-  else here.engine.emit({type:"session.execution.succeeded",data:{sessionID:second}});
+  await here.agents.finishTurn(second);
   await until(()=>!fs.existsSync(root)&&records().restorable.some(row=>row.root===root&&row.snapshot),"the last turn to end before keeping the checkout");
 });
 
 test("a saved checkout keeps the contents through the repository's normal clean and smudge filters", { timeout: 60000 }, async t => {
-  const { computer }=await bench(t, { agents: rust });
+  const { computer }=await bench(t, { agents: true });
   const here=await computer("worktree-filter");
   const env=isolatedEnv(path.dirname(here.home));
   allowFixtureGit(env, here.env);
@@ -353,17 +316,11 @@ test("a saved checkout keeps the contents through the repository's normal clean 
   git(env,project,"add","-A");
   git(env,project,"commit","-qm","First");
   const record=await here.start().ready();
-  await following(here);
   const made=await request(record,"POST","kuvo/worktrees",{project},{},45000);
   assert.equal(made.status,200,made.text);
   const {root,folder}=made.json;
   let id="ses_filtered";
-  if (rust) here.agents.seed(id,{directory:folder});
-  else {
-    const started=await request(record,"POST","api/session",{location:{directory:folder}});
-    assert.equal(started.status,200,started.text);
-    id=started.json.data.id;
-  }
+  here.agents.seed(id,{directory:folder});
   const records=()=>JSON.parse(fs.readFileSync(path.join(here.home,"box","worktrees.json"),"utf8"));
   await until(()=>records().worktrees.some(row=>row.root===root&&row.used),"the checkout to be used");
   fs.writeFileSync(path.join(root,"file.txt"),"edited\n");
@@ -377,10 +334,9 @@ test("a saved checkout keeps the contents through the repository's normal clean 
   assert.equal(fs.readFileSync(path.join(root,"file.txt"),"utf8"),"edited\n");
 });
 
-test("a retained coding-agent conversation names and keeps its checkout, and the engine conversation hears the name", { timeout: 60000 }, async t => {
+test("a retained coding-agent conversation names and keeps its checkout, and the conversation hears the name", { timeout: 60000 }, async t => {
   const { boxBinary, readJSON }=await import("./adapter.mjs");
-  const { claudeEnvironment, seedSession, startClaudeBridge, stopFixtureHolders }=await import("./claude.mjs");
-  const { sessionOf }=await import("./engine.mjs");
+  const { claudeEnvironment, seedSession, stopFixtureHolders }=await import("./claude.mjs");
   const binary=boxBinary();
   const { computer }=await bench(t);
   const here=await computer("native-worktree",binary,folder=>{
@@ -399,33 +355,22 @@ test("a retained coding-agent conversation names and keeps its checkout, and the
   write(path.join(here.home,"box","worktrees.json"),JSON.stringify({worktrees:[{project,root,folder:root,branch:"kuvo/initial",made:"kuvo/initial",prefix:"kuvo/",base:"main"}]}));
   const native="ses_claudeWorktree";
   seedSession(here.home,native,{directory:root});
-  // (The reference has an engine conversation there too; the Rust box has no engine.)
-  const engineSession=sessionOf({id:"ses_engineWorktree",title:"",directory:root});
-  if (!rust) here.engine.sessions.push(engineSession);
-  const bridge=await startClaudeBridge(binary,here.home,here.env,{engine:here.engine.record});
   let box;
   try {
     box=here.start();
     const record=await box.ready();
     const branch="kuvo/claude-fixture";
     await until(()=>git(env,root,"symbolic-ref","--short","HEAD")===branch,"the native conversation to name the checkout",20000);
-    const entry="/api/experimental/session/"+engineSession.id+"/instructions/entries/kuvo.worktree";
-    if (!rust) await until(()=>here.engine.asked.some(row=>row.method==="PUT"&&row.path===entry&&row.json.value.includes(branch)),"the engine conversation to hear its branch");
     const agentFile=path.join(here.home,"agents","sessions",native,"agent.json");
     await until(()=>fs.existsSync(agentFile)&&readJSON(agentFile).kuvoInstructions?.["kuvo.worktree"]?.includes(branch),"the native conversation to hear its branch");
     const listed=await request(record,"GET","kuvo/worktrees");
     assert.equal(listed.status,200,listed.text);
-    assert.equal(listed.json.worktrees.find(row=>row.path===root).sessions,rust?1:2);
-    if (!rust) {
-      const removed=await request(record,"DELETE","api/session/"+engineSession.id);
-      assert.equal(removed.status,200,removed.text);
-    }
+    assert.equal(listed.json.worktrees.find(row=>row.path===root).sessions,1);
     const forget=await request(record,"POST","kuvo/worktrees/remove",{path:root,forget:true});
     assert.equal(forget.status,409,forget.text);
     assert.equal(fs.existsSync(root),true);
   } finally {
     await box?.stop();
-    await bridge?.stop();
     await stopFixtureHolders(here.home);
   }
 });
@@ -481,7 +426,7 @@ test("an old Mac record is taken over once and then follows the checkout's kept 
 test("Settings shows worktree locations and refuses a stale removal confirmation", {timeout:60000}, async t=>{
   const {computer}=await bench(t);
   const here=await computer("worktree-settings");
-  if (rust) fs.rmSync(path.join(here.home, "run", "engine.json"), { force: true });
+  fs.rmSync(path.join(here.home, "run", "engine.json"), { force: true });
   const env=isolatedEnv(path.dirname(here.home));
   allowFixtureGit(env, here.env);
   const project=path.join(here.home,"project");
@@ -489,7 +434,7 @@ test("Settings shows worktree locations and refuses a stale removal confirmation
   git(env,project,"init","-q","-b","main");
   git(env,project,"add","-A");
   git(env,project,"commit","-qm","First");
-  write(path.join(here.home,boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"),"{}\n");
+  write(path.join(here.home,"box/kuvo-settings-v1.json"),"{}\n");
   write(path.join(here.home,"box","projects.json"),JSON.stringify({projects:[{directory:project}]}));
   const record=await here.start().ready();
   const ask=here.connect(record);
@@ -519,28 +464,23 @@ test("Settings shows worktree locations and refuses a stale removal confirmation
   assert.equal(shown.actions[0].can,true);
   fs.writeFileSync(path.join(root,"draft"),"Changed after confirmation\n");
   const action=at=>ask("POST","kuvo/settings/worktrees/"+encodeURIComponent(at.id)+"/remove",{was:at.revision});
-  // The frozen reference's worktree row ID has raw path separators and cannot pass
-  // its own route path guard. Exercise its equivalent owner action instead.
-  const reference=boxBinary().typescript;
-  if (reference) assert.equal((await action(shown)).status,403);
-  const remove=at=>reference ? ask("POST","kuvo/worktrees/remove",{path:root,was:at.value}) : action(at);
-  const stale=await remove(shown);
+  const stale=await action(shown);
   assert.equal(stale.status,409,stale.text);
   assert.equal(fs.readFileSync(path.join(root,"draft"),"utf8"),"Changed after confirmation\n");
   const fresh=await until(async()=> {
     const item=checkout(await page());
     return item?.value?.uncommitted===true&&item;
   },"the new confirmation to include uncommitted work",15000);
-  const removed=await remove(fresh);
+  const removed=await action(fresh);
   assert.equal(removed.status,200,removed.text);
   assert.equal(fs.existsSync(root),false);
-  assert.deepEqual(row(reference?await page():removed.json,"worktrees").items,[]);
+  assert.deepEqual(row(removed.json,"worktrees").items,[]);
 });
 
-test("Remove Unused Worktrees… removes the ones with nothing uncommitted and no session in use, listed first, and leaves the rest", {timeout:90000, skip:boxBinary().typescript && "The Rust box finds them."}, async t=>{
+test("Remove Unused Worktrees… removes the ones with nothing uncommitted and no session in use, listed first, and leaves the rest", {timeout:90000}, async t=>{
   const {computer}=await bench(t);
   const here=await computer("worktree-unused");
-  if (rust) fs.rmSync(path.join(here.home, "run", "engine.json"), { force: true });
+  fs.rmSync(path.join(here.home, "run", "engine.json"), { force: true });
   const env=isolatedEnv(path.dirname(here.home));
   allowFixtureGit(env, here.env);
   const project=path.join(here.home,"project");
@@ -548,7 +488,7 @@ test("Remove Unused Worktrees… removes the ones with nothing uncommitted and n
   git(env,project,"init","-q","-b","main");
   git(env,project,"add","-A");
   git(env,project,"commit","-qm","First");
-  write(path.join(here.home,boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"),"{}\n");
+  write(path.join(here.home,"box/kuvo-settings-v1.json"),"{}\n");
   write(path.join(here.home,"box","projects.json"),JSON.stringify({projects:[{directory:project}]}));
   const ask=here.connect(await here.start().ready());
   const page=async()=>{
@@ -586,7 +526,7 @@ test("Remove Unused Worktrees… removes the ones with nothing uncommitted and n
   assert.equal(after.actions[0].can.why,"None now.");
 });
 
-test("new checkouts use the chosen folder and current commit, and a refused branch leaves nothing behind", { timeout: 60000, skip: !rust && "The reference's stand-in engine chooses the checkout folder." }, async t => {
+test("new checkouts use the chosen folder and current commit, and a refused branch leaves nothing behind", { timeout: 60000 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const here = await computer("native-checkout");
   const env = isolatedEnv(path.dirname(here.home));
@@ -603,7 +543,7 @@ test("new checkouts use the chosen folder and current commit, and a refused bran
   const head = git(env, project, "rev-parse", "HEAD");
   write(path.join(project, "file"), "Uncommitted\n");
   write(path.join(parent, "existing", "sentinel"), "Keep this.");
-  const config = path.join(here.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json");
+  const config = path.join(here.home, "box/kuvo-settings-v1.json");
   write(config, JSON.stringify({ worktree: { directory: parent }, branch_prefix: "blocked/" }));
   git(env, project, "branch", "blocked");
   const ask = here.connect(await here.start().ready());

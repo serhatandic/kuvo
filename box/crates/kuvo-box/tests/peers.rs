@@ -1219,6 +1219,26 @@ fn cpu_seconds(pid: u32) -> f64 {
     }
 }
 
+/// Until the process has settled (what its start, or what came before, began is done): two seconds
+/// in a row with under `busy` seconds of processor time in each, as quiet as the measurement after
+/// it asks. Panics if it's still busy after `limit`.
+#[cfg(unix)]
+async fn settled(pid: u32, busy: f64, limit: Duration) {
+    let deadline = std::time::Instant::now() + limit;
+    let (mut last, mut quiet) = (cpu_seconds(pid), 0);
+    while quiet < 2 {
+        time::sleep(Duration::from_secs(1)).await;
+        let now = cpu_seconds(pid);
+        quiet = if now - last < busy { quiet + 1 } else { 0 };
+        assert!(
+            quiet == 2 || std::time::Instant::now() < deadline,
+            "{pid} was still busy after {limit:?}: {:.2}s of processor time in its last second",
+            now - last
+        );
+        last = now;
+    }
+}
+
 /// The memory a process holds now, as the system's activity monitor shows it (MB): its own,
 /// not its program's code mapped from disk.
 #[cfg(unix)]
@@ -1310,7 +1330,7 @@ async fn many_outputs_are_never_copied_to_another_computer_and_cost_nothing_whil
                 if envelope.0.contains_key("libraryCopy") { break; }
             }
         }
-        time::sleep(Duration::from_secs(3)).await;
+        settled(pid, 0.1, Duration::from_secs(60)).await;
         let quiet = cpu_seconds(pid);
         time::sleep(Duration::from_secs(5)).await;
         let quiet = cpu_seconds(pid) - quiet;
@@ -1600,7 +1620,7 @@ async fn a_conversation_at_work_outside_the_worktrees_costs_little() {
         let pid = resident.id().unwrap();
         let (status, _) = request(&record, "GET", "kuvo/worktrees", None, false).await;
         assert_eq!(status, 200);
-        time::sleep(Duration::from_secs(5)).await;
+        settled(pid, 0.4, Duration::from_secs(60)).await;
         let busy = cpu_seconds(pid);
         // (Once a second: the Mini's busiest conversations wrote theirs about every ten.)
         for turn in 0..10 {
@@ -1803,7 +1823,6 @@ async fn busy_computer_measured(conversations: usize) -> Spent {
     // (Settled: the first look at everything, the first copies told, and what a computer does as
     // it starts (its Work Queue's files kept anew, its usage read) done, however long that takes
     // on a busy computer: measured from then.)
-    time::sleep(Duration::from_secs(15)).await;
     until_quiet(pid).await;
     // (Second by second: what it spends quiet is the middle second's, so a moment's work of
     // its own doesn't count as quiet.)
@@ -2222,7 +2241,7 @@ async fn insights_reads_the_seeded_index_within_one_second_of_restart() {
 /// A measurement, run by hand (`--ignored --nocapture`), against any build (`KUVO_TEST_BIN`).
 #[cfg(unix)]
 #[tokio::test]
-#[ignore]
+#[ignore = "a measurement, run by hand with --ignored --nocapture"]
 async fn survey_a_busy_computers_start_and_answers() {
     let home = tempfile::tempdir().unwrap();
     fixture(home.path(), "", 1, None);

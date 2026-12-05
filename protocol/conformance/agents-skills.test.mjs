@@ -4,12 +4,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, request, write } from "./adapter.mjs";
+import { request, write } from "./adapter.mjs";
 import { result, scriptedClaude, streams } from "./claude.mjs";
 import { scriptedCursor } from "./cursor.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
 
-const skip = boxBinary().typescript && "The new Kuvo-only skill delivery and switch are Rust-only.";
 const headers = { "x-kuvo-from": "app" };
 const words = (name, version) => `---\nname: ${name}\ndescription: Test skill\n---\n${version}\n`;
 function skill(root, name, version) {
@@ -63,7 +62,7 @@ async function turns(harness, id, read, root, onProfile = false) {
   assert.equal(fs.readFileSync(path.join(harness.env.HOME, ".claude", "skills", "outside-proof", "SKILL.md"), "utf8"), words("outside-proof", "untouched"));
 }
 
-test("Claude Code receives enabled Kuvo skills as a plugin; the switch updates the next turn", { skip, timeout: 90000 }, async () => {
+test("Claude Code receives enabled Kuvo skills as a plugin; the switch updates the next turn", { timeout: 90000 }, async () => {
   const h = await scriptedClaude();
   const id = "ses_kuvoSkillClaude";
   try {
@@ -79,7 +78,7 @@ test("Claude Code receives enabled Kuvo skills as a plugin; the switch updates t
   } finally { await h.close(); }
 });
 
-test("Cursor receives enabled Kuvo skills in its extra workspace; the switch updates the next turn", { skip, timeout: 90000 }, async () => {
+test("Cursor receives enabled Kuvo skills in its extra workspace; the switch updates the next turn", { timeout: 90000 }, async () => {
   const h = await scriptedCursor();
   const id = "ses_kuvoSkillCursor";
   try {
@@ -95,7 +94,7 @@ test("Cursor receives enabled Kuvo skills in its extra workspace; the switch upd
   } finally { await h.close(); }
 });
 
-test("Grok receives enabled Kuvo skills as a plugin; the switch updates the next turn", { skip, timeout: 90000 }, async () => {
+test("Grok receives enabled Kuvo skills as a plugin; the switch updates the next turn", { timeout: 90000 }, async () => {
   const h = await scriptedAcp({ names: ["grok"], agy: false });
   const id = "ses_kuvoSkillGrok";
   try {
@@ -109,12 +108,12 @@ test("Grok receives enabled Kuvo skills as a plugin; the switch updates the next
   } finally { await h.close(); }
 });
 
-test("Antigravity receives only enabled Kuvo skills in its managed profile and leaves its own skills alone", { skip, timeout: 90000 }, async () => {
+test("Antigravity receives only enabled Kuvo skills in its managed profile and leaves its own skills alone", { timeout: 90000 }, async () => {
   const h = await scriptedAcp({ names: ["agy"], grok: false });
   const id = "ses_kuvoSkillAgy";
   try {
     const root = setup(h);
-    // Prior TS projection: the same native profile with its copy record.
+    // An earlier release's projection: the same native profile with its copy record.
     const oldProfile = path.join(h.home, "agents", "antigravity", "profile", "config", "skills");
     skill(oldProfile, "disabled-proof", "two");
     skill(oldProfile, "native-proof", "mine");
@@ -145,7 +144,7 @@ test("Antigravity receives only enabled Kuvo skills in its managed profile and l
   } finally { await h.close(); }
 });
 
-test("A cached Claude plugin never follows a linked folder or completion file", { skip: skip || process.platform === "win32" && "Creating links can require Windows developer mode.", timeout: 90000 }, async () => {
+test("A cached Claude plugin never follows a linked folder or completion file", { skip: process.platform === "win32" && "Creating links can require Windows developer mode.", timeout: 90000 }, async () => {
   const h = await scriptedClaude();
   const id = "ses_kuvoSkillCacheLinks";
   try {

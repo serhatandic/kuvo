@@ -71,7 +71,6 @@
     {
       "name": "a list answers only the methods it takes",
       "steps": [
-        { "given": { "agentsBridge": { "groups": true } } },
         { "send": "PUT kuvo/groups", "body": {}, "expect": { "status": 405 } },
         { "send": "PUT kuvo/bots", "body": {}, "expect": { "status": 405 } },
         { "send": "POST kuvo/bots/templates", "body": {}, "expect": { "status": 405, "whole": true, "json": {} } },

@@ -280,12 +280,6 @@ The area coverage maps record the completed conversions.
 | `own-home-mac-serve-update.test.js` | A helper-owned resident restarts on a new release. | Later, 7.2 and 9.3. |
 | `gpui/kuvo_box/tests/real_box.rs` | Desktop transport pairs with a real box, asks a route and follows it. | Later, 1.5, using the selected binary in the existing client test. |
 
-**TypeScript reference gaps.** The machine resident still answers the retired `GET kuvo/hosts`
-route. The case is skipped for TypeScript with a reason pointing to TS reference green.
-The generated `kuvo/info` shape omits the resident's `serverGeneration` and `serverBuild`.
-Until TS reference green updates the shape, the suite checks those two fields separately and
-keeps checking the rest of each reply against the generated shape.
-
 **Added:**
 
 - byte vectors for what 0.5–0.7.2 and 0.8.0-beta.1 Macs send and read (their SSH verbs, mail,

@@ -56,7 +56,7 @@ test("pairing a device keeps a link change made since the resident loaded", asyn
 
 
 // This is the stricter Rust durability policy, not the old reference's recovery policy.
-test("a device save refuses an unreadable link and leaves its bytes alone", { skip: binary.typescript }, async t => {
+test("a device save refuses an unreadable link and leaves its bytes alone", async t => {
   const { link, pair } = await linkedMachine(t);
   write(link, "{");
   const refused = await pair(3);

@@ -7,7 +7,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
-import { boxBinary, request, until, write } from "./adapter.mjs";
+import { request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
 const headers = { "x-kuvo-from": "app" };
@@ -23,7 +23,7 @@ function random(seed) {
 }
 
 test("seeded resident crashes preserve confirmed work, messages, wakes and outputs", {
-  skip: boxBinary().typescript || process.platform === "win32",
+  skip: process.platform === "win32",
   timeout: 180000,
 }, async t => {
   const pick = random(seed);

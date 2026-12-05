@@ -1,27 +1,13 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { boxBinary, isolatedEnv, scratch, typescriptRuntime } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
 const vector = new URL("../../box/crates/kuvo_setup/data/time-zones.txt", import.meta.url);
 
-test("the clock offers the reference Intl time zones and hashes the offered IDs", async t => {
+test("the clock offers the Intl time zones and hashes the offered IDs", async t => {
   const zones = readFileSync(vector, "utf8").trimEnd().split("\n");
-  if (boxBinary().typescript) {
-    const home = scratch();
-    try {
-      const output = execFileSync(typescriptRuntime(), [
-        "--no-env-file", "-e",
-        'console.log([...new Set([...Intl.supportedValuesOf("timeZone"), "UTC"])].sort().join("\\n"))',
-      ], { cwd: home, env: isolatedEnv(home), encoding: "utf8" });
-      assert.equal(output.trimEnd(), zones.join("\n"));
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  }
   const { computer } = await bench(t);
   const box = await computer("Clock");
   const ask = box.connect(await box.start().ready());
