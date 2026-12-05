@@ -798,7 +798,7 @@ impl Watcher {
         // A request not answered yet; or, with none of the starter's to be found, a finish that
         // waited on what it left running (it isn't left unsaid). Anything else is told nothing.
         let request = request.filter(|request| {
-            !was.answered(&request.id, request.at, waited.is_some())
+            request.reopened.is_some() || !was.answered(&request.id, request.at, waited.is_some())
         });
         if request.is_none() && waited.is_none() {
             return self.note_told(id, only(reply));
@@ -821,7 +821,11 @@ impl Watcher {
             (None, Some(request)) => (request.at, request.order.clone()),
             (None, None) => (None, None),
         };
-        if !unread_long && held::holds(still.as_ref(), asked, order.as_ref()) {
+        // A wake-up it scheduled for itself within the request holds it too, as its turn is
+        // part of the request: until it's sent, and while it waits for its turn once it is.
+        let holds = held::holds(still.as_ref(), asked, order.as_ref())
+            || self.own_wake_holds(id, asked).await;
+        if !unread_long && holds {
             let since = waited.as_ref().map_or(now(), |waited| waited.at);
             return self.wait_for(id, since, asked, order);
         }
@@ -848,10 +852,28 @@ impl Watcher {
             Note {
                 reply,
                 at: Some(now()),
-                request: request.map(|request| request.id),
-                ..Note::default()
+                ..Note::answering(request)
             },
         );
+    }
+
+    /// Whether a wake-up `session` scheduled for itself within its request, asked at `asked`, holds
+    /// its finish (`held::wake_holds`, `held::wakes_sent`).
+    async fn own_wake_holds(&self, session: &str, asked: Option<u64>) -> bool {
+        let folder = self.work().list.wakes().roots().folder_of(session);
+        if held::wake_holds(folder.as_deref(), asked, now()) {
+            return true;
+        }
+        let sent = held::wakes_sent(folder.as_deref(), asked, now(), session);
+        let Some(engine) = self.work().list.engine().agents_wake_engine().filter(|_| !sent.is_empty()) else {
+            return false;
+        };
+        for (occurrence, to) in sent {
+            if engine.wake_waits(&to, &occurrence).await {
+                return true;
+            }
+        }
+        false
     }
 
     /// A turn that failed: why, told to who started it, once; one at its account or its limit holds
@@ -908,8 +930,7 @@ impl Watcher {
                 at: Some(at),
                 turn,
                 failure: Some(failure),
-                request: request.map(|request| request.id),
-                ..Note::default()
+                ..Note::answering(request)
             },
         );
     }

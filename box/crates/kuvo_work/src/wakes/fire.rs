@@ -167,6 +167,10 @@ struct Completion {
     delivery: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     delivery_session: Option<String>,
+    /// When the occurrence sent was kept (ms, its file's time): what a lead hears of the session
+    /// asks whether it was scheduled within a request (`work::watch::held::wakes_sent`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    made: Option<u64>,
 }
 
 fn recorded_completion(folder: &Path, wake: &WakeName) -> io::Result<Option<Completion>> {
@@ -260,7 +264,10 @@ fn retire_occurrence(folder: &Path, wake: &WakeName, saved: &Completion) -> io::
 /// The stable occurrence name is also the engine's delivery key. Keep its completion and
 /// exact next time before moving/removing the schedule, so retry cannot advance it twice.
 pub(super) fn complete(folder: &Path, wake: &WakeName, next: Option<String>, delivery: Option<String>, delivery_session: Option<String>) -> io::Result<()> {
-    let saved = Completion { name: wake.name.clone(), next, delivery, delivery_session };
+    let made = fs::metadata(folder.join("wakes").join(&wake.name)).and_then(|file| file.modified()).ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|at| at.as_millis() as u64);
+    let saved = Completion { name: wake.name.clone(), next, delivery, delivery_session, made };
     if folder::letters(&wake.letters) {
         files::write_atomic_through(&folder.join(".occurrences").join(&wake.letters), &serde_json::to_vec(&saved)?, folder)?;
     }
