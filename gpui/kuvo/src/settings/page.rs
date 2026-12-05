@@ -427,7 +427,9 @@ impl SettingsView {
                 let id = SharedString::from(format!("{key}-{}", push.label.to_lowercase().replace([' ', '…'], "-").trim_end_matches('-')));
                 // (One that takes something away is drawn as the rest: what asks first is the
                 // confirm, whose button is the destructive one.)
-                let button = Button::new(id, push.label).size(ButtonSize::Small);
+                // (A Copy just used says so, with a check, for two seconds; its id stays.)
+                let copied = matches!(&push.act, Some(Act::Copy(text)) if self.copied.as_ref().is_some_and(|(copied, _)| copied == text));
+                let button = if copied { Button::new(id, "Copied").icon(IconName::Check) } else { Button::new(id, push.label) }.size(ButtonSize::Small);
                 match push.act {
                     Some(act) => button.on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))).into_any_element(),
                     None => button.disabled(true).into_any_element(),

@@ -2964,6 +2964,34 @@ fn advanced_copies_diagnostics_and_a_section_goes_on_the_tab_its_box_names(cx: &
     assert!(stand_in.seen_at("POST", "kuvo/settings/advanced/diagnostics/copy").is_empty());
 }
 
+/// Copy Diagnostics says Copied, with a check, for two seconds after each click (as a message's
+/// Copy does), and stays the same button to click again meanwhile.
+#[gpui::test]
+fn copy_diagnostics_says_copied_for_two_seconds(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-settings");
+    click(cx, "settings-computer-here");
+    click(cx, "settings-tab-advanced");
+    let view = settings(&workspace, cx);
+    let copied = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.copied().map(str::to_owned));
+    let width = |cx: &mut VisualTestContext| bounds(cx, "row-diagnostics-copy-diagnostics").expect("the button").size.width;
+    let at_rest = width(cx);
+    assert_eq!(copied(cx), None);
+    click(cx, "row-diagnostics-copy-diagnostics");
+    assert_eq!(copied(cx).as_deref(), Some(kuvo::stand_in::settings::DIAGNOSTICS));
+    assert!(width(cx) < at_rest, "drawn as Copied, narrower than Copy Diagnostics");
+    cx.executor().advance_clock(std::time::Duration::from_millis(1500));
+    click(cx, "row-diagnostics-copy-diagnostics");
+    cx.executor().advance_clock(std::time::Duration::from_millis(1000));
+    cx.run_until_parked();
+    assert!(copied(cx).is_some(), "a second click starts its two seconds again");
+    cx.executor().advance_clock(std::time::Duration::from_millis(1100));
+    cx.run_until_parked();
+    assert_eq!(copied(cx), None, "back to Copy Diagnostics");
+    assert_eq!(width(cx), at_rest, "drawn as Copy Diagnostics again");
+}
+
 /// Git as the box describes it: no Save buttons; a field is saved as it's left (or on Return),
 /// with its row's revision, and leaving one unchanged sends nothing. The instructions are written
 /// full width under their group's heading, not titled again.
