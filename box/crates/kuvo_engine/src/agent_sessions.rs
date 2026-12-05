@@ -2,7 +2,7 @@
 //! inventory the lists merge, and the actions the shared session routes take
 //! on a conversation the coding agents keep.
 
-use std::{collections::BTreeSet, future::Future, io, pin::Pin, sync::Arc};
+use std::{collections::{BTreeMap, BTreeSet}, future::Future, io, pin::Pin, sync::Arc};
 
 use serde_json::{Map, Value};
 use tokio::sync::{broadcast, watch};
@@ -123,10 +123,35 @@ pub struct AgentEvent {
     pub session: String,
     pub kind: &'static str,
     pub data: Value,
-    /// A turn's end: its place in the turns' order, as stamped on its conversation before it was
-    /// said (`time.sequence`). Ends are said in that order.
+    /// A turn's end: its place in the turns' order, as noted in this computer's list of turns' ends
+    /// before it was said (`TurnEnds`). Ends are said in that order.
     pub sequence: Option<u64>,
 }
+
+/// The turns' ends this computer noted, each conversation's last: what a listener that missed
+/// some looks back at. Only this computer's: a number another wrote means nothing here.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TurnEnds {
+    /// Every end from this place in the order on is here (older ones were let go of).
+    pub reach: u64,
+    /// Where each conversation's last turn ended in the order, among those here.
+    pub last: BTreeMap<String, u64>,
+}
+
+impl TurnEnds {
+    /// Whether every end after `heard` is here.
+    pub fn reaches(&self, heard: u64) -> bool {
+        heard.saturating_add(1) >= self.reach
+    }
+
+    /// Where `session`'s last turn ended in the order, if that's among those here.
+    pub fn last(&self, session: &str) -> Option<u64> {
+        self.last.get(session).copied()
+    }
+}
+
+/// Reads the turns' ends as they are now.
+pub type TurnEndsRead = Arc<dyn Fn() -> TurnEnds + Send + Sync>;
 
 /// The coding agents' events, kept once for everyone who follows them: each listener hears every
 /// event in order, or hears that it missed some (it fell behind, or the feed itself did), and
@@ -138,6 +163,8 @@ pub struct AgentEventHub {
     /// Every event said missed rather than heard (`KUVO_TEST_AGENT_EVENTS_UNHEARD`): a test of
     /// what each listener reads again when it falls behind.
     unheard: bool,
+    /// The turns' ends noted where they're said (none: none are kept here).
+    ends: Option<TurnEndsRead>,
 }
 
 struct Feed {
@@ -166,7 +193,7 @@ pub enum NotHeard {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct HeardUntil {
     /// The last turn's end it heard in order (or that was sent before it began listening): any
-    /// conversation stamped later ended after it (`AgentEvent::sequence`).
+    /// end noted later came after it (`AgentEvent::sequence`, `TurnEnds`).
     pub sequence: u64,
     /// When the last event it heard in order was sent (or it began listening), ms. (As sent to the
     /// feed: what they say was written a little before.)
@@ -190,7 +217,14 @@ impl AgentEventHub {
                 sequence,
             })),
             unheard: std::env::var_os("KUVO_TEST_AGENT_EVENTS_UNHEARD").is_some_and(|set| set == "1"),
+            ends: None,
         }
+    }
+
+    /// With the turns' ends noted before each is said, for a listener that missed some.
+    pub fn with_ends(mut self, ends: TurnEndsRead) -> Self {
+        self.ends = Some(ends);
+        self
     }
 
     pub fn send(&self, event: AgentEvent) {
@@ -211,6 +245,7 @@ impl AgentEventHub {
         AgentEvents {
             feed: feed.send.subscribe(),
             heard: HeardUntil { sequence: feed.sequence, at: crate::disk::now() },
+            ends: self.ends.clone(),
         }
     }
 }
@@ -225,6 +260,7 @@ impl Default for AgentEventHub {
 pub struct AgentEvents {
     feed: broadcast::Receiver<Fed>,
     heard: HeardUntil,
+    ends: Option<TurnEndsRead>,
 }
 
 impl AgentEvents {
@@ -247,6 +283,11 @@ impl AgentEvents {
     /// Until where it heard every event: those it missed came after.
     pub fn heard_until(&self) -> HeardUntil {
         self.heard
+    }
+
+    /// The turns' ends noted by now, where they're kept: every one said so far is among them.
+    pub fn turn_ends(&self) -> Option<TurnEnds> {
+        self.ends.as_ref().map(|read| read())
     }
 }
 
