@@ -4515,7 +4515,8 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
         ("todo", "todo"), ("backlog", "backlog"), ("waiting", "waiting"),
         ("hidden", "todo"), ("disabled", "todo"), ("done", "done"),
         ("review", "in-review"), ("needs_you", "needs-you"), ("canceled", "canceled"),
-        ("agent_moved", "todo"), ("opt_out", "todo"), ("shared", "todo"), ("manual_review", "todo"), ("legacy_review", "in-review"), ("trimmed_review", "in-review"), ("success", "todo"),
+        ("agent_moved", "todo"), ("opt_out", "todo"), ("shared", "todo"), ("manual_review", "todo"), ("legacy_review", "in-review"), ("trimmed_review", "in-review"), ("handed", "todo"),
+        ("success", "todo"),
     ];
     let helper = "ses_queuehelper";
     write(&home, &format!("agents/sessions/{helper}/session.json"), json!({
@@ -4531,8 +4532,9 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
             "time":{"created":1,"updated":1},
         }));
         let stamp = json!({"at":1,"by":{"user":true}});
-        let mut links = vec![json!({"session":session,"since":1})];
-        if *name == "shared" { links.push(json!({"session":helper,"since":1})); }
+        // (Each session is on its item, but the one it was only handed: that one stays put, #5568.)
+        let mut links = vec![json!({"session":session,"since":1,"onIt":*name != "handed"})];
+        if *name == "shared" { links.push(json!({"session":helper,"since":1,"onIt":true})); }
         let mut row = json!({"id":format!("wqi_{i:020}"),"number":i+1,"owner":owner,"title":name,
             "status":status,"order":i,"sessions":links,
             "created":stamp,"updated":stamp,"events":[],"notes":[]});
@@ -4710,7 +4712,7 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
     assert_eq!(reply["item"]["status"], "in-progress");
     assert_eq!(reply["item"]["notes"], json!([]));
     for (i, (name, original)) in cases.iter().enumerate() {
-        if matches!(*name, "hidden" | "disabled" | "done" | "review" | "needs_you" | "canceled" | "opt_out") {
+        if matches!(*name, "hidden" | "disabled" | "done" | "review" | "needs_you" | "canceled" | "opt_out" | "handed") {
             let path = format!("kuvo/work-queue/items/wqi_{i:020}");
             let (_, reply) = request(&record, "GET", &path, None, true).await;
             assert_eq!(reply["item"]["status"], *original, "{name}");
@@ -4745,7 +4747,7 @@ async fn linked_work_on_a_member_changes_the_main_queue() {
         write(&main, "run/work-queue/model.json", json!({"model":2,"at":1}));
         write(&main, "run/work-queue/queues/usr_you.json", json!({"owner":"usr_you","formatVersion":1,"items":[{
             "id":id,"title":"Member's linked item","number":1,"status":"todo","order":0,
-            "sessions":[{"session":session,"since":1,"computer":encode(&public(2))}],
+            "sessions":[{"session":session,"since":1,"onIt":true,"computer":encode(&public(2))}],
             "created":stamp,"updated":stamp,"events":[],"notes":[]
         }]}));
         let (_a, a) = start(&main).await;
