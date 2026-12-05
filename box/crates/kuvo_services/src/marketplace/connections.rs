@@ -420,7 +420,7 @@ impl Connections {
     // before the user signs in to the provider.
     fn prepare_sign_in(&self) -> Result<(), ConnectionError> {
         self.vault.with_vault(|v| {
-            if v.locked() { return Err(crate::vault::Error::refused(423, crate::vault::LOCKED)); }
+            if v.locked() { return Err(v.locked_error()); }
             if !v.made() { v.make()?; }
             Ok(())
         }).map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))
@@ -464,7 +464,7 @@ impl Connections {
                 || !self.installations.read().is_ok_and(|s| s.apps.iter().any(|a| connection_revision(a) == connection_revision(app))) {
                 return Err(crate::vault::Error::refused(409, "The integration changed. Sign in again."));
             }
-            if v.locked() { return Err(crate::vault::Error::refused(423, crate::vault::LOCKED)); }
+            if v.locked() { return Err(v.locked_error()); }
             if !v.made() && expected_oauth.is_none() { v.make()?; }
             let before = v.named(&name)?;
             if let Some(expected) = expected_oauth {

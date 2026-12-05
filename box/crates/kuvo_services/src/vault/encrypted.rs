@@ -5,6 +5,7 @@ use base64::{
 use kuvo_store::files;
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
@@ -18,12 +19,23 @@ use super::{
 };
 
 const WRAP_AAD: &str = "kuvo-vault-key";
+const STALE_FILE: &str = "This computer's vault key file doesn't open its vault. Its older key is needed once. The saved items haven't been removed.";
+
+/// The box's log gets why the vault's key couldn't be kept or read (never a key).
+fn note(error: &Error) {
+    match std::error::Error::source(error) {
+        Some(source) => eprintln!("Vault: {error} ({source})"),
+        None => eprintln!("Vault: {error}"),
+    }
+}
 const CHECK: &[u8] = b"kuvo-vault-check";
 
 pub struct Encrypted {
     folder: PathBuf,
     keys: Option<Keys>,
     system: super::system_key::Store,
+    /// Why the last try to open it failed, when it's locked.
+    problem: Option<String>,
 }
 
 struct Keys {
@@ -43,31 +55,70 @@ impl Encrypted {
     pub fn new(home: &Path) -> Self {
         let folder = home.join("box/vault");
         let system = super::system_key::Store::new(&folder);
-        Self {
-            folder,
-            keys: None,
-            system,
-        }
+        Self::with_store(folder, system)
     }
 
     pub(super) fn fixture(home: &Path) -> Self {
         let folder = home.join("box/vault");
         let system = super::system_key::Store::fixture(&folder);
+        Self::with_store(folder, system)
+    }
+
+    pub(super) fn with_store(folder: PathBuf, system: super::system_key::Store) -> Self {
         Self {
             folder,
             keys: None,
             system,
+            problem: None,
         }
+    }
+
+    pub(super) fn kept(&self) -> super::system_key::Kept {
+        self.system.kept()
+    }
+
+    /// The plain reason it's locked, when that's more than an older key.
+    pub(super) fn locked_why(&self) -> Option<&str> {
+        self.problem.as_deref().filter(|_| self.locked())
+    }
+
+    /// The refusal for a locked vault, with its reason when known.
+    pub(super) fn locked_error(&self) -> Error {
+        Error::refused(423, self.problem.clone().unwrap_or_else(|| LOCKED.into()))
     }
 
     /// A missing saved key is the one-time legacy migration case. A safe store
     /// error leaves the vault locked and may be retried without altering anything.
     pub fn prime(&mut self) {
         if self.keys.is_none() && self.made() {
-            if let Ok(Some(unlock)) = self.system.read() {
-                self.keys = self.unwrap(unlock);
-            }
+            let problem = match self.open_kept() {
+                Ok(Some(keys)) => {
+                    self.keys = Some(keys);
+                    None
+                }
+                Ok(None) if self.system.has_file() => Some(Cow::Borrowed(STALE_FILE)),
+                Ok(None) => None,
+                Err(error) => {
+                    let reason = error.message.clone();
+                    if self.problem.as_deref() != Some(&*reason) {
+                        // Once per change: a locked vault is asked again on every use.
+                        note(&error);
+                    }
+                    Some(reason)
+                }
+            };
+            self.problem = problem.map(Cow::into_owned);
         }
+    }
+
+    /// The kept key that opens `key.json`; behind a key file that doesn't, the
+    /// safe store's.
+    fn open_kept(&self) -> Result<Option<Keys>> {
+        if let Some(keys) = self.system.read()?.and_then(|unlock| self.unwrap(unlock)) {
+            return Ok(Some(keys));
+        }
+        // The file's own failure is the one to report.
+        Ok(self.system.behind_file().ok().flatten().and_then(|unlock| self.unwrap(unlock)))
     }
 
     pub fn made(&self) -> bool {
@@ -96,11 +147,8 @@ impl Encrypted {
                 return Err(Error::refused(409, super::TAMPERED));
             }
         }
-        let unlock = match self.system.read()? {
-            Some(key) => key,
-            None => crypto::random()?,
-        };
-        self.system.save(&unlock)?;
+        let unlock = self.system.for_new_vault().inspect_err(note)?;
+        self.system.save(&unlock).inspect_err(note)?;
         let wrapped = Wrapped {
             v: 1,
             wrapped: crypto::seal(&unlock, Zeroizing::new(store.to_vec()), WRAP_AAD)?,
@@ -132,8 +180,12 @@ impl Encrypted {
         let Some(keys) = self.unwrap(unlock) else {
             return Ok(false);
         };
-        self.system.save(&keys.unlock)?;
+        self.system
+            .replace_stale_file(&keys.unlock, |held| self.unwrap(held).is_none())
+            .inspect_err(note)?;
+        self.system.save(&keys.unlock).inspect_err(note)?;
         self.keys = Some(keys);
+        self.problem = None;
         Ok(true)
     }
 
@@ -229,6 +281,6 @@ impl Encrypted {
     fn require_keys(&self) -> Result<&Keys> {
         self.keys
             .as_ref()
-            .ok_or_else(|| Error::refused(423, LOCKED))
+            .ok_or_else(|| self.locked_error())
     }
 }

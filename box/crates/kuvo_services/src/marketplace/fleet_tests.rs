@@ -358,6 +358,24 @@ async fn computer(
     Arc<VaultResident>,
     crate::marketplace::connections::RelayServer,
 ) {
+    computer_with_vault(root, name, network, client, setup, |home, account| {
+        VaultResident::new_fixture(home, account.to_owned(), account, Some(name.into()))
+    })
+    .await
+}
+
+async fn computer_with_vault(
+    root: &Path,
+    name: &str,
+    network: Arc<Network>,
+    client: reqwest::Client,
+    setup: Option<kuvo_setup::SetupHandle>,
+    vault: impl FnOnce(&Path, &Path) -> Arc<VaultResident>,
+) -> (
+    Arc<MarketplaceService>,
+    Arc<VaultResident>,
+    crate::marketplace::connections::RelayServer,
+) {
     let home = root.join(name);
     let account = home.join("account");
     std::fs::create_dir_all(home.join("box")).unwrap();
@@ -366,7 +384,7 @@ async fn computer(
     let config = ConfigPaths::for_home(&home, false);
     let skills = Arc::new(SkillStore::for_home(&home, &account));
     let library = Arc::new(SkillLibrary::for_store(&skills));
-    let vault = VaultResident::new_fixture(&home, account.clone(), &account, Some(name.into()));
+    let vault = vault(&home, &account);
     let installs = Arc::new(InstallationsStore::new(
         &home,
         &account,
@@ -529,6 +547,66 @@ async fn marketplace_custom_add_does_not_sign_in_on_the_coordinator_when_another
     assert_eq!(next["computers"][1]["state"], "unavailable");
     assert!(next["computers"][1]["problem"].as_str().is_some_and(|s| s.contains("vault")));
     assert!(provider.issued.lock().unwrap().is_empty());
+    a_relay.stop().await;
+    b_relay.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn sign_in_on_a_computer_whose_box_has_no_safe_store_keeps_the_grant_in_a_vault_it_makes() {
+    // #5573: Studio is the MacBook, whose vault works. Desk is lokum, hetzner or
+    // the Mini: a box started at boot that can't reach a keyring or the login
+    // Keychain. "Sign In on Desk" from Studio's sheet failed there with "The
+    // computer's safe store isn't available".
+    let root = tempfile::tempdir().unwrap();
+    let network = Arc::new(Network {
+        computers: Default::default(),
+        lab_away: AtomicBool::new(true),
+        legacy_lab: AtomicBool::new(false),
+        cant_keep_lab: AtomicBool::new(false),
+        keys: Default::default(),
+        removal_reply: Default::default(),
+    });
+    let (provider, client, server) = provider().await;
+    let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (b, b_vault, b_relay) = computer_with_vault(root.path(), "Desk", network, client.clone(), None, |home, account| {
+        VaultResident::new_without_safe_store(home, account.to_owned(), account, Some("Desk".into()))
+    })
+    .await;
+    let (status, added) = ask(&a, http::Method::POST, "custom", Some(json!({
+        "input":format!("{}/mcp",provider.origin),"title":"Example","computer":"Studio"
+    }))).await;
+    assert_eq!(status, 200, "{added}");
+    let app = a.require_app("example").unwrap();
+    assert_eq!(b.shared_mutation("save-app", &json!({"app":app})).await.0, 200);
+    assert!(!b_vault.with_vault(|v| Ok(v.made())).unwrap());
+
+    let (status, flow) = ask(&a, http::Method::POST, "example/sign-in", Some(json!({"computer":"Desk"}))).await;
+    assert_eq!(status, 200, "{flow}");
+    let response = client.get(flow["opens"].as_str().unwrap()).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let address = response.headers()["location"].to_str().unwrap();
+    let (status, finished) = ask(&a, http::Method::POST, "example/finish", Some(json!({"attempt":flow["attempt"],"address":address}))).await;
+    assert_eq!(status, 200, "{finished}");
+    assert_eq!(finished["problems"], json!([]));
+
+    let (_, connections) = ask(&a, http::Method::GET, "example/connections", None).await;
+    let desk = connections["computers"].as_array().unwrap().iter().find(|row| row["name"] == "Desk").unwrap();
+    assert_eq!(desk["state"], "connected", "{connections}");
+    assert_eq!(b.connections.connection_state(&app), "ready");
+    let state = b_vault.with_vault(|v| v.state(false)).unwrap();
+    assert!(state.made && !state.locked);
+    assert_eq!(state.key_kept, "file");
+    let key_file = root.path().join("Desk/box/vault/unlock.key");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&key_file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    assert_eq!(std::fs::read(&key_file).unwrap().len(), 32);
+    // The grant stays on Desk.
+    let studio = connections["computers"].as_array().unwrap().iter().find(|row| row["name"] == "Studio").unwrap();
+    assert_ne!(studio["state"], "connected", "{connections}");
     a_relay.stop().await;
     b_relay.stop().await;
     server.abort();

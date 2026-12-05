@@ -21,11 +21,35 @@ Mac's existing Keychain-backed vault stays readable via Kuvo Helper. The old
 key route and the optional item-answer key field remain in the shared schema
 for earlier versions.
 
-Linux requires an available, unlocked Secret Service (via `secret-tool`); a
-headless computer with no such service reports that its safe store is
-unavailable rather than saving an unprotected key. Windows uses the current
-account's DPAPI. A legacy key is retained in the safe store only after it
-successfully authenticates the unchanged wrapped key.
+Where the key is kept depends on what a box running in the background can
+rely on:
+
+- A Mac with Kuvo Helper: the Helper's Keychain (a stable, signed program).
+- Windows: the current account's DPAPI.
+- Linux, and a Mac without Kuvo Helper: a new vault's key goes in
+  `box/vault/unlock.key`, 0600 in the 0700 vault folder, owned by the box's
+  account. The box refuses the file, and says why, if its owner or permissions
+  change or it's a link. Such a box is started at boot (cron), outside any
+  login session: it has no Secret Service or session bus, and on a Mac its
+  default keychain is the System keychain. `kuvo-box` is ad-hoc signed and
+  changes with each update, so a Keychain item it made would ask the user
+  again after every one. A session keyring would leave the vault locked after
+  a reboot until someone signs in.
+- A vault whose key an earlier version put in the Keychain or the Secret
+  Service keeps opening from there. Nothing is moved; if that store can't be
+  reached the vault stays locked and unchanged, and `state.lockedWhy` says why.
+
+A legacy key supplied once is kept the same way, only after it authenticates
+the unchanged wrapped key. `state.keyKept` is `keychain`, `safe-store` or
+`file` (with `keyAccount`, the account that alone can read it); Settings ›
+Vault says it in words. The file is no weaker than the trust boundary below:
+anything running as the account could already read the account's other
+secrets (security.md, gap 28). It isn't in Kuvo's backups (the vault never
+is), but a whole-disk or home-folder backup holds it beside the vault. An
+earlier version doesn't read the file: going back one leaves such a vault
+locked, its items kept, until this version is back. A key file that doesn't
+open `key.json` never hides the safe store's key; an older key given once
+takes its place.
 
 A healthy empty vault may be created during backup import, after the recovery
 key authenticates the archive. Uninstall that retains the computer's home

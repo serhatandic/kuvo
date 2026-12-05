@@ -1,10 +1,11 @@
 # Integration sign-ins across computers (Rust)
 
 An installation is setup-wide; each computer's OAuth grant or access token is stored only in its own vault.
-OAuth refresh credentials are not copied. Sign-in prepares a computer's vault using its
-existing safe-store mechanism if it has not been made yet; this is not a locked vault.
-If the vault is locked or its safe store cannot be made, the sign-in fails on that computer,
-before opening the provider's page. The following routes are available when
+OAuth refresh credentials are not copied. Sign-in makes a computer's vault if it has not been made yet; this is not a locked vault.
+Its key is kept as [vault-08.md](vault-08.md) says (a private file on Linux and a Mac
+without Kuvo Helper), so no computer needs a keyring or a login session for it.
+If the vault is locked or can't be made, the sign-in fails on that computer, with the
+reason, before opening the provider's page. The following routes are available when
 `kuvo/info.features` names `marketplace.sign-in-all`.
 
 For installed web apps whose `auth` is `oauth` or `token` (the existing app
