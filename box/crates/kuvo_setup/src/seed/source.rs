@@ -1,14 +1,17 @@
-use std::{collections::HashSet, fs, io};
+use std::{
+    collections::HashSet,
+    fs, io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
+use kuvo_os::platform::Environment;
 use kuvo_wire::keys::encode;
-use reqwest::Method;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{
-    SETTINGS, host_keys, no_redirected_path, open_engine, portable_key, renews_itself, request,
-};
+use super::{SETTINGS, host_keys, no_redirected_path, portable_key, renews_itself};
 use crate::{model::safe_token, storage::Files};
 
 pub(crate) const MISSING: &str =
@@ -121,7 +124,7 @@ pub(crate) struct Inventory {
 impl Inventory {
     pub async fn read(files: &Files) -> Self {
         let keys = safe_key_names(files).ok();
-        let accounts = engine_accounts(files).await;
+        let accounts = opencode_accounts(files).await;
         Self { keys, accounts }
     }
 
@@ -277,48 +280,101 @@ fn safe_key_names(files: &Files) -> io::Result<Vec<Key>> {
         .collect())
 }
 
-async fn engine_accounts(files: &Files) -> Option<Accounts> {
-    let (client, engine) = open_engine(files)?;
-    let fetch = |route: &'static str| async {
-        request(&client, &engine, Method::GET, route)
-            .send()
-            .await
-            .ok()?
-            .error_for_status()
-            .ok()?
-            .json::<Value>()
-            .await
-            .ok()
-    };
-    let (integrations, credentials) =
-        tokio::join!(fetch("api/integration"), fetch("api/credential"));
-    let integrations = integrations?;
-    let accounts: HashSet<_> = list(&integrations)
-        .iter()
-        .filter(|item| item["metadata"]["source"] != "mcp")
-        .filter_map(|item| item["id"].as_str())
-        .collect();
+/// The sign-ins in the computer's own OpenCode: the store it shares with the terminal. `None`
+/// when it can't be read; no database yet is no sign-ins.
+async fn opencode_accounts(files: &Files) -> Option<Accounts> {
+    let home = files.root().to_owned();
+    let env = std::env::vars_os().collect();
+    tokio::task::spawn_blocking(move || read_accounts(&opencode_database(&home, &env)?))
+        .await
+        .ok()?
+}
+
+/// Where the computer's own OpenCode keeps its sign-ins: the database recorded when Kuvo's
+/// OpenCode moved to it, or else where that OpenCode keeps it. Never Kuvo's retired copy.
+fn opencode_database(home: &Path, env: &Environment) -> Option<PathBuf> {
+    match kuvo_store::home::read_native_opencode(home) {
+        Ok(Some(native)) => Some(native.database),
+        Ok(None) => kuvo_store::opencode::native_database(home, env).ok(),
+        // An unreadable record never falls back to another store.
+        Err(_) => None,
+    }
+}
+
+/// One of the store's rows: its ID, integration, label, value and sign-in method.
+type Row = [Option<String>; 5];
+
+fn read_accounts(database: &Path) -> Option<Accounts> {
+    match database.try_exists() {
+        Ok(true) => (),
+        Ok(false) => return Some(Accounts::default()),
+        Err(_) => return None,
+    }
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let connection = rusqlite::Connection::open_with_flags(database, flags).ok()?;
+    connection.busy_timeout(Duration::from_secs(2)).ok()?;
+    let mut query = connection
+        .prepare(
+            "SELECT id, integration_id, label, value, method_id FROM credential \
+             WHERE active = 1 AND integration_id IS NOT NULL ORDER BY time_created, id",
+        )
+        .ok()?;
+    // A row that doesn't fit is passed over, not taken as the whole store unreadable.
+    let text = |row: &rusqlite::Row, at| row.get::<_, Option<String>>(at).ok().flatten();
+    let rows = query
+        .query_map([], |row| Ok::<Row, _>(std::array::from_fn(|at| text(row, at))))
+        .ok()?
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
     let mut result = Accounts::default();
-    for row in list(&credentials?) {
-        let Some(id) = row["integrationID"].as_str() else {
+    for [row, integration, label, value, method] in rows {
+        let (Some(row), Some(integration), Some(value)) = (row, integration, value) else {
             continue;
         };
-        if row["active"] != true || !accounts.contains(id) || !row["value"].is_object() {
+        // An MCP server's sign-in belongs to its integration, not to a provider.
+        if integration.starts_with("mcp_") || !safe_integration(&integration) {
             continue;
         }
-        if renews_itself(id, &row["value"]) {
+        let value = serde_json::from_str::<Value>(&value).unwrap_or_default();
+        if !portable(&integration, &value, method.as_deref()) {
             result.renewing += 1;
         } else if result.portable.len() < 100 {
-            let label = row["label"].as_str().unwrap_or_default();
             result.portable.push(SignIn {
-                id: digest(["sign-in", id, row["id"].as_str().unwrap_or(label)]),
-                integration: id.into(),
-                label: label.into(),
-                value: row["value"].clone(),
+                id: digest(["sign-in", integration.as_str(), row.as_str()]),
+                integration,
+                label: label.unwrap_or_default(),
+                value,
             });
         }
     }
     Some(result)
+}
+
+/// Only what stays valid on two computers at once travels: a provider's API key, and GitHub
+/// Copilot's token, which doesn't rotate. A sign-in that renews itself would sign the other
+/// computer out on its next refresh, and a connection to another tool's sign-in (Claude Code,
+/// Codex) belongs to that tool; each computer signs in to those itself.
+fn portable(integration: &str, value: &Value, method: Option<&str>) -> bool {
+    let text = |name: &str| value[name].as_str().is_some_and(|text| !text.is_empty());
+    let shared = [method, value["methodID"].as_str()]
+        .into_iter()
+        .flatten()
+        .any(|method| method.contains("sharing") || method.contains("external"));
+    !shared
+        && !renews_itself(integration, value)
+        && match value["type"].as_str().unwrap_or_default() {
+            "key" | "api" => text("key"),
+            "oauth" => integration == "github-copilot" && text("refresh"),
+            _ => false,
+        }
+}
+
+fn safe_integration(id: &str) -> bool {
+    (1..=100).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
 }
 
 fn list(value: &Value) -> &[Value] {
@@ -502,4 +558,156 @@ fn digest<T: Serialize>(value: T) -> String {
     encode(&Sha256::digest(
         serde_json::to_vec(&value).expect("selection ID serializes"),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use super::*;
+
+    const SCHEMA: &str = "CREATE TABLE credential (id text PRIMARY KEY, integration_id text, \
+        label text NOT NULL, value text NOT NULL, connector_id text, method_id text, \
+        active integer, time_created integer NOT NULL, time_updated integer NOT NULL);";
+
+    /// A temporary Kuvo home whose OpenCode moved to `database`, as the move records it.
+    fn home_with(database: &Path) -> (tempfile::TempDir, Files) {
+        let folder = tempfile::tempdir().unwrap();
+        let home = folder.path().join("home");
+        fs::create_dir_all(home.join("data")).unwrap();
+        let record = json!({"version": 1, "database": database, "sessions": [], "complete": true});
+        fs::write(
+            home.join("data/opencode-native-migration.json"),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        (folder, Files::new(home))
+    }
+
+    fn store(database: &Path, rows: &[(&str, &str, &str, Value, bool)]) {
+        fs::create_dir_all(database.parent().unwrap()).unwrap();
+        let connection = rusqlite::Connection::open(database).unwrap();
+        connection.execute_batch(SCHEMA).unwrap();
+        for (at, (id, integration, label, value, active)) in rows.iter().enumerate() {
+            connection
+                .execute(
+                    "INSERT INTO credential VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, ?6)",
+                    rusqlite::params![id, integration, label, value.to_string(), active, at as i64],
+                )
+                .unwrap();
+        }
+    }
+
+    fn labels(checklist: &Value) -> Vec<&str> {
+        checklist["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["kind"] == "sign-in")
+            .map(|item| item["label"].as_str().unwrap())
+            .collect()
+    }
+
+    fn unavailable(checklist: &Value) -> bool {
+        checklist["unavailable"].as_array().unwrap().contains(&json!("sign-ins"))
+    }
+
+    #[tokio::test]
+    async fn only_static_keys_in_opencodes_store_are_offered() {
+        let scratch = tempfile::tempdir().unwrap();
+        let database = scratch.path().join("native/opencode/opencode.db");
+        store(&database, &[
+            ("crd_key", "anthropic", "Work", json!({"type": "key", "key": "fake-key-one"}), true),
+            ("crd_old", "anthropic", "Old", json!({"type": "key", "key": "fake-key-two"}), false),
+            ("crd_oauth", "openai", "ChatGPT", json!({"type": "oauth", "methodID": "chatgpt-browser", "refresh": "fake-refresh", "access": "fake-access"}), true),
+            ("crd_shared", "anthropic", "Claude Code", json!({"type": "oauth", "methodID": "claude-code-sharing", "access": "fake-access"}), true),
+            ("crd_copilot", "github-copilot", "Copilot", json!({"type": "oauth", "refresh": "fake-stable", "access": "fake-access"}), true),
+            ("crd_mcp", "mcp_0123456789abcdef", "tracker", json!({"type": "oauth", "refresh": "fake-refresh"}), true),
+            ("crd_external", "openai", "From the shell", json!({"type": "key", "key": "fake-key-three", "methodID": "external-env"}), true),
+        ]);
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO credential VALUES ('crd_column', 'anthropic', 'Shared', \
+                 '{\"type\":\"key\",\"key\":\"fake-key-four\"}', NULL, 'claude-code-sharing', 1, 90, 90); \
+                 INSERT INTO credential VALUES (NULL, 'anthropic', 'No ID', \
+                 '{\"type\":\"key\",\"key\":\"fake-key-five\"}', NULL, NULL, 1, 91, 91);",
+            )
+            .unwrap();
+        drop(connection);
+        let (_home, files) = home_with(&database);
+        let inventory = Inventory::read(&files).await;
+        let checklist = inventory.checklist();
+        assert_eq!(labels(&checklist), ["Work", "Copilot"]);
+        assert_eq!(checklist["renewing"], 4, "ChatGPT and the shared sign-ins are each computer's own");
+        assert!(!unavailable(&checklist));
+        assert!(!checklist.to_string().contains("fake-"), "the checklist never shows a secret");
+
+        let work = checklist["items"][0]["id"].as_str().unwrap().to_owned();
+        let selection = Selection::read(Some(json!([work]))).unwrap();
+        let (_, credentials) = Inventory::read(&files).await.selected(&files, &selection).unwrap();
+        assert_eq!(credentials, [json!({"integrationID": "anthropic", "label": "Work", "value": {"type": "key", "key": "fake-key-one"}})]);
+    }
+
+    #[tokio::test]
+    async fn a_missing_store_is_no_sign_ins() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (_home, files) = home_with(&scratch.path().join("never-made/opencode.db"));
+        let checklist = Inventory::read(&files).await.checklist();
+        assert_eq!(labels(&checklist), Vec::<&str>::new());
+        assert_eq!(checklist["renewing"], 0);
+        assert!(!unavailable(&checklist), "no store is no sign-ins, not a failure");
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_record_is_no_store_at_all() {
+        let scratch = tempfile::tempdir().unwrap();
+        let database = scratch.path().join("native/opencode/opencode.db");
+        store(&database, &[("crd_key", "anthropic", "Work", json!({"type": "key", "key": "fake-key"}), true)]);
+        let (_home, files) = home_with(&database);
+        fs::write(files.path("data/opencode-native-migration.json"), "not a record").unwrap();
+        let checklist = Inventory::read(&files).await.checklist();
+        assert_eq!(labels(&checklist), Vec::<&str>::new());
+        assert!(unavailable(&checklist));
+    }
+
+    #[test]
+    fn before_the_move_it_reads_where_the_computers_opencode_keeps_it() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("home");
+        let account = scratch.path().join("account");
+        fs::create_dir_all(&home).unwrap();
+        let database = account.join(".local/share/opencode/opencode.db");
+        store(&database, &[("crd_key", "anthropic", "Terminal", json!({"type": "key", "key": "fake-key"}), true)]);
+        let env = Environment::from([("HOME".into(), account.clone().into_os_string())]);
+        let found = opencode_database(&home, &env).unwrap();
+        assert_eq!(found, database);
+        let accounts = read_accounts(&found).unwrap();
+        assert_eq!(accounts.portable.iter().map(|item| item.label.as_str()).collect::<Vec<_>>(), ["Terminal"]);
+    }
+
+    #[tokio::test]
+    async fn the_retired_engine_is_never_read() {
+        let scratch = tempfile::tempdir().unwrap();
+        let database = scratch.path().join("native/opencode/opencode.db");
+        store(&database, &[("crd_key", "anthropic", "Native", json!({"type": "key", "key": "fake-native"}), true)]);
+        let (_home, files) = home_with(&database);
+        // The retired engine's address, with a listener there, and its own sign-in store.
+        let engine = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = engine.local_addr().unwrap().port();
+        fs::create_dir_all(files.path("run")).unwrap();
+        fs::write(files.path("run/engine.json"), json!({"port": port, "password": "fake"}).to_string()).unwrap();
+        store(
+            &files.path("data/opencode/opencode.db"),
+            &[("crd_retired", "openai", "Retired", json!({"type": "key", "key": "fake-retired"}), true)],
+        );
+        let checklist = Inventory::read(&files).await.checklist();
+        assert_eq!(labels(&checklist), ["Native"]);
+        engine.set_nonblocking(true).unwrap();
+        assert_eq!(
+            engine.accept().map(|_| ()).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock,
+            "the retired engine was asked"
+        );
+    }
 }

@@ -24,6 +24,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - With automatic status changes on, a Work Queue item moves to In progress or Needs you only while its session is on it (took it up or was started for it), not whenever a session it was handed or linked to does other work.
 - A Work Queue item shows at work only while a session works on it, having taken it up or been started for it; one handed or linked to a busy session shows who it's for, without a spinner.
 - A web search step reads "Searching the web" until its query is known, then names it, instead of showing empty quotes (as Codex's did).
+- Adding a computer offers your OpenCode API keys to bring along again, read from the sign-ins OpenCode shares with your terminal (and GitHub Copilot's, as before). Sign-ins that renew themselves, those shared from Claude Code or Codex, and MCP sign-ins still never copy: each computer signs in to those itself.
 - Once OpenCode has moved to the computer’s own installation, Kuvo removes its old private program copies, keeping the original conversations and sign-ins for recovery.
 - A bot's instructions no longer repeat its group chats, which its conversation already has: they list its newest chats and the file each is kept in.
 
