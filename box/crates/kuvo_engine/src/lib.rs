@@ -118,7 +118,7 @@ pub use start_session::{
     letter_hint, reports_to, session_note, started_by,
 };
 pub use transcript::{TranscriptError, TranscriptScope, folded};
-pub use waiting::PeerWaiting;
+pub use waiting::{PeerWaiting, QueueItems, queue_count_from_files, queue_item_waits};
 pub use bot_port::BotEngine;
 pub use wake_port::{BoxMessage, Delivered as WakeDelivered, Unreachable, WAKE_MARKER, WakeEngine};
 pub use worktree_notes::{WorktreeConversation, WorktreeGit};

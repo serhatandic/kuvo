@@ -1,6 +1,11 @@
 //! Reach facts for peer actions and the shared standing rule for rows drawn from copies.
 
-use std::{collections::BTreeMap, io, path::Path};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
@@ -56,21 +61,80 @@ pub enum ReleaseState {
     Other,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct Reach {
     away: BTreeMap<String, Number>,
     checked: BTreeMap<String, Number>,
     /// How long each computer's last switch to a new release took, as heard here (ms).
     switches: BTreeMap<String, Number>,
+    /// Each file as last read here: its stamp (none: missing) and what it said. Shared by the
+    /// copies a change is made on, so one dropped as unchanged still leaves it known as read.
+    read: Arc<Mutex<[Option<Read>; 3]>>,
 }
+
+type Read = (Option<FileStamp>, BTreeMap<String, Number>);
+
+/// The same facts, wherever they were read from.
+impl PartialEq for Reach {
+    fn eq(&self, other: &Self) -> bool {
+        self.away == other.away && self.checked == other.checked && self.switches == other.switches
+    }
+}
+
+type FileStamp = kuvo_store::files::FileStamp;
+
+const AWAY: usize = 0;
+const CHECKED: usize = 1;
+const SWITCHES: usize = 2;
+const FILES: [&str; 3] = ["peer-reach.json", "peer-reach-checked.json", "peer-switches.json"];
 
 impl Reach {
     pub fn load(run: &Path) -> Self {
-        Self {
-            away: read_times(&run.join("peer-reach.json")),
-            checked: read_times(&run.join("peer-reach-checked.json")),
-            switches: read_times(&run.join("peer-switches.json")),
+        let mut reach = Self::default();
+        reach.refresh(run);
+        reach
+    }
+
+    fn times(&mut self, file: usize) -> &mut BTreeMap<String, Number> {
+        match file {
+            AWAY => &mut self.away,
+            CHECKED => &mut self.checked,
+            _ => &mut self.switches,
         }
+    }
+
+    /// Reads again only the files written since they were last read here. A predecessor can have
+    /// recorded a newer observation before this resident took up its peer view; most mail finds
+    /// them as they were, and nothing is read (#5260).
+    fn refresh(&mut self, run: &Path) {
+        let read = self.read.clone();
+        let mut read = read.lock().expect("peer reach files");
+        for file in [AWAY, CHECKED, SWITCHES] {
+            let path = run.join(FILES[file]);
+            // (Stamped before it's read: a change while reading shows as a new stamp next time.)
+            let now = kuvo_store::files::file_stamp(&path).ok().flatten();
+            match &read[file] {
+                Some((stamp, times)) if *stamp == now => {
+                    if self.times(file) != times {
+                        *self.times(file) = times.clone();
+                    }
+                }
+                _ => {
+                    let times = read_times(&path);
+                    *self.times(file) = times.clone();
+                    read[file] = Some((now, times));
+                }
+            }
+        }
+    }
+
+    /// Writes one file through. (It's read again next time: another resident may have written it
+    /// just after, before its stamp could be taken.)
+    fn write(&mut self, run: &Path, file: usize, times: BTreeMap<String, Number>) -> io::Result<()> {
+        kept::write(&run.join(FILES[file]), &times)?;
+        *self.times(file) = times;
+        self.read.lock().expect("peer reach files")[file] = None;
+        Ok(())
     }
 
     /// A computer that went quiet ready for, or switching to, a new release answers again: how long
@@ -84,11 +148,10 @@ impl Reach {
         if !(1..SWITCH_GRACE).contains(&took) {
             return Ok(());
         }
-        let mut next = read_times(&run.join("peer-switches.json"));
+        self.refresh(run);
+        let mut next = self.switches.clone();
         next.insert(key.into(), took.into());
-        kept::write(&run.join("peer-switches.json"), &next)?;
-        self.switches = next;
-        Ok(())
+        self.write(run, SWITCHES, next)
     }
 
     /// When a computer switching now should be back: as long after it went quiet as its last
@@ -102,7 +165,7 @@ impl Reach {
     pub fn unreachable(&mut self, run: &Path, key: &str, now: Millis) -> io::Result<()> {
         // A predecessor can have recorded a newer observation on disk before
         // this resident took up its peer view. Keep that record when changing one peer.
-        *self = Self::load(run);
+        self.refresh(run);
         let checked = self
             .checked
             .get(key)
@@ -111,32 +174,28 @@ impl Reach {
         if now as f64 - checked > CHECKED_EVERY as f64 {
             let mut next = self.checked.clone();
             next.insert(key.into(), now.into());
-            kept::write(&run.join("peer-reach-checked.json"), &next)?;
-            self.checked = next;
+            self.write(run, CHECKED, next)?;
         }
         if !self.away.contains_key(key) {
             let mut next = self.away.clone();
             next.insert(key.into(), now.into());
-            kept::write(&run.join("peer-reach.json"), &next)?;
-            self.away = next;
+            self.write(run, AWAY, next)?;
         }
         Ok(())
     }
 
     pub fn heard(&mut self, run: &Path, key: &str) -> io::Result<bool> {
-        *self = Self::load(run);
+        self.refresh(run);
         if self.checked.contains_key(key) {
             let mut next = self.checked.clone();
             next.remove(key);
-            kept::write(&run.join("peer-reach-checked.json"), &next)?;
-            self.checked = next;
+            self.write(run, CHECKED, next)?;
         }
         let back = self.away.contains_key(key);
         if back {
             let mut next = self.away.clone();
             next.remove(key);
-            kept::write(&run.join("peer-reach.json"), &next)?;
-            self.away = next;
+            self.write(run, AWAY, next)?;
         }
         Ok(back)
     }
@@ -326,6 +385,56 @@ mod tests {
         reach.heard(run, "peer").unwrap();
         reach.switched(run, "peer", Some(next), next + 10_000).unwrap();
         assert_eq!(Reach::load(run).back_at("peer", Some(next)), Some(next + 40_000));
+    }
+
+    #[test]
+    fn what_another_resident_wrote_is_kept_and_what_is_written_here_is_read_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path();
+        let at = 1_000_000;
+        let mut reach = Reach::load(run);
+        reach.unreachable(run, "peerA", at).unwrap();
+        // Mail from a computer that was never away changes nothing, here or in the files.
+        assert!(!reach.heard(run, "peerB").unwrap());
+        assert_eq!(reach.away_since("peerA"), Some(at));
+        // The resident before this one, still writing as this one starts, finds peerC away.
+        let mut predecessor = Reach::load(run);
+        predecessor.unreachable(run, "peerC", at + 5).unwrap();
+        assert!(reach.heard(run, "peerA").unwrap());
+        assert_eq!(reach.away_since("peerC"), Some(at + 5), "its record, read here");
+        assert_eq!(reach.away_since("peerA"), None);
+        let restarted = Reach::load(run);
+        assert_eq!(restarted, reach);
+        assert_eq!(restarted.away_since("peerC"), Some(at + 5));
+        assert_eq!(restarted.last_found_away("peerC"), Some(at + 5));
+        assert_eq!(restarted.away_since("peerA"), None);
+        assert_eq!(restarted.last_found_away("peerA"), None);
+        // And it hears back from peerC: both files say so after a restart.
+        predecessor.unreachable(run, "peerD", at + 7).unwrap();
+        assert!(reach.heard(run, "peerC").unwrap());
+        let restarted = Reach::load(run);
+        assert_eq!(restarted.away_since("peerC"), None);
+        assert_eq!(restarted.away_since("peerD"), Some(at + 7));
+        assert_eq!(restarted, reach);
+    }
+
+    /// Mail from a peer that was never away, with 30 computers' facts kept (#5260).
+    /// `cargo test -p kuvo_peers --lib reach::tests::cost -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement"]
+    fn cost_of_hearing_from_a_peer() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path();
+        let mut reach = Reach::load(run);
+        for n in 0..30 {
+            reach.unreachable(run, &format!("peer{n:02}"), 1_000_000 + n).unwrap();
+        }
+        let rounds = 2_000;
+        let started = std::time::Instant::now();
+        for _ in 0..rounds {
+            assert!(!reach.heard(run, "here-all-along").unwrap());
+        }
+        println!("reach heard: {:?} per mail", started.elapsed() / rounds);
     }
 
     #[test]
