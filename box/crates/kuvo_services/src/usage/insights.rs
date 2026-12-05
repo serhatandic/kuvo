@@ -44,6 +44,8 @@ pub use history::register;
 mod views;
 #[path = "insight_keep.rs"]
 mod keep;
+#[path = "insight_slim.rs"]
+mod slim;
 pub(crate) use views::register_views;
 use views::*;
 #[cfg(test)]
@@ -69,6 +71,53 @@ CREATE INDEX IF NOT EXISTS event_account ON event(account, at, session);
 CREATE INDEX IF NOT EXISTS event_seq ON event(seq);
 CREATE INDEX IF NOT EXISTS event_supersedes ON event(supersedes) WHERE supersedes IS NOT NULL;";
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+/// The index's schema steps; its format version is how many there are.
+const STEPS: [fn(&Connection) -> rusqlite::Result<()>; 1] = [|db| db.execute_batch(SQL)];
+/// The index from before #5574, its records' bodies whole: an older box reads it. This one moves
+/// it to `INDEX` once, at a quiet time (`keep`), and doesn't write it again.
+pub(crate) const OLDER_INDEX: &str = "insights.sqlite";
+/// The index, its records' bodies kept without what their columns hold (#5574, `slim`): a new
+/// path, so going back a version finds the older one as it was.
+pub(crate) const INDEX: &str = "insights-2.sqlite";
+/// The index Insights reads and writes: `INDEX`, or the older one until it's moved.
+pub(crate) fn index_path(home: &Path) -> PathBuf {
+    let folder = home.join("agents/usage");
+    let index = folder.join(INDEX);
+    let older = folder.join(OLDER_INDEX);
+    if index.exists() || !older.exists() {
+        index
+    } else {
+        older
+    }
+}
+/// Whether this index keeps bodies slim: only `INDEX`, never the older one an older box reads.
+fn slims(db: &Connection) -> bool {
+    db.path()
+        .and_then(|path| Path::new(path).file_name()?.to_str().map(|name| name == INDEX))
+        .unwrap_or(false)
+}
+/// The body to store for a record written as `text`, with `mirror` its columns.
+fn stored(db: &Connection, text: &str, mirror: &slim::Mirror) -> String {
+    if slims(db) {
+        slim::slim(text, mirror)
+    } else {
+        text.to_owned()
+    }
+}
+/// A record's stored body and the columns it's rebuilt from (`slim`), for `body_of`; `alias` is
+/// the event table's name in the query.
+fn body_columns(alias: &str) -> String {
+    std::iter::once("body")
+        .chain(slim::MIRRORED.split(','))
+        .map(|column| format!("{alias}.{column}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+/// A record's body as it was written, from `body_columns` at `start`.
+fn body_of(row: &rusqlite::Row<'_>, start: usize) -> rusqlite::Result<String> {
+    let body: String = row.get(start)?;
+    Ok(slim::full(&body, &slim::Mirror::read(row, start + 1)?))
+}
 fn hash(value: &Value) -> String {
     hex::encode(Sha256::digest(serde_json::to_vec(value).expect("metadata")))
 }
@@ -376,11 +425,14 @@ impl Service {
         {
             let tx = db.transaction()?;
             {
-                let mut query = tx.prepare("SELECT key,body FROM event WHERE human=0")?;
+                let mut query = tx.prepare(&format!(
+                    "SELECT key,{} FROM event WHERE human=0",
+                    body_columns("event")
+                ))?;
                 let mut rows = query.query([])?;
                 while let Some(row) = rows.next()? {
                     let key: String = row.get(0)?;
-                    let body: String = row.get(1)?;
+                    let body = body_of(row, 1)?;
                     let cost = estimate_body(&serde_json::from_str(&body)?, &pricing, now);
                     tx.execute(
                         "UPDATE event SET cost=? WHERE key=? AND cost IS NOT ?",
@@ -424,7 +476,7 @@ impl Service {
     fn open(&self) -> Result<Connection> {
         let folder = self.home.join("agents/usage");
         kuvo_store::files::create_private_dirs(&folder)?;
-        let path = folder.join("insights.sqlite");
+        let path = index_path(&self.home);
         if std::fs::metadata(&path).map_or(true, |file| file.len() == 0) {
             // A new index hands its free pages back a few at a time from the start, so it never
             // needs a full rebuild to shrink (#5499). (Only an empty file takes the setting; one
@@ -436,12 +488,22 @@ impl Service {
             &path,
             kuvo_store::sqlite::INSIGHTS_BUSY,
             "Insights database",
-            &[|db| db.execute_batch(SQL)],
+            &STEPS,
         )?;
         native_index::schema(&db)?;
         super::history::schema(&db)?;
         lineage::schema(&db)?;
         Ok(db)
+    }
+    /// `db` again if the index it's on has moved since it was opened (`keep`, #5574). Called with
+    /// the Insights gate held.
+    fn current(&self, db: &mut Connection) -> Result<()> {
+        // (By name: SQLite may give the folder another way. Both are in the same one.)
+        let path = index_path(&self.home);
+        if db.path().is_none_or(|open| Path::new(open).file_name() != path.file_name()) {
+            *db = self.open()?;
+        }
+        Ok(())
     }
     fn pricing(&self) -> Result<Arc<Pricing>> {
         let folder = self.home.join("agents/usage/pricing");
@@ -699,8 +761,11 @@ fn save_event(
             .iter()
             .any(|field| body["tokens"][*field].as_u64().is_none()));
     let previous: Option<(String, Option<String>, Option<u64>)> = db
-        .prepare_cached("SELECT body,sender,seq FROM event WHERE key=?")?
-        .query_row([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .prepare_cached(&format!(
+            "SELECT sender,seq,{} FROM event WHERE key=?",
+            body_columns("event")
+        ))?
+        .query_row([key], |r| Ok((body_of(r, 2)?, r.get(0)?, r.get(1)?)))
         .optional()?;
     if previous
         .as_ref()
@@ -709,10 +774,11 @@ fn save_event(
         return Ok(());
     }
     let next = *seq + 1;
+    let stored = stored(db, &encoded, &slim::Mirror::of(&body));
     let changed = db.prepare_cached("INSERT INTO event VALUES (?1,?2,NULL,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)
         ON CONFLICT(key) DO UPDATE SET seq=excluded.seq,sender=NULL,received=MIN(event.received,excluded.received),at=excluded.at,session=excluded.session,computer=excluded.computer,bot=excluded.bot,bot_name=excluded.bot_name,title=excluded.title,provider=excluded.provider,account=excluded.account,model=excluded.model,agent=excluded.agent,human=excluded.human,partial=excluded.partial,cost=excluded.cost,tokens=excluded.tokens,input=excluded.input,cache_read=excluded.cache_read,cache_write=excluded.cache_write,output=excluded.output,skills=excluded.skills,body=excluded.body,supersedes=excluded.supersedes,processed=excluded.processed
         WHERE (event.computer=excluded.computer OR (json_extract(excluded.body,'$.attributed')=1 AND COALESCE(json_extract(event.body,'$.attributed'),0)=0)) AND (event.partial=1 OR excluded.partial=0)")?.execute(
-        params![key,next,now,body["at"].as_i64(),field("session"),field("computer"),field("bot"),field("botName"),field("title"),field("provider"),field("account"),field("model"),field("agent"),body["human"].as_bool().unwrap_or(false),partial,cost,count,input,cached,creation,output,serde_json::to_string(body.get("skills").unwrap_or(&json!([])))?,encoded,field("supersedes"),processed])?;
+        params![key,next,now,body["at"].as_i64(),field("session"),field("computer"),field("bot"),field("botName"),field("title"),field("provider"),field("account"),field("model"),field("agent"),body["human"].as_bool().unwrap_or(false),partial,cost,count,input,cached,creation,output,serde_json::to_string(body.get("skills").unwrap_or(&json!([])))?,stored,field("supersedes"),processed])?;
     if changed != 0 {
         *seq = next;
     }

@@ -246,7 +246,10 @@ impl Service {
                 if !human {
                     let created = message["time"]["created"].as_i64().unwrap_or(at);
                     let thread = threads.get(account_provider).map(String::as_str);
-                    if let Some(thread) = thread {
+                    // (A settled turn's step isn't kept again: it's never read again.)
+                    if let Some(thread) = thread
+                        && !settled_turn(&tx, created)?
+                    {
                         tx.execute(
                             "INSERT INTO native_step VALUES(?,?,?,?,?)
                      ON CONFLICT(key) DO UPDATE SET session=excluded.session,provider=excluded.provider,thread=excluded.thread,created=excluded.created
@@ -254,7 +257,7 @@ impl Service {
                         OR native_step.thread IS NOT excluded.thread OR native_step.created IS NOT excluded.created",
                             params![key, id, account_provider, thread, created],
                         )?;
-                    } else {
+                    } else if thread.is_none() {
                         tx.execute("DELETE FROM native_step WHERE key=?", [&key])?;
                     }
                     reconcile_native_step(

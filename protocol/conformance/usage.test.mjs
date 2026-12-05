@@ -320,7 +320,7 @@ test('Insights catches up before first open and folds changed transcripts withou
   write(path.join(box.home,'agents','sessions',id,'messages.json'),JSON.stringify([{id:'step_fixture',type:'assistant',time:{created:now-1000,completed:now},model,tokens:{input:100,output:50,cache:{read:500,write:2}},content:[]}]));
   const listener=await box.start().ready();
   const call=box.connect(listener);
-  const db=path.join(box.home,'agents','usage','insights.sqlite');
+  const db=path.join(box.home,'agents','usage','insights-2.sqlite');
   const {existsSync}=await import('node:fs');
   const {DatabaseSync}=await import('node:sqlite');
   const counted=()=>{
@@ -1190,7 +1190,7 @@ test('Insights decodes only changed SQLite transcript projections (Rust writer)'
   await codex.prompt(id,'usage cursor');
   await codex.idles(id);
   const {DatabaseSync}=await import('node:sqlite');
-  const index=path.join(codex.home,'agents','usage','insights.sqlite');
+  const index=path.join(codex.home,'agents','usage','insights-2.sqlite');
   const transcript=path.join(codex.home,'agents','sessions',id,'messages-v1.sqlite');
   const checkpoint=()=>{
     let db;
@@ -1393,8 +1393,8 @@ test('Insights watches the engine SQLite channel and counts only new or changed 
   db=new DatabaseSync(source);
   try{
     insert('new',now-100,20,5);
-    let last; await until(async()=>{last=await totals();return last.tokens===206;},()=> {const kept=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'),{readOnly:true});try{return 'New engine call did not reach Insights\n'+JSON.stringify(last)+'\n'+JSON.stringify(kept.prepare("SELECT key,body FROM state WHERE key LIKE 'scan/rust-engine-v1/%'").all())+'\n'+resident.log();}finally{kept.close();}});
-    const index=path.join(box.home,'agents','usage','insights.sqlite');
+    let last; await until(async()=>{last=await totals();return last.tokens===206;},()=> {const kept=new DatabaseSync(path.join(box.home,'agents','usage','insights-2.sqlite'),{readOnly:true});try{return 'New engine call did not reach Insights\n'+JSON.stringify(last)+'\n'+JSON.stringify(kept.prepare("SELECT key,body FROM state WHERE key LIKE 'scan/rust-engine-v1/%'").all())+'\n'+resident.log();}finally{kept.close();}});
+    const index=path.join(box.home,'agents','usage','insights-2.sqlite');
     const kept=new DatabaseSync(index,{readOnly:true});
     try{
       const decoded=kept.prepare("SELECT body FROM state WHERE key LIKE 'scan/rust-engine-v1/%/decoded'").get();
@@ -1449,7 +1449,7 @@ test('Antigravity generation metadata supplies native calls without reading conv
   db=new DatabaseSync(source);
   try{
     db.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(2,generation(50));
-    let last;await until(async()=>{last=await tokens();return last===1750;},()=>{const kept=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'),{readOnly:true});try{return 'New Antigravity generation did not reach Insights\n'+last+'\n'+JSON.stringify(kept.prepare('SELECT * FROM native_file').all())+'\n'+resident.log();}finally{kept.close();}});
+    let last;await until(async()=>{last=await tokens();return last===1750;},()=>{const kept=new DatabaseSync(path.join(box.home,'agents','usage','insights-2.sqlite'),{readOnly:true});try{return 'New Antigravity generation did not reach Insights\n'+last+'\n'+JSON.stringify(kept.prepare('SELECT * FROM native_file').all())+'\n'+resident.log();}finally{kept.close();}});
   }finally{db.close();}
 });
 
@@ -1489,11 +1489,11 @@ test('Antigravity history reads only usable generation stores, follows WAL chang
   const read=async()=>{const res=await call('GET',base+'?zone=UTC');assert.equal(res.status,200,res.text);return res.json.data.totals.antigravity.reduce((sum,d)=>sum+d.tokens,0);};
   const settle=async n=>{let seen;return until(async()=>{seen=await read();return seen===n;},()=>`Antigravity stores did not settle to ${n}; last total ${seen}\n${resident.log()}`);};
   const revisions=()=>{
-    const db=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'),{readOnly:true});
+    const db=new DatabaseSync(path.join(box.home,'agents','usage','insights-2.sqlite'),{readOnly:true});
     try{return db.prepare("SELECT f.source_order AS source,MAX(n.revision) AS revision FROM native_file f JOIN native_call n ON f.source=n.source WHERE f.kind='antigravity' GROUP BY f.source_order ORDER BY f.source_order").all();}finally{db.close();}
   };
   const stamps=()=>{
-    const db=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'),{readOnly:true});
+    const db=new DatabaseSync(path.join(box.home,'agents','usage','insights-2.sqlite'),{readOnly:true});
     try{return {kept:db.prepare("SELECT source_order,cursor FROM native_file WHERE kind='antigravity' ORDER BY source_order").all(),files:['first.db','live.db','live.db-wal'].map(name=>{const s=fs.statSync(path.join(folder,name),{bigint:true});return {name,ino:String(s.ino),mtime:String(s.mtimeNs),ctime:String(s.ctimeNs),bytes:String(s.size)};})};}finally{db.close();}
   };
   await refresh();await settle(170);
@@ -1892,7 +1892,7 @@ test('Cursor keeps complete account-wide UTC days, reprices saved counts and ref
   const repriced=await until(async()=>{const row=await read();return row&&Math.abs(row.days.reduce((sum,d)=>sum+d.cost,0)-2*initialCost)<1e-12&&row;},'Saved Cursor counts were not repriced');
   assert.equal(asked.length,32,'A new price catalog must not reread the maker’s event pages');
   await resident.stop();
-  const kept=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'));
+  const kept=new DatabaseSync(path.join(box.home,'agents','usage','insights-2.sqlite'));
   kept.prepare('UPDATE cursor_account SET scanned=scanned-61000').run();kept.close();
   asked.length=0;failToday=true;
   resident=box.start();view=box.connect(await resident.ready());
@@ -1901,7 +1901,7 @@ test('Cursor keeps complete account-wide UTC days, reprices saved counts and ref
   assert.deepEqual(after.days,repriced.days,'An incomplete day cannot replace a complete cached day');
   assert.deepEqual([...new Set(asked)].sort(),[today-day,today]);
   await resident.stop();
-  const age=()=>{const db=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'));db.prepare('UPDATE cursor_account SET scanned=scanned-61000').run();db.close();};
+  const age=()=>{const db=new DatabaseSync(path.join(box.home,'agents','usage','insights-2.sqlite'));db.prepare('UPDATE cursor_account SET scanned=scanned-61000').run();db.close();};
   age();asked.length=0;failToday=false;mode='growing';
   resident=box.start();view=box.connect(await resident.ready());
   await until(()=>asked.length>=3,'The changing-total page was not retried',20000,100);
@@ -1925,12 +1925,12 @@ test('Cursor keeps complete account-wide UTC days, reprices saved counts and ref
   await resident.stop();user='cursor-timeout-user';key='fixture-timeout-key';mode='held';asked.length=0;write(auth,JSON.stringify({apiKey:key}));
   resident=box.start();view=box.connect(await resident.ready());
   const stoppedAtDeadline=()=>{
-    const db=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'),{readOnly:true});
+    const db=new DatabaseSync(path.join(box.home,'agents','usage','insights-2.sqlite'),{readOnly:true});
     try{db.exec('PRAGMA busy_timeout=5000');return db.prepare("SELECT user_key FROM cursor_account WHERE provider='cursor' AND scanned IS NULL").get();}finally{db.close();}
   };
   const timed=await until(stoppedAtDeadline,'The timed-out history did not keep its account checkpoint',30000,100);
   assert.ok(!(await read()),'A timed-out first read cannot publish a fabricated complete history');
-  const keptDays=()=>{const db=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'),{readOnly:true});try{return db.prepare('SELECT start FROM cursor_day WHERE user_key=? AND complete=1 ORDER BY start').all(timed.user_key).map(row=>row.start);}finally{db.close();}};
+  const keptDays=()=>{const db=new DatabaseSync(path.join(box.home,'agents','usage','insights-2.sqlite'),{readOnly:true});try{return db.prepare('SELECT start FROM cursor_day WHERE user_key=? AND complete=1 ORDER BY start').all(timed.user_key).map(row=>row.start);}finally{db.close();}};
   // Check the durable completed days after stopping the owning writer.
   await resident.stop();const savedDays=keptDays();assert.ok(savedDays.some(start=>start<today-day),'No complete older day survived the deadline');
   mode='normal';asked.length=0;resident=box.start();view=box.connect(await resident.ready());
@@ -3256,7 +3256,7 @@ test('the shared Codex corpus keeps running-total deltas, forks, tiers and unkno
   // file. Removing one priced row models stale derived data without editing
   // the underlying provider log.
   const {DatabaseSync}=await import('node:sqlite');
-  const kept=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'));
+  const kept=new DatabaseSync(path.join(box.home,'agents','usage','insights-2.sqlite'));
   try{
     const source=kept.prepare("SELECT source FROM native_file WHERE kind='codex' ORDER BY source LIMIT 1").get().source;
     kept.prepare("UPDATE native_file SET cursor=json_remove(cursor,'$.codex_format') WHERE source=?").run(source);
@@ -3644,7 +3644,7 @@ test('a large portable backfill counts every call and keeps its completed checkp
   let resident=box.start(),call=box.connect(await resident.ready());
   const summary='kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC&refresh=1';
   const read=async()=>{const response=await call('GET',summary,undefined,{},60000);assert.equal(response.status,200,response.text);return response.json.data;};
-  const checkpoint=()=>{const db=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'),{readOnly:true});try{db.exec('PRAGMA busy_timeout=5000');return db.prepare("SELECT key,body FROM state WHERE key LIKE 'scan/%transcript-v1/ses_batch_%' ORDER BY key").all();}finally{db.close();}};
+  const checkpoint=()=>{const db=new DatabaseSync(path.join(box.home,'agents','usage','insights-2.sqlite'),{readOnly:true});try{db.exec('PRAGMA busy_timeout=5000');return db.prepare("SELECT key,body FROM state WHERE key LIKE 'scan/%transcript-v1/ses_batch_%' ORDER BY key").all();}finally{db.close();}};
   const result=await read();assert.equal(result.totals.tokens,50); // Cursor reports context size, not API tokens.
   const overview=await call('GET','kuvo/agents/api/kuvo/insights?period=7&zone=UTC');assert.equal(overview.status,200,overview.text);assert.equal(overview.json.data.totals.calls,5);
   const before=checkpoint();assert.equal(before.length,5);
@@ -3654,7 +3654,7 @@ test('a large portable backfill counts every call and keeps its completed checkp
   // The previous projection dropped every bucket when a cache field was
   // absent. An unchanged source must be repaired once on upgrade.
   await resident.stop();
-  const old=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'));
+  const old=new DatabaseSync(path.join(box.home,'agents','usage','insights-2.sqlite'));
   try{
     old.prepare("UPDATE event SET tokens=NULL,input=NULL,cache_read=NULL,cache_write=NULL,output=NULL,processed=NULL,cost=NULL,partial=1,body=json_remove(body,'$.tokens') WHERE session='ses_batch_0'").run();
     old.prepare("UPDATE state SET body=json_set(body,'$.header','previous-projection') WHERE key='scan/rust-transcript-v1/ses_batch_0'").run();
@@ -3682,7 +3682,7 @@ test('portable usage retains each known token bucket without pricing an incomple
   const detail=await call('GET','kuvo/agents/api/kuvo/insights/sessions/'+id+'?period=7&zone=UTC');assert.equal(detail.status,200,detail.text);
   for(const item of detail.json.data.calls)assert.equal(item.partial,undefined,'A body with token buckets leaves the explicit absence flag unset');
   const {DatabaseSync}=await import('node:sqlite');
-  const index=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'),{readOnly:true});
+  const index=new DatabaseSync(path.join(box.home,'agents','usage','insights-2.sqlite'),{readOnly:true});
   try{
     index.exec('PRAGMA busy_timeout=5000');
     const records=index.prepare("SELECT json_extract(body,'$.call') AS call,cost,partial,input,output,cache_read FROM event WHERE session=? ORDER BY call").all(id);
@@ -3772,7 +3772,7 @@ test('engine usage keeps known partial buckets and the maker’s reported total 
   assert.equal(summary.json.data.totals.tokens,100);
   const detail=await call('GET','kuvo/agents/api/kuvo/insights/sessions/ses_engine_partial?period=7&zone=UTC');assert.equal(detail.status,200,detail.text);assert.equal(detail.json.data.calls[0].partial,undefined);
   await resident.stop();
-  const old=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'));
+  const old=new DatabaseSync(path.join(box.home,'agents','usage','insights-2.sqlite'));
   try{
     old.prepare("UPDATE event SET tokens=0,input=NULL,output=NULL,body=json_set(body,'$.tokens.input',NULL,'$.tokens.output',NULL,'$.partial',json('true')) WHERE session='ses_engine_partial'").run();
     old.prepare("UPDATE state SET body=json_set(body,'$.token_version',0) WHERE key LIKE 'scan/rust-engine-v1/%' AND key NOT LIKE '%/decoded'").run();
@@ -5061,7 +5061,7 @@ test('The same ChatGPT identity merges native Codex and engine OAuth history, in
   const read=async()=>{const r=await call('GET',base+'?zone=UTC');assert.equal(r.status,200,r.text);return r.json.data;};
   let last;const merged=await until(async()=>{last=await read();const rows=last.rows.filter(r=>r.service==='codex'&&r.days.length);return rows.length===1&&rows[0].days.reduce((n,d)=>n+d.tokens,0)===170&&rows[0];},()=> 'Native and engine history did not merge '+JSON.stringify(last),30000,100);
   assert.ok(merged.identity);assert.equal(merged.boxes.length,2);assert.ok(merged.boxes.some(b=>b.provider==='openai'));assert.ok(merged.boxes.some(b=>b.provider==='codex-cli'));
-  const index=path.join(box.home,'agents','usage','insights.sqlite'),checkpoint=()=>{const d=new DatabaseSync(index,{readOnly:true});try{return d.prepare("SELECT key,body FROM state WHERE key LIKE 'scan/rust-engine-v1/%' ORDER BY key").all();}finally{d.close();}};
+  const index=path.join(box.home,'agents','usage','insights-2.sqlite'),checkpoint=()=>{const d=new DatabaseSync(index,{readOnly:true});try{return d.prepare("SELECT key,body FROM state WHERE key LIKE 'scan/rust-engine-v1/%' ORDER BY key").all();}finally{d.close();}};
   const before=checkpoint();assert.ok(before.some(row=>!row.key.endsWith('/decoded')));
   await call('POST',base+'/refresh?zone=UTC',{});const after=checkpoint();
   // The durable decoded count describes the last committed change, not each
@@ -5170,7 +5170,7 @@ test('A cold yearly Insights read and a price change do not hold the resident’
   const yearly=await call('GET',base+'?period=365&zone=UTC');assert.equal(yearly.status,200,yearly.text);assert.equal(yearly.json.data.totals.processed,65200);
   // A real concurrent writer is a common SQLite condition. The repricing
   // query can wait for it; an unrelated resident route must still answer.
-  const db=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'));db.exec('PRAGMA busy_timeout=5000; BEGIN IMMEDIATE');
+  const db=new DatabaseSync(path.join(box.home,'agents','usage','insights-2.sqlite'));db.exec('PRAGMA busy_timeout=5000; BEGIN IMMEDIATE');
   let done=false,pending;
   try{
     write(price,rates(2));
@@ -5183,7 +5183,7 @@ test('A cold yearly Insights read and a price change do not hold the resident’
   // Start a recount while the index writer is occupied, then add a new call
   // and explicitly refresh again. That answer must include the later call.
   const beforeBusy=await call('GET',base+'/summary?period=90&zone=UTC&refresh=1');assert.equal(beforeBusy.status,200,beforeBusy.text);
-  const busy=new DatabaseSync(path.join(box.home,'agents','usage','insights.sqlite'));busy.exec('PRAGMA busy_timeout=5000; BEGIN IMMEDIATE');
+  const busy=new DatabaseSync(path.join(box.home,'agents','usage','insights-2.sqlite'));busy.exec('PRAGMA busy_timeout=5000; BEGIN IMMEDIATE');
   let first,second;
   try{
     let finished=false;first=call('GET',base+'/summary?period=90&zone=UTC&refresh=1').then(r=>{finished=true;return r;});

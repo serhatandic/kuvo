@@ -1029,9 +1029,20 @@ pub(super) fn restore(
             }
             continue;
         }
-        if entry == "agents/usage/insights.sqlite"
-            && let Some(scope) = &insights
+        if matches!(
+            entry.as_str(),
+            "agents/usage/insights.sqlite" | "agents/usage/insights-2.sqlite"
+        ) && let Some(scope) = &insights
         {
+            // Either index (the one from before #5574, or its new path) goes to the new path,
+            // where whole bodies read as well as slim ones. A computer still on the older index
+            // has it copied there first, as its move would: what it holds stays its own, and the
+            // backup is merged into it.
+            let older = to.with_file_name("insights.sqlite");
+            let to = to.with_file_name("insights-2.sqlite");
+            if stat(&to)?.is_none() && stat(&older)?.is_some() {
+                sqlite::copy_insights(&older, &to)?;
+            }
             let exists = stat(&to)?.is_some();
             let merged = sqlite::merge_insights(exists.then_some(to.as_path()), &from, scope);
             let installed = if merged.is_err() {

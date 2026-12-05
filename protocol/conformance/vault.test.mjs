@@ -31,7 +31,7 @@ function checkNoPlaintext(home, forbidden) {
       // while its connection is open. The index holds page locations, not page
       // contents; the database and WAL contents are still checked.
       if (error.code === "ENOENT") continue;
-      if (error.code === "EBUSY" && file.name === "insights.sqlite-shm" && process.platform === "win32") continue;
+      if (error.code === "EBUSY" && (file.name === "insights.sqlite-shm" || file.name === "insights-2.sqlite-shm") && process.platform === "win32") continue;
       error.message += ` (${path.join(file.parentPath, file.name)})`;
       throw error;
     }

@@ -1425,6 +1425,11 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
                 snapshot: Snapshot::Sqlite,
                 ..Location::bytes("agents/usage/insights.sqlite")
             },
+            // (Its new path since #5574: records' bodies kept without what their columns hold.)
+            Location {
+                snapshot: Snapshot::Sqlite,
+                ..Location::bytes("agents/usage/insights-2.sqlite")
+            },
             Location::bytes("agents/usage/usage.json"),
         ]),
         restore: Restore::Portable,
