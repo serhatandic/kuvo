@@ -94,15 +94,6 @@ impl Writer {
         })
         .await
         .map_err(internal)??;
-        let mut active_links = Vec::new();
-        let home = self.store.root.parent().and_then(Path::parent).expect("Work Queue under home");
-        if args.get("status").is_none() && kuvo_store::queue_preferences::enabled(home) {
-            for session in named(&args["sessions"]) {
-                if self.engine.session_running(session) && self.engine.queue_session_enabled(session).await {
-                    active_links.push(session.to_owned());
-                }
-            }
-        }
         let guard = self.lock().await?;
         let writer = self.clone();
         tokio::task::spawn_blocking(move || {
@@ -170,17 +161,9 @@ impl Writer {
                             append_event(row, json!({"at":now,"by":actor,"kind":"started"}));
                         }
                     }
+                    // (Linked, not on it: a busy session moves nothing it's only linked to, #5568.)
                     for session in named(&args["sessions"]) {
-                        let joined = writer.link_session(&all, docs, row, session, &actor, now)?;
-                        let current = row["status"].as_str().unwrap_or_default().to_owned();
-                        if joined && active_links.iter().any(|active| active == session)
-                            && matches!(current.as_str(), "todo" | "backlog" | "waiting")
-                        {
-                            append_event(row, json!({"at":now,"by":actor,"kind":"moved","from":current,"to":"in-progress"}));
-                            row["status"] = "in-progress".into();
-                            row["order"] = json!(place(&all, Some(&id), "in-progress", false));
-                            super::super::session_links::mark_first_turn(row, session);
-                        }
+                        writer.link_session(&all, docs, row, session, &actor, now)?;
                     }
                 }
                 if args["working"] == false {
