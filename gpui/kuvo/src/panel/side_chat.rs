@@ -60,6 +60,9 @@ pub struct SideChatView {
     own: Option<ModelState>,
     picked: Option<ModelRef>,
     model_menu: PopoverMenuHandle,
+    /// The name of the computer its conversation is on, as its model chip says it (none: this
+    /// one, "here").
+    on: Option<String>,
     _picking: Vec<Task<()>>,
     on_screen: bool,
     scroll: ScrollHandle,
@@ -87,9 +90,28 @@ impl SideChatView {
         let watching = cx.observe(&previews, |_, _, cx| cx.notify());
         SideChatView {
             client, live, session, thread, threads: Load::Loading, field, asking: false, failed: None,
-            attached: Vec::new(), previews, _previews: watching, quoted: None, focus_field: false, offered: None, own: None, picked: None, model_menu: PopoverMenuHandle::default(), _picking: Vec::new(),
+            attached: Vec::new(), previews, _previews: watching, quoted: None, focus_field: false, offered: None, own: None, picked: None, model_menu: PopoverMenuHandle::default(), on: None, _picking: Vec::new(),
             on_screen: false, scroll: ScrollHandle::new(), inset: Default::default(), _field: watch, _follow: None, _task: None,
         }
+    }
+
+    /// On the computer named `on` (none: this one), as its model chip says.
+    pub fn on(mut self, on: Option<String>) -> Self {
+        self.on = on;
+        self
+    }
+
+    pub fn set_on(&mut self, on: Option<String>, cx: &mut Context<Self>) {
+        if self.on != on {
+            self.on = on;
+            cx.notify();
+        }
+    }
+
+    /// The conversation's own model where it can't run on its computer, as the composer's chip
+    /// says it (none where another model's picked here, or where it runs).
+    pub fn unavailable(&self) -> Option<crate::composer::Unavailable> {
+        self.picked.is_none().then(|| crate::composer::Unavailable::of(self.own.as_ref()?, self.on.as_deref())).flatten()
     }
 
     /// The model the next question's asked on: the one picked, else the conversation's own.
@@ -167,6 +189,8 @@ impl SideChatView {
         let starred = self.offered.as_ref().and_then(|offered| offered.starred.clone());
         let this = cx.entity().downgrade();
         let (current, client, before, session) = (self.model(), self.client.clone(), self.offered.clone(), self.session.clone());
+        // (Why its own model can't run, over the list, as the composer's picker says it.)
+        let unavailable = self.unavailable().map(|unavailable| (SharedString::from(unavailable.why), None));
         let picking = cx.entity().downgrade();
         let on_effort: crate::model_picker::OnEffort = Rc::new(move |effort, _, cx| {
             picking
@@ -194,6 +218,7 @@ impl SideChatView {
             .refresh_when_opened(before, RefreshModels::Offered { folder: None, session: Some(session), side: None }, window, cx)
             .reasoning(Some(on_effort), false)
             .with_speed()
+            .unavailable(unavailable)
             .note(Some("A side question is answered on the model picked here. The conversation stays on its own.".into()))
         })
     }
@@ -433,7 +458,7 @@ impl SideChatView {
         let model = self.chip_label().map(|name| {
             let efforts = self.efforts();
             let model = self.model();
-            let words = crate::model_picker::ChipWords { provider: model.as_ref().map(|model| model.provider_id.clone()), effort: model.and_then(|model| model.variant).filter(|_| !efforts.is_empty()).map(|effort| kuvo_box::models::effort_title(&effort)), name, holding: None, unavailable: None };
+            let words = crate::model_picker::ChipWords { provider: model.as_ref().map(|model| model.provider_id.clone()), effort: model.and_then(|model| model.variant).filter(|_| !efforts.is_empty()).map(|effort| kuvo_box::models::effort_title(&effort)), name, holding: None, unavailable: self.unavailable().map(crate::composer::Unavailable::on_chip) };
             div().debug_selector(|| "side-chat-model".into()).flex().min_w_0().child(crate::model_picker::model_chip(words, held, &self.model_menu, |this: &mut SideChatView, window, cx| this.model_picker(window, cx), cx)).into_any_element()
         });
         let ask = Button::icon_only("side-chat-send", IconName::ArrowUp, if written { "Ask" } else { "Type to ask" })

@@ -1233,3 +1233,31 @@ fn a_wide_table_reports_its_preview_limit_but_not_when_full_source_is_visible(cx
     click(cx, "file-rendered");
     assert!(bounds(cx, "file-capped").is_some());
 }
+
+/// A side chat on a conversation whose model can't run on its computer (#5545): its model chip
+/// says so as the conversation's composer does, naming that computer, never as if it runs; and
+/// its picker says why.
+#[gpui::test]
+fn a_side_chats_chip_says_its_model_cant_run_on_the_conversations_computer(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let machine = stand_in.peer_box("key_devbox").expect("the machine");
+    let refusal = "opus needs a sign-in to Claude Code: sign in, or choose another model.";
+    machine.set_model_state("ses_releases", json!({
+        "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": "signIn",
+        "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": refusal,
+        "action": { "do": "signIn", "label": "Sign In", "help": "Sign in to Claude Code" },
+    }));
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_releases");
+    let name = workspace.read_with(cx, |workspace, _| workspace.listing().computer_of("ses_releases").map(|on| on.name.clone())).expect("on another computer");
+    cx.simulate_keystrokes("cmd-alt-0");
+    cx.run_until_parked();
+    click(cx, "tile-side-chat");
+    let view = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).side_chat()).unwrap();
+    let said = format!("not signed in on {name}");
+    assert_eq!(view.read_with(cx, |view, _| view.unavailable().map(|unavailable| unavailable.said)), Some(said.clone()));
+    // (Neither chip, the composer's nor the side chat's, says it as if it runs.)
+    assert!(bounds(cx, "model-chip-effort-High").is_none());
+    click(cx, "side-chat-model");
+    assert!(bounds(cx, "model-unavailable").is_some(), "its picker says why");
+}
