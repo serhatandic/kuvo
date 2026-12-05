@@ -114,6 +114,22 @@ async fn the_runtime_reads_a_saved_agent_session_directory_without_a_vendor_proc
     );
 }
 
+/// Why a signed-out Claude Code row stays in Agents (#5578): an index that keeps only the added
+/// Claude account still lists Claude Code's own sign-in, the computer's default folder, ahead of
+/// it. (Accounts says that row quietly: `kuvo_work`'s account facts.)
+#[tokio::test]
+async fn an_agents_own_sign_in_is_listed_beside_the_accounts_added_to_the_index() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = Home::new(temp.path().to_owned()).unwrap();
+    let index = Accounts::for_home(&home);
+    let added = index.add(AgentKind::Claude, None).await.unwrap();
+    let saved: Value = serde_json::from_slice(&std::fs::read(home.root().join("agents/accounts.json")).unwrap()).unwrap();
+    let kept: Vec<&str> = saved.as_array().unwrap().iter().filter_map(|each| each["id"].as_str()).collect();
+    assert_eq!(kept, [added.id.as_str()], "only the added account is in the index");
+    let listed: Vec<String> = index.all().await.unwrap().iter().filter(|account| account.kind == AgentKind::Claude).map(|account| account.provider().to_string()).collect();
+    assert_eq!(listed, ["claude-code".to_owned(), added.provider().to_string()]);
+}
+
 fn known_sign_in(label: &str) -> kuvo_agents::account_check::AccountStatus {
     kuvo_agents::account_check::AccountStatus {
         installed: true,
