@@ -26,6 +26,13 @@ use crate::{
 
 pub type ComputerKey = [u8; 32];
 
+/// How many feature names a computer's announcement is read with: past that, it's marked cut and
+/// its list isn't shown, nor counted on as lacking anything. The cut was at 300 until a box came
+/// to announce 301 (#5346): every computer's list was then cut, `kuvo/computers` showed none of
+/// their features, and a member never heard that its main keeps the Work Queue (#5590). Well above
+/// what a box says (`kuvo-box` checks its own list against this).
+pub const ANNOUNCED_FEATURES: usize = 1000;
+
 #[derive(Clone, Debug)]
 pub struct Member {
     /// A machine id named by the roster, not a relay identity or an SSH grant.
@@ -751,11 +758,11 @@ impl Announcement {
                 .iter()
                 .filter_map(serde_json::Value::as_str)
                 .filter(|name| name.encode_utf16().count() <= 60)
-                .take(301)
+                .take(ANNOUNCED_FEATURES + 1)
                 .map(str::to_owned)
                 .collect();
-            let cut = names.len() > 300;
-            names.truncate(300);
+            let cut = names.len() > ANNOUNCED_FEATURES;
+            names.truncate(ANNOUNCED_FEATURES);
             Some((names, cut))
         });
         input.remove("featuresCut");
@@ -1004,6 +1011,24 @@ mod tests {
         let unsaid =
             Announcement::received(json!({ "at": 5, "trash": "bin", "list": [] }), &peer, 9);
         assert_eq!(unsaid.expect("taken").trash, None);
+    }
+
+    #[test]
+    fn a_computer_announcing_as_many_features_as_a_box_does_is_heard_with_all_of_them() {
+        let peer = Member { id: None, key: [7; 32], address: None, name: "Studio".into(), kind: ComputerKind::Mac };
+        // (More than the 300 the list was once cut at: a box announces 301.)
+        let mut names: Vec<String> = (0..340).map(|n| format!("a.feature-{n:03}")).collect();
+        names.push(crate::WORK_QUEUE_MAIN.into());
+        let told = Announcement::received(json!({ "at": 5, "list": [], "features": names }), &peer, 9)
+            .expect("taken");
+        assert!(!told.features_cut);
+        assert_eq!(told.features.as_ref().map(Vec::len), Some(341));
+        assert!(told.supports(crate::WORK_QUEUE_MAIN));
+        let too_many: Vec<String> = (0..=ANNOUNCED_FEATURES).map(|n| format!("f{n}")).collect();
+        let cut = Announcement::received(json!({ "at": 5, "list": [], "features": too_many }), &peer, 9)
+            .expect("taken");
+        assert!(cut.features_cut);
+        assert_eq!(cut.features.map(|names| names.len()), Some(ANNOUNCED_FEATURES));
     }
 
     #[test]

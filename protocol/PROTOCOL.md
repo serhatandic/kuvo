@@ -424,8 +424,9 @@ runs under a revoked grant. Envelopes that carry the device go only to owners th
   goes out on each change and every ten minutes. It carries the box's bots and its 40 latest
   sessions. `owns` holds 6-character hash prefixes of up to 5,000 record ids: that's how any
   computer finds an older conversation. A box that just connected adds `ask: "agents"`, and its
-  peers answer at once (each at most once per 10 s). Only the first 300 feature names are kept.
-  Past that, the list counts as unknown, and a client must not call the box older.
+  peers answer at once (each at most once per 10 s). Only the first 1,000 feature names are kept
+  (300 up to 0.8.0-beta.60; a box now sends more). Past that, the list counts as unknown, and a
+  client must not call the box older.
 - **Moved.** `agents.moved` lists what moved away in the last two days, each with the box it lives
   on now; the newest word wins. After the relay says `unreachable`, a peer counts as not answering
   until any mail comes from it.
