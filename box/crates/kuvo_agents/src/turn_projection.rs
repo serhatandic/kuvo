@@ -552,6 +552,7 @@ impl Projection {
                     .or_else(|| prior.and_then(|part| part["time"]["ran"].as_u64()));
                 let before =
                     std::mem::replace(body, tool(&id, &name, state, metadata, created, ran, prior));
+                keep_output(&before, body);
                 let changes = turn_told::tool_changes(Some(&before), body);
                 tell_tool(&mut self.told, &step.id, &id, changes);
             }
@@ -1385,6 +1386,29 @@ fn tool(
     json!({"type":"tool", "id":id, "name":name, "state":state, "time":time})
 }
 
+/// A command that ends in an error keeps the last output it showed while it ran, where its
+/// agent's word on how it ended says none (OpenCode's stop says only that it was aborted): a
+/// stopped one shows it (`failure` in the box's words for the step).
+fn keep_output(before: &Value, after: &mut Value) {
+    if after["name"] != "shell"
+        || after["state"]["status"] != "error"
+        || after["state"]["metadata"]["output"].is_string()
+    {
+        return;
+    }
+    let Some(output) = before["state"]["metadata"]["output"]
+        .as_str()
+        .filter(|output| !output.is_empty())
+    else {
+        return;
+    };
+    let state = &mut after["state"];
+    if !state["metadata"].is_object() {
+        state["metadata"] = json!({});
+    }
+    state["metadata"]["output"] = json!(output);
+}
+
 fn outputs(content: Vec<ToolOutput>) -> Vec<Value> {
     content
         .into_iter()
@@ -1515,6 +1539,55 @@ mod tests {
             ("session.text.started", json!(1), none.clone(), None),
             ("session.text.delta", json!(1), json!(0), Some("Done.".into())),
         ]);
+    }
+
+    /// A command stopped while it ran keeps the last output it showed (#5594): when its agent says
+    /// it ended with none (as OpenCode's stop does), and when the turn ends with it still running
+    /// (as Codex's does).
+    #[tokio::test]
+    async fn a_stopped_command_keeps_the_last_output_it_showed() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        let input = TurnInput {
+            id: "turn_stop".into(),
+            kind: TurnKind::AgentStarted,
+            model: ModelRef { provider: "codex".into(), id: "gpt-test".into(), variant: None },
+            instructions: String::new(),
+            permissions: PermissionMode::AskFirst,
+            plan: false,
+            start_cancel: Default::default(),
+        };
+        let mut projection = Projection::start(store, "ses_stop".into(), "build".into(), &input, None, None).await.unwrap();
+        let command = json!({"command": "npm test"});
+        let running = |id: &str, output: &str| TurnEvent::Tool {
+            id: id.into(),
+            name: "shell".into(),
+            state: ToolState::Running { input: command.clone() },
+            metadata: Map::from_iter([("output".to_owned(), json!(output))]),
+        };
+        let state = |rows: &[Value], id: &str| {
+            rows.iter().flat_map(|row| row["content"].as_array().cloned().unwrap_or_default())
+                .find(|part| part["id"] == id).map(|part| part["state"].clone()).unwrap()
+        };
+        projection.rows(&running("c1", "1 passed\n"));
+        let failed = projection.rows(&TurnEvent::Tool {
+            id: "c1".into(),
+            name: "shell".into(),
+            state: ToolState::Failed {
+                input: command.clone(),
+                content: Vec::new(),
+                error: TurnError { kind: "aborted".into(), message: "Tool execution aborted".into(), status: None, limit: None },
+            },
+            metadata: Map::from_iter([("shellID".to_owned(), json!("sh_1"))]),
+        });
+        let failed = state(&failed, "c1");
+        assert_eq!((failed["status"].clone(), failed["metadata"]["output"].clone()), (json!("error"), json!("1 passed\n")));
+        assert_eq!(failed["metadata"]["shellID"], "sh_1");
+
+        projection.rows(&running("c2", "2 passed\n"));
+        let stopped = state(&projection.stop_tools(true), "c2");
+        assert_eq!(stopped["error"], json!({"type": "aborted", "message": "Stopped."}));
+        assert_eq!(stopped["metadata"]["output"], "2 passed\n");
     }
 
     /// A long reply written fast: every piece is told as it comes, but its step is saved at most

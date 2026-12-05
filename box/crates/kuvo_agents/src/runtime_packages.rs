@@ -169,7 +169,7 @@ impl RuntimePackages {
                 .collect::<Vec<_>>()
                 .join(", ");
             let said = stderr.trim();
-            let tail = &said[said.len() - last_chars(said, 400)..];
+            let tail = crate::output_tail::last_chars(said, 400);
             return Err(io::Error::other(format!(
                 "Couldn't download what the agent needs ({names}): {tail}"
             )));
@@ -178,14 +178,6 @@ impl RuntimePackages {
         retire(&self.root, &folder)?;
         fs::rename(staging.keep(), &folder)
     }
-}
-
-/// The byte length of the last `count` characters of `text`.
-fn last_chars(text: &str, count: usize) -> usize {
-    text.char_indices()
-        .rev()
-        .nth(count.saturating_sub(1))
-        .map_or(text.len(), |(at, _)| text.len() - at)
 }
 
 fn installed_version(folder: &Path, name: &str) -> Option<String> {

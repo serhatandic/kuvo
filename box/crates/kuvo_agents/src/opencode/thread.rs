@@ -2410,8 +2410,8 @@ mod tests {
 
     // OpenCode's shell tool says only its shell's ID while the command runs; its server hands
     // over what the command printed by position. Only OpenCode's HTTP server is a stand-in: a
-    // command that prints in stages (after one failed request), and one on an OpenCode without
-    // the route.
+    // command that prints in stages (after one failed request), one stopped as it prints, and one
+    // on an OpenCode without the route.
     #[tokio::test]
     async fn a_running_opencode_command_shows_what_it_printed_and_an_older_opencode_shows_nothing() {
         use http_body_util::Full;
@@ -2449,7 +2449,7 @@ mod tests {
                                 Some("sh_new") if std::mem::replace(&mut *failures.lock().unwrap(), 0) > 0 => {
                                     (500, json!({"message": "Busy."}).to_string())
                                 }
-                                Some("sh_new") => {
+                                Some("sh_new" | "sh_stop") => {
                                     let printed = printed.lock().unwrap();
                                     let size = printed.len() as u64;
                                     let from = query["cursor"].min(size);
@@ -2548,6 +2548,17 @@ mod tests {
         let after = asked("sh_new");
         tokio::time::sleep(Duration::from_millis(1000)).await;
         assert_eq!(asked("sh_new"), after);
+
+        // Stopped while it prints (#5594): OpenCode's word on it is only that it was aborted,
+        // with its shell's ID; its step keeps the last it showed.
+        printed.lock().unwrap().push_str("three\n");
+        send("session.tool.called", json!({"id": "call_4", "name": "shell", "input": {"command": "make again"}}));
+        send("session.tool.progress", json!({"id": "call_4", "metadata": {"shellID": "sh_stop"}}));
+        until(&|| outputs("call_4").last().is_some_and(|output| output == "one\ntwo\nthree\n")).await;
+        send("session.tool.failed", json!({"id": "call_4", "error": {"type": "aborted", "message": "Tool execution aborted"}, "metadata": {"shellID": "sh_stop"}}));
+        until(&|| told.lock().unwrap().iter().any(|(id, state, _)| id == "call_4" && *state == "failed")).await;
+        let stopped = told.lock().unwrap().iter().rfind(|(id, ..)| id == "call_4").cloned().unwrap();
+        assert_eq!(stopped, ("call_4".into(), "failed", Some("one\ntwo\nthree\n".into())));
 
         // An older OpenCode has no such route: asked once, nothing shown, no more asked.
         send("session.tool.called", json!({"id": "call_2", "name": "shell", "input": {"command": "ls"}}));

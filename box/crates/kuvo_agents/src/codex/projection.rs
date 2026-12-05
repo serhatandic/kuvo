@@ -7,13 +7,13 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     file_change::{file_change, patch_change},
+    output_tail::{OUTPUT_LIMIT, keep_last_chars, last_chars},
     pictures::{picture_data, picture_file, picture_url},
     session::{TextKind, ToolOutput, ToolState, TurnError, TurnEvent, Usage},
 };
 
 use super::citations::{Citations, Said};
 
-pub(super) const OUTPUT_LIMIT: usize = 30_000;
 pub(super) const TOOLS_SERVER: &str = kuvo_store::own_tools::SERVER;
 
 /// Codex's items shown here, or left out on purpose (your own message, a hook's prompt to the
@@ -347,7 +347,7 @@ impl Lane {
                 };
                 let output = self.output.entry(item_id.to_owned()).or_default();
                 output.push_str(&added);
-                *output = tail(output, OUTPUT_LIMIT).to_owned();
+                keep_last_chars(output, OUTPUT_LIMIT);
                 let output = output.clone();
                 self.tool_progress(item_id, object(json!({ "output": output })));
             }
@@ -849,7 +849,7 @@ impl Lane {
                     .map(str::to_owned)
                     .or_else(|| self.output.get(id).cloned())
                     .unwrap_or_default();
-                let output = tail(&output, OUTPUT_LIMIT).to_owned();
+                let output = last_chars(&output, OUTPUT_LIMIT).to_owned();
                 if item["status"] == "declined" {
                     self.tool_failed(id, "Declined.", None);
                 } else if item["status"] == "failed" && item["exitCode"].is_null() {
@@ -1140,19 +1140,6 @@ fn text_of(value: &Value) -> String {
         Value::Null => "undefined".into(),
         other => other.to_string(),
     }
-}
-
-/// The last `limit` characters of `text`.
-pub(super) fn tail(text: &str, limit: usize) -> &str {
-    let count = text.chars().count();
-    if count <= limit {
-        return text;
-    }
-    let skip = text
-        .char_indices()
-        .nth(count - limit)
-        .map_or(0, |(at, _)| at);
-    &text[skip..]
 }
 
 /// The first `limit` characters of `text`.

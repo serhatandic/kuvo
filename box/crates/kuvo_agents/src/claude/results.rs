@@ -11,13 +11,12 @@ use serde_json::{Map, Value};
 
 use crate::{
     file_change::{file_change, patch_change},
+    output_tail::{OUTPUT_LIMIT, last_chars},
     pictures::{file_url, picture_data, picture_url},
     session::{ToolOutput, ToolState, TurnError},
 };
 
 use super::projection::items;
-
-const OUTPUT_LIMIT: usize = 30_000;
 
 /// The finished state of a call to `native` with `raw` input (shown as `input`), and its
 /// metadata (an edit's `files`).
@@ -171,19 +170,6 @@ fn saved_end(path: &str) -> Option<String> {
         text.drain(..cut);
     }
     Some(last_chars(&text, OUTPUT_LIMIT).to_owned())
-}
-
-/// The last `limit` characters of `text`.
-fn last_chars(text: &str, limit: usize) -> &str {
-    let count = text.chars().count();
-    if count <= limit {
-        return text;
-    }
-    let skip = text
-        .char_indices()
-        .nth(count - limit)
-        .map_or(0, |(at, _)| at);
-    &text[skip..]
 }
 
 fn with_pictures(text: String, pictures: Vec<ToolOutput>) -> Vec<ToolOutput> {
