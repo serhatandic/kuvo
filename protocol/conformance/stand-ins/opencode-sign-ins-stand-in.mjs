@@ -1,7 +1,11 @@
 // OpenCode's HTTP boundary for sign-ins: the surface the box checks before it starts OpenCode, and
 // its sign-ins kept as OpenCode keeps them, in the `credential` table of its own database (beside
-// its data folder, as `opencode-sign-ins.mjs` reads it). Only fake keys. A `.refuse` file beside
-// the database refuses new sign-ins, as a store that isn't ready does.
+// its data folder, as `opencode-sign-ins.mjs` reads it). Only fake keys. Files beside the database
+// steer it: `.refuse` refuses new sign-ins and `.refuse-removal` their removal, as a store that
+// isn't ready does; `.lose-answer` saves a sign-in but drops its answer; `.fail-start` makes it
+// exit as it starts; `.hold-start` holds it before it
+// answers, and `.hold` each new sign-in (it says `.saving` once one came). Each start adds its pid
+// to `.pids`.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -19,6 +23,11 @@ const memory = process.env.OPENCODE_DB === ":memory:";
 const data = path.join(process.env.XDG_DATA_HOME ?? path.join(process.env.HOME, ".local", "share"), "opencode");
 const database = memory ? ":memory:" : path.join(data, "opencode.db");
 if (!memory) fs.mkdirSync(data, { recursive: true });
+const beside = suffix => !memory && fs.existsSync(database + suffix);
+const held = async suffix => { while (beside(suffix)) await new Promise(resolve => setTimeout(resolve, 25)); };
+if (!memory) fs.appendFileSync(database + ".pids", `${process.pid}\n`);
+if (beside(".fail-start")) { console.error("OpenCode stand-in: told not to start"); process.exit(1); }
+await held(".hold-start");
 const db = new DatabaseSync(database);
 db.exec(`CREATE TABLE IF NOT EXISTS credential (id text PRIMARY KEY, integration_id text, label text NOT NULL,
   value text NOT NULL, connector_id text, method_id text, active integer, time_created integer NOT NULL,
@@ -45,13 +54,23 @@ http.createServer(async (req, res) => {
   } });
   if (at === "/api/credential" && req.method === "GET") return reply(200, { data: rows() });
   if (at === "/api/credential" && req.method === "POST") {
-    if (!memory && fs.existsSync(database + ".refuse")) return reply(503, { message: "The credential store is not ready." });
+    if (beside(".refuse")) return reply(503, { message: "The credential store is not ready." });
     const given = JSON.parse(bytes);
+    if (!memory) fs.writeFileSync(database + ".saving", "");
+    await held(".hold");
     const id = "crd_" + crypto.randomBytes(8).toString("hex");
     const now = Date.now();
     db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?)")
       .run(id, given.integrationID, given.label ?? "", JSON.stringify(given.value), given.activate === false ? 0 : 1, now, now);
+    // (Saved, but its answer lost on the way.)
+    if (beside(".lose-answer")) return req.socket.destroy();
     return reply(200, { data: rows().find(row => row.id === id) });
+  }
+  const removing = /^\/api\/credential\/([^/]+)$/.exec(at);
+  if (removing && req.method === "DELETE") {
+    if (beside(".refuse-removal")) return reply(503, { message: "The credential store is not ready." });
+    const gone = db.prepare("DELETE FROM credential WHERE id = ?").run(decodeURIComponent(removing[1]));
+    return gone.changes ? reply(200, { data: true }) : reply(404, { message: "Not found" });
   }
   // (Its providers, as soon as it answers: OpenCode's sign-in service waits for them.)
   if (at === "/api/integration") return reply(200, { data: ["anthropic", "openai", "github-copilot"].map(id => ({ id, connections: [] })) });

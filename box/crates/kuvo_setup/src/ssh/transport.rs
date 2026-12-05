@@ -57,7 +57,18 @@ pub(super) struct Ran {
 pub(super) struct SeedTransfer {
     pub settings: Vec<u8>,
     pub sign_ins: Vec<u8>,
-    pub before_sign_ins: Box<dyn FnOnce() -> Result<(), String> + Send>,
+    /// Each step the copy says it starts, then its ready for the sign-ins, which go only if this
+    /// lets them.
+    pub progress: Box<dyn FnMut(SeedProgress) -> Result<(), String> + Send>,
+}
+
+/// What the copy on the other computer says before it takes the sign-ins.
+#[derive(Clone, Copy)]
+pub(super) enum SeedProgress {
+    /// It starts this step of the add.
+    Step(&'static str),
+    /// It's ready for the sign-ins.
+    Ready,
 }
 
 pub(super) enum Input {
@@ -479,16 +490,31 @@ fn exchange_seed(
     let mut first = Vec::new();
     let mut refused = None;
     if sent {
-        stdout.by_ref().take(16_384).read_until(b'\n', &mut first)?;
-        if first == b"{\"ready\":true}\n" {
+        let mut progress = seed.progress;
+        // (Its steps, then ready: a few lines, each named. Anything else is its reply.)
+        for _ in 0..8 {
+            stdout.by_ref().take(16_384).read_until(b'\n', &mut first)?;
+            let said = match first.as_slice() {
+                b"{\"ready\":true}\n" => SeedProgress::Ready,
+                b"{\"step\":\"engine\"}\n" => SeedProgress::Step("engine"),
+                b"{\"step\":\"starting\"}\n" => SeedProgress::Step("starting"),
+                b"{\"step\":\"seeding\"}\n" => SeedProgress::Step("seeding"),
+                _ => break,
+            };
             first.clear();
-            match (seed.before_sign_ins)() {
-                Ok(()) => {
+            let ready = matches!(said, SeedProgress::Ready);
+            match progress(said) {
+                Ok(()) if ready => {
                     let _ = stdin
                         .write_all(&seed.sign_ins)
                         .and_then(|_| stdin.write_all(b"\n"));
+                    break;
                 }
-                Err(error) => refused = Some(error),
+                Ok(()) => {}
+                Err(error) => {
+                    refused = Some(error);
+                    break;
+                }
             }
         }
     }
