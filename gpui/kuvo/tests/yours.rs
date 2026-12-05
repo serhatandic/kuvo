@@ -1302,31 +1302,23 @@ fn use_the_work_queue_is_read_and_set_through_the_windows_computer(cx: &mut Test
     let told = |stand_in: &StandIn| stand_in.seen_at("PATCH", "kuvo/work-queue/preferences").into_iter().filter_map(|seen| seen.body).filter(|body| body.get("useWorkQueue").is_some()).collect::<Vec<_>>();
     click(cx, "row-use-work-queue-switch");
     assert_eq!(told(&stand_in), vec![json!({ "useWorkQueue": false })]);
-    assert_eq!(stand_in.uses_work_queue(), Some(false));
+    assert!(!stand_in.uses_work_queue());
     // Off as the box answers: the next click turns it on again.
     click(cx, "row-use-work-queue-switch");
     assert_eq!(told(&stand_in).last(), Some(&json!({ "useWorkQueue": true })));
-    assert_eq!(stand_in.uses_work_queue(), Some(true));
+    assert!(stand_in.uses_work_queue());
 }
 
-/// A computer whose Kuvo doesn't say `useWorkQueue` (from before it kept it), or that keeps no
-/// Work Queue choices at all, has no Use the Work Queue switch.
+/// A computer that keeps no Work Queue choices has no Use the Work Queue switch.
 #[gpui::test]
 fn use_the_work_queue_is_hidden_where_the_computer_doesnt_say_it(cx: &mut TestAppContext) {
-    for lacks in [false, true] {
-        let (_folder, path) = kept();
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        // (Lacking the feature, the switch hides even with the field there.)
-        if lacks {
-            stand_in.set_lacks(&[kuvo_box::work_queue::QUEUE_PREFERENCES]);
-        } else {
-            stand_in.work_queue_use_unsaid();
-        }
-        let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
-        click(cx, "rail-settings");
-        click(cx, "setting-agents");
-        assert!(!shown(cx, "row-use-work-queue"), "no switch (lacking the feature: {lacks})");
-    }
+    let (_folder, path) = kept();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_lacks(&[kuvo_box::work_queue::QUEUE_PREFERENCES]);
+    let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
+    click(cx, "rail-settings");
+    click(cx, "setting-agents");
+    assert!(!shown(cx, "row-use-work-queue"), "no switch");
 }
 
 /// Its note not shown yet, nothing is sent; the row is its switch, title and line alone, with no

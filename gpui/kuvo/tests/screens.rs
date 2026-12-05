@@ -1321,7 +1321,7 @@ fn sent_while_the_agent_works_it_waits_for_its_next_step_and_can_be_taken_back(c
     // Its box holds it for the agent's next step: it stays where it is, saying so, never moved to
     // the queue over the composer.
     view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(working.clone()), cx));
-    view.update(cx, |view, cx| view.take_queue(serde_json::from_value(json!({ "paused": false, "items": [{ "id": id, "words": "Also check the oven", "files": [], "keyword": null, "from": null, "on": "engine", "delivery": "steer", "held": false }] })).unwrap(), cx));
+    view.update(cx, |view, cx| view.take_queue(serde_json::from_value(json!({ "paused": false, "items": [{ "id": id, "words": "Also check the oven", "files": [], "from": null, "on": "engine", "delivery": "steer", "held": false }] })).unwrap(), cx));
     cx.run_until_parked();
     assert!(bounds(cx, "at-next-step").is_some());
     assert!(bounds(cx, &format!("queued-{id}")).is_none(), "not in the queue too");
@@ -1339,7 +1339,7 @@ fn sent_while_the_agent_works_it_waits_for_its_next_step_and_can_be_taken_back(c
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let other = stand_in.seen_at("POST", "kuvo/sessions/ses_recipes/send").last().and_then(|seen| seen.body.clone()).unwrap()["id"].as_str().unwrap().to_owned();
-    view.update(cx, |view, cx| view.take_queue(serde_json::from_value(json!({ "paused": false, "items": [{ "id": other, "words": "And the timer", "files": [], "keyword": null, "from": null, "on": "engine", "delivery": "steer", "held": false }] })).unwrap(), cx));
+    view.update(cx, |view, cx| view.take_queue(serde_json::from_value(json!({ "paused": false, "items": [{ "id": other, "words": "And the timer", "files": [], "from": null, "on": "engine", "delivery": "steer", "held": false }] })).unwrap(), cx));
     cx.run_until_parked();
     let remove = bounds(cx, &format!("remove-waiting-{other}")).expect("Remove");
     cx.simulate_click(remove.center(), Modifiers::default());
@@ -1842,7 +1842,7 @@ fn the_queue_shows_what_waits_and_a_message_taken_back_comes_to_the_composer(cx:
 fn a_command_taken_back_to_edit_comes_back_as_its_box_says(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     // A command queued: its box says Edit puts it back with the command in front, to run again.
-    stand_in.set_queue("ses_signup", vec![json!({ "id": "msg_c1", "words": "the tests", "files": [], "keyword": "/review", "from": null, "on": "engine", "delivery": "queue", "held": false, "draft": "/review the tests" })]);
+    stand_in.set_queue("ses_signup", vec![json!({ "id": "msg_c1", "words": "the tests", "files": [], "from": null, "on": "engine", "delivery": "queue", "held": false, "draft": "/review the tests" })]);
     let (workspace, cx) = open(cx, stand_in.clone());
     let composer = open_session(&workspace, "ses_signup", cx);
     click(cx, "queue-more-msg_c1");
@@ -1924,7 +1924,7 @@ fn followed_live_an_ask_takes_the_keyboard_as_it_comes_and_the_queue_shows_as_it
     assert!(cx.update(|window, cx| field.focus_handle(cx).is_focused(window)), "the keyboard is back in the composer");
 
     // The queue, as the box changes it.
-    stand_in.set_queue("ses_limits", vec![json!({ "id": "msg_q9", "words": "Then add a test for the header", "files": [], "keyword": null, "from": null, "on": "engine", "delivery": "queue", "held": false })]);
+    stand_in.set_queue("ses_limits", vec![json!({ "id": "msg_q9", "words": "Then add a test for the header", "files": [], "from": null, "on": "engine", "delivery": "queue", "held": false })]);
     until(cx, &view, |cx| view.read_with(cx, |view, _| view.queued().len() == 1));
     assert!(bounds(cx, "queued-msg_q9").is_some());
 }

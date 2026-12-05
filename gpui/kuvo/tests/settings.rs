@@ -1694,8 +1694,8 @@ fn a_sign_in_the_engine_forgot_is_given_up_after_a_while(cx: &mut TestAppContext
 }
 
 /// What an account says and offers is the box's answer, drawn as it comes: its line, its buttons'
-/// words, and a confirm in the box's words. A newer action keeps its label. An action that needs
-/// this computer is offered only here.
+/// words, and a confirm in the box's words. An action that needs this computer is offered only
+/// here.
 #[gpui::test]
 fn an_account_is_drawn_from_the_boxs_state_line_and_actions(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -1727,12 +1727,10 @@ fn an_account_is_drawn_from_the_boxs_state_line_and_actions(cx: &mut TestAppCont
     cx.simulate_keystrokes("escape");
 
     stand_in.set_account_said("github-copilot", json!({ "actions": [
-        { "id": "somethingNew", "label": "A Newer Thing" },
         { "id": "addAnother", "label": "Add Another Account", "sheetTitle": "Add a Copilot Account" }
     ] }));
     again(&workspace, cx);
     click(cx, "account-github-copilot-menu");
-    assert!(shown(cx, "menu-item-A Newer Thing"));
     assert!(!shown(cx, "menu-item-Disconnect…"));
     click(cx, "menu-item-Add Another Account…");
     assert_eq!(view.read_with(cx, |view, cx| view.sign_in().map(|sheet| sheet.read(cx).title())), Some("Add a Copilot Account".into()));
@@ -1747,6 +1745,21 @@ fn an_account_is_drawn_from_the_boxs_state_line_and_actions(cx: &mut TestAppCont
     stand_in.set_elsewhere(true);
     again(&workspace, cx);
     assert!(shown(cx, "account-cursor") && !shown(cx, "account-cursor-sign-in"));
+}
+
+/// An action a newer box offers, that this app doesn't know, keeps the box's label.
+#[gpui::test]
+fn a_newer_boxs_account_action_keeps_its_label(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.newer_than_today();
+    stand_in.set_account_said("github-copilot", json!({ "actions": [
+        { "id": "somethingNew", "label": "A Newer Thing" },
+        { "id": "addAnother", "label": "Add Another Account", "sheetTitle": "Add a Copilot Account" }
+    ] }));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "Accounts");
+    click(cx, "account-github-copilot-menu");
+    assert!(shown(cx, "menu-item-A Newer Thing") && shown(cx, "menu-item-Add Another Account…"));
 }
 
 #[gpui::test]

@@ -158,7 +158,7 @@ impl WorkBars {
                     }
                 }
                 if !found {
-                    return Some((404, json!({})));
+                    return Some((404, json!({ "message": "No such command." })));
                 }
                 self.printed.remove(&id);
                 self.stopped.push(id);

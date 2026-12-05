@@ -709,7 +709,7 @@ fn a_file_the_conversation_names_opens_in_its_tab(cx: &mut TestAppContext) {
 fn the_subagents_tab_lists_those_at_work_and_done_and_opens_one_to_its_conversation(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_background("ses_signup", json!({ "commands": [], "subagents": [{ "session": "ses_sub", "since": NOW - 30_000.0, "title": "Check the other forms" }] }), &[]);
-    stand_in.set_subagents_done("ses_signup", vec![json!({ "session": "ses_dark", "title": "Read the error codes", "started": NOW - 260_000_000.0, "ended": NOW - 259_000_000.0, "state": "finished", "model": "Claude Sonnet 4.6", "effort": "High" })]);
+    stand_in.set_subagents_done("ses_signup", vec![json!({ "session": "ses_dark", "title": "Read the error codes", "started": NOW - 260_000_000.0, "ended": NOW - 259_000_000.0, "state": "finished", "model": "Claude Sonnet 4.6" })]);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
     workspace.update(cx, |workspace, cx| workspace.arrive(kuvo::panel::Arrival::Subagents(None), cx));
     cx.run_until_parked();

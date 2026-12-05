@@ -874,7 +874,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "computers-many", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "computer-this", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "computer-page", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers) },
-    Screen { slug: "computer-blocked", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers) },
     Screen { slug: "computer-away", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_away) },
     Screen { slug: "computer-older", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_older) },
     Screen { slug: "computer-shared", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_shared) },
@@ -4589,24 +4588,24 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug.starts_with("send-while-working") {
                 stand_in.set_queue("ses_signup", vec![
-                    serde_json::json!({ "id": "msg_w0", "words": "Check the error copy against the tone guide too", "files": [], "keyword": null, "from": null, "on": "engine", "delivery": "steer", "held": false }),
-                    serde_json::json!({ "id": "msg_w1", "words": "Then do the same for the password field: keep it, and say what's wrong with it", "files": [], "keyword": null, "from": null, "on": "engine", "delivery": "queue", "held": false }),
-                    serde_json::json!({ "id": "msg_w2", "words": "The design review is at 3: the error copy should match the new tone guide.", "files": ["tone-guide.pdf"], "keyword": null, "from": "Mira", "on": "box", "delivery": "queue", "held": false }),
+                    serde_json::json!({ "id": "msg_w0", "words": "Check the error copy against the tone guide too", "files": [], "from": null, "on": "engine", "delivery": "steer", "held": false }),
+                    serde_json::json!({ "id": "msg_w1", "words": "Then do the same for the password field: keep it, and say what's wrong with it", "files": [], "from": null, "on": "engine", "delivery": "queue", "held": false }),
+                    serde_json::json!({ "id": "msg_w2", "words": "The design review is at 3: the error copy should match the new tone guide.", "files": ["tone-guide.pdf"], "from": "Mira", "on": "box", "delivery": "queue", "held": false }),
                 ]);
             }
             if screen.slug == "not-sent-yet" {
                 stand_in.set_edits_in_place(true);
                 let line = "Not sent yet · waiting to reach mini-local";
                 stand_in.set_queue("ses_signup", vec![
-                    serde_json::json!({ "id": "msg_w0", "words": MSGFIX_SENT, "files": [], "keyword": null, "from": null, "on": "box", "delivery": "steer", "held": false, "deliveryLine": line }),
-                    serde_json::json!({ "id": "msg_w1", "words": MSGFIX_QUEUED, "files": [], "keyword": null, "from": null, "on": "box", "delivery": "queue", "held": false, "deliveryLine": line }),
+                    serde_json::json!({ "id": "msg_w0", "words": MSGFIX_SENT, "files": [], "from": null, "on": "box", "delivery": "steer", "held": false, "deliveryLine": line }),
+                    serde_json::json!({ "id": "msg_w1", "words": MSGFIX_QUEUED, "files": [], "from": null, "on": "box", "delivery": "queue", "held": false, "deliveryLine": line }),
                 ]);
             }
             if screen.slug.starts_with("msgfix-") {
                 stand_in.set_edits_in_place(true);
                 stand_in.set_queue("ses_signup", vec![
-                    serde_json::json!({ "id": "msg_w0", "words": MSGFIX_SENT, "files": [], "keyword": null, "from": null, "on": "engine", "delivery": "steer", "held": false }),
-                    serde_json::json!({ "id": "msg_w1", "words": MSGFIX_QUEUED, "files": [], "keyword": null, "from": null, "on": "engine", "delivery": "queue", "held": false }),
+                    serde_json::json!({ "id": "msg_w0", "words": MSGFIX_SENT, "files": [], "from": null, "on": "engine", "delivery": "steer", "held": false }),
+                    serde_json::json!({ "id": "msg_w1", "words": MSGFIX_QUEUED, "files": [], "from": null, "on": "engine", "delivery": "queue", "held": false }),
                 ]);
                 match screen.slug {
                     "msgfix-sent-delivered" => stand_in.deliver_waiting("ses_signup", "msg_w0"),
@@ -4661,8 +4660,8 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "queue-edit-pictures" {
                 stand_in.work_item_fixture("wqi_231", serde_json::json!({
                     "body": "The email field should keep its value if the address is taken.\n\n![signup.png](kuvo-attachment:file/signup)\n\nCheck the other fields after submitting.\n\n![signup-wide.png](kuvo-attachment:file/signup-wide)",
-                    "files": [{"name": "signup.png", "type": "image/png", "anchor": "signup", "at": 1},
-                              {"name": "signup-wide.png", "type": "image/png", "anchor": "signup-wide", "at": 2}],
+                    "files": [{"name": "signup.png", "size": 48_000, "type": "image/png", "anchor": "signup", "at": 1},
+                              {"name": "signup-wide.png", "size": 52_000, "type": "image/png", "anchor": "signup-wide", "at": 2}],
                 }), Some(("signup.png", encode_png(checkout_desktop_image(false)))));
                 stand_in.work_item_fixture("wqi_231", serde_json::json!({}), Some(("signup-wide.png", encode_png(checkout_desktop_image(true)))));
             }
@@ -4671,7 +4670,7 @@ fn main() -> anyhow::Result<()> {
                 let mention = |body: &str, number: u64| {
                     let tag = format!("#{number}");
                     let start = body.find(&tag).unwrap();
-                    serde_json::json!({"start": start, "end": start + tag.len(), "number": number})
+                    serde_json::json!({"start": start, "end": start + tag.len(), "number": number, "item": format!("wqi_{number}")})
                 };
                 let current_title = "Keep what was typed when the sign-up email is taken";
                 let target_title = "Dark mode for the settings page";
@@ -4732,9 +4731,6 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug == "computer-remove-away" {
                 stand_in.more_computers(3);
-            }
-            if screen.slug == "computer-blocked" {
-                stand_in.block_vouching("key_devbox");
             }
             // Add a Machine, as far as each of its states.
             match screen.slug {
@@ -4865,7 +4861,7 @@ fn main() -> anyhow::Result<()> {
                 let day = 86_400_000.0;
                 let done: Vec<_> = [("ses_d1", "Check 409 retry path"), ("ses_limits", "Audit email rate limits"), ("ses_d3", "Scan signup tests"), ("ses_d4", "Verify focus ring order"), ("ses_d5", "Compare OAuth conflicts"), ("ses_d6", "Read Postgres error codes")]
                     .iter()
-                    .map(|(session, title)| json!({ "session": session, "title": title, "started": NOW - 3.0 * day, "ended": NOW - 3.0 * day + 18_000.0, "state": "finished", "model": "Claude Sonnet 4.6", "effort": "High" }))
+                    .map(|(session, title)| json!({ "session": session, "title": title, "started": NOW - 3.0 * day, "ended": NOW - 3.0 * day + 18_000.0, "state": "finished", "model": "Claude Sonnet 4.6" }))
                     .collect();
                 stand_in.set_subagents_done("ses_signup", done);
                 stand_in.answer_side_questions(&[
