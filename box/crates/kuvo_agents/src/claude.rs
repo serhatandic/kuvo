@@ -604,11 +604,15 @@ impl Agent for Claude {
         Box::pin(self.program.login(request, self.models.clone()))
     }
 
+    fn discover_signed_in_models(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.models.discover(self.program.clone()))
+    }
+
     fn sign_out(&self) -> AdapterCall<'_, ()> {
         Box::pin(async {
             self.stop_threads(false).await?;
-            self.program.logout().await?;
             self.models.clear().await;
+            self.program.logout().await?;
             Ok(())
         })
     }
@@ -616,14 +620,18 @@ impl Agent for Claude {
     fn remove_credentials(&self) -> AdapterCall<'_, ()> {
         Box::pin(async {
             self.stop_threads(false).await?;
-            self.program.logout().await?;
             self.models.clear().await;
+            self.program.logout().await?;
             Ok(())
         })
     }
 
     fn shutdown(&self) -> AdapterCall<'_, ()> {
-        Box::pin(self.stop_threads(true))
+        Box::pin(async {
+            let stopped = self.stop_threads(true).await;
+            self.models.stop_pending().await;
+            stopped
+        })
     }
 
     /// Its own installer puts it in `~/.local/share/claude` (or `~/.claude/local`): `claude
@@ -673,11 +681,13 @@ impl Agent for Claude {
     fn prepare_replacement(&self) -> AdapterCall<'_, ()> {
         Box::pin(async {
             let threads: Vec<_> = self.threads.lock().await.open.values().cloned().collect();
-            join_all(threads.iter().map(|thread| thread.prepare()))
+            let prepared = join_all(threads.iter().map(|thread| thread.prepare()))
                 .await
                 .into_iter()
                 .find_map(Result::err)
-                .map_or(Ok(()), Err)
+                .map_or(Ok(()), Err);
+            self.models.stop_pending().await;
+            prepared
         })
     }
 

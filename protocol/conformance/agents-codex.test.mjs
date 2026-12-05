@@ -80,14 +80,19 @@ describe("Codex's account and models", { skip }, () => {
   // (The reference also starts one to read the account, so its starts for each ask differ.)
   test("a model list that was never kept and a Codex that won't start leave the picker answering, and it lists once Codex starts", { timeout: 60000, skip: boxBinary().typescript }, async () => {
     await withCodex({}, async (codex) => {
+      // The fresh setup's welcome bot may already have tried to choose a model
+      // before the resident published its routes. Count the picker asks from here.
+      assert.equal((await request(codex.listener, "GET", "kuvo/info", undefined, headers)).status, 200);
+      const before = launches(codex);
       for (const asks of [1, 2]) {
         const answer = await listed(codex.listener, picker);
         assert.deepEqual(ids(answer), []);
         assert.deepEqual(answer.unavailable, [{ id: provider }]);
-        assert.equal(launches(codex), asks, "One start for each ask");
+        assert.equal(launches(codex), before + asks, "One start for each ask");
       }
       fs.rmSync(path.join(codex.root, "codex-refuses-initialize"));
       assert.deepEqual(ids(await listed(codex.listener, passive)), ["gpt-test", "gpt-mini"]);
+      assert.equal(launches(codex), before + 3, "One more start recovers the list");
     }, (codex) => write(path.join(codex.root, "codex-refuses-initialize"), ""));
   });
 
@@ -1574,12 +1579,28 @@ describe("What Codex asks, turned down, typed over and told again", { skip }, ()
     const { id } = await box.begin([{ refuses: true }, ...asking("s9"), { sleeps: true }]);
     await asleep(id);
     await answer(id);
-    await until(async () => steered(id).length === 1 && (await box.codex.forms(id)).length === 0, "Its answer was never tried.");
+    // Observe a retry, not just the first refused write. More retries can
+    // legitimately reach the native agent before the Stop request does.
+    await until(async () => steered(id).length >= 2 && (await box.codex.forms(id)).length === 0, "Its answer was never tried again.");
     await box.codex.interrupt(id);
-    await ends(id);
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    assert.deepEqual(steered(id), ["Turkish"]);
+    const stopped = await ends(id);
+    assert.equal(idles(stopped).at(-1).outcome, "interrupted");
+    const messages = () => box.codex.heard().flatMap(line => line.message?.params?.threadId === thread(id) ? [line.message] : []);
+    const at = messages().findIndex(message => message.method === "turn/interrupt");
+    assert.ok(at >= 0, "Stop never reached Codex");
+    assert.ok(steered(id).length >= 2 && steered(id).every(text => text === "Turkish"));
     assert.deepEqual(starts(id), ["go"]);
+    // A refused answer is tried every second. Observe past the next deadline
+    // with no user message before checking a genuinely new turn.
+    const noRetry = "No native message after Stop";
+    await assert.rejects(until(() => messages().slice(at + 1).some(message =>
+      ["turn/steer", "turn/start"].includes(message.method)), noRetry, 2000), { message: noRetry });
+    const after = `After Stop ${id}`;
+    box.codex.script(after, answered("s9-after"));
+    await box.codex.prompt(id, after);
+    await box.codex.idles(id, 2);
+    assert.deepEqual(messages().slice(at + 1).filter(message => message.method === "turn/steer"), [], "A retry went after Stop");
+    assert.deepEqual(starts(id), ["go", "After Stop"]);
   });
 
   test("an answer its turn turned down a moment ago goes in as it goes on, and ends the sleep it starts", { timeout: 60000 }, async () => {

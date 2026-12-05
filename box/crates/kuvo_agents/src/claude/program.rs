@@ -578,11 +578,7 @@ impl Program {
                 completed: Box::new(move || {
                     program.keychain.invalidate();
                     let _ = program.forget_token();
-                    handle.block_on(async {
-                        models.clear().await;
-                        // This is explicitly a sign-in, so it may ask Claude for its models.
-                        let _ = models.refresh(program.clone()).await;
-                    });
+                    handle.block_on(models.clear());
                 }),
             })
         })

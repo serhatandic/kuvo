@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Claude Code sign-in finishes without waiting for its model list, so a slow model probe no longer prevents signing out or switching accounts. Cancel waits for the native sign-in process to stop before removal.
+- Stop cancels Codex's pending retries of a question's answer instead of starting another turn on its own.
 - OpenCode conversations keep their model lists, searchable past messages, steered replies and background subagents on newer OpenCode releases.
 - Activity shows the provider each computer reports, canceled wake-ups show their summary, and local-computer errors on Linux no longer call it a Mac.
 
