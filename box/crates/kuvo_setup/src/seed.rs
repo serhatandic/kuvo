@@ -2,14 +2,14 @@
 
 use std::{collections::HashSet, fs, io, path::Path, time::Duration};
 
-use kuvo_protocol::version::{ROUTE_VERSION, ROUTE_VERSION_HEADER};
+use kuvo_agents::opencode::{NativeSignInSession, NativeSignIns};
 use kuvo_store::{
     home::Home,
     layout,
     locks::{OnBusy, OwnedLock, StaleLock},
 };
-use reqwest::{Client, Method};
-use serde::{Deserialize, Serialize};
+use reqwest::Method;
+use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::{lease, model::Link, preferences, storage::Files};
@@ -288,10 +288,80 @@ fn renews_itself(id: &str, value: &Value) -> bool {
             .is_some_and(|refresh| !refresh.is_empty())
 }
 
-#[derive(Deserialize)]
-struct Engine {
-    port: u16,
-    password: String,
+/// The computer's own OpenCode, where copied sign-ins go: saved through OpenCode's own sign-in
+/// service, as one added in OpenCode is saved, into the store it shares with the terminal. Never its
+/// database from outside (only OpenCode writes it), and never Kuvo's retired engine. The service is
+/// a process of the copy's own, which no resident takes up: the copy stops just it, never the
+/// computer's conversations' OpenCode, and it starts no install or move of an older one.
+struct OpenCode {
+    service: NativeSignIns,
+    session: NativeSignInSession,
+}
+
+const NO_OPENCODE: &str =
+    "OpenCode isn't installed on this computer yet, so the selected sign-ins weren't saved: install OpenCode first.";
+const NOT_STARTED: &str = "OpenCode didn't start on this computer.";
+const NOT_SAVED: &str = "Some sign-ins could not be saved.";
+const WAIT: Duration = Duration::from_secs(15);
+
+impl OpenCode {
+    async fn open(files: &Files) -> Result<Self, &'static str> {
+        let root = files.root();
+        let (_, staged) = kuvo_agents::program_updates::prepare_computer_opencode(root)
+            .await
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => NO_OPENCODE,
+                _ => NOT_STARTED,
+            })?;
+        // (The SSH copy's account token is the copy's, never OpenCode's.)
+        let env = std::env::vars_os()
+            .filter(|(key, _)| key != "KUVO_SSH_ACCOUNT_TOKEN")
+            .collect();
+        let env = kuvo_store::opencode::native_sign_in_environment(
+            root,
+            kuvo_agents::login_path::opencode_environment(env),
+        )
+        .map_err(|_| NOT_STARTED)?;
+        let service = NativeSignIns::new(root, staged, env).map_err(|_| NOT_STARTED)?;
+        match service.open().await {
+            Ok(session) => Ok(Self { service, session }),
+            Err(_) => {
+                service.stop().await;
+                Err(NOT_STARTED)
+            }
+        }
+    }
+
+    /// The providers it has a sign-in for already: a copy never replaces one.
+    async fn signed_in(&self) -> Option<HashSet<String>> {
+        let answer = self
+            .session
+            .call(Method::GET, "api/credential", None, WAIT)
+            .await
+            .ok()?;
+        let rows = answer["data"].as_array()?;
+        Some(
+            rows.iter()
+                .filter_map(|row| row["integrationID"].as_str().map(str::to_owned))
+                .collect(),
+        )
+    }
+
+    async fn save(&self, entry: &Credential) -> bool {
+        let Ok(body) = serde_json::to_value(entry) else {
+            return false;
+        };
+        self.session
+            .call(Method::POST, "api/credential", Some(&body), WAIT)
+            .await
+            .is_ok()
+    }
+
+    async fn close(self) {
+        let Self { service, session } = self;
+        drop(session);
+        service.stop().await;
+    }
 }
 
 pub async fn take(home: &Home, input: &[u8]) -> Answer {
@@ -340,7 +410,12 @@ pub async fn take(home: &Home, input: &[u8]) -> Answer {
     take_selected(&files, &given, true).await
 }
 
-pub(crate) async fn apply_installer(files: &Files, given: &Value, expected: &Value) -> bool {
+/// `Err`, what stopped the copy where it can say (OpenCode not installed here, say).
+pub(crate) async fn apply_installer(
+    files: &Files,
+    given: &Value,
+    expected: &Value,
+) -> Result<(), Option<String>> {
     if !given["keys"].is_object()
         || given
             .get("formatVersion")
@@ -349,9 +424,13 @@ pub(crate) async fn apply_installer(files: &Files, given: &Value, expected: &Val
             .read::<Value>(crate::actor::LINK)
             .is_ok_and(|actual| actual.as_ref() == Some(expected))
     {
-        return false;
+        return Err(None);
     }
-    take_selected(files, given, false).await.status == 200
+    let answer = take_selected(files, given, false).await;
+    match answer.status {
+        200 => Ok(()),
+        _ => Err(answer.message),
+    }
 }
 
 async fn take_selected(files: &Files, given: &Value, once: bool) -> Answer {
@@ -372,36 +451,35 @@ async fn take_selected(files: &Files, given: &Value, once: bool) -> Answer {
     if credentials.is_empty() || once && files.path(MARK).exists() {
         return Answer::copied(0, keys);
     }
-    let Some((client, engine, mut existing)) = existing_accounts(files).await else {
-        return Answer::refuse(503, "Its engine isn't answering yet.");
-    };
-    let mut taken = 0;
-    for entry in credentials
+    // Only what stays valid on two computers at once, whatever a sender sends.
+    let portable: Vec<_> = credentials
         .iter()
         .take(100)
         .filter_map(Credential::portable)
-    {
-        if existing.contains(&entry.integration_id) {
-            continue;
-        }
-        let answer = request(&client, &engine, Method::POST, "api/credential")
-            .json(&entry)
-            .send()
-            .await;
-        let accepted = match answer {
-            Ok(reply) if reply.status().is_success() => reply.bytes().await.is_ok_and(|data| {
-                data.is_empty() || serde_json::from_slice::<Value>(&data).is_ok()
-            }),
-            _ => false,
+        .collect();
+    let taken = if portable.is_empty() {
+        0
+    } else {
+        let opencode = match OpenCode::open(files).await {
+            Ok(opencode) => opencode,
+            Err(message) => {
+                let mut refused = Answer::refuse(503, message);
+                refused.keys = keys;
+                return refused;
+            }
         };
-        if !accepted {
-            let mut failure = Answer::refuse(503, "Some sign-ins could not be saved. Try again.");
-            failure.taken = Some(taken);
-            return failure;
+        let saved = save_new(&opencode, portable).await;
+        opencode.close().await;
+        match saved {
+            Ok(taken) => taken,
+            Err(taken) => {
+                let mut failure = Answer::refuse(503, NOT_SAVED);
+                failure.taken = Some(taken);
+                failure.keys = keys;
+                return failure;
+            }
         }
-        existing.insert(entry.integration_id);
-        taken += 1;
-    }
+    };
     if once {
         let _ = files.write(
             MARK,
@@ -411,67 +489,21 @@ async fn take_selected(files: &Files, given: &Value, once: bool) -> Answer {
     Answer::copied(taken, keys)
 }
 
-async fn existing_accounts(files: &Files) -> Option<(Client, Engine, HashSet<String>)> {
-    let (client, engine) = open_engine(files)?;
-    let reply = request(&client, &engine, Method::GET, "api/credential")
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?;
-    let value = reply.json::<Value>().await.ok()?;
-    let ids = value["data"]
-        .as_array()
-        .or_else(|| value.as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|row| row["integrationID"].as_str().map(str::to_owned))
-        .collect();
-    Some((client, engine, ids))
-}
-
-fn open_engine(files: &Files) -> Option<(Client, Engine)> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Running {
-        #[serde(flatten)]
-        engine: Engine,
-        pid: u32,
-        start_identity: String,
-    }
-    let engine = match files.read::<Running>("run/agents/opencode/server.json").ok()? {
-        Some(running) => {
-            let identity = kuvo_os::process::ProcessIdentity::read(running.pid).ok().flatten()?;
-            if identity.start_identity != running.start_identity {
-                return None;
-            }
-            running.engine
+/// Saves each sign-in for a provider it has none for yet: how many, or how many before one failed.
+async fn save_new(opencode: &OpenCode, portable: Vec<Credential>) -> Result<usize, usize> {
+    let mut existing = opencode.signed_in().await.ok_or(0usize)?;
+    let mut taken = 0;
+    for entry in portable {
+        if existing.contains(&entry.integration_id) {
+            continue;
         }
-        // COMPAT: older TypeScript boxes and released versions wrote this record.
-        None => files.read::<Engine>("run/engine.json").ok().flatten()?,
-    };
-    if engine.port == 0 || engine.password.is_empty() {
-        return None;
+        if !opencode.save(&entry).await {
+            return Err(taken);
+        }
+        existing.insert(entry.integration_id);
+        taken += 1;
     }
-    let client = Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()
-        .ok()?;
-    Some((client, engine))
-}
-
-fn request(
-    client: &Client,
-    engine: &Engine,
-    method: Method,
-    route: &str,
-) -> reqwest::RequestBuilder {
-    client
-        .request(method, format!("http://127.0.0.1:{}/{route}", engine.port))
-        .basic_auth("opencode", Some(&engine.password))
-        .header(ROUTE_VERSION_HEADER, ROUTE_VERSION)
+    Ok(taken)
 }
 
 fn settings_lock(files: &Files) -> io::Result<Option<StaleLock>> {

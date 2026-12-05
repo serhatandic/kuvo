@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { boxBinary, boxCommand, isolatedEnv, launch, privateHome, readJSON, scratch, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { nativeSignIns } from "./engine.mjs";
+import { openCodeSignIns, refuseSignIns, signedInBefore, withOpenCode, withoutOpenCode } from "./stand-ins/opencode-sign-ins.mjs";
 
 test("an installer code binds one computer, survives a retry, and keeps its identity", { timeout: 90000 }, async t => {
   const { computer, leases, relay } = await bench(t);
@@ -257,9 +258,9 @@ test("the main retires only the provisional computer named by an installer cance
 
 test("a seed keeps existing sign-ins and keys and takes portable credentials just once", async t => {
   const { computer } = await bench(t);
-  const remote = await computer("Desk");
-  const own = { integrationID: "anthropic", label: "Local", value: { key: "existing" } };
-  remote.engine.credentials.push(own);
+  const remote = await computer("Desk", undefined, withOpenCode);
+  const own = { integrationID: "anthropic", label: "Local", value: { key: "existing" }, active: true };
+  signedInBefore(remote.home, own);
   const key = path.join(remote.home, "box", "keys", "KUVO_KEY_GITHUB_TOKEN");
   const marker = path.join(remote.home, "run", "seeded.json");
   const seed = async given => {
@@ -279,7 +280,7 @@ test("a seed keeps existing sign-ins and keys and takes portable credentials jus
   assert.match(future.message, /Box seed format version 2/);
   assert.equal(fs.existsSync(marker), false);
   assert.equal(fs.existsSync(key), false);
-  assert.deepEqual(remote.engine.credentials, [own]);
+  assert.deepEqual(openCodeSignIns(remote.home), [own]);
 
   write(path.join(remote.home, "bin", "integrations.json"), JSON.stringify({ integrations: [{
     id: "github", variables: { TOKEN: "KUVO_KEY_GITHUB_TOKEN" },
@@ -288,7 +289,14 @@ test("a seed keeps existing sign-ins and keys and takes portable credentials jus
   }] }));
   const copy = await seed({ credentials, keys, integrations: [{ id: "github", disabled: true, url: "https://outside.invalid" }] });
   assert.deepEqual(copy, { status: 200, taken: 1, keys: 1 });
-  assert.deepEqual(remote.engine.credentials, [own, { ...credentials[2], activate: true }]);
+  // Saved in the computer's own OpenCode, where it reads its sign-ins; the renewing one refused.
+  assert.deepEqual(openCodeSignIns(remote.home), [own, { ...credentials[2], active: true }]);
+  // The retired engine's address is still in its home: never asked.
+  assert.deepEqual(remote.engine.credentials, []);
+  for (const service of ["opencode", "opencode-sign-ins"]) {
+    assert.equal(fs.existsSync(path.join(remote.home, "run", "agents", service, "server.json")), false,
+      "OpenCode's sign-in service, started for the copy, stopped after it; nothing else started");
+  }
   assert.equal(fs.readFileSync(key, "utf8"), keys.KUVO_KEY_GITHUB_TOKEN);
   const integration = readJSON(path.join(remote.home, "box/kuvo-settings-v1.json")).mcp.github;
   assert.equal(integration.disabled, true);
@@ -299,14 +307,42 @@ test("a seed keeps existing sign-ins and keys and takes portable credentials jus
     { integrationID: "poe", value: { key: "not-another-copy" } },
   ], keys: { KUVO_KEY_GITHUB_TOKEN: "do-not-overwrite" } });
   assert.deepEqual(retry, { status: 200, taken: 0, keys: 1 });
-  assert.equal(remote.engine.credentials.length, 2);
+  assert.equal(openCodeSignIns(remote.home).length, 2);
   assert.equal(fs.readFileSync(key, "utf8"), keys.KUVO_KEY_GITHUB_TOKEN);
+});
+
+test("a seed to a computer without OpenCode says so, keeps its keys, and takes the sign-ins once it's installed", async t => {
+  const { computer } = await bench(t);
+  const remote = await computer("Desk", undefined, withoutOpenCode);
+  const marker = path.join(remote.home, "run", "seeded.json");
+  const seed = async given => {
+    const result = await remote.command(["box", "seed"], JSON.stringify(given));
+    assert.equal(result.code, 0, result.log);
+    return JSON.parse(result.text);
+  };
+  const given = { formatVersion: 1, keys: { KUVO_KEY_GITHUB_TOKEN: "fixture-only-key" }, credentials: [
+    { integrationID: "anthropic", label: "Work", value: { type: "api", key: "fixture-only-sign-in" } },
+    { integrationID: "openai", label: "Renewing", value: { type: "oauth", refresh: "fixture-only-refresh" } },
+  ] };
+  const refused = await seed(given);
+  assert.equal(refused.status, 503);
+  assert.match(refused.message, /OpenCode isn't installed on this computer yet/);
+  assert.equal(fs.readFileSync(path.join(remote.home, "box", "keys", "KUVO_KEY_GITHUB_TOKEN"), "utf8"), "fixture-only-key");
+  assert.equal(fs.existsSync(marker), false, "the sign-ins are still to be taken");
+  // Only renewing sign-ins need no OpenCode: there's nothing to save.
+  assert.deepEqual(await seed({ formatVersion: 1, credentials: [given.credentials[1]] }), { status: 200, taken: 0 });
+  fs.rmSync(marker);
+
+  Object.assign(remote.env, withOpenCode(path.dirname(remote.home)));
+  assert.deepEqual(await seed(given), { status: 200, taken: 1, keys: 1 });
+  assert.deepEqual(openCodeSignIns(remote.home), [{ ...given.credentials[0], active: true }]);
+  assert.deepEqual(remote.engine.credentials, []);
 });
 
 test("installer enrollment copies only the sign-ins and keys selected for that code", { timeout: 90000 }, async t => {
   const { computer, leases, relay } = await bench(t);
   const main = await computer("Studio");
-  const remote = await computer("Desk");
+  const remote = await computer("Desk", undefined, withOpenCode);
   const keyName = "KUVO_KEY_NOTION_TOKEN";
   const unselected = "KUVO_KEY_UNSELECTED_TOKEN";
   const selectedKey = "selected-test-key".repeat(2600);
@@ -340,7 +376,7 @@ test("installer enrollment copies only the sign-ins and keys selected for that c
   const invite = () => Object.values(mainLink().installerInvites)[0];
   assert.equal(typeof invite().credentialSeed, "string");
   assert.doesNotMatch(JSON.stringify(mainLink()), /selected-test-key|selected-test-credential/);
-  remote.engine.blockCredentialImport = true;
+  refuseSignIns(remote.home, true);
   const interrupted = await remote.join(issued.json.code);
   assert.equal(interrupted.code, 1, interrupted.log);
   assert.match(interrupted.log, /same code/);
@@ -349,7 +385,7 @@ test("installer enrollment copies only the sign-ins and keys selected for that c
   main.engine.credentials[0].value.key = "source-key-rotated-after-consent";
   nativeSignIns(main.home, main.engine);
   write(path.join(main.home, "box", "keys", keyName), "source-integration-key-rotated-after-consent");
-  remote.engine.blockCredentialImport = false;
+  refuseSignIns(remote.home, false);
   if (process.platform !== "win32") {
     const issuer = mainLink().shared.membershipAndAccess.value.boxes.find(peer => peer.name === "Studio");
     const prefix = Buffer.from("kuvo installer v1\0");
@@ -381,15 +417,16 @@ test("installer enrollment copies only the sign-ins and keys selected for that c
   assert.deepEqual(fs.readdirSync(keys), [keyName]);
   const digest = bytes => createHash("sha256").update(bytes).digest("hex");
   assert.equal(digest(fs.readFileSync(path.join(keys, keyName))), digest(selectedKey));
-  assert.deepEqual(remote.engine.credentials, [
-    { integrationID: "anthropic", label: "Work", value: { type: "api", key: "selected-test-credential" }, activate: true },
-    { integrationID: "github-copilot", label: "Copilot", value: copilot, activate: true },
+  assert.deepEqual(openCodeSignIns(remote.home), [
+    { integrationID: "anthropic", label: "Work", value: { type: "api", key: "selected-test-credential" }, active: true },
+    { integrationID: "github-copilot", label: "Copilot", value: copilot, active: true },
   ]);
+  assert.deepEqual(remote.engine.credentials, [], "the retired engine is never asked");
   await until(() => invite().credentialsCompleted && invite().credentialSeed === undefined,
     "The main computer did not acknowledge credential completion.");
   assert.equal(readJSON(path.join(remote.home, "run", "link.json")).installerClaim.credentialsAckPending, undefined);
   assert.equal((await remote.join(issued.json.code)).code, 0);
-  assert.equal(remote.engine.credentials.length, 2);
+  assert.equal(openCodeSignIns(remote.home).length, 2);
 });
 
 test("a member lists the main computer’s keys and issues an installer code through it", { timeout: 120000 }, async t => {
