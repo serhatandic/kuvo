@@ -13,7 +13,7 @@ use tokio::{
     time::{Instant, timeout},
 };
 
-const INTEGRATION: &str = "github-work-queue";
+const INTEGRATION: &str = super::account_facts::WORK_QUEUE;
 const PAGE: &str = "https://github.com/login/device";
 const INSTRUCTIONS: &str = "Open GitHub, sign in, and enter the code shown here.";
 const LIFETIME: Duration = Duration::from_secs(900);
@@ -189,6 +189,11 @@ impl SignIn {
         registry.register::<get_kuvo_sign_in_methods::Spec, _, _>(Access::Any, move |call| {
             let service = service.clone();
             async move {
+                // (OpenCode's own row: its accounts are its providers, one chosen first.)
+                let agents = query(&call.request.path, "agents").as_deref() == Some("1");
+                if agents && provider(&call.request.path).as_deref() == Some(super::account_facts::PROVIDERS_AGENT_ID) {
+                    return typed(service.provider_choices(&call.request).await?);
+                }
                 // (One of OpenCode's providers, on its server, or a coding agent's.)
                 if let Some(integration) = provider(&call.request.path) {
                     let side = service.side(&call.request, call.dispatcher())?;
@@ -473,7 +478,12 @@ impl SignIn {
                 })
                 .collect()
         };
-        let mut answer = json!({ "engine": rows(&engine, false), "agents": rows(&agents, true) });
+        let mut answer = if query(&asked.path, "layout").as_deref() == Some("rows") && !agents_only {
+            let (agents, apart) = super::account_facts::rows(rows(&agents, true), engine.is_ok().then(|| rows(&engine, false)));
+            json!({ "agents": agents, "engine": apart, "layout": "rows" })
+        } else {
+            json!({ "engine": rows(&engine, false), "agents": rows(&agents, true) })
+        };
         if let Err(why) = engine {
             answer["engineDown"] = why;
         }
@@ -597,6 +607,25 @@ impl SignIn {
             accounts.push(github);
         }
         Ok(accounts)
+    }
+
+    /// The ways in from OpenCode's row: none of its own, its providers to choose from
+    /// (`choices`), each then signed in to by its own ways. While OpenCode still reads them, this
+    /// waits for them (up to a minute) rather than say so.
+    async fn provider_choices(&self, asked: &kuvo_server::DispatchRequest) -> Result<Value, Refusal> {
+        let started = Instant::now();
+        let listed = loop {
+            match self.engine_accounts().await {
+                Ok(listed) => break listed,
+                Err(why) if why["reason"] == "providersReading" && started.elapsed() < Duration::from_secs(60) => {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                Err(why) => return Err(Refusal::json(StatusCode::SERVICE_UNAVAILABLE, why)),
+            }
+        };
+        let ended = self.ended_sign_ins().await?;
+        let described = super::account_facts::describe(&listed, false, &ended, &self.computer(&asked.caller), &Default::default());
+        Ok(json!({ "methods": [], "environment": [], "hint": "", "choices": super::account_facts::choices(&described) }))
     }
 
     /// A sign-in has changed: the page that reads again must not take an older completed

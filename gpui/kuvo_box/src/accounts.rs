@@ -39,7 +39,8 @@ use crate::transport::Request;
 
 /// Which side of the box an account lives on: the engine's plans and providers, or the coding
 /// agents' bridge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Side {
     Engine,
     Agents,
@@ -118,7 +119,8 @@ pub struct Method {
 }
 
 /// An account's ways in, in the box's order, with the environment variables that sign in too and
-/// the line its card names under its name.
+/// the line its card names under its name; or, for one signed in to through others (OpenCode,
+/// through its providers), the accounts to choose from first.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 pub struct Ways {
     #[serde(default, deserialize_with = "crate::accounts::readable")]
@@ -127,6 +129,23 @@ pub struct Ways {
     pub environment: Vec<String>,
     #[serde(default)]
     pub hint: String,
+    #[serde(default, deserialize_with = "crate::accounts::readable")]
+    pub choices: Vec<Choice>,
+}
+
+/// An account to sign in to, chosen in the sign-in sheet, as the box offers it: where it is, its
+/// name, mark and line, and its own sheet's title.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Choice {
+    pub id: String,
+    pub name: String,
+    pub side: Side,
+    #[serde(default)]
+    pub service: Option<String>,
+    #[serde(default)]
+    pub line: String,
+    #[serde(rename = "sheetTitle")]
+    pub sheet_title: String,
 }
 
 impl Ways {
@@ -231,7 +250,6 @@ pub enum ProgramUpdate {
 pub struct AccountEntry {
     pub side: Side,
     pub integration: Integration,
-    pub section: AccountSection,
     /// Its mark, by the plan limits' service ids (`claude`, `copilot`…), as the box says; none for
     /// one with no mark, drawn by its name's first letter.
     pub service: Option<String>,
@@ -250,14 +268,6 @@ pub struct AccountEntry {
     pub added: bool,
 }
 
-/// The Accounts section this box puts a row in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum AccountSection {
-    CodingAgents,
-    Providers,
-    AddProvider,
-}
 
 impl AccountEntry {
     pub fn account_label(&self) -> &str {
@@ -280,9 +290,11 @@ impl AccountEntry {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Accounts {
     /// The coding agents' accounts, in the bridge's order. Empty where its bridge isn't running
-    /// (`agents_down` says why).
+    /// (`agents_down` says why). Read as Accounts' rows (`account_rows`), every row the page
+    /// draws, in the box's order, each with its side.
     pub agents: Vec<AccountEntry>,
-    /// The engine's plans and providers, in its order: those the box says Accounts lists.
+    /// The engine's plans and providers, in its order: those the box says Accounts lists. Read as
+    /// Accounts' rows, those that are no coding agent's, listed apart (GitHub for Work Queue).
     pub engine: Vec<AccountEntry>,
     /// Why the coding agents' bridge, or the engine, couldn't list its accounts just now (`503`),
     /// as the box said it: its one sentence, whether the agents are restarting or down, and Try
@@ -295,6 +307,11 @@ impl Accounts {
     /// The engine still reading its providers (`providersReading`): its rows come once it's done.
     pub fn providers_reading(&self) -> bool {
         self.engine_down.as_ref().is_some_and(Refusal::providers_reading)
+    }
+
+    /// The account `id` on `side`.
+    pub fn find(&self, side: Side, id: &str) -> Option<&AccountEntry> {
+        self.agents.iter().chain(&self.engine).find(|entry| entry.side == side && entry.integration.id == id)
     }
 }
 
@@ -417,9 +434,9 @@ struct AccountFacts {
 }
 
 impl AccountFacts {
-    fn entry(self, side: Side, integration: Integration, section: AccountSection) -> AccountEntry {
+    fn entry(self, side: Side, integration: Integration) -> AccountEntry {
         let Self { ways, plan, service, state, line, actions, added } = self;
-        AccountEntry { side, integration, section, service, plan, ways, state, line, actions, added }
+        AccountEntry { side, integration, service, plan, ways, state, line, actions, added }
     }
 }
 
@@ -427,7 +444,9 @@ impl AccountFacts {
 struct CatalogRow {
     #[serde(flatten)]
     integration: Integration,
-    section: AccountSection,
+    /// Where it is, where the box says (`layout=rows`): else its list's side.
+    #[serde(default)]
+    side: Option<Side>,
     #[serde(flatten)]
     facts: AccountFacts,
 }
@@ -443,16 +462,22 @@ struct Catalog {
     engine_down: Option<Value>,
 }
 
+impl Catalog {
+    fn accounts(self) -> Accounts {
+        let entries = |rows: Vec<CatalogRow>, side| rows.into_iter().map(|row| row.facts.entry(row.side.unwrap_or(side), row.integration)).collect();
+        let refusal = |value: Value| Refusal::from_answer(503, value.to_string().as_bytes());
+        Accounts {
+            agents: entries(self.agents, Side::Agents),
+            engine: entries(self.engine, Side::Engine),
+            agents_down: self.agents_down.map(refusal),
+            engine_down: self.engine_down.map(refusal),
+        }
+    }
+}
+
 impl From<Catalog> for Accounts {
     fn from(catalog: Catalog) -> Self {
-        let entries = |rows: Vec<CatalogRow>, side| rows.into_iter().map(|row| row.facts.entry(side, row.integration, row.section)).collect();
-        let refusal = |value: Value| Refusal::from_answer(503, value.to_string().as_bytes());
-        Self {
-            agents: entries(catalog.agents, Side::Agents),
-            engine: entries(catalog.engine, Side::Engine),
-            agents_down: catalog.agents_down.map(refusal),
-            engine_down: catalog.engine_down.map(refusal),
-        }
+        catalog.accounts()
     }
 }
 
@@ -489,18 +514,24 @@ impl BoxClient {
             .into_iter()
             .filter_map(|integration| {
                 let facts = ways.iter().find(|entry| entry.id == integration.id).filter(|entry| entry.listed)?.facts.clone();
-                let section = match side {
-                    Side::Agents => AccountSection::CodingAgents,
-                    Side::Engine if facts.state == State::SignedOut => AccountSection::AddProvider,
-                    Side::Engine => AccountSection::Providers,
-                };
-                Some(facts.entry(side, integration, section))
+                Some(facts.entry(side, integration))
             })
             .collect())
     }
 
     /// Every account on this box: the coding agents' (where their bridge runs) and the engine's.
     pub fn sign_in_accounts(&self) -> Result<Accounts> {
+        self.accounts_scope(false)
+    }
+
+    /// Accounts' rows, as the box lists them for the page (`layout=rows`): the coding agents',
+    /// each one's accounts right under it, in `agents`; those that are no agent's in `engine`. A
+    /// box from before them lists OpenCode's providers in `engine`, each with its own Sign In
+    /// (until every box answers `layout=rows`).
+    pub fn account_rows(&self) -> Result<Accounts> {
+        if self.has_feature(ACCOUNT_CATALOG)? {
+            return Ok(self.get::<Catalog>("kuvo/accounts/catalog?layout=rows")?.accounts());
+        }
         self.accounts_scope(false)
     }
 
