@@ -23,6 +23,18 @@ function seedSessions(computer, ...sessions) {
   }
 }
 const hasSession = (computer, id) => existsSync(path.join(computer.home, "agents", "sessions", id, "session.json"));
+// Each item is kept in a file of its own beside its queue's owner file (#5521).
+const itemFile = (queues, owner, id) => path.join(queues, `${owner}~${Buffer.from(id).toString("hex")}.json`);
+const savedItem = (queues, owner, id) => {
+  const rows = JSON.parse(readFileSync(itemFile(queues, owner, id), "utf8")).items;
+  assert.equal(rows.length, 1, "one item in its own file");
+  return rows[0];
+};
+// Every item file belongs to a queue whose owner file is there.
+const ownerless = (queues) => {
+  const names = readdirSync(queues).filter(name => name.endsWith(".json"));
+  return names.filter(name => name.includes("~") && !names.includes(name.split("~")[0] + ".json"));
+};
 // These manual-history scenarios hold a fresh turn for each tool call. Keep
 // that artificial turn boundary from inserting automatic review moves between
 // the explicit tool operations under test.
@@ -2094,8 +2106,7 @@ test("an agent records work edits and only restores agent deletions", { timeout:
   const started = await tool("queue_update", { item, working: true, body: "Describe the change.", note: "Task picked up.", progress: 0.25 }, "begin");
   assert.equal(started.isError, false, started.text);
   assert.match(started.text, /\(In progress, 1 session linked\)\.$/);
-  const file = path.join(home, "queues", "usr_you.json");
-  const read = () => JSON.parse(readFileSync(file, "utf8")).items.find(row => row.id === item);
+  const read = () => savedItem(path.join(home, "queues"), "usr_you", item);
   let saved = read();
   assert.deepEqual(saved.updated.by, { session: session.id, name: session.title });
   // (A link names the computer its conversation is on: #5340.)
@@ -2233,13 +2244,163 @@ test("an agent hands an item to another conversation on the same computer", { ti
     at: detail.json.item.updated.at, by: { session: author.id, name: author.title }, kind: "handed", to: recipient.id,
   });
   const folder = path.join(lab.home, "run", "work-queue", "queues");
-  const oldFile = path.join(folder, author.id + ".json");
-  assert.equal(existsSync(oldFile), false);
-  const nextFile = path.join(folder, recipient.id + ".json");
-  assert.equal(JSON.parse(readFileSync(nextFile, "utf8")).items[0].id, item);
+  assert.equal(existsSync(itemFile(folder, author.id, item)), false);
+  assert.equal(savedItem(folder, recipient.id, item).id, item);
+  assert.deepEqual(ownerless(folder), []);
   const lister = await ask("GET", "kuvo/work-queue?owner=" + author.id + "&glance=1");
   assert.equal(lister.status, 200, lister.text);
   assert.equal(lister.json.items.filter(row => row.id === item).length, 1);
+});
+
+// #5562: handing away a queue's only item left that item's file behind without its
+// queue's owner file, and every Work Queue read answered 500 from then on.
+test("a queue left empty by handing, moving or expiring its only item still lists, as does every other", { timeout: 60000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const lab = await computer("Lab");
+  const queue = path.join(lab.home, "run", "work-queue");
+  const folder = path.join(queue, "queues");
+  const lead = { id: "ses_EmptyLead", title: "Lead", time: { created: 1, updated: 2 } };
+  const other = { id: "ses_EmptyOther", title: "Other", time: { created: 1, updated: 2 } };
+  const botId = "bot_empty00001";
+  const botSession = "ses_EmptyBot";
+  const bot = path.join(lab.home, "bots", botId);
+  write(path.join(bot, "bot.json"), JSON.stringify({ kuvo: 1, id: botId, name: "Sweeper", job: "", look: { color: "sky", shape: "round", face: "calm" }, created: "2026-10-01T09:00:00Z", updated: "2026-10-01T09:00:00Z" }));
+  write(path.join(bot, "session"), botSession);
+  mkdirSync(path.join(bot, "workspace"), { recursive: true });
+  seedSessions(lab, lead, other, { id: botSession, title: "Sweeper", location: { directory: path.join(bot, "workspace") }, time: { created: 1, updated: 2 } });
+  const ask = lab.connect(await lab.start().ready());
+  await manualQueue(ask);
+  const app = { "x-kuvo-from": "app" };
+  const ok = async (method, route, body) => {
+    const answer = await ask(method, route, body, app);
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json;
+  };
+  // (A handed item stays in its old queue's view: kept in the queue it was handed to.)
+  const listed = async (owner) => (await ok("GET", "kuvo/work-queue?owner=" + owner + "&glance=1")).items
+    .filter(row => row.owner === owner).map(row => row.id);
+  const everywhere = async (id) => (await ok("GET", "kuvo/work-queue?owner=all&glance=1")).items.filter(row => row.id === id).length;
+  const hand = async (from, item, to) => {
+    const args = { item, to };
+    await lab.agents.holdTurn(from, { name: "queue_hand", args });
+    const answer = await ask("POST", "kuvo/work-queue/tools", { name: "queue_hand", arguments: args, session: from, operation: `empty-hand-${from}` });
+    assert.equal(answer.status, 200, answer.text);
+    assert.equal(answer.json.isError, false, answer.text);
+    await lab.agents.finishTurn(from);
+  };
+
+  // Handed away by an agent: the lead's queue is empty, the other holds it once.
+  const only = (await ok("POST", "kuvo/work-queue/items", { operation: "empty-only", owner: lead.id, title: "The only one" })).item.id;
+  await hand(lead.id, only, other.id);
+  assert.deepEqual(await listed(lead.id), []);
+  assert.deepEqual(await listed(other.id), [only]);
+  assert.equal(await everywhere(only), 1);
+  assert.equal(existsSync(itemFile(folder, lead.id, only)), false);
+  assert.deepEqual(ownerless(folder), []);
+  // And handed back: now the other's is the empty one, and the lead's queue takes it again.
+  await hand(other.id, only, lead.id);
+  assert.deepEqual(await listed(other.id), []);
+  assert.deepEqual(await listed(lead.id), [only]);
+  assert.equal(await everywhere(only), 1);
+  assert.deepEqual(ownerless(folder), []);
+
+  // Cancelled or deleted, the only item stays in its queue.
+  await ok("PATCH", "kuvo/work-queue/items/" + only, { status: "canceled" });
+  assert.deepEqual(await listed(lead.id), [only]);
+  await ok("DELETE", "kuvo/work-queue/items/" + only);
+  assert.equal((await ok("GET", "kuvo/work-queue/items/" + only)).item.owner, lead.id);
+
+  // Moved by the user: their only item, given to a bot, goes to the bot's queue.
+  const mine = (await ok("POST", "kuvo/work-queue/items", { operation: "empty-mine", title: "For the bot" })).item.id;
+  const given = (await ok("PATCH", "kuvo/work-queue/items/" + mine, { assignee: { kind: "bot", id: botId } })).item;
+  assert.equal(given.owner, botSession);
+  assert.equal((await listed("usr_you")).includes(mine), false);
+  assert.equal(await everywhere(mine), 1);
+  assert.deepEqual(ownerless(folder), []);
+
+  // Expired: a deletion older than 30 days is pruned from the only queue that held it.
+  const old = Date.now() - 31 * 86_400_000;
+  const expired = (await ok("POST", "kuvo/work-queue/items", { operation: "empty-expired", owner: other.id, title: "Long gone" })).item.id;
+  await ok("DELETE", "kuvo/work-queue/items/" + expired);
+  const file = itemFile(folder, other.id, expired);
+  const kept = JSON.parse(readFileSync(file, "utf8"));
+  kept.items[0].removed = { at: old, by: { user: true } };
+  kept.items[0].updated = { at: old, by: { user: true } };
+  write(file, JSON.stringify(kept));
+  await ok("PATCH", "kuvo/work-queue/items/" + mine, { title: "For the bot, again" });
+  assert.equal(existsSync(file), false);
+  assert.deepEqual(await listed(other.id), []);
+  assert.equal(await everywhere(expired), 0);
+  assert.deepEqual(ownerless(folder), []);
+  assert.equal(await everywhere(mine), 1);
+});
+
+test("an interrupted handoff's leftover copy, the only item in its queue, is repaired to an empty queue", { timeout: 45000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const lab = await computer("Lab");
+  const queue = path.join(lab.home, "run", "work-queue");
+  const folder = path.join(queue, "queues");
+  const older = "ses_LoneOldKeeper", newer = "ses_LoneNewKeeper";
+  const id = "wqi_" + "98765432109876543210";
+  const stamp = { at: 1760000000000, by: { user: true } };
+  const item = { id, owner: older, number: 7, title: "Handed", order: 1, status: "todo", created: stamp, updated: stamp };
+  for (const owner of [older, newer]) seedSessions(lab, { id: owner, title: owner, time: { created: 1, updated: 2 } });
+  write(path.join(queue, "model.json"), '{"formatVersion":1,"model":2}');
+  write(path.join(folder, older + ".json"), JSON.stringify({ formatVersion: 1, owner: older, items: [item] }));
+  write(path.join(folder, newer + ".json"), JSON.stringify({ formatVersion: 1, owner: newer, items: [{ ...item, owner: newer, updated: { ...stamp, at: stamp.at + 1 } }] }));
+  const ask = lab.connect(await lab.start().ready());
+  const app = { "x-kuvo-from": "app" };
+  const edited = await ask("PATCH", "kuvo/work-queue/items/" + id, { priority: "high" }, app);
+  assert.equal(edited.status, 200, edited.text);
+  assert.equal(existsSync(itemFile(folder, older, id)), false);
+  assert.equal(savedItem(folder, newer, id).priority, "high");
+  assert.deepEqual(ownerless(folder), []);
+  const all = await ask("GET", "kuvo/work-queue?owner=all&glance=1");
+  assert.equal(all.status, 200, all.text);
+  assert.deepEqual(all.json.items.map(row => [row.id, row.owner]), [[id, newer]]);
+  const lone = await ask("GET", "kuvo/work-queue?owner=" + older + "&glance=1");
+  assert.equal(lone.status, 200, lone.text);
+  assert.equal(lone.json.items.filter(row => row.owner === older).length, 0);
+});
+
+test("an item file an older handoff left without its queue no longer stops the Work Queue and never returns", { timeout: 45000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const lab = await computer("Lab");
+  const queue = path.join(lab.home, "run", "work-queue");
+  const folder = path.join(queue, "queues");
+  const lead = { id: "ses_LeftLead", title: "Lead", time: { created: 1, updated: 2 } };
+  const other = { id: "ses_LeftOther", title: "Other", time: { created: 1, updated: 2 } };
+  seedSessions(lab, lead, other);
+  const ask = lab.connect(await lab.start().ready());
+  await manualQueue(ask);
+  const app = { "x-kuvo-from": "app" };
+  const ok = async (method, route, body) => {
+    const answer = await ask(method, route, body, app);
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json;
+  };
+  const handed = (await ok("POST", "kuvo/work-queue/items", { operation: "left-handed", owner: other.id, title: "Handed long ago" })).item.id;
+  // What a handoff before #5562's fix left: the lead's owner file gone, its old copy of the item still there.
+  const leftover = JSON.parse(readFileSync(itemFile(folder, other.id, handed), "utf8"));
+  leftover.owner = lead.id;
+  leftover.items[0].title = "Stale copy";
+  write(itemFile(folder, lead.id, handed), JSON.stringify(leftover));
+  rmSync(path.join(folder, lead.id + ".json"), { force: true });
+  assert.deepEqual(ownerless(folder), [path.basename(itemFile(folder, lead.id, handed))]);
+
+  const all = await ok("GET", "kuvo/work-queue?owner=all&glance=1");
+  assert.deepEqual(all.items.filter(row => row.id === handed).map(row => [row.owner, row.title]), [[other.id, "Handed long ago"]]);
+  assert.deepEqual((await ok("GET", "kuvo/work-queue?owner=" + lead.id + "&glance=1")).items, []);
+
+  // The next change sets the leftover aside, bytes kept, and a new item in the lead's queue doesn't bring it back.
+  const fresh = (await ok("POST", "kuvo/work-queue/items", { operation: "left-fresh", owner: lead.id, title: "New for the lead" })).item.id;
+  assert.deepEqual(ownerless(folder), []);
+  assert.equal(existsSync(itemFile(folder, lead.id, handed)), false);
+  const aside = path.join(queue, "aside", "ownerless", path.basename(itemFile(folder, lead.id, handed)));
+  assert.equal(JSON.parse(readFileSync(aside, "utf8")).items[0].title, "Stale copy");
+  assert.deepEqual((await ok("GET", "kuvo/work-queue?owner=" + lead.id + "&glance=1")).items.map(row => row.id), [fresh]);
+  const again = await ok("GET", "kuvo/work-queue?owner=all&glance=1");
+  assert.deepEqual(again.items.filter(row => row.id === handed).map(row => [row.owner, row.title]), [[other.id, "Handed long ago"]]);
 });
 
 test("the label restore command previews on the main computer without saving", { timeout: 90000 }, async t => {
@@ -5094,9 +5255,7 @@ test("an item is at work only while a session works on it, not while the one it 
     return Object.fromEntries(view.json.items.map(row => [row.title, row]));
   };
   const links = async title => (await items())[title].sessions.map(row => [row.session, row.working]);
-  // (The lead keeps an item of its own: handing away a queue's only item leaves it unreadable for
-  // now, #5562.)
-  await call(lead, "queue_add", { title: "Lead's own work" });
+  // (The handed item is the only one in the lead's queue: #5562 left that queue unreadable.)
   await call(lead, "queue_add", { title: "Handed work" });
   const handed = (await items())["Handed work"].id;
   await call(lead, "queue_hand", { item: handed, to: bot.id });
