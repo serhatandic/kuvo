@@ -758,6 +758,25 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn create_with_history(&self, new: NewAgentSession, rows: Vec<Value>) -> AgentCall<'_, Map<String, Value>> {
+        Box::pin(async move {
+            let id = new.id.clone();
+            let session = self.create(new).await?;
+            // (A conversation whose history can't be written is let go, not left empty.)
+            match self.store.write_messages(&id, rows).await {
+                Ok(true) => Ok(session),
+                Ok(false) => {
+                    let _ = self.store.delete(&id).await;
+                    Err(io::ErrorKind::NotFound.into())
+                }
+                Err(error) => {
+                    let _ = self.store.delete(&id).await;
+                    Err(error)
+                }
+            }
+        })
+    }
+
     fn create_primary<'a>(&'a self, new: NewAgentSession, greeting: &'a str) -> AgentCall<'a, Map<String, Value>> {
         Box::pin(async move {
             let id = new.id.clone();

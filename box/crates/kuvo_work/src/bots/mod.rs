@@ -40,7 +40,7 @@ use now::{Rest, Told};
 use setup::{Setup, ZoneFiles};
 
 /// What these routes answer whole.
-pub const FEATURES: &[&str] = &["bots.import", "bots.elsewhere", "bots.held", "bots.make", "bots.make.job", "bots.primary", "bots.primary.dismiss", "bots.state"];
+pub const FEATURES: &[&str] = &["bots.import", "bots.import.reminders", "bots.import.todo", "bots.elsewhere", "bots.held", "bots.make", "bots.make.job", "bots.primary", "bots.primary.dismiss", "bots.state"];
 
 /// What's said while a bot runs with the coding agents, whose bridge isn't in this box yet.
 pub const AGENTS_DOWN: &str = "The coding agents are restarting. This takes a few seconds.";
@@ -80,6 +80,8 @@ struct Inner {
     changes: watch::Sender<u64>,
     held: held::State,
     group_cleanup: std::sync::OnceLock<GroupCleanup>,
+    /// This computer's vault: an imported bot's keys tick off as they're added.
+    vault: std::sync::OnceLock<Arc<kuvo_services::vault::Resident>>,
 }
 
 /// Where the bots live and how this computer is named.
@@ -139,6 +141,7 @@ impl Bots {
                 changes: watch::channel(0).0,
                 held: held::State::default(),
                 group_cleanup: std::sync::OnceLock::new(),
+                vault: std::sync::OnceLock::new(),
                 home,
             }),
         }
@@ -438,6 +441,15 @@ impl Bots {
     /// This computer's settings, as its integrations are kept there.
     pub(crate) fn config(&self) -> kuvo_services::config::ConfigPaths {
         kuvo_services::config::ConfigPaths::for_home(&self.inner.home, self.inner.is_mac)
+    }
+
+    /// This computer's vault, for what an imported bot still needs.
+    pub fn set_vault(&self, vault: Arc<kuvo_services::vault::Resident>) {
+        let _ = self.inner.vault.set(vault);
+    }
+
+    pub(crate) fn vault(&self) -> Option<&Arc<kuvo_services::vault::Resident>> {
+        self.inner.vault.get()
     }
 
     pub fn bots_folder(&self) -> &Path {

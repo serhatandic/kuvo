@@ -62,6 +62,12 @@ pub enum BotsEvent {
     Marketplace,
     /// Back to where the window was before (New Bot's Cancel).
     Back,
+    /// Import Bots, on a computer (its key; none: the window's).
+    ImportBots(Option<String>),
+    /// The Vault of the computer a bot lives on (its key; none: the window's), to add a key.
+    Vault(Option<String>),
+    /// Marketplace › Integrations, to connect a channel again.
+    Integrations,
 }
 
 /// What a control asks for.
@@ -94,6 +100,12 @@ pub enum Act {
     FormRunsOn(Option<String>),
     Create,
     CancelNew,
+    /// New Bot's "Switching from another bot app? Import".
+    ImportBots,
+    /// An imported bot's reminder: a key to add, a channel to connect, or dismissed.
+    ReminderVault,
+    ReminderConnect,
+    DismissReminder,
 }
 
 /// A sheet over the page.
@@ -157,6 +169,8 @@ enum Item {
     /// A bot that lives elsewhere: what's known of it here.
     ElsewhereHead { key: String, name: String, look: Option<Look>, line: String, editable: bool },
     Notice { key: String, tone: Tone, title: String, words: String },
+    /// What an imported bot still needs, as its computer keeps it until dismissed.
+    Reminder(kuvo_box::bot_import::Reminder),
     Group(String),
     Row { row: Box<Row>, first: bool, last: bool },
     Session { session: WorkSession, project: String, ago: String, first: bool, last: bool },
@@ -236,6 +250,9 @@ pub struct BotsView {
     all_sessions: bool,
     templates: Reading<Templates>,
     offered: Reading<Offered>,
+    /// Imported bots' reminders, each with the computer that keeps it (its key; none: the
+    /// window's), as the bot's own computer keeps it.
+    reminders: Vec<(Option<String>, kuvo_box::bot_import::Reminder)>,
     /// Rows with a change on its way, and what they say meanwhile.
     busy: Vec<(String, String)>,
     /// What the box last refused of a row's change, over the page until closed.
@@ -341,6 +358,7 @@ impl BotsView {
             all_sessions: false,
             templates: Reading::NotYet,
             offered: Reading::NotYet,
+            reminders: Vec::new(),
             busy: Vec::new(),
             problem: None,
             editor: None,
@@ -522,12 +540,59 @@ impl BotsView {
                         this.work = reading(read, &this.work);
                     }
                 }, cx);
+                self.read_reminders(None, cx);
                 self.read_offers(cx);
             }
-            // (A bot elsewhere: the looks a bot can have, for its Look sheet.)
-            Shown::New | Shown::Elsewhere(_) => self.read_offers(cx),
+            // (A bot elsewhere: the looks a bot can have, for its Look sheet; and its reminder, as
+            // its computer keeps it.)
+            Shown::Elsewhere(bot) => {
+                if let Some(key) = self.listed_there(&bot).map(|there| there.computer_key.clone()).filter(|key| !key.is_empty()) {
+                    self.read_reminders(Some(key), cx);
+                }
+                self.read_offers(cx);
+            }
+            Shown::New => self.read_offers(cx),
             Shown::Nothing => {}
         }
+    }
+
+    /// The client of the computer `key` names (none: the window's).
+    fn computer_client(&self, key: Option<&str>) -> Option<BoxClient> {
+        match key {
+            None => Some(self.client.clone()),
+            Some(key) => self.client.peer(key),
+        }
+    }
+
+    /// Imported bots' reminders, as the computer `on` keeps them (none from a computer without
+    /// them; kept as they were where they can't be read now).
+    fn read_reminders(&mut self, on: Option<String>, cx: &mut Context<Self>) {
+        let Some(client) = self.computer_client(on.as_deref()) else { return };
+        let name = format!("read-reminders-{}", on.as_deref().unwrap_or_default());
+        self.run_on(client, name, |client| client.bot_import_reminders(), move |this, read, _| {
+            if let Ok(reminders) = read {
+                this.keep_reminders(on, reminders);
+            }
+        }, cx);
+    }
+
+    fn keep_reminders(&mut self, on: Option<String>, reminders: Vec<kuvo_box::bot_import::Reminder>) {
+        self.reminders.retain(|(kept, _)| *kept != on);
+        self.reminders.extend(reminders.into_iter().map(|reminder| (on.clone(), reminder)));
+    }
+
+    /// The reminder of the bot shown (here or elsewhere), and the computer that keeps it.
+    fn shown_reminder(&self) -> Option<&(Option<String>, kuvo_box::bot_import::Reminder)> {
+        let id = match &self.shown {
+            Shown::Bot(id) | Shown::Elsewhere(id) => id,
+            _ => return None,
+        };
+        self.reminders.iter().find(|(_, reminder)| &reminder.bot == id)
+    }
+
+    /// The reminder of the bot shown, if it has one.
+    pub fn reminder(&self) -> Option<&kuvo_box::bot_import::Reminder> {
+        self.shown_reminder().map(|(_, reminder)| reminder)
     }
 
     /// What a bot can be here: its looks and personalities, and the models offered.
@@ -741,6 +806,7 @@ impl BotsView {
         }
         let mut items = vec![Item::Head(Box::new(bot.clone()))];
         items.extend(self.notices(id));
+        items.extend(self.reminder().cloned().map(Item::Reminder));
 
         items.push(Item::Group("Brain".into()));
         let rows = self.setting_rows(bot);
@@ -916,6 +982,7 @@ impl BotsView {
             line: if there.job.is_empty() { format!("Lives on {computer}") } else { format!("{} · Lives on {computer}", there.job) },
         }];
         items.extend(self.notices(id));
+        items.extend(self.reminder().cloned().map(Item::Reminder));
         if there.listed {
             let source = self.move_source(id);
             let can_move = source.is_some();
@@ -1178,6 +1245,23 @@ impl BotsView {
             // (As Back: to where New Bot was opened from, never an empty page.)
             Act::CancelNew => cx.emit(BotsEvent::Back),
             Act::Marketplace => cx.emit(BotsEvent::Marketplace),
+            Act::ImportBots => cx.emit(BotsEvent::ImportBots(None)),
+            Act::ReminderVault => cx.emit(BotsEvent::Vault(self.shown_reminder().and_then(|(on, _)| on.clone()))),
+            Act::ReminderConnect => cx.emit(BotsEvent::Integrations),
+            Act::DismissReminder => {
+                let Some((on, reminder)) = self.shown_reminder().cloned() else { return };
+                let Some(client) = self.computer_client(on.as_deref()) else { return };
+                // (Gone at once; the box's list says what's left. Refused, it's back, with why.)
+                let bot = reminder.bot.clone();
+                self.reminders.retain(|(_, each)| each.bot != bot);
+                self.run_on(client, "dismiss-reminder", move |client| client.dismiss_bot_import_reminder(&bot).and_then(|()| client.bot_import_reminders()), move |this, read, _| match read {
+                    Ok(reminders) => this.keep_reminders(on, reminders),
+                    Err(error) => {
+                        this.reminders.push((on, reminder));
+                        this.problem = Some(said(&error));
+                    }
+                }, cx);
+            }
         }
         self.rebuild(cx);
     }

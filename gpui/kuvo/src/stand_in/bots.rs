@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use super::{HOME, HOUR};
 
 /// When a bot was made, as the box writes it (an ISO 8601 time).
-fn made_at(ms: f64) -> String {
+pub(crate) fn made_at(ms: f64) -> String {
     let seconds = (ms / 1000.).floor() as i64;
     let (year, month, day) = crate::time::civil(seconds.div_euclid(86_400));
     let of_day = seconds.rem_euclid(86_400);

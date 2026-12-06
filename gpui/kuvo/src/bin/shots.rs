@@ -813,6 +813,15 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-chat", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
     // New Bot (#5338): empty, filled in, started from a suggestion, and in a narrow window.
     Screen { slug: "bot-new", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
+    // Import Bots (#831): its sources, a preview of three bots, Details, Grok Bot's export, the
+    // result with a failure and its follow-ups, an imported bot's reminder, and New Bot's link.
+    Screen { slug: "import-page", width: 1280., height: 1240., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_page) },
+    Screen { slug: "import-page-details", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_page_details) },
+    Screen { slug: "import-zip", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_zip) },
+    Screen { slug: "import-todo", width: 1280., height: 1240., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_todo) },
+    Screen { slug: "import-up-to-date", width: 1280., height: 1240., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_up_to_date) },
+    Screen { slug: "import-bot-reminder", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_bot_reminder) },
+    Screen { slug: "import-new-bot-link", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
     // New Bot's model picker open: its first row, the model the box starts a bot on (#5454).
     Screen { slug: "bot-new-model-picker", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
     Screen { slug: "bot-new-filled", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_filled) },
@@ -1810,6 +1819,62 @@ fn bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
 fn bot_chat_elsewhere(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_area(Area::Bots, window, cx);
     workspace.open_bot_chat("bot_wren", "ses_wren", None, window, cx);
+}
+
+/// Bring Your Bots Over: OpenClaw's Herald and Sage (new) and Docs Keeper (brought over before,
+/// with two memories and a skill it hasn't yet), Hermes Agent's Scout and Quill (new).
+fn import_page(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "bot:bot_mira", window, cx);
+    workspace.import_bots(None, None, cx);
+}
+/// The same, with Herald's Details open.
+fn import_page_details(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    import_page(workspace, window, cx);
+    if let Some(page) = workspace.bot_import().cloned() {
+        page.update(cx, |page, cx| page.toggle_details("open-claw-herald", cx));
+    }
+}
+/// From Grok Bot or a backup: copy the skill, then drop or choose the ZIP.
+fn import_zip(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    import_page(workspace, window, cx);
+    if let Some(page) = workspace.bot_import().cloned() {
+        page.update(cx, |page, cx| page.show_zip(cx));
+    }
+}
+/// Brought over (Quill failed): Still to do on top, OPENAI_API_KEY in the Vault already and
+/// Telegram on its way; the bots brought over up to date.
+fn import_todo(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    import_page(workspace, window, cx);
+    if let Some(page) = workspace.bot_import().cloned() {
+        page.update(cx, |page, cx| {
+            page.apply(cx);
+            page.set_working("channel:Telegram", cx);
+        });
+    }
+}
+/// Everything brought over and set up: Still to do all ticked (said once), every bot up to date.
+fn import_up_to_date(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    import_page(workspace, window, cx);
+    if let Some(page) = workspace.bot_import().cloned() {
+        page.update(cx, |page, cx| {
+            page.pick("open-claw-docs", true, cx);
+            page.apply(cx);
+        });
+    }
+}
+/// Herald's page after it came over: what it still needs, OPENAI_API_KEY ticked off.
+fn import_bot_reminder(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    import_page(workspace, window, cx);
+    if let Some(page) = workspace.bot_import().cloned() {
+        page.update(cx, |page, cx| {
+            page.apply(cx);
+            cx.emit(kuvo::bot_import::ImportEvent::Close);
+        });
+    }
+    if let Some(bots) = workspace.area_view(Area::Bots).cloned() {
+        bots.update(cx, |view, cx| view.shown(cx));
+    }
+    workspace.show_bot_page("bot_herald", window, cx);
 }
 
 fn bot_new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -4447,6 +4512,8 @@ fn to_where(run: &mut FirstRun, cx: &mut Context<FirstRun>) {
 const FIRST_RUN: &[FirstRunScreen] = &[
     FirstRunScreen { slug: "first-run-welcome", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
     // A model runs already and nothing needs you: Get Started goes straight to where to work.
+    // Other bot apps found here (#831): one calm offer on the welcome.
+    FirstRunScreen { slug: "first-run-import-offer", scenario: Scenario::Running, size: (1280., 820.), before: |stand_in| { stand_in.bot_import(); stand_in.bot_import_sources(kuvo::stand_in::bot_import::sample_sources().into_iter().take(1).collect()); }, then: nothing_then, after: nothing_before },
     FirstRunScreen { slug: "first-run-welcome-ready", scenario: Scenario::Running, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
     // Before the box has said whether the first run's been had: being reached, and not answering.
     FirstRunScreen { slug: "first-run-starting", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
@@ -4847,6 +4914,22 @@ fn main() -> anyhow::Result<()> {
                 stand_in.share_setup_lists();
                 if screen.slug.ends_with("-away") {
                     stand_in.setup_away("key_devbox", NOW - 20.0 * 60_000., false);
+                }
+            }
+            if screen.slug.starts_with("import-") {
+                stand_in.bot_import();
+                match screen.slug {
+                    "import-todo" => {
+                        stand_in.bot_import_fails("hermes-quill", "The bot could not be made. Its import was rolled back.");
+                        stand_in.bot_import_done("key:OPENAI_API_KEY");
+                    }
+                    "import-up-to-date" => {
+                        for id in ["key:OPENAI_API_KEY", "key:BRAVE_API_KEY", "channel:Telegram", "channel:Slack"] {
+                            stand_in.bot_import_done(id);
+                        }
+                    }
+                    "import-bot-reminder" => stand_in.bot_import_done("key:OPENAI_API_KEY"),
+                    _ => {}
                 }
             }
             if screen.slug == "group-busy" {

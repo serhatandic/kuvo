@@ -20,6 +20,7 @@ pub use crate::time::now_ms;
 pub mod activity_many;
 pub mod areas;
 mod bell;
+pub mod bot_import;
 pub mod bots;
 pub mod browser;
 pub mod cloud;
@@ -231,6 +232,8 @@ struct State {
     library: library::Library,
     /// The setup's bell, where it keeps it (`notices.retained`).
     bell: bell::Bell,
+    /// Bringing bots over from another bot app (`bots.import`).
+    bot_import: bot_import::BotImport,
     /// The Marketplace: the catalog, and what the setup added (`kuvo/marketplace`).
     marketplace: marketplace::Market,
     made: Option<f64>,
@@ -1890,6 +1893,41 @@ impl StandIn {
         self.seen().into_iter().filter(|seen| seen.method == method && seen.path.split('?').next() == Some(route)).collect()
     }
 
+    /// It brings bots over (`bots.import`): OpenClaw and Hermes Agent found, with Herald, Sage and
+    /// Docs Keeper (brought over before, with something new) in one, Scout and Quill in the other.
+    pub fn bot_import(&self) {
+        self.state().bot_import = bot_import::BotImport::sample();
+    }
+
+    /// The sources it finds (none: nothing found).
+    pub fn bot_import_sources(&self, sources: Vec<Value>) {
+        self.state().bot_import.sources = sources;
+    }
+
+    /// The bots its previews show.
+    pub fn bot_import_bots(&self, bots: Vec<bot_import::Sample>) {
+        self.state().bot_import.bots = bots;
+    }
+
+    /// The next apply finds its preview expired (past its 15 minutes); the preview after that
+    /// shows `next` (none: the same as before).
+    pub fn bot_import_expires(&self, next: Option<Vec<bot_import::Sample>>) {
+        let mut state = self.state();
+        state.bot_import.expire_next = true;
+        state.bot_import.next_bots = next;
+    }
+
+    /// Bringing the bot `key` over fails, in the box's words.
+    pub fn bot_import_fails(&self, key: &str, reason: &str) {
+        self.state().bot_import.fail.insert(key.to_owned(), reason.to_owned());
+    }
+
+    /// Still to do's row `id` (`key:NAME`, `channel:NAME`) is done now: the key is in the Vault, or
+    /// the channel connected again.
+    pub fn bot_import_done(&self, id: &str) {
+        self.state().bot_import.set_done(id);
+    }
+
     /// It keeps the setup's bell (`notices.retained`): these notices, oldest first, as the merged
     /// feed says them ([`StandIn::bell_frame`]; it isn't followed here: tests hand the frames on).
     pub fn keep_bell(&self, rows: Vec<Value>) {
@@ -3283,6 +3321,19 @@ impl StandIn {
             let (status, value) = areas::stale(&state.areas, more, made, &|name| query(path, name).map(decoded));
             return answer(status, value);
         }
+        if route.starts_with("kuvo/bot-import/") || route == "kuvo/marketplace/skills/kuvo-export" {
+            let body = request.body.clone().unwrap_or(Value::Null);
+            if let Some(((status, value), made)) = state.bot_import.answer(method, route, &body) {
+                if !made.is_empty() {
+                    let now = state.made.unwrap_or_else(now_ms);
+                    for (id, name) in made {
+                        state.bots.bots.push(bot_import::made_bot(&id, &name, now));
+                    }
+                    state.sync_bots();
+                }
+                return answer(status, value);
+            }
+        }
         // The coding agents' bridge not running: what needs it answers with their state.
         if let Some((status, value)) = state.settings.agents_away_answer(method, route, &|name| query(path, name).map(decoded)) {
             return answer(status, value);
@@ -3771,6 +3822,7 @@ impl StandIn {
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS]); }
                 if state.names_unread_targets { features.push("sessions.unread"); }
                 if state.bell.rows.is_some() { features.push(kuvo_box::notices::RETAINED); }
+                if state.bot_import.on { features.extend([kuvo_box::bot_import::FEATURE, kuvo_box::bot_import::REMINDERS, kuvo_box::bot_import::TODO]); }
                 features.push(crate::insights::SUMMARY);
                 features.push(kuvo_box::bots::MAKE_JOB);
                 if state.settings.vault.on { features.push(kuvo_box::vault::SSH_KEY_CHECK); }

@@ -383,3 +383,21 @@ fn filled(item: &Item, mut values: Values, field: bool, named: Option<&str>) -> 
 pub(super) fn text<'a>(given: &'a Map<String, Value>, field: &str) -> Option<&'a str> {
     given.get(field).and_then(Value::as_str)
 }
+
+impl super::Resident {
+    /// Which of `names` the vault has an item called (any case): what a bot brought over from
+    /// another app still needs ticks off as its key is added. None while the vault is locked.
+    pub async fn named_items(&self, names: Vec<String>) -> Result<std::collections::BTreeSet<String>> {
+        self.block(move |local| {
+            if local.vault.locked() {
+                return Ok(Default::default());
+            }
+            let items = local.vault.items()?;
+            Ok(names
+                .into_iter()
+                .filter(|name| items.iter().any(|item| item.name.eq_ignore_ascii_case(name)))
+                .collect())
+        })
+        .await
+    }
+}

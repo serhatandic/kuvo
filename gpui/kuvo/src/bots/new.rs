@@ -73,9 +73,46 @@ impl BotsView {
                     .child(div().h(space::S6))
                     .child(form)
                     .child(div().h(space::S8))
-                    .children(self.new_suggestions(templates, cx)),
+                    .children(self.new_suggestions(templates, cx))
+                    .children(self.new_import(cx)),
             )
             .into_any_element()
+    }
+
+    /// A quiet way to Import Bots, at the foot, where New Bot's computer brings bots over.
+    fn new_import(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // (The other app is on the computer this window is on: Runs on is where a new bot lives.)
+        if !self.client.imports_bots() {
+            return None;
+        }
+        let c = cx.theme().colors.clone();
+        Some(
+            div()
+                .debug_selector(|| "new-import".into())
+                .pt(space::S8)
+                .flex()
+                .items_center()
+                .gap(space::S1)
+                .text_ui(TypeSize::Caption)
+                .text_color(c.text_muted)
+                .child("Switching from another bot app?")
+                .child(
+                    div()
+                        .id("new-import-link")
+                        .debug_selector(|| "new-import-link".into())
+                        .flex()
+                        .items_center()
+                        .gap(space::S0_5)
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .text_color(c.text)
+                        .hover(|s| s.underline())
+                        .child("Import")
+                        .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint))
+                        .on_click(cx.listener(|this, _, _, cx| this.act(Act::ImportBots, cx))),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The bot as it will look, large, with the box's colours and its shapes (in that colour) under it.

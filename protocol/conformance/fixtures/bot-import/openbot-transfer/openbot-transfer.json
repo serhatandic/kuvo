@@ -41,7 +41,8 @@
         {
           "text": "The garden is watered on Tuesdays."
         }
-      ]
+      ],
+      "history": "agents/ob-one/history/index.json"
     }
   ],
   "settings": {

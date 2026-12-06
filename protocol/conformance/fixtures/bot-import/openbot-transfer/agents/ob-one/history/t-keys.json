@@ -1,0 +1,9 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "text": "Use Bearer fixture-only-token for the shed lock.",
+      "createdAt": "2026-11-17T00:02:00Z"
+    }
+  ]
+}

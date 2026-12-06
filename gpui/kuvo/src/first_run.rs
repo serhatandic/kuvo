@@ -165,6 +165,10 @@ pub struct FirstRun {
     /// Whether the permissions' step has been shown: it stays one of the steps, back and forth,
     /// once what it asked is allowed.
     allow_shown: bool,
+    /// Other bot apps this computer found at their usual places (`bots.import`), offered on the
+    /// welcome until skipped.
+    found: Vec<kuvo_box::bot_import::Source>,
+    offer_skipped: bool,
     focus: FocusHandle,
     wants_focus: bool,
     scroll: ScrollHandle,
@@ -174,6 +178,14 @@ pub struct FirstRun {
 
 impl EventEmitter<Finished> for FirstRun {}
 impl EventEmitter<TryAgain> for FirstRun {}
+
+/// Bring them over was picked on the welcome's offer: Import Bots, straight at the preview of the
+/// one source found (its source and folder), else at the sources.
+pub struct ImportOffer {
+    pub source: Option<(String, String)>,
+}
+
+impl EventEmitter<ImportOffer> for FirstRun {}
 impl EventEmitter<crate::workspace::Switch> for FirstRun {}
 
 /// An account's key in this view: which side it's on, and its id.
@@ -234,6 +246,8 @@ impl FirstRun {
             now: None,
             permissions: None,
             allow_shown: false,
+            found: Vec::new(),
+            offer_skipped: false,
             focus: cx.focus_handle(),
             wants_focus: true,
             scroll: ScrollHandle::new(),
@@ -348,6 +362,74 @@ impl FirstRun {
     fn read(&mut self, cx: &mut Context<Self>) {
         self.read_accounts(cx);
         self.read_folders(cx);
+        // (Known places only, once: nothing here looks through the disk.)
+        if self.found.is_empty() {
+            self.run(|client| client.bot_import_offer(), |this, read, _| this.found = read.unwrap_or_default(), cx);
+        }
+    }
+
+    /// Skip for Now, on the welcome's offer.
+    pub fn skip_offer(&mut self, cx: &mut Context<Self>) {
+        self.offer_skipped = true;
+        cx.notify();
+    }
+
+    /// Bring Them Over, on the welcome's offer.
+    pub fn take_offer(&mut self, cx: &mut Context<Self>) {
+        let source = match self.found.as_slice() {
+            [one] => Some((one.source.clone(), one.path.clone())),
+            _ => None,
+        };
+        cx.emit(ImportOffer { source });
+    }
+
+    /// The welcome's offer to bring bots over: other bot apps found here, until skipped.
+    fn import_offer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.found.is_empty() || self.offer_skipped {
+            return None;
+        }
+        let c = cx.theme().colors.clone();
+        let names: Vec<&str> = self.found.iter().map(|source| source.name.as_str()).collect();
+        let named = match names.as_slice() {
+            [one] => (*one).to_owned(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+            [] => String::new(),
+        };
+        let here = if self.client.here() && cfg!(target_os = "macos") { "this Mac".to_owned() } else { self.box_name.to_string() };
+        Some(
+            div()
+                .debug_selector(|| "first-run-import".into())
+                .flex()
+                .items_start()
+                .gap(space::S3)
+                .px(space::S4)
+                .py(space::S3)
+                .rounded(radius::POPOVER)
+                .border_1()
+                .border_color(c.border)
+                .bg(c.card)
+                .child(icon_tile(IconName::Bot, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(space::S0_5)
+                        .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(format!("We found {named} on {here}")))
+                        .child(
+                            div()
+                                .pt(space::S2)
+                                .flex()
+                                .items_center()
+                                .gap(space::S2)
+                                // (A real button: an arrow on a quiet one read as skipping it.)
+                                .child(div().debug_selector(|| "first-run-import-go".into()).child(Button::new("first-run-import-go", "Bring Them Over").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.take_offer(cx)))))
+                                .child(div().debug_selector(|| "first-run-import-skip".into()).child(Button::new("first-run-import-skip", "Skip for Now").ghost().quiet().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.skip_offer(cx))))),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The accounts, and with them the models offered (a sign-in changes both).
@@ -1017,6 +1099,7 @@ impl FirstRun {
                 body.extend(self.agent_rows(&welcome, cx));
             }
             let next = welcome.next.clone();
+            body.extend(self.import_offer(cx));
             return vec![heading(&welcome.title, welcome.line.as_deref(), cx), self.body(body), self.foot_as(false, next.label.into(), next.quiet, cx)];
         }
         // (A box before #5629 says no rows: what's signed in already, where that's all a session
@@ -1039,6 +1122,7 @@ impl FirstRun {
                     .into_any_element(),
             ], cx));
         }
+        body.extend(self.import_offer(cx));
         vec![heading("Welcome to Kuvo", None, cx), self.body(body), self.foot(false, "Get Started", cx)]
     }
 

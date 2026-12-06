@@ -768,6 +768,7 @@ pub async fn run(
         engine.clone(),
         Arc::new(super::bot_setup::BotSetup(setup.handle())),
     );
+    bots.set_vault(vault.clone());
     bots.register(&mut routes);
     // (Add Agent in the Marketplace makes its bots here.)
     resident_marketplace
