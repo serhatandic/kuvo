@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Please do not open a public issue for a vulnerability. Use GitHub's
-[private vulnerability reporting](https://github.com/serhatandic/kuvo-code/security/advisories/new)
+[private vulnerability reporting](https://github.com/serhatandic/kuvo/security/advisories/new)
 so the report, reproduction steps, and any proposed fix remain private. If you
 can't use it, email [info@kuvo.run](mailto:info@kuvo.run) instead.
 
@@ -34,7 +34,7 @@ Vulnerabilities in opencode itself should go to the
 Code's setup makes one easier to exploit.
 
 Kuvo Code does not accept outside pull requests or code contributions. For
-non-security bugs and ideas, use [GitHub issues](https://github.com/serhatandic/kuvo-code/issues).
+non-security bugs and ideas, use [GitHub issues](https://github.com/serhatandic/kuvo/issues).
 
 ## Supported versions
 

@@ -12,9 +12,32 @@ use crate::{
     update_status::{self, Outcome, Step},
 };
 
-const PUBLIC: &str = "https://github.com/serhatandic/kuvo-code/releases/latest/download/boxes.json";
-const PUBLIC_BETA: &str =
-    "https://github.com/serhatandic/kuvo-code/releases/latest/download/boxes-beta.json";
+/// Kuvo's releases on GitHub, where every public channel's signed feed is.
+pub const RELEASES: &str = "https://github.com/serhatandic/kuvo/releases";
+
+/// The public channels, by the version a computer runs: the mark in its version and where its
+/// feed is under [`RELEASES`]. The first that matches wins; a version with none is stable.
+///
+/// | Version        | Channel | Feed                          |
+/// |----------------|---------|-------------------------------|
+/// | `0.8.0-beta.N` | Beta    | `download/beta/boxes.json`    |
+/// | `0.8.0`        | Stable  | `latest/download/boxes.json`  |
+///
+/// GitHub's `latest` skips prereleases, so a prerelease channel's feed is on a fixed tag (named
+/// after the channel) that each of its releases refreshes, as a stable release refreshes it too.
+/// (The Mac app's Sparkle feed follows the same rule: scripts/build-desktop-app.sh.)
+const CHANNELS: &[(&str, &str)] = &[("-beta.", "download/beta/boxes.json")];
+const STABLE: &str = "latest/download/boxes.json";
+
+/// The signed feed for a computer running `version`, under `releases` (GitHub's, or a test's).
+fn public_feed(releases: &str, version: Option<&str>) -> String {
+    let path = CHANNELS
+        .iter()
+        .find(|(mark, _)| version.is_some_and(|version| version.contains(mark)))
+        .map_or(STABLE, |(_, path)| path);
+    format!("{}/{path}", releases.trim_end_matches('/'))
+}
+
 const CHECK: Duration = Duration::from_secs(300);
 const FEED: &str = "keeper-feed.json";
 const FEED_FAILURE: &str = "keeper-feed-failure.json";
@@ -225,11 +248,20 @@ struct Channel {
 }
 
 fn channel(home: &Home, keys: &[String]) -> Option<Channel> {
-    if crate::prepare_command::is_scratch(home).ok()? {
-        return Some(Channel {
-            url: std::env::var("KUVO_TEST_RELEASE_FEED").ok()?,
-        });
-    }
+    // A scratch home reads a test's feed, or picks its channel's feed under a test's stand-in
+    // for the releases (KUVO_TEST_RELEASES) as it would on GitHub.
+    let releases = if crate::prepare_command::is_scratch(home).ok()? {
+        match std::env::var("KUVO_TEST_RELEASES") {
+            Ok(releases) => releases,
+            Err(_) => {
+                return Some(Channel {
+                    url: std::env::var("KUVO_TEST_RELEASE_FEED").ok()?,
+                });
+            }
+        }
+    } else {
+        RELEASES.to_owned()
+    };
     // During a trial the previous working release still owns the channel.
     let (version, working) = fleet::installed(home).ok()?;
     let private = working
@@ -237,13 +269,7 @@ fn channel(home: &Home, keys: &[String]) -> Option<Channel> {
         .and_then(|envelope| Candidate::verify(envelope, keys).ok())
         .and_then(|candidate| candidate.private_feed());
     Some(Channel {
-        url: private.unwrap_or_else(|| {
-            if version.as_deref().is_some_and(|v| v.contains("-beta.")) {
-                PUBLIC_BETA.into()
-            } else {
-                PUBLIC.into()
-            }
-        }),
+        url: private.unwrap_or_else(|| public_feed(&releases, version.as_deref())),
     })
 }
 
@@ -263,7 +289,9 @@ impl Updater {
     pub fn for_home(home: &Home, profile: &Path) -> Option<Self> {
         let scratch = crate::prepare_command::is_scratch(home).ok()?;
         if scratch {
-            std::env::var("KUVO_TEST_RELEASE_FEED").ok()?;
+            std::env::var("KUVO_TEST_RELEASES")
+                .or_else(|_| std::env::var("KUVO_TEST_RELEASE_FEED"))
+                .ok()?;
             std::env::var("KUVO_TEST_RELEASE_KEY").ok()?;
         } else if !fleet::checked_home(home, profile) {
             return None;
@@ -459,13 +487,7 @@ impl Updater {
         let Some(checked_channel) = channel(home, &self.keys) else {
             return Ok(());
         };
-        let mut result = self.fetcher.check(&checked_channel.url, &self.keys).await;
-        // Public releases are currently parked. Until the separate public beta
-        // manifest is published, a missing beta feed uses the existing stable
-        // endpoint. All signature and switch-time checks remain identical.
-        if checked_channel.url == PUBLIC_BETA && matches!(result, Ok(None)) {
-            result = self.fetcher.check(PUBLIC, &self.keys).await;
-        }
+        let result = self.fetcher.check(&checked_channel.url, &self.keys).await;
         if channel(home, &self.keys).is_none_or(|channel| channel.url != checked_channel.url) {
             return Ok(());
         }
@@ -839,5 +861,24 @@ impl Updater {
                 _ = async { match wake { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {},
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RELEASES, public_feed};
+
+    #[test]
+    fn a_beta_reads_the_beta_tag_and_a_release_reads_the_latest() {
+        let feed = |version| public_feed(RELEASES, version);
+        let beta = "https://github.com/serhatandic/kuvo/releases/download/beta/boxes.json";
+        let stable = "https://github.com/serhatandic/kuvo/releases/latest/download/boxes.json";
+        assert_eq!(feed(Some("0.8.0-beta.57")), beta);
+        assert_eq!(feed(Some("0.8.0")), stable);
+        assert_eq!(feed(None), stable);
+        assert_eq!(
+            public_feed("http://127.0.0.1:9/releases/", Some("0.8.0-beta.1")),
+            "http://127.0.0.1:9/releases/download/beta/boxes.json"
+        );
     }
 }

@@ -19,7 +19,7 @@
 import { createPublicKey, verify, createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-const FEED = "https://github.com/serhatandic/kuvo-code/releases/latest/download/boxes.json";
+const FEED = "https://github.com/serhatandic/kuvo/releases/latest/download/boxes.json";
 const TARGET = { x86_64: "x86_64-unknown-linux-musl", aarch64: "aarch64-unknown-linux-musl" };
 const here = (name) => new URL(name, import.meta.url);
 

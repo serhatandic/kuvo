@@ -11,7 +11,7 @@ import { FakeBoat } from "./fake-boat.ts";
 
 const SCRIPT = new URL("../boat-template/build.mjs", import.meta.url).pathname;
 const PACK = Buffer.from("not a real pack");
-const PACK_URL = "https://github.com/serhatandic/kuvo-code/releases/download/v1.2.3/box-1.2.3-x86_64-unknown-linux-musl.tar.gz";
+const PACK_URL = "https://github.com/serhatandic/kuvo/releases/download/v1.2.3/box-1.2.3-x86_64-unknown-linux-musl.tar.gz";
 
 function feed(folder: string, signer = generateKeyPairSync("ed25519")) {
   const manifest = Buffer.from(JSON.stringify({ kuvo: "box/1", launch: "rust", version: "1.2.3",

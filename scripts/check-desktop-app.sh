@@ -72,7 +72,12 @@ done
 test ! -e "$SPARKLE/Versions/B/XPCServices" || fail "Sparkle still has its XPC services, which only a sandboxed app uses."
 # A feed only where the build named one (a private feed or a test copy's own): then its key
 # too, updates checked before they're unpacked, and Kuvo Code's own for Kuvo Code, never for a copy.
-REAL_FEED=$(sed -n 's/^REAL_FEED_URL="\(.*\)"$/\1/p' scripts/build-desktop-app.sh)
+# (A release's own feed is the newest release's; a beta's, the beta tag's: as the keeper's
+# CHANNELS, box/crates/kuvo_keeper/src/updater.rs.)
+STABLE_FEED=$(sed -n 's/^REAL_FEED_URL="\(.*\)"$/\1/p' scripts/build-desktop-app.sh)
+BETA_FEED=$(sed -n 's/^REAL_BETA_FEED_URL="\(.*\)"$/\1/p' scripts/build-desktop-app.sh)
+case "$VERSION" in *-beta.*) REAL_FEED=$BETA_FEED ;; *) REAL_FEED=$STABLE_FEED ;; esac
+real_feed() { [ "$1" = "$STABLE_FEED" ] || [ "$1" = "$BETA_FEED" ]; }
 REAL_KEY=$(sed -n 's/^REAL_UPDATE_PUBLIC_KEY="\(.*\)"$/\1/p' scripts/build-desktop-app.sh)
 if FEED=$(info SUFeedURL); then
     UPDATE_KEY=$(info SUPublicEDKey) || fail "its Info.plist names a feed but no update key (SUPublicEDKey)."
@@ -80,11 +85,11 @@ if FEED=$(info SUFeedURL); then
     if [ "$ID" = run.kuvo.code ] && [ "${PRIVATE_FEED:-}" = 1 ]; then
         # (The user's own copy reading a private feed, scripts/private-feed.sh: never the real ones.)
         case "$FEED" in https://?*) ;; *) fail "its private feed isn't read over https: $FEED." ;; esac
-        [ "$FEED" != "$REAL_FEED" ] && [ "$UPDATE_KEY" != "$REAL_KEY" ] || fail "a private feed's build reads Kuvo Code's own feed or key."
+        ! real_feed "$FEED" && [ "$UPDATE_KEY" != "$REAL_KEY" ] || fail "a private feed's build reads Kuvo Code's own feed or key."
     elif [ "$ID" = run.kuvo.code ]; then
         [ "$FEED" = "$REAL_FEED" ] || fail "Kuvo Code reads $FEED, not its own feed."
         [ "$UPDATE_KEY" = "$REAL_KEY" ] || fail "Kuvo Code trusts updates signed with another key than its own."
-    elif [ "$FEED" = "$REAL_FEED" ] || [ "$UPDATE_KEY" = "$REAL_KEY" ]; then
+    elif real_feed "$FEED" || [ "$UPDATE_KEY" = "$REAL_KEY" ]; then
         fail "a copy of its own ($ID) reads Kuvo Code's own feed or trusts its key: it would be offered the real app."
     fi
     FEED_SAY="reading $FEED"
