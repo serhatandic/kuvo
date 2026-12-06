@@ -324,7 +324,7 @@ pub fn register(routes: &mut Registry, groups: Groups) {
                 .collect();
             let named = here.directory().block(&text, &excluded);
             Ok(RouteReply::json_as_kept::<200>(
-                here.request(&id, Request::Send { text, named })
+                here.request(&id, Request::Send { text, named, pasted: given.get("pasted").cloned() })
                     .await
                     .map_err(refusal)?,
             ))

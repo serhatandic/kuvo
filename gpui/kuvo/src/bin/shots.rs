@@ -796,6 +796,8 @@ const SCREENS: &[Screen] = &[
     // Group chats (`kuvo/src/groups`): one mid-discussion, "&" offering its bots, one paused with
     // a wrap-up and a bot that left, an empty one, its editor, New Group and what the box turns down.
     Screen { slug: "group-chat", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
+    // #5321: what's pasted long in a chat's message, in a box of its own as in a conversation's.
+    Screen { slug: "group-pasted", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
     Screen { slug: "group-mention", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_mention) },
     Screen { slug: "group-wrap-up", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_wrap_up) },
     Screen { slug: "group-empty", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_empty) },
@@ -5486,6 +5488,14 @@ fn main() -> anyhow::Result<()> {
                 let wakes = names.iter().enumerate().map(|(ix, name)| serde_json::json!({ "id": format!("wk_{ix}"), "due": NOW / 1000. + 3600. * (ix as f64 + 4.), "every": "1d", "summary": name, "cancelKey": format!("wk_{ix}") })).collect();
                 let watches = ["ci", "inbox", "deploys", "errors"].iter().enumerate().map(|(ix, letters)| serde_json::json!({ "letters": letters, "next": NOW / 1000. + 180. * (ix as f64 + 1.), "every": "5m", "summary": format!("Watch {letters}") })).collect();
                 stand_in.set_bot_wakes("bot_mira", wakes, watches);
+            }
+            if screen.slug == "group-pasted" {
+                // Written through the client, as the composer writes it: the words, and where in them what was pasted is.
+                let lead = "The release candidate's CI failed on the last step, here's its log:\n\n";
+                let log = (0..30).map(|n| format!("2026-12-04 09:{:02}:{:02} +0300 build-ci[4182]: step 7/9 retrying upload chunk {n} of 30 (attempt {}) [status=503 host=artifacts.internal]", 10 + n / 6, (n * 11) % 60, 1 + n % 3)).collect::<Vec<_>>().join("\n");
+                let words = format!("{lead}{log}");
+                let pasted = [kuvo_box::parts::Pasted { start: lead.len(), end: words.len() }];
+                BoxClient::new(stand_in.clone()).write_to_group("grp_launch", &words, &pasted).expect("written to the chat");
             }
             if screen.slug.starts_with("floating-composer-group") {
                 let lines = [

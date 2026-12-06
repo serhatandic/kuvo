@@ -298,12 +298,21 @@ test("a group moves between computers with its Work Queue still listed, while it
   assert.equal(made.status,201,made.text);
   const id=made.json.group.id,route="kuvo/groups/"+id;
   const file=path.join(source.home,"groups",id,"group.json");
-  assert.equal((await ask(src,"POST",route,{text:"Please PASS."})).status,200);
+  // (Pasted from a terminal it ends in a newline, and the words are kept trimmed: its marks are moved the same. Two
+  // that don't fit are left out.)
+  const said="  Please PASS. Here's the log:\n\nline 1\nline 2\nline 3\n",first=said.trim();
+  const marks=[{start:said.indexOf("line 1"),end:said.length},{start:3,end:5},{start:0,end:100000}];
+  const marked=[{start:first.indexOf("line 1"),end:first.length}];
+  assert.equal((await ask(src,"POST",route,{text:said,pasted:marks})).status,200);
   await until(async()=>{
     const chat=(await ask(src,"GET",route)).json;
     return chat?.discussing===false&&Object.keys(readJSON(file).group.heard).length===2;
   },log,60000,300);
   const before=(await ask(src,"GET",route)).json.messages;
+  // The computer it was sent from lists the marks with the message, and keeps them on disk.
+  assert.equal(before[0].text,first);assert.deepEqual(before[0].pasted,marked);
+  assert.ok(before.slice(1).every(row=>row.pasted===undefined),"only your message has marks");
+  assert.deepEqual(readJSON(path.join(source.home,"groups",id,"messages.json")).find(row=>row.id===before[0].id).pasted,marked);
   assert.deepEqual(readJSON(file).group.seats,{});
   for(const bot of ["bot_ada","bot_ben"]){
     const rows=await target.agents.rows(dest,"ses_"+bot.slice(4));
@@ -332,6 +341,8 @@ test("a group moves between computers with its Work Queue still listed, while it
   const after=await ask(dest,"GET",route);
   assert.equal(after.status,200,after.text);
   assert.deepEqual(after.json.messages,before);
+  // The second computer, the chat's home now, has the marks with the message.
+  assert.deepEqual(after.json.messages[0].pasted,marked);
   const record=readJSON(path.join(target.home,"groups",id,"group.json"));
   assert.deepEqual(record.group.seats,{});
   // (The main keeps the Work Queue, #5340: the group's items stay on Source, and Target lists them from its copy.)
@@ -346,7 +357,7 @@ test("a group moves between computers with its Work Queue still listed, while it
   assert.equal((await ask(dest,"POST",route,{text:"Also PASS."})).status,200);
   await until(async()=>((await ask(dest,"GET",route)).json?.discussing===false),log,40000,300);
   const continued=(await ask(dest,"GET",route)).json;
-  assert.deepEqual(continued.messages.map(row=>row.text),["Please PASS.","Also PASS."]);
+  assert.deepEqual(continued.messages.map(row=>row.text),[first,"Also PASS."]);
   await until(()=>fs.existsSync(path.join(memoryFolder,id+".md"))&&fs.readFileSync(path.join(memoryFolder,id+".md"),"utf8").includes("Also PASS."),log,30000,300);
   await t.test("a bot remembers the moved chat once, from its new host", {},async()=>{
     await until(()=>{
