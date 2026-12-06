@@ -212,8 +212,9 @@ the desktop app does, sends what a user picked, and keeps what the box said as i
 up no words, keeps no state of its own beyond what the box sent, reads nothing out of text, retries
 nothing, and never counts, sorts or filters. `thin-client.test.mjs` drives every feature with it
 against boxes on the scripted Codex: projects and conversations (a turn, the queue, Stop, a
-permission ask), the sidebar's lists, every Settings page by kind, accounts and usage, computers,
-the Work Queue, bots and the bell.
+permission ask), the sidebar's lists and what's at work, a conversation's Activity and its
+subagents, every Settings page by kind, accounts and usage, computers, the Work Queue, bots and
+the bell.
 
 Where a feature can't be done without the client deciding something, that's logic still living
 in the app. It's a `test.todo` naming the Work Queue item that moves it to the box. Keep the client

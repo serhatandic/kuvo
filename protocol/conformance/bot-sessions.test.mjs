@@ -477,6 +477,35 @@ describe("a bot and the sessions it starts", () => {
     const rows = await claude.idles(session, 1);
     assert.equal(rows.filter(row => row.type === "idle").length, 1, "taken in its turn, not after it");
   });
+
+  // Activity's one feed for the bot's conversation (#5196, #5606): its sessions at work, those that
+  // ended (the latest started first, each as the box says it ended), and no dot for any of them:
+  // they're the bot's sessions, not its conversation's own work.
+  test("its conversation's Activity lists its sessions at work and those that ended, with no dot for them", async () => {
+    const done = await start("Tidy the readme", [say("Tidied."), result(["$UUID"])]);
+    await claude.idles(done, 1);
+    const stopped = await start("Rename the module", [say("Renaming."), { until: "rename-never-ends" }, result(["$UUID"])]);
+    const working = await start("Watch the build", [say("Watching."), { until: "watch-ends" }, result(["$UUID"])]);
+    const route = `kuvo/work/background/${bot.session}`;
+    const atWork = async () => (await ask("GET", route)).json?.activity?.sessions?.some(row => row.session === stopped);
+    await until(atWork, "The session to stop never showed at work.", 30000, 100);
+    assert.equal((await tool("stop_session", { session: stopped })).isError, false);
+    let feed;
+    await until(async () => {
+      const answer = await ask("GET", route);
+      assert.equal(answer.status, 200, answer.text);
+      assert.equal(offShape("GET", route, answer), null);
+      feed = answer.json;
+      return feed.activity?.sessions?.some(row => row.session === working)
+        && feed.finished.some(row => row.session === stopped) && feed.finished.some(row => row.session === done);
+    }, () => `The feed never listed them: ${JSON.stringify(feed)}`, 30000, 100);
+    assert.equal(feed.atWork, false, "the bot's sessions at work are no work of its conversation's own");
+    assert.deepEqual(feed.finished.filter(row => [done, stopped].includes(row.session)).map(row => [row.session, row.state]),
+      [[stopped, "stopped"], [done, "finished"]]);
+    assert.ok(!feed.finished.some(row => [working, bot.session].includes(row.session)), JSON.stringify(feed.finished));
+    claude.go("watch-ends");
+    await claude.idles(working, 1);
+  });
 });
 
 // Every event of the coding agents' conversations goes unheard by those who follow them (as when a

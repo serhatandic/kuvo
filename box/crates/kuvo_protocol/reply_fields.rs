@@ -45,6 +45,9 @@ fn add(
     Ok(())
 }
 
+/// A bot's ended session, as its conversation's Activity lists it (`kuvo/work?bot=`'s row).
+const FINISHED: &str = r#"{"list":{"object":{"session":"string","title":"string","folder":"string","project?":"string","provider?":"string","startedBy":"string","depth":"number","model?":{"object":{"id":"string","providerID":"string","variant?":"string"}},"mode?":"string","state":{"oneOf":[{"literal":"finished"},{"literal":"failed"},{"literal":"stopped"}]},"started":"number","tokens":"number","cost?":"number"}}}"#;
+
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     for route in &mut answers.routes {
         let Some(answer) = route.answers.get_mut(&200) else {
@@ -80,24 +83,28 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             }
             "GET kuvo/sessions/list"
             | "GET kuvo/sessions/list/events"
-            | "GET kuvo/setup/sessions/list/events" => add(
-                answer,
-                &["projects", "*"],
-                "folders",
-                r#"{"list":"string"}"#,
-            )?,
-            "GET kuvo/setup/sessions/events" => add(
-                answer,
-                &["projects", "*", "facts"],
-                "folders",
-                r#"{"list":"string"}"#,
-            )?,
-            "GET kuvo/work"
-            | "GET kuvo/work/background/:session"
-            | "GET kuvo/work/background/:session/events" => {
+            | "GET kuvo/setup/sessions/list/events" => {
+                add(answer, &["projects", "*"], "folders", r#"{"list":"string"}"#)?;
+                // A subagent's: at work by the box's one rule (#5606), said on every subagent row.
+                add(answer, &["sessions", "*"], "atWork", r#""bool""#)?;
+            }
+            "GET kuvo/setup/sessions/events" => {
+                add(answer, &["projects", "*", "facts"], "folders", r#"{"list":"string"}"#)?;
+                add(answer, &["sessions", "*", "facts"], "atWork", r#""bool""#)?;
+            }
+            "GET kuvo/work" => {
                 for rows in ["sessions", "lastSeenSessions"] {
                     add(answer, &["activity", rows, "*"], "folder", r#""string""#)?;
                 }
+            }
+            "GET kuvo/work/background/:session" | "GET kuvo/work/background/:session/events" => {
+                for rows in ["sessions", "lastSeenSessions"] {
+                    add(answer, &["activity", rows, "*"], "folder", r#""string""#)?;
+                }
+                // Anything at work for it besides its own turn (#5606), and its bot's sessions
+                // that ended, as `kuvo/work?bot=` lists them (#5196: Activity's one feed).
+                add(answer, &[], "atWork", r#""bool""#)?;
+                add(answer, &[], "finished", FINISHED)?;
             }
             "GET kuvo/sessions/:id/queue" | "GET kuvo/peer-session/:computer/:session/queue" => {
                 add(answer, &[], "deliveryLine", r#""string""#)?

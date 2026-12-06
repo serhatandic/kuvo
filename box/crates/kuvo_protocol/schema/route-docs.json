@@ -1281,7 +1281,7 @@
     },
     "GET kuvo/sessions/list": {
       "area": "sessions",
-      "description": "This box's sessions as every client's lists go by them: facts, projects, Needs you."
+      "description": "This box's sessions as every client's lists go by them: facts, projects, Needs you. Each subagent's row says `atWork`: whether it's at work by the box's one rule, the Subagents tab's (a background helper, or its own turn while what started it works; never a command it left running)."
     },
     "GET kuvo/sessions/list/events": {
       "area": "sessions",
@@ -1827,7 +1827,7 @@
     },
     "GET kuvo/work/background/:session": {
       "area": "work",
-      "description": "Each command, subagent and session at work for one conversation, for its composer's bars. Subagent and Activity rows carry optional provider, the resolved mark key."
+      "description": "Activity's one feed for a conversation: each command it left running, each session at work under it (a bot's too), its bot's ended sessions (`finished`, as `kuvo/work?bot=` lists them), and `atWork`: anything at work for it besides its own turn (a command listed here, or a subagent the Subagents tab lists at work that isn't waiting on you). Subagent and Activity rows carry optional provider, the resolved mark key."
     },
     "GET kuvo/work/background/:session/events": {
       "area": "work"

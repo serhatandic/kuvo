@@ -7,7 +7,7 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::bots::WorkState;
+use crate::bots::{WorkSession, WorkState};
 use crate::error::{Error, Refusal, Result};
 use crate::follow::{Followed, follow_lines};
 use crate::paths;
@@ -89,14 +89,25 @@ fn asked_in<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<
     Ok(asking.and_then(|asking| asking.get("messageID")?.as_str().filter(|id| !id.is_empty()).map(str::to_owned)))
 }
 
-/// What runs for one conversation besides its turn, the oldest first.
+/// What runs for one conversation besides its turn, the oldest first: Activity's one feed
+/// (#5196), drawn as its box sends it.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 pub struct Background {
+    /// What's at work under it (its bot's sessions too, when it's a bot's conversation).
     pub activity: Option<Activity>,
     #[serde(default)]
     pub commands: Vec<Command>,
     #[serde(default)]
     pub subagents: Vec<Subagent>,
+    /// Whether anything is at work for it besides its own turn, by its box's one rule (#5606): a
+    /// command it left running, or a subagent at work that isn't waiting on you. Never a bot's
+    /// other sessions. None from a box before it said.
+    #[serde(default, rename = "atWork")]
+    pub at_work: Option<bool>,
+    /// Its bot's sessions that ended (finished, failed or stopped), the latest first; none from a
+    /// box before Activity's one feed.
+    #[serde(default)]
+    pub finished: Option<Vec<WorkSession>>,
 }
 
 /// What a read of a command's output found, as Output shows it (KuvoClient's `ShellRead`).

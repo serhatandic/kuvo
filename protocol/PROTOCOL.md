@@ -696,6 +696,19 @@ project's `asking`, a bot's `now.asking` and `kuvo/waiting` all come from it. Ea
 own. A client adds them up across computers, but never adds the three areas together. A session
 that waits on you is never counted as at work.
 
+### What's at work
+
+One rule, the box's (#5601, #5606): a subagent is at work while its agent keeps it going in the
+background, or while its own turn runs and what started it is at work. A command it only left
+running never makes it so (`running` still says it: the command is in its Processes). The session
+list says it on each subagent's row (`atWork`), the Subagents tab lists by it (`active`), and a
+conversation's Activity feed (`kuvo/work/background/<session>`) says `atWork` for what's at work
+besides its own turn: a command it left running, or a subagent at work that isn't waiting on you.
+A bot's other sessions never count there: they're rows of their own. That feed is Activity's one
+feed: a bot's conversation also gets its bot's sessions at work and those that ended
+(`finished`). A client draws these as sent; only for a box that doesn't send them does it keep
+its older reading.
+
 - A bot's `state` is the first of these that holds: `needsYou`; `blocked` (stopped on an error or
   a limit and not seen since); `thinking`; `working`; `done` (a turn ended that you haven't seen);
   `asleep`; `idle`. Vectors: `vectors/bot-states.json`.

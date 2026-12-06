@@ -99,6 +99,21 @@ export const draw = {
   }),
   computer: row => ({ name: row.name, title: row.title, working: row.workingTitle, actions: row.actions.map(action => action.label) }),
   bot: bot => ({ name: bot.name, state: bot.now?.state }),
+  /**
+   * A conversation's Activity, from its one feed as the box sends it (#5196): the dot on its button
+   * (`atWork`, the box's one rule: never a bot's other sessions, #5606), each session at work under
+   * it with its state, what it left running, and its bot's sessions that ended.
+   */
+  activity: feed => ({
+    dot: feed.atWork,
+    sessions: (feed.activity?.sessions ?? []).map(row => ({ session: row.session, state: row.state, subagent: row.subagent })),
+    processes: feed.commands.map(command => command.command),
+    finished: feed.finished.map(row => ({ session: row.session, state: row.state })),
+  }),
+  /** The Subagents tab: those at work and those done, in the box's order. */
+  subagentsTab: tab => ({ active: tab.active.map(row => row.session), done: tab.done.map(row => row.session) }),
+  /** A subagent's line in the sidebar: its spinner is the box's `atWork`. */
+  subagentLine: facts => ({ title: facts.title, atWork: facts.atWork }),
   /** The bell's number and its dot, as the box counts them. Its rows: #5619. */
   bell: bell => ({ count: bell.bellCount, unseen: bell.unseenCount }),
 };
@@ -122,6 +137,8 @@ export function thinClient(record, { timeout = 30000 } = {}) {
     /** The conversation as the box opens it: where it is, whether it runs, its newest page. */
     open: (session, limit = 40) => get(`kuvo/sessions/${segment(session)}/open?limit=${limit}`),
     queue: session => get(`kuvo/sessions/${segment(session)}/queue?items=1`),
+    /** What waits at this box to reach the conversation, each with the box's line for it. */
+    outbox: session => get(`kuvo/sessions/${segment(session)}/delivery`),
     steer: (session, item) => call("POST", `kuvo/sessions/${segment(session)}/queue/${segment(item)}/steer`, {}),
     sendNow: (session, item) => call("POST", `kuvo/sessions/${segment(session)}/queue/${segment(item)}/now`, {}),
     resume: session => call("POST", `kuvo/sessions/${segment(session)}/queue/resume`, {}),
@@ -136,6 +153,10 @@ export function thinClient(record, { timeout = 30000 } = {}) {
     // The sidebar's lists (the rest come on the line: sessions, waiting counts, Runs On, the bell).
     waitingCounts: () => get("kuvo/setup/waiting/counts"),
     atWork: () => get("kuvo/box/at-work"),
+
+    // A conversation's Activity: its one feed, and its Subagents tab.
+    activity: session => get(`kuvo/work/background/${segment(session)}`),
+    subagents: session => get(`kuvo/work/subagents/${segment(session)}`),
 
     // Settings.
     settings: () => get("kuvo/settings"),

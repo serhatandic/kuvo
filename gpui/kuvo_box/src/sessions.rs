@@ -81,8 +81,13 @@ pub struct Facts {
     pub pinned: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    /// At work: its own turn, or what it left running (Background work).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<bool>,
+    /// A subagent's: whether it's at work by its box's one rule, the Activity card's and the
+    /// Subagents tab's (#5606): never only for a command it left running.
+    #[serde(default, rename = "atWork", skip_serializing_if = "Option::is_none")]
+    pub at_work: Option<bool>,
     /// Since when it's waited on you (ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<f64>,
@@ -245,7 +250,13 @@ impl Messages {
 impl Facts {
     /// Whether it's at work or waiting on you.
     pub fn is_ongoing(&self) -> bool {
-        self.is_running() || self.asked.is_some()
+        self.is_at_work() || self.asked.is_some()
+    }
+    /// Whether its row shows it at work: a subagent's by its box's one rule (`atWork`), any other
+    /// row's while it runs. (COMPAT (2026-12-06): a subagent from a box before `atWork` goes by
+    /// `running`. Goes once every box says `atWork`.)
+    pub fn is_at_work(&self) -> bool {
+        self.at_work.unwrap_or_else(|| self.is_running())
     }
     pub fn is_pinned(&self) -> bool {
         self.pinned == Some(true)
@@ -259,7 +270,7 @@ impl Facts {
     /// Since when a row says it's been still: none while it's at work (its spinner says that),
     /// and when it last changed once it stops, its turn's end being its last change.
     pub fn still_since(&self) -> Option<f64> {
-        (!self.is_running()).then_some(self.updated)
+        (!self.is_at_work()).then_some(self.updated)
     }
 }
 

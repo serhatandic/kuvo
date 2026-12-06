@@ -1504,6 +1504,7 @@ impl StandIn {
     pub fn set_bot_work(&self, bot: &str, sessions: Vec<Value>) {
         let mut state = self.state();
         state.bots.set_work(bot, sessions);
+        state.background_changed();
     }
 
     /// `bot`'s computer no longer lists it (deleted there, or that computer was removed).
@@ -1827,7 +1828,18 @@ impl StandIn {
             state.work_bars.printed.insert((*id).to_owned(), (*text).to_owned());
         }
         state.work_bars.background.insert(session.to_owned(), background);
-        state.work_bars.changed();
+        state.background_changed();
+    }
+
+    /// It answers as a box from before Activity's one feed (#5196, #5606): a conversation's
+    /// `kuvo/work/background/<session>` says no `atWork` and no `finished`, and a bot's sessions are
+    /// only on `kuvo/work?bot=`.
+    /// COMPAT (2026-12-06): plays the box the app's fallbacks are for. Goes with them, once every box
+    /// sends `atWork` and `finished`.
+    pub fn before_one_activity_feed(&self) {
+        let mut state = self.state();
+        state.work_bars.before_one_feed = true;
+        state.background_changed();
     }
 
     /// What `session`'s `GET api/session/<id>` says of its context from now on (PROTOCOL.md,
@@ -2532,12 +2544,28 @@ impl State {
 
     /// Each bot's own conversation is one of the box's sessions (kind `bot`, which the lists show
     /// nowhere), and goes with its bot.
+    /// What runs for `session` besides its turn, as `kuvo/work/background/<session>` says it: a
+    /// bot's own conversation with its bot's work.
+    fn background_of(&self, session: &str) -> Value {
+        let now = self.made.unwrap_or_else(now_ms);
+        self.work_bars.of(session, self.bots.conversation_work(session, now))
+    }
+
+    /// Those following what runs for each conversation (and the counts) hear it as it is now.
+    fn background_changed(&mut self) {
+        let now = self.made.unwrap_or_else(now_ms);
+        let bots = &self.bots;
+        self.work_bars.changed(&|session| bots.conversation_work(session, now));
+    }
+
     fn sync_bots(&mut self) {
         // Those following the bots hear them as they are now.
         if let Some((200, list)) = self.bots.answer("GET", "kuvo/bots", &|_| None, &Value::Null, &[], 0.) {
             let line = list.to_string();
             self.bots_followers.retain(|_, sender| sender.send(line.clone()).is_ok());
         }
+        // (And a bot's conversation, what its work is now.)
+        self.background_changed();
         let now = self.made.unwrap_or_else(now_ms);
         let theirs: Vec<(String, String, String, String)> = self.bots.bots.iter().filter_map(|bot| Some((bot["session"].as_str()?.to_owned(), bot["name"].as_str()?.to_owned(), bot["folder"].as_str()?.to_owned(), bot["id"].as_str()?.to_owned()))).collect();
         let before = self.sessions.len();
@@ -3418,11 +3446,17 @@ impl StandIn {
             return answer(status, value);
         }
         let folder = request.headers.iter().find(|(name, _)| name == "x-opencode-directory").map(|(_, value)| decoded(value));
+        if let ("GET", ["kuvo", "work", "background", session]) = (method, segments.as_slice()) {
+            return answer(200, state.background_of(session));
+        }
         let bars = {
             let state = &mut *state;
             state.work_bars.answer(method, route, &body, folder.as_deref(), &mut state.settings.approval)
         };
         if let Some((status, value)) = bars {
+            if method != "GET" {
+                state.background_changed();
+            }
             return answer(status, value);
         }
         match (method, segments.as_slice()) {
@@ -4776,7 +4810,7 @@ impl StandIn {
                 state.seen.push(Seen { method: request.method.clone(), path: request.path.clone(), body: None });
                 let id = state.next;
                 state.next += 1;
-                let _ = sender.send(state.work_bars.of(&session).to_string());
+                let _ = sender.send(state.background_of(&session).to_string());
                 state.work_bars.session_followers.insert(id, (session, sender));
                 id
             };

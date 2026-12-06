@@ -42,7 +42,15 @@ pub struct WorkBars {
     pub work_followers: HashMap<u64, Sender<String>>,
     /// When each bot's work last changed.
     pub work_changed: BTreeMap<String, f64>,
+    /// It answers as a box from before Activity's one feed (#5196, #5606): no `atWork`, no
+    /// `finished`, and a bot's sessions only on `kuvo/work?bot=`. COMPAT (2026-12-06): plays the
+    /// box the app's fallbacks are for. Goes with them, once every box sends `atWork` and `finished`.
+    pub before_one_feed: bool,
 }
+
+/// What a bot's own conversation's feed carries of its work: its sessions at work, and those that
+/// ended (`stand_in::bots::Bots::conversation_work`).
+pub type BotWork = Option<(Vec<Value>, Vec<Value>)>;
 
 impl WorkBars {
     /// `session`'s mode as the box shows it, with this computer's (`here`, as `kuvo/approval` says).
@@ -83,18 +91,42 @@ impl WorkBars {
         json!({ "sessions": sessions })
     }
 
-    /// What runs for `session`, each one.
-    pub fn of(&self, session: &str) -> Value {
+    /// What runs for `session`, each one, as Activity's one feed says it: a bot's conversation
+    /// (`bot`) with its bot's sessions at work and those that ended, and whether anything is at work
+    /// for it besides its turn (`atWork`), by the box's rule: a command it left running, or a
+    /// subagent at work that isn't waiting on you. (What a test gave is said as it gave it.)
+    pub fn of(&self, session: &str, bot: BotWork) -> Value {
         let mut work = self.background.get(session).cloned().unwrap_or_else(|| json!({ "commands": [], "subagents": [] }));
         for rows in ["commands", "subagents"] {
             if !work[rows].is_array() {
                 work[rows] = json!([]);
             }
         }
-        if let Some(rows) = work["subagents"].as_array().filter(|rows| !rows.is_empty()) {
-            // (Its subagents after the sessions it was given, as a box lists them together.)
-            let mut sessions = work["activity"]["sessions"].as_array().cloned().unwrap_or_default();
-            sessions.extend(rows.iter().map(|row| {
+        if self.before_one_feed {
+            return self.with_subagent_rows(work, Vec::new());
+        }
+        if work.get("atWork").is_none() {
+            let busy = !work["commands"].as_array().is_some_and(Vec::is_empty)
+                || work["subagents"].as_array().is_some_and(|rows| rows.iter().any(|row| row["asking"] != json!(true)));
+            work["atWork"] = json!(busy);
+        }
+        let (bot_rows, finished) = bot.unwrap_or_default();
+        if work.get("finished").is_none() {
+            work["finished"] = json!(finished);
+        }
+        self.with_subagent_rows(work, bot_rows)
+    }
+
+    /// `work` with its activity: the bot's sessions at work (`bot_rows`), those it was given, then its
+    /// subagents, as a box lists them together.
+    fn with_subagent_rows(&self, mut work: Value, bot_rows: Vec<Value>) -> Value {
+        let subagents = work["subagents"].as_array().cloned().unwrap_or_default();
+        if !bot_rows.is_empty() || !subagents.is_empty() {
+            // (One list: a bot's session it was given already is listed once.)
+            let given = work["activity"]["sessions"].as_array().cloned().unwrap_or_default();
+            let mut sessions: Vec<Value> = bot_rows.into_iter().filter(|row| !given.iter().any(|each| each["session"] == row["session"])).collect();
+            sessions.extend(given);
+            sessions.extend(subagents.iter().map(|row| {
                 let mut activity = json!({
                     "session": row["session"], "title": row["title"].as_str().unwrap_or("Subagent"),
                     "state": if row["asking"] == true { "asking" } else { "working" }, "subagent": true,
@@ -108,11 +140,12 @@ impl WorkBars {
         work
     }
 
-    /// The counts' followers, and each conversation's, hear them as they are now.
-    pub fn changed(&mut self) {
+    /// The counts' followers, and each conversation's, hear them as they are now (`bot`: what a
+    /// bot's own conversation carries of its work).
+    pub fn changed(&mut self, bot: &dyn Fn(&str) -> BotWork) {
         let line = self.counts().to_string();
         self.followers.retain(|_, sender| sender.send(line.clone()).is_ok());
-        let lines: Vec<(u64, String)> = self.session_followers.iter().map(|(id, (session, _))| (*id, self.of(session).to_string())).collect();
+        let lines: Vec<(u64, String)> = self.session_followers.iter().map(|(id, (session, _))| (*id, self.of(session, bot(session)).to_string())).collect();
         for (id, line) in lines {
             if self.session_followers.get(&id).is_some_and(|(_, sender)| sender.send(line).is_err()) {
                 self.session_followers.remove(&id);
@@ -146,7 +179,6 @@ impl WorkBars {
                 (200, self.shown(session, here))
             }
             ("GET", ["kuvo", "work", "background"]) => (200, self.counts()),
-            ("GET", ["kuvo", "work", "background", session]) => (200, self.of(session)),
             ("POST", ["kuvo", "shell", id, "stop"]) => {
                 let id = (*id).to_owned();
                 let mut found = false;
@@ -162,7 +194,7 @@ impl WorkBars {
                 }
                 self.printed.remove(&id);
                 self.stopped.push(id);
-                self.changed();
+                // (Its followers hear it from the stand-in, which knows the bots: `background_changed`.)
                 (200, json!({ "stopped": "signal" }))
             }
             ("GET", ["api", "shell", id, "output"]) | ("GET", ["kuvo", "agents", "api", "shell", id, "output"]) => {
