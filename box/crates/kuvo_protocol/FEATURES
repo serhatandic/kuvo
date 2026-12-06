@@ -221,6 +221,7 @@ queue.once
 queue.steer
 queue.stop.arriving
 queue.waits
+remove-kuvo
 rental.export
 rental.export.file
 rental.guest

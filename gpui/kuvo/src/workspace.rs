@@ -4367,7 +4367,20 @@ impl Workspace {
     /// A place in Computers: Plans (`plans`, `plans:<subscription>`) or a computer's page.
     pub fn show_in_computers(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = self.area_view(Area::Computers).cloned() {
-            view.update(cx, |view, cx| view.select(Some(key.to_owned()), cx));
+            // (Remove Kuvo or a sandbox's Cancel, asked from a computer's Advanced tab: its page,
+            // what was asked open on it.)
+            let asked = key.strip_prefix("remove:").map(|computer| (computer, false)).or_else(|| key.strip_prefix("cancel-sandbox:").map(|computer| (computer, true)));
+            match asked {
+                Some((computer, cancel)) => view.update(cx, |view, cx| {
+                    let page = view.computers_page().cloned();
+                    let place = page.as_ref().map(|page| page.read(cx).place_of(computer)).unwrap_or_else(|| format!("computer:{computer}"));
+                    view.select(Some(place), cx);
+                    if let Some(page) = page {
+                        page.update(cx, |page, cx| if cancel { page.cancel_sandbox(computer, cx) } else { page.open_removal(computer, cx) });
+                    }
+                }),
+                None => view.update(cx, |view, cx| view.select(Some(key.to_owned()), cx)),
+            }
         }
         self.show_area(Area::Computers, window, cx);
     }

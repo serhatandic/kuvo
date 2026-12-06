@@ -84,6 +84,10 @@ struct Inner {
 #[derive(Default)]
 struct State {
     at: u64,
+    /// What it says of removing Kuvo from its computer (`kuvo/removal`, #5111), and whether a
+    /// removal was asked: none, it doesn't describe one.
+    removal: Option<Value>,
+    removal_asked: Option<Value>,
     /// It stands in for a box on another computer.
     elsewhere: bool,
     /// It answers as a box newer than today's (`StandIn::newer_than_today`).
@@ -558,6 +562,11 @@ impl StandIn {
     /// The activity card's sections chosen, by id (the rest as a box shows them at first).
     pub fn set_activity_card(&self, chosen: &[(&str, bool)]) {
         self.state().settings.activity_card = chosen.iter().map(|(id, on)| ((*id).to_owned(), *on)).collect();
+    }
+
+    /// It's a rented sandbox's box: its Advanced tab offers Cancel Sandbox, as the box does.
+    pub fn rented_sandbox(&self) {
+        self.state().settings.rented = true;
     }
 
     /// Keeps the activity card's sections as an older box does, on its Conversations page.
@@ -1113,6 +1122,22 @@ impl StandIn {
     }
 
     /// Its list of computers has this computer alone.
+    /// Its computer, and devbox's, describe removing Kuvo from them (`kuvo/removal`, #5111): the
+    /// sample `sheet` for this one (`areas::removal_sheet`), devbox's its own.
+    pub fn removes_kuvo(&self, here: Value, devbox: Value) {
+        let mut state = self.state();
+        state.removal = Some(here);
+        state.areas.removes_kuvo = true;
+        if let Some(peer) = state.peers.get("key_devbox") {
+            peer.state().removal = Some(devbox);
+        }
+    }
+
+    /// The removal asked of its computer, as the app sent it (none: none was).
+    pub fn removal_asked(&self) -> Option<Value> {
+        self.state().removal_asked.clone()
+    }
+
     pub fn computers_alone(&self) {
         self.state().areas.computers_alone = true;
     }
@@ -3063,6 +3088,27 @@ impl StandIn {
         let mut state = self.state();
         state.seen.push(Seen { method: method.into(), path: path.into(), body: request.body.clone() });
         let segments: Vec<&str> = route.split('/').collect();
+        if route == "kuvo/removal" && let Some(sheet) = state.removal.clone() {
+            return match method {
+                "POST" => {
+                    let body = request.body.clone().unwrap_or(Value::Null);
+                    let dirty = sheet["uncommitted"].as_array().map_or(0, Vec::len);
+                    if body["choice"] == "all" && dirty > 0 && body["discard"] != json!(dirty) {
+                        return answer(409, json!({ "message": format!("{} first: uncommitted changes would be lost.", sheet["discard"].as_str().unwrap_or_default()) }));
+                    }
+                    state.removal_asked = Some(body);
+                    let name = sheet["computer"].as_str().unwrap_or_default();
+                    answer(202, json!({ "state": "removing", "title": format!("Removing Kuvo from {name}…"), "line": format!("{name} leaves your setup first. Then Kuvo stops on {name} and its files go as you chose.") }))
+                }
+                _ => {
+                    let mut sheet = sheet;
+                    if state.removal_asked.is_some() {
+                        sheet["state"] = json!("removing");
+                    }
+                    answer(200, sheet)
+                }
+            };
+        }
         if route.starts_with("api/pty") {
             let directory = request.headers.iter().find(|(name, _)| name == "x-opencode-directory").map(|(_, value)| decoded(value));
             if let Some((status, value)) = state.terminals.answer(method, route, request.body.as_ref(), directory) {

@@ -1,6 +1,6 @@
 //! Advanced: this computer's logs (opened on the computer itself), its
-//! diagnostics to copy (versions and what runs, never your names, files or sessions), and Reset
-//! to Defaults for what these pages keep for it alone.
+//! diagnostics to copy (versions and what runs, never your names, files or sessions), Reset
+//! to Defaults for what these pages keep for it alone, and Remove Kuvo from it (`removal.rs`).
 
 use super::pages::computer_title;
 use super::*;
@@ -79,10 +79,42 @@ pub async fn read(ctx: &Context) -> Value {
             "body": "New sessions’ agent, thinking and mode, when conversations are summarized, Clean Up’s age and whether coding agents update themselves go back to how they start. Your sessions, sign-ins, keys, projects, worktrees and what’s the same on all your computers stay.",
             "button": "Reset"}}]})]);
     reset["title"] = json!("Reset");
-    page("advanced", "Advanced", vec![files, diagnosis, reset])
+    // (A client opens Remove Kuvo's sheet for it, which this box describes: `kuvo/removal`;
+    // named as the sheet names it.)
+    let info = ctx.ask(Method::GET, "kuvo/info", None).await.unwrap_or_default();
+    let name = info["name"].as_str().filter(|name| !name.is_empty()).unwrap_or(where_.as_str()).to_owned();
+    let remove = leaving_group(&name, kuvo_setup::leaving::rented(&ctx.settings.home));
+    page("advanced", "Advanced", vec![files, diagnosis, reset, remove])
+}
+
+/// How Kuvo leaves this computer, last on the tab: Remove Kuvo (a sheet the client opens, which
+/// this box describes: `kuvo/removal`, named as the sheet names it), or on a rented sandbox,
+/// which is never removed, Cancel Sandbox… (its cancel and export, on its page in Computers).
+fn leaving_group(name: &str, rented: bool) -> Value {
+    if rented {
+        let mut cancel = group("cancel-sandbox", vec![json!({"id": "cancel-sandbox", "title": "Cancel Sandbox…",
+            "line": "It keeps working until the end of what you paid for, then it and everything on it are deleted. You can export its data first.",
+            "kind": "actions",
+            "actions": [{"id": "cancel-sandbox", "title": "Cancel Sandbox…", "style": "destructive", "sheet": "cancel-sandbox"}]})]);
+        cancel["title"] = json!("Sandbox");
+        return cancel;
+    }
+    let mut remove = group("remove-kuvo", vec![json!({"id": "remove-kuvo", "title": format!("Take Kuvo off {name}"),
+        "line": "Keep its data for a reinstall, or erase it all. Your project folders and your own coding agents are never touched.",
+        "kind": "actions",
+        "actions": [{"id": "remove-kuvo", "title": format!("Remove Kuvo from {name}…"), "style": "destructive", "sheet": "remove-kuvo"}]})]);
+    remove["title"] = json!("Remove Kuvo");
+    remove
 }
 
 pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusal> {
+    // (An app that doesn't open these sheets asks for them here.)
+    if at["id"] == "remove-kuvo" {
+        return Err(refused(StatusCode::CONFLICT, "Update Kuvo Code to remove Kuvo from a computer."));
+    }
+    if at["id"] == "cancel-sandbox" {
+        return Err(refused(StatusCode::CONFLICT, kuvo_setup::leaving::RENTED));
+    }
     if at["id"] != "reset" || action["id"] != "reset" {
         return Err(no_action());
     }
@@ -104,4 +136,20 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusa
         ctx.ask(Method::PATCH, "kuvo/work/settings", Some(json!({"keepsAwake": true}))).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod leaving_tests {
+    use super::*;
+
+    /// A rented sandbox's tab offers Cancel Sandbox…, in exactly those words, and never Remove
+    /// Kuvo; any other computer's offers Remove Kuvo.
+    #[test]
+    fn a_rented_sandbox_offers_cancel_sandbox_never_remove_kuvo() {
+        let rented = leaving_group("Sandbox", true).to_string();
+        assert!(rented.contains("\"sheet\":\"cancel-sandbox\"") && rented.contains("\"title\":\"Cancel Sandbox…\""), "{rented}");
+        assert!(!rented.contains("remove-kuvo") && !rented.contains("Cancel Sandbox\"") && !rented.contains("Cancel Sandbox?"), "{rented}");
+        let own = leaving_group("devbox", false).to_string();
+        assert!(own.contains("\"sheet\":\"remove-kuvo\"") && !own.contains("cancel-sandbox"), "{own}");
+    }
 }

@@ -66,6 +66,14 @@ pub(crate) fn pre_wipe_backup_enabled(home: &Path) -> Result<bool> {
     Ok(read_configuration(home)?.is_some_and(|(_, config, _)| config.enabled))
 }
 
+/// Where backups are turned on, whether they go to a disk (the only place the backup made before
+/// an erase is made); none where they're off.
+pub(crate) fn pre_wipe_backup_on_disk(home: &Path) -> Result<Option<bool>> {
+    Ok(read_configuration(home)?
+        .filter(|(_, config, _)| config.enabled)
+        .map(|(_, config, _)| matches!(config.dest, Destination::Disk { .. })))
+}
+
 pub(crate) fn uses_automatic_relay_backup(home: &Path) -> Result<bool> {
     Ok(read_configuration(home)?.is_some_and(|(_, config, _)| {
         config.enabled && matches!(config.dest, Destination::Computer { ssh: None, .. })

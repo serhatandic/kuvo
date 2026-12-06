@@ -157,6 +157,10 @@ pub enum Act {
     Open(String),
     /// Text a box gave to put on the clipboard (`copies`).
     Copy(String),
+    /// Remove Kuvo from the computer shown: its sheet, on its page in Computers.
+    RemoveKuvo,
+    /// Cancel the rented sandbox shown: its Cancel Sandbox, on its page in Computers.
+    CancelSandbox,
     /// Opens the page of a flow the box leads (a sign-in) as the box named it, unmarked.
     OpenSignIn(String),
     /// Opens another section of the computer shown.
