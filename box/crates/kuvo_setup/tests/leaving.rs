@@ -1,0 +1,312 @@
+// Remove Kuvo from a computer (#5111): what each choice removes and what stays, in a scratch
+// account of its own. Real: the removal, git, the files. Stand-ins: `security`, `secret-tool`,
+// `codex` and `defaults` in the scratch's tools folder, which note how they were asked (`codex`
+// never is: Kuvo never signs an agent out); the real
+// Keychain, keyring, crontab and LaunchAgents are never reached (`Places::scratch` refuses the
+// account's real home). The startup entries' removal is the keeper's, each system's own; here it's
+// a stand-in that notes it was asked, so the order (nothing runs, then startup, then files) shows.
+
+#![cfg(unix)]
+
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use kuvo_os::platform::{Account, Platform};
+use kuvo_setup::leaving::{self, Choice, Places};
+
+struct Scratch {
+    _root: tempfile::TempDir,
+    account: PathBuf,
+}
+
+impl Scratch {
+    /// An account with Kuvo in it: sessions and settings, sign-ins Kuvo holds in its folder, two
+    /// accounts Kuvo added (Claude Code's and Codex's), and the stand-in tools.
+    fn new() -> Scratch {
+        let root = tempfile::tempdir().unwrap();
+        let account = root.path().canonicalize().unwrap().join("sam");
+        let home = account.join(".kuvo-code");
+        for (file, text) in [
+            ("run/serve.needed", ""),
+            ("bots/bot_a/bot.json", "{}"),
+            ("box/settings.json", "{}"),
+            ("data/opencode/auth.json", "{\"anthropic\":{}}"),
+            ("agents/claude/accounts/a1b2c3d4/.credentials.json", "{}"),
+            ("agents/claude/tokens/a1b2c3d4.json", "{}"),
+            ("agents/codex/accounts/c3d4e5f6/auth.json", "{}"),
+            ("agents/antigravity/profile/oauth_creds.json", "{}"),
+            ("keys/KUVO_KEY_GITHUB", "secret"),
+            ("integrations/linear.json", "{}"),
+            ("box/vault/key.json", "{}"),
+        ] {
+            write(&home.join(file), text);
+        }
+        let tools = account.join("tools");
+        fs::create_dir_all(&tools).unwrap();
+        for tool in ["security", "secret-tool", "codex", "defaults"] {
+            // (Each notes how it was asked; `security` finds nothing more to delete.)
+            let exit = if tool == "security" { 44 } else { 0 };
+            let script = format!(
+                "#!/bin/sh\necho \"{tool} $* CODEX_HOME=${{CODEX_HOME:-}}\" >> \"{}\"\nexit {exit}\n",
+                account.join("tools.log").display()
+            );
+            let path = tools.join(tool);
+            fs::write(&path, script).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // (Not Kuvo's: the agents' own sign-ins and a project.)
+        write(&account.join(".claude/.credentials.json"), "{}");
+        write(&account.join(".codex/auth.json"), "{}");
+        Scratch { _root: root, account }
+    }
+
+    fn home(&self) -> PathBuf {
+        self.account.join(".kuvo-code")
+    }
+
+    fn places(&self, platform: Platform) -> Places {
+        Places::scratch(&self.account, platform).unwrap()
+    }
+
+    fn asked(&self) -> String {
+        fs::read_to_string(self.account.join("tools.log")).unwrap_or_default()
+    }
+}
+
+fn write(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn git(folder: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The Keychain or keyring item Codex keeps a sign-in in, for its folder (as Codex names it).
+fn codex_item(folder: &Path) -> String {
+    use sha2::Digest;
+    let real = folder.canonicalize().unwrap_or_else(|_| folder.to_owned());
+    format!("cli|{}", &hex::encode(sha2::Sha256::digest(real.as_os_str().as_encoded_bytes()))[..16])
+}
+
+fn startup_noted(noted: &std::cell::Cell<bool>) -> impl FnMut() -> std::io::Result<()> + '_ {
+    move || {
+        noted.set(true);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_test_removal_refuses_the_real_home_folder() {
+    let real = Account::current().unwrap().home;
+    let refused = Places::scratch(&real, Platform::current()).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+    // (Nor any folder the real home is in.)
+    assert!(Places::scratch(Path::new("/"), Platform::current()).is_err());
+}
+
+#[test]
+fn keep_data_signs_out_and_keeps_the_folder_for_a_reinstall() {
+    let scratch = Scratch::new();
+    let home = scratch.home();
+    let startup = std::cell::Cell::new(false);
+    let report = leaving::finish(&scratch.places(Platform::Mac), Choice::Keep, None, &mut startup_noted(&startup)).unwrap();
+
+    assert!(startup.get(), "its startup entries are removed");
+    assert!(home.join("run/off").is_file(), "nothing starts it again");
+    // What stays: sessions, bots, settings, the vault; the folder itself.
+    for kept in ["bots/bot_a/bot.json", "box/settings.json", "box/vault/key.json"] {
+        assert!(home.join(kept).is_file(), "{kept} stays");
+    }
+    // The sign-ins Kuvo holds in its folder go.
+    for gone in [
+        "data/opencode/auth.json",
+        "agents/claude/accounts/a1b2c3d4/.credentials.json",
+        "agents/claude/tokens",
+        "agents/codex/accounts/c3d4e5f6/auth.json",
+        "agents/antigravity/profile",
+        "keys",
+        "integrations",
+    ] {
+        assert!(!home.join(gone).exists(), "{gone} is signed out");
+    }
+    // Outside it: the Keychain's item for the Claude Code account Kuvo added (named after its
+    // folder in Kuvo's), never the one Claude Code shares with the terminal; no agent's sign-out
+    // is run. The vault's key and Kuvo Helper's keys stay with the vault.
+    let asked = scratch.asked();
+    let managed = home.join("agents/claude/accounts/a1b2c3d4");
+    let digest = {
+        use sha2::Digest;
+        hex::encode(sha2::Sha256::digest(managed.as_os_str().as_encoded_bytes()))
+    };
+    assert!(asked.contains(&format!("security delete-generic-password -s Claude Code-credentials-{}", &digest[..8])), "{asked}");
+    assert!(!asked.contains("-s Claude Code-credentials CODEX_HOME"), "the terminal's own sign-in stays: {asked}");
+    // Codex's item for the account Kuvo added, as Codex names it; never your own Codex's.
+    assert!(asked.contains(&format!("security delete-generic-password -s Codex Auth -a {}", codex_item(&home.join("agents/codex/accounts/c3d4e5f6")))), "{asked}");
+    assert!(!asked.contains(&codex_item(&scratch.account.join(".codex"))), "{asked}");
+    assert!(!asked.lines().any(|line| line.starts_with("codex ")), "Kuvo never signs an agent out: {asked}");
+    assert!(!asked.contains("kuvo-vault-"), "{asked}");
+    assert!(asked.contains("-s run.kuvo.code.box.integrations"), "integration keys are sign-ins too: {asked}");
+    assert!(!asked.contains("run.kuvo.code.box.vault") && !asked.contains("phone-link"), "{asked}");
+    // The agents' own sign-ins are never touched.
+    assert!(scratch.account.join(".claude/.credentials.json").is_file());
+    assert!(scratch.account.join(".codex/auth.json").is_file());
+    // What it did is noted in the folder it kept.
+    let noted: serde_json::Value = serde_json::from_slice(&fs::read(home.join(leaving::KEPT)).unwrap()).unwrap();
+    assert_eq!(noted["choice"], "keep");
+    assert_eq!(report.signed_out, vec!["Claude Code account a1b2c3d4".to_owned(), "Codex account c3d4e5f6".to_owned(), "Integration keys".to_owned()]);
+}
+
+#[test]
+fn all_data_erases_the_folder_and_what_kuvo_keeps_beside_it_on_a_mac() {
+    let scratch = Scratch::new();
+    let account = &scratch.account;
+    let home = scratch.home();
+    // The app's folders in ~/Library, and what Kuvo keeps beside its folder.
+    let library = [
+        "Library/Caches/run.kuvo.code/cache.db",
+        "Library/Logs/Kuvo Code/app.log",
+        "Library/WebKit/run.kuvo.code/data",
+        "Library/HTTPStorages/run.kuvo.code/store",
+        "Library/Preferences/run.kuvo.code.plist",
+        "Library/Application Support/run.kuvo.code/old.json",
+    ];
+    let beside = [".kuvo-ssh/agent.sock", ".kuvo-ssh-ctl/c1", ".kuvo-code-adding", ".kuvo-code-adding.lock", ".kuvo-code-wipe.lock", ".kuvo-code-removal-receipts/last-setup-wipe"];
+    for file in library.iter().chain(&beside) {
+        write(&account.join(file), "x");
+    }
+    // Not Kuvo's: another app's cache, a project and its worktree in Kuvo's folder.
+    write(&account.join("Library/Caches/com.other.app/cache.db"), "x");
+    let project = account.join("projects/app");
+    write(&project.join("README.md"), "hi");
+    git(&project, &["init", "-q", "-b", "main"]);
+    git(&project, &["-c", "user.name=t", "-c", "user.email=t@t", "add", "."]);
+    git(&project, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one"]);
+    let tree = home.join("data/opencode/worktree/a51f30/gentle-otter-2");
+    fs::create_dir_all(tree.parent().unwrap()).unwrap();
+    git(&project, &["worktree", "add", "-q", "-b", "kuvo/gentle-otter-2", tree.to_str().unwrap()]);
+
+    let startup = std::cell::Cell::new(false);
+    let report = leaving::finish(&scratch.places(Platform::Mac), Choice::All, None, &mut startup_noted(&startup)).unwrap();
+
+    assert!(startup.get());
+    assert!(!home.exists(), "Kuvo's folder is erased");
+    for gone in library.iter().chain(&beside) {
+        assert!(!account.join(gone).exists(), "{gone} goes");
+    }
+    assert!(!account.join(".kuvo-code-removal-receipts").exists(), "the receipts go once the erase is confirmed");
+    assert!(report.removed.contains(&home));
+    // Never touched: another app's folder, the project and its branch; git forgets the worktree.
+    assert!(account.join("Library/Caches/com.other.app/cache.db").is_file());
+    assert!(project.join("README.md").is_file());
+    assert!(account.join(".claude/.credentials.json").is_file());
+    assert!(git(&project, &["branch", "--list", "kuvo/gentle-otter-2"]).contains("kuvo/gentle-otter-2"));
+    assert!(!git(&project, &["worktree", "list"]).contains("gentle-otter-2"));
+    // The sign-ins outside the folder, signed out first: the vault's key, Kuvo Helper's keys.
+    let asked = scratch.asked();
+    assert!(asked.contains("security delete-generic-password -s kuvo-vault-"), "{asked}");
+    for item in ["phone-link -a key", "phone-link -a secret", "phone-link -a sign", "vault ", "integrations "] {
+        assert!(asked.contains(&format!("-s run.kuvo.code.box.{item}")), "{item}: {asked}");
+    }
+    assert!(asked.contains("defaults delete run.kuvo.code"), "{asked}");
+}
+
+#[test]
+fn all_data_on_linux_clears_the_vault_key_in_the_keyring_and_leaves_library_alone() {
+    let scratch = Scratch::new();
+    let account = &scratch.account;
+    write(&account.join("Library/Caches/run.kuvo.code/cache.db"), "x");
+    write(&account.join(".kuvo-ssh-ctl/c1"), "x");
+    leaving::finish(&scratch.places(Platform::Linux), Choice::All, None, &mut || Ok(())).unwrap();
+
+    assert!(!scratch.home().exists());
+    assert!(!account.join(".kuvo-ssh-ctl").exists());
+    assert!(account.join("Library/Caches/run.kuvo.code/cache.db").is_file(), "a Mac's folders are a Mac's alone");
+    let asked = scratch.asked();
+    assert!(asked.contains("secret-tool clear service kuvo-vault vault kuvo-vault-"), "{asked}");
+    assert!(!asked.contains("security"), "{asked}");
+    assert!(asked.contains("secret-tool clear application rust-keyring service Codex Auth username cli|"), "the Codex account Kuvo added: {asked}");
+    assert!(!asked.lines().any(|line| line.starts_with("codex ")), "{asked}");
+}
+
+#[test]
+fn nothing_is_removed_while_kuvo_still_runs_here() {
+    let scratch = Scratch::new();
+    let home = scratch.home();
+    // (A process of this test's own, recorded as Kuvo's keeper; stopped by its PID after.)
+    let mut keeper = Command::new("sleep").arg("30").spawn().unwrap();
+    write(&home.join("run/box.pid"), &keeper.id().to_string());
+    let startup = std::cell::Cell::new(false);
+    let refused = leaving::finish(&scratch.places(Platform::Mac), Choice::All, None, &mut startup_noted(&startup));
+    keeper.kill().unwrap();
+    keeper.wait().unwrap();
+
+    let error = refused.unwrap_err().to_string();
+    assert!(error.contains("still running"), "{error}");
+    assert!(!startup.get(), "its startup entries stay");
+    assert!(home.join("data/opencode/auth.json").is_file(), "nothing was removed");
+    assert!(scratch.asked().is_empty(), "nothing was signed out");
+}
+
+#[test]
+fn all_data_says_its_size() {
+    let scratch = Scratch::new();
+    write(&scratch.account.join(".kuvo-ssh-ctl/c1"), &"x".repeat(5_000));
+    let facts = leaving::facts(&scratch.places(Platform::Mac), Some(1_400_000_000));
+    assert_eq!(facts.bytes, 1_400_005_000);
+    assert_eq!(leaving::size_words(facts.bytes), "1.4 GB");
+    assert_eq!(leaving::size_words(820_000_000), "820 MB");
+}
+
+/// All Data whose erase can't happen (here, the receipts' place is taken by a file) leaves
+/// everything that can't be undone alone: the vault's key and Kuvo Helper's keys.
+#[test]
+fn all_data_that_cant_erase_keeps_the_vault_key() {
+    let scratch = Scratch::new();
+    let account = &scratch.account;
+    write(&account.join(".kuvo-code-removal-receipts"), "in the way");
+    let refused = leaving::finish(&scratch.places(Platform::Mac), Choice::All, None, &mut || Ok(()));
+
+    assert!(refused.is_err(), "the erase can't go ahead");
+    assert!(scratch.home().join("box/vault/key.json").is_file(), "the vault stays");
+    let asked = scratch.asked();
+    assert!(!asked.contains("kuvo-vault-") && !asked.contains("run.kuvo.code.box.vault") && !asked.contains("phone-link"), "{asked}");
+}
+
+/// What works without Kuvo stays (#5626): an agent's program on the computer's PATH, even one
+/// Kuvo Code's Install put there (noted so by an older Kuvo), and the agent's own sign-in, which
+/// the terminal shares, survive All Data on a Mac and on Linux; no agent is signed out.
+#[test]
+fn an_agents_program_on_path_and_its_own_sign_in_survive_all_data() {
+    for platform in [Platform::Mac, Platform::Linux] {
+        let scratch = Scratch::new();
+        let account = &scratch.account;
+        let codex = account.join(".local/bin/codex");
+        let claude = account.join(".local/bin/claude");
+        write(&codex, "#!/bin/sh");
+        write(&claude, "#!/bin/sh");
+        write(&scratch.home().join("agents/installs.json"), &serde_json::json!({ "codex": codex, "claude": claude }).to_string());
+        let report = leaving::finish(&scratch.places(platform), Choice::All, None, &mut || Ok(())).unwrap();
+
+        assert!(!scratch.home().exists(), "Kuvo's folder is erased");
+        assert!(codex.is_file() && claude.is_file(), "{platform:?}: the programs on PATH stay");
+        assert!(account.join(".codex/auth.json").is_file() && account.join(".claude/.credentials.json").is_file(), "{platform:?}: their own sign-ins stay");
+        assert!(!report.removed.iter().any(|path| path.starts_with(account.join(".local")) || path.starts_with(account.join(".codex")) || path.starts_with(account.join(".claude"))), "{report:?}");
+        let asked = scratch.asked();
+        assert!(!asked.lines().any(|line| line.starts_with("codex ")) && !asked.contains("-s Claude Code-credentials CODEX_HOME"), "{platform:?}: {asked}");
+        assert!(!asked.contains(&codex_item(&account.join(".codex"))), "{platform:?}: your own Codex's item stays: {asked}");
+    }
+}

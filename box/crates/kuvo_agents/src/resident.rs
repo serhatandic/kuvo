@@ -37,7 +37,7 @@ pub struct ResidentAgents {
     adopted: Arc<[AdoptedTurn]>,
     feed: Feed,
     subagents: Option<crate::custom_subagents::Source>,
-    /// The agents removed here, and the programs Kuvo Code installed.
+    /// The agents removed here.
     removed: crate::removed::Removed,
     /// The box's own folder.
     home: std::path::PathBuf,
@@ -416,28 +416,17 @@ impl ResidentAgents {
         self.remove_account(provider, only_unsigned).await
     }
 
-    /// The agents removed here, and the programs Kuvo Code installed.
+    /// The agents removed here.
     pub fn removed(&self) -> &crate::removed::Removed {
         &self.removed
     }
 
-    /// What Remove does with `kind`'s program here: the one on the computer's PATH, as its own
-    /// account finds it.
-    pub fn program_plan(&self, kind: AgentKind) -> crate::removed::ProgramPlan {
-        let found = self
-            .roster()
-            .all()
-            .iter()
-            .find(|entry| entry.account.kind == kind && entry.account.id == "default")
-            .and_then(|entry| entry.agent.program())
-            .map(|definition| definition.executable);
-        self.removed.plan(kind, found.as_deref())
-    }
-
-    /// `kind` removed from this computer: each of its accounts signed out (one you added, forgotten
-    /// too), the program Kuvo Code's Install put on the computer deleted (one installed any other
-    /// way stays), Kuvo Code's own copies of it let go, and it off Accounts and the model picker
-    /// until it's added back. Its conversations stay, to read.
+    /// `kind` taken out of Kuvo Code on this computer: off Accounts and the model picker until it's
+    /// added back, what runs on it let go, and Kuvo Code's own copies of it (leased versions,
+    /// runtime packages) gone. Its conversations stay, to read. What works without Kuvo Code
+    /// stays: its program on the computer's PATH (even one Kuvo Code's Install put there) and its
+    /// own sign-in, which the terminal shares. Kuvo Code never signs an agent out here; accounts
+    /// you added stay too, hidden with it, and come back when it's added back.
     pub async fn remove_agent(&self, kind: AgentKind) -> io::Result<()> {
         let name = kind.display_name();
         let said = |error: io::Error| io::Error::new(error.kind(), format!("{name} couldn’t be removed: {error}"));
@@ -446,31 +435,16 @@ impl ResidentAgents {
         let own = lookup(&roster, &own_provider)?;
         // (Never while one of its sign-ins is under way.)
         let gate = own.admission().map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, format!("Finish or cancel signing in to {name} first.")))?;
-        for added in roster.all().iter().filter(|entry| entry.account.kind == kind && entry.account.id != "default") {
-            self.remove_account(added.account.provider(), false).await.map_err(said)?;
-        }
-        // Its own sign-in signed out by the agent's own sign-out, unless its check says plainly
-        // there's none (an ended one, or one that couldn't be checked, is signed out all the same).
-        let signed_out = own.status(true).await.is_ok_and(|status| !status.signed_in && !status.ended && !status.unchecked);
-        if !signed_out {
-            match own.agent.sign_out().await {
-                Ok(()) => {}
-                // (One with no sign-out of its own here keeps none to sign out of.)
-                Err(error) if crate::roster::NotOffered::of(&error).is_some() => {}
-                Err(error) => return Err(said(error)),
-            }
-            crate::sign_in::signed_in(&own_provider, kuvo_telemetry::catalog::SignInStep::SignedOut, None);
-        }
         // What runs on it stops: its conversations' processes let go (they stay, to read).
-        if let Ok(sessions) = own.agent.open_sessions().await {
-            for session in sessions {
-                let _ = own.agent.close_thread(&session).await;
+        for entry in roster.all().iter().filter(|entry| entry.account.kind == kind) {
+            if let Ok(sessions) = entry.agent.open_sessions().await {
+                for session in sessions {
+                    let _ = entry.agent.close_thread(&session).await;
+                }
             }
         }
-        let plan = self.program_plan(kind);
         let (removed, home) = (self.removed.clone(), self.home.clone());
         tokio::task::spawn_blocking(move || {
-            removed.remove_program(kind, &plan)?;
             crate::program_updates::store::forget_program(&home, kind.name());
             crate::runtime_packages::forget_agent(&home.join("agents/runtime"), kind.name())?;
             removed.set(kind, true)
@@ -480,8 +454,10 @@ impl ResidentAgents {
         .map_err(said)?;
         drop(gate);
         own.credentials_changed().await;
-        self.account_changed(&own_provider);
-        self.feed.tell_clients(&own_provider, true);
+        for entry in roster.all().iter().filter(|entry| entry.account.kind == kind) {
+            self.account_changed(&entry.account.provider());
+            self.feed.tell_clients(&entry.account.provider(), true);
+        }
         crate::turn_facts::provider_changed(kind, false);
         Ok(())
     }

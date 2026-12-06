@@ -967,7 +967,9 @@ impl Owner {
                 }
                 return Ok(());
             }
-            if self.kind != ComputerKind::Machine {
+            // (A Mac applies its own unlink only while Kuvo is being removed from it: its folder's
+            // sign-ins and Keychain items are then the removal's to sign out.)
+            if self.kind != ComputerKind::Machine && !crate::leaving::asked(self.files.root()) {
                 return Ok(());
             }
             let pending = LocalUnlink {
@@ -1000,7 +1002,8 @@ impl Owner {
     }
 
     pub(super) async fn resume_local_unlink(&mut self) -> Result<(), Error> {
-        if self.kind != ComputerKind::Machine {
+        let removing = crate::leaving::asked(self.files.root());
+        if self.kind != ComputerKind::Machine && !removing {
             return Ok(());
         }
         let Some(mut pending) = self.local_unlink()? else {
@@ -1023,7 +1026,8 @@ impl Owner {
             pending.completed = true;
             let saved = pending.clone();
             let next = tokio::task::spawn_blocking(move || {
-                cleanup::clear(&files).map_err(|source| Error::File {
+                let cleared = if removing { cleanup::clear_stores(&files) } else { cleanup::clear(&files) };
+                cleared.map_err(|source| Error::File {
                     action: "clearing credentials at",
                     path: files.path(""),
                     source,

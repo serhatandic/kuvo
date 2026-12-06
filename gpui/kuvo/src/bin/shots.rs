@@ -941,6 +941,20 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "computer-remove", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_remove) },
     Screen { slug: "computer-remove-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_remove_away) },
     Screen { slug: "computer-remove-last", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_remove_last) },
+    Screen { slug: "remove-kuvo-choose", width: 1280., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_choose) },
+    Screen { slug: "remove-kuvo-keep", width: 1280., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_keep) },
+    Screen { slug: "remove-kuvo-all", width: 1280., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_all) },
+    Screen { slug: "remove-kuvo-dirty", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_dirty) },
+    Screen { slug: "remove-kuvo-dirty-ticked", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_dirty_ticked) },
+    Screen { slug: "remove-kuvo-main", width: 1280., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_main) },
+    Screen { slug: "remove-kuvo-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_away) },
+    Screen { slug: "remove-kuvo-removing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_removing) },
+    Screen { slug: "remove-kuvo-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_done) },
+    Screen { slug: "remove-kuvo-done-devbox", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_done_devbox) },
+    Screen { slug: "remove-kuvo-advanced", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_advanced) },
+    // A rented sandbox is cancelled, never removed: its page and its box's Advanced tab.
+    Screen { slug: "remove-kuvo-sandbox-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
+    Screen { slug: "remove-kuvo-sandbox-advanced", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_advanced) },
     Screen { slug: "computers-removed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_removed) },
     // Settings (`kuvo/src/settings`): each section, the search, a section not in this app yet, and
     // each step of signing in.
@@ -2236,6 +2250,72 @@ fn computer_remove_last(workspace: &mut Workspace, window: &mut Window, cx: &mut
     if let Some(page) = computers_page(workspace, cx) {
         page.update(cx, |page, cx| page.show_removal("key_stand_in", true, cx));
     }
+}
+/// Remove Kuvo (#5111) from devbox, its sheet as devbox's box describes it: neither choice picked.
+fn remove_kuvo_choose(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    computers(workspace, window, cx);
+    if let Some(page) = computers_page(workspace, cx) {
+        page.update(cx, |page, cx| page.show_removal("key_devbox", false, cx));
+    }
+}
+fn remove_kuvo_pick(workspace: &mut Workspace, choice: &str, discard: bool, cx: &mut Context<Workspace>) {
+    if let Some(page) = computers_page(workspace, cx) {
+        page.update(cx, |page, cx| page.pick_removal(choice, discard, cx));
+    }
+}
+fn remove_kuvo_keep(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_kuvo_choose(workspace, window, cx);
+    remove_kuvo_pick(workspace, "keep", false, cx);
+}
+fn remove_kuvo_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_kuvo_choose(workspace, window, cx);
+    remove_kuvo_pick(workspace, "all", false, cx);
+}
+/// devbox with uncommitted work in two worktrees: All Data picked, its box not ticked yet.
+fn remove_kuvo_dirty(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_kuvo_all(workspace, window, cx);
+}
+fn remove_kuvo_dirty_ticked(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_kuvo_choose(workspace, window, cx);
+    remove_kuvo_pick(workspace, "all", true, cx);
+}
+/// This Mac, the main computer: the main role moves first.
+fn remove_kuvo_main(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    computer_this(workspace, window, cx);
+    if let Some(page) = computers_page(workspace, cx) {
+        page.update(cx, |page, cx| page.show_removal("key_stand_in", false, cx));
+    }
+}
+/// A machine that's away: Unlink Now, its files left alone.
+fn remove_kuvo_away(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    computer_remove_away(workspace, window, cx);
+}
+fn remove_kuvo_removing(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_kuvo_keep(workspace, window, cx);
+    if let Some(page) = computers_page(workspace, cx) {
+        page.update(cx, |page, cx| page.press_sheet(cx));
+    }
+}
+/// This Mac done: Kuvo Code.app still to drag to the Trash.
+fn remove_kuvo_done(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_kuvo_main(workspace, window, cx);
+    remove_kuvo_pick(workspace, "all", false, cx);
+    if let Some(page) = computers_page(workspace, cx) {
+        page.update(cx, |page, cx| {
+            page.press_sheet(cx);
+            page.removal_finished(cx);
+        });
+    }
+}
+fn remove_kuvo_done_devbox(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_kuvo_removing(workspace, window, cx);
+    if let Some(page) = computers_page(workspace, cx) {
+        page.update(cx, |page, cx| page.removal_finished(cx));
+    }
+}
+/// This Mac's Advanced tab, with Remove Kuvo from this Mac….
+fn remove_kuvo_advanced(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    settings(w, "box//advanced", window, cx);
 }
 /// devbox removed and wiped: what the box said, over all your computers.
 fn computers_removed(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -4717,12 +4797,12 @@ fn main() -> anyhow::Result<()> {
                 stand_in.keep_bell(bell5382_rows());
             }
             if screen.slug.starts_with("remove993") {
-                // Each agent's own row offers Remove (#993), and says whose its program is.
+                // Each agent's own row offers Remove (#993), and says where its program is.
                 for agent in ["claude-code", "codex-cli", "antigravity", "cursor", "grok-cli", "opencode-agent"] {
                     stand_in.set_agent_metadata(agent, serde_json::json!({ "removable": true }));
                 }
-                stand_in.set_agent_metadata("claude-code", serde_json::json!({ "program": { "path": "/opt/homebrew/bin/claude" } }));
-                stand_in.set_agent_metadata("codex-cli", serde_json::json!({ "program": { "path": "~/.local/bin/codex", "installedByKuvo": true } }));
+                stand_in.set_agent_metadata("claude-code", serde_json::json!({ "signOutShared": true, "program": { "path": "/opt/homebrew/bin/claude" } }));
+                stand_in.set_agent_metadata("codex-cli", serde_json::json!({ "program": { "path": "~/.local/bin/codex" } }));
                 stand_in.set_model_state("ses_mira", serde_json::json!({
                     "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": "removed",
                     "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": "Claude Code was removed from this computer: add it back to use opus, or choose another model.",
@@ -5043,6 +5123,22 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug == "computer-remove-last" {
                 stand_in.computers_alone();
+            }
+            // Remove Kuvo (#5111): this Mac, the main computer, and devbox, as each one's box says.
+            if screen.slug.starts_with("remove-kuvo") {
+                use kuvo::stand_in::areas::removal_sheet;
+                stand_in.setup_roles();
+                let dirty = screen.slug.starts_with("remove-kuvo-dirty");
+                stand_in.removes_kuvo(removal_sheet("Stand-in Mac", Some("devbox"), false, true), removal_sheet("devbox", None, dirty, false));
+                if screen.slug == "remove-kuvo-away" {
+                    stand_in.more_computers(3);
+                }
+                if screen.slug == "remove-kuvo-sandbox-page" {
+                    stand_in.cloud(r5065_cloud("r5065-standby-page"));
+                }
+                if screen.slug == "remove-kuvo-sandbox-advanced" {
+                    stand_in.rented_sandbox();
+                }
             }
             if screen.slug == "computer-remove-away" {
                 stand_in.more_computers(3);

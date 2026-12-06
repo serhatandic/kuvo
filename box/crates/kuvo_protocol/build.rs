@@ -14,6 +14,7 @@ mod file_previews;
 mod message_files;
 mod generate;
 mod project_removal;
+mod remove_kuvo;
 mod rehome_import;
 mod queue_preferences;
 mod queue_words;
@@ -285,6 +286,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     message_files::extend(&mut answers)?;
     extend_edit_resend(&mut answers)?;
     project_removal::extend(&mut answers)?;
+    remove_kuvo::extend(&mut answers)?;
     queue_preferences::extend(&mut answers)?;
     queue_words::extend(&mut answers)?;
     rental_export::extend(&mut answers)?;

@@ -160,6 +160,10 @@ pub struct Action {
     /// Text this client puts on the clipboard, sending nothing.
     #[serde(default)]
     pub copies: Option<String>,
+    /// A sheet of this client's it opens, sending nothing: `remove-kuvo`, Remove Kuvo from the
+    /// computer whose page it is (`kuvo/removal`).
+    #[serde(default)]
+    pub sheet: Option<String>,
 }
 
 /// A form an action asks to be filled in first: its sheet's title, its button's words, its fields
