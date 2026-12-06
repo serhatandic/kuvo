@@ -6,9 +6,10 @@
 //! past these is let go a little at a time while the computer is quiet, records written before
 //! #5574 are slimmed (`slim`), and the space it frees is handed back once that's worth it.
 //!
-//! Nothing is rolled up: no view reads past these, so there are no totals to keep first.
-//! Each batch is one transaction, so a crash leaves the index as it was before the batch
-//! or after it, and the next pass carries on.
+//! Records older than 40 days are folded into quarter-hour rollups (`rollup`, #5599), which every
+//! view reads as it read the records, once this release is confirmed (a release it could go back to
+//! reads only records). Each batch is one transaction, so a crash leaves the index as it was before
+//! the batch or after it, and the next pass carries on.
 use super::*;
 use std::time::Duration;
 
@@ -133,7 +134,9 @@ impl Service {
         if !older && let Err(error) = self.forget_older_index() {
             eprintln!("Couldn't let go of Insights' older index: {error}");
         }
-        let step = self.keep_index(&mut db, now, pass, bounds, older)?;
+        // (Folded only once this release is confirmed: the release before it reads records only.)
+        let fold = !older && !self.on_trial();
+        let step = self.keep_index(&mut db, now, pass, bounds, older, fold)?;
         // (Moved only once this release is confirmed: moved on trial, a rollback left the older
         // index in use, and what it kept there was gone once a later release came back to the
         // moved one.)
@@ -151,7 +154,8 @@ impl Service {
     }
 
     /// One step of keeping `db` bounded; on the `older` index (from before #5574) only what the
-    /// release before it did: the year's records let go, and the space handed back.
+    /// release before it did: the year's records let go, and the space handed back. Records are
+    /// folded into rollups if `fold`.
     fn keep_index(
         &self,
         db: &mut Connection,
@@ -159,11 +163,13 @@ impl Service {
         pass: &mut Pass,
         bounds: Bounds,
         older: bool,
+        fold: bool,
     ) -> Result<Step> {
         if !pass.compacting {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let worked = let_go(&tx, now, bounds.batch, &mut pass.steps, older)?;
+            let worked = let_go(&tx, now, bounds.batch, &mut pass.steps, older, fold)?;
             tx.commit()?;
+            rollup::kill_point("committed");
             if worked {
                 return Ok(Step::Worked);
             }
@@ -394,11 +400,19 @@ fn sqlite_temp_folder() -> std::path::PathBuf {
 /// none left: usage records (with their steps) older than a year; then the coding agents' calls
 /// (with their prices) older than `KEEP_CALLS`, which settles the turns begun before them (their
 /// records stay as they were read, `native_index::SETTLED`); then (looking through steps a range at
-/// a time) the steps of settled turns; then, once, the bodies of records written before #5574 are
-/// slimmed (`slim`). Returns whether there was anything to do.
+/// a time) the steps of settled turns; then, if `fold`, records older than 40 days folded into
+/// rollups (`rollup`), and the keys of those a year old let go; then, once, the bodies of records
+/// written before #5574 are slimmed (`slim`). Returns whether there was anything to do.
 /// (A record and its step, a call and its price, or calls and how far they've gone, always go in
 /// the same transaction.)
-fn let_go(tx: &Connection, now: i64, batch: i64, steps: &mut Steps, older: bool) -> Result<bool> {
+fn let_go(
+    tx: &Connection,
+    now: i64,
+    batch: i64,
+    steps: &mut Steps,
+    older: bool,
+    fold: bool,
+) -> Result<bool> {
     let cutoff = now - KEEP;
     // A record that hides a kept one (`supersedes` it) stays while that one is kept:
     // without it, the kept record would count again.
@@ -427,6 +441,10 @@ fn let_go(tx: &Connection, now: i64, batch: i64, steps: &mut Steps, older: bool)
     // same going back.)
     if older {
         return Ok(false);
+    }
+    // Rollups a year old, as the records.
+    if rollup::let_go(tx, cutoff, batch)? {
+        return Ok(true);
     }
     // The calls: a turn is read from its calls (`native_index::candidates`) only while none it
     // could be read from has gone, so calls go with how far they've gone (`SETTLED`), and a turn
@@ -480,6 +498,12 @@ fn let_go(tx: &Connection, now: i64, batch: i64, steps: &mut Steps, older: bool)
         if gone > 0 || !steps.done {
             return Ok(true);
         }
+    }
+    if fold
+        && (rollup::fold(tx, now - rollup::FOLD_AFTER, batch)?
+            || rollup::sweep(tx, now, cutoff, batch * 40)?)
+    {
+        return Ok(true);
     }
     slim_bodies(tx, batch * 4)
 }

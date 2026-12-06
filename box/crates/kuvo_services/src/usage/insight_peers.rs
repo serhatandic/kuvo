@@ -518,6 +518,10 @@ impl Service {
         scope: &Scope,
         pricing: &Pricing,
     ) -> Result<()> {
+        // (Folded into a rollup here, it stays there, #5599.)
+        if super::rollup::folded(db, &record.key, record.supersedes.as_deref())? {
+            return Ok(());
+        }
         let prior: Option<(String, Option<u64>, Option<String>, i64)> = db
             .query_row(
                 &format!(

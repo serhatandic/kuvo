@@ -28,8 +28,26 @@ impl Fixture {
         self.db().query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
-    /// What every Insights view and route answers, and the usage history the Usage page draws.
+    /// What every Insights view and route answers, and the usage history the Usage page draws:
+    /// a conversation's list of calls only as far back as it lists them (`rollup::FOLD_AFTER`).
     fn views(&self) -> Value {
+        let mut views = self.every_view();
+        for (name, view) in views.as_object_mut().unwrap() {
+            if name.starts_with("detail ") {
+                let data = view["data"].as_object_mut().unwrap();
+                data.remove("older");
+                let listed = self.now - rollup::FOLD_AFTER;
+                data["calls"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|call| call["at"].as_i64().unwrap() >= listed);
+            }
+        }
+        views
+    }
+
+    /// What every Insights view and route answers, and the usage history the Usage page draws.
+    fn every_view(&self) -> Value {
         let ask = |pairs: &[(&str, &str)]| {
             pairs
                 .iter()
@@ -89,9 +107,9 @@ impl Fixture {
         }
     }
 
-    /// Every row retention can let go, by kind.
-    fn rows(&self) -> [i64; 4] {
-        ["event", "native_step", "native_call", "native_price"]
+    /// Every row retention can let go, or fold, by kind.
+    fn rows(&self) -> [i64; 6] {
+        ["event", "native_step", "native_call", "native_price", "insight_rollup", "insight_folded"]
             .map(|table| self.count(&format!("SELECT COUNT(*) FROM {table}")))
     }
 
@@ -302,9 +320,15 @@ fn every_view_reads_the_same_once_usage_older_than_a_year_is_let_go() {
     let fixture = fixture();
     let before = fixture.views();
     let records = fixture.count("SELECT COUNT(*) FROM event");
+    // (While this release can be gone back from, records aren't folded into rollups: the release
+    // before it reads only records, #5599.)
+    let trial = fixture.service.home.join("run/previous");
+    std::fs::create_dir_all(trial.parent().unwrap()).unwrap();
+    std::fs::write(&trial, "release").unwrap();
     fixture.keep(Bounds::default());
     assert_eq!(fixture.views(), before);
     fixture.whole();
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM insight_rollup"), 0);
     // What went: the records, steps and calls older than a year (four records from long ago,
     // the one just past the cutoff, the old turn's step and the record of its call).
     assert_eq!(fixture.count("SELECT COUNT(*) FROM event"), records - 7);
@@ -384,6 +408,57 @@ fn every_view_reads_the_same_once_usage_older_than_a_year_is_let_go() {
     let rows = fixture.rows();
     fixture.keep(Bounds::default());
     assert_eq!(fixture.rows(), rows);
+    // Confirmed, the records older than 40 days are folded into rollups, and every view reads the
+    // same: all but the three from the last 40 days. The settled turns' own records are hidden by
+    // their calls' records, which count in their place (and, older than a year, go with their
+    // rollups: no view reads that far, and the turns' records stay hidden, their keys kept).
+    let renamed = fixture.views();
+    std::fs::remove_file(&trial).unwrap();
+    fixture.keep(Bounds::default());
+    assert_eq!(fixture.views(), renamed);
+    fixture.whole();
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM event"), 3);
+    assert_eq!(
+        fixture.count(&format!("SELECT COUNT(*) FROM event WHERE at<{}", fixture.now - rollup::FOLD_AFTER)),
+        0
+    );
+    assert_eq!(fixture.count("SELECT SUM(n) FROM insight_rollup"), 3);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM insight_folded WHERE superseded=0"), 5);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM insight_folded WHERE superseded=1"), 2);
+    // A conversation's list of calls says where its older ones were.
+    let detail = |session: &str, period: &str| {
+        let ask = [("period", period), ("zone", "UTC"), ("session", session)]
+            .map(|(k, v)| (k.to_string(), v.to_string()));
+        fixture.service.view(ask.into_iter().collect(), View::Detail).unwrap()["data"].clone()
+    };
+    let old = detail("ses_year", "365");
+    assert_eq!(old["calls"], json!([]));
+    assert_eq!(old["older"], json!("Calls older than 40 days are kept as totals only."));
+    let recent = detail("ses_today", "365");
+    assert_eq!(recent["calls"].as_array().unwrap().len(), 1);
+    assert_eq!(recent["older"], Value::Null);
+    // (Nor where the period reaches back no further than its calls are listed.)
+    assert_eq!(detail("ses_year", "30")["older"], Value::Null);
+    // Read again (a peer's page, a transcript), a folded record isn't taken in again, and a
+    // conversation renamed since is renamed in its rollups too, as in its records.
+    {
+        let db = fixture.db();
+        let mut seq = 100;
+        usage(&db, &mut seq, fixture.now - 300 * DAY, "year", "ses_year", "first", json!({"title":"Renamed too"}));
+        usage(&db, &mut seq, fixture.now - 300 * DAY, "step-open", "ses_native_open", "first", json!({}));
+        usage(&db, &mut seq, fixture.now - 300 * DAY, "late-call", "ses_native_open", "first", json!({"supersedes":"step-open"}));
+    }
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM event"), 4, "only the late call of a turn whose calls count");
+    assert_eq!(
+        fixture.count("SELECT COUNT(*) FROM insight_rollup WHERE session='ses_year' AND title='Renamed too'"),
+        fixture.count("SELECT COUNT(*) FROM insight_rollup WHERE session='ses_year'"),
+    );
+    // A second pass folds the late call, and then finds nothing more to do.
+    fixture.keep(Bounds::default());
+    assert_eq!(fixture.count("SELECT SUM(n) FROM insight_rollup"), 4);
+    let rows = fixture.rows();
+    fixture.keep(Bounds::default());
+    assert_eq!(fixture.rows(), rows);
 }
 
 #[test]
@@ -413,8 +488,10 @@ fn a_pass_stopped_after_any_batch_leaves_every_view_the_same_and_a_later_pass_fi
         stops += 1;
     }
     // (Seven records, seven calls older than the usage history reads, one a batch, and the
-    // settled turns' steps.)
-    assert_eq!(stops, 15);
+    // settled turns' steps; then five records older than 40 days folded, one a batch, two of
+    // them taking the records of their turns with them, and those two's rollups, older than a
+    // year, let go.)
+    assert_eq!(stops, 22);
     assert_eq!(fixture.count("SELECT COUNT(*) FROM native_call WHERE source='own'"), 3);
     // A batch cut off before it commits (the box killed mid-way) leaves nothing half done.
     let mut db = fixture.db();
@@ -422,7 +499,7 @@ fn a_pass_stopped_after_any_batch_leaves_every_view_the_same_and_a_later_pass_fi
     usage(&db, &mut 0, fixture.cutoff() - DAY, "late", "ses_old", "first", json!({}));
     {
         let tx = db.transaction().unwrap();
-        assert!(let_go(&tx, fixture.now, 10, &mut Default::default(), false).unwrap());
+        assert!(let_go(&tx, fixture.now, 10, &mut Default::default(), false, true).unwrap());
     }
     assert_eq!(fixture.count("SELECT COUNT(*) FROM event"), records + 1);
     assert_eq!(fixture.views(), before);
@@ -566,7 +643,7 @@ fn the_file_is_compacted_only_when_enough_of_a_big_enough_file_is_free() {
         ..Bounds::default()
     };
     // A little old usage among a lot of kept: what's freed is reused, the file left as it is.
-    old_usage(&fixture, 1000, 200);
+    old_usage(&fixture, 1000, 20);
     let before = fixture.views();
     old_usage(&fixture, 250, 400);
     let (size, pages) = file(&fixture);
@@ -730,7 +807,7 @@ async fn an_older_index_is_rebuilt_only_once_insights_is_left_alone() {
                         asked.fetch_add(1, Ordering::SeqCst);
                         false
                     },
-                    Duration::from_millis(5),
+                    Duration::from_millis(50),
                     Duration::from_millis(1),
                     Duration::from_secs(600),
                     Bounds {
@@ -792,7 +869,7 @@ async fn a_rebuild_that_never_gets_its_quiet_waits_for_another_day() {
     }
     let pass = fixture.service.keep_pass(
         &|| false,
-        Duration::from_millis(5),
+        Duration::from_millis(50),
         Duration::from_millis(1),
         Duration::from_millis(300),
         Bounds {
@@ -884,7 +961,11 @@ fn bodies_written_before_they_were_slimmed_are_slimmed_in_batches_and_read_the_s
     assert_eq!(fixture.views(), before);
     // Every body reads as it was written, and is kept slim.
     let kept = bodies(&fixture);
-    assert_eq!(whole.len() - kept.len(), 7, "only the records older than a year went");
+    assert_eq!(
+        whole.len() - kept.len(),
+        14,
+        "only the records older than a year went, and those older than 40 days were folded"
+    );
     for (key, body) in &kept {
         assert_eq!(&whole[key], body, "{key}");
     }
@@ -1151,4 +1232,376 @@ fn a_real_index_shrinks_in_small_steps() {
         started.elapsed()
     );
     measure("after");
+}
+
+/// Where `fold` can be killed: having read a batch, having let its records go and kept their keys,
+/// having added the first of its rollups, having added them all, and once a batch is committed.
+const KILL_POINTS: [&str; 5] = ["read", "kept", "rollup", "folded", "committed"];
+
+/// The box killed (a real process, aborted) at each point a fold can be at: every view reads the
+/// same, no record is both kept and folded, and a later pass finishes the fold (#5599).
+#[test]
+fn fold_killed_at_any_point_counts_each_record_once() {
+    for point in KILL_POINTS {
+        let fixture = fixture();
+        // (A month and more of usage, enough for several batches.)
+        old_usage(&fixture, 600, 45);
+        let before = fixture.views();
+        // (All but the fold done first, on trial, so the kill lands in a fold.)
+        let trial = fixture.service.home.join("run/previous");
+        std::fs::create_dir_all(trial.parent().unwrap()).unwrap();
+        std::fs::write(&trial, "release").unwrap();
+        fixture.keep(Bounds::default());
+        std::fs::remove_file(&trial).unwrap();
+        let old = |fixture: &Fixture| {
+            fixture.count(&format!("SELECT COUNT(*) FROM event WHERE at<{}", fixture.now - rollup::FOLD_AFTER))
+        };
+        let unfolded = old(&fixture);
+        assert!(unfolded > 600);
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "usage::insights::keep::tests::fold_until_killed",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .env("INSIGHTS_TEST_KILL_AT", point)
+            .env("INSIGHTS_TEST_KILL_HOME", fixture.service.home.as_os_str())
+            .env("INSIGHTS_TEST_KILL_NOW", fixture.now.to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!status.success(), "never killed at {point}");
+        let folded = fixture.count("SELECT COUNT(*) FROM insight_folded");
+        if point == "committed" {
+            // (One batch of the child's 50.)
+            assert_eq!(unfolded - old(&fixture), 50, "one batch committed");
+            assert!(folded > 0);
+        } else {
+            assert_eq!(folded, 0, "half a fold kept, killed at {point}");
+        }
+        assert_eq!(fixture.views(), before, "killed at {point}");
+        fixture.whole();
+        let db = fixture.db();
+        kuvo_store::insight_rollup::register_key_hash(&db).unwrap();
+        let both: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM event WHERE insight_key_hash(key) IN (SELECT h FROM insight_folded)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(both, 0, "a record both kept and folded, killed at {point}");
+        // A later pass, as after the restart, finishes it.
+        fixture.keep(Bounds::default());
+        assert_eq!(fixture.views(), before, "finished after a kill at {point}");
+        assert_eq!(old(&fixture), 0);
+    }
+}
+
+/// The box `fold_killed_at_any_point_counts_each_record_once` kills: a pass over its home, until
+/// it's killed where it's told to be.
+#[test]
+#[ignore = "run by fold_killed_at_any_point_counts_each_record_once"]
+fn fold_until_killed() {
+    let home = std::path::PathBuf::from(std::env::var("INSIGHTS_TEST_KILL_HOME").unwrap());
+    let now: i64 = std::env::var("INSIGHTS_TEST_KILL_NOW").unwrap().parse().unwrap();
+    let service = Service::new(home, "Studio".into(), "first".into(), "fixture");
+    let mut pass = Pass::default();
+    // (Small batches, so the kill lands with more to do.)
+    let bounds = Bounds { batch: 50, ..Bounds::default() };
+    pass.may_rebuild = true;
+    while service.keep_step(now, &mut pass, bounds).unwrap() != Step::Done {}
+}
+
+/// A peer's page sending again what this computer has folded (a reset, say) counts nothing twice;
+/// one sending an old record this computer never had is taken in, and folded in turn (#5599).
+#[test]
+fn a_peer_sending_folded_records_again_counts_them_once() {
+    use crate::usage::insight_mail::{Mail, Record, Scope};
+    let temp = tempfile::tempdir().unwrap();
+    let service = Service::new(temp.path().into(), "Studio".into(), "first".into(), "fixture");
+    for flag in [&service.caught_up, &service.native_ready, &service.engine_ready] {
+        flag.store(true, Ordering::Release);
+    }
+    let now = Timestamp::now().as_millisecond();
+    service
+        .peer_roster(Scope {
+            setup: Some("fixture-setup".into()),
+            own: Some("first".into()),
+            peers: BTreeMap::from([("second".into(), "Lab".into())]),
+            connected: BTreeSet::from(["second".into()]),
+            ..Default::default()
+        })
+        .unwrap();
+    let record = |call: &str, days: i64| -> Record {
+        serde_json::from_value(json!({"key":hash(&json!(["peer-session",call])),"at":now - days * DAY,
+            "session":"peer-session","call":call,"computer":"second","provider":"claude-code","model":"claude-opus-4-6",
+            "title":"On the Lab","attributed":true,"tokens":{"input":100,"output":50,"cacheRead":500,"cacheWrite5m":2,"cacheWrite1h":0}}))
+        .unwrap()
+    };
+    let page = |after: u64, next: u64, reset: bool, records: Vec<Record>| Mail::Page {
+        after,
+        next,
+        more: false,
+        epoch: if reset { "later-epoch" } else { "fixture-epoch" }.into(),
+        reset,
+        scanned: Some(now),
+        issues: vec![],
+        records,
+    };
+    let tokens = || {
+        let ask = [("period", "90"), ("zone", "UTC")].map(|(k, v)| (k.to_string(), v.to_string()));
+        service.summary(ask.into_iter().collect()).unwrap()["data"]["totals"]["tokens"].clone()
+    };
+    service
+        .take_page("second", page(0, 2, false, vec![record("a", 50), record("b", 60)]))
+        .unwrap();
+    let both = tokens();
+    let fold = || {
+        let mut pass = Pass::default();
+        loop {
+            match service.keep_step(now, &mut pass, Bounds::default()).unwrap() {
+                Step::Done => break,
+                Step::Rebuild => pass.may_rebuild = true,
+                Step::Worked => {}
+            }
+        }
+    };
+    fold();
+    let count = |sql: &str| service.open().unwrap().query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(count("SELECT COUNT(*) FROM event"), 0);
+    assert_eq!(tokens(), both);
+    // The Lab starts over: everything again, and one this computer never had.
+    service
+        .take_page("second", page(2, 3, true, vec![record("a", 50), record("b", 60), record("c", 55)]))
+        .unwrap()
+        .expect("the page taken");
+    assert_eq!(count("SELECT COUNT(*) FROM event"), 1);
+    let all = tokens();
+    assert_eq!(all.as_u64().unwrap(), both.as_u64().unwrap() / 2 * 3);
+    fold();
+    assert_eq!(count("SELECT COUNT(*) FROM event"), 0);
+    assert_eq!(tokens(), all);
+}
+
+/// A busy computer's year, generated (#5599): its size kept whole, and once records older than
+/// 40 days are folded, with every view and route reading the same. `INSIGHTS_YEAR_TEST_HOME`
+/// names a scratch home; `INSIGHTS_YEAR_TEST_SESSIONS` how many conversations a day (78 is a busy
+/// computer's 14,000 records a day: about 6 GB a year kept whole, as #5574 measured on the Mini).
+/// Each conversation's turns, calls and messages come at a real pace: a turn every few minutes
+/// for an hour or two, ten or so calls a turn a few seconds apart.
+#[test]
+#[ignore = "writes a generated year to a scratch home"]
+fn a_busy_year_folds_to_its_size() {
+    let home = std::path::PathBuf::from(std::env::var("INSIGHTS_YEAR_TEST_HOME").unwrap());
+    let per_day: u64 = std::env::var("INSIGHTS_YEAR_TEST_SESSIONS").map_or(8, |n| n.parse().unwrap());
+    let service = Service::new(home.clone(), "Mini".into(), "first".into(), "fixture");
+    for flag in [&service.caught_up, &service.native_ready, &service.engine_ready] {
+        flag.store(true, Ordering::Release);
+    }
+    service.scope.lock().unwrap().peers = BTreeMap::from([("Ux1bJ3cK9mQ2vR7tY4wP8sD6fG0hL5nZaBcDeFgHiJk".into(), "Lab".into())]);
+    let now = Timestamp::now().as_millisecond();
+    let mut random = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = move |below: u64| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        random % below
+    };
+    let computers = ["first", "Ux1bJ3cK9mQ2vR7tY4wP8sD6fG0hL5nZaBcDeFgHiJk"];
+    let models = [("claude-opus-4-6", "claude"), ("claude-haiku-4-5", "claude"), ("gpt-6", "codex")];
+    let skills = [json!([]), json!([]), json!([]), json!(["review"]), json!(["release-notes", "review"]), json!(["tests"])];
+    let bots = [None, None, Some(("bot_lead", "Lead")), Some(("bot_review", "Reviewer"))];
+    let started = std::time::Instant::now();
+    let mut records = 0u64;
+    // (A year made by an earlier run is used again: making it takes minutes. One cut short is
+    // made again.)
+    let made = home.join("made").exists();
+    if !made {
+        let _ = std::fs::remove_dir_all(home.join("agents"));
+    }
+    if made {
+        records = service.open().unwrap().query_row("SELECT COUNT(*) FROM event", [], |r| r.get(0)).unwrap();
+        assert!(records > 0 && service.open().unwrap().query_row("SELECT COUNT(*) FROM insight_rollup", [], |r| r.get::<_, i64>(0)).unwrap() == 0);
+    }
+    if !made {
+        let mut db = service.open().unwrap();
+        let mut seq = 0;
+        for day in (0..365).rev() {
+            let tx = db.transaction().unwrap();
+            for conversation in 0..per_day {
+                let session = format!("ses_{}", &hash(&json!([day, conversation]))[..26]);
+                let computer = computers[usize::from(next(10) < 3)];
+                let bot = bots[next(4) as usize];
+                let skills = &skills[next(6) as usize];
+                let title = format!("Conversation {conversation} on day {day} about a change to the box");
+                let mut at = now - day * DAY - next(20 * HOUR as u64) as i64 - 2 * HOUR;
+                for turn in 0..(5 + next(20)) {
+                    let (model, provider) = models[if next(10) < 8 { 0 } else { 1 + next(2) as usize }];
+                    let mut body = |key: String, at: i64, human: bool, supersedes: Option<&str>, tokens: u64| {
+                        let mut body = json!({"key":key,"at":at,"session":session,"call":format!("call_{}", &key[..20]),
+                            "computer":computer,"provider":provider,"account":format!("{computer}/{provider}-code"),
+                            "model":model,"agent":"build","title":title,"skills":skills,"attributed":true,"accountObserved":true,
+                            "nativeSession":format!("{}-{}", &hash(&json!([session]))[..8], &hash(&json!([session]))[8..36]),
+                            "pricingModels":[model],"reportedTotal":tokens * 7,
+                            "tokens":{"input":tokens,"output":tokens / 3,"cacheRead":tokens * 5,"cacheWrite5m":tokens / 2,"cacheWrite1h":0,"fast":false}});
+                        if let Some((id, name)) = bot {
+                            body["bot"] = json!(id);
+                            body["botName"] = json!(name);
+                            body["botOwn"] = json!(true);
+                        }
+                        if let Some(hidden) = supersedes {
+                            body["supersedes"] = json!(hidden);
+                        }
+                        if human {
+                            body["human"] = json!(true);
+                            body.as_object_mut().unwrap().remove("tokens");
+                        }
+                        let n = |v: u64| (!human).then_some(v);
+                        save_event(&tx, &mut seq, at, body, n(1).map(|_| tokens as f64 * 3e-6), n(tokens * 2), n(tokens * 7), n(tokens), n(tokens * 5), n(tokens / 2), n(tokens / 3)).unwrap();
+                    };
+                    body(hash(&json!([session, turn, "said"])), at, true, None, 0);
+                    let step = hash(&json!([session, turn]));
+                    let calls = 5 + next(11) as i64;
+                    let mut call_at = at + 2_000;
+                    for call in 0..calls {
+                        call_at += 5_000 + next(25_000) as i64;
+                        body(hash(&json!([session, turn, call])), call_at, false, Some(&step), 200 + next(20_000));
+                    }
+                    body(step.clone(), call_at, false, None, 1000);
+                    records += calls as u64 + 2;
+                    at = call_at + 60_000 + next(8 * 60_000) as i64;
+                }
+            }
+            set(&tx, "sequence", &json!(seq)).unwrap();
+            tx.commit().unwrap();
+        }
+        set(&db, "rust-local-scan", &json!(now)).unwrap();
+        db.execute_batch("VACUUM").unwrap();
+    }
+    eprintln!("{records} records generated in {:?}", started.elapsed());
+    if !made {
+        std::fs::write(home.join("made"), "").unwrap();
+        return;
+    }
+    let views = || {
+        let ask = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>();
+        let mut views = json!({});
+        let mut slowest = (Duration::ZERO, String::new());
+        let mut timed = |name: String, answer: &dyn Fn() -> Value| {
+            let at = std::time::Instant::now();
+            let mut value = answer();
+            if let Some(data) = value["data"].as_object_mut() {
+                data.remove("asOf");
+                data.remove("older");
+                if let Some(calls) = data.get_mut("calls").and_then(Value::as_array_mut) {
+                    calls.retain(|call| call["at"].as_i64().unwrap() >= now - rollup::FOLD_AFTER);
+                }
+            }
+            eprintln!("{name}: {:?}", at.elapsed());
+            if at.elapsed() > slowest.0 {
+                slowest = (at.elapsed(), name.clone());
+            }
+            views[name] = value;
+        };
+        // (Days starting on a quarter hour. A debug build reads a year slowly: the views a year
+        // and a quarter of one read.)
+        for zone in ["Asia/Kathmandu"] {
+            for period in ["90", "365"] {
+                let base = [("period", period), ("zone", zone)];
+                timed(format!("overview {zone} {period}"), &|| service.view(ask(&base), View::Overview).unwrap());
+                timed(format!("sessions {zone} {period}"), &|| service.view(ask(&base), View::Sessions).unwrap());
+                for (filter, value) in [("bot", "bot_lead"), ("computer", computers[1])] {
+                    let mut narrowed = ask(&base);
+                    narrowed.insert(filter.into(), value.into());
+                    timed(format!("overview {zone} {period} {filter}"), &|| service.view(narrowed.clone(), View::Overview).unwrap());
+                }
+                if period != "365" {
+                    timed(format!("summary {zone} {period}"), &|| service.summary(ask(&base)).unwrap());
+                    let mut bot = ask(&base);
+                    bot.insert("bot".into(), "bot_review".into());
+                    timed(format!("summary {zone} {period} bot"), &|| service.summary(bot.clone()).unwrap());
+                }
+            }
+        }
+        eprintln!("slowest view {slowest:?}");
+        views
+    };
+    let measure = |label: &str| -> (i64, i64) {
+        let db = service.open().unwrap();
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+        let pages = Pages::read(&db).unwrap();
+        let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        let (raw, rollups, keys) = (
+            count("SELECT COUNT(*) FROM event"),
+            count("SELECT COUNT(*) FROM insight_rollup"),
+            count("SELECT COUNT(*) FROM insight_folded"),
+        );
+        let used = (pages.count - pages.free) * pages.size;
+        eprintln!(
+            "{label}: {} MB in use ({} MB file); {raw} records, {rollups} rollups, {keys} folded keys",
+            used >> 20,
+            std::fs::metadata(index_path(&home)).unwrap().len() >> 20
+        );
+        (used, raw)
+    };
+    // (In runs of a few minutes, each carrying on from the last, as passes after a restart: the
+    // views before, then the fold, then the views after.)
+    let kept = home.join("before.json");
+    if !kept.exists() {
+        let (whole, _) = measure("kept whole");
+        let before = json!({"whole":whole,"records":records,"views":views()});
+        std::fs::write(&kept, serde_json::to_vec(&before).unwrap()).unwrap();
+        return;
+    }
+    let before: Value = serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap();
+    let (whole, records) = (before["whole"].as_i64().unwrap(), before["records"].as_u64().unwrap());
+    let started = std::time::Instant::now();
+    let (mut steps, mut longest) = (0, Duration::ZERO);
+    let mut pass = Pass::default();
+    loop {
+        if started.elapsed() > Duration::from_secs(400) {
+            eprintln!("{steps} steps, longest {longest:?}: not done, run again");
+            return;
+        }
+        let at = std::time::Instant::now();
+        let step = service.keep_step(Timestamp::now().as_millisecond(), &mut pass, Bounds::default()).unwrap();
+        longest = longest.max(at.elapsed());
+        steps += 1;
+        match step {
+            Step::Done => break,
+            Step::Rebuild => pass.may_rebuild = true,
+            Step::Worked => {}
+        }
+    }
+    eprintln!("{steps} steps in {:?}; longest step {longest:?}", started.elapsed());
+    let (folded, _) = measure("folded");
+    let after = views();
+    // (A sum of costs is added up in another order from rollups: the same to a billionth.)
+    fn same(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Number(x), Value::Number(y)) if x.is_f64() || y.is_f64() => {
+                let (x, y) = (x.as_f64().unwrap(), y.as_f64().unwrap());
+                (x - y).abs() <= 1e-9 * x.abs().max(y.abs()).max(1.0)
+            }
+            (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same(x, y)),
+            (Value::Object(x), Value::Object(y)) => {
+                x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w)))
+            }
+            _ => a == b,
+        }
+    }
+    for (name, view) in before["views"].as_object().unwrap() {
+        assert!(same(&after[name], view), "{name} reads differently:\n{}\n{}", after[name], view);
+    }
+    // At a busy computer's 14,000 records a day: what's kept, and what it comes to in a year.
+    let year = 14_000.0 * 365.0 / records as f64;
+    eprintln!(
+        "a year: {:.2} GB kept whole, {:.2} GB folded ({:.0} B a record whole)",
+        whole as f64 * year / 1e9,
+        folded as f64 * year / 1e9,
+        whole as f64 / records as f64
+    );
 }
