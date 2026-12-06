@@ -26,7 +26,7 @@ import { newerVersion } from "./release-version.mjs";
 
 const targetNames = [
   "aarch64-apple-darwin", "x86_64-apple-darwin",
-  "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-pc-windows-gnullvm",
+  "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-pc-windows-gnullvm", "aarch64-pc-windows-gnullvm",
 ];
 // Publishing re-signs the already checked manifest after its packs are
 // uploaded, directly before exposing the feed. The pack bytes do not change.

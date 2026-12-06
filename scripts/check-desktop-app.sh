@@ -147,7 +147,7 @@ const beside = (what, packRef) => {
   if (!fs.existsSync(file)) fail(`its release names ${what} (${name}) but doesn't carry it.`);
   if (packRef.sha256 !== sha256(file) || (packRef.size !== undefined && packRef.size !== fs.statSync(file).size)) fail(`its release's ${name} isn't the one boxes.json names for ${what}.`);
 };
-const required = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl", "x86_64-pc-windows-gnullvm"];
+const required = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl", "x86_64-pc-windows-gnullvm", "aarch64-pc-windows-gnullvm"];
 for (const target of required) if (!manifest.packs?.[target]) fail(`its release has no ${target} pack.`);
 if (manifest.pack.sha256 !== manifest.packs["aarch64-apple-darwin"].sha256) fail("its primary pack isn't the Apple silicon target pack.");
 if (manifest.spreads && !manifest.bridge) fail("a shareable release has no signed bridge.");

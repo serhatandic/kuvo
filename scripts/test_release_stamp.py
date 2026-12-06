@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 RELEASE = ROOT / "scripts/rust-release.sh"
 FEED = ROOT / "scripts/private-feed.sh"
 TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-musl",
-           "aarch64-unknown-linux-musl", "x86_64-pc-windows-gnullvm"]
+           "aarch64-unknown-linux-musl", "x86_64-pc-windows-gnullvm", "aarch64-pc-windows-gnullvm"]
 
 
 class Stamp(unittest.TestCase):

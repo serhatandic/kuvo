@@ -32,7 +32,7 @@
 #   BOX_URL     where the pack is published (default: this version's GitHub release)
 #   RUST_PROGRAMS  a folder of the Rust box's programs, one folder per target as scripts/rust-release.sh
 #               stages them (rust-program-<target>/kuvo-box; Windows's kuvo-box.exe with
-#               kuvo-starter.exe and libunwind.dll), for all five targets: the release built here is
+#               kuvo-starter.exe and libunwind.dll), for all six targets: the release built here is
 #               then the Rust one, as scripts/rust-release.sh prepares it, carried whole in the app
 #               (a box given the app's folder takes the pack for its target from beside boxes.json):
 #               the primary native pack, each target's pack (scripts/box-release.sh
@@ -131,7 +131,7 @@ else
 fi
 FEED_URL="${FEED_URL:-}"
 UPDATE_PUBLIC_KEY="${UPDATE_PUBLIC_KEY:-}"
-RUST_TARGETS="aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm"
+RUST_TARGETS="aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm aarch64-pc-windows-gnullvm"
 [ -n "${RUST_PROGRAMS:-}" ] || { echo "Provide RUST_PROGRAMS from scripts/rust-release.sh." >&2; exit 2; }
 if [ -n "${RUST_PROGRAMS:-}" ]; then
     RUST_PROGRAMS=$(cd "$RUST_PROGRAMS" && pwd -P)
@@ -263,7 +263,7 @@ if [ -z "$BOX_SIGNING_KEY" ]; then
     echo "No KUVO_BOX_SIGNING_KEY: the box's release is signed with a key made for this build, which no box trusts for an update."
 fi
 mkdir "$RELEASE_DIR"
-# One native release from staged programs, with all five target packs and
+# One native release from staged programs, with all six target packs and
 # the stored signed bridge. The primary archive is the Apple silicon target.
 set --
 for target in $RUST_TARGETS; do
