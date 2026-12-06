@@ -641,9 +641,11 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
         None => None,
     };
     let mut told = None;
+    let mut working = None;
     let page = match opened {
         Some(Ok(mut opened)) => {
             told = Some((opened.running(), opened.take_parts()));
+            working = opened.working_title.take();
             Ok(opened.page)
         }
         Some(Err(error)) => Err(error),
@@ -707,6 +709,9 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
         Ok((messages, earlier)) => {
             now.parts.take(parts);
             now.conversation.catch_up(messages, earlier, &during, running);
+            if working.is_some() {
+                now.conversation.working_title = working;
+            }
             now.conversation.away = None;
             now.conversation.wake = None;
             now.live = true;

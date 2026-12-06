@@ -106,6 +106,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &[], "atWork", r#""bool""#)?;
                 add(answer, &[], "finished", FINISHED)?;
             }
+            "GET kuvo/sessions/:session/open" => add(answer, &[], "workingTitle", r#""string""#)?,
             "GET kuvo/sessions/:id/queue" | "GET kuvo/peer-session/:computer/:session/queue" => {
                 add(answer, &[], "deliveryLine", r#""string""#)?
             }

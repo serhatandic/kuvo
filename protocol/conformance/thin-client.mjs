@@ -54,8 +54,9 @@ export const draw = {
   kinds: Object.keys(rowWords),
   /**
    * A conversation's page, in the box's order (newest first): your message from its parts, each
-   * block of the agent's words as the box splits them, and a turn's end, which the box gives no
-   * words (#5615).
+   * block of the agent's words as the box splits them, the groups the box put its tool steps in
+   * with each group's counted line, how a step that stopped with an error says so, and a turn's
+   * end in the box's words and tone (none where it says none).
    */
   conversation: open => open.data.map(row => ({
     type: row.type,
@@ -63,7 +64,12 @@ export const draw = {
       : row.type === "assistant" ? row.content.filter(part => part.type === "text").map(part => part.text)
         : undefined,
     outcome: row.outcome,
+    line: row.line, tone: row.tone,
+    groups: row.metadata?.kuvo?.stepGroups?.map(group => ({ key: group.key, parts: group.parts, line: group.line, done: group.done, partial: group.partial })),
+    stopped: row.metadata?.kuvo?.stopped,
   })),
+  /** What a running turn's row says, while the box says it runs. */
+  working: open => open.running ? open.workingTitle : undefined,
   /** What waits over the composer: the queue's line, and each message with its own line. */
   queue: queue => ({
     line: queue.line, paused: queue.paused,
