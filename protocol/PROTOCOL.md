@@ -938,6 +938,16 @@ the current engine and the release tries again no sooner than a minute later. On
 saved inbox and waiting work go in order after the keeper confirms the release or restores the
 previous one. A compatible engine stays running across the release switch.
 
+## The usage note
+
+- `GET kuvo/analytics` says when the first-launch usage note is due (`noteDue`) and gives its
+  words (`note`: `title`, `words`, `more` for the link to `list`, `keepOn`, `turnOff`) and `closesAfterMs`.
+  A client draws them as given, never over the first run or What's New.
+- Turn Off sends `PUT kuvo/analytics` `{"enabled": false, "noted": true}`; Keep On, its close, or
+  `closesAfterMs` counted only while the window is in front and the pointer isn't over the note,
+  sends `{"noted": true}`. Following the link changes nothing. Until one of those is sent the
+  box sends nothing, and the note is due again at the next launch.
+
 ## Notifications
 
 - Each box tells only its own news, once, and words every notice itself. No client words a box's
@@ -949,6 +959,9 @@ previous one. A compatible engine stays running across the release switch.
   characters; titles and box-worded lines to 60.
 - Categories: asks are `permission`, `question`, `ask` and `blocked`; news is `finished`, `failed`,
   `report`, `message`, `update` and `usage`. A category a client doesn't know is shown plainly.
+- `data.analyticsKind` is the notice's kind as `docs/telemetry.md` words it; a client clicked
+  through sends it, as it is, as `notification_acted`'s `kind` (`POST kuvo/analytics/events`), and
+  leaves `kind` out where a notice has none.
 - The notice history also serves system notifications. The box marks conversation news
   (`finished`, `report`, `message`) with `data.bell: "0"`, including older entries and copies from
   other computers. Clients must never list or count these in the bell, but still post system

@@ -56,9 +56,22 @@ limits. That costs us some noise in the totals, never anyone's data. The server 
   (`turn_facts.rs`, fed from the turn runtime); the app's own events come through
   `POST kuvo/analytics/events`, which takes only the app's events on the list.
 - **The note comes first:** nothing is recorded before the app has shown the first-launch note
-  (`PUT kuvo/analytics` with `noted`), once per setup. Before it the sender keeps nothing and
-  writes nothing: the computer's IDs, the queue, the log and the markers are made when sending
-  first starts.
+  and told the box (`PUT kuvo/analytics` with `noted`), once per setup. Before it the sender keeps
+  nothing and writes nothing: the computer's IDs, the queue, the log and the markers are made when
+  sending first starts. The box says when the note is due (`noteDue` on `GET kuvo/analytics`: not
+  shown for the setup, sharing on, and this computer would send) and gives its words (`note`) and
+  link (`list`, the privacy page). The app (`gpui/kuvo/src/usage_note.rs`) draws it as a small card
+  at the window's bottom right once the first run (and any What's New) is over, in nothing's way.
+  Turn Off (quiet, beside the filled Keep On) sends `enabled: false` and `noted`; Keep On, its × or its time (`note.closesAfterMs`, two
+  minutes counted only while the window is in front and the pointer isn't over it) send `noted`,
+  leaving sharing on. Learn more only opens the page. Quit before then, and it's due again. An
+  install from before the note never set `noted`, so it's due there too after the update. A development build of the app shows no note
+  and sends no events.
+- **The app's two events** go through its own box: `update_now_shown` when the update card shows
+  Update Now, and `notification_acted` when a notification is clicked, its `kind` the word the box
+  put in the notice (`data.analyticsKind`, from `classify::notification`), left out where none.
+  From this version `blocked` counts as `needs_you` and `ask` as `ask` (both were `other`), in
+  `notification_sent` too.
 - **Who started a turn** is said where its message is handed over (a wake-up, a bot's group, an
   agent's letter, a start another computer's agent asked for, a turn taken up again): the
   hand-over marks the conversation and the turn takes the mark (`kuvo_telemetry::origins`);
