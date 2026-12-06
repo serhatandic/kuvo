@@ -379,8 +379,19 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   target. When the target comes back, it checks the main's signed instruction before it acts. It
   acknowledges only once its engine, its agents' sign-ins and its integration keys are cleared. A
   wipe runs and checks any configured backup first.
+- **Backups.** Each computer's box says its own backup row (`kuvo/box/backups/status` `row`, asked
+  of that computer): `tone` (`calm`, `warning`, `off`), its `words` (a word with `as: "day"` is the
+  last backup, "Today at 04:00", in the client's time), `running` while one is under way, and
+  `action` (Back Up Now, Try Again) only where one can start: today's isn't made yet, or the last
+  try failed (one made today is never replaced). A client draws it, then sends `POST
+  kuvo/box/backups/now {"start": true}` (paired devices too: it carries no paths or keys), answered
+  at once with `{started}`, and reads the row again while it's `running`. After two missed days in
+  a row (counted from the last backup, or from turning backups on or onto somewhere new) the box
+  tells the bell once, after its own try (category `backup`, `system: "0"`); a new backup starts
+  the count again.
 - **Reaching a computer.** The app uses the local connection on its own computer and the paired
   relay for every other computer. SSH is for setup and recovery of computers, not app requests.
+  So `kuvo/computers` rows no longer say `via`; a client treats a missing one as nothing to show.
   Older clients' `route-to` remains compatible: Noise IK (prologue `kuvo-ssh v1`), paired devices only.
 - An older authority model (standby, ranks) is still read (`setup/takeover.ts`) until a setup
   converts.
@@ -1202,7 +1213,10 @@ What a client must know that the routes don't say.
   the most pressing first; `card.tip` is a row's tooltip; `card.action` is Sign In where a sign-in
   expired (a client opens its own Accounts; the tooltip names the computers holding the account);
   `lines[].resets` is the reset written short, a word whose `as` is `in` (how long from now, "2h
-  10m", "12d") under a day or from six days, else `time` ("Sat 08:00"). `rows[].card.stale: true` accompanies `asOf`
+  10m", "12d") under a day or from six days, else `time` ("Sat 08:00"). `card.updated` (a shared
+  item's `updated`, the newest of its accounts) says when current numbers were read, a word whose
+  `as` is `ago` ("Updated 3m ago"), beside the card's refresh (`POST …/limits/refresh`); absent
+  where `asOf` says it instead. `rows[].card.stale: true` accompanies `asOf`
   when all shown window readings are more than 30 minutes old. `card.lines[].stale: true` marks
   an individual old reading, even on a card with another current window. The flags are absent
   otherwise (and on older boxes). A reset is spent once, journalled first under the maker's request id.

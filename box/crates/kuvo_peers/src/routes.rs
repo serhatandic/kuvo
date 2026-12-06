@@ -751,13 +751,11 @@ fn computers(
         joining,
     } = listing;
     use GetKuvoComputersStatus200ComputersItemReach as Reach;
-    use GetKuvoComputersStatus200ComputersItemVia as Via;
     let here = view.roster.local();
     let mut local = computer_row(
         here.id,
         here.name.clone(),
         Reach::Connected,
-        Via::Here,
         true,
         &here.name,
     );
@@ -802,7 +800,7 @@ fn computers(
         if trying {
             reaching.insert(id.clone());
         }
-        let mut row = computer_row(id, peer.name.clone(), reach, Via::Relay, false, &here.name);
+        let mut row = computer_row(id, peer.name.clone(), reach, false, &here.name);
         row.fleet_update = view.peer_update_row(&peer.key).cloned();
         row.last_seen = if reach == Reach::Away { heard.max(view.standing(peer.key, now).last_seen()).map(Into::into) } else { None };
         row.address = peer.address.as_ref().map(|address| encode(address));
@@ -891,7 +889,8 @@ fn computers(
                 name: &row.name,
                 mac: row.kind == GetKuvoBotsStatus200ElsewhereItemKind::Mac,
                 here: row.here.is_some(),
-                relay: row.via == Via::Relay,
+                // (Every computer but this one is reached through the relay.)
+                relay: row.here.is_none(),
                 away: row.reach == Reach::Away,
             },
             reaching.contains(&row.key),
@@ -907,7 +906,7 @@ fn computers(
         .map(|(id, mut state)| {
             let said = crate::joining::said(&id, &state, now);
             state.state = said.state;
-            let mut row = computer_row(String::new(), id.clone(), Reach::Connecting, Via::Relay, false, &here.name);
+            let mut row = computer_row(String::new(), id.clone(), Reach::Connecting, false, &here.name);
             row.id = Some(id);
             row.kind = GetKuvoBotsStatus200ElsewhereItemKind::Machine;
             row.title = said.title.into();
@@ -1013,7 +1012,7 @@ fn computers(
             row.sandbox = Some(rental);
         } else {
             let name = rental.name.as_deref().unwrap_or("Sandbox");
-            let mut row = computer_row(format!("sandbox:{}", rental.id), name.into(), Reach::Connecting, Via::Relay, false, &here.name);
+            let mut row = computer_row(format!("sandbox:{}", rental.id), name.into(), Reach::Connecting, false, &here.name);
             row.system_type = system_type("linux");
             row.sandbox = Some(rental);
             row.working = Some(0.into());
@@ -1102,7 +1101,6 @@ fn computer_row(
     key: String,
     name: String,
     reach: GetKuvoComputersStatus200ComputersItemReach,
-    via: GetKuvoComputersStatus200ComputersItemVia,
     here: bool,
     local_name: &str,
 ) -> GetKuvoComputersStatus200ComputersItem {
@@ -1141,7 +1139,6 @@ fn computer_row(
         name,
         key,
         reach,
-        via,
         title: title.into(),
         here: here.then_some(BoolLiteral),
         kind: GetKuvoBotsStatus200ElsewhereItemKind::Machine,
@@ -1330,14 +1327,13 @@ fn internal(error: impl Into<io::Error>) -> Refusal {
 mod stale_tests {
     use super::*;
     use GetKuvoComputersStatus200ComputersItemReach as Reach;
-    use GetKuvoComputersStatus200ComputersItemVia as Via;
 
     fn rows() -> Vec<GetKuvoComputersStatus200ComputersItem> {
-        let mut away = computer_row("k_away".into(), "studio-mini".into(), Reach::Away, Via::Relay, false, "Studio");
+        let mut away = computer_row("k_away".into(), "studio-mini".into(), Reach::Away, false, "Studio");
         away.last_seen = Some(Number::from(1_796_547_600_000_i64 - 3_600_000));
         vec![
-            computer_row("k_here".into(), "Studio".into(), Reach::Connected, Via::Here, true, "Studio"),
-            computer_row("k_up".into(), "devbox".into(), Reach::Connected, Via::Relay, false, "Studio"),
+            computer_row("k_here".into(), "Studio".into(), Reach::Connected, true, "Studio"),
+            computer_row("k_up".into(), "devbox".into(), Reach::Connected, false, "Studio"),
             away,
         ]
     }

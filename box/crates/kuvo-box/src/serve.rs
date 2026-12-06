@@ -1092,6 +1092,19 @@ pub async fn run(
     if kind == ComputerKind::Mac {
         super::sign_ins::register(&mut routes, kuvo_store::home::Home::new(home.to_owned())?);
     }
+    // (Backups that missed days say so in the bell, once, in the box's words.)
+    let backup_notices = work.notices.clone();
+    let tell_backups: kuvo_setup::backup::routes::Tell = Arc::new(move |missed| {
+        let mut data = serde_json::Map::new();
+        data.insert("system".into(), "0".into());
+        backup_notices.tell(kuvo_work::notices::Notice {
+            title: missed.title,
+            body: Some(missed.body),
+            category: "backup".into(),
+            data,
+            ..Default::default()
+        });
+    });
     let daily_backups = kuvo_setup::backup::routes::register(
         &mut routes,
         kuvo_store::home::Home::new(home.to_owned())?,
@@ -1100,6 +1113,7 @@ pub async fn run(
         backup_mail,
         Some(vault.clone()),
         Some(work_queue.queue_review()),
+        Some(tell_backups),
     );
     let removal = setup.handle();
     // (Computers shows the plan's limits and the setup's own state too: wipes on their way, who

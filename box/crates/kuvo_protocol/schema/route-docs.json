@@ -263,7 +263,11 @@
     },
     "GET kuvo/box/backups/status": {
       "area": "box",
-      "description": "Backup health on this computer for a paired device: whether on, destination, last check, attention."
+      "description": "Backup health on this computer for a paired device: whether on, destination, last check, attention, and the computer's one backup row in words (`row`)."
+    },
+    "POST kuvo/box/backups/now": {
+      "area": "box",
+      "description": "Back up now: today's backup where there's none yet; with `start`, started at once where none is made today or the last try failed (`{started}`), from this computer's app or a paired device."
     },
     "DELETE kuvo/computers/:key": {
       "area": "box",
