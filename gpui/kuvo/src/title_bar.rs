@@ -175,7 +175,7 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, cx: &m
 /// One of your computers' notices in the bell: the coding agent it's about by its mark, its words, and its one action at a size you can hit: Update for an
 /// agent's update, which runs there and says how it went; Open for the rest.
 fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate::notifications::Notifier>, cx: &Context<Workspace>) -> AnyElement {
-    use crate::notifications::{Act, Updating};
+    use crate::notifications::{Act, Updating, Words};
     let c = cx.theme().colors.clone();
     let id = notice.id.clone();
     let selector = format!("notifications-notice-{id}");
@@ -185,17 +185,27 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
         let selector = format!("notice-mark-{id}");
         div().debug_selector(move || selector).flex().flex_none().items_center().justify_center().child(mark)
     });
+    // The box's words for its button and progress, where it says them (#5619). COMPAT: a box
+    // before #5619 doesn't say them: this app's words (Open, Update, Try Again, Updating…, Updated,
+    // Up to date). Goes once every box says `bell`.
+    let words = notice.words.as_ref();
+    let button = |fallback: &'static str| words.and_then(|words| words.button.as_ref()).map_or_else(|| fallback.to_owned(), |(title, _)| title.clone());
     let (detail, trailing): (String, Option<AnyElement>) = match &notice.act {
         Act::Open => {
             let (id, notifier) = (id.clone(), notifier.clone());
-            let open = Button::new(SharedString::from(format!("notice-open-{id}")), "Open").on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.open_in_kuvo(&id, cx)));
+            let open = Button::new(SharedString::from(format!("notice-open-{id}")), button("Open")).on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.open_in_kuvo(&id, cx)));
             (notice.detail(), Some(open.into_any_element()))
         }
         Act::Update(Updating::Offered | Updating::Failed(_)) => {
             let (id, notifier) = (id.clone(), notifier.clone());
             // (One that couldn't says why, in its computer's words, and offers it again.)
-            let button = match &notice.act {
-                Act::Update(Updating::Failed(_)) => Button::new(SharedString::from(format!("notice-update-{id}")), "Try Again"),
+            // (A request from here that failed offers it again, in the box's words for that.)
+            let again = notice.act != notice.said;
+            let button = match (&notice.act, words) {
+                (Act::Update(Updating::Failed(_)), Some(words)) if again => Button::new(SharedString::from(format!("notice-update-{id}")), words.again.clone().unwrap_or_else(|| button("Try Again"))),
+                (_, Some(Words { button: Some((title, true)), .. })) if !again => Button::new(SharedString::from(format!("notice-update-{id}")), title.clone()).primary(),
+                (_, Some(Words { button: Some((title, _)), .. })) => Button::new(SharedString::from(format!("notice-update-{id}")), title.clone()),
+                (Act::Update(Updating::Failed(_)), _) => Button::new(SharedString::from(format!("notice-update-{id}")), "Try Again"),
                 _ => Button::new(SharedString::from(format!("notice-update-{id}")), "Update").primary(),
             };
             let update = button.on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.update_in_kuvo(&id, cx)));
@@ -211,12 +221,16 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
                 .text_ui(TypeSize::Small)
                 .text_color(c.text_muted)
                 .child(spinner(SharedString::from(format!("notice-updating-spinner-{id}")), IconSize::Nav, c.text_muted))
-                .child("Updating…");
+                .child(words.and_then(|words| words.progress.clone().or_else(|| words.busy.clone())).unwrap_or_else(|| "Updating…".into()));
             (notice.detail(), Some(busy.into_any_element()))
         }
         Act::Update(Updating::Done(_) | Updating::Current(_)) => {
             let selector = format!("notice-updated-{id}");
-            let said = if matches!(notice.act, Act::Update(Updating::Current(_))) { "Up to date" } else { "Updated" };
+            let said = match words.and_then(|words| words.progress.clone()) {
+                Some(said) => said,
+                None if matches!(notice.act, Act::Update(Updating::Current(_))) => "Up to date".into(),
+                None => "Updated".into(),
+            };
             let done = div()
                 .debug_selector(move || selector)
                 .flex()
@@ -251,6 +265,7 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
     let moves = workspace.moves().clone();
     // Your computers' news set to show in Kuvo (Settings › Notifications), after what moved.
     let notifier = cx.try_global::<crate::notifications::Shared>().map(|shared| shared.0.clone());
+    // (The bell's dot, as the box counts what isn't seen; with what moved.)
     let new = moves.read(cx).notice_count() + notifier.as_ref().map_or(0, |notifier| notifier.read(cx).unseen());
     let bell = Button::icon_only("notifications", IconName::Bell, "Notifications")
         .ghost()
@@ -266,7 +281,8 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
         if let Some(notifier) = &notifier {
             rows.extend(notifier.read(cx).in_kuvo().iter().map(|notice| bell_row(notice, notifier, cx)));
         }
-        let count = rows.len();
+        // (The bell's rows as the box counts them, with what moved.)
+        let count = moves.read(cx).notice_count() + notifier.as_ref().map_or(0, |notifier| notifier.read(cx).bell_count());
         // Clear All, where the box keeps the bell: every computer's notices go, on all of them.
         let clear = notifier.as_ref().filter(|notifier| notifier.read(cx).keeps() && !notifier.read(cx).in_kuvo().is_empty()).map(|notifier| {
             let notifier = notifier.clone();

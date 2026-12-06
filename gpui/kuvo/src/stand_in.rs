@@ -1804,6 +1804,12 @@ impl StandIn {
         state.bell.rows = Some(rows);
     }
 
+    /// It lists the bell's own rows too (`bell`, #5619), newest first, each as the box words it:
+    /// its frames carry them, what's seen and dismissed marked so, and their counts.
+    pub fn list_bell(&self, rows: Vec<Value>) {
+        self.state().bell.said = Some(rows);
+    }
+
     /// The bell as `kuvo/setup/notices/events` says it now.
     pub fn bell_frame(&self) -> Value {
         self.state().bell.frame()
