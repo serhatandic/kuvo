@@ -257,10 +257,10 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
                     match page.get_mut("data") {
                         Some(Value::Array(rows)) => {
                             for row in rows {
-                                crate::parts::mark_files(row).await;
+                                crate::parts::mark_files(&engine.home, row).await;
                             }
                         }
-                        Some(row) => crate::parts::mark_files(row).await,
+                        Some(row) => crate::parts::mark_files(&engine.home, row).await,
                         None => {}
                     }
                     engine.tool_words.fill_page(&engine, session_tail.map(|(session, _, _, _)| session), &mut page).await;

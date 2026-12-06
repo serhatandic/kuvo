@@ -77,7 +77,7 @@ impl crate::Engine {
     pub async fn shown_rows(&self, session: &str, mut rows: Vec<Value>) -> Vec<Value> {
         // (Each of yours says the files it carries: the box decides which `[name]` is one.)
         for row in &mut rows {
-            crate::parts::mark_files(row).await;
+            crate::parts::mark_files(&self.home, row).await;
         }
         let mut page = json!({ "data": rows });
         compaction_page(&mut page);
@@ -158,8 +158,11 @@ mod tests {
     async fn a_read_says_the_files_each_of_yours_carries() {
         let home = tempfile::tempdir().unwrap();
         let engine = crate::Engine::new(home.path().to_owned(), Default::default()).unwrap();
-        let log = home.path().join("crash.log");
+        // (Kept by the box, so it says where it's opened: #5597.)
+        let log = home.path().join("attachments/ses_a/crash.log");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
         std::fs::write(&log, "15:02 INFO started\n").unwrap();
+        let address = url::Url::from_file_path(&log).unwrap().to_string();
         let words = "[crash.log] why?";
         let rows = engine
             .shown_rows(
@@ -174,7 +177,7 @@ mod tests {
         assert_eq!(
             rows[0]["attachments"],
             json!([{ "name": "crash.log", "kind": "text", "kindLabel": "Log", "size": 19,
-                "path": log.to_string_lossy(), "written": { "start": 0, "end": 11 } }])
+                "path": log.to_string_lossy(), "uri": address, "written": { "start": 0, "end": 11 } }])
         );
         assert!(rows[1].get("attachments").is_none());
     }
@@ -195,7 +198,7 @@ mod tests {
         assert_eq!(
             rows[0]["attachments"],
             json!([{ "name": "bundle.zip", "kind": "archive", "kindLabel": "ZIP", "size": 10,
-                "path": zip.to_string_lossy(), "written": { "start": 0, "end": 12 } }])
+                "path": zip.to_string_lossy(), "uri": null, "written": { "start": 0, "end": 12 } }])
         );
     }
 }

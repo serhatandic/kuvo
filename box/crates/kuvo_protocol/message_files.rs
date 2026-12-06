@@ -9,6 +9,13 @@
 //! (`written`, UTF-8 byte offsets, brackets included) in the message's parts' `words`: those it
 //! keeps, else those read from its text (`kuvo/messages/parts`). For a waiting message these are
 //! the message's words, not the item's shown `words`.
+//! Each says `uri` (#5597): the address a client opens it by, on a computer's disk (`file://`), by
+//! the same rule as a waiting message's `attached`: its own `file://` address as it was sent (not
+//! looked at), or its path's where that's in the box's attachments folder and there (never one a
+//! `..` takes out of it). Null for one carried inline (its `file` is the message's file whose own
+//! bytes it is: a `data:` address, or `data` with its `mime`), and for a path the box doesn't keep
+//! (gone, or never its own): a client says it can't bring that one back. A row whose files say no
+//! `uri` is from an older box, read as before.
 //! A user row of `GET kuvo/agents/api/session/:id/message` (the box's place and the engine's, and
 //! its `session.inbox.delivered` event's `message`) says the same `attachments`. The box decides
 //! which `[name]` is a file; a client draws what it says, and reads a message without
@@ -30,6 +37,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         "size?": "number",
         "file?": "number",
         "path?": "string",
+        "uri?": {"oneOf": ["string", "null"]},
         "written?": {"object": {"start": "number", "end": "number"}}
     }}}))?;
     let mut added = 0;

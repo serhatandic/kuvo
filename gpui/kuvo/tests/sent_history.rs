@@ -417,3 +417,141 @@ fn a_file_carried_inside_the_message_comes_back(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read(&attached[0]).unwrap(), b"buy basil", "with what it held");
     assert!(attached[0].starts_with(pasted.path()), "a copy in the app's own folder");
 }
+
+// MARK: By the addresses its box gives (#5597)
+
+/// Its box says where each file it carries is opened (`uri`): one it keeps on its disk by that
+/// address, which is where it's read from (not where the message's path said it was); one carried
+/// inside the message by none, its own file holding its bytes (here as a coding agent's row keeps
+/// one: `data` with its type). The tests above are a box from before, which says no `uri`: each is
+/// found by its `path` or its `file`, as then.
+#[gpui::test]
+fn a_brought_back_message_takes_its_files_by_the_addresses_its_box_gives(cx: &mut TestAppContext) {
+    use base64::Engine as _;
+    let folder = tempfile::tempdir().unwrap();
+    let pasted = tempfile::tempdir().unwrap();
+    let kept = folder.path().join("attachments/ses_recipes/shot.png");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    std::fs::write(&kept, b"a picture").unwrap();
+    let address = kuvo_box::pictures::file_uri(&kept.to_string_lossy());
+    let moved = folder.path().join("Desktop/shot.png").to_string_lossy().into_owned();
+    let words = "[shot.png] [notes.txt] the button is cut off";
+    let message = json!({
+        "type": "user", "id": "msg_a", "time": { "created": NOW - 3_600_000.0 }, "text": words,
+        "files": [{ "mime": "text/plain", "name": "notes.txt", "data": base64::engine::general_purpose::STANDARD.encode(b"buy basil"), "source": { "type": "inline" } }],
+        "metadata": { "kuvo": { "parts": { "words": words, "paths": [moved] } } },
+        "attachments": [
+            { "name": "shot.png", "kind": "picture", "path": moved, "uri": address, "written": { "start": 0, "end": 10 } },
+            { "name": "notes.txt", "kind": "text", "file": 0, "uri": null, "written": { "start": 11, "end": 22 } },
+        ],
+    });
+    let (_, composer, cx) = open(cx, StandIn::at(Replies::Never, NOW), &[message]);
+    cx.update(|_, cx| cx.set_global(kuvo::pasted::PastedFolder(pasted.path().to_path_buf())));
+
+    press(cx, "up");
+    assert_eq!(text(&composer, cx), words);
+    let attached = composer.read_with(cx, |composer, _| composer.attached().to_vec());
+    assert_eq!(attached.len(), 2, "both back: {attached:?}");
+    assert_eq!(attached[0], kept, "the picture from where its box keeps it");
+    assert_eq!(std::fs::read(&attached[1]).unwrap(), b"buy basil", "the file from the message's own bytes");
+    let note = composer.read_with(cx, |composer, _| composer.note().map(|note| note.text.to_string()));
+    assert_eq!(note, None, "nothing left behind");
+}
+
+/// From a box that says where it keeps each file: one it keeps nowhere (gone since, here) has no
+/// address, and is said by name as one that couldn't come back; Return doesn't send without it,
+/// as with a box from before (`return_waiting_for_files_that_cant_come_back_sends_nothing_and_says_so`).
+#[gpui::test]
+fn a_file_its_box_keeps_nowhere_is_said_and_isnt_sent_without(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let shot = folder.path().join("shot.png");
+    std::fs::write(&shot, b"a picture").unwrap();
+    let (path, gone) = (shot.to_string_lossy().into_owned(), folder.path().join("gone.log").to_string_lossy().into_owned());
+    let words = "[shot.png] [gone.log] the button is cut off";
+    let message = json!({
+        "type": "user", "id": "msg_a", "time": { "created": NOW - 3_600_000.0 }, "text": words,
+        "metadata": { "kuvo": { "parts": { "words": words, "paths": [path, gone] } } },
+        "attachments": [
+            { "name": "shot.png", "kind": "picture", "path": path, "uri": kuvo_box::pictures::file_uri(&path), "written": { "start": 0, "end": 10 } },
+            { "name": "gone.log", "kind": "text", "path": gone, "uri": null, "written": { "start": 11, "end": 21 } },
+        ],
+    });
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_, composer, cx) = open(cx, stand_in.clone(), &[message]);
+    press(cx, "up enter");
+    assert!(sends(&stand_in).is_empty(), "not sent without its file");
+    assert_eq!(text(&composer, cx), words, "it stays to send");
+    assert_eq!(composer.read_with(cx, |composer, _| composer.attached().to_vec()), vec![shot], "the picture back");
+    let note = composer.read_with(cx, |composer, _| composer.note().map(|note| note.text.to_string()));
+    assert_eq!(note.as_deref(), Some("“gone.log” couldn’t come back with it: attach it again to send it."));
+}
+
+// MARK: Past the oldest read (#838)
+
+/// ↑ past the oldest of yours the conversation has read asks its box for the page before, as
+/// scrolling back to the top does, and goes on into it once it's here. Followed live, as the app
+/// follows it.
+#[gpui::test]
+fn up_past_the_oldest_read_asks_for_the_page_before_and_goes_on_into_it(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let client = BoxClient::new(stand_in.clone());
+    let window = cx.add_window(move |window, cx| Workspace::new(client, true, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_session("ses_lighthouse", window, cx));
+    until_told(cx, &workspace, |cx| workspace.read_with(cx, |workspace, _| workspace.conversation().is_some()));
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    until_told(cx, &view, |cx| view.read_with(cx, |view, _| !view.entries().is_empty()));
+    let composer = view.read_with(cx, |view, _| view.composer().clone());
+    let field = composer.read_with(cx, |composer, _| composer.field().clone());
+    cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+    cx.run_until_parked();
+    let earlier = || stand_in.seen_at("GET", "api/session/ses_lighthouse/message").into_iter().filter(|seen| seen.path.contains("cursor=")).count();
+    assert_eq!(earlier(), 0, "its newest page only, so far");
+    let read = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.entries().iter().any(|entry| entry.key() == "msg_h036a"));
+    assert!(!read(cx), "the one before the oldest read isn't");
+
+    // Back through those read, to the oldest of them: nothing asked for yet.
+    let mut steps = 0;
+    while text(&composer, cx) != "Look at the fonts next (pass 7)." {
+        press(cx, "up");
+        steps += 1;
+        assert!(steps <= 40, "the oldest read, msg_h037a, not reached: {}", text(&composer, cx));
+    }
+    assert_eq!(earlier(), 0, "not asked for before it's needed");
+    // One more: the page before is asked for, once; once it's here, ↑ goes on into it.
+    press(cx, "up");
+    until_told(cx, &view, read);
+    assert_eq!(earlier(), 1, "the page before, asked for once");
+    press(cx, "up");
+    assert_eq!(text(&composer, cx), "Look at the images next (pass 7).", "the newest of the page before");
+}
+
+/// Until `done`, waking as `entity` says it changed: what the live follow hands on. A guard, not a
+/// clock the test leans on: a follow that never hands anything on ends the run, saying so, rather
+/// than leaving it hanging unseen.
+fn until_told<T: 'static>(cx: &mut VisualTestContext, entity: &Entity<T>, done: impl Fn(&mut VisualTestContext) -> bool) {
+    use futures::StreamExt as _;
+    let mut told = cx.notifications(entity);
+    let (finished, guard) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if guard.recv_timeout(std::time::Duration::from_secs(60)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("the live follow handed nothing on for a minute: the test stops here");
+            std::process::exit(101);
+        }
+    });
+    let _finished = finished;
+    loop {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        cx.foreground_executor().block_test(told.next());
+    }
+}

@@ -1432,10 +1432,11 @@ impl Service {
             {
                 self.queue_choice(session, text).await;
             }
-            // (As a transcript read says it: the files it carries, never kept in the row. One just
-            // sent keeps its parts.)
+            // (As a transcript read says it: the files it carries, each the box keeps with its
+            // address, never kept in the row. One just sent keeps its parts.)
             let parts = kuvo_store::message_files::kept_parts(row.get("metadata")).cloned();
-            kuvo_store::message_files::mark(&mut row, parts.as_ref()).await;
+            let kept = kuvo_store::message_files::Kept::of_home(&self.settings.home);
+            kuvo_store::message_files::mark(&mut row, parts.as_ref(), &kept).await;
             row["canEdit"] = serde_json::json!(
                 self.store
                     .edit_available(session, id, true)

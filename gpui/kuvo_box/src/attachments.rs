@@ -161,9 +161,19 @@ pub struct Said {
     /// Its full path on the message's computer.
     #[serde(default)]
     pub path: Option<String>,
+    /// The address its box opens it by (#5597): where its box keeps it on disk. `Some(None)` where
+    /// its box keeps none (one carried in the message: its `file` holds its bytes); `None` from a
+    /// box before, which doesn't say.
+    #[serde(default, deserialize_with = "said_or_none")]
+    pub uri: Option<Option<String>>,
     /// Where its `[name]` stands in the message's words (UTF-8 bytes, brackets included).
     #[serde(default)]
     pub written: Option<Pasted>,
+}
+
+/// A field that's said, as it's said (null too): one not said is the field's `default`.
+fn said_or_none<'de, D: serde::Deserializer<'de>>(said: D) -> std::result::Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(said).map(Some)
 }
 
 impl Said {
