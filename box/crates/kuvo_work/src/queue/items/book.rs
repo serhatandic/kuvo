@@ -182,7 +182,7 @@ impl Book {
     // the number itself, not in a second asynchronous update.
     pub(crate) fn sync_mentions(&mut self, writer: &Writer, before: &HashMap<String, u32>) {
         let updates =
-            crate::queue::mentions::sync_indexes(&writer.refs.mentions, &self.items, before);
+            crate::queue::mentions::sync_indexes(&self.items, before);
         let mut admitted = HashMap::new();
         for (at, index) in updates {
             let item = &self.items[at];
