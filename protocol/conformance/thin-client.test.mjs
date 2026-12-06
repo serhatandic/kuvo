@@ -1,0 +1,407 @@
+// A client with no rules of its own (thin-client.mjs) does every feature a user has through the
+// box's routes alone (#741): the box decides, a client draws. Each test drives one feature as a user
+// would, and checks that every word the client shows and every step it takes came from the box.
+// What the client can't do without deciding something itself is a test.todo naming the Work Queue
+// item that moves it to the box: that's logic still living in the app.
+//
+// Real: the box under test (KUVO_BOX_BIN) in a private home, its routes and its line. Stand-ins:
+// Codex (codex.mjs, scripted per prompt) and the relay. One computer; the cross-computer cases
+// are in two-boxes and the app's two_computers.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
+import { until, write } from "./adapter.mjs";
+import { scriptedCodex } from "./codex.mjs";
+import { draw, thinClient } from "./thin-client.mjs";
+
+const item = (method, value) => [method, { item: value }];
+const words = (id, text) => item("item/completed", { type: "agentMessage", id, text });
+const botWords = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
+/** Whether the conversation, as drawn, shows these words: yours, or one of the agent's blocks. */
+const says = (open, text) => draw.conversation(open).some(row => Array.isArray(row.words) ? row.words.includes(text) : row.words === text);
+
+/**
+ * What the user picks for a row it can use (as drawn: `can`, and an action's words to confirm),
+ * from what the row itself offers: another of its choices, the switch turned over, words where it
+ * takes words, one of its suggestions, its list's Add filled in as its form suggests, a meter's
+ * action. (Actions rows restart, empty or reset this computer: Reset to Defaults has its own step.)
+ */
+function pickChange(row, folder) {
+  const drawn = draw.settingsRow(row);
+  const fill = form => Object.fromEntries(form.fields.flatMap(field =>
+    ["text", "lines"].includes(field.kind) ? [[field.id, field.placeholder || field.title]]
+      : field.kind === "choice" ? [[field.id, field.value ?? field.choices[0].id]] : []));
+  // (An action that asks first: the user reads the box's words for it, and goes on.)
+  const usable = at => drawn.actions[at]?.can && (!drawn.actions[at].confirm || Object.values(drawn.actions[at].confirm).every(Boolean));
+  // (A list's Add and a meter's action go by their own state; a control by its row's.)
+  if (row.kind === "list") return row.add?.form && usable(drawn.actions.length - 1) && { action: row.add, values: fill(row.add.form) };
+  if (row.kind === "meter") return row.actions?.length && usable(0) && { action: row.actions[0] };
+  switch (drawn.can && row.kind) {
+    case "choice": return { value: row.choices.find(choice => choice.id !== row.value).id };
+    case "switch": return { value: !row.value };
+    case "text": return { value: `${row.value}thin` };
+    case "folder": return { value: folder };
+    case "number": return row.suggestions && { value: row.suggestions.find(each => each.value !== row.value).value };
+  }
+}
+
+describe("a client with no rules of its own", () => {
+  let codex, client, folder, line, reset;
+  // What the client follows on the line, as the app does: the lists, and the agents' feed.
+  const topics = {
+    sessions: "kuvo/setup/sessions/list/events",
+    waiting: "kuvo/setup/waiting/counts/events",
+    runsOn: "kuvo/setup/runs-on/events",
+    bell: "kuvo/setup/notices/events",
+    agents: "kuvo/agents/api/event",
+  };
+  const seen = name => line.state[name];
+
+  before(async () => {
+    codex = await scriptedCodex({});
+    folder = path.join(codex.root, "work");
+    write(path.join(folder, "notes.txt"), "Notes.\n");
+    write(path.join(codex.home, "box", "projects.json"), JSON.stringify({ projects: [{ directory: folder }] }));
+    write(path.join(codex.home, "bin", "bot-words.json"), fs.readFileSync(botWords));
+    write(path.join(codex.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
+    reset = Math.floor(Date.now() / 1000) + 3 * 86400;
+    write(path.join(codex.root, ".codex", "codex-limits.json"), JSON.stringify({
+      rateLimits: { primary: { usedPercent: 40, windowDurationMins: 300, resetsAt: reset - 2 * 86400 },
+        secondary: { usedPercent: 85, windowDurationMins: 10080, resetsAt: reset } },
+    }));
+    client = thinClient(await codex.start());
+    line = await client.follow(topics);
+    // (This computer can start work once Runs On says so: its catalog read.)
+    await until(() => seen("runsOn")?.computers?.some(each => each.here && !each.pending),
+      () => `Runs On never had this computer ready: ${JSON.stringify(seen("runsOn"))}`, 45000);
+  });
+  after(async () => {
+    await line?.close();
+    await codex?.close();
+  });
+
+  /** Starts a conversation in the project, as Runs On and the project list offer it. */
+  const start = async (fields = {}) => {
+    const here = seen("runsOn").computers.find(each => each.here);
+    const started = await client.start({ computer: here.id, folder, ...fields });
+    assert.equal(started.status, 200, started.text);
+    return started.json.session;
+  };
+  /**
+   * The conversation as the box opens it, read again each time the agents' feed says something,
+   * until it shows what the user waits for.
+   */
+  const opened = async (session, wanted, what) => {
+    const deadline = Date.now() + 30000;
+    for (;;) {
+      // (Listening before the read, so nothing said meanwhile is missed.)
+      const told = line.next("agents");
+      const open = await client.open(session);
+      if (open.status === 200 && wanted(open.json)) return open.json;
+      let late;
+      const timer = new Promise(resolve => { late = setTimeout(resolve, Math.max(0, deadline - Date.now()), "late"); });
+      const woke = await Promise.race([told, timer]).finally(() => clearTimeout(late));
+      if (woke === "late") throw new Error(`The conversation never showed ${what}: ${open.text}`);
+    }
+  };
+  const turnEnded = (session, outcome = "succeeded") =>
+    opened(session, open => open.running === false && open.data[0]?.type === "idle" && open.data[0].outcome === outcome,
+      `its turn ending (${outcome})`);
+  const send = async (session, id, text, delivery) => {
+    const sent = await client.send(session, { id, words: text, ...(delivery ? { delivery } : {}) });
+    assert.equal(sent.status, 200, sent.text);
+    return sent.json;
+  };
+  const queued = (session, wanted, what) => until(async () => {
+    const queue = await client.queue(session);
+    return queue.status === 200 && wanted(queue.json) && queue.json;
+  }, `The queue never showed ${what}.`, 30000, 50);
+
+  test("lists the projects, starts a conversation there, sends a message and follows its turn to the end", { timeout: 90000 }, async () => {
+    const projects = await client.projects();
+    assert.equal(projects.status, 200, projects.text);
+    assert.deepEqual(projects.json.projects.map(each => each.directory), [folder]);
+    codex.script("Hello there", [words("w1", "Hello from Codex.")]);
+    const session = await start({ title: "First" });
+    // With a comment on a line: the agent reads it as a block, and you see your words.
+    const sent = await client.send(session, { id: "msg_thinFirst", words: "Hello there",
+      comments: [{ file: "notes.txt", line: 1, side: "new", snippet: "Notes.", text: "Look here" }] });
+    assert.equal(sent.status, 200, sent.text);
+    const open = await turnEnded(session);
+    assert.match(open.data.find(row => row.type === "user").text, /<review-comments>/);
+    // Drawn from the page in the box's order, newest first: the turn's end, the agent's words, yours.
+    const shown = draw.conversation(open);
+    assert.deepEqual(shown.map(row => [row.type, row.words ?? row.outcome]),
+      [["idle", "succeeded"], ["assistant", ["Hello from Codex."]], ["user", "Hello there"]]);
+    // The sidebar lists it under its project, as the box files it.
+    await until(() => seen("sessions")?.projects?.[folder]?.shown?.includes(session),
+      () => `The sidebar never listed it: ${JSON.stringify(seen("sessions")?.projects)}`);
+    assert.equal(seen("sessions").sessions[session].kind, "project");
+  });
+
+  test("sees a queued message, steers it into the running turn, and sends another now", { timeout: 90000 }, async () => {
+    const session = await start();
+    codex.script("Hold on", [words("h1", "Working on it."), { until: "thin-queue-go" }, words("h2", "Finished.")]);
+    await send(session, "msg_thinHold", "Hold on");
+    await opened(session, open => open.running === true, "its turn running");
+    await send(session, "msg_thinQueued", "After this one", "queue");
+    const waiting = await queued(session, queue => queue.items?.some(each => each.id === "msg_thinQueued"), "the queued message");
+    assert.deepEqual(draw.queue(waiting).items.map(row => row.words), ["After this one"]);
+    // Steer: the box takes it into the running turn, and it leaves the queue.
+    const steered = await client.steer(session, "msg_thinQueued");
+    assert.equal(steered.status, 200, steered.text);
+    await queued(session, queue => !queue.items?.some(each => each.id === "msg_thinQueued"), "the steered message gone");
+    await until(() => codex.sent("turn/steer").some(each => JSON.stringify(each).includes("After this one")),
+      "Codex never heard the steered message.");
+    // Send Now: one more waits, and goes now.
+    await send(session, "msg_thinNow", "Do this now", "queue");
+    await queued(session, queue => queue.items?.some(each => each.id === "msg_thinNow"), "the second queued message");
+    const now = await client.sendNow(session, "msg_thinNow");
+    assert.equal(now.status, 200, now.text);
+    // (Codex takes it into the running turn: the box steers it there, as it does a steered one.)
+    await until(() => codex.sent("turn/steer").some(each => JSON.stringify(each.params.input).includes("Do this now")),
+      "Codex never heard the message sent now.");
+    await queued(session, queue => !queue.items?.some(each => each.id === "msg_thinNow"), "the message sent now gone");
+    codex.go("thin-queue-go");
+    const open = await turnEnded(session);
+    assert.ok(says(open, "Do this now"));
+  });
+
+  test("stops a turn: the turn ends stopped, and the queue is held as the box says", { timeout: 90000 }, async () => {
+    const session = await start();
+    codex.script("Keep going", [item("item/started", { type: "commandExecution", id: "c1", command: "sleep 100" }), "stop"]);
+    await send(session, "msg_thinLong", "Keep going");
+    await opened(session, open => open.running === true, "its turn running");
+    await send(session, "msg_thinAfterStop", "Then this", "queue");
+    await queued(session, queue => queue.items?.some(each => each.id === "msg_thinAfterStop"), "the queued message");
+    const stopped = await client.stop(session);
+    assert.equal(stopped.status, 200, stopped.text);
+    await turnEnded(session, "interrupted");
+    // (Paused, by the box's flag: it sends no words for it, #5616.)
+    const held = draw.queue(await queued(session, queue => queue.paused === true, "the queue held"));
+    assert.equal(held.paused, true);
+    assert.deepEqual(held.items.map(each => each.id), ["msg_thinAfterStop"]);
+    // Resume sends what was held.
+    codex.script("Then this", [words("r1", "Resumed.")]);
+    assert.equal((await client.resume(session)).status, 200);
+    await opened(session, open => says(open, "Resumed."), "the held message answered");
+  });
+
+  test("sees a permission ask on its card and answers it with a choice the card offers", { timeout: 90000 }, async () => {
+    const session = await start({ approval: "askFirst" });
+    codex.script("Run the tests", [
+      item("item/started", { type: "commandExecution", id: "c1", command: "npm test" }),
+      { ask: ["item/commandExecution/requestApproval", { itemId: "c1", command: "npm test", reason: "It runs the tests." }] },
+      item("item/completed", { type: "commandExecution", id: "c1", command: "npm test", status: "completed", exitCode: 0, aggregatedOutput: "ok" }),
+      words("p1", "Tests pass."),
+    ]);
+    await send(session, "msg_thinAsk", "Run the tests");
+    const card = await until(async () => (await client.asks(session)).json?.asks?.[0], "No ask was shown.", 30000, 50);
+    const shown = draw.ask(card);
+    assert.equal(shown.kind, "permission");
+    assert.ok(shown.title.length > 0 && shown.choices.every(choice => choice.title.length > 0), JSON.stringify(card));
+    // While it asks, the sidebar's counts say a session waits on you.
+    await until(() => seen("waiting")?.sessions === 1, () => `The waiting count never said 1: ${JSON.stringify(seen("waiting"))}`);
+    // The user picks Allow Once (the choice whose answer is `once`); the client sends it as the card has it.
+    const once = card.choices.find(choice => choice.answer === "once");
+    const answered = await client.answer(session, card.id, draw.answerOf(once));
+    assert.equal(answered.status, 200, answered.text);
+    assert.deepEqual((await codex.answeredFor("c1")).result, { decision: "accept" });
+    await turnEnded(session);
+    await until(() => seen("waiting")?.sessions === 0, () => `The waiting count stayed: ${JSON.stringify(seen("waiting"))}`);
+  });
+
+  test("reads the sidebar's lists: what's at work, and what needs you", { timeout: 90000 }, async () => {
+    const session = await start();
+    codex.script("Busy work", [words("b1", "On it."), { until: "thin-busy-go" }, words("b2", "Done.")]);
+    await send(session, "msg_thinBusy", "Busy work");
+    // At work: the box's own list, and its count. (Once what the other features left has settled,
+    // this one alone.)
+    let atWork;
+    const busy = await until(async () => {
+      atWork = (await client.atWork()).json;
+      return atWork?.sessions?.length === 1 && atWork.sessions[0].id === session && atWork;
+    }, () => `The session never showed at work alone: ${JSON.stringify(atWork)}`, 30000, 50);
+    assert.equal(busy.working, 1, JSON.stringify(busy));
+    assert.equal(busy.computers.find(each => each.here).working, 1);
+    codex.go("thin-busy-go");
+    await turnEnded(session);
+    // Once it's done: off the box's at-work list, and nothing needs you, by the box's counts.
+    await until(async () => !(await client.atWork()).json.sessions.some(each => each.id === session), "It stayed at work.");
+    const counts = await client.waitingCounts();
+    assert.equal(counts.status, 200, counts.text);
+    assert.deepEqual([counts.json.sessions, counts.json.dock], [0, 0]);
+    // Unread: the box's own list of conversations with a turn you haven't seen.
+    await until(() => seen("sessions")?.unreadSessions?.some(each => each.session === session),
+      "The finished turn was never listed unread.");
+  });
+
+  test("lists the accounts, and reads the usage cards", { timeout: 90000 }, async () => {
+    const catalog = await client.catalog();
+    assert.equal(catalog.status, 200, catalog.text);
+    const codexRow = catalog.json.agents.find(each => each.id === "codex-cli");
+    assert.ok(codexRow, JSON.stringify(catalog.json.agents.map(each => each.id)));
+    const shown = draw.account(codexRow);
+    assert.ok(shown.lines.some(line => line.includes("you@example.test")), JSON.stringify(shown));
+    assert.ok(shown.actions.every(action => action.length > 0));
+    // Usage: Refresh, and once Codex has been read its card says what to show.
+    const refreshed = await client.refreshLimits();
+    assert.equal(refreshed.status, 200, refreshed.text);
+    const card = await until(async () => {
+      const limits = (await client.limits()).json?.data;
+      const row = limits?.rows?.find(each => each.service === "codex");
+      return row?.card?.lines?.length && row.card;
+    }, async () => `Codex's card never filled in: ${JSON.stringify((await client.limits()).json?.data?.rows)}`, 45000, 250);
+    const drawn = draw.usageCard(card);
+    assert.equal(drawn.title, "Codex");
+    // (Each reset is a time the box gives, written out by no client's rule here: #5624.)
+    assert.deepEqual(drawn.lines.map(each => [each.title, each.words, each.times]),
+      [["5-hour", "60% left · resets ", [{ at: (reset - 2 * 86400) * 1000, as: "time" }]],
+        ["Weekly", "15% left · resets ", [{ at: reset * 1000, as: "time" }]]]);
+  });
+
+  test("lists the computers, and reads this computer's page", { timeout: 60000 }, async () => {
+    const computers = await client.computers();
+    assert.equal(computers.status, 200, computers.text);
+    const [here] = computers.json.computers;
+    const row = draw.computer(here);
+    assert.ok(row.name.length > 0 && row.title.length > 0 && row.working.length > 0, JSON.stringify(row));
+    // Its page: the box describes it as a Settings page.
+    const section = (await client.settings()).json.sections.find(each => each.tab === "overview");
+    const page = await client.settingsPage(section.id);
+    assert.equal(page.status, 200, page.text);
+    const rows = page.json.groups.flatMap(group => group.rows).map(draw.settingsRow);
+    assert.ok(page.json.title.length > 0);
+    assert.equal(rows.find(each => each.kind === "status" && each.title === "Kuvo Code")?.line, "Only a machine's own Kuvo Code folder updates itself.");
+  });
+
+  test("adds a Work Queue item with a file, updates it and lists it", { timeout: 60000 }, async () => {
+    const fields = {
+      title: "Write the thin client", body: "See the notes.",
+      files: [{ name: "notes.txt", uri: `data:text/plain;base64,${Buffer.from("The notes.\n").toString("base64")}` }],
+    };
+    const added = await client.addItem("thin-client-add", fields);
+    assert.equal(added.status, 200, added.text);
+    const { id, number } = added.json.item;
+    // The same operation id gets the same answer.
+    assert.equal((await client.addItem("thin-client-add", fields)).json.item.id, id);
+    const read = await client.item(id);
+    assert.equal(read.status, 200, read.text);
+    assert.deepEqual(read.json.item.files.map(file => file.name), ["notes.txt"]);
+    assert.equal((await client.itemFile(id, "notes.txt")).text, "The notes.\n");
+    const updated = await client.updateItem("thin-client-update", id, { status: "in-progress" });
+    assert.equal(updated.status, 200, updated.text);
+    const list = await client.workQueue("owner=all&counts=1");
+    assert.equal(list.status, 200, list.text);
+    const listed = list.json.items.find(each => each.id === id);
+    assert.equal(listed.number, number);
+    assert.equal(listed.status, "in-progress");
+  });
+
+  test("lists the bots, opens one and sends it a message", { timeout: 120000 }, async () => {
+    const offered = await until(async () => (await client.offeredModels()).json?.models?.find(each => each.providerID === "codex-cli"),
+      "Codex's models were never offered.", 45000, 250);
+    const made = await client.makeBot("thin-client-bot", { name: "Scout", model: { providerID: offered.providerID, id: offered.id } });
+    assert.equal(made.status, 201, made.text);
+    const bots = await client.bots();
+    const bot = bots.json.bots.find(each => each.id === made.json.bot.id);
+    assert.equal(draw.bot(bot).name, "Scout");
+    // Open it: its conversation, where it greets you first.
+    await opened(bot.session, open => open.running === false && open.data.some(row => row.type === "idle"), "its greeting");
+    codex.script("Check the build", [words("s1", "The build is green.")]);
+    await send(bot.session, "msg_thinBot", "Check the build");
+    await opened(bot.session, open => says(open, "The build is green."), "its answer");
+  });
+
+  test("reads the bell's number and its dot as the box counts them", { timeout: 60000 }, async () => {
+    // (Codex's update is bell news; each turn's news is for system notifications alone.)
+    const bell = await until(() => seen("bell")?.notices && seen("bell"), "The bell never came.");
+    assert.deepEqual(draw.bell(bell), { count: 1, unseen: 1 });
+  });
+
+  // What a client still can't do without deciding it itself: logic still living in the app, each
+  // with the Work Queue item that moves it to the box.
+  for (const [what, item] of [
+    ["words a turn's end, a running turn and a group of tool steps from the box alone", "#5615"],
+    ["offers Steer, Send Now or Send on each waiting message as the box says, and its refusals in the box's words", "#5616"],
+    ["answers a permission card with Return and Escape as the box marks them", "#5617"],
+    ["names an untitled conversation and a project, and draws Chats and Pinned as the box cuts them", "#5618"],
+    ["lists the bell's rows without filtering the feed", "#5619"],
+    ["draws Settings › Accounts, Models and Usage from kuvo/settings, every word the box's", "#5620"],
+    ["says where the setup's update stands, each computer's status and who can become main, in the box's words", "#5621"],
+    ["shows a Work Queue item's history, its empty lists and the rail's count from the box", "#5622"],
+    ["says what a bot is doing, and its sidebar mark, from the box", "#5623"],
+    ["shows a usage card's reset times in the box's words", "#5624"],
+    ["sends without its own retries: the box keeps the outbox and says how each message is doing", "#5196"],
+    ["marks what's at work in the sidebar and a conversation's dot from the box's one rule", "#5606"],
+    ["words Activity's sections (\"3 working\", \"2 done\") from the box", "#5293"],
+    ["shows a model row's \"Model · Level\" as the box words it", "#5278"],
+  ]) test.todo(`${what} (${item})`);
+});
+
+// (Its own box: what it changes stays out of the other features' way.)
+test("draws every Settings page by kind, changes one control of each kind from the page alone, and resets to defaults", { timeout: 120000 }, async t => {
+  const codex = await scriptedCodex({});
+  t.after(() => codex.close());
+  const folder = path.join(codex.root, "worktrees");
+  fs.mkdirSync(folder, { recursive: true });
+  const client = thinClient(await codex.start());
+  const page = async section => {
+    const answer = await client.settingsPage(section);
+    assert.equal(answer.status, 200, `${section}: ${answer.text}`);
+    return answer.json;
+  };
+  const rowOf = (shown, id) => shown.groups.flatMap(group => group.rows).find(row => row.id === id);
+  const index = await client.settings();
+  assert.equal(index.status, 200, index.text);
+  const kinds = new Map();
+  for (const section of index.json.sections) {
+    assert.ok(section.title.length > 0, JSON.stringify(section));
+    // Every row is drawn by its kind, every word from the box.
+    for (const group of (await page(section.id)).groups) {
+      for (const row of group.rows) {
+        const drawn = draw.settingsRow(row);
+        assert.ok(drawn.title || group.title, `${section.id}/${row.id} has no title to draw`);
+        if (!kinds.has(row.kind)) kinds.set(row.kind, []);
+        kinds.get(row.kind).push({ section: section.id, row });
+      }
+    }
+  }
+  assert.deepEqual([...kinds.keys()].filter(kind => !draw.kinds.includes(kind)), [], "a kind the client can't draw");
+  // One control of each kind changed, the new value taken from what the row offers, and the box's
+  // page then shows it.
+  const changed = [];
+  for (const [kind, rows] of kinds) {
+    const offered = rows.map(each => ({ ...each, change: pickChange(each.row, folder) })).find(each => each.change);
+    if (!offered) continue;
+    const { section, row, change } = offered;
+    const answer = change.action
+      ? await client.act(section, row, change.action, change.values)
+      : await client.change(section, row, change.value);
+    assert.equal(answer.status, 200, `${kind} ${section}/${row.id}: ${answer.text}`);
+    if (kind === "list") {
+      const listed = await until(async () => rowOf(await page(section), row.id).items.length === row.items.length + 1 && rowOf(await page(section), row.id),
+        `${section}/${row.id} never listed what was added`);
+      assert.ok(draw.settingsRow(listed).words.includes(change.values.name), JSON.stringify(listed));
+    } else if (kind === "meter") {
+      const measured = await until(async () => rowOf(await page(section), row.id)?.parts?.length && rowOf(await page(section), row.id),
+        `${section}/${row.id} was never measured`);
+      assert.ok(measured.parts.every(part => part.title.length > 0 && part.words.length > 0), JSON.stringify(measured));
+    } else {
+      assert.deepEqual(rowOf(answer.json, row.id).value, change.value, `${section}/${row.id} didn't take the new value`);
+    }
+    changed.push(kind);
+  }
+  assert.deepEqual(changed.sort(), ["choice", "folder", "list", "meter", "number", "switch", "text"]);
+  // Reset to Defaults (an Actions row), asked first in the box's words: a choice made here goes.
+  const compaction = rowOf(await page("conversations"), "compaction");
+  assert.equal(compaction.value, "400000");
+  const chosen = await client.change("conversations", compaction, "600000");
+  assert.equal(rowOf(chosen.json, "compaction").value, "600000", chosen.text);
+  const reset = rowOf(await page("advanced"), "reset");
+  const [action] = draw.settingsRow(reset).actions;
+  assert.ok(action.can && Object.values(action.confirm).every(Boolean), JSON.stringify(reset));
+  assert.equal((await client.act("advanced", reset, reset.actions[0])).status, 200);
+  assert.equal(rowOf(await page("conversations"), "compaction").value, "400000");
+});

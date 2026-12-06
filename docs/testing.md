@@ -205,6 +205,28 @@ not travel to the test machine. Set `KUVO_HEAVY_SH` to the shared checkout's
 `scripts/heavy.sh` when running from a linked worktree.
 For an exact rerun, place Node's `--test-name-pattern=…` before the area name.
 
+### The thin client
+
+`protocol/conformance/thin-client.mjs` is a client with no rules of its own: it reaches one box as
+the desktop app does, sends what a user picked, and keeps what the box said as it said it. It makes
+up no words, keeps no state of its own beyond what the box sent, reads nothing out of text, retries
+nothing, and never counts, sorts or filters. `thin-client.test.mjs` drives every feature with it
+against boxes on the scripted Codex: projects and conversations (a turn, the queue, Stop, a
+permission ask), the sidebar's lists, every Settings page by kind, accounts and usage, computers,
+the Work Queue, bots and the bell.
+
+Where a feature can't be done without the client deciding something, that's logic still living
+in the app. It's a `test.todo` naming the Work Queue item that moves it to the box. Keep the client
+free of rules: a gap is filed and listed, never worked around in the client. When an item lands,
+turn its `test.todo` into a test.
+
+Build the box first (`scripts/cargo-box.sh build --bin kuvo-box`), then run it with every other
+`KUVO_*` unset. It starts its own boxes in private homes and stops them; about 20 seconds.
+
+```sh
+KUVO_BOX_BIN=box/target/debug/kuvo-box node --test protocol/conformance/thin-client.test.mjs
+```
+
 For the differential runner, use an offline scratch home with synthetic data and no process
 records. A sequence is a JSON array such as `[{"method":"GET","path":"kuvo/info"}]`. Use
 `{{home}}` in a body or query to refer to each run's copy. The runner returns 0 for a match,
