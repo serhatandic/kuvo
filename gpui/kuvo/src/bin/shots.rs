@@ -1137,6 +1137,13 @@ const SCREENS: &[Screen] = &[
     // Integration Tokens (#5638): each integration's token on each computer that keeps it,
     // managed in Integrations.
     Screen { slug: "settings-vault-integration-tokens", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_tokens) },
+    // What its rows open (pressed as a click does: the row's act), and the pointer on a row.
+    Screen { slug: "settings-vault-integration-tokens-open-github", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_tokens_open_github) },
+    Screen { slug: "settings-vault-integration-tokens-open-sentry", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_tokens_open_sentry) },
+    Screen { slug: "settings-vault-integration-tokens-open-integrations", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_tokens_open_from_integrations) },
+    // From a Vault row in a short window: the sheet scrolled to that computer's row.
+    Screen { slug: "settings-vault-integration-tokens-open-sentry-short", width: 1280., height: 420., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_tokens_open_sentry) },
+    Screen { slug: "settings-vault-integration-tokens-open-hover", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_tokens) },
     Screen { slug: "settings-vault-empty", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault-public-key", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_public_key) },
     Screen { slug: "settings-vault-ssh-refused", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_ssh_refused) },
@@ -2793,6 +2800,18 @@ fn vault_tokens(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
     let view = settings(w, "vault", window, cx);
     let place = view.read(cx).place();
     view.update(cx, |view, cx| view.act(kuvo::settings::Act::Found { place, row: Some("row-integration-github-here-key".into()) }, cx));
+}
+/// A token's row in the Vault pressed: its integration's sheet in Integrations.
+fn vault_tokens_open(w: &mut Workspace, app: &str, computer: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "vault", window, cx);
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Integration { id: app.into(), computer: Some(computer.into()) }, cx));
+}
+fn vault_tokens_open_github(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_tokens_open(w, "github", "hetzner-key", window, cx); }
+fn vault_tokens_open_sentry(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_tokens_open(w, "sentry", "lokum-key", window, cx); }
+/// The same integration's sheet opened from Integrations (its row's button), as it always was.
+fn vault_tokens_open_from_integrations(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    w.marketplace().update(cx, |view, cx| view.open_integration("github", None, window, cx));
+    w.show_area(kuvo::area::Area::Marketplace, window, cx);
 }
 /// A thousand sign-ins, searched by a username.
 fn vault_search(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -5113,6 +5132,18 @@ fn main() -> anyhow::Result<()> {
             if screen.slug.starts_with("settings-vault") {
                 use serde_json::json;
                 stand_in.show_vault();
+                // What the Integration Tokens rows open (#5638): Integrations across This Mac,
+                // hetzner, lokum and two more; GitHub's token on This Mac and hetzner, Sentry's
+                // refused on lokum, as the Vault's rows say.
+                if screen.slug.starts_with("settings-vault-integration-tokens-open") {
+                    use kuvo::stand_in::marketplace::{Layout, Sample};
+                    stand_in.marketplace_sample(Sample::InUse);
+                    stand_in.marketplace_fleet(Layout::Five);
+                    for (app, computer) in [("github", "here-key"), ("github", "hetzner-key"), ("linear", "here-key")] {
+                        stand_in.marketplace_sign_in_done(app, computer);
+                    }
+                    stand_in.marketplace_sign_in_refused("sentry", "lokum-key");
+                }
                 if screen.slug == "settings-vault-locked" {
                     stand_in.with_vault(|vault| vault.locked = true);
                 }
@@ -6391,6 +6422,17 @@ fn main() -> anyhow::Result<()> {
                         queue_page(workspace.read(cx), cx).read(cx).priority_mark_for_shot("wqi_232").expect("an urgent item")
                     };
                     mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+                cx.advance_clock(std::time::Duration::from_millis(550));
+                cx.run_until_parked();
+            }
+            // The pointer on GitHub's row on hetzner, in the Vault's Integration Tokens.
+            if screen.slug == "settings-vault-integration-tokens-open-hover" {
+                use gpui::{Modifiers, MouseMoveEvent, PlatformInput};
+                cx.update_window(any, |_, window, cx| {
+                    mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position: gpui::point(px(900.), px(335.)), pressed_button: None, modifiers: Modifiers::default() }));
                     window.refresh();
                 })?;
                 cx.run_until_parked();

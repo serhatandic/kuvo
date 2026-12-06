@@ -126,9 +126,9 @@ pub enum Go {
     /// Marketplace › Apps › Your Servers (from a computer's Agents tab in Settings): that
     /// computer's (its key; none: the window's).
     Servers(Option<String>),
-    /// Marketplace › Integrations with an integration's sheet open, by its id (from its token's
-    /// row in the Vault, #5638).
-    Integration(String),
+    /// Marketplace › Integrations with an integration's sheet open, by its id, at one computer's
+    /// row (from its token's row in the Vault, #5638).
+    Integration(String, Option<String>),
     /// A place in Settings or in a computer's settings (`yours/…`, `box/…`) picked from the other.
     Setting(String),
 }
@@ -231,7 +231,7 @@ impl AreaView {
         let shows = settings.as_ref().map(|settings| cx.subscribe(settings, |_: &mut AreaView, _, asked: &crate::settings::ShowInComputers, cx| cx.emit(Go::Computers(asked.0.clone()))));
         let opens = settings.as_ref().map(|settings| cx.subscribe(settings, |_: &mut AreaView, _, opened: &Opened, cx| cx.emit(Go::Opened(opened.address.clone()))));
         let servers = settings.as_ref().map(|settings| cx.subscribe(settings, |_: &mut AreaView, _, asked: &OpenMarketplace, cx| cx.emit(Go::Servers(asked.computer.clone()))));
-        let integrations = settings.as_ref().map(|settings| cx.subscribe(settings, |_: &mut AreaView, _, asked: &crate::settings::OpenIntegration, cx| cx.emit(Go::Integration(asked.id.clone()))));
+        let integrations = settings.as_ref().map(|settings| cx.subscribe(settings, |_: &mut AreaView, _, asked: &crate::settings::OpenIntegration, cx| cx.emit(Go::Integration(asked.id.clone(), asked.computer.clone()))));
         let changes = settings.as_ref().map(|settings| cx.observe(settings, |_, _, cx| cx.notify()));
         let page = (area == Area::Bots).then(|| cx.new(|cx| BotsView::new(client.clone(), live, cx)));
         let page_subscriptions = page

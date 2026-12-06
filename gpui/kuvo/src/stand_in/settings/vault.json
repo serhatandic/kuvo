@@ -1481,6 +1481,7 @@
         "line": "MacBook Pro · Token ••••••••",
         "kind": "open",
         "integration": "github",
+        "integrationComputer": "here-key",
         "badge": {
          "words": "Managed in Integrations",
          "tone": "quiet"
@@ -1494,6 +1495,7 @@
         "line": "hetzner · Token ••••••••",
         "kind": "open",
         "integration": "github",
+        "integrationComputer": "hetzner-key",
         "badge": {
          "words": "Managed in Integrations",
          "tone": "quiet"
@@ -1507,6 +1509,7 @@
         "line": "MacBook Pro · Sign-in ••••••••",
         "kind": "open",
         "integration": "linear",
+        "integrationComputer": "here-key",
         "badge": {
          "words": "Managed in Integrations",
          "tone": "quiet"
@@ -1517,9 +1520,10 @@
        {
         "id": "integration-sentry-lokum-key",
         "title": "Sentry",
-        "line": "lokum · Token •••••••• · Sentry refused it",
+        "line": "lokum · Sign-in •••••••• · Sentry refused it",
         "kind": "open",
         "integration": "sentry",
+        "integrationComputer": "lokum-key",
         "badge": {
          "words": "Managed in Integrations",
          "tone": "quiet"

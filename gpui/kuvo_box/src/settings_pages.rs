@@ -609,6 +609,9 @@ pub struct Row {
     /// client opens itself (the Vault's Integration Tokens, #5638).
     #[serde(default)]
     pub integration: Option<String>,
+    /// The computer whose sign-in an `integration` row is, by its key: the sheet opens at its row.
+    #[serde(default, rename = "integrationComputer")]
+    pub integration_computer: Option<String>,
     /// A picture drawn before its title (an integration's), read from this route of the same box.
     #[serde(default)]
     pub logo: Option<String>,

@@ -170,7 +170,8 @@ async fn integration_tokens(ctx: &Context) -> Option<Value> {
     last.clone()
 }
 /// One integration's token (or sign-in) on one computer (`kuvo/marketplace/tokens`): named for the
-/// integration and the computer, its value hidden, opening the integration's sheet. Nothing here
+/// integration and the computer, its value hidden, opening the integration's sheet at that
+/// computer's row (`integrationComputer`). Nothing here
 /// changes or deletes it: that's Integrations'.
 fn integration_row(kept: &Value) -> Value {
     let (app, computer) = (text(&kept["app"]), text(&kept["computer"]));
@@ -179,7 +180,7 @@ fn integration_row(kept: &Value) -> Value {
     if kept["refused"] == true {
         line.push_str(&format!(" · {} refused it", text(&kept["title"])));
     }
-    let mut row = json!({"id":format!("integration-{app}-{computer}"),"title":kept["title"],"line":line,"kind":"open","integration":app,
+    let mut row = json!({"id":format!("integration-{app}-{computer}"),"title":kept["title"],"line":line,"kind":"open","integration":app,"integrationComputer":computer,
         "badge":{"words":"Managed in Integrations","tone":"quiet"}});
     if kept["refused"] == true { row["tone"] = json!("warning"); }
     if let Some(logo) = kept["logo"].as_str() { row["logo"] = json!(logo); }
@@ -1478,7 +1479,7 @@ mod tests {
     #[test]
     fn an_integration_token_row_names_its_computer_hides_its_value_and_opens_integrations() {
         let row = integration_row(&json!({"app":"github","title":"GitHub","auth":"token","computer":"k1","computerName":"Desk","here":false,"logo":"kuvo/marketplace/apps/github/logo"}));
-        assert_eq!(row, json!({"id":"integration-github-k1","title":"GitHub","line":"Desk · Token ••••••••","kind":"open","integration":"github",
+        assert_eq!(row, json!({"id":"integration-github-k1","title":"GitHub","line":"Desk · Token ••••••••","kind":"open","integration":"github","integrationComputer":"k1",
             "badge":{"words":"Managed in Integrations","tone":"quiet"},"logo":"kuvo/marketplace/apps/github/logo"}));
         let refused = integration_row(&json!({"app":"notion","title":"Notion","auth":"oauth","computer":"k2","computerName":"hetzner","here":true,"refused":true}));
         assert_eq!((refused["line"].as_str(), refused["tone"].as_str()), (Some("hetzner · Sign-in •••••••• · Notion refused it"), Some("warning")));

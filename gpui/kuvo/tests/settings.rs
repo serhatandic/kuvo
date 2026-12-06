@@ -2608,7 +2608,42 @@ fn the_vault_lists_integration_tokens_and_each_opens_its_integration(cx: &mut Te
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Marketplace);
     let sheet = workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).sheet_words()).expect("its sheet in Integrations");
     assert_eq!(sheet.name, "GitHub");
+    // The sheet is for hetzner's token: its row is marked, with every one of its actions on it,
+    // and nothing is ticked (#5638).
+    let focused: Vec<&str> = sheet.rows.iter().filter(|row| row.focus).map(|row| row.computer.as_str()).collect();
+    assert_eq!(focused, ["hetzner-key"]);
+    assert!(workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).sheet_ticks()).is_empty(), "nothing ticked");
+    assert!(!shown(cx, "market-token-field"), "no token pasted for computers picked");
+    let hetzner = sheet.rows.iter().find(|row| row.focus).unwrap();
+    assert!(!hetzner.actions.is_empty());
+    let ids = workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).sheet_row_action_ids("hetzner-key"));
+    for id in ids {
+        assert!(shown(cx, &format!("market-signin-hetzner-key-{id}")), "{id} on hetzner's row");
+    }
     assert!(vault_sent(&stand_in).is_empty(), "nothing sent to the vault");
+}
+
+/// Opened from a Vault row whose computer is low in a long sheet, in a short window, the sheet
+/// scrolls so that computer's row is in view (#5638).
+#[gpui::test]
+fn the_sheet_opened_from_a_vault_row_scrolls_to_its_computer(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_vault();
+    stand_in.marketplace_sample(kuvo::stand_in::marketplace::Sample::InUse);
+    stand_in.marketplace_fleet(kuvo::stand_in::marketplace::Layout::Five);
+    stand_in.marketplace_sign_in_refused("sentry", "lokum-key");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    cx.simulate_resize(size(px(1280.), px(330.)));
+    // (As its row in the Vault opens it: the first test clicks one.)
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.marketplace().update(cx, |view, cx| view.open_integration("sentry", Some("lokum-key"), window, cx));
+        workspace.show_area(Area::Marketplace, window, cx);
+    });
+    cx.run_until_parked();
+    let body = bounds(cx, "market-sheet-body").expect("Sentry's sheet");
+    let row = bounds(cx, "market-signins-row-lokum-key").expect("lokum's row");
+    assert!(row.top() >= body.top() && row.bottom() <= body.bottom(), "lokum's row {row:?} in the sheet's view {body:?}");
+    assert!(shown(cx, "market-signin-lokum-key-try-again"), "its Try Again on it");
 }
 
 /// On a Mac, Always Allow asks Touch ID or the Mac's password after its confirmation, and goes only

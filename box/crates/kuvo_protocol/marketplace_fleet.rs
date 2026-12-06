@@ -74,13 +74,16 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             "computerName":"string","here":"bool","refused?":"bool","logo?":"string"}}}}}}
     }))?);
     // A settings row may open an integration's sheet in Integrations (`integration`, its id: the
-    // Vault's Integration Tokens, #5638) and be drawn with the integration's picture (`logo`, a
-    // route of the same box), wherever a row may open an address.
+    // Vault's Integration Tokens, #5638) at one computer's row (`integrationComputer`, its key),
+    // and be drawn with the integration's picture (`logo`, a route of the same box), wherever a
+    // row may open an address.
     let (integration, logo) = (super::remove_kuvo::field("integration", json!("string"))?, super::remove_kuvo::field("logo", json!("string"))?);
+    let on = super::remove_kuvo::field("integrationComputer", json!("string"))?;
     let mut rows = 0;
     for route in answers.routes.iter_mut().filter(|route| route.route.contains("kuvo/settings")) {
         for shape in route.answers.values_mut() {
             rows += super::remove_kuvo::add_beside(shape, "address", &integration);
+            super::remove_kuvo::add_beside(shape, "address", &on);
             super::remove_kuvo::add_beside(shape, "address", &logo);
         }
     }

@@ -1102,6 +1102,18 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     let ticks: Vec<&Value> = card["signIns"].as_array().unwrap().iter().map(|row| &row["pick"]).collect();
     assert_eq!(ticks, [&json!({"ticked":true,"enabled":false}), &json!({"ticked":true,"enabled":false}), &json!({"ticked":true,"enabled":true})]);
     assert_eq!(card["pick"]["go"], "Sign In on {count} Computers");
+    // Opened for one computer's sign-in (its row in the Vault, #5638): that row says so, nothing
+    // is ticked or walked, and each row offers its own actions.
+    let (_, for_lab) = ask(&a, http::Method::GET, "example?computer=Lab", None).await;
+    let rows = for_lab["signIns"].as_array().unwrap();
+    let focused: Vec<&Value> = rows.iter().filter(|row| row["focus"] == true).map(|row| &row["computer"]).collect();
+    assert_eq!(focused, [&json!("Lab")]);
+    assert!(rows.iter().all(|row| row.get("pick").is_none()) && for_lab.get("pick").is_none(), "{for_lab}");
+    assert_eq!(rows[2]["actions"], json!([{"id":"sign-in","title":"Sign In"}]));
+    assert!(!for_lab["checklistActions"].as_array().unwrap().iter().any(|action| action["id"] == "sign-in-all"), "{for_lab}");
+    let (_, for_studio) = ask(&a, http::Method::GET, "example?computer=Studio", None).await;
+    assert_eq!(for_studio["signIns"][0]["actions"], json!([{"id":"sign-out","title":"Sign Out"},{"id":"sign-in-again","title":"Sign In Again"}]));
+    assert_eq!(for_studio["signIns"][0]["focus"], true);
     assert_eq!(apps["filters"][1], json!({"id":"not-signed-in","title":"Not Signed In","count":1}));
     let (_, missing) = a.catalog_view(&HashMap::from([("missing".to_owned(), "true".to_owned())])).await;
     let shown: Vec<&Value> = missing["areas"][0]["items"].as_array().unwrap().iter().map(|item| &item["id"]).collect();

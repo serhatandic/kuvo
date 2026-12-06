@@ -654,7 +654,13 @@ impl Market {
                 json_answer(200, json!({ "id": id, "problems": [] }))
             }
             ("GET", ["apps", id]) => match self.apps.iter().find(|(app, _)| app["id"] == json!(id)) {
-                Some((app, connected)) => json_answer(200, self.app_card(app, true, *connected, true)),
+                Some((app, connected)) => {
+                    let mut card = self.app_card(app, true, *connected, true);
+                    if let Some(computer) = query("computer") {
+                        fleet::focus_card(&mut card, &computer);
+                    }
+                    json_answer(200, card)
+                }
                 None => match self.catalog_app(id) {
                     Some(app) => json_answer(200, self.app_card(&app, false, false, true)),
                     None => missing(),

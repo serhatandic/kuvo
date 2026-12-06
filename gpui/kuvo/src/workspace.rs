@@ -611,8 +611,8 @@ impl Workspace {
                     this.marketplace.update(cx, |view, cx| view.show_servers_on(on, cx));
                     this.show_area(Area::Marketplace, window, cx);
                 }
-                Go::Integration(id) => {
-                    this.marketplace.update(cx, |view, cx| view.open_integration(id, window, cx));
+                Go::Integration(id, computer) => {
+                    this.marketplace.update(cx, |view, cx| view.open_integration(id, computer.as_deref(), window, cx));
                     this.show_area(Area::Marketplace, window, cx);
                 }
                 Go::SearchBotsAndSessions => { this.open_quick_search(window, cx); }

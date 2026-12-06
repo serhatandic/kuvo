@@ -150,6 +150,9 @@ pub struct SignInRow {
     /// whether it can be changed. A box from before says none.
     #[serde(default)]
     pub pick: Option<Tick>,
+    /// The sheet was opened for this computer's sign-in (its row in the Vault, #5638).
+    #[serde(default)]
+    pub focus: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -1026,7 +1029,16 @@ impl BoxClient {
     }
 
     pub fn marketplace_app(&self, id: &str) -> Result<AppDetails> {
-        self.get(&format!("{ROOT}/apps/{}", segment(id)))
+        self.marketplace_app_on(id, None)
+    }
+
+    /// An app's details; with `computer`, as its sheet opens for that computer's sign-in (its row
+    /// in the Vault): that row has `focus`, and nothing is picked.
+    pub fn marketplace_app_on(&self, id: &str, computer: Option<&str>) -> Result<AppDetails> {
+        match computer {
+            Some(computer) => self.get(&format!("{ROOT}/apps/{}?computer={}", segment(id), segment(computer))),
+            None => self.get(&format!("{ROOT}/apps/{}", segment(id))),
+        }
     }
 
     pub fn add_marketplace_app(&self, id: &str) -> Result<Value> {

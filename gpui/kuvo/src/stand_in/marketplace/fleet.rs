@@ -743,3 +743,22 @@ impl Market {
         }
     }
 }
+
+/// The sheet as the box opens it for one computer's sign-in (`?computer=`, its row in the Vault,
+/// #5638): that row has `focus`, and nothing is picked or walked.
+pub(super) fn focus_card(card: &mut Value, computer: &str) {
+    let Some(rows) = card["signIns"].as_array_mut() else { return };
+    let Some(row) = rows.iter_mut().find(|row| row["computer"] == json!(computer)) else { return };
+    row["focus"] = json!(true);
+    for row in rows.iter_mut() {
+        if let Some(row) = row.as_object_mut() {
+            row.remove("pick");
+        }
+    }
+    if let Some(card) = card.as_object_mut() {
+        card.remove("pick");
+    }
+    if let Some(actions) = card["checklistActions"].as_array_mut() {
+        actions.retain(|action| action["id"] != json!("sign-in-all"));
+    }
+}

@@ -97,6 +97,8 @@ pub struct OpenMarketplace {
 /// #5638), by its id: integrations are the same on all your computers.
 pub struct OpenIntegration {
     pub id: String,
+    /// The computer whose sign-in it was asked for (its key): the sheet opens at its row.
+    pub computer: Option<String>,
 }
 
 /// The key of one of your own settings' sections.
@@ -2216,7 +2218,7 @@ impl SettingsView {
                 }, cx);
             }
             Act::Section(id) => cx.emit(Pick { place: box_key(self.computer.as_deref().unwrap_or_default(), &id), record: true }),
-            Act::Integration(id) => cx.emit(OpenIntegration { id }),
+            Act::Integration { id, computer } => cx.emit(OpenIntegration { id, computer }),
             Act::OldSignIns(act) => self.old_sign_ins_act(act, cx),
             Act::Go(place) => {
                 self.search.update(cx, |field, cx| field.set_text("", cx));

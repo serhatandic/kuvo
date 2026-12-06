@@ -379,7 +379,7 @@ impl MarketplaceService {
             let installed = confirmed_apps.iter().any(|x| x.id == app.id);
             async move {
                 let mut card = self.app_card(&app, installed, false).await;
-                if installed { self.checklist_card(&app, &mut card).await; }
+                if installed { self.checklist_card(&app, &mut card, None).await; }
                 card
             }
         })).buffered(4).collect().await;
@@ -1256,7 +1256,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
     {
         let s = svc.clone();
         routes.register::<get_kuvo_marketplace_apps_id::Spec, _, _>(Access::DesktopOrPaired, move |call| {
-            let (s, raw) = (s.clone(), call.param("id").map(str::to_owned));
+            let (s, raw, query) = (s.clone(), call.param("id").map(str::to_owned), parse_query(&call.request.path));
             async move {
                 let id = decode_uri_component(raw.as_deref().unwrap_or("")).ok_or_else(|| pair_refusal(no(400, "That item name isn’t valid.")))?;
                 if custom::local_id(&id).is_some() {
@@ -1271,7 +1271,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                     return reply(no(404, "This integration is no longer installed. Refresh Marketplace."));
                 };
                 let mut card = s.app_card(&a, inst.is_some(), true).await;
-                if inst.is_some() { s.checklist_card(&a, &mut card).await; }
+                if inst.is_some() { s.checklist_card(&a, &mut card, query.get("computer").map(String::as_str)).await; }
                 reply((200, card))
             }
         });

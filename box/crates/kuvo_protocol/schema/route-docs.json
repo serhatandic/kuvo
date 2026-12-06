@@ -811,7 +811,7 @@
     },
     "GET kuvo/marketplace/apps/:id": {
       "area": "marketplace",
-      "description": "An app's details and its actions' words."
+      "description": "An app's details and its actions' words. With ?computer=<key>, the sheet as opened for that computer's sign-in (its row in the Vault): that row has focus:true, and nothing is picked (no pick, no ticks, no sign-in-all), so every row offers its own actions."
     },
     "GET kuvo/marketplace/apps/:id/logo": {
       "area": "marketplace"

@@ -166,8 +166,8 @@ pub enum Act {
     /// Opens another section of the computer shown.
     Section(String),
     /// Opens an integration's sheet in Marketplace › Integrations, by its id (the Vault's
-    /// Integration Tokens are managed there).
-    Integration(String),
+    /// Integration Tokens are managed there), at one computer's row where it names one.
+    Integration { id: String, computer: Option<String> },
     /// Opens or closes what a row keeps folded (a meter's breakdown), by its key.
     Expand(String),
     /// Goes to a place in Settings (`mod.rs`, its keys): another section, or the other side.
