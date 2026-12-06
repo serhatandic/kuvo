@@ -19,6 +19,7 @@ use kuvo_box::areas::{Bot, Look};
 use kuvo_box::follow::{Follow, Followed};
 use kuvo_box::groups::{Activity, Chat, Group, GroupMessage, GroupTask};
 use kuvo_box::messages::{Content, Message, Step, Time, UserMessage};
+use kuvo_box::parts::Parts;
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize,
     chat_list::{ChatListState, chat_list},
@@ -531,7 +532,11 @@ fn authors(group: Option<&Group>, bots: &[Bot]) -> Vec<(String, String, Option<L
 pub fn drawn(said: &GroupMessage) -> Message {
     let time = Time { created: said.at_ms(), completed: None };
     match (&said.author, said.kind.as_str()) {
-        (None, "message") => Message::User(UserMessage { id: said.id.clone(), time, text: said.text.clone(), files: Vec::new(), metadata: None, read_parts: None, can_edit: false, attachments: None }),
+        // (What was pasted in it is drawn apart, as in a session's: its box says where it is.)
+        (None, "message") => {
+            let read_parts = (!said.pasted.is_empty()).then(|| Parts { pasted: said.pasted.clone(), ..Parts::words(said.text.clone()) });
+            Message::User(UserMessage { id: said.id.clone(), time, text: said.text.clone(), files: Vec::new(), metadata: None, read_parts, can_edit: false, attachments: None })
+        }
         (Some(_), _) => {
             let mut content: Vec<Content> = said.steps.iter().filter_map(|step| serde_json::from_value(step.clone()).ok()).filter(|step| matches!(step, Content::Tool { .. })).collect();
             content.push(Content::Text(said.text.clone()));

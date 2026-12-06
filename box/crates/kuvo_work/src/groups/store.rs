@@ -81,8 +81,47 @@ pub struct Message {
     pub report: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub named: Option<String>,
+    /// What was pasted in `text` (a log, some code), drawn apart from what was typed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pasted: Vec<Pasted>,
     #[serde(flatten)]
     pub other: BTreeMap<String, Value>,
+}
+
+/// A part of a message's words that was pasted, by where it is in them: UTF-8 byte offsets,
+/// `start` to `end` (as a session's message keeps them, `parts.pasted`).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Pasted {
+    pub start: usize,
+    pub end: usize,
+}
+
+/// The most pasted parts one message keeps.
+const PASTED_MOST: usize = 100;
+
+impl Pasted {
+    /// The parts a client gave (`pasted`) of `given`, the words as it sent them, as they are in
+    /// `kept`, those words trimmed: moved past what trimming took off the start, each one inside
+    /// them, on character bounds, after the one before it; one that isn't, or doesn't read, is left
+    /// out. (As a session's message keeps them, `kuvo_engine`'s `parts.rs` `pasted_parts`; the two change together.)
+    pub fn kept(given: Option<&Value>, words: &str, kept: &str) -> Vec<Pasted> {
+        let lead = words.len() - words.trim_start().len();
+        let at = |value: &Value| value.as_u64().and_then(|at| usize::try_from(at).ok()).map(|at| at.saturating_sub(lead).min(kept.len()));
+        let mut after = 0;
+        let mut pasted = Vec::new();
+        for each in given.and_then(Value::as_array).into_iter().flatten() {
+            let (Some(start), Some(end)) = (at(&each["start"]), at(&each["end"])) else { continue };
+            if start < after || start >= end || !kept.is_char_boundary(start) || !kept.is_char_boundary(end) {
+                continue;
+            }
+            pasted.push(Pasted { start, end });
+            after = end;
+            if pasted.len() == PASTED_MOST {
+                break;
+            }
+        }
+        pasted
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -610,6 +649,22 @@ fn valid_group(group: &Group) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pasted_parts_move_past_trimming_and_leave_out_what_doesnt_fit() {
+        let words = "  Here's the log:\n\nline 1\nline 2\n";
+        let kept = words.trim();
+        let given = json!([{"start":19,"end":33},{"start":25,"end":30},{"start":0,"end":1},{"start":"x","end":3}]);
+        // (The second starts inside the first, the third before it ends, the last isn't a number.)
+        assert_eq!(Pasted::kept(Some(&given), words, kept), [Pasted { start: 17, end: kept.len() }]);
+        // Not on a character's bounds, or past the words: left out or cut to them.
+        assert!(Pasted::kept(Some(&json!([{"start":1,"end":2}])), "é and more", "é and more").is_empty());
+        assert_eq!(Pasted::kept(Some(&json!([{"start":0,"end":u64::MAX}])), "abc", "abc"), [Pasted { start: 0, end: 3 }]);
+        assert!(Pasted::kept(None, words, kept).is_empty());
+        assert!(Pasted::kept(Some(&json!("nope")), words, kept).is_empty());
+        let many: Vec<_> = (0..150).map(|n| json!({"start":n * 2,"end":n * 2 + 1})).collect();
+        assert_eq!(Pasted::kept(Some(&json!(many)), &"ab".repeat(150), &"ab".repeat(150)).len(), 100);
+    }
 
     #[test]
     fn review_and_undo_are_kept() {

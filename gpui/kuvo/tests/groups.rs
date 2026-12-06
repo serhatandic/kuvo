@@ -5,7 +5,7 @@
 //! not in its words), and Delete asked first. Clicks and keys go through the window as AppKit hands
 //! them on.
 
-use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, ClipboardItem, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::groups::chat::{Author, GroupChatView};
 use kuvo::groups::{GroupsView, Shown};
@@ -156,6 +156,93 @@ fn writing_names_a_bot_with_and_its_list_offers_the_chats_bots(cx: &mut TestAppC
     cx.run_until_parked();
     assert_eq!(stand_in.seen_at("POST", "kuvo/groups/grp_planning/stop").len(), 1);
     assert!(!shown(cx, "talking"));
+}
+
+/// A log `count` lines long.
+fn log(count: usize) -> String {
+    (0..count).map(|n| format!("2026-11-30 03:{:02}:00 +0300 Wake Requests [process=mDNSResponder]", n % 60)).collect::<Vec<_>>().join("\n")
+}
+
+fn height(cx: &mut VisualTestContext, selector: &str) -> f32 {
+    f32::from(bounds(cx, selector).unwrap_or_else(|| panic!("{selector} isn't on screen")).size.height)
+}
+
+/// The row of chat message `id`.
+fn row_of(chat: &Entity<GroupChatView>, id: &str, cx: &mut VisualTestContext) -> usize {
+    chat.read_with(cx, |chat, _| chat.rows().iter().position(|row| row.key() == id)).unwrap_or_else(|| panic!("{id} isn't in the chat"))
+}
+
+#[gpui::test]
+fn what_you_paste_long_in_a_chat_goes_marked_and_shows_in_a_box_of_its_own(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let chat = chat(&workspace, cx, "grp_planning");
+    let pasted = log(30);
+    cx.simulate_input("Here's the log: ");
+    cx.write_to_clipboard(ClipboardItem::new_string(pasted.clone()));
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+    cx.simulate_input(" Why?");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    // Its words, and where in them what was pasted is.
+    let words = format!("Here's the log: {pasted} Why?");
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/groups/grp_planning"), vec![json!({ "text": words, "pasted": [{ "start": 16, "end": 16 + pasted.len() }] })]);
+    // As the box lists it, drawn as a session's message is: its first lines in a monospaced box,
+    // "Show all 30 lines" along its foot, and Show less after.
+    let id = chat.read_with(cx, |chat, _| chat.rows().iter().find(|row| row.key().starts_with("gm_new")).map(|row| row.key().to_owned())).expect("its message");
+    let ix = row_of(&chat, &id, cx);
+    assert!(shown(cx, &format!("said-{ix}-0")) && shown(cx, &format!("said-{ix}-2")), "what was typed, before and after it, as words");
+    assert!(!shown(cx, &format!("long-{ix}")), "its words don't fold: its paste does");
+    let folded = height(cx, &format!("pasted-{ix}-0"));
+    assert!(folded < 300., "12 lines and its foot, not 30: {folded}");
+    click(cx, &format!("pasted-{ix}-0-fold"));
+    assert!(height(cx, &format!("pasted-{ix}-0")) > 500., "all 30 lines");
+    click(cx, &format!("pasted-{ix}-0-fold"));
+    assert_eq!(height(cx, &format!("pasted-{ix}-0")), folded, "Show less folds it again");
+}
+
+#[gpui::test]
+fn a_paste_after_a_quote_is_marked_where_it_is_in_the_words_sent(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let chat = chat(&workspace, cx, "grp_launch");
+    // A quote of what Mira said goes ahead of what's written.
+    assert!(chat.update_in(cx, |chat, window, cx| chat.select_text("a taken email", "an account", window, cx)), "something to quote");
+    chat.update_in(cx, |chat, window, cx| chat.quote_selection(window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let pasted = log(20);
+    cx.simulate_input("Here's the log: ");
+    cx.write_to_clipboard(ClipboardItem::new_string(pasted.clone()));
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let body = bodies(&stand_in, "POST", "kuvo/groups/grp_launch").pop().expect("sent");
+    let words = body["text"].as_str().expect("its words");
+    let at = words.find(pasted.as_str()).expect("the paste is in the words sent");
+    assert!(at > "Here's the log: ".len(), "the quote goes ahead of it: {words}");
+    assert_eq!(body["pasted"], json!([{ "start": at, "end": at + pasted.len() }]));
+}
+
+#[gpui::test]
+fn long_words_sent_to_a_chat_with_no_marks_fold_as_words(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let chat = chat(&workspace, cx, "grp_planning");
+    let long = (1..=20).map(|n| format!("Day {n}: something with lentils")).collect::<Vec<_>>().join("\n");
+    // (Written in the words, not pasted: nothing is sent marked, as an older app sends it.)
+    let composer = chat.read_with(cx, |chat, _| chat.composer().clone());
+    composer.read_with(cx, |composer, _| composer.field().clone()).update(cx, |field, cx| field.set_text(long.clone(), cx));
+    composer.update(cx, |composer, cx| composer.send(cx));
+    cx.run_until_parked();
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/groups/grp_planning"), vec![json!({ "text": long })]);
+    let id = chat.read_with(cx, |chat, _| chat.rows().iter().find(|row| row.key().starts_with("gm_new")).map(|row| row.key().to_owned())).expect("its message");
+    let ix = row_of(&chat, &id, cx);
+    assert!(shown(cx, &format!("long-{ix}")) && shown(cx, &format!("long-{ix}-toggle")), "fade and Show more");
+    assert!(!shown(cx, &format!("pasted-{ix}-0")));
 }
 
 #[gpui::test]

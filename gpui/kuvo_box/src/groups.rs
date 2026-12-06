@@ -79,6 +79,10 @@ pub struct GroupMessage {
     pub tasks: Vec<GroupTask>,
     #[serde(default)]
     pub report: Option<String>,
+    /// What was pasted in its words (a log, some code), where it is in them: as a session's
+    /// message has it (`parts::Pasted`). None from a box before.
+    #[serde(default, deserialize_with = "readable")]
+    pub pasted: Vec<crate::parts::Pasted>,
 }
 
 fn message_kind() -> String {
@@ -285,9 +289,14 @@ impl BoxClient {
         Ok(self.get::<Answer>("kuvo/groups/joinable")?.bots)
     }
 
-    /// Writes to a chat: only the words (the box there names whoever they name).
-    pub fn write_to_group(&self, group: &str, text: &str) -> Result<()> {
-        self.done(&Request::post(route(group, ""), json!({ "text": text })))
+    /// Writes to a chat: the words (the box there names whoever they name) and what was pasted in
+    /// them, where it is in them (`parts::pasted_for`); a box before keeps no marks and drops them.
+    pub fn write_to_group(&self, group: &str, text: &str, pasted: &[crate::parts::Pasted]) -> Result<()> {
+        let mut body = json!({ "text": text });
+        if !pasted.is_empty() {
+            body["pasted"] = json!(pasted);
+        }
+        self.done(&Request::post(route(group, ""), body))
     }
 
     /// Stops the discussion under way.
@@ -370,6 +379,18 @@ mod tests {
         let taken = next.filled(&mut last);
         assert_eq!(taken.messages.map(|messages| messages.len()), Some(1));
         assert_eq!(taken.speaking.as_deref(), Some("bot_b"));
+    }
+
+    /// What was pasted in a message is read as a session's message has it; marks it can't read
+    /// leave the message, not the chat, and a box before sends none.
+    #[test]
+    fn a_messages_pasted_parts_are_read_and_a_box_before_sends_none() {
+        let said: GroupMessage = serde_json::from_value(json!({ "id": "m1", "text": "Log:\nx", "time": 1.0, "kind": "message", "pasted": [{ "start": 5, "end": 6 }] })).unwrap();
+        assert_eq!(said.pasted, [crate::parts::Pasted { start: 5, end: 6 }]);
+        let before: GroupMessage = serde_json::from_value(json!({ "id": "m2", "text": "Hi", "time": 1.0, "kind": "message" })).unwrap();
+        assert!(before.pasted.is_empty());
+        let newer: GroupMessage = serde_json::from_value(json!({ "id": "m3", "text": "Hi", "time": 1.0, "kind": "message", "pasted": [{ "from": 1 }, { "start": 0, "end": 1 }] })).unwrap();
+        assert_eq!(newer.pasted, [crate::parts::Pasted { start: 0, end: 1 }]);
     }
 
     /// Times are the box's seconds; a member of another computer isn't opened from here.
