@@ -88,6 +88,7 @@ computers.reach
 computers.reach-words
 computers.removal
 computers.removal-operations
+computers.stale
 computers.update
 computers.update.here
 computers.wipe-preparation

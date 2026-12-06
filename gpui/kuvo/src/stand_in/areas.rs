@@ -27,6 +27,8 @@ pub struct Areas {
     pub usage_refresh_completed: bool,
     /// Its list of computers can't be read now (503).
     pub computers_down: bool,
+    /// The computers it says are away (beside studio-mini, always away), by key.
+    pub away: Vec<String>,
     /// Its list of computers has this computer alone (the rest of the sample stays).
     pub computers_alone: bool,
     /// So many more machines listed (a long list).
@@ -515,7 +517,7 @@ pub fn adding_goes_on(areas: &mut Areas) -> bool {
 
 /// The computers as listed now: those removed gone, those being reached again so.
 fn reach_titles() -> Value {
-    json!({ "connecting": "Connecting…", "held": "Needs an update", "away": "Can’t be reached",
+    json!({ "connecting": "Connecting…", "held": "Needs an update", "away": "Offline",
         "notPaired": "Hasn’t taken this app yet",
         "unreached": "Can’t be reached from this app" })
 }
@@ -569,6 +571,12 @@ fn listed(areas: &Areas) -> Vec<Value> {
                     let message = format!("devbox becomes the main computer first. Then your other computers stop reaching {name}. It keeps running, with its sessions, and you can add it again later.");
                     actions.push(json!({ "id": "remove", "label": "Unlink", "confirm": { "title": format!("Remove {name}?"), "message": message, "label": "Remove" }, "removal": { "choices": ["unlink", "wipe"], "handOver": message } }));
                 }
+            }
+            if areas.away.iter().any(|key| computer["key"] == json!(key)) {
+                computer["reach"] = json!("away");
+                computer["title"] = json!("Offline");
+                computer["working"] = json!(0);
+                computer["atWork"] = json!([]);
             }
             if let Some((_, name)) = areas.renamed.iter().find(|(key, name)| computer["key"] == json!(key) && !name.is_empty()) {
                 computer["name"] = json!(name);
@@ -668,7 +676,7 @@ fn said_more(mut computers: Vec<Value>, areas: &Areas, now: f64) -> Vec<Value> {
         }
         // (Its reach in words, as the box says it of each.)
         if computer.get("title").is_none() {
-            computer["title"] = json!(match computer["reach"].as_str() { Some("connecting") => "Connecting", Some("away") => "Can’t be reached", _ => "Connected" });
+            computer["title"] = json!(match computer["reach"].as_str() { Some("connecting") => "Connecting", Some("away") => "Offline", _ => "Connected" });
         }
         let away = computer["reach"] == json!("away");
         if away {
@@ -765,7 +773,7 @@ fn computers(alone: bool, more: usize) -> Vec<Value> {
         computer["reachTitles"] = reach_titles();
         let reach = computer["reach"].as_str().unwrap_or("connected");
         let title = match reach {
-            "away" => "Can’t be reached".to_owned(),
+            "away" => "Offline".to_owned(),
             "connecting" => "Connecting".to_owned(),
             _ => "Connected".to_owned(),
         };
@@ -776,9 +784,9 @@ fn computers(alone: bool, more: usize) -> Vec<Value> {
         if computer["reach"] == "away" {
             let detail = "Studio hasn’t heard from it for a while: it may be asleep, off, or offline. It shows here again by itself once it’s back, with what it runs.";
             computer["detail"] = json!(detail);
-            computer["notice"] = json!({"title": format!("{} can’t be reached", computer["name"].as_str().unwrap()), "detail": detail});
+            computer["notice"] = json!({"title": format!("{} is offline", computer["name"].as_str().unwrap()), "detail": detail});
             let name = computer["name"].as_str().unwrap().to_owned();
-            computer["settingsNotice"] = json!({"title": format!("{name} can’t be reached"), "detail": format!("Its settings are kept on {name}, so they can’t be read or changed until Studio hears from it again. They show here by themselves once it’s back.")});
+            computer["settingsNotice"] = json!({"title": format!("{name} is offline"), "detail": format!("Its settings are kept on {name}, so they can’t be read or changed until Studio hears from it again. They show here by themselves once it’s back.")});
         }
     }
     computers
@@ -1236,4 +1244,77 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             (rows, rail)
         }
     }
+}
+
+/// The quiet line of a page showing a computer's data while it isn't answering
+/// (`kuvo/computers/stale`), in the box's words: offline where it's listed away, else from what the
+/// page saw; times on this computer's clock.
+pub fn stale(areas: &Areas, more: Vec<Value>, now: f64, query: &dyn Fn(&str) -> Option<String>) -> (u16, Value) {
+    let mut computers = said_more(listed(areas), areas, now);
+    computers.extend(more);
+    let when = |at: f64| {
+        let day = |ms: f64| { let seconds = (ms / 1000.) as i64; (seconds + crate::pasted::utc_offset(seconds)).div_euclid(86_400) };
+        let clock = crate::time::clock(at);
+        match day(now) - day(at) {
+            ..=0 => clock,
+            1 => format!("yesterday at {clock}"),
+            _ => crate::time::when(at, now).split(',').next().unwrap_or_default().to_owned(),
+        }
+    };
+    let line = |computer: &Value, seen: &str, since: Option<f64>, tried: bool| {
+        let (key, name) = (computer["key"].clone(), computer["name"].as_str().unwrap_or_default());
+        let away = computer["reach"] == json!("away");
+        let from = since.map(|since| format!("showing data from {}", when(since)));
+        let mut line = json!({ "computer": key, "name": name });
+        match (away, seen) {
+            (_, "never") => {
+                line["state"] = json!("unreached");
+                line["words"] = json!(format!("Can’t reach {name} yet"));
+                line["title"] = json!(format!("Can’t reach {name} yet"));
+                line["detail"] = json!("Make sure it’s online, then try again.");
+                line["writes"] = json!(!away);
+            }
+            (true, _) => {
+                let words: Vec<String> = [Some(format!("{name} is offline")), from, Some("changes aren’t available while it’s offline".into())].into_iter().flatten().collect();
+                line["state"] = json!("offline");
+                line["words"] = json!(words.join(" · "));
+                let short: Vec<String> = [Some("Offline".to_owned()), since.map(|since| format!("data from {}", when(since)))].into_iter().flatten().collect();
+                line["short"] = json!(short.join(" · "));
+                line["writes"] = json!(false);
+            }
+            (false, "slow") => {
+                line["state"] = json!("updating");
+                line["words"] = json!(format!("Updating from {name}…"));
+                line["writes"] = json!(true);
+            }
+            _ => {
+                let words: Vec<String> = [Some(format!("Couldn’t refresh from {name}")), from].into_iter().flatten().collect();
+                line["state"] = json!("failed");
+                line["words"] = json!(words.join(" · "));
+                line["writes"] = json!(true);
+            }
+        }
+        if line["state"] != json!("updating") {
+            line["retry"] = json!("Try Again");
+            line["retrying"] = json!("Refreshing…");
+            if tried {
+                line["tried"] = json!("Tried just now");
+            }
+        }
+        line
+    };
+    let others = computers.iter().filter(|computer| computer["here"] != json!(true));
+    let lines: Vec<Value> = match query("computer") {
+        Some(key) => {
+            let Some(computer) = others.clone().find(|computer| computer["key"] == json!(key)) else {
+                return (404, json!({ "message": "That isn’t one of your other computers." }));
+            };
+            let Some(seen) = query("seen").filter(|seen| matches!(seen.as_str(), "failed" | "slow" | "never")) else {
+                return (400, json!({ "message": "Say what was seen: failed, slow or never." }));
+            };
+            vec![line(computer, &seen, query("since").and_then(|since| since.parse().ok()), query("tried").as_deref() == Some("1"))]
+        }
+        None => others.filter(|computer| computer["reach"] == json!("away")).map(|computer| line(computer, "failed", computer["lastSeen"].as_f64(), false)).collect(),
+    };
+    (200, json!({ "lines": lines }))
 }

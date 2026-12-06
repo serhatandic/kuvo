@@ -23,6 +23,7 @@ mod vault_ssh;
 mod vault_display;
 mod setup_update;
 mod skill_editor;
+mod stale_lines;
 #[allow(dead_code)] // The generated table uses the borrowed forms in the library.
 #[path = "src/shape.rs"]
 mod shape;
@@ -290,6 +291,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     vault_display::extend(&mut answers)?;
     setup_update::extend(&mut answers)?;
     skill_editor::extend(&mut answers)?;
+    stale_lines::extend(&mut answers)?;
 
     let required = read(&protocol.join("gate-required.txt"), false)?;
     let baseline: Vec<_> = required

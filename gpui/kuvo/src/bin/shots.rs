@@ -965,6 +965,18 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings1129-this-mac-advanced", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_advanced) },
     Screen { slug: "settings1205-advanced-copied", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1205_advanced_copied) },
     Screen { slug: "settings1129-devbox-overview", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_devbox_overview) },
+    // #994: a computer's page while it isn't answering: offline (its changes off), a refresh that
+    // failed (its changes on), still updating, Try Again under way, tried just now, never read;
+    // the Computers list and a computer's page with one away. (Each step after devbox's page is
+    // read, below.)
+    Screen { slug: "stale994-offline", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(stale994_devbox) },
+    Screen { slug: "stale994-failed", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(stale994_devbox) },
+    Screen { slug: "stale994-updating", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(stale994_devbox) },
+    Screen { slug: "stale994-refreshing", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(stale994_devbox) },
+    Screen { slug: "stale994-tried", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(stale994_devbox) },
+    Screen { slug: "stale994-never", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(stale994_never) },
+    Screen { slug: "stale994-computers", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "stale994-computer", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_away) },
     Screen { slug: "settings1130-agent-menu", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     Screen { slug: "settings1130-bell", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1130_bell) },
     Screen { slug: "settings1201-search-all", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1201_search_all) },
@@ -2312,6 +2324,8 @@ fn settings1205_advanced_copied(w: &mut Workspace, window: &mut Window, cx: &mut
     view.update(cx, |view, cx| view.act(kuvo::settings::Act::Copy(kuvo::stand_in::settings::DIAGNOSTICS.into()), cx));
 }
 settings_shot!(settings1129_devbox_overview, "box/key_devbox/overview", "");
+settings_shot!(stale994_devbox, "box/key_devbox/browser", "");
+settings_shot!(stale994_never, "box/key_studio/browser", "");
 settings_shot!(settings1129_search_sleep, "box//overview", "sleep");
 
 /// The title bar's bell, with news set to show in Kuvo (#5210).
@@ -5820,6 +5834,40 @@ fn main() -> anyhow::Result<()> {
                 });
             })?;
             cx.run_until_parked();
+            if let Some(step) = screen.slug.strip_prefix("stale994-").filter(|step| !matches!(*step, "never" | "computers" | "computer")) {
+                // devbox's page was read: now it doesn't answer (or the box says it's away), and
+                // the page is read again; or it's slow, or Try Again is pressed.
+                let devbox = shell.peer_box("key_devbox").expect("devbox");
+                match step {
+                    "offline" => {
+                        shell.set_away("key_devbox", true);
+                        devbox.set_down(true);
+                    }
+                    "failed" | "refreshing" | "tried" => devbox.set_down(true),
+                    _ => {}
+                }
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    workspace.update(cx, |workspace, cx| {
+                        if step == "offline" {
+                            return workspace.read_at_once(cx);
+                        }
+                        let view = settings(workspace, "box/key_devbox/browser", window, cx);
+                        view.update(cx, |view, cx| match step {
+                            "updating" => view.show_slow(cx),
+                            _ => {
+                                view.set_place("box/key_devbox/browser", cx);
+                                if step == "refreshing" {
+                                    view.show_retrying(cx);
+                                } else if step == "tried" {
+                                    view.try_again(cx);
+                                }
+                            }
+                        });
+                    });
+                })?;
+                cx.run_until_parked();
+            }
             if screen.slug == "queue-active-pill" {
                 // The last status chosen once the row is drawn, as a link from elsewhere would (not by clicking its pill).
                 cx.update_window(any, |root, _, cx| {

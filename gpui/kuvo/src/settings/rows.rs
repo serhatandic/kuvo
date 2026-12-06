@@ -179,6 +179,34 @@ pub enum Act {
     Found { place: String, row: Option<String> },
 }
 
+impl Act {
+    /// It changes the computer shown, through its box (rather than reading, copying, opening, or
+    /// changing what's this app's own or the same on all your computers).
+    pub fn changes_computer(&self) -> bool {
+        matches!(
+            self,
+            Act::SignIn { .. }
+                | Act::AddAgent { .. }
+                | Act::Install { .. }
+                | Act::UpdateAgent { .. }
+                | Act::RenameAgent { .. }
+                | Act::Disconnect { .. }
+                | Act::SignOut { .. }
+                | Act::RemoveAgent { .. }
+                | Act::SetModel { .. }
+                | Act::SetNotice(..)
+                | Act::Change { .. }
+                | Act::Do { .. }
+                | Act::Save { .. }
+                | Act::Folder { .. }
+                | Act::Form { .. }
+                | Act::Code { .. }
+                | Act::TakeAction(_)
+                | Act::OldSignIns(_)
+        )
+    }
+}
+
 /// What Settings › Updates asks of the app's updater.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateAct {
@@ -413,6 +441,80 @@ impl Row {
     pub fn why(mut self, why: Option<String>) -> Row {
         self.why = why;
         self
+    }
+
+    /// Its controls that change the computer shown, off, quietly (that computer is offline, as
+    /// its page's line says, #994): reading, copying and opening stay.
+    pub fn without_changes(mut self) -> Row {
+        fn off(act: &mut Option<Act>) {
+            if act.as_ref().is_some_and(Act::changes_computer) {
+                *act = None;
+            }
+        }
+        fn pushes(pushes: &mut [Push]) {
+            pushes.iter_mut().for_each(|push| off(&mut push.act));
+        }
+        self.control = match self.control {
+            Control::Switch { on, mut act } => {
+                off(&mut act);
+                Control::Switch { on, act }
+            }
+            Control::Menu { shown, mut choices } => {
+                choices.iter_mut().for_each(|choice| off(&mut choice.3));
+                Control::Menu { shown, choices }
+            }
+            Control::Model { shown, .. } => Control::Text(shown),
+            Control::Buttons(mut buttons) => {
+                pushes(&mut buttons);
+                Control::Buttons(buttons)
+            }
+            Control::Field { save, value, masked, .. } if save.changes_computer() => Control::Text(if masked { String::new() } else { value }),
+            Control::Segments(mut choices) => {
+                choices.iter_mut().for_each(|choice| off(&mut choice.1));
+                Control::Segments(choices)
+            }
+            Control::Parts { parts, mut actions, busy, open, expand } => {
+                pushes(&mut actions);
+                Control::Parts { parts, actions, busy, open, expand }
+            }
+            Control::Opens(act) if act.changes_computer() => Control::None,
+            Control::Thing { mut buttons, mut menu, switch, busy } => {
+                pushes(&mut buttons);
+                pushes(&mut menu);
+                let switch = switch.map(|(on, mut act)| {
+                    off(&mut act);
+                    (on, act)
+                });
+                Control::Thing { buttons, menu, switch, busy }
+            }
+            other => other,
+        };
+        if let Some(flow) = &mut self.flow {
+            pushes(&mut flow.buttons);
+            if flow.code.as_ref().is_some_and(|(_, _, act)| act.changes_computer()) {
+                flow.code = None;
+            }
+        }
+        self
+    }
+
+    /// It has a control that changes its computer, drawn on.
+    pub fn changes(&self) -> bool {
+        let on = |act: &Option<Act>| act.as_ref().is_some_and(Act::changes_computer);
+        let any = |pushes: &[Push]| pushes.iter().any(|push| on(&push.act));
+        let control = match &self.control {
+            Control::Switch { act, .. } => on(act),
+            Control::Menu { choices, .. } => choices.iter().any(|choice| on(&choice.3)),
+            Control::Model { .. } => true,
+            Control::Buttons(buttons) => any(buttons),
+            Control::Field { save, .. } => save.changes_computer(),
+            Control::Segments(choices) => choices.iter().any(|choice| on(&choice.1)),
+            Control::Parts { actions, .. } => any(actions),
+            Control::Opens(act) => act.changes_computer(),
+            Control::Thing { buttons, menu, switch, .. } => any(buttons) || any(menu) || switch.as_ref().is_some_and(|(_, act)| on(act)),
+            _ => false,
+        };
+        control || self.flow.as_ref().is_some_and(|flow| any(&flow.buttons) || flow.code.is_some())
     }
 }
 

@@ -52,6 +52,15 @@ fn agents_state<T>(read: &kuvo_box::Result<T>) -> Option<kuvo_box::Refusal> {
     read.as_ref().err().and_then(kuvo_box::Error::refusal).filter(|refusal| refusal.about_agents()).cloned()
 }
 
+/// A read that got no answer from the computer (not one it answered with a no).
+fn unanswered(error: &kuvo_box::Error) -> bool {
+    match error {
+        kuvo_box::Error::NotRunning(_) | kuvo_box::Error::Unreachable(_) => true,
+        kuvo_box::Error::Refused(refusal) => matches!(refusal.status, 502 | 503 | 504) && !refusal.about_agents() && !refusal.older_box,
+        _ => false,
+    }
+}
+
 /// What's said when you didn't confirm it was you: nothing was sent.
 pub(crate) fn not_confirmed() -> kuvo_box::Error {
     kuvo_box::Error::Refused(kuvo_box::Refusal { status: 403, message: "It wasn’t confirmed, so nothing was done.".into(), title: None, reason: None, older_box: false, action: None })
@@ -141,8 +150,9 @@ impl Entry {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Standing {
     Reached,
-    /// It can't be reached now, or from this app yet: a title and a line saying so.
-    Not { title: String, words: String },
+    /// It can't be reached now, or from this app yet: a title and a line saying so; `away`: it's
+    /// away or being reached, so what was read from it before is still shown (#994).
+    Not { title: String, words: String, away: bool },
 }
 
 /// What a confirm asks before it does it.
@@ -181,6 +191,16 @@ pub struct SettingsView {
     /// They're being asked for now.
     reading_sections: bool,
     pages: HashMap<String, Reading<Page>>,
+    /// How what's shown of another computer stands while it isn't answering (#994): when it was
+    /// read, the box's quiet line, Try Again.
+    fresh: crate::stale::Fresh,
+    /// Since when a read of the computer shown has been on its way, with no answer yet, and the
+    /// reads on their way (by name).
+    waiting_since: Option<std::time::Instant>,
+    pending: std::collections::HashSet<String>,
+    /// Try Again asked the window's box to reach the computer shown again: whether it's been listed
+    /// as being reached since (it's tried once it's listed away again).
+    reaching: Option<bool>,
     /// What makes sure it's you (Touch ID, or the computer's password) before what lets something
     /// use what's yours from now on (`verified`); none where this app can't ask.
     confirm_you: Option<crate::confirm_you::ConfirmYou>,
@@ -294,6 +314,11 @@ struct Left {
     section: String,
     sections: Reading<Vec<Section>>,
     pages: HashMap<String, Reading<Page>>,
+    fresh: crate::stale::Fresh,
+    accounts: Reading<Accounts>,
+    config: Reading<Config>,
+    offered: Reading<Offered>,
+    usage: Reading<UsageSettings>,
     fields: HashMap<String, (Entity<TextField>, Option<String>, Subscription)>,
     blurs: HashMap<String, Subscription>,
     expanded: Vec<String>,
@@ -328,6 +353,9 @@ pub(crate) struct Head {
     pub kind: String,
     pub tabs: Vec<(String, String)>,
     pub open: String,
+    /// The computer isn't answering: the box's quiet line under its name, and whether Try Again is
+    /// under way (#994).
+    pub line: Option<(crate::stale::Line, bool)>,
 }
 
 /// One of the page list's items.
@@ -341,6 +369,8 @@ enum Item {
     Note { key: String, words: String, busy: bool, warning: bool },
     /// A section that isn't here yet, or a computer that isn't reached: its name, and why.
     Aside { key: &'static str, icon: IconName, title: String, words: String },
+    /// Nothing read from the computer shown to show here: the box's empty state, with Try Again.
+    Unreached(crate::stale::Line),
     Nothing(String),
     End,
 }
@@ -398,6 +428,10 @@ impl SettingsView {
             sections: Reading::NotYet,
             reading_sections: false,
             pages: HashMap::new(),
+            fresh: Default::default(),
+            waiting_since: None,
+            pending: Default::default(),
+            reaching: None,
             confirm_you: crate::confirm_you::ConfirmYou::of(cx),
             theme: cx.theme().id,
             follow: HashMap::new(),
@@ -534,9 +568,7 @@ impl SettingsView {
         if self.is_searching() {
             return "Search".into();
         }
-        if self.side == Side::Computer
-            && let Standing::Not { .. } = self.standing
-        {
+        if self.side == Side::Computer && !self.shows_page() {
             return self.computer_name().into();
         }
         let id = self.section();
@@ -598,7 +630,29 @@ impl SettingsView {
                 self.client = client;
                 self.follow.clear();
                 self.tasks.clear();
+                self.pending.clear();
+                self.waiting_since = None;
                 self.reading_sections = false;
+                // (A line asked for on the way that's gone is asked for again; the reads of a try
+                // under way went with the tasks.)
+                if self.reaching.is_none() {
+                    self.fresh.settle_retry();
+                }
+                self.fresh.ask_again();
+                self.ask_line(cx);
+            }
+            // Try Again reaching it: once it's listed away again (after being reached), it was
+            // tried.
+            match (self.reaching, self.shown_computer().map(|computer| computer.reach.as_str())) {
+                (Some(_), Some("connecting")) => self.reaching = Some(true),
+                (Some(true), Some("away")) => self.tried_reaching(cx),
+                (Some(_), Some("connected")) | (Some(_), None) => self.reaching = None,
+                _ => {}
+            }
+            // (Away now: what was read stays, with the box's line.)
+            if self.elsewhere() && self.away() && !self.fresh.needs_again() {
+                self.fresh.failed(self.open_has_data());
+                self.ask_line(cx);
             }
             if reached && self.side == Side::Computer {
                 self.read_open(cx);
@@ -671,9 +725,10 @@ impl SettingsView {
         if self.computer.is_none() {
             return (Some(self.home.clone()), Standing::Reached);
         }
-        let Some(computer) = self.shown_computer() else { return (None, Standing::Not { title: "Reading your computers…".into(), words: String::new() }) };
+        let Some(computer) = self.shown_computer() else { return (None, Standing::Not { title: "Reading your computers…".into(), words: String::new(), away: false }) };
         let name = &computer.name;
-        let not = |title: String, words: String| (None, Standing::Not { title, words });
+        let not = |title: String, words: String| (None, Standing::Not { title, words, away: false });
+        let away = |title: String, words: String| (None, Standing::Not { title, words, away: true });
         if computer.is_older() {
             let (title, words) = crate::workspace::held_words(Some(name), false);
             return not(title, words);
@@ -681,8 +736,8 @@ impl SettingsView {
         match computer.reach.as_str() {
             // The box's words about its settings; an older box's notice for Computers otherwise.
             "away" | "connecting" | "unknown" => match computer.settings_notice.as_ref().or(computer.notice.as_ref()) {
-                Some(notice) => not(notice.title.clone(), notice.detail.clone()),
-                None => not(computer.title.clone(), computer.detail.clone().unwrap_or_default()),
+                Some(notice) => away(notice.title.clone(), notice.detail.clone()),
+                None => away(computer.title.clone(), computer.detail.clone().unwrap_or_default()),
             },
             _ => match self.home.computer(computer) {
                 Some(client) => (Some(client), Standing::Reached),
@@ -700,12 +755,13 @@ impl SettingsView {
         self.client = client;
         self.standing = standing;
         self.reading_sections = false;
-        self.accounts = Reading::NotYet;
+        self.waiting_since = None;
+        self.pending.clear();
+        // (The reads of a try under way went with the tasks.)
+        self.fresh.settle_retry();
+        self.reaching = None;
         self.stop_account_refresh();
         self.update_progress_unavailable = false;
-        self.config = Reading::NotYet;
-        self.offered = Reading::NotYet;
-        self.usage = Reading::NotYet;
         self.agents_usage = None;
         self.busy.clear();
         self.replacing.clear();
@@ -732,6 +788,11 @@ impl SettingsView {
             section: self.section.clone(),
             sections: std::mem::replace(&mut self.sections, Reading::NotYet),
             pages: std::mem::take(&mut self.pages),
+            fresh: std::mem::take(&mut self.fresh),
+            accounts: std::mem::replace(&mut self.accounts, Reading::NotYet),
+            config: std::mem::replace(&mut self.config, Reading::NotYet),
+            offered: std::mem::replace(&mut self.offered, Reading::NotYet),
+            usage: std::mem::replace(&mut self.usage, Reading::NotYet),
             fields: std::mem::take(&mut self.fields),
             blurs: std::mem::take(&mut self.blurs),
             expanded: std::mem::take(&mut self.expanded),
@@ -745,9 +806,15 @@ impl SettingsView {
         let key = self.computer.clone().unwrap_or_default();
         let left = self.left.remove(&key);
         self.sections = Reading::NotYet;
+        self.fresh = Default::default();
+        (self.accounts, self.config, self.offered, self.usage) = (Reading::NotYet, Reading::NotYet, Reading::NotYet, Reading::NotYet);
         if let Some(left) = left {
             self.sections = left.sections;
             self.pages = left.pages;
+            self.fresh = left.fresh;
+            // (Its line asked for again: one asked as it was left may not have come.)
+            self.fresh.ask_again();
+            (self.accounts, self.config, self.offered, self.usage) = (left.accounts, left.config, left.offered, left.usage);
             self.page_stamp += 1;
             self.fields = left.fields;
             self.blurs = left.blurs;
@@ -829,6 +896,12 @@ impl SettingsView {
         if !self.refreshing_accounts() {
             self.stop_account_refresh();
         }
+        // (Another computer's tab while it's away: the line for what this tab has to show.)
+        if self.elsewhere() && self.away() {
+            self.fresh.ask_again();
+            self.fresh.failed(self.open_has_data());
+            self.ask_line(cx);
+        }
         self.read_open(cx);
         self.rebuild(cx);
     }
@@ -905,7 +978,7 @@ impl SettingsView {
                 })
                 .collect();
         }
-        if self.standing != Standing::Reached {
+        if !self.kept_page() {
             return Vec::new();
         }
         // (What this app still draws itself stays its own until its page moves to the box.)
@@ -1015,6 +1088,7 @@ impl SettingsView {
     /// Why the computer's own sections aren't listed, where its box couldn't say them.
     pub(crate) fn sections_problem(&self) -> Option<&str> {
         match &self.sections {
+            Reading::Failed(_) if self.elsewhere() && self.fresh.line().is_some() => None,
             Reading::Failed(why) if self.standing == Standing::Reached => Some(why),
             _ => None,
         }
@@ -1136,11 +1210,14 @@ impl SettingsView {
         let open = self.section().to_owned();
         let entry = self.entries(self.side).into_iter().find(|entry| entry.id == open);
         let searching = self.is_searching() && self.only.is_none();
-        let head = (self.side == Side::Computer && self.standing == Standing::Reached && self.only.is_none() && !searching).then(|| Head {
+        let line = self.fresh.line().filter(|_| self.elsewhere()).cloned();
+        let unreached = line.clone().filter(crate::stale::Line::unreached);
+        let head = (self.side == Side::Computer && self.shows_page() && self.only.is_none() && !searching).then(|| Head {
             name: name.clone(),
             kind: self.computer_kind().to_owned(),
             tabs: self.entries(Side::Computer).into_iter().map(|entry| (entry.id, entry.title)).collect(),
             open: open.clone(),
+            line: line.clone().filter(|line| !line.unreached()).map(|line| (line, self.fresh.is_retrying())),
         });
         if head != self.head {
             self.head = head;
@@ -1148,7 +1225,11 @@ impl SettingsView {
         match (&self.standing, entry) {
             // While searching, what's found on all of them (`search.rs`).
             _ if searching => items = self.found_items(),
-            (Standing::Not { title, words }, _) if self.side == Side::Computer => items.push(Item::Aside { key: "settings-away", icon: IconName::Computer, title: title.clone(), words: words.clone() }),
+            // Nothing kept of it to show: the box's empty state, with Try Again (an older box's
+            // words otherwise).
+            (Standing::Not { .. }, _) if self.side == Side::Computer && !self.shows_page() && let Some(line) = unreached.clone() => items.push(Item::Unreached(line)),
+            (Standing::Not { title, words, .. }, _) if self.side == Side::Computer && !self.shows_page() => items.push(Item::Aside { key: "settings-away", icon: IconName::Computer, title: title.clone(), words: words.clone() }),
+            (_, Some(_)) if let Some(line) = unreached.clone() => items.push(Item::Unreached(line)),
             (_, Some(entry)) => {
                 if self.side == Side::Yours {
                     items.push(Item::Title(entry.title.clone()));
@@ -1160,6 +1241,8 @@ impl SettingsView {
                     items.push(Item::Note { key: "page-line".into(), words: line, busy: false, warning: false });
                 }
                 // (Agents: your instructions first, then what sessions work from.)
+                // (Nothing reaches it from here now: its changes are off too, whatever's said.)
+                let writes = !self.elsewhere() || self.fresh.writes() && self.client.is_some();
                 let (own, shared) = (self.blocks(&entry), self.shared_blocks(&entry));
                 let blocks = if entry.id == "agents" { [shared, own] } else { [own, shared] };
                 for blocks in blocks {
@@ -1167,6 +1250,8 @@ impl SettingsView {
                         match block {
                             Block::Group(label, words, rows) => {
                                 items.push(Item::Group { label, words });
+                                // (Offline: its changes are off, quietly; the line says why.)
+                                let rows: Vec<Row> = if writes { rows } else { rows.into_iter().map(Row::without_changes).collect() };
                                 let count = rows.len();
                                 items.extend(rows.into_iter().enumerate().map(|(ix, row)| Item::Row { row: Box::new(row), first: ix == 0, last: ix + 1 == count }));
                             }
@@ -1184,6 +1269,7 @@ impl SettingsView {
             }
             // A computer's section before its box has said what it has (its tabs for what this
             // app draws itself still over it).
+            (_, None) if let Some(line) = unreached.clone() => items.push(Item::Unreached(line)),
             (_, None) => {
                 items.push(match &self.sections {
                     Reading::Failed(why) => Item::Note { key: "note-sections".into(), words: format!("{name}’s settings couldn’t be read: {why}"), busy: false, warning: true },
@@ -1380,6 +1466,225 @@ impl SettingsView {
         self.fields.get(key).map(|(field, _, _)| field)
     }
 
+    // MARK: A computer that isn't answering (#994)
+
+    /// Another computer's settings are shown (the window's own box always answers this app).
+    fn elsewhere(&self) -> bool {
+        self.side == Side::Computer && self.computer.is_some() && self.only.is_none()
+    }
+
+    /// The computer shown is away or being reached: what was read from it before is still shown.
+    fn away(&self) -> bool {
+        matches!(self.standing, Standing::Not { away: true, .. })
+    }
+
+    /// What was read of it can be drawn: it's reached, or it's away and its sections were read
+    /// before.
+    fn kept_page(&self) -> bool {
+        self.standing == Standing::Reached || self.away() && matches!(self.sections, Reading::Ready(_))
+    }
+
+    /// Its page is drawn: it's reached, or it's away with its sections kept and the box's line
+    /// to say so (a box without one: its older words in place of the page).
+    fn shows_page(&self) -> bool {
+        self.standing == Standing::Reached || self.kept_page() && self.fresh.line().is_some()
+    }
+
+    /// The open tab has something read to show.
+    fn open_has_data(&self) -> bool {
+        let Some(entry) = self.entries(Side::Computer).into_iter().find(|entry| entry.id == self.section) else { return false };
+        entry.sections.iter().any(|section| match (section.drawn, section.id.as_str()) {
+            (Drawn::Described, id) => matches!(self.pages.get(id), Some(Reading::Ready(_))),
+            (Drawn::Own, "accounts") => matches!(self.accounts, Reading::Ready(_)),
+            (Drawn::Own, "usage") => matches!(self.usage, Reading::Ready(_)),
+            (Drawn::Own, "models") => matches!(self.config, Reading::Ready(_)),
+            _ => false,
+        })
+    }
+
+    /// What a read of the computer shown came to: an answer makes what's shown new and the line
+    /// go; none keeps what was read and asks the window's box for the line, and it's tried again
+    /// quietly. (A box that answered no answered.)
+    fn heard<T>(&mut self, read: &kuvo_box::Result<T>, cx: &mut Context<Self>) {
+        if !self.elsewhere() {
+            return;
+        }
+        match read {
+            Ok(_) => {
+                self.waiting_since = None;
+                // (Tests and shots go by their own clock.)
+                let now = if self.live { crate::time::now_ms() } else { self.now.unwrap_or_else(crate::time::now_ms) };
+                self.fresh.answered(now);
+                self.tasks.remove("stale-again");
+            }
+            Err(error) if unanswered(error) => {
+                if self.fresh.is_retrying() {
+                    self.fresh.tried(self.open_has_data());
+                } else {
+                    self.fresh.failed(self.open_has_data());
+                }
+                self.ask_line(cx);
+                self.again(cx);
+            }
+            // (It answered, with a no: nothing new of its reach; a try under way is over.)
+            Err(_) => self.fresh.settle_retry(),
+        }
+    }
+
+    /// Asks the window's box for the line, where what's to be said changed: it knows whether the
+    /// computer is away, and words it.
+    fn ask_line(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.computer.clone() else { return };
+        let Some(ask) = self.fresh.ask() else { return };
+        self.fresh.asking(ask.clone());
+        let home = self.home.clone();
+        let zone = crate::stale::zone();
+        let asked = ask.clone();
+        self.run_on(home, "stale-line", move |client| client.stale_line(&key, asked.seen, asked.since, asked.tried, &zone), move |this, read, _| this.fresh.take(&ask, read.ok().flatten()), cx);
+    }
+
+    /// A read on its way past [`crate::stale::SLOW`], with something shown: it says it's updating.
+    fn watch_slow(&mut self, cx: &mut Context<Self>) {
+        if !self.live || !self.fresh.has_data() || self.waiting_since.is_some() {
+            return;
+        }
+        self.waiting_since = Some(std::time::Instant::now());
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::stale::SLOW).await;
+            this.update(cx, |this, cx| {
+                if !this.pending.is_empty() && this.waiting_since.is_some_and(|since| since.elapsed() >= crate::stale::SLOW) {
+                    this.fresh.slow();
+                    this.ask_line(cx);
+                    this.rebuild(cx);
+                }
+            })
+            .ok();
+        });
+        self.tasks.insert("stale-slow".into(), task);
+    }
+
+    /// Tried again quietly in a while, where the last read got no answer (a computer that's away
+    /// is reached again by the box itself).
+    fn again(&mut self, cx: &mut Context<Self>) {
+        if !self.live || self.away() || !self.fresh.needs_again() {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::stale::AGAIN).await;
+            this.update(cx, |this, cx| {
+                if this.elsewhere() && this.fresh.needs_again() {
+                    // ("Tried just now" was a while ago.)
+                    this.fresh.untried();
+                    this.refresh(cx);
+                }
+            })
+            .ok();
+        });
+        self.tasks.insert("stale-again".into(), task);
+    }
+
+    /// Reads the computer shown again, afresh (a follow under way is started again).
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.follow.clear();
+        self.tasks.retain(|name, _| !name.starts_with("follow-"));
+        self.reading_sections = false;
+        if matches!(self.sections, Reading::Ready(_)) {
+            self.read_shown(cx);
+        } else {
+            self.read_sections(cx);
+        }
+    }
+
+    /// Try Again on the line: Refreshing… until it's read; where the box says the computer is
+    /// away, the box is asked to reach it again (it shows once it's back).
+    pub fn try_again(&mut self, cx: &mut Context<Self>) {
+        if !self.elsewhere() || self.fresh.is_retrying() {
+            return;
+        }
+        self.fresh.retrying();
+        self.rebuild(cx);
+        if self.client.is_none() {
+            let Some(key) = self.computer.clone() else { return };
+            let home = self.home.clone();
+            self.run_on(home, "stale-retry", move |client| client.connect_computer(&key), |this, done, cx| {
+                if !this.fresh.is_retrying() {
+                    return;
+                }
+                // (Being reached: Refreshing… until it's listed back, or away again.)
+                if done.is_ok() {
+                    this.reaching = Some(false);
+                    this.give_up_reaching(cx);
+                } else {
+                    this.tried_reaching(cx);
+                }
+            }, cx);
+            return;
+        }
+        self.refresh(cx);
+    }
+
+    /// Try Again's reaching ended without it coming back.
+    fn tried_reaching(&mut self, cx: &mut Context<Self>) {
+        self.reaching = None;
+        self.tasks.remove("stale-reaching");
+        if self.fresh.is_retrying() {
+            self.fresh.tried(self.open_has_data());
+            self.ask_line(cx);
+        }
+    }
+
+    /// The box reaches a computer again for 20 seconds: past that and a moment, it's tried, even
+    /// where the list never said it was being reached.
+    fn give_up_reaching(&mut self, cx: &mut Context<Self>) {
+        if !self.live {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(25)).await;
+            this.update(cx, |this, cx| {
+                if this.reaching.is_some() {
+                    this.tried_reaching(cx);
+                    this.rebuild(cx);
+                }
+            })
+            .ok();
+        });
+        self.tasks.insert("stale-reaching".into(), task);
+    }
+
+    /// The line as drawn on the page shown (for tests): its words, and whether its changes stay on.
+    pub fn stale_line(&self) -> Option<(String, bool)> {
+        self.fresh.line().filter(|_| self.elsewhere()).map(|line| (line.words.clone(), line.writes))
+    }
+
+    /// Whether a row on the page open has a control that changes its computer, drawn on (for
+    /// tests).
+    pub fn row_changes(&self, key: &str) -> Option<bool> {
+        self.items.iter().flat_map(Item::rows).find(|row| row.key == key).map(Row::changes)
+    }
+
+    /// Whether Try Again is under way on the page shown.
+    pub fn stale_retrying(&self) -> bool {
+        self.fresh.is_retrying()
+    }
+
+    pub(crate) fn fresh_retrying(&self) -> bool {
+        self.fresh.is_retrying()
+    }
+
+    /// A read of the computer shown on its way past a moment (the shots, which wait for nothing).
+    pub fn show_slow(&mut self, cx: &mut Context<Self>) {
+        self.fresh.slow();
+        self.ask_line(cx);
+        self.rebuild(cx);
+    }
+
+    /// Try Again under way, as pressed (the shots).
+    pub fn show_retrying(&mut self, cx: &mut Context<Self>) {
+        self.fresh.retrying();
+        self.rebuild(cx);
+    }
+
     // MARK: Reading
 
     /// Read a section again while the state it reports is still changing.
@@ -1404,7 +1709,22 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         let Some(client) = self.client.clone() else { return };
-        self.run_on(client, name, work, then, cx);
+        let name = name.into();
+        if !self.elsewhere() {
+            return self.run_on(client, name, work, then, cx);
+        }
+        // (Another computer's: a read on its way past a moment says it's updating, #994.)
+        self.pending.insert(name.clone());
+        self.watch_slow(cx);
+        let ended = name.clone();
+        self.run_on(client, name, work, move |this, done, cx| {
+            this.pending.remove(&ended);
+            then(this, done, cx);
+            if this.pending.is_empty() {
+                this.waiting_since = None;
+                this.fresh.settled();
+            }
+        }, cx);
     }
 
     /// As `run`, asking `client` (the window's computer's, for what's the same on all yours).
@@ -1450,6 +1770,7 @@ impl SettingsView {
             },
             move |this, read, cx| {
                 this.reading_sections = false;
+                this.heard(&read, cx);
                 this.sections = match (read, &this.sections) {
                     (Ok(sections), _) => Reading::Ready(sections),
                     (Err(_), Reading::Ready(sections)) => Reading::Ready(sections.clone()),
@@ -1555,6 +1876,7 @@ impl SettingsView {
             }
             (Drawn::Own, "usage") => {
                 self.run("read-usage", |client| client.usage_settings(), |this, read, cx| {
+                    this.heard(&read, cx);
                     this.agents_usage = agents_state(&read);
                     this.usage = reading(read, &this.usage);
                     let restarting = this.agents_usage.as_ref().is_some_and(kuvo_box::Refusal::agents_restarting);
@@ -1562,7 +1884,10 @@ impl SettingsView {
                 }, cx);
             }
             (Drawn::Own, "models") => {
-                self.run("read-config", |client| client.config(), |this, read, _| this.config = reading(read, &this.config), cx);
+                self.run("read-config", |client| client.config(), |this, read, cx| {
+                    this.heard(&read, cx);
+                    this.config = reading(read, &this.config);
+                }, cx);
                 self.run("read-offered", |client| client.models_for_defaults(false), |this, read, _| this.offered = reading(read, &this.offered), cx);
             }
             _ => {}
@@ -1611,6 +1936,7 @@ impl SettingsView {
     }
 
     fn take_accounts(&mut self, read: kuvo_box::Result<Accounts>, cx: &mut Context<Self>) {
+        self.heard(&read, cx);
         let updating = |accounts: &Accounts| accounts.agents.iter().any(|entry| matches!(entry.program_update(), Some(ProgramUpdate::Updating)));
         let agents_unavailable = read.as_ref().map_or(true, |accounts| accounts.agents_down.is_some());
         self.update_progress_unavailable = agents_unavailable && matches!(&self.accounts, Reading::Ready(accounts) if updating(accounts));
@@ -1651,7 +1977,7 @@ impl SettingsView {
                         Followed::Failed(error) => Err(error),
                     };
                     let took = this.update(cx, |this, cx| {
-                        this.take_page(&id, read);
+                        this.take_page(&id, read, cx);
                         this.rebuild(cx);
                     });
                     if took.is_err() {
@@ -1662,7 +1988,7 @@ impl SettingsView {
             self.tasks.insert(format!("follow-{section}"), task);
             return;
         }
-        self.run(format!("page-{section}"), { let id = id.clone(); move |client| client.settings_page(&id) }, move |this, read, _| this.take_page(&id, read), cx);
+        self.run(format!("page-{section}"), { let id = id.clone(); move |client| client.settings_page(&id) }, move |this, read, cx| this.take_page(&id, read, cx), cx);
     }
 
     /// A page as it's read now (its lists are built again from it).
@@ -1671,7 +1997,8 @@ impl SettingsView {
         self.pages.insert(section, page);
     }
 
-    fn take_page(&mut self, section: &str, read: kuvo_box::Result<Page>) {
+    fn take_page(&mut self, section: &str, read: kuvo_box::Result<Page>, cx: &mut Context<Self>) {
+        self.heard(&read, cx);
         let before = self.pages.remove(section).unwrap_or(Reading::NotYet);
         self.put_page(section.to_owned(), reading(read, &before));
     }
