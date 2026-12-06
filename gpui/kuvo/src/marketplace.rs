@@ -288,6 +288,10 @@ pub struct MarketplaceView {
     editor: Option<(Entity<SkillEditorView>, [gpui::Subscription; 2])>,
     /// Its title as the window last had it.
     editor_title: Option<(String, String)>,
+    /// The box's quiet line for each computer it knows is away, by key, for an integration's
+    /// computers (#994); and the one Try Again is reaching again.
+    stale: HashMap<String, crate::stale::Line>,
+    stale_retrying: Option<String>,
 }
 
 impl MarketplaceView {
@@ -338,6 +342,8 @@ impl MarketplaceView {
             servers: None,
             editor: None,
             editor_title: None,
+            stale: HashMap::new(),
+            stale_retrying: None,
         }
     }
 
