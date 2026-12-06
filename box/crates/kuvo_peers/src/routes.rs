@@ -282,15 +282,14 @@ fn stale_lines(path: &str, rows: &[GetKuvoComputersStatus200ComputersItem], now:
             let seen = query(path, "seen").as_deref().and_then(Seen::parse).ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Say what was seen: failed, slow or never."))?;
             let since = query(path, "since").and_then(|since| since.parse::<f64>().ok()).filter(|since| since.is_finite() && *since > 0.).map(|since| since as i64);
             let tried = query(path, "tried").as_deref() == Some("1");
-            // (A rented computer on standby is available: it wakes when used, and has no line.)
-            if on_standby(row) {
+            if says_itself(row) {
                 return Ok(json!({"lines": []}));
             }
             vec![line(&Asked { key: &row.key, name: &row.name, seen, known: known(row), since, tried, now, zone: &zone })]
         }
         None => rows
             .iter()
-            .filter(|row| row.here != Some(BoolLiteral) && row.reach == Reach::Away && !on_standby(row))
+            .filter(|row| row.here != Some(BoolLiteral) && row.reach == Reach::Away && !says_itself(row))
             .map(|row| line(&Asked { key: &row.key, name: &row.name, seen: Seen::Failed, known: known(row), since: seen_of(row), tried: false, now, zone: &zone }))
             .collect(),
     };
@@ -1049,6 +1048,13 @@ pub fn on_standby(row: &GetKuvoComputersStatus200ComputersItem) -> bool {
     row.sandbox.as_ref().is_some_and(|sandbox| sandbox.standby.is_some())
 }
 
+/// Whether a rented computer's own words say how it stands, so it has no "not answering" line: on
+/// standby it's available, and one whose plan ended says when it deletes, which that line would hide.
+fn says_itself(row: &GetKuvoComputersStatus200ComputersItem) -> bool {
+    use GetKuvoComputersStatus200ComputersItemSandboxState as RentalState;
+    on_standby(row) || row.sandbox.as_ref().is_some_and(|sandbox| sandbox.state == RentalState::Ended)
+}
+
 fn system_type(value: &str) -> Option<GetKuvoComputersStatus200ComputersItemSystemType> {
     use GetKuvoComputersStatus200ComputersItemSystemType as System;
     Some(match value {
@@ -1358,5 +1364,35 @@ mod stale_tests {
         assert_eq!(failed["lines"][0]["tried"], "Tried just now");
         assert_eq!(one("computer=k_here&seen=failed").err().map(|refusal| refusal.status()), Some(StatusCode::NOT_FOUND));
         assert_eq!(one("computer=k_up&seen=maybe").err().map(|refusal| refusal.status()), Some(StatusCode::BAD_REQUEST));
+    }
+
+    /// A rented computer on standby is available, and one whose plan ended says so with its own line
+    /// and banner ("Deletes in 2 days"): neither is said not to answer, listed or asked for.
+    #[test]
+    fn a_rented_computer_on_standby_or_ended_has_no_line() {
+        let now = 1_796_547_600_000;
+        let rented = |key: &str, state: &str, says: serde_json::Value| {
+            let mut row = computer_row(key.into(), "Sandbox".into(), Reach::Away, false, "Studio");
+            let mut sandbox = json!({ "id": "sb_1", "plan": "pro", "billing": "monthly", "state": state, "computerKey": key, "pendingPlan": null,
+                "pendingBilling": null, "overCapacity": false, "subscriptionId": "sub_1", "renews": null, "status": "active" });
+            sandbox.as_object_mut().unwrap().extend(says.as_object().unwrap().clone());
+            row.sandbox = Some(serde_json::from_value(sandbox).expect("a rental as the route has it"));
+            row
+        };
+        let mut rows = rows();
+        rows.push(rented("k_standby", "ready", json!({ "standby": { "words": STANDBY } })));
+        rows.push(rented("k_ended", "ended", json!({ "line": { "words": "Deletes in 2 days", "tone": "urgent" },
+            "banner": { "title": "Plan ended", "deletesAt": "2026-12-08T09:00:00.000Z", "fileName": "Sandbox-export.tar",
+                "exportLabel": "Export Data", "resubscribeLabel": "Resubscribe", "heading": "Deletes in 2 days" } })));
+        // (One that's neither, and can't be reached, is said as any other.)
+        rows.push(rented("k_failed", "failed", json!({})));
+        let lines = |query: &str| stale_lines(&format!("kuvo/computers/stale?zone=Europe/Istanbul{query}"), &rows, now).ok().expect("lines")["lines"]
+            .as_array().unwrap().iter().map(|line| line["computer"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(lines(""), ["k_away", "k_failed"]);
+        for seen in ["failed", "slow", "never"] {
+            assert!(lines(&format!("&computer=k_standby&seen={seen}")).is_empty(), "on standby, {seen}");
+            assert!(lines(&format!("&computer=k_ended&seen={seen}")).is_empty(), "ended, {seen}");
+            assert_eq!(lines(&format!("&computer=k_failed&seen={seen}")), ["k_failed"]);
+        }
     }
 }
