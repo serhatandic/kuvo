@@ -338,8 +338,6 @@ pub struct Composer {
     to_go: std::collections::VecDeque<Going>,
     /// The conversation's computer isn't answering: one quiet line says so until it does.
     unanswered: bool,
-    /// How long before the one on its way is asked again (backing off while it isn't answered).
-    again_in: Duration,
     /// Whether anything waits in the conversation's queue (as its box says): ⌘Return queues after
     /// it even with nothing running.
     has_queue: bool,
@@ -605,7 +603,6 @@ impl Composer {
             on_its_way: None,
             to_go: std::collections::VecDeque::new(),
             unanswered: false,
-            again_in: RETRY_FIRST,
             has_queue: false,
             send_menu: PopoverMenuHandle::default(),
             model_menu: PopoverMenuHandle::default(),
@@ -1749,9 +1746,9 @@ impl Composer {
         }
     }
 
-    /// Sends one to its conversation's box. Taken, the next goes; its box saying no, it says why,
-    /// with Edit; the way to its box not answering, it's asked again under its id, a little later
-    /// each time, for as long as it takes (or until it's removed), and the ones after it wait.
+    /// Sends one to its conversation's box, once. Taken, the next goes; its box saying no, it says
+    /// why, with Edit; its box not answering, it's offered again under its id once that box is
+    /// heard from (or until it's removed), and the ones after it wait (`not_answered`).
     fn go(&mut self, going: Going, cx: &mut Context<Self>) {
         let Going { session, draft, text, files, quotes, shows, carried, names } = going.clone();
         let kept_names = names.clone();
@@ -1858,8 +1855,11 @@ impl Composer {
         place_words(&self.delivery_box.as_ref().map_or(&self.client, |delivery| &delivery.client).describe())
     }
 
-    /// The way to its box didn't answer: it stays on its way (Edit and Remove meanwhile), the ones
-    /// after it wait, one quiet line says so, and it's asked again under its id in a while.
+    /// Its box didn't answer (it's restarting, or the way to it is down): it stays on its way (Edit
+    /// and Remove meanwhile), the ones after it wait, one quiet line says so, and it's offered again
+    /// under its id once that box is heard from (its line's hello or heartbeat): never on a timer
+    /// of the app's own. From its box's answer on, its delivery is the box's to retry
+    /// (docs/architecture/message-delivery.md, "Who retries").
     fn not_answered(&mut self, going: Going, cx: &mut Context<Self>) {
         let id = going.draft.id.clone();
         self.mark(&id, |outgoing| outgoing.held = true, cx);
@@ -1867,10 +1867,9 @@ impl Composer {
             self.unanswered = true;
             self.quiet_line_changed(cx);
         }
-        let wait = self.again_in;
-        self.again_in = (self.again_in * 2).min(RETRY_MOST);
+        let heard = self.delivery_box.as_ref().map_or(&self.client, |delivery| &delivery.client).line().next_heard();
         self.tasks.push(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(wait).await;
+            let _ = heard.recv().await;
             this.update(cx, |this, cx| {
                 // (Removed or edited meanwhile: the next goes instead.)
                 if this.on_its_way.as_deref() != Some(id.as_str()) {
@@ -1887,7 +1886,6 @@ impl Composer {
 
     /// Its computer answered: the quiet line goes, and the next is asked at once.
     fn answered(&mut self, cx: &mut Context<Self>) {
-        self.again_in = RETRY_FIRST;
         if std::mem::take(&mut self.unanswered) {
             self.quiet_line_changed(cx);
         }
@@ -1932,25 +1930,28 @@ impl Composer {
             }));
             return;
         }
+        // COMPAT: a box before `typed.delivery` has no receipt events. Its receipt is read now, and
+        // again each time that box is heard from (its line's hello or heartbeat), never on a timer
+        // of the app's own: the box delivers it meanwhile. (Tests and shots, which follow nothing,
+        // read it here too.) The branch for older boxes goes once every box says `typed.delivery`.
         let client = self.delivery_box.as_ref().map_or(&self.client, |delivery| &delivery.client).clone();
         let place = self.delivery_place();
         self.tasks.push(cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
-            let mut wait = RETRY_FIRST;
             loop {
-                executor.timer(wait).await;
                 if !this.update(cx, |this, _| this.outgoing.iter().any(|outgoing| outgoing.id == id)).unwrap_or(false) {
                     break;
                 }
-                let (client, operation) = (client.clone(), operation.clone());
-                let result = executor.spawn(async move { client.draft_receipt(&operation) }).await;
+                let heard = client.line().next_heard();
+                let (reader, operation) = (client.clone(), operation.clone());
+                let result = executor.spawn(async move { reader.draft_receipt(&operation) }).await;
                 let warning = match result {
                     Ok(receipt) if receipt.status == DraftReceiptStatus::Committed => None,
                     Ok(receipt) if receipt.status == DraftReceiptStatus::Interrupted =>
                         Some(receipt.message.unwrap_or_else(|| "Check the conversation before sending this draft again.".into())),
                     Err(error) if error.status() == Some(404) => Some(receipt_gone_words(&place)),
                     _ => {
-                        wait = (wait * 2).min(RETRY_MOST);
+                        let _ = heard.recv().await;
                         continue;
                     }
                 };

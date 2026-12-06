@@ -3,7 +3,7 @@
 //! what was written before. Its box decides it between deliveries, so it never goes twice; one
 //! the agent took first says so, and the change stays here to send as a new message.
 
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
 
 use gpui::{AnyElement, Context, InteractiveElement, IntoElement, StatefulInteractiveElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder};
 use kuvo_box::queue::{NotEdited, Opened};
@@ -12,9 +12,8 @@ use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledT
 
 use super::{Composer, ComposerEvent, Note, ahead_of};
 
-/// How many times a save is asked again while its message is being handed to the agent.
-const BUSY_TRIES: u32 = 8;
-const BUSY_AGAIN: Duration = Duration::from_millis(400);
+/// How many of its box's heartbeats a save answered busy is tried again at (each at most 5 s apart).
+const BUSY_HEARD: u32 = 6;
 
 /// The message being edited, and what the composer held before.
 pub(super) struct Editing {
@@ -112,12 +111,15 @@ impl Composer {
     }
 
     /// Return while editing: its words and files saved in its place, from the revision it was
-    /// opened at. Taken by the agent first, it says so and the change stays to send as new.
+    /// opened at. Taken by the agent first, it says so and the change stays to send as new. One
+    /// still being handed to the agent (its box says busy) is saved again each time that box is
+    /// next heard from (its line's hello or heartbeat), never on a timer of the app's own, up to
+    /// `BUSY_HEARD` times; still busy, the box's words say so.
     pub fn save_edit(&mut self, cx: &mut Context<Self>) {
-        self.save_edit_trying(BUSY_TRIES, cx);
+        self.save_edit_once(BUSY_HEARD, cx);
     }
 
-    fn save_edit_trying(&mut self, tries: u32, cx: &mut Context<Self>) {
+    fn save_edit_once(&mut self, again: u32, cx: &mut Context<Self>) {
         let Some(editing) = self.editing.as_mut() else { return };
         let words = self.field.read(cx).text().to_owned();
         if words.trim().is_empty() && self.attached.is_empty() {
@@ -161,13 +163,19 @@ impl Composer {
                     this.note = None;
                     this.open_next_edit(cx);
                 }
-                Err(NotEdited::Busy(_)) if tries > 0 && this.live => {
+                // (Only where its box's line runs: tests and shots say it at once.)
+                Err(NotEdited::Busy(_)) if again > 0 && this.live && this.editing.as_ref().is_some_and(|editing| editing.id == edited) => {
                     if let Some(editing) = this.editing.as_mut() {
                         editing.saving = true;
                     }
+                    let heard = this.delivery_box.as_ref().map_or(&this.client, |delivery| &delivery.client).line().next_heard();
                     this.tasks.push(cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(BUSY_AGAIN).await;
-                        this.update(cx, |this, cx| this.save_edit_trying(tries - 1, cx)).ok();
+                        heard.recv().await;
+                        this.update(cx, |this, cx| {
+                            if this.editing.as_ref().is_some_and(|editing| editing.id == edited) {
+                                this.save_edit_once(again - 1, cx);
+                            }
+                        }).ok();
                     }));
                 }
                 Err(NotEdited::Busy(said)) => this.set_note(Note { text: said.into(), warning: true }, cx),

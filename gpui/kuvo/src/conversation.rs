@@ -1085,6 +1085,10 @@ impl ConversationView {
         let (client, session) = (self.client.clone(), self.session.clone());
         let composer = self.composer.clone();
         let delivery = composer.read(cx).delivery_box().cloned();
+        // Asked once: its box answers once whatever was out to the agent is answered (PROTOCOL.md,
+        // "Sending without waiting"). One its box didn't take now (no answer, or busy) is offered
+        // again, under its receipt, once that box is next heard from: never on a timer of the app's own.
+        let heard = delivery.as_ref().map_or(&client, |delivery| &delivery.client).clone();
         cx.spawn(async move |this, cx| {
             let result = loop {
                 let (reader, session_id, item_id, receipt) = (client.clone(), session.clone(), item.clone(), pending.receipt().map(str::to_owned));
@@ -1097,12 +1101,13 @@ impl ConversationView {
                     reader.remove_queued_with_receipt(&session_id, &item_id, receipt.as_deref(), arriving)
                 }).await;
                 let Err(error) = &result else { break result };
-                if pending.receipt().is_none() || !kuvo_box::queue::removal_retryable(error) { break result }
+                if pending.receipt().is_none() || !kuvo_box::queue::not_now(error) { break result }
+                let back = heard.line().next_heard();
                 let _ = this.update(cx, |this, cx| {
                     this.queue_failed = Some(format!("It couldn’t be taken out of the queue yet: {error}"));
                     cx.notify();
                 });
-                cx.background_executor().timer(Duration::from_secs(5)).await;
+                let _ = back.recv().await;
             };
             if let Ok(removed) = &result {
                 // The composer lives in the workspace even when the conversation view has closed.
@@ -1129,8 +1134,8 @@ impl ConversationView {
                                 cx.update(|cx| composer.update(cx, |composer, _| composer.acknowledged_queue_removal(&receipt)));
                                 break;
                             }
-                            Err(error) if pending.receipt().is_some() && kuvo_box::queue::removal_retryable(&error) => {
-                                cx.background_executor().timer(Duration::from_secs(5)).await;
+                            Err(error) if pending.receipt().is_some() && kuvo_box::queue::not_now(&error) => {
+                                let _ = heard.line().next_heard().recv().await;
                             }
                             Err(_) => break,
                         }
