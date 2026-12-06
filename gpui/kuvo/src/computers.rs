@@ -121,7 +121,8 @@ enum Item {
     /// and how it stands at the right.
     Row { computer: Box<Computer>, tag: Option<String>, status: Status, first: bool, last: bool },
     /// A computer's page head, its one line under its name; `renaming`: its name is being edited.
-    Head { computer: Box<Computer>, line: String, renaming: bool },
+    /// `urgent`: its line in red (a sandbox's last days, as its row says them).
+    Head { computer: Box<Computer>, line: String, urgent: bool, renaming: bool },
     /// What's true now, in words, and the one action that moves it on (where there's one).
     Notice { key: String, tone: Tone, title: String, words: String, action: Option<NoticeAction> },
     PairingCheck(String),
@@ -452,6 +453,11 @@ impl ComputersView {
             Item::Head { line, .. } => Some(line.clone()),
             _ => None,
         })
+    }
+
+    /// Whether the page's line under its name is red (tests).
+    pub fn shown_line_urgent(&self) -> bool {
+        self.items.iter().any(|item| matches!(item, Item::Head { urgent: true, .. }))
     }
 
     pub fn said(&self, key: &str) -> Option<(String, String)> {
@@ -1063,8 +1069,12 @@ impl ComputersView {
         if computer.sandbox.as_ref().is_some_and(|sandbox| sandbox.getting_ready()) {
             return "Getting ready…".into();
         }
-        // A sandbox's own line, as its box says it: ended (its days to export), or on standby.
+        // A sandbox's own line, as its box says it: on standby. Once its plan ended, its banner says
+        // it under this: only what its box puts under its name (its last days).
         if let Some(sandbox) = &computer.sandbox {
+            if let Some(banner) = &sandbox.banner {
+                return banner.heading.clone().unwrap_or_default();
+            }
             if let Some(line) = &sandbox.line {
                 return line.words.clone();
             }
@@ -1090,7 +1100,8 @@ impl ComputersView {
         let name = computer.name.clone();
         let renaming = self.renaming.as_ref().is_some_and(|(key, _)| *key == computer.key);
         let line = self.head_line(&computer);
-        let mut items = vec![Item::Head { computer: Box::new(computer.clone()), line, renaming }];
+        let urgent = computer.sandbox.as_ref().and_then(|sandbox| sandbox.banner.as_ref()).is_some_and(|banner| banner.heading.is_some());
+        let mut items = vec![Item::Head { computer: Box::new(computer.clone()), line, urgent, renaming }];
         let behind = self.behind(&computer) && computer.reach != "away";
         // One card for how it stands: what this box is doing with it over SSH now (set up again,
         // updated, uninstalled), with how far it's got; else its update in the box's words, with
@@ -1596,7 +1607,7 @@ impl ComputersView {
                     .into_any_element()
             }
             Item::Row { computer, tag, status, first, last } => self.row(&computer, tag, status, first, last, cx),
-            Item::Head { computer, line, renaming } => self.head(&computer, line, renaming, cx),
+            Item::Head { computer, line, urgent, renaming } => self.head(&computer, line, urgent, renaming, cx),
             Item::PairingCheck(message) => div().debug_selector(|| "pairing-check".into())
                 .pt(space::S4).flex().items_center().gap(space::S2)
                 .text_ui(TypeSize::Small).text_color(c.text_muted)
@@ -2136,7 +2147,8 @@ fn progress_bar(fraction: f32, width: gpui::Pixels, cx: &App) -> AnyElement {
         .w(width)
         .h(px(4.))
         .rounded_full()
-        .bg(c.border)
+        // (Its empty part as the context ring's track: seen on light and dark alike.)
+        .bg(c.text.opacity(0.12))
         .child(div().h_full().rounded_full().bg(c.text_muted).w(width * fraction.clamp(0., 1.)))
         .into_any_element()
 }

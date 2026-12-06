@@ -181,6 +181,11 @@ pub struct SidePanel {
     focus_search: bool,
     focus: FocusHandle,
     _search: Subscription,
+    /// The conversation in view's rented computer being woken: said over its Files, file and
+    /// terminal tabs as over its composer (#5065); whether it was, to read again once it's back.
+    waking: Option<(Entity<crate::waking::Waking>, bool, Subscription)>,
+    /// It was woken while the panel was hidden: what couldn't be read is read as it shows.
+    woke_hidden: bool,
 }
 
 impl EventEmitter<PanelEvent> for SidePanel {}
@@ -205,6 +210,8 @@ impl SidePanel {
             focus_search: false,
             focus: cx.focus_handle(),
             _search: watch,
+            waking: None,
+            woke_hidden: false,
         };
         panel.conversation(cx);
         panel
@@ -446,12 +453,63 @@ impl SidePanel {
         }
     }
 
+    /// The conversation in view's rented computer being woken (its view's): its Files, file and
+    /// terminal tabs say so too, and read again once it's back.
+    pub fn set_waking(&mut self, waking: Option<Entity<crate::waking::Waking>>, cx: &mut Context<Self>) {
+        if self.waking.as_ref().map(|(shown, ..)| shown.entity_id()) == waking.as_ref().map(|waking| waking.entity_id()) {
+            return;
+        }
+        self.waking = waking.map(|waking| {
+            let was = waking.read(cx).wake().is_some();
+            let watch = cx.observe(&waking, |this: &mut SidePanel, waking, cx| {
+                let now = waking.read(cx).wake().is_some();
+                let was = this.waking.as_mut().map(|(_, was, _)| std::mem::replace(was, now)).unwrap_or(false);
+                if was && !now {
+                    this.woke(cx);
+                }
+                cx.notify();
+            });
+            (waking, was, watch)
+        });
+        cx.notify();
+    }
+
+    /// Its rented computer is back: what couldn't be read or started on it, again (once it shows:
+    /// what's hidden asks the box nothing).
+    fn woke(&mut self, cx: &mut Context<Self>) {
+        if !self.shown {
+            self.woke_hidden = true;
+            return;
+        }
+        let Some(conversation) = self.conversations.get(&self.key) else { return };
+        if let Some(files) = conversation.files.clone() {
+            files.update(cx, |files, cx| files.retry_unread(cx));
+        }
+        let terminals: Vec<_> = conversation.views.values().filter_map(|view| match view {
+            View::Terminal(view) => Some(view.clone()),
+            _ => None,
+        }).collect();
+        let unread: Vec<_> = conversation.views.values().filter_map(|view| match view {
+            View::File(view) if matches!(view.read(cx).read(), Load::Failed(_)) => Some(view.clone()),
+            _ => None,
+        }).collect();
+        for terminal in terminals {
+            terminal.update(cx, |terminal, cx| terminal.start_if_never_started(cx));
+        }
+        for file in unread {
+            file.update(cx, |file, cx| file.reload(cx));
+        }
+    }
+
     /// Whether it's on screen: what's hidden asks the box nothing.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.shown == shown {
             return;
         }
         self.shown = shown;
+        if shown && std::mem::take(&mut self.woke_hidden) {
+            self.woke(cx);
+        }
         self.update_search_placeholder(cx);
         self.start(cx);
         self.discover_browser_tabs(cx);
@@ -1025,6 +1083,32 @@ impl SidePanel {
     }
 
     fn body(&self, conversation: &Conversation, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let body = self.tab_body(conversation, window, cx);
+        // (Its computer being woken, said over what reads it, as over its composer.)
+        let on_computer = matches!(conversation.strip.active().kind, Kind::Files | Kind::File(_) | Kind::Terminal(_));
+        let said = self.waking.as_ref().filter(|_| on_computer).and_then(|(waking, ..)| crate::waking::said(waking, "panel-rental-wake", cx));
+        let Some(said) = said else { return body };
+        let c = cx.theme().colors.clone();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(32.))
+                    .px(space::S3)
+                    .flex()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(c.border)
+                    .child(kuvo_ui::NoticeSlot::new("panel-notices", vec![said]).line()),
+            )
+            .child(div().flex().flex_col().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    fn tab_body(&self, conversation: &Conversation, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tab = conversation.strip.active();
         match (&tab.kind, conversation.views.get(&tab.id)) {
             (Kind::New, _) => new_tab::render(self, conversation.client.as_ref().unwrap_or(&self.client), conversation.place.as_ref(), window, cx),

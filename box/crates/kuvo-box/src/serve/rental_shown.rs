@@ -85,8 +85,9 @@ pub(super) fn say(rental: &mut Rental, said: &Said) {
         let zoned = until.to_zoned(said.zone.clone());
         let today = said.now.to_zoned(said.zone.clone());
         let file = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect::<String>();
+        // (Its day as the app's Account and Plans say days: "18 December 2026".)
         rental.banner = Some(Banner {
-            title: format!("Plan ended — {name} deletes on {} ({} left)", zoned.strftime("%b %-d"), plural(days, "day", "days")),
+            title: format!("Plan ended — {name} deletes on {} ({} left)", zoned.strftime("%-d %B %Y"), plural(days, "day", "days")),
             deletes_at: until.to_string(),
             file_name: format!("{}-export-{}.{}", file.trim_matches('-'), today.strftime("%Y-%m-%d"), super::rental_export::FORMAT),
             export_label: said.exports_here.is_ok().then(|| "Export Data".into()),
@@ -95,10 +96,18 @@ pub(super) fn say(rental: &mut Rental, said: &Said) {
                 None => "Export it from the computer that holds your Kuvo Account.".into(),
             }),
             resubscribe_label: (said.resubscribe)(&plan_id(rental)).then(|| "Resubscribe".into()),
+            // (Under its name on its page: only its last days, in red, as its row says them.)
+            heading: (days <= URGENT_DAYS).then(|| rental.line.as_ref().map(|line| line.words.clone())).flatten(),
         });
         if let Some(export) = (said.export)(&rental.id) {
             if matches!(export.state, ExportState::Exporting | ExportState::Verifying) {
-                rental.line = Some(Line { words: export.short.clone(), short: None, tone: Tone::Quiet });
+                // (In its last days, still urgent: it deletes all the same.)
+                let tone = rental.line.as_ref().map_or(Tone::Quiet, |line| line.tone);
+                rental.line = Some(Line { words: export.short.clone(), short: None, tone });
+                // (The banner says how it stands: nothing under its name meanwhile.)
+                if let Some(banner) = rental.banner.as_mut() {
+                    banner.heading = None;
+                }
             }
             rental.export = Some(export);
         }
@@ -139,16 +148,32 @@ mod tests {
         assert_eq!(ended.line.as_ref().map(|line| (line.words.as_str(), line.tone)), Some(("Ended · 12 days to export", Tone::Quiet)));
         assert_eq!(ended.line.as_ref().and_then(|line| line.short.as_deref()), Some("12 days to export"));
         let banner = ended.banner.as_ref().expect("a banner");
-        assert_eq!(banner.title, "Plan ended — Sandbox deletes on Dec 20 (12 days left)");
+        assert_eq!(banner.title, "Plan ended — Sandbox deletes on 20 December 2026 (12 days left)");
+        assert_eq!(banner.heading, None, "its banner says it: nothing under its name");
         assert_eq!(banner.file_name, "Sandbox-export-2026-12-08.tar");
         assert_eq!((banner.export_label.as_deref(), banner.resubscribe_label.as_deref()), (Some("Export Data"), Some("Resubscribe")));
         say(&mut ended, &said("2026-12-18T10:00:00Z", false, false, &listed, &can));
         assert_eq!(ended.line.as_ref().map(|line| (line.words.as_str(), line.tone)), Some(("Deletes in 2 days", Tone::Urgent)));
         let banner = ended.banner.as_ref().expect("a banner");
+        assert_eq!(banner.heading.as_deref(), Some("Deletes in 2 days"), "its last days under its name");
         assert_eq!((banner.export_label.as_deref(), banner.resubscribe_label.as_deref()), (None, None), "export only where the account is");
         assert_eq!(banner.export_note.as_deref(), Some("Export it from Studio, which holds your Kuvo Account."));
         say(&mut ended, &said("2026-12-20T09:00:01Z", true, true, &listed, &can));
         assert!(ended.banner.is_none() && ended.line.is_none(), "gone once its window ends");
+    }
+
+    #[test]
+    fn an_export_in_its_last_days_stays_urgent() {
+        let listed = |_: &str| Some("Sandbox".to_owned());
+        let can = |_: &str| true;
+        let exporting = |_: &str| serde_json::from_value::<Export>(serde_json::json!({"state":"exporting","words":"Exporting… 1.4 / 4.2 GB","short":"Exporting… 33%","doneBytes":1_400_000_000u64,"totalBytes":4_200_000_000u64})).ok();
+        let mut ended = rental("ended", Some("2026-12-20T09:00:00Z"));
+        let mut now = said("2026-12-18T10:00:00Z", true, true, &listed, &can);
+        now.export = &exporting;
+        say(&mut ended, &now);
+        assert_eq!(ended.line.as_ref().map(|line| (line.words.as_str(), line.tone)), Some(("Exporting… 33%", Tone::Urgent)));
+        assert_eq!(ended.banner.as_ref().map(|banner| banner.title.as_str()), Some("Plan ended — Sandbox deletes on 20 December 2026 (2 days left)"));
+        assert_eq!(ended.banner.as_ref().and_then(|banner| banner.heading.as_deref()), None, "its export is said in its banner");
     }
 
     #[test]

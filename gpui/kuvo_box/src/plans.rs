@@ -253,6 +253,9 @@ pub struct Banner {
     pub export_note: Option<String>,
     #[serde(default)]
     pub resubscribe_label: Option<String>,
+    /// Said under its computer's name on its page, in red: only its last days.
+    #[serde(default)]
+    pub heading: Option<String>,
 }
 
 /// An export to a file: `exporting`, `verifying`, `saved` or `failed`, in its box's words, with

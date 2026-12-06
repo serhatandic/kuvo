@@ -12,7 +12,7 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use gpui::{AnyElement, App, Context, Global, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, Task, div, prelude::FluentBuilder as _, px};
+use gpui::{AnyElement, App, Context, Global, InteractiveElement as _, StatefulInteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, Task, div, prelude::FluentBuilder as _, px};
 use kuvo_box::BoxClient;
 use kuvo_box::plans::{Banner, Export};
 use kuvo_box::transport::Closer;
@@ -165,15 +165,20 @@ impl ComputersView {
         let writing = Exports::running(&rental, cx);
         let client = self.client.clone();
         let button = |key: &str, label: String| Button::new(SharedString::from(format!("sandbox-ended-{key}")), label).size(ButtonSize::Small);
-        // What it says under its title: the export, as its box says it.
+        // What it says under its title: the export, as its box says it, before its actions in one
+        // row, so the banner keeps one height whatever the export's state.
         let state = export.as_ref().map(|export| export.state.as_str());
         let words: Option<AnyElement> = export.as_ref().map(|export| {
             let color = match export.state.as_str() { "failed" => c.danger, "saved" => c.success, _ => c.text_muted };
-            let line = div().debug_selector(|| "sandbox-export-words".into()).text_ui(TypeSize::Small).text_color(color).child(export.words.clone());
-            match export.state.as_str() {
-                "exporting" => div().flex().flex_col().gap(space::S1_5).child(line).children(export.fraction().map(|fraction| super::progress_bar(fraction, px(240.), cx))).into_any_element(),
-                _ => line.into_any_element(),
-            }
+            let line = whole_on_hover(div().id("sandbox-export-words").debug_selector(|| "sandbox-export-words".into()), export.words.clone()).min_w_0().truncate().text_ui(TypeSize::Small).text_color(color).child(export.words.clone());
+            div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(space::S2)
+                .child(line)
+                .children(export.fraction().filter(|_| export.state == "exporting").map(|fraction| div().flex_none().child(super::progress_bar(fraction, px(160.), cx))))
+                .into_any_element()
         });
         let mut actions: Vec<AnyElement> = Vec::new();
         match (state, &export) {
@@ -231,14 +236,34 @@ impl ComputersView {
                             .flex_col()
                             .gap(space::S2)
                             .child(div().debug_selector(|| "sandbox-ended-title".into()).text_ui(TypeSize::Body).medium().text_color(c.text).child(banner.title.clone()))
-                            .children(words)
-                            .children(problem.map(|problem| div().debug_selector(|| "sandbox-export-problem".into()).text_ui(TypeSize::Small).text_color(c.danger).child(problem)))
                             .children(note.map(|note| div().debug_selector(|| "sandbox-export-note".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(note)))
-                            .when(!actions.is_empty(), |d| d.child(div().pt(space::S1).flex().flex_wrap().items_center().gap(space::S2).children(actions))),
+                            // (One row, one height: how the export stands, or why the last try
+                            // didn't begin, then its actions.)
+                            .when(problem.is_some() || words.is_some() || !actions.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .h(px(28.))
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(space::S3)
+                                        .children(match problem {
+                                            Some(problem) => Some(whole_on_hover(div().id("sandbox-export-problem").debug_selector(|| "sandbox-export-problem".into()), problem.clone()).min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.danger).child(problem).into_any_element()),
+                                            None => words,
+                                        })
+                                        .child(div().flex_none().flex().items_center().gap(space::S2).children(actions)),
+                                )
+                            }),
                     ),
             )
             .into_any_element()
     }
+}
+
+/// Words cut short in the banner's one row, said whole as you point at them.
+fn whole_on_hover(element: gpui::Stateful<gpui::Div>, words: String) -> gpui::Stateful<gpui::Div> {
+    let words: SharedString = words.into();
+    element.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx))
 }
 
 /// Export Data or Try Again on the page: written by this app, apart from the page.

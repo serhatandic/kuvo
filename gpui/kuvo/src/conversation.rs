@@ -120,8 +120,8 @@ pub struct ConversationView {
     away: Option<kuvo_box::messages::Away>,
     /// Its rented computer being woken, as its box says it where the user opened it (#5065).
     wake: Option<kuvo_box::messages::RentalWake>,
-    /// Try Again on a wake that was given up on, under way.
-    waking_again: Option<gpui::Task<()>>,
+    /// The same, as drawn over its composer and its panel's Files, file and terminal tabs.
+    waking: Entity<crate::waking::Waking>,
     /// Your rented computers, by key, as your computers' list says them: one whose plan ended
     /// says so over its conversations.
     rentals: Vec<(String, kuvo_box::plans::Rental)>,
@@ -184,6 +184,8 @@ pub struct ConversationView {
     _asking: Option<Subscription>,
     /// The tiles of the files its messages carry, which arrive after their rows.
     _tiles: Option<Subscription>,
+    /// Its waking line, drawn again as it changes (Try Again under way).
+    _waking: Option<Subscription>,
     /// Whether a run is under way, as its box last said: one of yours its box took waits for the
     /// agent's next step meanwhile.
     running: bool,
@@ -291,7 +293,7 @@ impl ConversationView {
             problem: None,
             away: None,
             wake: None,
-            waking_again: None,
+            waking: crate::waking::new(nearest.clone(), cx),
             rentals: Vec::new(),
             show_plans: None,
             taking_action: false,
@@ -351,7 +353,9 @@ impl ConversationView {
             now: None,
             edit_sent: None,
             edit_sent_keys: None,
+            _waking: None,
         };
+        view._waking = Some(cx.observe(&view.waking, |_, _, cx| cx.notify()));
         let previews = view.composer.read(cx).previews().clone();
         view._tiles = Some(cx.observe(&previews, |this: &mut ConversationView, _, cx| this.sent_tiles_changed(cx)));
         view._asking = Some(cx.observe(&view.bars, |this: &mut ConversationView, _, cx| this.keep_asks_open(cx)));
@@ -446,23 +450,9 @@ impl ConversationView {
         self.wake.as_ref()
     }
 
-    /// Try Again on a rented computer that couldn't be woken: asked of this computer's box, which
-    /// asks for it again; the conversation is read again meanwhile, so its words follow.
-    fn wake_again(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.away.as_ref().map(|away| away.computer.id.clone()) else { return };
-        if self.waking_again.is_some() {
-            return;
-        }
-        let client = self.nearest.clone();
-        self.waking_again = Some(cx.spawn(async move |this, cx| {
-            let _ = cx.background_executor().spawn(async move { client.connect_computer(&key) }).await;
-            this.update(cx, |this, cx| {
-                this.waking_again = None;
-                cx.notify();
-            })
-            .ok();
-        }));
-        cx.notify();
+    /// Its rented computer being woken, as drawn over it and its panel's tabs.
+    pub fn waking(&self) -> &Entity<crate::waking::Waking> {
+        &self.waking
     }
 
     /// The quiet line while its computer isn't answering: it's updating, or since when it was seen.
@@ -1416,6 +1406,8 @@ impl ConversationView {
                 self.problem = None;
                 self.away = conversation.away.clone();
                 self.wake = conversation.wake.clone().filter(|_| conversation.away.is_some());
+                let (computer, wake) = (self.away.as_ref().map(|away| away.computer.id.clone()), self.wake.clone());
+                self.waking.update(cx, |waking, cx| waking.set(computer, wake, cx));
                 let line = self.away_line();
                 self.composer.update(cx, |composer, cx| composer.take_away_line(line, cx));
                 // A page that couldn't be read is said until Try Again, or until there's another
@@ -2780,20 +2772,7 @@ impl ConversationView {
         }
         // Its rented computer waking, where the user opened it: calm, in its box's words; once
         // given up on, with Try Again.
-        if let Some(wake) = self.wake.clone().filter(|_| !gone) {
-            let given_up = wake.retry.is_some();
-            let said = kuvo_ui::Said::new("rental-wake", if given_up { Tone::Warning } else { Tone::Info }, wake.message.clone());
-            notices.push(match wake.retry {
-                Some(label) => {
-                    let view = cx.entity().downgrade();
-                    let busy = self.waking_again.is_some();
-                    said.trailing(div().debug_selector(|| "rental-wake-again".into()).flex_none().child(Button::new("rental-wake-again", label).ghost().size(ButtonSize::Small).disabled(busy).loading(busy).on_click(move |_, _, cx| {
-                        view.update(cx, |this, cx| this.wake_again(cx)).ok();
-                    })))
-                }
-                None => said,
-            });
-        }
+        notices.extend(crate::waking::said(&self.waking, "rental-wake", cx).filter(|_| !gone));
         notices.extend(self.composer.read(cx).notices());
         let mut over: Vec<AnyElement> = Vec::new();
         let composer = if gone {
