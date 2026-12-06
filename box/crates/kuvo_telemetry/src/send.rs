@@ -14,7 +14,7 @@ use tokio::{
 
 use crate::{
     catalog::{self, AnalyticsPreferenceChanged, BOX_SCHEMA, DESKTOP_SCHEMA, Event, Surface},
-    store::{self, DAY_MS, Identity, Local, Outgoing, Store},
+    store::{self, DAY_MS, Identity, Local, Outgoing, PendingOff, Store, Taken},
     values::Word,
 };
 
@@ -65,8 +65,22 @@ impl Why {
 pub enum SetupSwitch {
     /// Outside a setup, or not reached here yet: this computer's own holds.
     Local,
-    Kept { enabled: bool, noted: bool, setup_id: String },
+    /// `revision`: which of the main computer's changes to the setup's value this is.
+    Kept { enabled: bool, noted: bool, setup_id: String, revision: u64 },
     Unreadable,
+}
+
+/// Whether this computer's own "off", not yet in the setup's value as it reached this computer,
+/// still holds here. It holds until the main computer has said which change of the setup's value
+/// took it and the value here is that setup's, at least that change; then the setup's value is
+/// the newer word (off, or an "on" made after it). No computer's clock is compared with another's.
+pub fn pending_off_stands(pending: &PendingOff, setup: &SetupSwitch) -> bool {
+    match (&pending.taken, setup) {
+        (Some(taken), SetupSwitch::Kept { revision, setup_id, .. }) => {
+            *setup_id != taken.setup_id || *revision < taken.revision
+        }
+        _ => true,
+    }
 }
 
 /// How the switch stands here.
@@ -78,6 +92,9 @@ pub struct Status {
     pub sending: bool,
     pub why: Option<Why>,
     pub setup_wide: bool,
+    /// Turned off here, and not yet in the setup's value here: it holds here meanwhile, and this
+    /// computer passes it to the main computer until it's taken.
+    pub pending_off: Option<PendingOff>,
     /// Made when sending first starts; none before.
     pub identity: Option<Identity>,
 }
@@ -145,6 +162,7 @@ enum Msg {
     Inventory(Inventory),
     Setup(SetupSwitch),
     Change(Option<bool>, bool, oneshot::Sender<std::io::Result<()>>),
+    Taken(u64, Option<Taken>),
     Flush(oneshot::Sender<()>),
 }
 
@@ -180,7 +198,7 @@ impl Analytics {
         let (tx, rx) = mpsc::unbounded_channel();
         let local = store.local();
         let mut sender = Sender {
-            status: watch::channel(status(&config, local, &SetupSwitch::Local, None)).0,
+            status: watch::channel(status(&config, &local, &SetupSwitch::Local, None)).0,
             queue: Vec::new(),
             store: store.clone(),
             config,
@@ -275,6 +293,11 @@ impl Analytics {
         answer.await.unwrap_or_else(|_| Err(std::io::Error::other("analytics stopped")))
     }
 
+    /// The main computer took the pending "off" `id`, in this setup and change of its value.
+    pub fn taken(&self, id: u64, taken: Taken) {
+        let _ = self.tx.send(Msg::Taken(id, Some(taken)));
+    }
+
     /// Send what waits now (at shutdown, and in tests).
     pub async fn flush(&self) {
         let (reply, answer) = oneshot::channel();
@@ -285,6 +308,11 @@ impl Analytics {
 
     pub fn status(&self) -> Status {
         self.status.borrow().clone()
+    }
+
+    /// The switch as it stands here, each time it changes.
+    pub fn watch_status(&self) -> watch::Receiver<Status> {
+        self.status.clone()
     }
 
     /// How many times the sender woke since it started.
@@ -306,15 +334,27 @@ impl Ended {
     }
 }
 
-fn status(config: &Config, local: Local, setup: &SetupSwitch, identity: Option<&Identity>) -> Status {
-    let (enabled, noted, readable, setup_wide) = match setup {
+fn status(config: &Config, local: &Local, setup: &SetupSwitch, identity: Option<&Identity>) -> Status {
+    let (mut enabled, noted, readable, setup_wide) = match setup {
         SetupSwitch::Kept { enabled, noted, .. } => (*enabled, *noted, true, true),
         SetupSwitch::Unreadable => (false, false, false, true),
         SetupSwitch::Local => match local {
-            Local::Kept { enabled, noted } => (enabled.unwrap_or(true), noted, true, false),
+            Local::Kept { enabled, noted, .. } => (enabled.unwrap_or(true), *noted, true, false),
             Local::Unreadable => (false, false, false, false),
         },
     };
+    // This computer's own switch, unreadable: it may have held an "off", so off here too.
+    if *local == Local::Unreadable {
+        enabled = false;
+    }
+    // Turned off here and not yet taken by the setup: off here, whatever the setup said before.
+    let pending_off = match local {
+        Local::Kept { pending_off: Some(pending), .. } if pending_off_stands(pending, setup) => Some(pending.clone()),
+        _ => None,
+    };
+    if pending_off.is_some() {
+        enabled = false;
+    }
     let why = config
         .endpoint
         .as_ref()
@@ -328,6 +368,7 @@ fn status(config: &Config, local: Local, setup: &SetupSwitch, identity: Option<&
         sending: enabled && why.is_none(),
         why,
         setup_wide,
+        pending_off,
         identity: identity.cloned(),
     }
 }
@@ -395,12 +436,24 @@ impl Sender {
                 Some(Msg::Inventory(read)) => self.inventory = Some(read),
                 Some(Msg::Pricer(pricer)) => self.pricer = Some(pricer),
                 Some(Msg::Setup(switch)) => {
-                    self.setup = switch;
-                    self.refresh();
+                    // An older "on" of the same setup, read before a newer value reached here
+                    // and sent late, never replaces it (an older "off" may: it only stops more).
+                    let older_on = matches!(
+                        (&switch, &self.setup),
+                        (
+                            SetupSwitch::Kept { enabled: true, setup_id, revision, .. },
+                            SetupSwitch::Kept { setup_id: now_id, revision: now, .. },
+                        ) if setup_id == now_id && revision < now
+                    );
+                    if !older_on {
+                        self.setup = switch;
+                        self.refresh();
+                    }
                 }
                 Some(Msg::Change(enabled, noted, reply)) => {
                     let _ = reply.send(self.change(enabled, noted).await);
                 }
+                Some(Msg::Taken(id, revision)) => self.taken(id, revision),
                 Some(Msg::Flush(reply)) => {
                     self.send().await;
                     let _ = reply.send(());
@@ -414,7 +467,8 @@ impl Sender {
     }
 
     fn refresh(&mut self) {
-        let mut status = status(&self.config, self.local, &self.setup, self.identity.as_ref());
+        self.settle_pending_off();
+        let mut status = status(&self.config, &self.local, &self.setup, self.identity.as_ref());
         if status.sending && self.identity.is_none() {
             match self.begin() {
                 Ok(identity) => status.identity = Some(identity),
@@ -437,6 +491,45 @@ impl Sender {
         for event in std::mem::take(&mut self.held) {
             self.take(event);
         }
+    }
+
+    /// An "off" made here that the setup's value here has taken stops being pending. (Where that
+    /// can't be written it stays pending, so it still holds.)
+    /// (Also: one taken by another setup than the one here now is passed on again, to this one.)
+    fn settle_pending_off(&mut self) {
+        let Local::Kept { enabled, noted, pending_off: Some(pending) } = &self.local else { return };
+        let (enabled, noted) = (*enabled, *noted);
+        let pending_off = match (&pending.taken, &self.setup) {
+            _ if !pending_off_stands(pending, &self.setup) => None,
+            (Some(taken), SetupSwitch::Kept { setup_id, .. }) if *setup_id != taken.setup_id => {
+                Some(PendingOff { id: pending.id, taken: None })
+            }
+            _ => return,
+        };
+        // (Where that can't be written, memory and the file disagree only in the safe direction
+        // after a restart: still pending.)
+        if let Err(error) = self.store.set_local(enabled, noted, pending_off.clone()) {
+            eprintln!("analytics: couldn't note the setup took this computer's off: {error}");
+            if pending_off.is_none() {
+                return;
+            }
+        }
+        self.local = Local::Kept { enabled, noted, pending_off };
+    }
+
+    fn taken(&mut self, id: u64, taken: Option<Taken>) {
+        let Local::Kept { enabled, noted, pending_off: Some(pending) } = &self.local else { return };
+        if pending.id != id {
+            return;
+        }
+        let (enabled, noted) = (*enabled, *noted);
+        let pending_off = Some(PendingOff { id, taken });
+        // (Kept in memory even where it can't be written: it's passed on again after a restart.)
+        if let Err(error) = self.store.set_local(enabled, noted, pending_off.clone()) {
+            eprintln!("analytics: couldn't note the setup took this computer's off: {error}");
+        }
+        self.local = Local::Kept { enabled, noted, pending_off };
+        self.refresh();
     }
 
     /// Sending starts: the computer's IDs (made the first time), what waited from earlier runs,
@@ -648,18 +741,32 @@ impl Sender {
             self.take(Outgoing { name: event.name().into(), at: now_ms(), properties: event.properties() });
             self.send().await;
         }
-        let (kept, was_noted) = match self.local {
-            Local::Kept { enabled, noted } => (enabled, noted),
-            Local::Unreadable => (None, false),
+        let (kept, was_noted, pending_off) = match &self.local {
+            Local::Kept { enabled, noted, pending_off } => (*enabled, *noted, pending_off.clone()),
+            Local::Unreadable => (None, false, None),
         };
-        let enabled = enabled.or(kept);
+        let set = enabled;
+        // Off is pending until the setup's value here has taken it; on here ends it.
+        let pending_off = match set {
+            Some(false) => {
+                let id = now_ms().max(pending_off.as_ref().map_or(0, |pending| pending.id + 1));
+                Some(PendingOff { id, taken: None })
+            }
+            Some(true) => None,
+            None => pending_off,
+        };
+        let enabled = set.or(kept);
         let noted = noted || was_noted || matches!(self.setup, SetupSwitch::Kept { noted: true, .. });
-        self.store.set_local(enabled, noted)?;
-        self.local = Local::Kept { enabled, noted };
-        if let SetupSwitch::Kept { setup_id, enabled: setup_enabled, .. } = &self.setup {
-            // The setup's value follows once the main computer has it; until then this holds.
-            let enabled = enabled.unwrap_or(*setup_enabled);
-            self.setup = SetupSwitch::Kept { enabled, noted, setup_id: setup_id.clone() };
+        // In memory first: an "off" holds here even where it can't be written.
+        let written = self.store.set_local(enabled, noted, pending_off.clone());
+        self.local = Local::Kept { enabled, noted, pending_off };
+        if let SetupSwitch::Kept { enabled: setup_enabled, noted: setup_noted, .. } = &mut self.setup {
+            // The setup's value follows once the main computer has it; until then an "on" holds
+            // here (an "off" holds as the pending change above).
+            if set == Some(true) {
+                *setup_enabled = true;
+            }
+            *setup_noted = noted;
         }
         let was = self.sending();
         self.refresh();
@@ -667,7 +774,7 @@ impl Sender {
             let event = Event::from(AnalyticsPreferenceChanged { enabled: Some(true) });
             self.take(Outgoing { name: event.name().into(), at: now_ms(), properties: event.properties() });
         }
-        Ok(())
+        written
     }
 
     /// Send what waits, in batches; on a failure, keep it and try again later, backing off.
