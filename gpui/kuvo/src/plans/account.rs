@@ -145,6 +145,12 @@ impl AccountView {
             .map(|(subscription, sandbox)| {
                 let name = sandbox.name.clone().unwrap_or_else(|| "Sandbox".into());
                 let mut parts = vec![account.plan_name(&sandbox.plan)];
+                // (A granted plan has no price or renewal: its box's grant line says so.)
+                if let Some(grant) = &sandbox.grant {
+                    let line = grant.title.clone();
+                    let key = sandbox.computer_key.clone().unwrap_or_else(|| format!("sandbox:{}", sandbox.id));
+                    return (sandbox.id.clone(), name, line, Some(key));
+                }
                 parts.extend(account.plan_price(&sandbox.plan, sandbox.billing));
                 parts.push(match sandbox.state.as_str() {
                     "starting" => "getting ready".into(),

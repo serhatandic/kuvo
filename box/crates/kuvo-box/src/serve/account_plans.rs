@@ -17,7 +17,7 @@ use kuvo_peers::{
 };
 use kuvo_protocol::{
     RouteSpec,
-    routes::{types::GetKuvoComputersStatus200ComputersItemSandbox as Rental, *},
+    routes::{types::{GetKuvoComputersStatus200ComputersItemSandbox as Rental, GetKuvoComputersStatus200ComputersItemSandboxState as RentalState}, *},
 };
 use kuvo_server::{Access, Registry, Reply, RouteReply};
 use kuvo_wire::{keys::encode, mail::Envelope};
@@ -176,6 +176,11 @@ pub struct Account {
     changed: tokio::sync::watch::Sender<u64>,
     // Until when enrollment looks often: just after this setup rented a computer.
     enroll_soon: Arc<std::sync::Mutex<Option<Instant>>>,
+    // Exports of ended rentals to files a client here picked.
+    exports: super::rental_export::Exports,
+    // The last availability read, when, and which plans had ended then: whether an ended plan
+    // can be taken again (read again once another ends).
+    availability: Arc<std::sync::Mutex<Option<(Instant, Value, Vec<String>)>>>,
 }
 
 /// What this setup itself rented and invited, kept beside its session. Only these rentals are
@@ -186,6 +191,19 @@ struct Enrolled {
     holds: Vec<String>,
     #[serde(default)]
     invited: Vec<String>,
+    /// The name each rental was given here before it joined ("Sandbox", "Sandbox 2"…), by id.
+    #[serde(default)]
+    names: std::collections::BTreeMap<String, String>,
+}
+
+/// Whether `peer` is a rented computer of this setup whose plan ended (as last read).
+pub(super) fn ended_rental(home: &Path, scope: &str, peer: &ComputerKey) -> bool {
+    use sha2::{Digest, Sha256};
+    let path = home.join("run/account").join(format!("{}.rentals.json", encode(&Sha256::digest(scope.as_bytes()))));
+    let Some(known) = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<KnownAccount>(&bytes).ok()) else { return false };
+    let key = encode(peer);
+    known.rows.into_iter().flatten().any(|rental| rental.state == RentalState::Ended
+        && matches!(rental.computer_key, Some(kuvo_protocol::json::Nullable::Value(found)) if found == key))
 }
 
 pub(super) fn known_rental(home: &Path, scope: &str, peer: &ComputerKey) -> bool {
@@ -229,6 +247,8 @@ impl Account {
             })
             .transpose()
             .map_err(std::io::Error::other)?;
+        let changed = tokio::sync::watch::channel(0).0;
+        let told = changed.clone();
         let this = Self {
             peers,
             relay,
@@ -239,8 +259,10 @@ impl Account {
             epoch: Arc::new(epoch),
             gate: Default::default(),
             cache: Default::default(),
-            changed: tokio::sync::watch::channel(0).0,
+            changed,
             enroll_soon: Default::default(),
+            exports: super::rental_export::Exports::new(move || told.send_modify(|stamp| *stamp = stamp.wrapping_add(1))),
+            availability: Default::default(),
         };
         if this.enabled() {
             this.listen();
@@ -1053,7 +1075,23 @@ impl Account {
                 let full = last_full.is_none_or(|at| at.elapsed() >= every);
                 if !(soon || pending || full) { continue; }
                 if full { last_full = Some(Instant::now()); }
-                let Some(rows) = account.rentals() else { continue };
+                let Some(rows) = account.known_rentals() else { continue };
+                // Each new one is named here before it joins: "Sandbox", then "Sandbox 2"…, past
+                // every computer's name and every name given before.
+                let unnamed: Vec<_> = rows.iter().filter(|rental| rental.state != RentalState::Ended && !enrolled.names.contains_key(&rental.id)).map(|rental| rental.id.clone()).collect();
+                // (A name is free again once its rental is gone: its plan ended and its data window passed.)
+                let now = jiff::Timestamp::now();
+                let kept = enrolled.names.len();
+                enrolled.names.retain(|id, _| rows.iter().any(|rental| rental.id == *id && (rental.state != RentalState::Ended
+                    || matches!(&rental.export_until, Some(kuvo_protocol::json::Nullable::Value(until)) if until.parse::<jiff::Timestamp>().is_ok_and(|until| until > now)))));
+                if !unnamed.is_empty() || enrolled.names.len() != kept {
+                    let view = account.peers.view();
+                    for id in unnamed {
+                        let name = super::rental_shown::new_name(view.roster.members.iter().map(|member| member.name.as_str()).chain(enrolled.names.values().map(String::as_str)));
+                        enrolled.names.insert(id, name);
+                    }
+                    if !account.save_enrolled(&scoped, &enrolled) { continue; }
+                }
                 for rental in rows {
                     if !full && state(&rental).as_deref() != Some("starting") { continue; }
                     let id = rental.id;
@@ -1082,7 +1120,8 @@ impl Account {
                             enrolled.invited.push(encode(&key));
                             if !account.save_enrolled(&scoped, &enrolled) { continue; }
                         }
-                        if let Ok((invitation, expiry)) = setup.rental_offer(key, &scope).await {
+                        let name = enrolled.names.get(&id).cloned();
+                        if let Ok((invitation, expiry)) = setup.rental_offer(key, &scope, name).await {
                             let _ = account.rental_call(&scope, &id, "/bind", Some(json!({"setupId":scope,"computerKey":encode(&key),"invitation":invitation,"invitationUntil":expiry}))).await;
                         }
                     }
@@ -1102,6 +1141,94 @@ impl Account {
     // Called on a read or by the open Computers stream's timer, never waiting for network.
     // A failed refresh is not a sign-out. A cached list belongs only to its accepted setup.
     pub fn rentals(&self) -> Option<Vec<Rental>> {
+        let rows = self.known_rentals()?;
+        Some(self.said(rows))
+    }
+
+    /// What a client draws of each rented computer, said here (`rental_shown`).
+    fn said(&self, mut rows: Vec<Rental>) -> Vec<Rental> {
+        let view = self.peers.view();
+        let scope = (self.setup)();
+        let given = self.enrolled(&scope).names;
+        let owner = self.owner();
+        let exports_here = if owner.is_some() && owner == view.roster.here && !is_rental(&self.home) { Ok(()) }
+            else { Err(owner.and_then(|key| view.roster.member(&key)).map(|member| member.name.clone())) };
+        let availability = self.availability_for(&rows);
+        let on_sale = |plan: &str| availability.as_ref().is_some_and(|available| available["sales"] == "open"
+            && available["plans"].as_array().is_some_and(|plans| plans.iter().any(|p| p["id"] == plan && p["available"] == true)));
+        let plan_name = |plan: &str| availability.as_ref().and_then(|available| available["plans"].as_array()?.iter()
+            .find(|p| p["id"] == plan)?["name"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| plan.get(..1).map_or_else(String::new, |first| first.to_uppercase() + &plan[1..]));
+        let listed = |key: &str| kuvo_wire::keys::decode_exact::<32>(key).and_then(|key| view.roster.member(&key)).map(|member| member.name.clone());
+        let said = super::rental_shown::Said {
+            now: jiff::Timestamp::now(),
+            zone: jiff::tz::TimeZone::system(),
+            listed: &listed,
+            given: &|id| given.get(id).cloned(),
+            exports_here,
+            resubscribe: &on_sale,
+            plan_name: &plan_name,
+            export: &|id| self.exports.shown(id),
+        };
+        for rental in &mut rows {
+            super::rental_shown::say(rental, &said);
+        }
+        rows
+    }
+
+    /// The last availability read, if there's an ended plan to say it of; read again now and then
+    /// while there is (without waiting for it).
+    fn availability_for(&self, rows: &[Rental]) -> Option<Value> {
+        if !rows.iter().any(|rental| rental.state == RentalState::Ended || rental.granted == Some(true)) { return None; }
+        let ended: Vec<String> = rows.iter().filter(|rental| rental.state == RentalState::Ended).map(|rental| rental.id.clone()).collect();
+        let mut known = self.availability.lock().expect("availability");
+        let stale = known.as_ref().is_none_or(|(at, _, was)| at.elapsed() >= Duration::from_secs(600) || *was != ended);
+        if stale {
+            // (Marked read now, so only one read is under way; what it said is kept meanwhile
+            // unless another plan ended since, when it may no longer be true.)
+            let kept = known.as_ref().filter(|(_, _, was)| *was == ended).map(|(_, value, _)| value.clone());
+            *known = Some((Instant::now(), kept.clone().unwrap_or(Value::Null), ended));
+            let account = self.clone();
+            tokio::spawn(async move {
+                let answer = account.call(Call { method: "GET".into(), path: "kuvo/account/availability".into(), body: None }).await;
+                if answer.status == 200 {
+                    account.remember_availability(answer.value);
+                } else if let Some((at, _, _)) = account.availability.lock().expect("availability").as_mut() {
+                    // (Not read: asked again in a minute, not ten.)
+                    *at = Instant::now().checked_sub(Duration::from_secs(540)).unwrap_or(*at);
+                }
+            });
+            return kept.filter(|value| !value.is_null());
+        }
+        known.as_ref().map(|(_, value, _)| value.clone()).filter(|value| !value.is_null())
+    }
+
+    /// A granted subscription's sandbox gets its one line, said here as on its Computers row.
+    fn say_grants(&self, value: &mut Value) {
+        let availability = self.availability.lock().expect("availability").as_ref().map(|(_, value, _)| value.clone());
+        let mut say = |subscription: &mut Value| {
+            if subscription["granted"] != true || !subscription["sandbox"].is_object() { return; }
+            let plan = subscription["sandbox"]["plan"].as_str().unwrap_or_default().to_owned();
+            let name = availability.as_ref().and_then(|available| available["plans"].as_array()?.iter().find(|p| p["id"] == plan.as_str())?["name"].as_str().map(str::to_owned))
+                .unwrap_or_else(|| plan.get(..1).map_or_else(String::new, |first| first.to_uppercase() + &plan[1..]));
+            subscription["sandbox"]["grant"] = json!(super::rental_shown::grant(&name));
+        };
+        match value["subscriptions"].as_array_mut() {
+            Some(subscriptions) => subscriptions.iter_mut().for_each(&mut say),
+            None => say(value),
+        }
+    }
+
+    fn remember_availability(&self, value: Value) {
+        let changed = {
+            let mut known = self.availability.lock().expect("availability");
+            let ended = known.as_ref().map(|(_, _, ended)| ended.clone()).unwrap_or_default();
+            known.replace((Instant::now(), value.clone(), ended)).is_none_or(|(_, was, _)| was != value)
+        };
+        if changed { self.changed.send_modify(|stamp| *stamp = stamp.wrapping_add(1)); }
+    }
+
+    fn known_rentals(&self) -> Option<Vec<Rental>> {
         let scope = (self.setup)();
         let mut cache = self.cache(&scope);
         let rows = cache.known.rows.clone();
@@ -1228,6 +1355,9 @@ fn rental_from_subscription(sub: &Value) -> Option<Rental> {
     rental.insert("subscriptionId".into(), sub["id"].clone());
     rental.insert("renews".into(), sub["periodEnd"].clone());
     rental.insert("status".into(), sub["status"].clone());
+    if let Some(granted) = sub.get("granted").filter(|granted| granted.is_boolean()) {
+        rental.insert("granted".into(), granted.clone());
+    }
     serde_json::from_value(Value::Object(rental)).ok()
 }
 
@@ -1281,8 +1411,16 @@ fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
                     cache.checked = None;
                 }
             }
+            if answer.status == 200 && call.request.path == "kuvo/account/availability" && (account.setup)() == scope {
+                account.remember_availability(answer.value.clone());
+            }
             if answer.status < 400 {
                 account.rentals();
+            }
+            let mut answer = answer;
+            if answer.status == 200 && (call.request.path == "kuvo/account/subscriptions" || is_plan_change(R::ROUTE.method, &call.request.path)
+                || call.request.path.ends_with("/cancel")) {
+                account.say_grants(&mut answer.value);
             }
             Ok(RouteReply::forwarded(answer.reply()))
         }
@@ -1310,6 +1448,7 @@ pub fn register(registry: &mut Registry, account: &Account) {
         post_kuvo_account_waitlist,
         delete_kuvo_account_waitlist,
     );
+    register_export_file(registry, account);
     let account = account.clone();
     registry.register::<post_kuvo_account_rentals_id_export::Spec, _, _>(Access::LocalApp, move |call| {
         let account = account.clone();
@@ -1324,6 +1463,59 @@ pub fn register(registry: &mut Registry, account: &Account) {
             let manifest = account.rental_call(&scope, id, "/export", None).await.ok_or_else(unavailable)?;
             let (path, generations) = super::rental_export::download(&account.home, manifest, call.cancel).await.map_err(|_| unavailable())?;
             Ok(RouteReply::json::<200>(serde_json::from_value(json!({"path":path,"generations":generations})).map_err(|_| unavailable())?))
+        }
+    });
+}
+
+/// A plan-ended rental's export as one stream, which an app on this computer saves to the file its
+/// user picked; then what it saved, checked; and cancelling it.
+fn register_export_file(registry: &mut Registry, account: &Account) {
+    let refused = |status: StatusCode, message: &str| kuvo_server::Refusal::new(status, message);
+    let opened = account.clone();
+    registry.register::<get_kuvo_account_rentals_id_export_file::Spec, _, _>(Access::LocalApp, move |call| {
+        let account = opened.clone();
+        async move {
+            let unavailable = || refused(StatusCode::SERVICE_UNAVAILABLE, "The export isn’t available right now. Try again.");
+            let scope = (account.setup)().ok_or_else(unavailable)?;
+            let id = call.param("id").unwrap_or_default().to_owned();
+            if !id.starts_with("sbx_") || id.len() > 80 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                return Err(refused(StatusCode::CONFLICT, "This rental is not in its export window."));
+            }
+            // (Taken before the first wait, so two at once can't both begin.)
+            let reserved = account.exports.reserve(&id).ok_or_else(|| refused(StatusCode::CONFLICT, "This export is under way already."))?;
+            let view = account.rental_call(&scope, &id, "", None).await.ok_or_else(unavailable)?;
+            if view["setupId"] != scope || view["paid"] != false || view["revoke"] != false {
+                return Err(refused(StatusCode::CONFLICT, "This rental is not in its export window."));
+            }
+            let manifest = account.rental_call(&scope, &id, "/export", None).await.ok_or_else(unavailable)?;
+            let archive = super::rental_export::Archive::prepare(manifest).await.map_err(|_| unavailable())?;
+            let total = archive.total();
+            let mut reply = RouteReply::stream::<200>("application/x-tar", account.exports.stream(reserved, archive));
+            reply.headers_mut().insert(http::header::CONTENT_LENGTH, total.into());
+            reply.headers_mut().insert("x-kuvo-export-bytes", total.into());
+            Ok(reply)
+        }
+    });
+    let saved = account.clone();
+    registry.register::<post_kuvo_account_rentals_id_export_saved::Spec, _, _>(Access::LocalApp, move |call| {
+        let account = saved.clone();
+        async move {
+            let body: Value = serde_json::from_slice(&call.request.body).unwrap_or_default();
+            let bytes = body["bytes"].as_u64().unwrap_or(u64::MAX);
+            let path = body["path"].as_str().map(str::to_owned);
+            let shown = account.exports.saved(call.param("id").unwrap_or_default(), bytes, path)
+                .ok_or_else(|| refused(StatusCode::CONFLICT, "No export of it is under way."))?;
+            Ok(RouteReply::json::<200>(serde_json::from_value(serde_json::to_value(shown).unwrap_or_default()).map_err(|_| refused(StatusCode::CONFLICT, "No export of it is under way."))?))
+        }
+    });
+    let cancelled = account.clone();
+    registry.register::<delete_kuvo_account_rentals_id_export::Spec, _, _>(Access::LocalApp, move |call| {
+        let account = cancelled.clone();
+        async move {
+            if !account.exports.cancel(call.param("id").unwrap_or_default()) {
+                return Err(refused(StatusCode::CONFLICT, "No export of it is under way."));
+            }
+            Ok(RouteReply::bytes::<204>("application/octet-stream", Vec::new()))
         }
     });
 }

@@ -221,6 +221,7 @@ queue.steer
 queue.stop.arriving
 queue.waits
 rental.export
+rental.export.file
 rental.guest
 sandbox
 sandbox.asks

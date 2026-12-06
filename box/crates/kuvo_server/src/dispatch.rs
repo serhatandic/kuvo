@@ -672,7 +672,7 @@ fn rental_passive(request: &DispatchRequest) -> bool {
 
 fn rental_refusal(reason: kuvo_os::rental::Blocked) -> Refusal {
     match reason {
-        kuvo_os::rental::Blocked::Sleeping => Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The rented computer is preparing to sleep. Try again."),
+        kuvo_os::rental::Blocked::Sleeping => Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "It’s going on standby. Try again in a moment: it wakes by itself."),
         kuvo_os::rental::Blocked::Unpaid => Refusal::new(StatusCode::PAYMENT_REQUIRED, "The rented computer's paid plan has ended or cannot be verified."),
     }
 }

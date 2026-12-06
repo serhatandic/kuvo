@@ -118,6 +118,15 @@ pub struct ConversationView {
     problem: Option<Problem>,
     /// Its computer isn't answering: what's shown is the last copy this computer's box kept.
     away: Option<kuvo_box::messages::Away>,
+    /// Its rented computer being woken, as its box says it where the user opened it (#5065).
+    wake: Option<kuvo_box::messages::RentalWake>,
+    /// Try Again on a wake that was given up on, under way.
+    waking_again: Option<gpui::Task<()>>,
+    /// Your rented computers, by key, as your computers' list says them: one whose plan ended
+    /// says so over its conversations.
+    rentals: Vec<(String, kuvo_box::plans::Rental)>,
+    /// Opens Plans (Resubscribe, on a rented computer whose plan ended).
+    show_plans: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     /// The box's Try Again under way (its coding agents started again).
     taking_action: bool,
     earlier_failed: Option<String>,
@@ -281,6 +290,10 @@ impl ConversationView {
             list: ChatListState::new(0, cx),
             problem: None,
             away: None,
+            wake: None,
+            waking_again: None,
+            rentals: Vec::new(),
+            show_plans: None,
             taking_action: false,
             earlier_failed: None,
             asked_earlier: Rc::default(),
@@ -410,9 +423,56 @@ impl ConversationView {
         self.away.as_ref()
     }
 
+    /// Your rented computers, as your computers' list says them (`computers[].sandbox`).
+    pub fn set_rentals(&mut self, rentals: Vec<(String, kuvo_box::plans::Rental)>, cx: &mut Context<Self>) {
+        if self.rentals != rentals {
+            self.rentals = rentals;
+            cx.notify();
+        }
+    }
+
+    pub fn set_show_plans(&mut self, show: Rc<dyn Fn(&mut Window, &mut App)>) {
+        self.show_plans = Some(show);
+    }
+
+    /// The rented computer it's on, where that one's plan ended: its banner.
+    fn ended(&self) -> Option<(&str, &kuvo_box::plans::Rental, &kuvo_box::plans::Banner)> {
+        let key = self.away.as_ref()?.computer.id.as_str();
+        self.rentals.iter().find(|(listed, _)| listed == key).and_then(|(key, rental)| Some((key.as_str(), rental, rental.banner.as_ref()?)))
+    }
+
+    /// Its rented computer being woken, as its box says it (tests and shots).
+    pub fn wake(&self) -> Option<&kuvo_box::messages::RentalWake> {
+        self.wake.as_ref()
+    }
+
+    /// Try Again on a rented computer that couldn't be woken: asked of this computer's box, which
+    /// asks for it again; the conversation is read again meanwhile, so its words follow.
+    fn wake_again(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.away.as_ref().map(|away| away.computer.id.clone()) else { return };
+        if self.waking_again.is_some() {
+            return;
+        }
+        let client = self.nearest.clone();
+        self.waking_again = Some(cx.spawn(async move |this, cx| {
+            let _ = cx.background_executor().spawn(async move { client.connect_computer(&key) }).await;
+            this.update(cx, |this, cx| {
+                this.waking_again = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
     /// The quiet line while its computer isn't answering: it's updating, or since when it was seen.
+    /// A rented computer on standby or being woken has none: it isn't away, and its waking is said
+    /// in its box's words instead.
     fn away_line(&self) -> Option<String> {
-        let away = self.away.as_ref()?;
+        if self.wake.is_some() {
+            return None;
+        }
+        let away = self.away.as_ref().filter(|away| !away.standby)?;
         let name = &away.computer.name;
         Some(if away.updating {
             // (When it should be back, as its box reckons from its last switch; past that, said so.)
@@ -1355,6 +1415,7 @@ impl ConversationView {
                 let returned = conversation.away.is_none() && (self.away.is_some() || self.problem.is_some());
                 self.problem = None;
                 self.away = conversation.away.clone();
+                self.wake = conversation.wake.clone().filter(|_| conversation.away.is_some());
                 let line = self.away_line();
                 self.composer.update(cx, |composer, cx| composer.take_away_line(line, cx));
                 // A page that couldn't be read is said until Try Again, or until there's another
@@ -2649,6 +2710,7 @@ impl Render for ConversationView {
             .flex_col()
             // The transcript fills the height and scrolls under the composer, which floats over
             // its bottom; the list's end is padded by the composer's height, as it's measured.
+            .children(self.ended_banner(cx))
             .child(div().relative().flex_1().min_h_0().child(div().size_full().when(!listed, |d| d.pb(inset)).child(body)).child(self.dock(banner, gone, window, cx)))
             .children(self.selection_card(cx))
             .children(self.quoting.reply_box(&self.selection, &self.composer, cx))
@@ -2656,6 +2718,44 @@ impl Render for ConversationView {
 }
 
 impl ConversationView {
+    /// Over a conversation on a rented computer whose plan ended: its one calm banner, in its box's
+    /// words, with Export Data where this app can export it.
+    fn ended_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (_, rental, banner) = self.ended()?;
+        let c = cx.theme().colors.clone();
+        let export = banner.export_label.clone().filter(|_| self.nearest.here() || !self.live).filter(|_| rental.export.as_ref().is_none_or(|export| export.state == "saved"));
+        let (client, id, name) = (self.nearest.clone(), rental.id.clone(), banner.file_name.clone());
+        let words = rental.export.as_ref().filter(|export| export.state != "saved").map(|export| export.words.clone());
+        let resubscribe = banner.resubscribe_label.clone().zip(self.show_plans.clone());
+        // The same card as on its page, over the conversation's column.
+        let card = div()
+            .debug_selector(|| "conversation-sandbox-ended".into())
+            .w_full()
+            .max_w(px(entries::COLUMN))
+            .flex()
+            .items_center()
+            .gap(space::S3)
+            .px(space::S4)
+            .py(space::S3)
+            .rounded(radius::POPOVER)
+            .bg(c.warning.opacity(0.08))
+            .border_1()
+            .border_color(c.warning.opacity(0.35))
+            .child(Icon::new(IconName::Warning).color(c.warning))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(space::S0_5)
+                .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(banner.title.clone()))
+                .children(words.map(|words| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words))))
+            .children(export.map(|label| {
+                div().debug_selector(|| "conversation-sandbox-export".into()).flex_none().child(Button::new("conversation-sandbox-export", label).size(ButtonSize::Small).primary().on_click(move |_, _, cx| {
+                    crate::computers::rental::export(client.clone(), id.clone(), name.clone(), false, cx);
+                }))
+            }))
+            .children(resubscribe.map(|(label, show)| {
+                div().debug_selector(|| "conversation-sandbox-resubscribe".into()).flex_none().child(Button::new("conversation-sandbox-resubscribe", label).size(ButtonSize::Small).on_click(move |_, window, cx| show(window, cx)))
+            }));
+        Some(div().flex_none().w_full().flex().justify_center().px(space::S8).pt(space::S3).child(card).into_any_element())
+    }
+
     /// The composer over the transcript's foot, and what's over it (`dock`): the conversation's
     /// notices with its composer's in the one slot (what's wrong with it, asks that couldn't be
     /// read, the queue's, what couldn't go), then what it waits on you for, then the queue. What
@@ -2677,6 +2777,22 @@ impl ConversationView {
         }
         if let Some(why) = self.queue_failed.clone().filter(|_| !gone) {
             notices.push(kuvo_ui::Said::new("queue-failed", Tone::Warning, why));
+        }
+        // Its rented computer waking, where the user opened it: calm, in its box's words; once
+        // given up on, with Try Again.
+        if let Some(wake) = self.wake.clone().filter(|_| !gone) {
+            let given_up = wake.retry.is_some();
+            let said = kuvo_ui::Said::new("rental-wake", if given_up { Tone::Warning } else { Tone::Info }, wake.message.clone());
+            notices.push(match wake.retry {
+                Some(label) => {
+                    let view = cx.entity().downgrade();
+                    let busy = self.waking_again.is_some();
+                    said.trailing(div().debug_selector(|| "rental-wake-again".into()).flex_none().child(Button::new("rental-wake-again", label).ghost().size(ButtonSize::Small).disabled(busy).loading(busy).on_click(move |_, _, cx| {
+                        view.update(cx, |this, cx| this.wake_again(cx)).ok();
+                    })))
+                }
+                None => said,
+            });
         }
         notices.extend(self.composer.read(cx).notices());
         let mut over: Vec<AnyElement> = Vec::new();

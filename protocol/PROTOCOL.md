@@ -421,6 +421,27 @@ A finished outcome may be replayed after a revocation, but an operation that was
 runs under a revoked grant. Envelopes that carry the device go only to owners that advertise
 `data.queued-device-authority`.
 
+### Rented computers
+
+A rented computer stopped while idle is on standby, never away or offline: its Computers row says
+`sandbox.standby` (its `title` "Available"; `reach` stays `away` for older clients), its rows in the
+setup lists aren't `away` and carry no `lastSeen`, and a conversation read through the nearest box
+has `away.standby`. Opening it wakes it: the page's `wake` is `{state, message, retry?}` (`starting`,
+`delayed` after 15 s, `retry` after two minutes or when the wake was refused, with Try Again's
+label), shown where the user acted; the row says only `Waking…` meanwhile. Try Again is
+`POST kuvo/computers/:key/connect`. An ended plan stays listed while its data can be exported, with
+`sandbox.line` (`tone: urgent` in its last three days, `short` where there's little room) and `sandbox.banner`; `exportLabel` only where
+this box holds the account, else `exportNote`; `resubscribeLabel` only where the plan is on sale to the
+account (sales open and the plan available, as a grant makes it). A granted plan has `sandbox.grant`
+(on its subscription's sandbox too), and no Change or Cancel is drawn for it; nor for an ended one.
+A rented computer is on standby only while its plan runs; one whose plan ended is never woken.
+`GET kuvo/account/rentals/:id/export/file` (`rental.export.file`, this computer's app only) streams
+the export as one tar, `Content-Length` its whole size, every chunk checked before the archive's end
+is sent; the app writes it to the file its user picked, syncs it, then says
+`POST …/export/saved {bytes, path}`, and the box says `saved` (verified) or `failed`.
+`DELETE kuvo/account/rentals/:id/export` cancels it. Progress is the row's `sandbox.export`, whatever
+page is open. A file that isn't saved whole is removed by the app: the stream can't resume.
+
 ## Peers
 
 - **Lists.** Each box mails `setupLists` with its own rows only. A receiver takes only a complete,
