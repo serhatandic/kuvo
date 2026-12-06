@@ -119,10 +119,12 @@ enum Item {
     Update { title: String, words: String, busy: bool, update_all: bool },
     /// One of your computers in the list: a quiet tag after its name ("This Mac", a sandbox's plan),
     /// and how it stands at the right.
-    Row { computer: Box<Computer>, tag: Option<String>, status: Status, first: bool, last: bool },
+    Row { computer: Box<Computer>, tag: Option<String>, status: Status, first: bool, last: bool, line: Option<crate::stale::Line> },
     /// A computer's page head, its one line under its name; `renaming`: its name is being edited.
     /// `urgent`: its line in red (a sandbox's last days, as its row says them).
     Head { computer: Box<Computer>, line: String, urgent: bool, renaming: bool },
+    /// It isn't answering: the box's quiet line under its head, with Try Again (#994).
+    Stale { key: String, line: crate::stale::Line },
     /// What's true now, in words, and the one action that moves it on (where there's one).
     Notice { key: String, tone: Tone, title: String, words: String, action: Option<NoticeAction> },
     PairingCheck(String),
@@ -350,6 +352,9 @@ pub struct ComputersView {
     _subscriptions: Vec<gpui::Subscription>,
     items: Vec<Item>,
     list: ListState,
+    /// The box's quiet line for each computer it knows is away, by key (#994).
+    stale: HashMap<String, crate::stale::Line>,
+    _stale_read: Option<Task<()>>,
 }
 
 impl EventEmitter<ComputersEvent> for ComputersView {}
@@ -414,6 +419,8 @@ impl ComputersView {
             _subscriptions: vec![typed],
             items: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
+            stale: HashMap::new(),
+            _stale_read: None,
         };
         let sized = kuvo_ui::theme::remeasure_on_text_size(&view.list, cx);
         view._subscriptions.push(sized);
@@ -471,6 +478,8 @@ impl ComputersView {
             Item::Update { title, words, .. } if key == "setup-update" => Some((title.clone(), words.clone())),
             Item::Plan { title, words, .. } if key == "sandbox-plan" => Some((title.clone(), words.clone())),
             Item::Row { computer, tag, status, .. } if key == format!("computers-row-{}", computer.key) => Some((tag.clone().unwrap_or_default(), format!("{status:?}"))),
+            Item::Row { computer, line: Some(line), .. } if key == format!("computers-stale-{}", computer.key) => Some((line.short_words().to_owned(), String::new())),
+            Item::Stale { line, .. } if key == "computer-stale" => Some((line.words.clone(), String::new())),
             _ => None,
         })
     }
@@ -783,8 +792,37 @@ impl ComputersView {
             self.computers = computers;
             // (Who leads your setup changes with who's in it: read again with the list.)
             self.read_setup(cx);
+            self.read_stale(cx);
             self.rebuild(cx);
         }
+    }
+
+    /// The box's quiet line for each computer it knows is away (#994), read again with the list
+    /// (an older box without it: none, and the rows say what they did).
+    fn read_stale(&mut self, cx: &mut Context<Self>) {
+        let away = matches!(&self.computers, Reading::Ready(computers) if computers.iter().any(|computer| !computer.here && computer.reach == "away"));
+        if !away {
+            self._stale_read = None;
+            self.stale.clear();
+            return;
+        }
+        let client = self.client.clone();
+        let zone = crate::stale::zone();
+        let take = |this: &mut ComputersView, read: kuvo_box::Result<Vec<crate::stale::Line>>| {
+            this.stale = read.unwrap_or_default().into_iter().map(|line| (line.computer.clone(), line)).collect();
+        };
+        if !self.live {
+            take(self, client.stale_lines(&zone));
+            return;
+        }
+        self._stale_read = Some(cx.spawn(async move |this, cx| {
+            let read = cx.background_executor().spawn(async move { client.stale_lines(&zone) }).await;
+            this.update(cx, |this, cx| {
+                take(this, read);
+                this.rebuild(cx);
+            })
+            .ok();
+        }));
     }
 
     /// What the box said with your computers: the setup's one update, its main computer, and
@@ -952,7 +990,8 @@ impl ComputersView {
         let count = yours.len() + self.joining.len();
         items.extend(yours.into_iter().chain(self.joining.iter().cloned()).enumerate().map(|(ix, computer)| {
             let (tag, status) = (self.tag(&computer, cx), self.status(&computer));
-            Item::Row { computer: Box::new(computer), tag, status, first: ix == 0, last: ix + 1 == count }
+            let line = (!computer.here).then(|| self.stale.get(&computer.key).cloned()).flatten();
+            Item::Row { computer: Box::new(computer), tag, status, first: ix == 0, last: ix + 1 == count, line }
         }));
         // What the box refused (Update All), in its words, under the rows.
         if let Some((Shown::All, problem)) = &self.problem {
@@ -1105,9 +1144,15 @@ impl ComputersView {
         self.shown_sandbox = computer.sandbox.as_ref().map(|sandbox| (computer.key.clone(), sandbox.id.clone()));
         let name = computer.name.clone();
         let renaming = self.renaming.as_ref().is_some_and(|(key, _)| *key == computer.key);
-        let line = self.head_line(&computer);
         let urgent = computer.sandbox.as_ref().and_then(|sandbox| sandbox.banner.as_ref()).is_some_and(|banner| banner.heading.is_some());
+        // (Not answering: the box's line under its head, before anything kept of it; the head
+        // doesn't say it again.)
+        let stale = (!computer.here).then(|| self.stale.get(&computer.key).cloned()).flatten();
+        let line = if stale.is_some() { String::new() } else { self.head_line(&computer) };
         let mut items = vec![Item::Head { computer: Box::new(computer.clone()), line, urgent, renaming }];
+        if let Some(line) = stale.clone() {
+            items.push(Item::Stale { key: computer.key.clone(), line });
+        }
         let behind = self.behind(&computer) && computer.reach != "away";
         // One card for how it stands: what this box is doing with it over SSH now (set up again,
         // updated, uninstalled), with how far it's got; else its update in the box's words, with
@@ -1191,6 +1236,8 @@ impl ComputersView {
             items.extend(facts.into_iter().enumerate().map(|(ix, (key, title, value))| Item::Fact { key: key.into(), title: title.into(), value, first: false, last: ix + 1 == count }));
         }
         // A few quiet actions, as its box offers them.
+        // (The line's Try Again stands for Connect: not drawn again at the foot.)
+        let card_row = if stale.is_some() { Some(What::Connect.row()) } else { card_row };
         let (quiet, whys) = self.quiet_actions(&computer, card_row);
         if !quiet.is_empty() {
             items.push(Item::Foot(quiet));
@@ -1545,6 +1592,10 @@ impl ComputersView {
             act: as_offered(&action.why, || Manage { what: What::Connect, key: computer.key.clone(), confirm: action.confirm.clone(), does: None }),
             busy: busy(What::Connect.row()),
         });
+        // (Away with the box's line under its head, which has Try Again: no card besides.)
+        if computer.reach == "away" && self.stale.contains_key(&computer.key) {
+            return None;
+        }
         // (Away, its head says it can't be reached: the card says why, in the box's words, once.)
         let away = computer.reach == "away" && !notice_detail(computer).is_empty();
         computer.notice.as_ref().map(|notice| Item::Notice {
@@ -1612,8 +1663,13 @@ impl ComputersView {
                     .children(button)
                     .into_any_element()
             }
-            Item::Row { computer, tag, status, first, last } => self.row(&computer, tag, status, first, last, cx),
+            Item::Row { computer, tag, status, first, last, line } => self.row(&computer, tag, status, first, last, line, cx),
             Item::Head { computer, line, urgent, renaming } => self.head(&computer, line, urgent, renaming, cx),
+            Item::Stale { key, line } => {
+                let retrying = self.busy.contains_key(&(key.clone(), What::Connect.row()));
+                let act = Manage { what: What::Connect, key, confirm: None, does: None };
+                div().pt(space::S2).child(crate::stale::bar("computer-stale", &line, retrying, cx.listener(move |this, _, _, cx| this.manage(act.clone(), cx)), cx)).into_any_element()
+            }
             Item::PairingCheck(message) => div().debug_selector(|| "pairing-check".into())
                 .pt(space::S4).flex().items_center().gap(space::S2)
                 .text_ui(TypeSize::Small).text_color(c.text_muted)
@@ -1819,7 +1875,8 @@ impl ComputersView {
 
     /// A computer among all of them: its tile, its name with a quiet tag, and how it stands at the
     /// right; it opens its page.
-    fn row(&mut self, computer: &Computer, tag: Option<String>, status: Status, first: bool, last: bool, cx: &mut Context<Self>) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    fn row(&mut self, computer: &Computer, tag: Option<String>, status: Status, first: bool, last: bool, line: Option<crate::stale::Line>, cx: &mut Context<Self>) -> AnyElement {
         if computer.joining.is_some() {
             return self.joining_row(computer, first, last, cx);
         }
@@ -1828,6 +1885,12 @@ impl ComputersView {
         let id = if computer.here { "this".to_owned() } else { computer.key.clone() };
         let selector = format!("computers-row-{id}");
         let muted = |words: String| div().flex_none().text_ui(TypeSize::Body).text_color(c.text_muted).child(words).into_any_element();
+        // (Not answering: its line under its name says it, in the box's words, #994.)
+        let status = if line.is_some() && matches!(status, Status::Away) { Status::Quiet } else { status };
+        let under = line.map(|line| {
+            let short = crate::stale::Line { words: line.short_words().to_owned(), ..line };
+            crate::stale::note(&format!("computers-stale-{id}"), &short, false, None, cx)
+        });
         let right: Option<AnyElement> = match status {
             Status::Quiet => None,
             Status::Working(count) => Some(muted(format!("{count} at work"))),
@@ -1854,10 +1917,17 @@ impl ComputersView {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .items_baseline()
-                    .gap(space::S2)
-                    .child(div().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(computer.name.clone()))
-                    .children(tag.map(|tag| div().flex_none().text_ui(TypeSize::Small).text_color(c.text_faint).child(tag))),
+                    .flex_col()
+                    .gap(space::S0_5)
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(space::S2)
+                            .child(div().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(computer.name.clone()))
+                            .children(tag.map(|tag| div().flex_none().text_ui(TypeSize::Small).text_color(c.text_faint).child(tag))),
+                    )
+                    .children(under),
             )
             // A sandbox's own line, at the right as other states are: muted, red in its last days;
             // with a small bar while it exports.
@@ -2123,9 +2193,22 @@ fn notice_detail(computer: &Computer) -> &str {
     computer.notice.as_ref().map_or("", |notice| notice.detail.as_str())
 }
 
+/// The box's short word for a computer that's away, beside its name in a sidebar ("Offline").
+pub(crate) fn offline_word(computer: &Computer) -> String {
+    [computer.reach_title("away"), computer.title.clone()].into_iter().find(|words| !words.is_empty()).unwrap_or_else(|| "Offline".into())
+}
+
+/// How a computer that isn't reached stands, in the box's short word ("Offline", "Connecting…").
+pub(crate) fn state_word(computer: &Computer) -> String {
+    if computer.reach == "away" {
+        return offline_word(computer);
+    }
+    [computer.reach_title(&computer.reach), computer.title.clone()].into_iter().find(|words| !words.is_empty()).unwrap_or_else(|| "Offline".into())
+}
+
 /// How an away computer stands, in the box's words.
 fn away_words(computer: &Computer) -> String {
-    [computer.title.clone(), computer.reach_title("away")].into_iter().find(|words| !words.is_empty()).unwrap_or_else(|| "Can’t be reached".into())
+    [computer.title.clone(), computer.reach_title("away")].into_iter().find(|words| !words.is_empty()).unwrap_or_else(|| "Offline".into())
 }
 
 /// When an away computer was last heard from: "just now", "5 minutes ago", "3 hours ago".
@@ -2216,7 +2299,8 @@ pub fn reach_color(computer: &Computer, cx: &App) -> Option<Hsla> {
     Some(match computer.reach.as_str() {
         "connected" => c.success,
         "connecting" => c.warning,
-        "away" => c.danger,
+        // (Offline is quiet: grey, never an alarm's red, #994.)
+        "away" => c.text_faint,
         _ => c.text_faint,
     })
 }

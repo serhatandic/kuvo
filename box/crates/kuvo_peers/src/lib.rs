@@ -29,6 +29,7 @@ pub mod routes;
 pub mod session;
 pub mod session_follow;
 pub mod setup_lists;
+pub mod stale;
 pub mod work_rows;
 
 pub use parts::{PeerMailParts, peer_mails, usage_peer_mails, work_queue_mails};

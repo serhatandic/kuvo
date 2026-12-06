@@ -253,6 +253,10 @@
     "GET kuvo/computers/events": {
       "area": "box"
     },
+    "GET kuvo/computers/stale": {
+      "area": "box",
+      "description": "The one quiet line of a page showing a computer's data while it isn't answering: offline, updating or failed, with Try Again."
+    },
     "PATCH kuvo/computers/:key": {
       "area": "box",
       "description": "Rename a computer; any member takes it, and the main saves the setup's accepted name."

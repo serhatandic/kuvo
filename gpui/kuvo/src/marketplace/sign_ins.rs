@@ -160,6 +160,7 @@ impl MarketplaceView {
 
     /// The sheet's details have arrived: what was waiting on them goes ahead.
     pub(super) fn details_read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.read_stale(cx);
         let has_rows = self.sheet_item().is_some_and(|item| !item.sign_ins.is_empty());
         let Some(state) = self.checklist_mut() else { return };
         let (added, start, begin) = (state.just_added, state.start_on.take(), std::mem::take(&mut state.begin));
@@ -224,6 +225,50 @@ impl MarketplaceView {
     pub(super) fn reread_app(&mut self, cx: &mut Context<Self>) {
         self.read_now(cx);
         self.reread_details(cx);
+    }
+
+    /// The window's box's quiet line for each computer it knows is away, where one of the sheet's
+    /// computers is (#994): what its row shows is what it last said.
+    fn read_stale(&mut self, cx: &mut Context<Self>) {
+        let away = self.sheet_item().is_some_and(|item| item.sign_ins.iter().any(|row| row.state == "away"));
+        if !away {
+            self.stale.clear();
+            return;
+        }
+        let client = self.client.clone();
+        let zone = crate::stale::zone();
+        let read = cx.background_executor().spawn(async move { client.stale_lines(&zone) });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            this.update(cx, |this, cx| {
+                this.stale = read.unwrap_or_default().into_iter().map(|line| (line.computer.clone(), line)).collect();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Try Again on an away computer's line: the box reaches it again, and the sheet is read again.
+    fn retry_computer(&mut self, computer: String, cx: &mut Context<Self>) {
+        if self.stale_retrying.is_some() {
+            return;
+        }
+        self.stale_retrying = Some(computer.clone());
+        let client = self.client.clone();
+        let reach = cx.background_executor().spawn(async move { client.connect_computer(&computer) });
+        cx.spawn(async move |this, cx| {
+            let _ = reach.await;
+            this.update(cx, |this, cx| {
+                this.stale_retrying = None;
+                this.reread_details(cx);
+                this.read_stale(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Only the sheet's integration (what a poll needs: the list is read as the run ends).
@@ -898,6 +943,14 @@ impl MarketplaceView {
                     .into_any_element()
             })
         };
+        let stale = self.stale.get(&key).filter(|_| row.state == "away").cloned().map(|line| {
+            let retrying = self.stale_retrying.as_deref() == Some(key.as_str());
+            let computer = key.clone();
+            let retry: Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)> = Box::new(cx.listener(move |this, _, _, cx| this.retry_computer(computer.clone(), cx)));
+            // (Nothing on the row is changed meanwhile: the short words.)
+            let line = crate::stale::Line { words: line.short_words().to_owned(), ..line };
+            crate::stale::note(&format!("market-stale-{key}"), &line, retrying, Some(retry), cx)
+        });
         let selector = format!("market-signins-row-{key}");
         let mut out = vec![
             div()
@@ -924,8 +977,10 @@ impl MarketplaceView {
                                 .gap(space::S1_5)
                                 .child(div().text_role(TextRole::RowTitle).text_color(c.text).child(row.name.clone())),
                         )
-                        .child(words)
-                        .children(nonempty(&row.line).map(|line| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(line))),
+                        // (Not answering: the box's line on its own row, in place of its away
+                        // words, so the others don't look stale.)
+                        .when(stale.is_none(), |d| d.child(words).children(nonempty(&row.line).map(|line| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(line))))
+                        .children(stale),
                 )
                 .children(trailing)
                 .into_any_element(),

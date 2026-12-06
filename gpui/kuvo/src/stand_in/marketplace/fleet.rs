@@ -119,7 +119,7 @@ impl Market {
     }
 
     /// The computers, as `kuvo/marketplace` lists them.
-    pub(super) fn fleet_computers(&self) -> Option<Vec<Value>> {
+    pub(crate) fn fleet_computers(&self) -> Option<Vec<Value>> {
         let fleet = self.fleet.as_ref().filter(|_| self.fleet_on())?;
         Some(fleet.pcs.iter().map(|pc| json!({ "key": pc.key, "name": pc.name, "here": pc.here, "available": !pc.away, "integrations": !pc.old })).collect())
     }

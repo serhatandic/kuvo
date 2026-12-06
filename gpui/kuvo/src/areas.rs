@@ -1574,7 +1574,8 @@ impl AreaView {
             // On standby it's available: it wakes when used.
             computer.working.filter(|working| *working > 0).map(|working| meta(format!("{working} at work")))
         } else if !computer.here && computer.reach == "away" {
-            Some(meta("away".into()))
+            // (The box's word for it: "Offline".)
+            Some(meta(crate::computers::offline_word(computer)))
         } else {
             computer.working.filter(|working| *working > 0).map(|working| meta(format!("{working} at work")))
         };

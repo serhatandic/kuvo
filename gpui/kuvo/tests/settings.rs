@@ -288,15 +288,20 @@ fn a_computer_thats_away_or_not_reached_says_so_and_is_asked_nothing(cx: &mut Te
     let (workspace, cx) = open(cx, stand_in.clone());
     section(&workspace, cx, "Browser");
     pick(&workspace, cx, "studio-mini");
-    assert!(shown(cx, "settings-away") && !shown(cx, "row-search-engine"));
+    // Nothing was ever read from it: the box's quiet empty state, with Try Again (#994).
+    assert!(shown(cx, "settings-unreached") && shown(cx, "settings-unreached-retry") && !shown(cx, "row-search-engine"));
     assert_eq!(title(&workspace, cx).as_deref(), Some("studio-mini"));
-    // In the box's words about its settings, not the Computers area's about what it runs.
     let view = settings(&workspace, cx);
-    assert_eq!(
-        view.read_with(cx, |view, _| view.away_words()),
-        Some(("studio-mini can’t be reached".to_owned(), "Its settings are kept on studio-mini, so they can’t be read or changed until Studio hears from it again. They show here by themselves once it’s back.".to_owned()))
-    );
+    assert_eq!(view.read_with(cx, |view, _| view.stale_line()).map(|(words, _)| words).as_deref(), Some("Can’t reach studio-mini yet"));
     assert!(!shown(cx, "settings-tabs") && !shown(cx, "row-search-engine"), "none of its tabs are listed");
+    // Try Again asks the window's box to reach it again: Refreshing… while it's being reached,
+    // never "tried" before that's over.
+    click(cx, "settings-unreached-retry");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/computers/key_studio/connect").len(), 1);
+    assert!(shown(cx, "settings-unreached-refreshing") && !shown(cx, "settings-unreached-tried"));
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| view.stale_retrying()), "still being reached");
     // One on an older Kuvo says what brings it up to date.
     pick(&workspace, cx, "old-mini");
     assert!(shown(cx, "settings-away"));
@@ -318,12 +323,12 @@ fn the_rails_accounts_and_usage_are_the_windows_computers_whichever_settings_sho
     let (workspace, cx) = open(cx, stand_in.clone());
     section(&workspace, cx, "Browser");
     pick(&workspace, cx, "studio-mini");
-    assert!(shown(cx, "settings-away"));
+    assert!(shown(cx, "settings-unreached"));
     click(cx, "rail-sessions");
     // Accounts, from anywhere in the window, is this window's computer's.
     cx.dispatch_action(kuvo::area::ShowAccounts);
     cx.run_until_parked();
-    assert!(shown(cx, "account-claude-code") && !shown(cx, "settings-away"));
+    assert!(shown(cx, "account-claude-code") && !shown(cx, "settings-away") && !shown(cx, "settings-unreached"));
     assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.computer_name()), "This Mac");
 }
 
@@ -3184,4 +3189,133 @@ fn a_mac_added_as_a_machine_shows_macos_in_settings(cx: &mut TestAppContext) {
     let view = settings(&workspace, cx);
     assert_eq!(view.read_with(cx, |view, _| view.computer_kind()), "");
     assert!(!shown(cx, "settings-computer-kind"));
+}
+
+/// A computer that stops answering while its settings are open (#994): its page keeps what was
+/// read, with one quiet line in the box's words and Try Again; Try Again failing says it was tried
+/// just now; and the line goes as soon as it answers again. Its changes stay on (it isn't known
+/// to be offline: the revision guard keeps an edit on old data safe).
+#[gpui::test]
+fn a_computer_that_stops_answering_keeps_its_page_with_one_quiet_line_until_it_answers(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "Browser");
+    pick(&workspace, cx, "devbox");
+    click(cx, "settings-tab-browser");
+    assert!(shown(cx, "row-never-staging.example") && !shown(cx, "settings-stale"));
+    let view = settings(&workspace, cx);
+
+    // It stops answering; the page is read again (its tab picked again).
+    devbox.set_down(true);
+    click(cx, "settings-tab-browser");
+    assert!(shown(cx, "row-never-staging.example"), "what was read stays");
+    assert!(shown(cx, "settings-stale") && shown(cx, "settings-stale-retry"));
+    let (words, writes) = view.read_with(cx, |view, _| view.stale_line()).expect("the line");
+    assert!(words.starts_with("Couldn’t refresh from devbox · showing data from "), "{words}");
+    assert!(writes, "changes stay on");
+    assert!(!view.read_with(cx, |view, _| view.page_words()).contains("couldn’t be read"), "no technical line");
+    // The line is the window's box's (it knows whether devbox is away), never devbox's.
+    assert!(!stand_in.seen_at("GET", "kuvo/computers/stale").is_empty());
+
+    // Try Again, still not answering: the line comes back, tried just now.
+    click(cx, "settings-stale-retry");
+    assert!(shown(cx, "settings-stale-tried") && shown(cx, "row-never-staging.example"));
+    assert!(!view.read_with(cx, |view, _| view.stale_retrying()));
+
+    // It answers again: Try Again reads it, and the line goes.
+    devbox.set_down(false);
+    click(cx, "settings-stale-retry");
+    assert!(!shown(cx, "settings-stale") && shown(cx, "row-never-staging.example"));
+    assert_eq!(view.read_with(cx, |view, _| view.stale_line()), None);
+}
+
+/// A computer the box says is away keeps its page as last read, saying it's offline; its changes
+/// are off, quietly (nothing is sent to it), and come back with it.
+#[gpui::test]
+fn a_computer_known_offline_keeps_its_page_with_its_changes_off(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "Browser");
+    pick(&workspace, cx, "devbox");
+    click(cx, "settings-tab-browser");
+    assert!(shown(cx, "row-never-staging.example"));
+    let view = settings(&workspace, cx);
+
+    stand_in.set_away("key_devbox", true);
+    devbox.set_down(true);
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "row-never-staging.example") && shown(cx, "settings-tabs"), "its page, as last read");
+    let (words, writes) = view.read_with(cx, |view, _| view.stale_line()).expect("the line");
+    assert!(words.starts_with("devbox is offline · showing data from ") && words.ends_with(" · changes aren’t available while it’s offline"), "{words}");
+    assert!(!writes);
+    assert!(!shown(cx, "settings-away"));
+    // Its switch and menu are drawn off; Offer Again too.
+    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-tidies")), Some(false));
+    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-search-engine")), Some(false));
+    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-never-staging.example")), Some(false));
+    click(cx, "row-tidies-switch");
+    assert!(devbox.seen_at("PATCH", "kuvo/settings/browser").is_empty());
+
+    // Back: read again, the line gone, its changes on.
+    stand_in.set_away("key_devbox", false);
+    devbox.set_down(false);
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "settings-stale") && shown(cx, "row-never-staging.example"));
+    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-tidies")), Some(true));
+    click(cx, "row-tidies-switch");
+    assert_eq!(devbox.seen_at("PATCH", "kuvo/settings/browser").len(), 1);
+}
+
+/// Try Again under way when the box says the computer went away: the reads it waited on are gone,
+/// so it's over: the line says offline, and Try Again can be pressed again (never stuck on
+/// Refreshing…).
+#[gpui::test]
+fn try_again_under_way_ends_when_the_computer_goes_away(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "Browser");
+    pick(&workspace, cx, "devbox");
+    click(cx, "settings-tab-browser");
+    let view = settings(&workspace, cx);
+    devbox.set_down(true);
+    click(cx, "settings-tab-browser");
+    assert!(shown(cx, "settings-stale-retry"));
+    // (Pressed, its reads still on their way.)
+    view.update(cx, |view, cx| view.show_retrying(cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "settings-stale-refreshing"));
+    stand_in.set_away("key_devbox", true);
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |view, _| view.stale_retrying()));
+    assert!(shown(cx, "settings-stale-retry") && !shown(cx, "settings-stale-refreshing"));
+    assert!(view.read_with(cx, |view, _| view.stale_line()).is_some_and(|(words, writes)| words.starts_with("devbox is offline") && !writes));
+}
+
+/// A change on another computer made on data that's since changed there is turned down by its box,
+/// the page comes back as it is now, and it says where it was updated from (#994).
+#[gpui::test]
+fn an_edit_on_another_computers_old_data_is_refused_and_the_page_refreshes(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "Browser");
+    pick(&workspace, cx, "devbox");
+    click(cx, "settings-tab-browser");
+    let view = settings(&workspace, cx);
+    // Changed on devbox meanwhile.
+    devbox.set_browser_setting("tidiesAgentTabs", json!(false));
+    click(cx, "row-tidies-switch");
+    assert_eq!(view.read_with(cx, |view, _| view.problem().map(str::to_owned)).as_deref(), Some("Updated from devbox — check and try again"));
+    // The page is devbox's now: the next flip is from its revision.
+    click(cx, "row-tidies-switch");
+    let sent = bodies(&devbox, "PATCH", "kuvo/settings/browser");
+    assert_eq!(sent.len(), 2);
+    assert_ne!(sent[0]["was"], sent[1]["was"]);
+    assert_eq!(sent[1]["value"], json!(true));
 }

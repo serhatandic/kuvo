@@ -466,6 +466,50 @@ fn typed<R: JsonStatus<200>>(value: Value) -> RouteReply<R> {
     RouteReply::json_as_kept::<200>(value)
 }
 
+/// A change made from another computer on data that's since changed there (#994): the page
+/// comes back as it is now, saying where it was updated from. (From this computer's own app, the
+/// words stay as they were.)
+async fn worded(ctx: &Context, error: Refusal) -> Refusal {
+    if error.status() != StatusCode::CONFLICT {
+        return error;
+    }
+    let bytes = match error.reply().body.collect().await {
+        Ok(bytes) => bytes.to_bytes(),
+        Err(e) => return refused(StatusCode::BAD_GATEWAY, e.to_string()),
+    };
+    let mut value: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    if refreshed(&value, pages::from_here(ctx)) {
+        value["message"] = json!(updated_from(&pages::computer_title(ctx).await));
+    }
+    Refusal::json(StatusCode::CONFLICT, value)
+}
+
+/// A refusal of a change made on old data, with the page as it is now, asked from another
+/// computer's app: it says where the page was updated from.
+fn refreshed(refusal: &Value, from_here: bool) -> bool {
+    !from_here && refusal.get("page").is_some() && refusal["message"] == CHANGED_SINCE
+}
+
+fn updated_from(name: &str) -> String {
+    format!("Updated from {name} — check and try again")
+}
+
+#[cfg(test)]
+mod refreshed_tests {
+    use super::*;
+
+    #[test]
+    fn a_change_on_old_data_from_another_computer_says_where_the_page_was_updated_from() {
+        let stale = json!({"message": CHANGED_SINCE, "page": {"id": "browser"}});
+        assert!(refreshed(&stale, false));
+        assert_eq!(updated_from("studio-mini"), "Updated from studio-mini — check and try again");
+        // (This computer's own app keeps the words it had; a refusal without the page is another.)
+        assert!(!refreshed(&stale, true));
+        assert!(!refreshed(&json!({"message": CHANGED_SINCE}), false));
+        assert!(!refreshed(&json!({"message": "No.", "page": {}}), false));
+    }
+}
+
 async fn mutate(
     ctx: Context,
     section: Section,
@@ -473,6 +517,20 @@ async fn mutate(
     action_id: Option<String>,
     given: Value,
 ) -> Result<Value, Refusal> {
+    match changed(&ctx, section, id, action_id, given).await {
+        Ok(page) => Ok(page),
+        Err(error) => Err(worded(&ctx, error).await),
+    }
+}
+
+async fn changed(
+    ctx: &Context,
+    section: Section,
+    id: String,
+    action_id: Option<String>,
+    given: Value,
+) -> Result<Value, Refusal> {
+    let ctx = ctx.clone();
     let _turn = ctx.settings.turns[section as usize].lock().await;
     let page = ctx.read(section).await;
     let row = find_row(&page, &id).ok_or_else(|| missing("That isn't on this page now."))?;
@@ -823,7 +881,7 @@ pub fn register(
                     .get("was")
                     .is_some_and(|was| was != revision(row, Some(action)))
                 {
-                    return Err(stale(page));
+                    return Err(worded(&ctx, stale(page)).await);
                 }
                 Ok(typed(
                     pages::check(&ctx, section, row, action, &given["values"]).await,

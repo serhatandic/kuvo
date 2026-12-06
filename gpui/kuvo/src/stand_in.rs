@@ -736,6 +736,15 @@ impl StandIn {
         self.state().down = down;
     }
 
+    /// It lists your computer `key` as away (not heard from for a while), or as it was.
+    pub fn set_away(&self, key: &str, away: bool) {
+        let mut state = self.state();
+        state.areas.away.retain(|each| each != key);
+        if away {
+            state.areas.away.push(key.to_owned());
+        }
+    }
+
     /// Whether Sessions can be read (else 500), independently of the other areas.
     pub fn sessions_readable(&self, readable: bool) {
         let mut state = self.state();
@@ -3021,6 +3030,15 @@ impl StandIn {
             }
         }
         if let Some((status, value)) = moves::answer(&mut state, request) {
+            return answer(status, value);
+        }
+        if (method, route) == ("GET", "kuvo/computers/stale") {
+            // (The Marketplace's made-up computers among them, where it has some: those away as away.)
+            let made = state.made.unwrap_or_else(now_ms);
+            let more: Vec<Value> = state.marketplace.fleet_computers().unwrap_or_default().into_iter().filter(|pc| pc["here"] != json!(true))
+                .map(|pc| json!({ "key": pc["key"], "name": pc["name"], "reach": if pc["available"] == json!(false) { "away" } else { "connected" }, "lastSeen": made - 26. * 3_600_000. }))
+                .collect();
+            let (status, value) = areas::stale(&state.areas, more, made, &|name| query(path, name).map(decoded));
             return answer(status, value);
         }
         // The coding agents' bridge not running: what needs it answers with their state.
