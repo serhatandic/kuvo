@@ -11,6 +11,7 @@ pub mod files;
 pub mod message_files;
 pub mod format;
 pub mod home;
+pub mod insight_rollup;
 pub mod layout;
 pub mod locks;
 pub mod release_version;
