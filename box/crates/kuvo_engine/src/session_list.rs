@@ -538,7 +538,7 @@ impl LocalSessions {
             }
             // (Error stops are seeded as kept; the queue decides which limit stops still apply.)
             let seed = last.sessions.iter().filter_map(|(id, row)| Some((id.clone(), row.facts.kept_stop()?))).collect();
-            crate::conversation::moments(events, engine.queues.clone(), seed, moments, following);
+            crate::conversation::moments(events, engine.queues.clone(), seed, moments, following, Some(engine.clone()));
             last.owner = Some(std::process::id());
             last.started = Some(format!("{:x}-{:x}", crate::disk::now(), std::process::id()));
             if existed {
@@ -1594,6 +1594,7 @@ impl Facts {
                 ("retrying", retry.is_some()),
             ],
             blocked: retry.or(stop).map(|by| by.word()),
+            plan: moments.plans.get(id).filter(|_| running).cloned(),
         }
     }
 
@@ -1603,7 +1604,7 @@ impl Facts {
 
     /// Whether it says any moment of its own: thinking, a wake-up's turn, retrying, blocked.
     fn carries_moments(&self) -> bool {
-        ["thinking", "wakeTurn", "retrying", "blocked"].iter().any(|field| self.extra.contains_key(*field))
+        ["thinking", "wakeTurn", "retrying", "blocked", "plan", "planLine"].iter().any(|field| self.extra.contains_key(*field))
     }
 
     /// What it was stopped by as kept: blocked by an error or a limit, not a retry, its turn unread.
@@ -1634,6 +1635,8 @@ impl Facts {
 struct MomentFields {
     flags: [(&'static str, bool); 3],
     blocked: Option<&'static str>,
+    /// Its to-do list while it runs: how far it is ("3/5"), and with what it's doing.
+    plan: Option<(String, String)>,
 }
 
 impl MomentFields {
@@ -1642,7 +1645,9 @@ impl MomentFields {
             match self.blocked {
                 Some(by) => facts.extra.get("blocked").and_then(Value::as_str) != Some(by),
                 None => facts.extra.contains_key("blocked"),
-            }
+            } ||
+            facts.extra.get("plan").and_then(Value::as_str) != self.plan.as_ref().map(|(short, _)| short.as_str()) ||
+            facts.extra.get("planLine").and_then(Value::as_str) != self.plan.as_ref().map(|(_, line)| line.as_str())
     }
 
     fn apply(self, facts: &mut Facts) {
@@ -1652,6 +1657,16 @@ impl MomentFields {
         }
         if let Some(by) = self.blocked { facts.extra.insert("blocked".into(), json!(by)); }
         else { facts.extra.remove("blocked"); }
+        match self.plan {
+            Some((short, line)) => {
+                facts.extra.insert("plan".into(), json!(short));
+                facts.extra.insert("planLine".into(), json!(line));
+            }
+            None => {
+                facts.extra.remove("plan");
+                facts.extra.remove("planLine");
+            }
+        }
     }
 }
 
@@ -1679,6 +1694,7 @@ impl Snapshot {
             .chain(&moments.waking)
             .chain(moments.retrying.keys())
             .chain(moments.stopped.keys())
+            .chain(moments.plans.keys())
             .cloned()
             .collect::<BTreeSet<_>>();
         for session in named {

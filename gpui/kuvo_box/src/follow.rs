@@ -591,6 +591,7 @@ pub fn read_at_once(client: &BoxClient, session: &str) -> crate::Result<Conversa
     let place = runtime.place;
     let page = client.conversation_page(session, &location, place, READ)?;
     let mut conversation = Conversation::new(session, place);
+    conversation.plan = page.plan.clone();
     if page.away.is_some() {
         conversation.away = page.away.clone();
         conversation.wake = page.wake.clone();
@@ -672,6 +673,7 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
         }
         page => page,
     };
+    let plan = page.as_ref().ok().map(|page| page.plan.clone());
     let read = page.and_then(|page| reconnect_page(client, location, place, &session, page, known.as_ref()));
     let (parts, running) = match (&read, told) {
         // Said with its page: the parts of any messages before it bridged on a reconnect are read
@@ -711,6 +713,9 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
             now.conversation.catch_up(messages, earlier, &during, running);
             if working.is_some() {
                 now.conversation.working_title = working;
+            }
+            if let Some(plan) = plan {
+                now.conversation.plan = plan;
             }
             now.conversation.away = None;
             now.conversation.wake = None;

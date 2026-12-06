@@ -557,6 +557,10 @@ pub struct Page {
     /// The nearest box's wake attempt, independently of the cached transcript's reach.
     #[serde(default)]
     pub wake: Option<RentalWake>,
+    /// The conversation's to-do list, as the newest page says it (none: it has none, or its box
+    /// is from before).
+    #[serde(default, deserialize_with = "crate::todo_list::readable")]
+    pub plan: Option<crate::todo_list::Plan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -710,6 +714,8 @@ pub struct Conversation {
     /// conversation's model) were heard to change: a client reads the conversation's model again
     /// as it goes up (PROTOCOL.md, "A session's model").
     pub models_changed: u64,
+    /// Its to-do list, as its box last said it (`Page::plan`).
+    pub plan: Option<crate::todo_list::Plan>,
     /// Whether the box of its computer says how a send went (`agents.send-result`): only then is a
     /// send heard failing kept quiet until it's read again with its result.
     pub sends_results: bool,
@@ -794,6 +800,7 @@ impl Conversation {
             wake: None,
             paged: false,
             models_changed: 0,
+            plan: None,
             sends_results: false,
             revisions: HashMap::new(),
             revision: 0,
@@ -978,6 +985,8 @@ impl Conversation {
             | "session.instructions.updated"
             // (One of its rows marked by its box: a bot's answer posted to its group.)
             | "session.message.updated"
+            // (Its to-do list changed: the newest page says it.)
+            | "session.plan.updated"
             | "session.agent.selected" => Applied::ReadAgain,
             // Its model was changed (here or by another client): read it again, and its messages.
             "session.model.selected" => {

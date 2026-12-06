@@ -349,6 +349,16 @@ pub trait AgentSessionSource: Send + Sync {
         None
     }
 
+    /// The agent's rows of a conversation that may hold its to-do steps, oldest first, each with
+    /// its place, and the places of its turns' ends after the first (`crate::plan`); none where it
+    /// isn't kept here.
+    fn todo_rows<'a>(&'a self, _id: &'a str) -> AgentCall<'a, Option<(Vec<(i64, Value)>, Vec<i64>)>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Tells everyone following a conversation that its to-do list changed (`session.plan.updated`).
+    fn plan_changed(&self, _id: &str) {}
+
     /// The asks waiting in its conversations, as they change.
     fn waiting(&self) -> Option<watch::Receiver<Arc<Vec<AgentWaiting>>>> {
         None

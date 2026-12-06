@@ -1170,7 +1170,11 @@
     },
     "GET kuvo/agents/api/session/:id/message": {
       "area": "sessions",
-      "description": "The transcript of a coding-agent session, kept in the same format across box updates. Each of your messages says `attachments`: the files it carries, named, kinded and placed by the box, each with the `uri` a client opens it by where the box keeps it on disk (null for one carried in the message, whose `file` holds its bytes; see `message_files.rs`); a row without them, or files without `uri`, is from an older box. A turn's end (`idle`) says `line` and `tone` (`danger`, `quiet`; both `null` where it shows nothing), a step that stopped with an error `metadata.kuvo.stopped` (`title`, `line`), and a page's tool steps are grouped in `metadata.kuvo.stepGroups` (PROTOCOL.md, “Words are the box's”); none from a box before #5615."
+      "description": "The transcript of a coding-agent session, kept in the same format across box updates. Each of your messages says `attachments`: the files it carries, named, kinded and placed by the box, each with the `uri` a client opens it by where the box keeps it on disk (null for one carried in the message, whose `file` holds its bytes; see `message_files.rs`); a row without them, or files without `uri`, is from an older box. A turn's end (`idle`) says `line` and `tone` (`danger`, `quiet`; both `null` where it shows nothing), a step that stopped with an error `metadata.kuvo.stopped` (`title`, `line`), and a page's tool steps are grouped in `metadata.kuvo.stepGroups` (PROTOCOL.md, “Words are the box's”); none from a box before #5615. The newest page (no `after`) says `plan`: the conversation's to-do list, every agent's in one shape (PROTOCOL.md, \"A conversation's to-do list\"); no list, none. Its own to-do steps are never rows of their own."
+    },
+    "POST kuvo/agents/api/session/:id/plan/dismiss": {
+      "area": "sessions",
+      "description": "Puts away the conversation's to-do list while it has items open and its turn has ended (the dock's ×): it folds to one row in the transcript, on every client. `plan` names the list as the page's `plan.id` said it; a list changed since then isn't put away (`dismissed: false`)."
     },
     "POST kuvo/agents/api/session/:id/prompt": {
       "area": "sessions"

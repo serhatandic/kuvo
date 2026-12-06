@@ -551,6 +551,19 @@ impl BoxClient {
         Ok(answer.data.id)
     }
 
+    /// Puts away the conversation's to-do list `plan` (its id, as the page said it; the dock's ×):
+    /// it folds to its row in the transcript on every client. Whether it was put away (a list
+    /// changed since isn't). Asked of the conversation's own box.
+    pub fn dismiss_plan(&self, session: &str, plan: &str) -> Result<bool> {
+        #[derive(serde::Deserialize)]
+        struct Answer {
+            dismissed: bool,
+        }
+        let route = Where::Agents.session_route(session, "/plan/dismiss");
+        let answer: Answer = self.value(&Request::post(route, json!({ "plan": plan })))?;
+        Ok(answer.dismissed)
+    }
+
     /// A composer's draft sent, as every client sends it: through its box's draft route where it
     /// has one, else straight to the box as fields; whatever it starts with, it's a message for the
     /// agent. `quote', given what the composer replies to:

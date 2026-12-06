@@ -48,6 +48,8 @@ pub enum Told {
     Metadata,
     /// Its model failed and its agent tries again, with what it failed with.
     Retrying(Value),
+    /// Its to-do list changed: a client reads it again (`plan` on the conversation's page).
+    Plan,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -170,6 +172,7 @@ impl Told {
             Self::Usage { cost, tokens } => ("session.usage.updated", json!({"cost": cost, "tokens": tokens})),
             Self::Metadata => ("session.metadata.updated", json!({})),
             Self::Retrying(error) => ("session.retry.scheduled", json!({"error": error})),
+            Self::Plan => ("session.plan.updated", json!({})),
         };
         data["sessionID"] = json!(session);
         (kind, data)
