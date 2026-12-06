@@ -1082,7 +1082,10 @@ INSTALL
     await until(async () => (await row()).latestVersion === "2.4.4", "OpenCode's newest didn't arrive.");
     assert.equal((await row()).version, "2.2.5");
     assert.match((await row()).message, /2\.2\.6/);
-    assert.deepEqual((await account()).actions, [{id:"update", label:"Update to 2.4.4"}]);
+    // (And Remove, as on every installed agent's own row since 2853940f3 (#993).)
+    const offered = (await account()).actions;
+    assert.deepEqual(offered.map(action => action.id), ["update", "remove"]);
+    assert.deepEqual(offered[0], {id:"update", label:"Update to 2.4.4"});
     write(path.join(box.root, "opencode-next"), good("2.4.4"), {mode:0o700});
     assert.deepEqual((await ask("POST", updates, {})).data, {updating:["opencode"]});
     await until(async () => (await row()).programUpdate?.state === "updated", "OpenCode's update didn't finish.");
