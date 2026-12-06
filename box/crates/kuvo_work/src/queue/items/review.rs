@@ -7,6 +7,7 @@ impl QueueReview for Writer {
         let Some(item) = recovered(item) else {
             return Ok(false);
         };
+        self.settled();
         self.reviewable(&item).map_err(backup_error)
     }
 
@@ -14,6 +15,7 @@ impl QueueReview for Writer {
         let item = recovered(&given).ok_or(BackupError::Message(
             "That item is unavailable in this restore point.",
         ))?;
+        self.settled();
         self.settle_review(item, root, marker, keep)
             .map_err(backup_error)
     }
@@ -36,6 +38,15 @@ fn backup_error(refusal: Refusal) -> BackupError {
 }
 
 impl Writer {
+    /// Waits a while for a main that's catching up, as a write does: just after a restore it
+    /// takes up its queue again, and an item isn't to be shown as one that can't be kept for that.
+    /// (Called on the backup's own thread, which has the runtime.)
+    fn settled(&self) {
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.block_on(self.copies.settle());
+        }
+    }
+
     fn reviewable(&self, item: &Item) -> Result<bool, Refusal> {
         if item.removed.is_some()
             || self.admit(&item.owner).is_err()

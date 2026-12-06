@@ -634,7 +634,17 @@ impl Item {
             }),
             files: list("files", |entry| {
                 entry["name"].as_str().is_some_and(file_name) && entry["size"].is_number()
-            }),
+            })
+            .into_iter()
+            .map(|mut entry| {
+                // (A file kept without its type, as an older version kept it: typed by its name,
+                // as a file attached now is.)
+                if !entry["type"].is_string() {
+                    entry["type"] = super::attachments::staging::media_type(entry["name"].as_str().unwrap_or_default()).into();
+                }
+                entry
+            })
+            .collect(),
             links: list("links", |entry| entry["url"].is_string()),
             sessions: list("sessions", |entry| {
                 entry["session"].as_str().is_some_and(session_id)
