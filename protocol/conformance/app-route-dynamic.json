@@ -119,6 +119,7 @@
   "setup.rs:setup_leadership_change POST route": "kuvo/setup/handover",
   "side_chats.rs:side_chats GET &route(session)": "kuvo/sessions/:id/sides",
   "side_chats.rs:follow_side_chats GET format!(\"{}/events\", route(session))": "kuvo/sessions/:id/sides/events",
+  "stale.rs:stale_line GET &path": "kuvo/computers/stale",
   "subagents.rs:subagents GET &route(session)": "kuvo/work/subagents/:session",
   "subagents.rs:follow_subagents GET format!(\"{once}/events\")": "kuvo/work/subagents/:session/events",
   "transport.rs:get GET path.into()": "-",
