@@ -447,11 +447,6 @@ impl Endpoint {
         }
     }
 }
-/// Kuvo's old private OpenCode store, which the one-time move takes its sign-ins from: until the
-/// move is complete, they're read there.
-fn has_old_store(root: &std::path::Path) -> super::engine_index::Result<bool> {
-    Ok(!super::engine_index::databases(root)?.is_empty() || root.join("auth.json").try_exists()?)
-}
 pub async fn kept_credentials(home: std::path::PathBuf) -> Result<Option<Value>, String> {
     tokio::task::spawn_blocking(move || {
         let root = std::env::var_os("KUVO_ENGINE_DATA")
@@ -460,9 +455,12 @@ pub async fn kept_credentials(home: std::path::PathBuf) -> Result<Option<Value>,
             .unwrap_or_else(|| home.join("data/opencode"));
         if let Some(native) = kuvo_store::home::read_native_opencode(&home).map_err(|error| error.to_string())? {
             super::engine_index::credentials_in(vec![native.database], None)
-        } else if !has_old_store(&root).map_err(|error| error.to_string())? {
-            // (Nothing to move: the computer's own OpenCode store is where OpenCode's first start
-            // will take its sign-ins from, so they're read there before it has started.)
+        } else if !kuvo_store::opencode::has_private_store(&home, &std::env::vars_os().collect())
+            .map_err(|error| error.to_string())?
+        {
+            // (Nothing to move, by the move's own rule: the computer's own OpenCode store is where
+            // OpenCode's first start takes its sign-ins from, so they're read there before it has.
+            // Until the move is complete, Kuvo's old store is read.)
             let env = kuvo_agents::login_path::opencode_environment(std::env::vars_os().collect());
             match kuvo_store::opencode::native_database(&home, &env) {
                 // (Read, never made: a computer without that store has nothing signed in there.)

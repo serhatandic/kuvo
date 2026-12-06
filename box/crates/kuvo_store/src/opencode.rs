@@ -190,6 +190,17 @@ pub fn private_environment(home: &Path, mut env: Environment) -> io::Result<Envi
     Ok(env)
 }
 
+/// Kuvo's old private OpenCode store, which the one-time move takes its conversations and sign-ins
+/// from: `private_environment`'s data folder with the inherited `OPENCODE_DB`, or the move's own
+/// copy of it once begun. `auth.json` alone is nothing to move. Reads only; makes nothing.
+pub fn has_private_store(home: &Path, inherited: &Environment) -> io::Result<bool> {
+    let name = env_value(Platform::current(), inherited, "OPENCODE_DB")
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| PathBuf::from("opencode.db"), PathBuf::from);
+    Ok(home.join("data/opencode").join(name).try_exists()?
+        || home.join("data/opencode-migration/private.db").try_exists()?)
+}
+
 /// Resolve a native database for a read without creating any directories.
 pub fn native_database(home: &Path, inherited: &Environment) -> io::Result<PathBuf> {
     let platform = Platform::current();
@@ -205,4 +216,31 @@ pub fn native_database(home: &Path, inherited: &Environment) -> io::Result<PathB
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "OpenCode needs a persistent native database."));
     }
     Ok(resolved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_private_store_is_what_the_move_would_take_and_auth_json_alone_is_nothing_to_move() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path();
+        let plain = Environment::new();
+        let named: Environment = [("OPENCODE_DB".into(), "custom.db".into())].into_iter().collect();
+        assert!(!has_private_store(home, &plain).unwrap());
+        fs::create_dir_all(home.join("data/opencode")).unwrap();
+        fs::write(home.join("data/opencode/auth.json"), b"{}").unwrap();
+        assert!(!has_private_store(home, &plain).unwrap());
+        fs::write(home.join("data/opencode/custom.db"), b"").unwrap();
+        assert!(!has_private_store(home, &plain).unwrap());
+        assert!(has_private_store(home, &named).unwrap());
+        fs::write(home.join("data/opencode/opencode.db"), b"").unwrap();
+        assert!(has_private_store(home, &plain).unwrap());
+        fs::remove_file(home.join("data/opencode/opencode.db")).unwrap();
+        fs::create_dir_all(home.join("data/opencode-migration")).unwrap();
+        fs::write(home.join("data/opencode-migration/private.db"), b"").unwrap();
+        assert!(has_private_store(home, &plain).unwrap());
+        assert!(!home.join("data/opencode/opencode.db").exists());
+    }
 }
