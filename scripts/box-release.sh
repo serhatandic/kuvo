@@ -12,7 +12,7 @@ usage() {
 RUST_TARGET=$2 VERSION=$4
 case "$RUST_TARGET" in
     aarch64-apple-darwin | x86_64-apple-darwin | aarch64-unknown-linux-musl | x86_64-unknown-linux-musl) RUST_KIND=unix ;;
-    x86_64-pc-windows-gnullvm) RUST_KIND=windows ;;
+    x86_64-pc-windows-gnullvm | aarch64-pc-windows-gnullvm) RUST_KIND=windows ;;
     *) usage ;;
 esac
 case "$RUST_TARGET" in

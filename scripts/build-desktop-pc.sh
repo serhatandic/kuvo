@@ -58,6 +58,15 @@ if sys.argv[2] == "aarch64-unknown-linux-musl":
             header = stream.read(20)
         if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != b"\xb7\x00":
             sys.exit("ARM64 release needs an AArch64 ELF kuvo-install-bin")
+# The box the Windows app carries is for its own CPU (an x64 one would only run emulated on ARM64).
+machines = {"x86_64-pc-windows-gnullvm": 0x8664, "aarch64-pc-windows-gnullvm": 0xAA64}
+if sys.argv[2] in machines:
+    box = media / "kuvo-box.exe"
+    header = box.read_bytes()[:4096] if box.is_file() else b""
+    start = int.from_bytes(header[0x3C:0x40], "little") if len(header) >= 0x40 else 0
+    if header[:2] != b"MZ" or header[start:start + 4] != b"PE\0\0" or \
+            int.from_bytes(header[start + 4:start + 6], "little") != machines[sys.argv[2]]:
+        sys.exit("Carried release needs the kuvo-box.exe for " + sys.argv[2])
 print(manifest["version"])
 PYTHON
 )

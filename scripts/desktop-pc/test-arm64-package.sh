@@ -65,6 +65,32 @@ if "$root/scripts/build-desktop-pc.sh" --out "$work/out" --box-release "$work/me
     exit 1
 fi
 grep -Fx 'ARM64 release needs an AArch64 ELF kuvo-install-bin' "$work/log"
+# Windows ARM64 media carries the box for its own CPU, not the x64 one.
+mkdir "$work/windows"
+python3 - "$work/windows" <<'PYTHON'
+import base64, json, pathlib, sys
+media = pathlib.Path(sys.argv[1])
+manifest = {"version": "0.8.0", "launch": "rust", "packs": {
+    "aarch64-pc-windows-gnullvm": {"url": "https://example.invalid/windows-arm64.tar.gz"}}}
+(media / "boxes.json").write_text(json.dumps({"manifest": base64.b64encode(json.dumps(manifest).encode()).decode()}))
+(media / "windows-arm64.tar.gz").touch()
+PYTHON
+pe() { python3 -c 'import sys; h = bytearray(0x100); h[:2] = b"MZ"; h[0x3C] = 0x80; h[0x80:0x84] = b"PE\0\0"; h[0x84:0x86] = int(sys.argv[2], 16).to_bytes(2, "little"); open(sys.argv[1], "wb").write(h)' "$work/windows/kuvo-box.exe" "$1"; }
+pe 8664
+if "$root/scripts/build-desktop-pc.sh" --out "$work/out" --box-release "$work/windows" windows-arm64 > "$work/log" 2>&1; then
+    echo 'Accepted an x64 box for Windows ARM64' >&2
+    exit 1
+fi
+grep -Fx 'Carried release needs the kuvo-box.exe for aarch64-pc-windows-gnullvm' "$work/log"
+# The ARM64 one passes the release's checks (stopped right after them by an output folder that
+# can't be made, before anything is built).
+pe AA64
+if "$root/scripts/build-desktop-pc.sh" --out "$work/windows/kuvo-box.exe/out" --box-release "$work/windows" windows-arm64 > "$work/log" 2>&1; then
+    echo 'Went on past an output folder that cannot be made' >&2
+    exit 1
+fi
+if grep -q 'Carried release' "$work/log"; then cat "$work/log" >&2; exit 1; fi
+grep -q 'Not a directory' "$work/log"
 # Exercise archive assembly and binary-only mode through the actual transfer script.
 # Only the unreachable SSH endpoint is replaced; the remote compilation is not tested.
 python3 - "$work/media/kuvo-install-bin" <<'PYTHON'

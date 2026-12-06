@@ -34,8 +34,6 @@ use tokio::{
     time::Instant,
 };
 
-/// Each release's own files, by `v<version>/`, for repairing the one a computer runs.
-pub(crate) const RELEASES: &str = "https://github.com/serhatandic/kuvo-code/releases/download";
 const UPDATING: &str = "It's updating already.";
 
 pub struct Worker {
@@ -90,7 +88,9 @@ enum Check {
 }
 
 fn update_config(home: &Home, profile: &Path) -> Option<(Vec<String>, bool)> {
+    // (A test's feed, or its stand-in for the releases the keeper picks a channel's feed under.)
     let config = std::env::var("KUVO_TEST_RELEASE_FEED")
+        .or_else(|_| std::env::var("KUVO_TEST_RELEASES"))
         .ok()
         .zip(std::env::var("KUVO_TEST_RELEASE_KEY").ok());
     let scratch = is_scratch(home).ok()?;

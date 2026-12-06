@@ -5,7 +5,7 @@
 <p align="center"><strong>Your bots. Your computers. Any model.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/serhatandic/kuvo-code/releases"><img src="https://img.shields.io/github/v/release/serhatandic/kuvo-code?label=release" alt="Release"></a>
+  <a href="https://github.com/serhatandic/kuvo/releases"><img src="https://img.shields.io/github/v/release/serhatandic/kuvo?label=release" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue.svg" alt="License: PolyForm Noncommercial 1.0.0"></a>
 </p>
 
@@ -23,9 +23,9 @@ panel with files, terminals and a browser the agent can use too.
 Use any model. Sign in with a subscription you already have, add an API key,
 or start with free models that need no account.
 
-[Releases](https://github.com/serhatandic/kuvo-code/releases)
+[Releases](https://github.com/serhatandic/kuvo/releases)
 · [Docs](https://kuvo.run/code/docs/)
-· [Report a bug](https://github.com/serhatandic/kuvo-code/issues/new/choose)
+· [Report a bug](https://github.com/serhatandic/kuvo/issues/new/choose)
 · [Contact](mailto:info@kuvo.run)
 · [Build from source](#build-from-source)
 
@@ -112,8 +112,8 @@ Local builds are for self-use and maintainer work.
 You need Rust and Xcode 27 or later.
 
 ```sh
-git clone https://github.com/serhatandic/kuvo-code.git
-cd kuvo-code
+git clone https://github.com/serhatandic/kuvo.git
+cd kuvo
 cd gpui
 ../scripts/cargo-locked.sh run -p kuvo
 ```
@@ -126,7 +126,7 @@ See [How Kuvo works](docs/architecture/how-kuvo-works.md) for the architecture.
 ## Contributing and security
 
 Kuvo Code does not accept outside pull requests or code contributions.
-Bug reports and ideas are welcome as [GitHub issues](https://github.com/serhatandic/kuvo-code/issues).
+Bug reports and ideas are welcome as [GitHub issues](https://github.com/serhatandic/kuvo/issues).
 Report vulnerabilities privately as described in the [security policy](SECURITY.md).
 
 ## License

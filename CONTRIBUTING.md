@@ -1,7 +1,7 @@
 # Contributing to Kuvo Code
 
 Kuvo Code does not accept outside pull requests or code contributions.
-Bug reports and ideas are welcome as [GitHub issues](https://github.com/serhatandic/kuvo-code/issues).
+Bug reports and ideas are welcome as [GitHub issues](https://github.com/serhatandic/kuvo/issues).
 Report security vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 This guide is for Kuvo maintainers and their coding sessions. See [CLAUDE.md](CLAUDE.md)

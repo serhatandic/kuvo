@@ -8,7 +8,7 @@ updated: 2026-11-27
 
 Kuvo runs on Macs with Apple silicon, on macOS 26 or later.
 
-1. [Download Kuvo](https://github.com/serhatandic/kuvo-code/releases/latest/download/KuvoCode.dmg).
+1. [Download Kuvo](https://github.com/serhatandic/kuvo/releases/latest/download/KuvoCode.dmg).
 2. Open the disk image and drag **Kuvo** to your Applications folder.
 3. Open Kuvo.
 
