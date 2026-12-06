@@ -381,6 +381,31 @@ test("a live Unix member uninstalls after its main revokes the local desktop", {
   assert.equal(fs.readFileSync(work, "utf8"), "keep this work");
 });
 
+test("a live Unix computer whose uninstall is refused can start again", {
+  skip: process.platform === "win32", timeout: 60000,
+}, async t => {
+  const { computer } = await bench(t);
+  const lab = await computer("Lab");
+  const live = lab.start();
+  await live.ready();
+  // Something of Kuvo's that the resident's stop doesn't end: an engine, here this very process.
+  const engine = path.join(lab.home, "run", "engine.json");
+  write(engine, JSON.stringify({ pid: process.pid, port: 1 }));
+  const refused = await lab.command(["uninstall"]);
+  assert.equal(refused.code, 1, refused.text + refused.log);
+  assert.equal(JSON.parse(refused.text).message, "Kuvo Code is still running. Stop it before uninstalling.");
+  assert.equal((await live.exited).code, 0, "it stopped the resident first");
+  for (const mark of ["off", "uninstall-stop"]) assert.equal(fs.existsSync(path.join(lab.home, "run", mark)), false, `run/${mark} stayed`);
+  fs.rmSync(engine, { force: true });
+  const again = lab.start();
+  await again.ready();
+  fs.rmSync(engine, { force: true });
+  const outcome = await lab.command(["uninstall"]);
+  assert.equal(outcome.code, 0, outcome.text + outcome.log);
+  assert.equal((await again.exited).code, 0);
+  assert.equal(fs.existsSync(path.join(lab.home, "run", "off")), true);
+});
+
 test("uninstalling a stopped machine clears its desktop identity and sign-ins but retains work", async t => {
   const root = fs.realpathSync(scratch());
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

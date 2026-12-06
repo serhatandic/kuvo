@@ -29,7 +29,7 @@ use crate::{
 #[cfg(unix)]
 mod resident;
 #[cfg(unix)]
-pub use resident::{stop_live, wait_for_stop};
+pub use resident::wait_for_stop;
 
 const STOPPED: &str = "Kuvo Code is stopped on this computer and won't start again. Its folder stays, with your sessions and settings.";
 const DESKTOP: &str = "Kuvo Code couldn’t delete this desktop’s local identity.";
@@ -77,6 +77,26 @@ pub fn run(
         Ok(outcome) => outcome,
         Err(error) => refusal(&error.to_string()),
     }
+}
+
+/// Stops a live resident that has no keeper's script to stop it, then uninstalls as `run` does.
+/// Refused, what asked the resident to stop goes: Kuvo stays installed, so it can start again.
+#[cfg(unix)]
+pub fn stop_and_run(
+    home: &Home,
+    startup: impl FnOnce(bool) -> io::Result<StartupEntries>,
+) -> io::Result<Outcome> {
+    let was_off = home.run().join("off").exists();
+    // (The startup entries' removal runs tasks of its own: it isn't called from this runtime.)
+    let stopped = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(resident::stop_live(home));
+    let outcome = stopped.unwrap_or_else(|| run(home, false, startup));
+    if outcome.value["result"] == "refused" && !was_off {
+        resident::forget_stop(home);
+    }
+    Ok(outcome)
 }
 
 fn app_owned(root: &Path) -> bool {
