@@ -4343,7 +4343,8 @@ test('three account holders borrow one reading, a remote-only refresh chooses on
     const joined=await computer.join(invite.json.code);assert.equal(joined.code,0,joined.log);
     setEngineCredentials(computer,sign(computer===lab?'fixture-lab':'fixture-third'));
     const resident=computer.start(),listener=await resident.ready(),call=computer.connect(listener);residents.push(resident);calls.push(call);
-    await until(async()=>{const d=await read(call);return d.rows.find(r=>r.id===first.id)?.rings.short.used===.23;},'Joining computer did not learn the reading',30000,100);
+    // (Until it has, the joining computer may show the account waiting for its first reading, with no ring.)
+    await until(async()=>{const d=await read(call);return d.rows.find(r=>r.id===first.id)?.rings.short?.used===.23;},'Joining computer did not learn the reading',30000,100);
     const line=await openLine(listener,'','kuvo/box/at-work/events',{},30000);t.after(()=>line.close());
     try{await until(async()=>{const d=await read(call);return d.accounts.find(a=>a.provider==='openai')?.windows[0]?.used===.23&&d.accounts.find(a=>a.provider==='openai')?.checked===undefined;},'Joining computer did not borrow the peer’s fresh reading',20000,100);}finally{line.close();}
   }
