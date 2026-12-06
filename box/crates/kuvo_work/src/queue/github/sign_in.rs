@@ -536,10 +536,17 @@ impl SignIn {
         if !agents_known || models.as_ref().is_some_and(|models| models.agents_listing) {
             pending.push("agents");
         }
-        Ok(json!({
+        let mut answer = json!({
             "ready": engine_known && agents_known && runs && needs_you.is_empty(),
             "runs": runs, "needsYou": needs_you, "pending": pending,
-        }))
+        });
+        // The welcome's coding agents, one row each, where their side could be read (#5629).
+        if let Ok(listed) = &agents
+            && let Some(welcome) = super::first_run_agents::of_accounts(listed, engine.as_deref(), &ended, &name)
+        {
+            answer["welcome"] = welcome;
+        }
+        Ok(answer)
     }
 
     async fn ended_sign_ins(&self) -> Result<serde_json::Map<String, Value>, Refusal> {

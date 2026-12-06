@@ -1236,6 +1236,18 @@ What a client must know that the routes don't say.
   kuvo/agents/api/kuvo/accounts/<its own id>`. A row with `section: "addCodingAgent"` is removed
   there: drawn apart, under Add a Coding Agent; its `install` adds it back. A conversation's model
   whose agent was removed says `missing: "removed"`, with `action.do: "add"`.
+- **The first run's agents** (#5629). `kuvo/setup/ready`'s `welcome` lists one row per coding agent,
+  ready first, then signed out, then not installed: `state` (`ready`, `signedOut`, `notInstalled`),
+  `words`, `icon` (a mark's service), and `action` (`signIn` or `install`, with its `busy` words while
+  it goes). A client draws the first `readyFold.after` ready rows and folds the rest behind its
+  `words`; with `installFold`, it puts the rows to install behind that fold. It also draws the
+  `title`, `line` and `next` (`quiet`: a quiet button) as sent. Sign In and Install run the
+  account's own sign-in and install, as Accounts does. A signed-out row's `words` say why ("Signed
+  out", "Sign-in ended", "Couldn’t check"). There's no `welcome` from a box before #5629, where the
+  agents can't be read just now (a client keeps the rows it shows), or where no agent is listed.
+  The card has no row for the computer once its Kuvo is ready. While it starts, or if it
+  couldn't, the row says `kuvo/info`'s `thisComputer` words (`starting`, `failed`, with Try
+  Again), kept from the box's last answer, since it can't say them while it's down.
 - **Plan limits.** Rows with the same `service` and `identity` (a hash, never the account's id) are
   one row from any box: the latest reading wins for each window, a `problem` shows only when every
   box has one, and a peer unheard for 25 minutes is `away`. One computer reads each account; another

@@ -291,7 +291,7 @@
     },
     "GET kuvo/info": {
       "area": "box",
-      "description": "What this box is and runs: kind, versions, features and compatibility; a client asks it first."
+      "description": "What this box is and runs: kind, versions, features and compatibility; a client asks it first. `thisComputer`: this computer as its own app's first run names it, and the words while its Kuvo starts or if it couldn't."
     },
     "GET kuvo/update": {
       "area": "box",
@@ -416,7 +416,7 @@
     },
     "GET kuvo/setup/ready": {
       "area": "box",
-      "description": "Whether a first run has anything to ask about your accounts here, or goes on to where to work."
+      "description": "Whether a first run has anything to ask about your accounts here, or goes on to where to work; and the welcome's coding agents (`welcome`): one row each, ready first, with the folds' words and the card's title, line and way on."
     },
     "POST kuvo/setup/welcomed": {
       "area": "box",

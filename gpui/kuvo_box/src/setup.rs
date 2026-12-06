@@ -51,6 +51,95 @@ pub struct Ready {
     /// and a client asks again.
     #[serde(default)]
     pub pending: Vec<String>,
+    /// The welcome's coding agents, as the box words them (#5629); none from an older box, or
+    /// where the agents couldn't be read.
+    #[serde(default)]
+    pub welcome: Option<Welcome>,
+}
+
+/// The first run's coding agents (`kuvo/setup/ready`'s `welcome`): one row per agent, ready first,
+/// the folds' words, and the card's title, line and way on. A client draws them as sent.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Welcome {
+    pub title: String,
+    #[serde(default)]
+    pub line: Option<String>,
+    #[serde(default)]
+    pub agents: Vec<AgentRow>,
+    /// How many ready rows show, and the words of the fold the rest are behind.
+    #[serde(default, rename = "readyFold")]
+    pub ready_fold: Option<ReadyFold>,
+    /// The fold the agents to install are behind (none: they're listed open).
+    #[serde(default, rename = "installFold")]
+    pub install_fold: Option<InstallFold>,
+    pub next: Next,
+}
+
+/// One coding agent, as the welcome draws it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AgentRow {
+    /// Its account's id among the coding agents' (`kuvo/sign-in/accounts?agents=1`).
+    pub id: String,
+    pub name: String,
+    /// Its mark, by service (none: its name's first letter).
+    #[serde(default)]
+    pub icon: Option<String>,
+    pub state: AgentState,
+    pub words: String,
+    #[serde(default)]
+    pub action: Option<AgentAction>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentState {
+    Ready,
+    SignedOut,
+    NotInstalled,
+    /// A state this client doesn't know: drawn as signed out.
+    #[serde(other)]
+    Other,
+}
+
+/// What a row offers: its account's sign-in or its agent's install, with its words while it goes.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AgentAction {
+    pub id: String,
+    pub label: String,
+    pub busy: String,
+    /// Only from the computer the box is on (its sign-in page comes back there).
+    #[serde(default)]
+    pub here: bool,
+}
+
+impl AgentAction {
+    pub fn installs(&self) -> bool {
+        self.id == "install"
+    }
+
+    /// Whether this app can take it from where it runs (`here`: whether it's on the box's computer).
+    pub fn offered(&self, here: bool) -> bool {
+        (self.id == "install" || self.id == "signIn") && (here || !self.here)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ReadyFold {
+    pub after: usize,
+    pub words: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct InstallFold {
+    pub words: String,
+}
+
+/// The card's way on: its words, and whether it's a quiet button.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Next {
+    pub label: String,
+    #[serde(default)]
+    pub quiet: bool,
 }
 
 /// Who's in your setup and who leads it, as this box says it (`kuvo/setup`, PROTOCOL.md "Your

@@ -645,6 +645,8 @@ impl StandIn {
                 }
                 Scenario::Crowded => {}
                 Scenario::Running => state.settings.all_well(),
+                Scenario::Mixed => state.settings.agents_stand(&["claude-code", "codex-cli"], &["cursor"]),
+                Scenario::AllReady => state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor", "grok-cli", "opencode-agent"], &[]),
             }
         }
         stand_in
@@ -3303,7 +3305,14 @@ impl StandIn {
                 let needing = state.settings.needs_you();
                 let ready = state.first_run.ready_says.unwrap_or(runs && needing.as_ref().is_some_and(Vec::is_empty));
                 let pending: &[&str] = if needing.is_none() { &["agents"] } else { &[] };
-                return answer(200, json!({ "ready": ready, "runs": runs, "needsYou": needing.unwrap_or_default(), "pending": pending }));
+                let mut said = json!({ "ready": ready, "runs": runs, "needsYou": needing.unwrap_or_default(), "pending": pending });
+                // The welcome's coding agents, as a box words them (#5629).
+                // (None where no agent is listed, nor from a box before #5629.)
+                let welcome = if state.first_run.no_welcome { None } else { state.settings.welcome_agents() };
+                if let Some(welcome) = welcome.map(|(agents, engine_ready)| first_run::welcome(&agents, engine_ready)).filter(|welcome| welcome["agents"].as_array().is_some_and(|rows| !rows.is_empty())) {
+                    said["welcome"] = welcome;
+                }
+                return answer(200, said);
             }
             // (A folder its git lists is git's to answer, with its files; the home's are these.)
             let gits = route == "kuvo/folders" && query(path, "path").map(decoded).is_some_and(|folder| state.git.as_ref().is_some_and(|git| git.folders.contains_key(&folder)));
@@ -3771,8 +3780,13 @@ impl StandIn {
                 let missing: Vec<&str> = kuvo_box::gate::REQUIRED.iter().copied().filter(|name| !features.contains(name)).collect();
                 let compatibility = if state.older { json!({ "state": "held", "missing": missing }) } else if missing.is_empty() { json!({ "state": "open" }) } else { json!({ "state": "behind", "missing": missing }) };
                 let mut said = json!({ "kind": "mac", "name": state.name(), "app": if state.older { "0.9.0" } else { "1.0.0" }, "engine": "2.3.0", "features": features, "compatibility": compatibility, "agents": true, "started": 1.0, "chats": format!("{HOME}/.kuvo-code/chats"), "integrations": {} });
+                // (This computer as its own app's first run names it, as a box words it, #5629.)
+                if !state.older {
+                    said["thisComputer"] = json!({ "called": "this Mac", "starting": "Setting up this Mac…", "failed": "Couldn’t start" });
+                }
                 // (Another computer's box is a machine's: its bridge's version, and whether it runs.)
                 if state.elsewhere {
+                    said["thisComputer"] = json!({ "called": "this computer", "starting": "Setting up this computer…", "failed": "Couldn’t start" });
                     let machine = json!({ "kind": "machine", "bridge": said["app"], "running": true, "stopped": false });
                     for (name, value) in machine.as_object().into_iter().flatten() {
                         said[name] = value.clone();

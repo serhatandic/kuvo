@@ -11,6 +11,10 @@
 //! (`kuvo/computers`); and the folders worth starting in (`kuvo/folders/suggested`, browsed with
 //! `kuvo/folders`). Signing in happens in place, under the account's row, with Settings' own
 //! sign-in ([`SignIn`]); nothing here opens Settings or leaves the flow.
+//!
+//! The welcome lists the coding agents as the box words them (`kuvo/setup/ready`'s `welcome`,
+//! #5629), one row each ([`crate::agent_rows`]): Sign In and Install there run the same sign-in
+//! and install as the agents' step, the row changing in place.
 
 use std::collections::{HashMap, HashSet};
 
@@ -30,6 +34,7 @@ use kuvo_ui::{
     theme::{radius, space},
 };
 
+use crate::agent_rows::{self, Pressed};
 use crate::areas::Reading;
 use crate::settings::sign_in::{self, SignIn};
 use crate::workspace::{BoxState, held_words};
@@ -71,6 +76,20 @@ impl Step {
     }
 }
 
+/// Try Again on this computer's row, where its Kuvo couldn't start: the window reaches it again.
+pub struct TryAgain;
+
+/// This computer's row on the welcome, as it shows now: only while its Kuvo isn't ready.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ComputerRow {
+    /// Its Kuvo is starting: the box's words ("Setting up this Mac…"), with a spinner.
+    Starting(SharedString),
+    /// It couldn't start: the box's words ("Couldn’t start"), why, and Try Again.
+    Failed { title: SharedString, why: SharedString },
+    /// It's older than this app: its name, and that it needs an update.
+    Held(SharedString),
+}
+
 /// The first run is done: the window opens on its landing view, to start in `place`.
 pub struct Finished {
     pub place: StartIn,
@@ -92,10 +111,21 @@ pub struct FirstRun {
     step: Step,
     box_state: BoxState,
     box_name: SharedString,
+    /// This computer in its box's words, as last read (`kuvo/info`'s `thisComputer`): its row's
+    /// words while its Kuvo starts or if it couldn't (none from an older box).
+    this_computer: Option<kuvo_box::info::ThisComputer>,
     accounts: Reading<Accounts>,
     offered: Reading<Offered>,
     /// Whether the box says there's nothing to ask about your accounts (`kuvo/setup/ready`).
     ready: Reading<bool>,
+    /// The welcome's coding agents as the box words them (`kuvo/setup/ready`'s `welcome`): the
+    /// last it sent (none from an older box).
+    welcome: Option<kuvo_box::setup::Welcome>,
+    /// The welcome's ready agents past its first few are shown, and the agents to install.
+    ready_open: bool,
+    install_open: bool,
+    /// The agents just signed in to from the welcome, until the box has said how they stand now.
+    confirming: HashSet<String>,
     /// Which ask of that is the latest (an older one's answer is dropped), and how many times
     /// it's been asked again because the box couldn't say yet (`pending`).
     ready_asked: u64,
@@ -143,6 +173,7 @@ pub struct FirstRun {
 }
 
 impl EventEmitter<Finished> for FirstRun {}
+impl EventEmitter<TryAgain> for FirstRun {}
 impl EventEmitter<crate::workspace::Switch> for FirstRun {}
 
 /// An account's key in this view: which side it's on, and its id.
@@ -167,16 +198,21 @@ fn name_of(path: &str) -> String {
 }
 
 impl FirstRun {
-    pub fn new(client: BoxClient, live: bool, box_state: BoxState, box_name: SharedString, cx: &mut Context<Self>) -> FirstRun {
+    pub fn new(client: BoxClient, live: bool, box_state: BoxState, box_name: SharedString, this_computer: Option<kuvo_box::info::ThisComputer>, cx: &mut Context<Self>) -> FirstRun {
         let mut run = FirstRun {
             client,
             live,
             step: Step::Welcome,
             box_state,
             box_name,
+            this_computer,
             accounts: Reading::NotYet,
             offered: Reading::NotYet,
             ready: Reading::NotYet,
+            welcome: None,
+            ready_open: false,
+            install_open: false,
+            confirming: HashSet::new(),
             ready_asked: 0,
             ready_again: 0,
             waits_for_ready: false,
@@ -242,6 +278,19 @@ impl FirstRun {
         self.place.as_ref()
     }
 
+    /// This computer's row on the welcome: none once its Kuvo is ready (the card opens on the
+    /// agents); while it starts or if it couldn't, in its box's words where it said them.
+    pub fn computer_row(&self) -> Option<ComputerRow> {
+        let words = self.this_computer.as_ref();
+        Some(match &self.box_state {
+            BoxState::Connected => return None,
+            // (An older box said no words: its name, and how it stands, as before.)
+            BoxState::Connecting => ComputerRow::Starting(words.map_or_else(|| format!("{} · Starting…", self.box_name), |words| words.starting.clone()).into()),
+            BoxState::Unreachable(why) => ComputerRow::Failed { title: words.map_or_else(|| self.box_name.to_string(), |words| words.failed.clone()).into(), why: why.clone().into() },
+            BoxState::Held => ComputerRow::Held(self.box_name.clone()),
+        })
+    }
+
     /// The sign-in under way in place, and whose it is (its account's key).
     pub fn sign_in(&self) -> Option<(&str, &Entity<SignIn>)> {
         self.sign_in.as_ref().map(|(key, sheet)| (key.as_str(), sheet))
@@ -252,11 +301,13 @@ impl FirstRun {
     }
 
     /// How the box stands with this window, and its name, as the window says them.
-    pub fn set_box(&mut self, state: BoxState, name: SharedString, cx: &mut Context<Self>) {
+    pub fn set_box(&mut self, state: BoxState, name: SharedString, this_computer: Option<kuvo_box::info::ThisComputer>, cx: &mut Context<Self>) {
         let reached = self.box_state != BoxState::Connected && state == BoxState::Connected;
-        if self.box_state != state || self.box_name != name {
+        if self.box_state != state || self.box_name != name || (this_computer.is_some() && self.this_computer != this_computer) {
             self.box_state = state;
             self.box_name = name;
+            // (Kept as last read: an older box says none.)
+            self.this_computer = this_computer.or(self.this_computer.take());
             cx.notify();
         }
         // Reached (again, or let go by its update): what it couldn't say before is asked now.
@@ -370,8 +421,16 @@ impl FirstRun {
                     return;
                 }
                 let pending = read.as_ref().is_ok_and(|said| !said.ready && !said.pending.is_empty());
+                // (Whatever it answered, a row signed in from the welcome stops waiting for it.)
+                this.confirming.clear();
                 this.ready = match read {
-                    Ok(said) => Reading::Ready(said.ready),
+                    Ok(said) => {
+                        // (Where the agents couldn't be read just now, the rows shown stay.)
+                        if said.welcome.is_some() {
+                            this.welcome = said.welcome;
+                        }
+                        Reading::Ready(said.ready)
+                    }
                     Err(error) => Reading::Failed(said(&error)),
                 };
                 if pending && this.live && this.ready_again < READY_AGAIN {
@@ -499,7 +558,11 @@ impl FirstRun {
             return;
         }
         match self.step {
-            Step::Welcome => self.show(Step::Agents, cx),
+            Step::Welcome => {
+                // (A sign-in opened from the welcome's rows is given up, as every step's is.)
+                self.close_sign_in(cx);
+                self.show(Step::Agents, cx)
+            }
             Step::Agents => {
                 self.close_sign_in(cx);
                 let next = self.after_agents(cx);
@@ -625,10 +688,12 @@ impl FirstRun {
                         // sign-in is under way, and its row is still on screen (a page opened in
                         // the browser from a step that doesn't show why would only confuse).
                         if this.sign_in.is_none()
-                            && matches!(this.step, Step::Agents | Step::Keys)
+                            && matches!(this.step, Step::Welcome | Step::Agents | Step::Keys)
                             && let Some(entry) = this.entry(&key).cloned()
                             && this.offer(&entry).is_some_and(|action| action.signs_in())
                         {
+                            // (Its row may be behind the welcome's fold still: shown, with its sign-in.)
+                            this.install_open = true;
                             this.open_sign_in(&entry, cx);
                         }
                     }
@@ -657,6 +722,7 @@ impl FirstRun {
                     // Signed in: its row waits for the box's word on it, offering nothing.
                     if closed.signed_in {
                         this.checking.insert(key.clone());
+                        this.confirming.insert(key.clone());
                     }
                     this.sign_in = None;
                     this.sign_in_watch.clear();
@@ -677,6 +743,40 @@ impl FirstRun {
     pub fn show_installing(&mut self, key: &str, cx: &mut Context<Self>) {
         self.installing.insert(key.to_owned());
         cx.notify();
+    }
+
+    // MARK: The welcome's agents
+
+    /// The welcome's coding agents, as the box last worded them.
+    pub fn welcome_agents(&self) -> Option<&kuvo_box::setup::Welcome> {
+        self.welcome.as_ref()
+    }
+
+    /// Something pressed among the welcome's agent rows: an agent's Sign In or Install (the same
+    /// sign-in and install as its account's row), Cancel on an open sign-in, or a fold.
+    pub fn press(&mut self, pressed: Pressed, cx: &mut Context<Self>) {
+        match pressed {
+            Pressed::Act(id, action) => {
+                let Some(entry) = self.agent_entry(&id).cloned() else { return };
+                let key = key_of(&entry);
+                self.problems.remove(&key);
+                if action.installs() {
+                    self.install(&entry, cx);
+                } else {
+                    self.open_sign_in(&entry, cx);
+                }
+            }
+            Pressed::Cancel(_) => self.close_sign_in(cx),
+            Pressed::ReadyFold => self.ready_open = !self.ready_open,
+            Pressed::InstallFold => self.install_open = !self.install_open,
+        }
+        cx.notify();
+    }
+
+    /// A coding agent's own account (not one added beside it), by its id.
+    fn agent_entry(&self, id: &str) -> Option<&AccountEntry> {
+        let Reading::Ready(accounts) = &self.accounts else { return None };
+        accounts.agents.iter().find(|entry| entry.side == Side::Agents && entry.integration.id == id && !entry.added)
     }
 
     /// Gives up the sign-in under way, on its engine too.
@@ -874,6 +974,12 @@ impl FirstRun {
 
     /// Back on the left, the step's way on at the right.
     fn foot(&self, back: bool, next: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        self.foot_as(back, next.into(), false, cx)
+    }
+
+    /// The same, the way on in the box's words (`quiet`: a quiet button, as Skip for now is).
+    fn foot_as(&self, back: bool, next: SharedString, quiet: bool, cx: &mut Context<Self>) -> AnyElement {
+        let button = Button::new("first-run-next", next).size(ButtonSize::Medium).loading(self.settling()).disabled(!self.can_go_on(cx)).on_click(cx.listener(|this, _, _, cx| this.go_on(cx)));
         div()
             .flex()
             .flex_none()
@@ -881,7 +987,7 @@ impl FirstRun {
             .pt(space::S1)
             .when(back, |d| d.child(Button::new("first-run-back", "Back").icon(IconName::ArrowLeft).ghost().on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))))
             .child(div().flex_1())
-            .child(Button::new("first-run-next", next).primary().shortcut("↵").size(ButtonSize::Medium).loading(self.settling()).disabled(!self.can_go_on(cx)).on_click(cx.listener(|this, _, _, cx| this.go_on(cx))))
+            .child(div().debug_selector(move || format!("first-run-next-{}", if quiet { "quiet" } else { "primary" })).child(if quiet { button.ghost().quiet() } else { button.primary().shortcut("↵") }))
             .into_any_element()
     }
 
@@ -899,37 +1005,27 @@ impl FirstRun {
 
     fn welcome(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
-        // The box beside the app: reached, being reached, or why not.
-        let (line, color): (SharedString, _) = match &self.box_state {
-            BoxState::Connected => ("Ready".into(), c.text_muted),
-            BoxState::Connecting => ("Starting…".into(), c.text_muted),
-            BoxState::Held => ("Needs an update".into(), c.warning),
-            BoxState::Unreachable(why) => (why.clone().into(), c.danger),
-        };
-        let trailing: AnyElement = match &self.box_state {
-            BoxState::Connected => Icon::new(IconName::Check).color(c.success).into_any_element(),
-            BoxState::Connecting => spinner("first-run-starting", IconSize::Nav, c.text_muted).into_any_element(),
-            _ => Icon::new(IconName::Warning).color(color).into_any_element(),
-        };
-        let mut rows = vec![
-            div()
-                .debug_selector(|| "first-run-computer".into())
-                .flex()
-                .items_center()
-                .gap(space::S3)
-                .px(space::S4)
-                .py(space::S3)
-                .child(icon_tile(IconName::Computer, cx))
-                .child(two_lines(self.box_name.clone(), line, color, cx))
-                .child(trailing)
-                .into_any_element(),
-        ];
-        // What's signed in already, where that's all a session needs: the next step is skipped.
+        // This computer's Kuvo, only while it isn't ready: starting, or why it couldn't.
+        let mut body = Vec::new();
+        if let Some(row) = self.computer_row() {
+            body.push(list(vec![self.computer_row_drawn(row, cx)], cx));
+        }
+        // The coding agents, one row each, as the box words them (#5629), once it's ready.
+        if let Some(welcome) = self.welcome.clone() {
+            if self.box_state == BoxState::Connected {
+                body.extend(self.down(cx));
+                body.extend(self.agent_rows(&welcome, cx));
+            }
+            let next = welcome.next.clone();
+            return vec![heading(&welcome.title, welcome.line.as_deref(), cx), self.body(body), self.foot_as(false, next.label.into(), next.quiet, cx)];
+        }
+        // (A box before #5629 says no rows: what's signed in already, where that's all a session
+        // needs, on one line.)
         let signed_in: Vec<&AccountEntry> = self.plans().into_iter().chain(self.keys()).filter(|entry| entry.state == State::SignedIn).collect();
         if self.ready() && !signed_in.is_empty() {
             let names = signed_in.iter().map(|entry| entry.integration.name.clone()).collect::<Vec<_>>().join(", ");
             let first = signed_in.first().map(|entry| mark(entry.service.as_deref(), &entry.integration.name, cx));
-            rows.push(
+            body.push(list(vec![
                 div()
                     .debug_selector(|| "first-run-signed-in".into())
                     .flex()
@@ -941,9 +1037,63 @@ impl FirstRun {
                     .child(two_lines(names, "Ready to use", c.text_muted, cx))
                     .child(Icon::new(IconName::Check).color(c.success))
                     .into_any_element(),
-            );
+            ], cx));
         }
-        vec![heading("Welcome to Kuvo", None, cx), self.body(vec![list(rows, cx)]), self.foot(false, "Get Started", cx)]
+        vec![heading("Welcome to Kuvo", None, cx), self.body(body), self.foot(false, "Get Started", cx)]
+    }
+
+    /// This computer's row: its words with a spinner while its Kuvo starts; why it couldn't, with
+    /// Try Again; or that it needs an update.
+    fn computer_row_drawn(&self, row: ComputerRow, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let (selector, body, trailing): (&'static str, gpui::Div, AnyElement) = match row {
+            ComputerRow::Starting(words) => (
+                "first-run-computer-starting",
+                div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(words),
+                spinner("first-run-starting", IconSize::Nav, c.text_muted).into_any_element(),
+            ),
+            ComputerRow::Failed { title, why } => (
+                "first-run-computer-failed",
+                two_lines(title, why, c.danger, cx),
+                div()
+                    .debug_selector(|| "first-run-computer-again".into())
+                    .child(Button::new("first-run-computer-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(|_, _, _, cx| cx.emit(TryAgain))))
+                    .into_any_element(),
+            ),
+            ComputerRow::Held(name) => ("first-run-computer-held", two_lines(name, "Needs an update", c.warning, cx), Icon::new(IconName::Warning).color(c.warning).into_any_element()),
+        };
+        div()
+            .debug_selector(move || selector.into())
+            .flex()
+            .items_center()
+            .gap(space::S3)
+            .px(space::S4)
+            .py(space::S3)
+            .child(icon_tile(IconName::Computer, cx))
+            .child(body)
+            .child(trailing)
+            .into_any_element()
+    }
+
+    /// The welcome's agent rows, with what's under way on each and its sign-in under it.
+    fn agent_rows(&self, welcome: &kuvo_box::setup::Welcome, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let agent_id = |key: &str| key.strip_prefix("agent-").map(str::to_owned);
+        let ready: HashSet<&str> = welcome.agents.iter().filter(|row| row.state == kuvo_box::setup::AgentState::Ready).map(|row| row.id.as_str()).collect();
+        // Installing, or signed in and waiting for the box's word on it (until it says ready).
+        let busy: HashSet<String> = self
+            .installing
+            .iter()
+            .filter_map(|key| agent_id(key))
+            .chain(self.checking.iter().chain(&self.confirming).filter_map(|key| agent_id(key)).filter(|id| !ready.contains(id.as_str())))
+            .collect();
+        let problems: HashMap<String, String> = self.problems.iter().filter_map(|(key, why)| Some((agent_id(key)?, why.clone()))).collect();
+        let under = self.sign_in.as_ref().and_then(|(key, sheet)| Some((agent_id(key)?, sheet.clone().into_any_element())));
+        let this = cx.entity().downgrade();
+        let on: agent_rows::OnPress = std::rc::Rc::new(move |pressed, _, cx| {
+            this.update(cx, |this, cx| this.press(pressed, cx)).ok();
+        });
+        let shown = agent_rows::Shown { welcome, busy: &busy, under, problems: &problems, here: self.client.here(), ready_open: self.ready_open, install_open: self.install_open };
+        agent_rows::agent_rows(shown, on, cx)
     }
 
     // MARK: Agents and plans
