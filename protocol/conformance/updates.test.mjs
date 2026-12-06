@@ -1677,6 +1677,9 @@ test("Rust prepares an otherwise valid signed release even when its legacy engin
 test("Rust prepares its target without changing the selected release and its keeper can start it", async t => {
   const { binary, home, key, release, body, update, env } = box(t);
   if (!target) return t.skip("This platform has no Rust release pack.");
+  // (None of this computer's own coding agents: the box runs the ones it finds, and they make their
+  // own folders in the account, where this case allows nothing new.)
+  if (process.platform !== "win32") Object.assign(env, { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", KUVO_TEST_PATH_ONLY: "1" });
   const executable = process.platform === "win32" ? "bin/kuvo-box.exe" : "bin/kuvo-box";
   const packRoot = path.join(release, "source");
   const version = "0.8.0";
