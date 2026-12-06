@@ -9,6 +9,7 @@ use gpui::{AppContext as _, Context, Focusable as _, HeadlessAppContext, Window,
 use kuvo::area::Area;
 use kuvo::panel::Kind;
 use kuvo_box::git::Group;
+use kuvo::agent_rows::Pressed;
 use kuvo::first_run::{FirstRun, Step};
 use kuvo::stand_in::areas::UsageSample;
 use kuvo::stand_in::first_run::Scenario;
@@ -4451,7 +4452,7 @@ const FIRST_RUN: &[FirstRunScreen] = &[
     FirstRunScreen { slug: "first-run-starting", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
     FirstRunScreen { slug: "first-run-unreachable", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
     // The box stops answering mid-way.
-    FirstRunScreen { slug: "first-run-welcome-unreachable", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: |run, cx| run.set_box(BoxState::Unreachable("Kuvo isn’t answering on this Mac.".into()), "This Mac".into(), cx), after: nothing_before },
+    FirstRunScreen { slug: "first-run-welcome-unreachable", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: |run, cx| run.set_box(BoxState::Unreachable("Kuvo isn’t answering on this Mac.".into()), "This Mac".into(), None, cx), after: nothing_before },
     FirstRunScreen { slug: "first-run-agents", scenario: Scenario::Crowded, size: (1280., 900.), before: nothing_before, then: to_agents, after: nothing_before },
     FirstRunScreen { slug: "first-run-agents-nothing", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: to_agents, after: nothing_before },
     FirstRunScreen { slug: "first-run-agents-installing", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: |run, cx| { to_agents(run, cx); run.show_installing("agent-claude-code", cx); }, after: nothing_before },
@@ -4485,6 +4486,19 @@ const FIRST_RUN: &[FirstRunScreen] = &[
                     tile.update(cx, |_, window, _| window.remove_window()).ok();
                 }
             });
+        }
+    }, after: nothing_before },
+    // The welcome's coding agents, one row each (#5629): two ready, one signed out, three to
+    // install behind their fold; six ready, three shown; none installed; one signing in.
+    FirstRunScreen { slug: "firstrun5629-mixed", scenario: Scenario::Mixed, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
+    FirstRunScreen { slug: "firstrun5629-mixed-open", scenario: Scenario::Mixed, size: (1280., 900.), before: nothing_before, then: |run, cx| run.press(Pressed::InstallFold, cx), after: nothing_before },
+    // The same while its Kuvo starts again (its row, in the box's words, until it's ready).
+    FirstRunScreen { slug: "firstrun5629-starting", scenario: Scenario::Mixed, size: (1280., 820.), before: nothing_before, then: |run, cx| run.set_box(BoxState::Connecting, "This Mac".into(), None, cx), after: nothing_before },
+    FirstRunScreen { slug: "firstrun5629-folded", scenario: Scenario::AllReady, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
+    FirstRunScreen { slug: "firstrun5629-none", scenario: Scenario::Nothing, size: (1280., 900.), before: nothing_before, then: nothing_then, after: nothing_before },
+    FirstRunScreen { slug: "firstrun5629-signing-in", scenario: Scenario::Mixed, size: (1280., 900.), before: nothing_before, then: |run, cx| {
+        if let Some(row) = run.welcome_agents().and_then(|welcome| welcome.agents.iter().find(|row| row.id == "cursor").cloned()) {
+            run.press(Pressed::Act(row.id, row.action.expect("Sign In")), cx);
         }
     }, after: nothing_before },
     // Done: the window's own landing view, set to start where you picked.

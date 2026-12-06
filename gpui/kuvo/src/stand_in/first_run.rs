@@ -1,7 +1,8 @@
 //! What the stand-in box says for a first run: whether you've had it (`welcomed` in `kuvo/setup`,
 //! set through `POST kuvo/setup/welcomed`), the folders worth starting in
 //! (`kuvo/folders/suggested`), a few folders of its home to browse (`kuvo/folders`), and the models
-//! that need no account (`free` in `kuvo/models/offered`). All made up.
+//! that need no account (`free` in `kuvo/models/offered`), and the welcome's coding agents
+//! (`kuvo/setup/ready`'s `welcome`, as the box words them). All made up.
 
 use serde_json::{Value, json};
 
@@ -18,6 +19,10 @@ pub enum Scenario {
     Crowded,
     /// A model runs already and nothing needs you: every sign-in there is works.
     Running,
+    /// Two agents ready (Claude Code, Codex), one signed out (Cursor), three not installed.
+    Mixed,
+    /// Six agents ready, every one there is.
+    AllReady,
 }
 
 impl Scenario {
@@ -27,6 +32,8 @@ impl Scenario {
             "nothing" => Some(Scenario::Nothing),
             "crowded" => Some(Scenario::Crowded),
             "running" => Some(Scenario::Running),
+            "mixed" => Some(Scenario::Mixed),
+            "all-ready" => Some(Scenario::AllReady),
             _ => None,
         }
     }
@@ -45,6 +52,8 @@ pub struct FirstRun {
     /// that it can't say now (`503`).
     pub ready_says: Option<bool>,
     pub ready_fails: bool,
+    /// It says no welcome rows, as a box before #5629.
+    pub no_welcome: bool,
     /// The models that need no account are offered too.
     pub free: bool,
     /// No account's model runs: only the free ones are offered.
@@ -57,7 +66,7 @@ pub struct FirstRun {
 
 impl Default for FirstRun {
     fn default() -> FirstRun {
-        FirstRun { welcomed: true, welcomed_fails: false, setup_fails: false, ready_says: None, ready_fails: false, free: false, only_free: false, no_folders: false, folders_fail: false }
+        FirstRun { welcomed: true, welcomed_fails: false, setup_fails: false, ready_says: None, ready_fails: false, no_welcome: false, free: false, only_free: false, no_folders: false, folders_fail: false }
     }
 }
 
@@ -72,6 +81,76 @@ pub fn free_models() -> Vec<(Value, Vec<&'static str>)> {
 /// The model a new session starts on where only the free ones run.
 pub fn free_start() -> Value {
     json!({ "providerID": "opencode", "id": "big-pickle" })
+}
+
+/// The welcome's coding agents, as a box words them (`kuvo/setup/ready`'s `welcome`, #5629): one
+/// row per agent, ready first, then signed out, then not installed, with the folds' words and the
+/// card's title, line and way on. `agents`: the coding agents' accounts (each with its `name`, and
+/// `removed` where it was taken out here); `engine_ready`: whether one of OpenCode's providers is
+/// signed in (none: they couldn't be read). As the box's own (kuvo_work, first_run_agents.rs), held to the same vectors.
+pub fn welcome(agents: &[Value], engine_ready: Option<bool>) -> Value {
+    let (mut ready, mut signed_out, mut not_installed) = (Vec::new(), Vec::new(), Vec::new());
+    for agent in agents.iter().filter(|row| row["id"].is_string() && row["added"] != true && row["removed"] != true) {
+        let service = &agent["service"];
+        let opencode = agent["id"] == "opencode-agent";
+        let state = agent["state"].as_str().unwrap_or_default();
+        let added_in = service.is_string() && agents.iter().any(|each| each["added"] == true && each["service"] == *service && each["state"] == "signedIn");
+        let mut row = json!({ "id": agent["id"], "name": agent["name"] });
+        if service.is_string() {
+            row["icon"] = service.clone();
+        }
+        let actions = agent["actions"].as_array().cloned().unwrap_or_default();
+        let offered = |ids: &[&str]| actions.iter().find(|action| action["id"].as_str().is_some_and(|id| ids.contains(&id))).cloned();
+        let action = |id: &str, label: &str, busy: &str, from: Option<&Value>| {
+            let mut action = json!({ "id": id, "label": label, "busy": busy });
+            if from.is_some_and(|from| from["here"] == true) {
+                action["here"] = json!(true);
+            }
+            action
+        };
+        if state == "notInstalled" {
+            row["state"] = json!("notInstalled");
+            row["words"] = json!("Not installed");
+            if let Some(install) = offered(&["install"]) {
+                row["action"] = action("install", "Install", "Installing…", Some(&install));
+            }
+            not_installed.push(row);
+        } else if if opencode { engine_ready == Some(true) } else { state == "signedIn" || added_in } {
+            row["state"] = json!("ready");
+            row["words"] = json!("Ready");
+            ready.push(row);
+        } else {
+            row["state"] = json!("signedOut");
+            row["words"] = json!(match state {
+                _ if opencode && engine_ready.is_none() => "Couldn’t check",
+                "ended" => "Sign-in ended",
+                "unchecked" => "Couldn’t check",
+                "problem" => "Sign-in problem",
+                _ => "Signed out",
+            });
+            let sign_in = offered(&["signIn", "signInAgain"]);
+            if sign_in.is_some() || opencode {
+                row["action"] = action("signIn", "Sign In", "Signing in…", sign_in.as_ref());
+            }
+            signed_out.push(row);
+        }
+    }
+    let installed = ready.len() + signed_out.len();
+    let mut answer = json!({
+        "title": if installed == 0 { "Install a coding agent to get started" } else { "Welcome to Kuvo" },
+        "next": if ready.is_empty() { json!({ "label": "Skip for now", "quiet": true }) } else { json!({ "label": "Continue", "quiet": false }) },
+    });
+    if installed == 0 {
+        answer["line"] = json!("Pick any agent below—you can add more anytime.");
+    }
+    if ready.len() > 3 {
+        answer["readyFold"] = json!({ "after": 3, "words": format!("{} more ready", ready.len() - 3) });
+    }
+    if installed > 0 && !not_installed.is_empty() {
+        answer["installFold"] = json!({ "words": format!("Install more agents ({})", not_installed.len()) });
+    }
+    answer["agents"] = json!(ready.into_iter().chain(signed_out).chain(not_installed).collect::<Vec<_>>());
+    answer
 }
 
 /// A folder of the stand-in's home, as `kuvo/folders` lists it: its folders (which are
@@ -135,5 +214,19 @@ impl FirstRun {
             }
             _ => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The stand-in words the welcome's agents as the box does, by the shared vectors.
+    #[test]
+    fn the_welcomes_agents_are_the_boxs() {
+        let vectors: Value = serde_json::from_str(include_str!("../../../../protocol/vectors/first-run-agents.json")).unwrap();
+        for case in vectors["cases"].as_array().unwrap() {
+            assert_eq!(welcome(case["agents"].as_array().unwrap(), case["engineReady"].as_bool()), case["welcome"], "{}", case["about"]);
+        }
     }
 }

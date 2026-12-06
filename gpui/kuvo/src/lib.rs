@@ -7,6 +7,7 @@
 //! feature) is a made-up box it runs against without touching a real one.
 
 pub mod activity_sections;
+pub mod agent_rows;
 pub mod app_menu;
 pub mod area;
 pub mod areas;

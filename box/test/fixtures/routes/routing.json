@@ -21,8 +21,8 @@
           "send": "GET kuvo/info",
           "why": "Each box says what kind it is: a Mac, or a machine (whose bridge also says its version and whether its engine runs).",
           "expect": {
-            "mac": { "status": 200, "json": { "kind": "mac", "name": "<string>", "chats": "{{chats}}", "agents": false, "engine": "<string>", "app": "<string>", "serverGeneration": "<string>", "serverBuild": "<string>" } },
-            "machine": { "status": 200, "json": { "kind": "machine", "name": "lab.invalid", "chats": "{{chats}}", "agents": false, "bridge": "<string>", "running": "<bool>", "stopped": false, "serverGeneration": "<string>", "serverBuild": "<string>" } }
+            "mac": { "status": 200, "json": { "kind": "mac", "name": "<string>", "chats": "{{chats}}", "agents": false, "engine": "<string>", "app": "<string>", "serverGeneration": "<string>", "serverBuild": "<string>", "thisComputer": { "called": "<string>", "starting": "<string>", "failed": "Couldn’t start" } } },
+            "machine": { "status": 200, "json": { "kind": "machine", "name": "lab.invalid", "chats": "{{chats}}", "agents": false, "bridge": "<string>", "running": "<bool>", "stopped": false, "serverGeneration": "<string>", "serverBuild": "<string>", "thisComputer": { "called": "<string>", "starting": "<string>", "failed": "Couldn’t start" } } }
           }
         }
       ]
@@ -187,7 +187,7 @@
         { "send": "GET kuvo/setup/judge", "expect": { "status": 405 } },
         { "send": "GET kuvo/setup/attached", "why": "Kuvo Code on this computer saying it attached to this box is a POST.", "expect": { "status": 405 } },
         { "send": "GET kuvo/setup/welcomed", "why": "A client saying the first run is done is a POST.", "expect": { "status": 405 } },
-        { "send": "GET kuvo/setup/ready", "why": "The reference needs its engine. In Rust, OpenCode is optional; the signed-in scripted Grok has a runnable model and can make first run ready even while agents finish listing their models.", "expect": { "status": 200, "json": { "ready": false, "runs": false, "needsYou": [], "pending": { "<includes>": ["engine"] } }, "rust": { "status": 200, "json": { "ready": true, "runs": true, "needsYou": [], "pending": { "<excludes>": ["engine"] } } } } },
+        { "send": "GET kuvo/setup/ready", "why": "The reference needs its engine. In Rust, OpenCode is optional; the signed-in scripted Grok has a runnable model and can make first run ready even while agents finish listing their models. Its welcome lists the coding agents, one row each, and goes on with Continue (#5629).", "expect": { "status": 200, "json": { "ready": false, "runs": false, "needsYou": [], "pending": { "<includes>": ["engine"] } }, "rust": { "status": 200, "json": { "ready": true, "runs": true, "needsYou": [], "pending": { "<excludes>": ["engine"] }, "welcome": { "title": "Welcome to Kuvo", "agents": "<array>", "next": { "label": "Continue", "quiet": false } } } } } },
         { "send": "POST kuvo/setup/ready", "body": {}, "why": "Whether a first run has anything to ask is read.", "expect": { "status": 405 } },
         { "send": "POST kuvo/setup/welcomed", "body": {}, "why": "It says whether the first run is done, as welcomed.", "expect": { "status": 400 } }
       ]

@@ -249,7 +249,7 @@ enum Welcome {
     Unknown,
     Asking,
     /// Not had yet: the window shows it, and nothing else.
-    FirstRun { run: Entity<FirstRun>, _finished: Subscription, _switch: Subscription },
+    FirstRun { run: Entity<FirstRun>, _finished: Subscription, _switch: Subscription, _again: Subscription },
     Had,
 }
 
@@ -1070,8 +1070,8 @@ impl Workspace {
     /// it's been had, where that isn't known yet.
     fn box_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(run) = self.first_run().cloned() {
-            let (state, name) = (self.box_state.clone(), self.box_name());
-            run.update(cx, |run, cx| run.set_box(state, name, cx));
+            let (state, name, words) = (self.box_state.clone(), self.box_name(), self.this_computer());
+            run.update(cx, |run, cx| run.set_box(state, name, words, cx));
         }
         if self.box_state == BoxState::Connected {
             self.ask_welcomed(cx);
@@ -1155,10 +1155,10 @@ impl Workspace {
         }
         match said {
             Ok(false) => {
-                let (client, live, state, name) = (self.client.clone(), self.live, self.box_state.clone(), self.box_name());
+                let (client, live, state, name, words) = (self.client.clone(), self.live, self.box_state.clone(), self.box_name(), self.this_computer());
                 let (computers, now, permissions) = (self.computers.clone(), self.now, self.permissions.clone());
                 let run = cx.new(|cx| {
-                    let mut run = FirstRun::new(client, live, state, name, cx);
+                    let mut run = FirstRun::new(client, live, state, name, words, cx);
                     run.set_computers(computers, cx);
                     run.set_permissions(permissions, cx);
                     if let Some(now) = now {
@@ -1175,7 +1175,9 @@ impl Workspace {
                         cx.emit(Switch::To(key));
                     }
                 });
-                self.welcome = Welcome::FirstRun { run, _finished: finished, _switch: switch };
+                // (Its row for this computer's Kuvo that couldn't start offers Try Again: reached again.)
+                let again = cx.subscribe(&run, |this: &mut Workspace, _, _: &crate::first_run::TryAgain, cx| this.reach_again_now(cx));
+                self.welcome = Welcome::FirstRun { run, _finished: finished, _switch: switch, _again: again };
             }
             Ok(true) => {
                 self.welcome = Welcome::Had;
@@ -1357,6 +1359,12 @@ impl Workspace {
             Some(info) if !info.is_mac() || !self.client.here() => info.name.clone().into(),
             _ => "this Mac".into(),
         }
+    }
+
+    /// This computer in its box's words, as last read (`kuvo/info`'s `thisComputer`): kept while
+    /// the box is down, as it can't say them then.
+    fn this_computer(&self) -> Option<kuvo_box::info::ThisComputer> {
+        self.info.as_ref().and_then(|info| info.this_computer.clone())
     }
 
     /// The box's name as the sidebar's foot says it: "This Mac" for this Mac's own.
@@ -1831,6 +1839,10 @@ impl Workspace {
     /// Reaches the box this window shows again (it couldn't be reached): asked once more, as at the
     /// window's start.
     pub fn reach_again(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.reach_again_now(cx);
+    }
+
+    fn reach_again_now(&mut self, cx: &mut Context<Self>) {
         self.box_state = BoxState::Connecting;
         self.reaching_again = true;
         cx.notify();
