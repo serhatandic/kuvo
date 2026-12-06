@@ -654,6 +654,32 @@ fn a_permission_shows_in_the_composers_place_and_is_answered_through_the_box(cx:
     assert!(cx.update(|window, cx| field.focus_handle(cx).is_focused(window)));
 }
 
+/// Return and Escape give the answers the box marks them with, and the card says where it is in
+/// the box's words (#5617): the app picks no default of its own.
+#[gpui::test]
+fn a_cards_keys_give_the_answers_its_box_marks(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut marked = kuvo::stand_in::redis_permission();
+    // (Return: Don't Allow, where the app's own would be Allow Once; Escape: nothing.)
+    marked["keys"] = json!({ "return": "reject" });
+    marked["of"] = json!("First of two");
+    let mut second = kuvo::stand_in::redis_permission();
+    second["id"] = json!("per_push");
+    stand_in.set_asks("ses_limits", vec![marked, second]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (_, card) = open_asking(&workspace, "ses_limits", cx);
+    assert!(card_has_keys(&card, cx));
+    assert!(bounds(cx, "ask-pager").is_some());
+    quiet(cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(bounds(cx, "ask-instead").is_none(), "Escape gives nothing here");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_redis");
+    assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "reject" })));
+}
+
 #[gpui::test]
 fn a_cards_keys_wait_until_its_been_still_a_moment_and_a_held_key_answers_nothing(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

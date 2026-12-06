@@ -1,8 +1,8 @@
 //! Additive reply fields beyond the frozen route export.
 //! Standby, project folders and activity folders are optional compatibility fields;
 //! current Rust setup/list/activity projections do not normally emit them.
-//! The open route's `workingTitle` (#5615) and a queue's `actions`, `shownIn` and `bar` (#5616) are
-//! what a client draws instead of deciding it.
+//! The open route's `workingTitle` (#5615), a queue's `actions`, `shownIn` and `bar` (#5616), and an
+//! ask's `of` and `keys` (#5617) are what a client draws instead of deciding it.
 
 use super::{Answers, Child, Compound, Shape, shape};
 use std::error::Error;
@@ -83,6 +83,15 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         // Every answer that's a conversation's queue says what's offered on it (#5616).
         if is_queue(answer) {
             queue_actions(answer)?;
+        }
+        if matches!(
+            route.route.as_str(),
+            "GET kuvo/sessions/:id/asks"
+                | "GET kuvo/sessions/:id/asks/events"
+                | "GET kuvo/peer-session/:computer/:session/asks"
+                | "GET kuvo/peer-session/:computer/:session/asks/events"
+        ) {
+            ask_marks(answer)?;
         }
         match route.route.as_str() {
             "GET kuvo/groups/:id" | "GET kuvo/groups/:id/events" => {
@@ -188,6 +197,25 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
 /// Whether an answer is a conversation's queue: whether it's paused, what's held, every message.
 fn is_queue(answer: &mut Shape) -> bool {
     ["paused", "held", "items"].iter().all(|field| at(answer, &[field]).is_some())
+}
+
+/// What each of a conversation's asks says (#5617): where it is among them (`of`), the answers a
+/// permission's and the vault's keys give (`keys`), and where a question is among its questions.
+fn ask_marks(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
+    let Some(Shape::Compound(Compound::OneOf(kinds))) = at(answer, &["asks", "*"]) else {
+        return Err("The exported asks shape has changed".into());
+    };
+    for kind in kinds.to_mut() {
+        let (Child::Owned(card) | Child::Named { shape: card, .. }) = kind else { continue };
+        let named = serde_json::to_value(&**card)?;
+        add(card, &[], "of", r#""string""#)?;
+        match named["object"]["kind"]["literal"].as_str() {
+            Some("permission" | "vault") => add(card, &[], "keys", r#"{"object":{"return?":"string","escape?":"string"}}"#)?,
+            Some("question") => add(card, &["questions", "*"], "of", r#""string""#)?,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// A queue's actions (#5616): each waiting message's, where it's drawn, and the queue's own.

@@ -625,6 +625,11 @@ not turned into a conversation-only cut.
 ### A conversation's asks
 
 The box words every card. A client never makes the first answer of the box's own asks the default.
+A card says the answers its keys give (#5617): `keys: {return?, escape?}`, each a choice's `answer`
+(none where a key gives none, as Return on the box's own asks). Where more than one ask waits, each
+says where it is (`of`, "2 of 3"), and so does each of a question's several questions. A box before
+#5617 says none of these: Return answers a permission with its first choice, and Escape picks
+`instead`, else `reject`.
 Permission and form replies go over a live connection to the current owner, never queued in peer
 mail. The box where the work runs enforces Full Access confirmation, starts from other computers,
 Permissions and vault consent. OS access and vault unlock are granted per computer,

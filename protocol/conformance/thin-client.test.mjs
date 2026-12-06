@@ -225,7 +225,7 @@ describe("a client with no rules of its own", () => {
     assert.equal(draw.working(ended), undefined);
   });
 
-  test("sees a permission ask on its card and answers it with a choice the card offers", { timeout: 90000 }, async () => {
+  test("sees a permission ask on its card and answers it with Return, as the box marks its keys", { timeout: 90000 }, async () => {
     const session = await start({ approval: "askFirst" });
     codex.script("Run the tests", [
       item("item/started", { type: "commandExecution", id: "c1", command: "npm test" }),
@@ -247,9 +247,12 @@ describe("a client with no rules of its own", () => {
     await until(() => asking(seen("bell")?.bell) && seen("bellNoAsks")?.bell && !asking(seen("bellNoAsks").bell)
       && seen("bellNoAsks").bellCount === seen("bell").bellCount - 1,
       () => `The bells never differed by the ask: ${JSON.stringify([seen("bell")?.bell, seen("bellNoAsks")?.bell])}`);
-    // The user picks Allow Once (the choice whose answer is `once`); the client sends it as the card has it.
-    const once = card.choices.find(choice => choice.answer === "once");
-    const answered = await client.answer(session, card.id, draw.answerOf(once));
+    // Escape would tell it what to do instead; the user presses Return, and the client sends the
+    // choice the box marks Return with, as the card has it.
+    assert.equal(draw.keyChoice(card, "escape")?.title, "Tell It What to Do Instead…", JSON.stringify(card.keys));
+    const enter = draw.keyChoice(card, "return");
+    assert.equal(enter?.answer, "once", JSON.stringify(card.keys));
+    const answered = await client.answer(session, card.id, draw.answerOf(enter));
     assert.equal(answered.status, 200, answered.text);
     assert.deepEqual((await codex.answeredFor("c1")).result, { decision: "accept" });
     await turnEnded(session);
@@ -491,7 +494,6 @@ describe("a client with no rules of its own", () => {
   for (const [what, item] of [
     ["draws a group of tool steps cut by a page, and steps heard as they go, as the box groups and counts them", "#5636"],
     ["offers what's done with a message on its way before its box lists it, as the box says", "#5637"],
-    ["answers a permission card with Return and Escape as the box marks them", "#5617"],
     ["names an untitled conversation and a project, and draws Chats and Pinned as the box cuts them", "#5618"],
     ["draws Settings › Accounts, Models and Usage from kuvo/settings, every word the box's", "#5620"],
     ["says where the setup's update stands, each computer's status and who can become main, in the box's words", "#5621"],
