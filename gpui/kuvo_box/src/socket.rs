@@ -1,8 +1,7 @@
 //! A WebSocket on a box's own server on this computer (PROTOCOL.md, "Sockets"): its handshake on a
 //! connection to 127.0.0.1, then one thread that owns the socket, writing what's handed to it and
-//! reading what comes, waiting on the socket and a wake pipe together (as the relay connection's
-//! does), so nothing polls on a timer and nothing sent waits on a read. Unix only, where the app
-//! runs; elsewhere it says so.
+//! reading what comes, waiting on the socket and a wake together (`wait`, as the relay
+//! connection's does), so nothing polls on a timer and nothing sent waits on a read.
 
 use std::io;
 use std::net::TcpStream;
@@ -10,11 +9,9 @@ use std::net::TcpStream;
 use crate::transport::Socket;
 
 /// How long the handshake may take: the box answers once its engine's socket is open.
-#[cfg_attr(not(unix), allow(dead_code))]
 const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// What came of asking a box's server for a socket: open, or its status and words.
-#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) enum Opened {
     Open(Socket),
     Declined { status: u16, body: Vec<u8> },
@@ -22,9 +19,7 @@ pub(crate) enum Opened {
 
 /// Opens the socket at `path` (a route, without its leading slash) on the server `stream` is
 /// connected to at `port`, sending `headers`.
-#[cfg(unix)]
 pub(crate) fn open(stream: TcpStream, port: u16, path: &str, headers: &[(String, String)]) -> io::Result<Opened> {
-    use std::os::fd::AsRawFd;
     use tungstenite::client::IntoClientRequest;
     use tungstenite::http::{HeaderName, HeaderValue};
 
@@ -37,7 +32,7 @@ pub(crate) fn open(stream: TcpStream, port: u16, path: &str, headers: &[(String,
     }
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
-    let fd = stream.as_raw_fd();
+    let raw = crate::wait::raw_of(&stream);
     let socket = match tungstenite::client(request, stream) {
         Ok((socket, _)) => socket,
         Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response))) => {
@@ -47,20 +42,13 @@ pub(crate) fn open(stream: TcpStream, port: u16, path: &str, headers: &[(String,
         Err(error) => return Err(io::Error::new(io::ErrorKind::ConnectionAborted, error.to_string())),
     };
     socket.get_ref().set_nonblocking(true)?;
-    Ok(Opened::Open(unix::serve(socket, fd)?))
+    Ok(Opened::Open(pump::serve(socket, raw)?))
 }
 
-#[cfg(not(unix))]
-pub(crate) fn open(_stream: TcpStream, _port: u16, _path: &str, _headers: &[(String, String)]) -> io::Result<Opened> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "terminals aren't built for this system yet"))
-}
-
-#[cfg(unix)]
-mod unix {
+mod pump {
     use std::collections::VecDeque;
     use std::io;
     use std::net::TcpStream;
-    use std::os::fd::RawFd;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
     use std::sync::{Arc, Mutex};
@@ -69,7 +57,6 @@ mod unix {
     use tungstenite::Message;
 
     use crate::error::{Error, Result};
-    use crate::link::relay::Wake;
     use crate::transport::{Socket, SocketMessage, SocketOut};
 
     enum Out {
@@ -80,7 +67,7 @@ mod unix {
     /// What sends on the socket: hands what's sent to its thread and wakes it.
     struct Outgoing {
         sender: Mutex<Sender<Out>>,
-        wake: Arc<Wake>,
+        wake: Arc<crate::wait::Wake>,
         ended: Arc<AtomicBool>,
     }
 
@@ -112,18 +99,20 @@ mod unix {
         matches!(error, tungstenite::Error::Io(error) if error.kind() == io::ErrorKind::WouldBlock)
     }
 
-    /// Runs `socket` (past its handshake, not blocking, its descriptor `fd`) on a thread of its own.
-    pub(super) fn serve(mut socket: WebSocket<TcpStream>, fd: RawFd) -> io::Result<Socket> {
-        let wake = Arc::new(Wake::new()?);
+    /// Runs `socket` (past its handshake, not blocking, the system's `raw` for it) on a thread of
+    /// its own.
+    pub(super) fn serve(mut socket: WebSocket<TcpStream>, raw: crate::wait::Raw) -> io::Result<Socket> {
+        let waiter = crate::wait::Waiter::new(raw)?;
+        let wake = waiter.wake();
         let (to_send, sending): (Sender<Out>, Receiver<Out>) = channel();
         let (received, incoming) = async_channel::unbounded();
         let ended = Arc::new(AtomicBool::new(false));
-        let (woken, over) = (wake.clone(), ended.clone());
+        let over = ended.clone();
         std::thread::Builder::new().name("kuvo-socket".into()).spawn(move || {
             let mut pending: VecDeque<Message> = VecDeque::new();
             let mut unflushed = false;
             let why: Option<String> = 'run: loop {
-                woken.drain();
+                waiter.drain();
                 loop {
                     match sending.try_recv() {
                         Ok(Out::Text(text)) => pending.push_back(Message::text(text)),
@@ -174,13 +163,13 @@ mod unix {
                         break 'run None;
                     }
                 }
-                let mut waits = [
-                    libc::pollfd { fd, events: libc::POLLIN | if unflushed { libc::POLLOUT } else { 0 }, revents: 0 },
-                    libc::pollfd { fd: woken.read, events: libc::POLLIN, revents: 0 },
-                ];
-                // SAFETY: two entries, both descriptors open for as long as this thread runs.
-                unsafe { libc::poll(waits.as_mut_ptr(), 2, -1) };
+                if let Err(error) = waiter.wait(unflushed, None) {
+                    break 'run Some(format!("It couldn’t be waited on ({error})."));
+                }
             };
+            // (Its waiting let go before the socket closes.)
+            drop(waiter);
+            drop(socket);
             over.store(true, Ordering::SeqCst);
             let _ = received.send_blocking(SocketMessage::Ended(why));
         })?;
@@ -188,7 +177,7 @@ mod unix {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use std::net::TcpListener;
 

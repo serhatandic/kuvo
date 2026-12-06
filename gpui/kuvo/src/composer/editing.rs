@@ -272,7 +272,7 @@ impl Composer {
         Some(div()
             .debug_selector(|| "editing-save".into())
             .child(Button::new("editing-save", "Save").accent().pill().size(ButtonSize::Small)
-                .tooltip("Save: it keeps its place and goes as changed (Return)")
+                .tooltip(if cfg!(target_os = "macos") { "Save: it keeps its place and goes as changed (Return)" } else { "Save: it keeps its place and goes as changed (Enter)" })
                 .disabled(empty || self.next_edit.is_some())
                 .loading(editing.saving)
                 .when(!editing.saving, |button| button.on_click(cx.listener(|this, _, _, cx| this.save_edit(cx)))))

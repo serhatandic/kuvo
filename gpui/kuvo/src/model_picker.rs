@@ -1384,7 +1384,7 @@ impl ModelPicker {
                             .into_any_element(),
                     );
                 }
-                let number = (row < NUMBERED).then(|| SharedString::from(format!("⌘{}", row + 1)));
+                let number = (row < NUMBERED).then(|| kuvo_ui::button::keys_said(SharedString::from(format!("⌘{}", row + 1))));
                 let (selector, name, detail, mark, current, star) = match kind {
                     Row::Unset => {
                         let unset = self.catalog.unset.as_ref()?;

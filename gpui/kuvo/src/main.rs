@@ -43,6 +43,17 @@ fn main() {
     if std::env::args().any(|argument| argument == "--selftest") {
         std::process::exit(selftest());
     }
+    // Windows: this app registered as what opens `kuvo-code://` links for your account, or taken
+    // out (`kuvo --register-links`, `kuvo --unregister-links`: the installer's), then it ends.
+    if let Some(verb) = std::env::args().find(|argument| argument == "--register-links" || argument == "--unregister-links") {
+        std::process::exit(link_handler(&verb));
+    }
+    // Windows and Linux: one app for each Kuvo home. Opened again (or by a `kuvo-code://` link)
+    // while it's open, this launch hands its links to the app already open, which comes to the
+    // front, and ends here. (macOS keeps one app itself, and hands it its links.)
+    #[cfg(not(target_os = "macos"))]
+    let handed = if stand_in() { None } else { one_app(&std::env::args().skip(1).collect::<Vec<_>>()) };
+    // (Only the app that stays prunes its downloads: never a launch that hands over and ends.)
     if !stand_in() {
         std::thread::spawn(kuvo::open_shown::prune_download_cache);
     }
@@ -50,9 +61,29 @@ fn main() {
     // Links opened in the app (`kuvo-code://open`, Kuvo Helper's menu bar item opening a computer or
     // a session in this very app): kept until the window takes them, as one can come as it opens.
     application.on_open_urls(kuvo::notifications::opened::take);
-    #[cfg(target_os = "linux")]
+    // (Windows and Linux open it with the link as its argument.)
+    #[cfg(not(target_os = "macos"))]
     kuvo::notifications::opened::take(std::env::args().skip(1).collect());
     application.run(move |cx: &mut App| {
+        #[cfg(not(target_os = "macos"))]
+        if let Some(handed) = handed {
+            // (Quitting, it takes no more: a launch just then becomes the app itself, with its link.)
+            let taken = handed.clone();
+            cx.on_app_quit(move |_| {
+                taken.close();
+                async {}
+            })
+            .detach();
+            cx.spawn(async move |cx| {
+                while let Ok(links) = handed.recv().await {
+                    cx.update(|cx| {
+                        kuvo::notifications::opened::take(links);
+                        to_front(cx);
+                    });
+                }
+            })
+            .detach();
+        }
         bind_keys(cx);
         // Reduce Motion, as macOS has it now and as it changes: the bots and spinners hold still.
         kuvo::reduce_motion::init(cx);
@@ -222,6 +253,76 @@ fn updater_status() -> i32 {
 fn updater_status() -> i32 {
     eprintln!("This build has no updater of its own.");
     1
+}
+
+/// This app among the others for its Kuvo home: the first, hearing what later launches hand it;
+/// none where it couldn't tell (it runs as it is). Another being first, what this launch was
+/// opened with goes to it, and this one ends here.
+#[cfg(not(target_os = "macos"))]
+fn one_app(arguments: &[String]) -> Option<async_channel::Receiver<Vec<String>>> {
+    let folder = your_settings()?.parent()?.to_owned();
+    match kuvo::one_app::claim(&folder, arguments) {
+        kuvo::one_app::Claim::First(handed) => {
+            links_here();
+            Some(handed)
+        }
+        kuvo::one_app::Claim::Handed => std::process::exit(0),
+        kuvo::one_app::Claim::Alone(why) => {
+            eprintln!("Kuvo couldn’t check whether it’s open already ({why}); opening anyway.");
+            None
+        }
+    }
+}
+
+/// Windows: `kuvo-code://` links opened by this app where nothing opens them, or what did is gone
+/// (an app moved or deleted), as a Mac's app has its own: only an installed app (one that carries
+/// a release), and only for the account's own home, never a test's.
+#[cfg(not(target_os = "macos"))]
+fn links_here() {
+    if !cfg!(windows) || !kuvo_box::place::home_is_the_accounts() {
+        return;
+    }
+    let Ok(executable) = std::env::current_exe() else { return };
+    if kuvo_box::install::carried(&executable).is_none() {
+        return;
+    }
+    let gone = kuvo::link_handler::registered().is_none_or(|command| !kuvo::link_handler::opens_a_program(&command));
+    if gone && let Err(error) = kuvo::link_handler::register(&executable) {
+        eprintln!("kuvo-code links couldn’t be registered: {error}");
+    }
+}
+
+/// The app's window in front, as it is when it's opened again.
+#[cfg(not(target_os = "macos"))]
+fn to_front(cx: &mut App) {
+    for window in cx.windows() {
+        if window.downcast::<Home>().is_some() || window.downcast::<Launch>().is_some() {
+            window.update(cx, |_, window, _| window.activate_window()).ok();
+        }
+    }
+    cx.activate(true);
+}
+
+/// Registers this app for `kuvo-code://` links (`--register-links`), or takes its registration out
+/// (`--unregister-links`), saying what it did. 0 where it did; 1 where it couldn't.
+fn link_handler(verb: &str) -> i32 {
+    let Ok(executable) = std::env::current_exe() else {
+        eprintln!("Kuvo couldn’t find where it’s installed.");
+        return 1;
+    };
+    let done = if verb == "--register-links" { kuvo::link_handler::register(&executable).map(|()| "registered") } else { kuvo::link_handler::unregister(&executable).map(|taken| if taken { "unregistered" } else { "not registered by this copy" }) };
+    // (Said where there's somewhere to say it: an installer may start it with no console.)
+    use std::io::Write as _;
+    match done {
+        Ok(said) => {
+            let _ = writeln!(std::io::stdout(), "kuvo-code links: {said}");
+            0
+        }
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "kuvo-code links couldn’t be changed: {error}");
+            1
+        }
+    }
 }
 
 /// Whether it's run against the made-up box (`--stand-in`, with the `stand-in` feature).

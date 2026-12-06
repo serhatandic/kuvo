@@ -112,11 +112,7 @@ fn capitalized(s: &str) -> String {
 }
 async fn computer(ctx: &Context) -> String {
     let title = computer_title(ctx).await;
-    match title.as_str() {
-        "This Mac" => "this Mac".into(),
-        "This Computer" => "this computer".into(),
-        _ => title,
-    }
+    super::pages::in_words(&title)
 }
 fn line(item: &Item) -> String {
     let mut parts = vec![kind_title(item.kind).to_owned()];

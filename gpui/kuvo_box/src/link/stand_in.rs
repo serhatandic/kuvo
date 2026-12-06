@@ -131,9 +131,7 @@ impl Relay {
     }
 
     /// Listens on `127.0.0.1`, for a device that connects by WebSocket: its `ws://` address.
-    #[cfg(unix)]
     pub fn listen(&self) -> io::Result<String> {
-        use std::os::fd::AsRawFd;
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
         let url = format!("ws://127.0.0.1:{}", listener.local_addr()?.port());
         let relay = self.clone();
@@ -143,12 +141,12 @@ impl Relay {
                     continue;
                 }
                 relay.state().dials += 1;
-                let fd = stream.as_raw_fd();
+                let raw = crate::wait::raw_of(&stream);
                 let Ok(socket) = tungstenite::accept(stream) else { continue };
                 if socket.get_ref().set_nonblocking(true).is_err() {
                     continue;
                 }
-                if let Ok((out, incoming)) = super::relay::pump(socket, fd, false) {
+                if let Ok((out, incoming)) = super::relay::pump(socket, raw, false) {
                     relay.serve(out, incoming);
                 }
             }

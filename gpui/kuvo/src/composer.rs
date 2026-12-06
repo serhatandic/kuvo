@@ -3511,7 +3511,7 @@ impl Render for Composer {
             Button::icon_only("send", IconName::ArrowUp, if empty { "Type to send" } else { "Send" })
                 .accent()
                 .pill()
-                .when(steers, |button| button.tooltip("Send: the agent reads it at its next step (Return). ⌘Return queues it for after this run."))
+                .when(steers, |button| button.tooltip(if cfg!(target_os = "macos") { "Send: the agent reads it at its next step (Return). ⌘Return queues it for after this run." } else { "Send: the agent reads it at its next step (Enter). Ctrl+Enter queues it for after this run." }))
                 .disabled(empty || self.sending || self.client.gate().is_held())
                 .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
                 .into_any_element()
@@ -3733,13 +3733,12 @@ impl Composer {
     }
 }
 
-/// A computer as a sentence starts with it: this one in plain words ("This Mac" on a Mac, "This
-/// computer" elsewhere), another by its name.
+/// A computer as a sentence starts with it: this one in plain words ("This Mac", "This PC"),
+/// another by its name.
 fn place_words(described: &str) -> String {
-    match described {
-        "this Mac" if cfg!(target_os = "macos") => "This Mac".to_owned(),
-        "this Mac" | "this computer" => "This computer".to_owned(),
-        name => name.to_owned(),
+    match described.strip_prefix("this ") {
+        Some(kind) => format!("This {kind}"),
+        None => described.to_owned(),
     }
 }
 
@@ -3756,8 +3755,10 @@ mod tests {
     /// A lost receipt names the computer in plain words, never "the Box" (#5196).
     #[test]
     fn a_lost_receipt_names_its_computer() {
-        let here = if cfg!(target_os = "macos") { "This Mac" } else { "This computer" };
         let words = receipt_gone_words(&place_words("this Mac"));
+        assert!(words.starts_with("This Mac no longer has this draft’s receipt."), "{words}");
+        let here = crate::launch::HERE;
+        let words = receipt_gone_words(&place_words(&crate::launch::in_words(here)));
         assert!(words.starts_with(&format!("{here} no longer has this draft’s receipt.")), "{words}");
         let there = receipt_gone_words(&place_words("Studio"));
         assert!(there.starts_with("Studio no longer has") && !there.to_lowercase().contains("box"), "{there}");

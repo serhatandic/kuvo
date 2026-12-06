@@ -35,19 +35,20 @@ pub fn control(child: impl IntoElement) -> AnyElement {
 }
 
 /// The plain bar of a window with nothing else in its title bar (setting up, starting, the first
-/// run): the mover, and on Windows the app's menu and the window's buttons at its ends.
+/// run): the mover, and off a Mac the app's menu at its start (on Windows the window's buttons at
+/// its end; Linux's window manager draws its own).
 pub fn plain_bar(id: &'static str, height: f32) -> Stateful<Div> {
     let bar = mover(div().id(id).h(px(height)).flex_none());
-    if cfg!(windows) { bar.flex().items_center().justify_between().children(menu_button()).children(window_buttons(height)) } else { bar }
+    if cfg!(target_os = "macos") { bar } else { bar.flex().items_center().justify_between().children(menu_button()).children(window_buttons(height)) }
 }
 
 /// The app menu's button, at the title bar's left end (none on macOS, which has its menu bar).
 pub fn menu_button() -> Option<AnyElement> {
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     {
-        Some(windows::MenuButton.into_any_element())
+        Some(menu::MenuButton.into_any_element())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
         None
     }
@@ -69,9 +70,8 @@ pub fn window_buttons(height: f32) -> Option<AnyElement> {
 
 #[cfg(windows)]
 mod windows {
-    use gpui::{AnyElement, App, AppContext as _, Hsla, RenderOnce, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea, div, px, rgb};
-    use kuvo_ui::menu::{Menu, MenuEntry, PopoverMenu};
-    use kuvo_ui::{ActiveTheme as _, Button, ButtonSize, IconName, IconSize};
+    use gpui::{AnyElement, App, Hsla, RenderOnce, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea, div, px, rgb};
+    use kuvo_ui::ActiveTheme as _;
 
     /// Windows 11's caption buttons: 46 wide, their glyphs from its own icon font at 10.
     const BUTTON_WIDTH: f32 = 46.;
@@ -156,6 +156,14 @@ mod windows {
         };
         div().id("window-buttons").flex().flex_none().h(px(height)).child(button(Caption::Minimize)).child(button(size)).child(button(Caption::Close)).into_any_element()
     }
+}
+
+/// The app's menu behind a button, where the system has no menu bar of its own (Windows, Linux).
+#[cfg(not(target_os = "macos"))]
+mod menu {
+    use gpui::{AnyElement, App, AppContext as _, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div, px};
+    use kuvo_ui::menu::{Menu, MenuEntry, PopoverMenu};
+    use kuvo_ui::{Button, ButtonSize, IconName, IconSize};
 
     #[derive(IntoElement)]
     pub(super) struct MenuButton;
@@ -193,7 +201,7 @@ mod windows {
         div().flex_none().pl(px(8.)).child(super::control(menu)).into_any_element()
     }
 
-    /// A binding's keys as Windows writes them: `Ctrl+Shift+N`.
+    /// A binding's keys as Windows and Linux write them: `Ctrl+Shift+N`.
     fn keys_said(binding: &gpui::KeyBinding) -> String {
         binding
             .keystrokes()

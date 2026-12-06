@@ -52,11 +52,7 @@ async fn facts(ctx: &Context) -> Result<Facts, Refusal> {
         .await
         .and_then(|v| v.as_array().cloned());
     let title = computer_title(ctx).await;
-    let where_ = match title.as_str() {
-        "This Mac" => "this Mac".into(),
-        "This Computer" => "this computer".into(),
-        _ => title,
-    };
+    let where_ = super::pages::in_words(&title);
     Ok(Facts {
         config,
         servers,

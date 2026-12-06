@@ -128,6 +128,27 @@ fn control_one_to_five_switch_areas_from_anywhere_in_the_window(cx: &mut TestApp
     assert_eq!(composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned()), "ok");
 }
 
+/// Off a Mac a text field's own Control keys stay its own, whatever a ⌘ shortcut elsewhere on the
+/// same keys becomes: the terminal's ⌘C and ⌘V took Ctrl+C and Ctrl+V from every field, and
+/// Archive Session's ⌘⌫ its Ctrl+Backspace (#5081).
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn off_a_mac_a_text_field_keeps_copy_paste_and_delete_word(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+    click(cx, "session-project-ses_limits");
+    let composer = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).composer().clone());
+    let text = |cx: &mut VisualTestContext| composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned());
+    cx.simulate_input("one two ");
+    cx.simulate_keystrokes("ctrl-a ctrl-c");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("one two "));
+    cx.simulate_keystrokes("ctrl-v ctrl-v");
+    cx.run_until_parked();
+    assert_eq!(text(cx), "one two one two ");
+    cx.simulate_keystrokes("ctrl-backspace");
+    cx.run_until_parked();
+    assert_eq!(text(cx).trim_end(), "one two one");
+}
+
 #[gpui::test]
 fn the_open_areas_button_folds_its_sidebar_away_and_brings_it_back(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));

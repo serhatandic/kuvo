@@ -64,6 +64,19 @@ pub fn home_folder() -> Option<PathBuf> {
     std::env::var_os(name).filter(|home| !home.is_empty()).map(PathBuf::from)
 }
 
+/// Whether your home folder is your account's own (on Windows the profile the system gives the
+/// account, whatever `USERPROFILE` says): a test's scratch home isn't. Elsewhere, always.
+pub fn home_is_the_accounts() -> bool {
+    #[cfg(windows)]
+    {
+        let (Some(home), Ok(account)) = (home_folder(), kuvo_os::platform::Account::current()) else { return false };
+        let same = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned()).to_string_lossy().to_lowercase();
+        same(&home) == same(&account.home)
+    }
+    #[cfg(not(windows))]
+    true
+}
+
 /// Where a box's server answers, as its `run/serve.json` says: `{pid, port, password}`.
 #[derive(Clone, Deserialize)]
 pub struct ServeRecord {
@@ -80,7 +93,7 @@ impl std::fmt::Debug for ServeRecord {
 }
 
 /// The local platform, even when Kuvo isn't answering to supply its name.
-pub const LOCAL_LABEL: &str = if cfg!(target_os = "macos") { "this Mac" } else if cfg!(windows) { "this Windows computer" } else { "this Linux computer" };
+pub const LOCAL_LABEL: &str = if cfg!(target_os = "macos") { "this Mac" } else if cfg!(windows) { "this PC" } else { "this computer" };
 
 fn not_running() -> Error {
     Error::NotRunning(format!("Kuvo on {LOCAL_LABEL} isn't running."))

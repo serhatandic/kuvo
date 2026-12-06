@@ -146,6 +146,8 @@ fn serve_answers_info_with_the_fields_the_desktop_reads() {
     assert_eq!(value["serverBuild"], env!("CARGO_PKG_VERSION"));
     let info: desktop::BoxInfo = serde_json::from_str(body).unwrap();
     assert_eq!(info.kind, "machine");
+    // This computer in the box's words, as the desktop titles it (a machine's here: not "This Mac").
+    assert_eq!(info.this_title(), if cfg!(windows) { "This PC" } else { "This computer" });
     assert_eq!(info.name, hostname::get().unwrap().to_string_lossy());
     assert_eq!(info.bridge.as_deref(), Some(env!("CARGO_PKG_VERSION")));
     assert_eq!(info.engine, None);

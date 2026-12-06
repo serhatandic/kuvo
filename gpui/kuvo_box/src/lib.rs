@@ -70,6 +70,7 @@ pub mod setup;
 pub mod shown_files;
 pub mod side_chats;
 mod socket;
+mod wait;
 #[cfg(feature = "stand-in")]
 pub mod ssh;
 pub mod stale;

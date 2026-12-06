@@ -15,7 +15,8 @@ pub fn read(cx: &App) -> Vec<Shortcut> {
     // (In the order the keymap registers them, as each feature binds its own.)
     keymap.bindings().filter_map(|binding| {
         let name = binding.action().name();
-        if standard(name) { return None; }
+        // (Nor a key left to a terminal's shell, `crate::command_as_control`.)
+        if standard(name) || gpui::is_no_action(binding.action()) { return None; }
         let (area, title) = title(name).unwrap_or(("General", "Shortcut"));
         Some(Shortcut {
             area: area.into(),

@@ -11,11 +11,7 @@ pub async fn read(ctx: &Context) -> Value {
         .await
         .unwrap_or_default();
     let name = info["name"].as_str().unwrap_or("this computer");
-    let where_ = match title.as_str() {
-        "This Mac" => "this Mac",
-        "This Computer" => "this computer",
-        other => other,
-    };
+    let where_ = super::pages::in_words(&title);
     let mac = info["kind"] == "mac";
     // (Its engine starts as an agent needs it: idle is running, stopped isn't. The earlier
     // Kuvo's record of its engine, run/engine.json, isn't kept here.)

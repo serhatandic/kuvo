@@ -251,6 +251,15 @@ pub(super) fn from_here(ctx: &Context) -> bool {
     )
 }
 
+/// This computer's title as a sentence says it ("This PC" is "this PC"); another's name as it is.
+pub(super) fn in_words(title: &str) -> String {
+    match title.strip_prefix("This ") {
+        Some("Computer") => "this computer".into(),
+        Some(kind) => format!("this {kind}"),
+        None => title.to_owned(),
+    }
+}
+
 pub(super) async fn computer_title(ctx: &Context) -> String {
     let here = from_here(ctx);
     let info = ctx
@@ -258,8 +267,9 @@ pub(super) async fn computer_title(ctx: &Context) -> String {
         .await
         .unwrap_or_default();
     if here {
-        if kuvo_os::platform::ON_MAC {
-            "This Mac".into()
+        // (As the system calls it: This Mac, This PC; Linux's has no name of its own.)
+        if kuvo_os::platform::ON_MAC || kuvo_os::platform::ON_WINDOWS {
+            format!("This {}", kuvo_os::platform::KIND_NAME)
         } else {
             "This Computer".into()
         }

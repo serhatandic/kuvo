@@ -13,11 +13,12 @@ const NEWER: &str = "A newer Kuvo changes this";
 const NOT_YET: &str = "Not in the desktop app yet";
 /// Why what makes sure it's you first (`verified`) isn't done here: this app can't ask for it on
 /// this computer (it does on a Mac).
-pub(super) const VERIFIED_ELSEWHERE: &str = "This needs Touch ID or your computer’s password, which this app can’t ask for here yet.";
+pub(super) const VERIFIED_ELSEWHERE: &str = if cfg!(target_os = "macos") { "This needs Touch ID or your computer’s password, which this app can’t ask for here yet." } else { "This needs your computer’s password, which this app can’t ask for here yet." };
 
 /// Why one action that makes sure it's you first can't be pressed here, by its name.
 pub(super) fn verified_elsewhere(title: &str) -> String {
-    format!("{} needs Touch ID or your computer’s password, which this app can’t ask for here yet.", title.trim_end_matches('…'))
+    let asked = if cfg!(target_os = "macos") { "Touch ID or your computer’s password" } else { "your computer’s password" };
+    format!("{} needs {asked}, which this app can’t ask for here yet.", title.trim_end_matches('…'))
 }
 
 /// How a page is drawn from here.
@@ -457,7 +458,7 @@ mod tests {
         let Some(Block::Group(_, _, rows)) = blocks(&page, &drawing).into_iter().next() else { panic!("no group") };
         let Control::Buttons(pushes) = &rows[0].control else { panic!("not buttons") };
         assert!(pushes[0].act.is_none() && pushes[1].act.is_some());
-        assert_eq!(rows[0].why.as_deref(), Some("Let It Use needs Touch ID or your computer’s password, which this app can’t ask for here yet."));
+        assert_eq!(rows[0].why.as_deref(), Some(verified_elsewhere("Let It Use…").as_str()));
         // Where the app asks (on a Mac): offered, and nothing said.
         let drawing = Drawing { confirms: true, ..drawing };
         let Some(Block::Group(_, _, rows)) = blocks(&page, &drawing).into_iter().next() else { panic!("no group") };

@@ -541,6 +541,7 @@ mod tests {
 #[cfg(feature = "stand-in")]
 pub mod stand_in {
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
@@ -573,6 +574,7 @@ exit "$(cat "$f.exit" 2>/dev/null || echo 0)"
             fs::write(release.join("boxes.json"), "{}").unwrap();
             for (file, text) in [(release.join("kuvo-install"), SCRIPT), (path.join("Contents/MacOS/kuvo"), "#!/bin/sh\nexit 0\n"), (path.join("Contents/MacOS/kuvo-keys"), "#!/bin/sh\nexit 2\n")] {
                 fs::write(&file, text).unwrap();
+                #[cfg(unix)]
                 fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
             }
             Bundle { path }

@@ -29,6 +29,8 @@ pub mod fleet;
 pub mod groups;
 pub mod help;
 pub mod home;
+pub mod link_handler;
+pub mod one_app;
 pub mod image_viewer;
 pub mod insights;
 pub mod keeper;
@@ -110,13 +112,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-l", ToggleAppearance, Some("Workspace")),
         KeyBinding::new("cmd-q", Quit, None),
     ]);
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     command_as_control(cx);
 }
 
-/// Windows has no Command key: each ⌘ binding takes Ctrl in its place, and a Control binding of
-/// the Mac's on the same keys (a text field's Emacs moves) gives way to it.
-#[cfg(windows)]
+/// Windows and Linux have no Command key: each ⌘ binding takes Ctrl in its place, and a Control
+/// binding on the same keys in the same place gives way to it. One in another place stays: the
+/// terminal's ⌘C takes nothing from a text field's Ctrl+C, nor the model picker's ⌘1 from Ctrl+1.
+#[cfg(not(target_os = "macos"))]
 fn command_as_control(cx: &mut App) {
     // (Its keys as they're written, with Ctrl for ⌘.)
     let said = |binding: &KeyBinding| -> String {
@@ -141,12 +144,21 @@ fn command_as_control(cx: &mut App) {
             (said(binding), command, binding.action().boxed_clone(), binding.predicate(), binding.action_input())
         })
         .collect();
-    let taken: std::collections::HashSet<String> = bindings.iter().filter(|binding| binding.1).map(|binding| binding.0.clone()).collect();
-    let rebound: Vec<KeyBinding> = bindings
+    let place = |context: &Option<std::rc::Rc<gpui::KeyBindingContextPredicate>>| context.as_ref().map(|context| context.to_string());
+    let taken: std::collections::HashSet<(String, Option<String>)> = bindings.iter().filter(|binding| binding.1).map(|binding| (binding.0.clone(), place(&binding.3))).collect();
+    // In a terminal the Control keys are the shell's (Ctrl+B, Ctrl+N, Ctrl+R…), and on Windows
+    // Ctrl+Alt is AltGr, which types characters (@ on a German keyboard): the app's shortcuts made
+    // from ⌘ leave them to it there, but the terminal's own (Copy, Paste).
+    let terminal = |context: &Option<std::rc::Rc<gpui::KeyBindingContextPredicate>>| context.as_ref().is_some_and(|context| context.to_string() == "Terminal");
+    let terminals: std::collections::HashSet<String> = bindings.iter().filter(|binding| terminal(&binding.3)).map(|binding| binding.0.clone()).collect();
+    let left: std::collections::BTreeSet<String> = bindings.iter().filter(|binding| binding.1 && !terminal(&binding.3) && !terminals.contains(&binding.0)).map(|binding| binding.0.clone()).collect();
+    let mut rebound: Vec<KeyBinding> = bindings
         .into_iter()
-        .filter(|(keys, command, ..)| *command || !taken.contains(keys))
+        .filter(|(keys, command, _, context, _)| *command || !taken.contains(&(keys.clone(), place(context))))
         .filter_map(|(keys, _, action, context, input)| KeyBinding::load(&keys, action, context, false, input, cx).ok())
         .collect();
+    let in_terminal = gpui::KeyBindingContextPredicate::parse("Terminal").ok().map(std::rc::Rc::new);
+    rebound.extend(left.iter().filter_map(|keys| KeyBinding::load(keys, Box::new(gpui::NoAction), in_terminal.clone(), false, None, cx).ok()));
     cx.clear_key_bindings();
     cx.bind_keys(rebound);
 }

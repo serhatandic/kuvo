@@ -453,21 +453,62 @@ impl RenderOnce for Button {
     }
 }
 
-/// Keys as this system writes them: as given (the Mac's ⌘⌥⇧⌃) on a Mac; on Windows `Ctrl+`,
-/// `Alt+` and `Shift+` in their place, where ⌘'s bindings are Ctrl's (`kuvo::bind_keys`).
+/// Keys as this system writes them: as given (the Mac's ⌘⌥⇧⌃) on a Mac; on Windows and Linux
+/// `Ctrl+`, `Alt+` and `Shift+` in their place, where ⌘'s bindings are Ctrl's (`kuvo::bind_keys`),
+/// and the keys by their names (Enter, Backspace).
 pub fn keys_said(keys: SharedString) -> SharedString {
-    if !cfg!(windows) || !keys.contains(['⌘', '⌥', '⇧', '⌃']) {
+    if cfg!(target_os = "macos") {
         return keys;
     }
+    keys_off_the_mac(&keys).into()
+}
+
+/// The Mac's keys, as Windows and Linux write them: `⇧⌘↩` is `Ctrl+Shift+Enter`, `⌘Return`
+/// `Ctrl+Enter`. Words around them stay ("Send (⌘Return)": each run of keys is said on its own).
+pub fn keys_off_the_mac(text: &str) -> String {
+    const HELD: [char; 4] = ['⌘', '⌥', '⇧', '⌃'];
+    let key_name = |key: char| match key {
+        '↩' | '↵' => Some("Enter"),
+        '⌫' => Some("Backspace"),
+        '⌦' => Some("Delete"),
+        '⇥' => Some("Tab"),
+        '⎋' => Some("Esc"),
+        '↖' => Some("Home"),
+        '↘' => Some("End"),
+        '⇞' => Some("PgUp"),
+        '⇟' => Some("PgDn"),
+        _ => None,
+    };
     let mut said = String::new();
-    // (Windows writes them Ctrl, Alt, Shift, whatever order the Mac's are in.)
-    for (glyphs, name) in [(&['⌘', '⌃'][..], "Ctrl+"), (&['⌥'][..], "Alt+"), (&['⇧'][..], "Shift+")] {
-        if keys.contains(glyphs) {
-            said.push_str(name);
+    let mut rest = text;
+    while let Some(start) = rest.find(|ch: char| HELD.contains(&ch) || key_name(ch).is_some()) {
+        said.push_str(&rest[..start]);
+        let run = &rest[start..];
+        let held_end = run.find(|ch: char| !HELD.contains(&ch)).unwrap_or(run.len());
+        let held = &run[..held_end];
+        // (Written Ctrl, Alt, Shift, whatever order the Mac's are in.)
+        for (glyphs, name) in [(&['⌘', '⌃'][..], "Ctrl+"), (&['⌥'][..], "Alt+"), (&['⇧'][..], "Shift+")] {
+            if held.contains(glyphs) {
+                said.push_str(name);
+            }
         }
+        let after = &run[held_end..];
+        let mut chars = after.chars();
+        rest = match chars.next() {
+            Some(key) if key_name(key).is_some() => {
+                said.push_str(key_name(key).unwrap_or_default());
+                chars.as_str()
+            }
+            // (A key spelled out after the held ones: ⌘Return.)
+            _ if after.starts_with("Return") && !held.is_empty() => {
+                said.push_str("Enter");
+                &after["Return".len()..]
+            }
+            _ => after,
+        };
     }
-    said.extend(keys.chars().filter(|key| !matches!(key, '⌘' | '⌥' | '⇧' | '⌃')));
-    said.into()
+    said.push_str(rest);
+    said
 }
 
 /// A small keycap, like the Return hint on a dialog's main button.
@@ -530,3 +571,28 @@ fn blend(base: Hsla, wash: Hsla) -> Hsla {
     base.blend(wash)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::keys_off_the_mac;
+
+    /// Off a Mac, keys are said as Windows and Linux keyboards name them, and the words around
+    /// them stay as they are (#5081: "⌘⇧L switches" once read "Ctrl+Shift+Follow System…").
+    #[test]
+    fn the_macs_keys_are_said_as_windows_and_linux_name_them() {
+        for (mac, said) in [
+            ("⇧⌘↩", "Ctrl+Shift+Enter"),
+            ("⌘Return", "Ctrl+Enter"),
+            ("⌥⌘0", "Ctrl+Alt+0"),
+            ("⌃2", "Ctrl+2"),
+            ("⇧⌘⌫", "Ctrl+Shift+Backspace"),
+            ("Archive ⌘⌫", "Archive Ctrl+Backspace"),
+            ("Follow System turns with the system’s light and dark. ⌘⇧L switches between them.", "Follow System turns with the system’s light and dark. Ctrl+Shift+L switches between them."),
+            ("Send: the agent reads it (Return). ⌘Return queues it.", "Send: the agent reads it (Return). Ctrl+Enter queues it."),
+            ("↖", "Home"),
+            ("Menu", "Menu"),
+        ] {
+            assert_eq!(keys_off_the_mac(mac), said, "{mac}");
+        }
+    }
+}

@@ -144,7 +144,7 @@ pub(super) async fn describe(ctx: &Context) -> Value {
 /// stop; asked from another, it sees this computer leave your setup and stop answering.
 fn done(ctx: &Context, name: &str, shown: &str) -> Value {
     if super::advanced::from_here(ctx) {
-        let here = if kuvo_os::platform::ON_MAC { "this Mac" } else { "this computer" };
+        let here = format!("this {}", kuvo_os::platform::KIND_NAME);
         return json!({
             "keep": {"title": format!("Kuvo was removed from {name}"), "line": format!("Kuvo’s folder stays at {shown}, with your sessions and settings, for a reinstall.")},
             "all": {"title": format!("Kuvo was removed from {name}"), "line": format!("Everything Kuvo kept on {here} is gone.")},

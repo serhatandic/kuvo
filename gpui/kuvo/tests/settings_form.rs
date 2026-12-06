@@ -280,7 +280,7 @@ fn show_reads_nothing_when_it_isnt_you(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_field_that_makes_sure_its_you_first_says_why_and_goes_as_it_opened(cx: &mut TestAppContext) {
     let (the_box, sheet, cx) = open(cx);
-    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.field_why("who")).as_deref(), Some("This needs Touch ID or your computer’s password, which this app can’t ask for here yet."));
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.field_why("who")).as_deref(), Some(if cfg!(target_os = "macos") { "This needs Touch ID or your computer’s password, which this app can’t ask for here yet." } else { "This needs your computer’s password, which this app can’t ask for here yet." }));
     assert_eq!(sheet.read_with(cx, |sheet, _| sheet.field_why("password")), None);
     click(cx, "settings-form-who-field");
     cx.simulate_input("Everyone");

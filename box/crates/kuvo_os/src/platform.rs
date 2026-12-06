@@ -15,6 +15,10 @@ pub const ON_MAC: bool = cfg!(target_os = "macos");
 pub const ON_WINDOWS: bool = cfg!(windows);
 pub const ON_LINUX: bool = cfg!(target_os = "linux");
 
+/// What people call this kind of computer, after "this" ("this Mac", "this PC", "this computer"):
+/// the box words it, so an app on any system says it as the system does.
+pub const KIND_NAME: &str = if ON_MAC { "Mac" } else if ON_WINDOWS { "PC" } else { "computer" };
+
 /// The longest path a Unix socket takes: macOS's address holds 104 bytes, Linux's 108, with a NUL.
 pub const SOCKET_PATH_LIMIT: usize = if ON_MAC { 103 } else { 107 };
 

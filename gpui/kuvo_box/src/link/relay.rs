@@ -6,8 +6,8 @@
 //! it, a picture on a slow connection holding its pong up as long as it takes to send.
 //!
 //! One thread owns the socket: it writes what's handed to it and reads what comes, waiting on the
-//! socket and a wake pipe together, so nothing here polls on a timer and nothing sent waits on a
-//! read. Unix only for now (macOS and Linux, where the app runs); elsewhere it says so.
+//! socket and a wake together (`wait`), so nothing here polls on a timer and nothing sent waits on a
+//! read, on macOS, Linux and Windows alike.
 
 use std::io;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -153,16 +153,11 @@ impl Incoming for ChannelIncoming {
     }
 }
 
-#[cfg(unix)]
-pub use unix::serve as pump;
-#[cfg(unix)]
-pub(crate) use unix::Wake;
+pub use connection::serve as pump;
 
-#[cfg(unix)]
-mod unix {
+mod connection {
     use std::io::{self, Read, Write};
     use std::net::{TcpStream, ToSocketAddrs};
-    use std::os::fd::{AsRawFd, RawFd};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
     use std::sync::{Arc, Mutex};
@@ -174,54 +169,9 @@ mod unix {
 
     use super::{CONNECT_TIMEOUT, ChannelIncoming, Dial, Incoming, Outgoing, PING_EVERY, PONG_WITHIN, PingClock, SEND_BUFFER, STALL_WITHIN, WebSocketDial};
 
-    /// A pipe that wakes the socket's thread: written by whoever hands it something to send.
-    pub(crate) struct Wake {
-        pub(crate) read: RawFd,
-        write: RawFd,
-    }
-
-    impl Wake {
-        pub(crate) fn new() -> io::Result<Wake> {
-            let mut ends = [0 as RawFd; 2];
-            // SAFETY: `ends` is two descriptors' room, which pipe fills.
-            if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            for end in ends {
-                // SAFETY: `end` is a descriptor pipe just made.
-                unsafe {
-                    libc::fcntl(end, libc::F_SETFL, libc::fcntl(end, libc::F_GETFL) | libc::O_NONBLOCK);
-                    libc::fcntl(end, libc::F_SETFD, libc::FD_CLOEXEC);
-                }
-            }
-            Ok(Wake { read: ends[0], write: ends[1] })
-        }
-
-        pub(crate) fn wake(&self) {
-            // SAFETY: one byte from a buffer of one, to a descriptor this owns. Full means woken already.
-            unsafe { libc::write(self.write, [1u8].as_ptr().cast(), 1) };
-        }
-
-        pub(crate) fn drain(&self) {
-            let mut buffer = [0u8; 64];
-            // SAFETY: reads at most the buffer's length from a descriptor this owns.
-            while unsafe { libc::read(self.read, buffer.as_mut_ptr().cast(), buffer.len()) } > 0 {}
-        }
-    }
-
-    impl Drop for Wake {
-        fn drop(&mut self) {
-            // SAFETY: both are this pipe's own, closed once.
-            unsafe {
-                libc::close(self.read);
-                libc::close(self.write);
-            }
-        }
-    }
-
     struct PipeOutgoing {
         sender: Sender<Vec<u8>>,
-        wake: Arc<Wake>,
+        wake: Arc<crate::wait::Wake>,
         /// Set while what was handed over is still going out.
         busy: Arc<AtomicBool>,
     }
@@ -250,21 +200,19 @@ mod unix {
         matches!(error, tungstenite::Error::Io(error) if error.kind() == io::ErrorKind::WouldBlock)
     }
 
-    /// Runs `socket` (already past its handshake, its descriptor `fd` set not to block) on a thread
-    /// of its own: the two halves a client or a stand-in relay talks through. `pings`: whether this
-    /// side checks the other is there (a client does; a relay answers).
-    pub fn serve<S: Read + Write + Send + 'static>(mut socket: WebSocket<S>, fd: RawFd, pings: bool) -> io::Result<(Box<dyn Outgoing>, Box<dyn Incoming>)> {
-        let wake = Arc::new(Wake::new()?);
+    /// Runs `socket` (already past its handshake, set not to block, `raw` the system's socket it's
+    /// on) on a thread of its own: the two halves a client or a stand-in relay talks through.
+    /// `pings`: whether this side checks the other is there (a client does; a relay answers).
+    pub fn serve<S: Read + Write + Send + 'static>(mut socket: WebSocket<S>, raw: crate::wait::Raw, pings: bool) -> io::Result<(Box<dyn Outgoing>, Box<dyn Incoming>)> {
+        let waiter = crate::wait::Waiter::new(raw)?;
+        let wake = waiter.wake();
         if pings {
             // What the system takes ahead of a pong kept to a few seconds' sending on a slow
             // connection (a Mac's grows to 4 MB), still enough for a fast one (`SEND_BUFFER`, #144).
-            let size: libc::c_int = SEND_BUFFER as libc::c_int;
-            // SAFETY: an int option, its size given, on a descriptor the caller owns.
-            unsafe { libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_SNDBUF, (&size as *const libc::c_int).cast(), std::mem::size_of::<libc::c_int>() as libc::socklen_t) };
+            crate::wait::set_send_buffer(raw, SEND_BUFFER);
         }
         let (to_send, sending): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = channel();
         let (received, receiving) = channel();
-        let woken = wake.clone();
         let busy = Arc::new(AtomicBool::new(false));
         let going = busy.clone();
         let why = Arc::new(Mutex::new(None));
@@ -281,7 +229,7 @@ mod unix {
             let mut handed: u64 = 0;
             let mut pinged: Option<(Instant, u64)> = None;
             let ended: String = 'run: loop {
-                woken.drain();
+                waiter.drain();
                 loop {
                     match sending.try_recv() {
                         Ok(message) => pending.push_back(message),
@@ -348,26 +296,26 @@ mod unix {
                     }
                 }
                 let until = clock.next_at();
-                let wait = if !unflushed && !pending.is_empty() {
+                let within = if !unflushed && !pending.is_empty() {
                     // (The next message can go now.)
-                    0
+                    Some(std::time::Duration::ZERO)
                 } else if pings {
-                    until.saturating_duration_since(Instant::now()).as_millis().min(60_000) as libc::c_int + 1
+                    Some(until.saturating_duration_since(Instant::now()).min(std::time::Duration::from_secs(60)) + std::time::Duration::from_millis(1))
                 } else {
-                    -1
+                    None
                 };
-                let mut waits = [
-                    libc::pollfd { fd, events: libc::POLLIN | if unflushed { libc::POLLOUT } else { 0 }, revents: 0 },
-                    libc::pollfd { fd: woken.read, events: libc::POLLIN, revents: 0 },
-                ];
-                // SAFETY: two entries, both descriptors open for as long as this thread runs.
-                unsafe { libc::poll(waits.as_mut_ptr(), 2, wait) };
+                if let Err(error) = waiter.wait(unflushed, within) {
+                    break 'run format!("it couldn’t be waited on ({error})");
+                }
             };
             if let Ok(mut why) = said.lock() {
                 *why = Some(ended);
             }
             let _ = socket.close(None);
             let _ = socket.flush();
+            // (Its waiting let go before the socket closes.)
+            drop(waiter);
+            drop(socket);
         })?;
         Ok((Box::new(PipeOutgoing { sender: to_send, wake, busy }), Box::new(ChannelIncoming(receiving, Some(why)))))
     }
@@ -412,7 +360,7 @@ mod unix {
             let _ = stream.set_nodelay(true);
             stream.set_read_timeout(Some(CONNECT_TIMEOUT))?;
             stream.set_write_timeout(Some(CONNECT_TIMEOUT))?;
-            let fd = stream.as_raw_fd();
+            let raw = crate::wait::raw_of(&stream);
             let connector = if secure { Connector::Rustls(tls()) } else { Connector::Plain };
             let (socket, _) = tungstenite::client_tls_with_config(url, stream, None, Some(connector)).map_err(|error| io::Error::new(io::ErrorKind::ConnectionRefused, error.to_string()))?;
             match socket.get_ref() {
@@ -420,15 +368,8 @@ mod unix {
                 MaybeTlsStream::Rustls(stream) => stream.get_ref().set_nonblocking(true)?,
                 _ => return Err(bad("an unknown kind of connection")),
             }
-            serve(socket, fd, true)
+            serve(socket, raw, true)
         }
-    }
-}
-
-#[cfg(not(unix))]
-impl Dial for WebSocketDial {
-    fn dial(&self, _url: &str) -> io::Result<(Box<dyn Outgoing>, Box<dyn Incoming>)> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "reaching your other computers isn't built for this system yet"))
     }
 }
 
@@ -530,7 +471,7 @@ mod tests {
             let fd = stream.as_raw_fd();
             let (socket, _) = tungstenite::client(format!("ws://{address}/"), stream).unwrap();
             socket.get_ref().set_nonblocking(true).unwrap();
-            unix::serve(socket, fd, true).unwrap()
+            connection::serve(socket, fd, true).unwrap()
         });
         let (accepted, _) = listener.accept().unwrap();
         let mut relay = tungstenite::accept(accepted).unwrap();

@@ -1353,12 +1353,10 @@ impl Workspace {
         &self.box_state
     }
 
-    /// The computer as a question names it: "this Mac", or its name.
+    /// The computer as a question names it: "this Mac" or "this PC" (as its box words it) for
+    /// this computer's own, or its name.
     fn computer_asked(&self) -> SharedString {
-        match &self.info {
-            Some(info) if !info.is_mac() || !self.client.here() => info.name.clone().into(),
-            _ => "this Mac".into(),
-        }
+        crate::launch::in_words(&self.box_name()).into()
     }
 
     /// This computer in its box's words, as last read (`kuvo/info`'s `thisComputer`): kept while
@@ -1367,11 +1365,13 @@ impl Workspace {
         self.info.as_ref().and_then(|info| info.this_computer.clone())
     }
 
-    /// The box's name as the sidebar's foot says it: "This Mac" for this Mac's own.
+    /// The box's name as the sidebar's foot says it: "This Mac", "This PC" (as its box words it)
+    /// for this computer's own, another's name.
     pub fn box_name(&self) -> SharedString {
         match &self.info {
-            Some(info) if !info.is_mac() || !self.client.here() => info.name.clone().into(),
-            _ => "This Mac".into(),
+            Some(info) if !self.client.here() => info.name.clone().into(),
+            Some(info) => info.this_title().into(),
+            None => crate::launch::HERE.into(),
         }
     }
 
@@ -1779,7 +1779,7 @@ impl Workspace {
             && self.info.as_ref().is_some_and(|info| info.compatibility.is_behind())
             && !self.client.drawn_gate().has(feature)
         {
-            let computer = if name == "This Mac" { "this Mac" } else { name.as_str() };
+            let computer = crate::launch::in_words(&name);
             let title = format!("Kuvo on {computer} needs to update to show {page}");
             let fallback_detail = format!("Update Kuvo on {computer} to see {shows} here.");
             let (detail, busy, attention, action) = if let Some(update) = self.listed_update() {

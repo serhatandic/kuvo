@@ -458,7 +458,7 @@ impl QueueView {
             hovered_for_shot: None,
             wants_focus: None,
             sheet_focus: cx.focus_handle(),
-            this_box: "This Mac".into(),
+            this_box: crate::launch::HERE.into(),
             now: None,
             rows: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(600.)),

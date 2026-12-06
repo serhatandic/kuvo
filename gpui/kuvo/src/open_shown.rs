@@ -186,14 +186,18 @@ fn cache_root() -> io::Result<PathBuf> {
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
     };
-    let home =
-        dir("HOME").ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Home directory"))?;
+    // (Windows has no HOME of its own: the profile folder the box's home is in.)
+    let home = if cfg!(windows) { kuvo_box::place::home_folder() } else { dir("HOME") }
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Home directory"))?;
     let demo_root = std::env::var("KUVO_DEMO_MACHINE_ROOT").ok();
     let names =
         kuvo_box::install::names_for(&std::env::current_exe()?, demo_root.as_deref(), &home)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "App cache directory"))?;
     let caches = if cfg!(target_os = "macos") {
         home.join("Library/Caches")
+    } else if cfg!(windows) {
+        // (Windows: kept inside Kuvo's own folder, gone with it.)
+        return Ok(home.join(&names.root).join("desktop").join("shown-files"));
     } else if let Some(cache) = dir("XDG_CACHE_HOME") {
         cache
     } else {
@@ -215,8 +219,23 @@ fn write_received(bytes: &[u8], dest: &Path) -> io::Result<()> {
     copy.write_all(bytes)?;
     #[cfg(target_os = "macos")]
     quarantine(copy.as_file())?;
+    // (Marked before it's in place: it's never there without its mark.)
+    #[cfg(windows)]
+    mark_from_elsewhere(copy.path())?;
     copy.persist(dest).map_err(|error| error.error)?;
     Ok(())
+}
+
+/// Windows: marks `path` as from elsewhere (the Mark of the Web) where it isn't, as macOS's
+/// quarantine marks it, so SmartScreen and Protected View look at it before it's opened.
+#[cfg(windows)]
+fn mark_from_elsewhere(path: &Path) -> io::Result<()> {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    if std::fs::read(&stream).is_ok_and(|mark| !mark.is_empty()) {
+        return Ok(());
+    }
+    std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n")
 }
 
 #[cfg(target_os = "macos")]
@@ -356,6 +375,15 @@ mod tests {
     use super::*;
     use crate::stand_in::{Replies, StandIn};
     use kuvo_box::shown_files::FileKind;
+
+    /// Show in Folder and Open on Windows get the path Explorer takes, never the `\\?\` one a
+    /// resolved path has (#5081: Explorer opened a default folder instead).
+    #[test]
+    fn explorer_gets_a_plain_path() {
+        assert_eq!(plain_windows_path(Path::new(r"\\?\C:\Users\sam\report.pdf")), PathBuf::from(r"C:\Users\sam\report.pdf"));
+        assert_eq!(plain_windows_path(Path::new(r"\\?\UNC\nas\share\a.txt")), PathBuf::from(r"\\nas\share\a.txt"));
+        assert_eq!(plain_windows_path(Path::new(r"C:\plain.txt")), PathBuf::from(r"C:\plain.txt"));
+    }
 
     fn reveal(path: &Path) -> bool {
         let resolved = path.canonicalize().unwrap();
@@ -548,7 +576,9 @@ mod tests {
             Err(OpenShownError::Box(Error::NotFound))
         ));
         assert_eq!(fs::read(&dest).unwrap(), b"local");
-        stand_in.put_file(path, b"remote".to_vec());
+        // (The stand-in keeps its files by their address's path: `/C:/…` for a PC's.)
+        let there = if cfg!(windows) { format!("/{}", path.replace('\\', "/")) } else { path.to_owned() };
+        stand_in.put_file(&there, b"remote".to_vec());
         assert_eq!(client.file_info(&shown.uri).unwrap().kind, FileKind::Pdf);
         save_copy(&client, &shown, &dest).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"remote");
@@ -603,6 +633,59 @@ fn runnable_extension(path: &Path) -> bool {
                 | "wsf"
                 | "jar"
                 | "jnlp"
+                // Windows' own that run something, or install or change it.
+                | "hta"
+                | "cpl"
+                | "msc"
+                | "msp"
+                | "mst"
+                | "reg"
+                | "pif"
+                | "psm1"
+                | "psd1"
+                | "jse"
+                | "ws"
+                | "wsh"
+                | "inf"
+                | "scf"
+                | "chm"
+                | "appx"
+                | "appxbundle"
+                | "msix"
+                | "msixbundle"
+                | "appref-ms"
+                | "application"
+                | "gadget"
+                | "settingcontent-ms"
+                | "library-ms"
+                | "search-ms"
+                | "diagcab"
+                | "xbap"
+                | "sct"
+                | "wsc"
+                | "vhd"
+                | "vhdx"
+                | "img"
+                | "website"
+                | "theme"
+                | "themepack"
+                | "rdp"
+                | "xll"
+                | "appinstaller"
+                | "ps1xml"
+                | "psc1"
+                | "msh"
+                | "msh1"
+                | "msh2"
+                | "mshxml"
+                | "ins"
+                | "isp"
+                | "shb"
+                | "shs"
+                | "job"
+                | "ade"
+                | "adp"
+                | "mde"
                 // Terminal, Automator, Shortcuts and CoreTypes declarations include runnable
                 // types that don't inherit from UTTypeExecutable or UTTypeScript.
                 | "term"
@@ -722,17 +805,69 @@ fn open_or_reveal(
             .arg(target)
             .status()?
     };
+    // Windows: revealed by Explorer, the file selected in its folder; opened as Explorer opens
+    // it, in its type's default app (never one that runs: those are revealed instead).
+    #[cfg(windows)]
+    {
+        let _ = metadata;
+        // (A resolved path is `\\?\C:\…`, which neither Explorer nor the shell takes.)
+        let path = plain_windows_path(path);
+        return if reveal { reveal_in_explorer(&path) } else { open_with_default_app(&path) };
+    }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     return if status.success() {
         Ok(())
     } else {
         Err(io::Error::other(format!("File opener exited with {status}")).into())
     };
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         let _ = (path, reveal, metadata);
         Err(io::Error::from(io::ErrorKind::Unsupported).into())
     }
+}
+
+/// Explorer, its window on the folder with `path` selected. (Explorer's exit code says nothing:
+/// it's 1 when it opened, too.)
+#[cfg(windows)]
+fn reveal_in_explorer(path: &Path) -> Result<(), OpenShownError> {
+    use std::os::windows::process::CommandExt as _;
+    let path = path.to_str().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+    // (A path can't hold a quote on Windows, so quoted as one argument it's read whole.)
+    std::process::Command::new(windows_tool("explorer.exe")).raw_arg(format!("/select,\"{path}\"")).spawn()?;
+    Ok(())
+}
+
+/// Opens `path` in the app its type is opened with, as a double click in Explorer would.
+#[cfg(windows)]
+fn open_with_default_app(path: &Path) -> Result<(), OpenShownError> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |text: &std::ffi::OsStr| text.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let (verb, file) = (wide("open".as_ref()), wide(path.as_os_str()));
+    // SAFETY: both strings end in a NUL and outlive the call; no parameters or folder are given.
+    let done = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+    // (Above 32 is done; at or below, its error.)
+    if done as isize > 32 { Ok(()) } else { Err(io::Error::other(format!("Windows couldn’t open it (error {})", done as isize)).into()) }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+/// `path` as Explorer and the shell take it: without the `\\?\` a resolved path starts with
+/// (`\\?\UNC\server\share` is `\\server\share`).
+fn plain_windows_path(path: &Path) -> PathBuf {
+    let said = path.to_string_lossy();
+    match said.strip_prefix(r"\\?\UNC\") {
+        Some(share) => PathBuf::from(format!(r"\\{share}")),
+        None => PathBuf::from(said.strip_prefix(r"\\?\").unwrap_or(&said)),
+    }
+}
+
+/// A program of Windows' own, by its full path (never one a folder on PATH could stand in for).
+#[cfg(windows)]
+fn windows_tool(name: &str) -> PathBuf {
+    let windows = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    windows.join(name)
 }
 
 #[cfg(target_os = "macos")]

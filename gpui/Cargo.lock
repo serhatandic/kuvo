@@ -3189,12 +3189,14 @@ dependencies = [
  "kuvo_wire",
  "libc",
  "percent-encoding",
+ "polling",
  "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "tungstenite",
  "webpki-roots 1.0.12",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

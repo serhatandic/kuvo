@@ -525,6 +525,12 @@ impl FirstRun {
         }
     }
 
+    /// The same in a sentence: a Mac's says its title ("on This Mac"), as it always has; elsewhere
+    /// "this PC" and "this computer" are said as words.
+    fn in_a_sentence(name: &str) -> String {
+        if cfg!(target_os = "macos") { name.to_owned() } else { crate::launch::in_words(name) }
+    }
+
     /// Whether the step's way on can be taken now.
     pub fn can_go_on(&self, cx: &App) -> bool {
         if self.client.gate().is_held() {
@@ -1281,7 +1287,7 @@ impl FirstRun {
         let rows: Vec<AnyElement> = keys.iter().map(|entry| self.account_row(entry, cx)).collect();
         let mut body = self.down(cx);
         body.push(list(rows, cx));
-        vec![heading("API keys", Some(&format!("A key stays on {}.", self.box_name)), cx), self.body(body), self.foot(true, "Done", cx)]
+        vec![heading("API keys", Some(&format!("A key stays on {}.", Self::in_a_sentence(&self.box_name))), cx), self.body(body), self.foot(true, "Done", cx)]
     }
 
     // MARK: Where to work
@@ -1388,7 +1394,7 @@ impl FirstRun {
                     .into_any_element(),
             );
         } else {
-            body.push(label(format!("Folders on {}", self.computer_name()), cx));
+            body.push(label(format!("Folders on {}", Self::in_a_sentence(&self.computer_name())), cx));
             match &self.folders {
                 Reading::NotYet => body.push(waiting("first-run-folders-reading", "Looking for your projects…", cx)),
                 Reading::Failed(why) => body.push(self.failed("first-run-folders-failed", &why.clone(), cx)),
@@ -1498,7 +1504,7 @@ impl FirstRun {
                 body.push(list(rows, cx));
             }
         }
-        vec![heading("Choose a folder", Some(&format!("On {}.", self.computer_name())), cx), self.body(body), self.foot(true, "Use This Folder", cx)]
+        vec![heading("Choose a folder", Some(&format!("On {}.", Self::in_a_sentence(&self.computer_name()))), cx), self.body(body), self.foot(true, "Use This Folder", cx)]
     }
 
     /// The box is older than this app needs: said in the window's own words, with nothing to go

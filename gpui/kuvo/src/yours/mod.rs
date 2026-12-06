@@ -160,8 +160,10 @@ impl SendWith {
 
     pub fn title(self) -> &'static str {
         match self {
-            SendWith::Return => "Return",
-            SendWith::CommandReturn => "⌘Return",
+            SendWith::Return if cfg!(target_os = "macos") => "Return",
+            SendWith::Return => "Enter",
+            SendWith::CommandReturn if cfg!(target_os = "macos") => "⌘Return",
+            SendWith::CommandReturn => "Ctrl+Enter",
         }
     }
 }
@@ -739,14 +741,21 @@ pub mod desk {
         true
     }
 
-    /// Where System Settings shows this app's notifications.
-    pub fn notification_settings() -> String {
+    /// Where the system's settings show this app's notifications; none where it has no page of
+    /// its own to open (Linux desktops each keep theirs).
+    pub fn notification_settings() -> Option<String> {
+        if cfg!(windows) {
+            return Some("ms-settings:notifications".to_owned());
+        }
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
         let base = "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
         #[cfg(target_os = "macos")]
         if let Some(id) = super::mac::bundle_id() {
-            return format!("{base}?id={id}");
+            return Some(format!("{base}?id={id}"));
         }
-        base.to_owned()
+        Some(base.to_owned())
     }
 }
 

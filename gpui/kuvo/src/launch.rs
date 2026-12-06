@@ -42,14 +42,23 @@ const MOVE_ASKED_EVERY: Duration = Duration::from_secs(2);
 /// How long that's kept up before the window says it's taking long, with Try Again.
 pub const WAITS_WITHIN: Duration = Duration::from_secs(30 * 60);
 
-/// This computer, as the window names it before any box has said its name.
-pub const HERE: &str = if cfg!(target_os = "macos") { "This Mac" } else { "This computer" };
+/// This computer, as the window names it before any box has said what it's called (the box's
+/// `thisComputer` words it once one answers: This Mac, This PC, This computer).
+pub const HERE: &str = if cfg!(target_os = "macos") { "This Mac" } else if cfg!(windows) { "This PC" } else { "This computer" };
 
-const HERE_IN_WORDS: &str = if cfg!(target_os = "macos") { "this Mac" } else { "this computer" };
+const HERE_IN_WORDS: &str = if cfg!(target_os = "macos") { "this Mac" } else if cfg!(windows) { "this PC" } else { "this computer" };
 
-const SETTING_UP: &str = if cfg!(target_os = "macos") { "Setting up Kuvo on this Mac…" } else { "Setting up Kuvo on this computer…" };
+const SETTING_UP: &str = if cfg!(target_os = "macos") { "Setting up Kuvo on this Mac…" } else if cfg!(windows) { "Setting up Kuvo on this PC…" } else { "Setting up Kuvo on this computer…" };
 
-const NOT_ANSWERING: &str = if cfg!(target_os = "macos") { "Kuvo on this Mac isn’t answering." } else { "Kuvo on this computer isn’t answering." };
+const NOT_ANSWERING: &str = if cfg!(target_os = "macos") { "Kuvo on this Mac isn’t answering." } else if cfg!(windows) { "Kuvo on this PC isn’t answering." } else { "Kuvo on this computer isn’t answering." };
+
+/// A computer's title as a sentence says it: "This PC" is "this PC" there; a name stays as it is.
+pub fn in_words(title: &str) -> String {
+    match title.strip_prefix("This ") {
+        Some(kind) => format!("this {kind}"),
+        None => title.to_owned(),
+    }
+}
 
 /// Your boxes, and the one the window opens with; or why there's none to show.
 pub type Attached = Result<(Boxes, BoxClient), String>;
@@ -814,7 +823,7 @@ impl Launch {
                 if let Some(helper) = &helper {
                     rows.push(div().debug_selector(|| "launch-helper".into()).child(row(IconName::Shield, "macOS may ask again", format!("For {helper}, which runs your agents now"), false, cx)).into_any_element());
                 }
-                let ready = if cfg!(target_os = "macos") { "This Mac is ready" } else { "This computer is ready" };
+                let ready = if cfg!(target_os = "macos") { "This Mac is ready" } else if cfg!(windows) { "This PC is ready" } else { "This computer is ready" };
                 (heading(ready, None, cx), vec![list(rows, cx)], next_words)
             }
             Said::Left(words) => (

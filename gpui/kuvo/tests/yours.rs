@@ -1495,8 +1495,8 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
         let shortcuts = kuvo::settings::shortcuts::read(cx);
         let keymap = cx.key_bindings();
         let keymap = keymap.borrow();
-        assert_eq!(shortcuts.len(), keymap.bindings().filter(|binding| !kuvo::settings::shortcuts::standard(binding.action().name())).count());
-        for binding in keymap.bindings() {
+        assert_eq!(shortcuts.len(), keymap.bindings().filter(|binding| !kuvo::settings::shortcuts::standard(binding.action().name()) && !gpui::is_no_action(binding.action())).count());
+        for binding in keymap.bindings().filter(|binding| !gpui::is_no_action(binding.action())) {
             let name = binding.action().name();
             let (area, title) = kuvo::settings::shortcuts::title(name).unwrap_or_else(|| panic!("Add plain words for bound action {name}"));
             if kuvo::settings::shortcuts::standard(name) { continue; }

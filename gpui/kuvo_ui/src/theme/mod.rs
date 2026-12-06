@@ -259,11 +259,15 @@ pub const MEDIUM: FontWeight = FontWeight::MEDIUM;
 
 /// The font families. `.SystemUIFont` is SF Pro on macOS and the system's UI font elsewhere.
 pub const UI_FONT: &str = ".SystemUIFont";
-/// Monospaced text: SF Mono on macOS, the system's monospace elsewhere.
+/// Monospaced text: SF Mono on macOS, Consolas on Windows, DejaVu Sans Mono on Linux (the
+/// one most Linux systems carry). A family is found by its own name only: "monospace", an
+/// alias, named none, and a code block and the terminal fell back to a proportional font.
 #[cfg(target_os = "macos")]
 pub const MONO_FONT: &str = ".AppleSystemUIFontMonospaced";
-#[cfg(not(target_os = "macos"))]
-pub const MONO_FONT: &str = "monospace";
+#[cfg(windows)]
+pub const MONO_FONT: &str = "Consolas";
+#[cfg(not(any(target_os = "macos", windows)))]
+pub const MONO_FONT: &str = "DejaVu Sans Mono";
 
 /// The letter spacing the brief asks for. GPUI has no tracking control yet, so this is
 /// recorded here and not applied; see `gpui/README.md`, "Drawing contracts".

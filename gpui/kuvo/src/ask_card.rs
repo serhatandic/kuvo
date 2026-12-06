@@ -734,7 +734,7 @@ impl Render for AskCard {
             Some(Ask::Other { title, message, dismiss, .. }) => vec![
                 self.header(IconName::Question, title.into(), dismiss, cx),
                 div().text_ui(TypeSize::Small).text_color(c.text_muted).child(message).into_any_element(),
-                div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("This app can’t answer this kind yet: answer it in Kuvo Code on your Mac or iPhone.").into_any_element(),
+                div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(if cfg!(target_os = "macos") { "This app can’t answer this kind yet: answer it in Kuvo Code on your Mac or iPhone." } else { "This app can’t answer this kind yet." }).into_any_element(),
             ],
             Some(Ask::Unknown) | None => Vec::new(),
         };

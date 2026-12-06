@@ -53,13 +53,18 @@ if [ "$source_dir" != "$app" ]; then
 fi
 ln -sfn -- "$app/kuvo" "$launcher"
 install -m 644 "$app/kuvo.png" "$icon"
-# Exec is quoted according to the Desktop Entry specification (including literal percent signs).
-exec_path=$(printf '%s' "$app/kuvo" | sed 's/\\/\\\\\\\\/g; s/["`$]/\\\\&/g; s/%/%%/g')
+# Exec is quoted according to the Desktop Entry specification (including literal percent signs),
+# where the path needs it: xdg-open, where no desktop opens links itself, reads quotes as part of
+# the program's name.
+case "$app/kuvo" in
+    *[!A-Za-z0-9_./+-]*) exec_path="\"$(printf '%s' "$app/kuvo" | sed 's/\\/\\\\\\\\/g; s/["`$]/\\\\&/g; s/%/%%/g')\"" ;;
+    *) exec_path="$app/kuvo" ;;
+esac
 cat > "$desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Kuvo
-Exec="$exec_path" %u
+Exec=$exec_path %u
 Icon=run.kuvo.code
 Terminal=false
 Categories=Development;
