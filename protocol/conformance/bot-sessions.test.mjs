@@ -373,6 +373,44 @@ describe("a bot and the sessions it starts", () => {
     for (const session of sessions) assert.equal(wakes(session).filter(text => text.startsWith("[Session finished]")).length, 1, `${session} was told more than once`);
   });
 
+  // #5632: while the bot is busy, its sessions' news waits in its queue as one entry, naming the
+  // session and what it did last: the next news goes in its place, with both reports, and takes it
+  // back. The user's message goes ahead of it, and the bot reads the user first.
+  test("a busy bot's queue holds one entry of news, and the user's message goes ahead of it", async () => {
+    claude.script("Busy with something else", [say("Busy."), { until: "bot-free-5632" }, say("Free."), result(["$UUID"])]);
+    await claude.prompt(bot.session, "Busy with something else");
+    await until(() => said().some(text => text.startsWith("Busy with something else")), "The bot's turn never started.", 20000, 100);
+    const session = await start("Merge its news", [say("First report: the parser is done."), result(["$UUID"])]);
+    let seen = [];
+    const queue = async () => (seen = (await ask("GET", `kuvo/sessions/${bot.session}/queue?items=1`)).json?.items ?? []);
+    const news = async () => (await queue()).filter(item => item.from === "Its sessions");
+    const first = await until(async () => (await news())[0], () => `Its first news never waited in the bot's queue:\n${JSON.stringify(seen, null, 1)}\n${said().slice(-4).join("\n---\n")}`, 30000, 100);
+    assert.equal(first.words, "“Merge its news” finished");
+    // The bot writes to it again: a second request, answered while the first news still waits.
+    claude.script("Now the tests", [say("Second report: the tests pass."), result(["$UUID"])]);
+    assert.equal((await tool("send_message", { to: session, text: "Now the tests" })).isError, false);
+    await claude.idles(session, 2);
+    const merged = await until(async () => { const waiting = await news(); return waiting.length === 1 && waiting[0].id !== first.id && waiting[0]; },
+      () => `Its second news never took the first's place:\n${JSON.stringify(seen, null, 1)}`, 30000, 100);
+    assert.equal(merged.words, "“Merge its news” finished");
+    // The user writes to the bot meanwhile: ahead of the news.
+    const sent = await ask("POST", `kuvo/sessions/${bot.session}/send`, { id: "msg_userAheadOfNews", words: "From the user, while you work", delivery: "queue" });
+    assert.equal(sent.status, 200, sent.text);
+    const order = await until(async () => { const items = await queue(); return items.length === 2 && items.map(item => item.from === "Its sessions" ? "news" : item.words); },
+      () => `The user's message never waited:\n${JSON.stringify(seen, null, 1)}`, 20000, 100);
+    assert.deepEqual(order, ["From the user, while you work", "news"]);
+    claude.go("bot-free-5632");
+    await until(() => wakes(session).length >= 2, () => `Its news never reached the bot.\n${said().slice(-4).join("\n---\n")}`, 30000, 100);
+    const read = said();
+    const user = read.findIndex(text => text.startsWith("From the user, while you work"));
+    const told = read.filter(text => text.includes(`(address ${session})`));
+    assert.ok(user >= 0 && user < read.indexOf(told[0]), `The bot read its news before the user:\n${read.slice(-4).join("\n---\n")}`);
+    assert.equal(told.length, 1, `told in more than one message:\n${told.join("\n---\n")}`);
+    assert.match(told[0], /First report: the parser is done\.[\s\S]*\[Session finished\][\s\S]*Second report: the tests pass\.$/);
+    await heardSoFar();
+    assert.equal(said().filter(text => text.includes(`(address ${session})`)).length, 1, "told again");
+  });
+
   test("a failed session the bot writes to once is told failed once more, not again and again", async () => {
     const failing = { type: "result", subtype: "error_during_execution", is_error: true, session_id: "$SESSION", user_message_uuids: ["$UUID"], result: "The tool broke.", errors: ["The tool broke."] };
     claude.script("Try once more", [say("Trying."), failing]);

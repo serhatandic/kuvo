@@ -4,7 +4,7 @@
 //! sessions you stopped (`stopped.json`). Each under its lock, shared with the TS box.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
@@ -35,11 +35,38 @@ pub struct AskLine {
     pub ask: String,
 }
 
+/// A message of its sessions' news sent to a conversation, which may still wait there unread: its
+/// id, its lines and the asks behind them. The next news, while it waits, goes in its place with
+/// its lines, and it's taken back (#5632). `replaces`: those it went in place of itself that may
+/// still wait, to be taken back without saying their lines again.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Unread {
+    pub id: String,
+    pub lines: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "askLines")]
+    pub ask_lines: BTreeMap<String, AskLine>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaces: Vec<String>,
+}
+
+// How many messages sent to one conversation are kept, which may still wait there unread.
+const UNREAD_KEPT: usize = 40;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tried {
     pub id: String,
     pub lines: usize,
     pub asks: bool,
+    /// The news it goes in place of, taken back once it's sent, and how many of its first lines
+    /// are that news's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaces: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub folded: usize,
+}
+
+fn is_none(lines: &usize) -> bool {
+    *lines == 0
 }
 
 /// What a starter was told of one session: its last reply, the asks told, when its finish was told,
@@ -222,6 +249,46 @@ pub fn heard_of(told: &Value) -> Option<u64> {
     told["heard"].as_u64().filter(|_| told["heardSince"] == told["since"])
 }
 
+/// The news sent to a conversation before that it hasn't read, to go with its next: the lines and
+/// the asks behind them, the messages to take back, and those it has read, to forget.
+#[derive(Debug, Default)]
+pub struct Folded {
+    pub lines: Vec<String>,
+    pub ask_lines: BTreeMap<String, AskLine>,
+    pub replaces: Vec<String>,
+    pub read: Vec<String>,
+}
+
+impl Folded {
+    /// From what was sent (`unread`) and what still waits there (whether it's queued: one on its
+    /// way to the agent is left to it), without the asks answered since (`open`).
+    pub fn of(unread: Vec<Unread>, waits: &HashMap<String, bool>, open: impl Fn(&AskLine) -> bool) -> Self {
+        let mut folded = Self::default();
+        for sent in unread {
+            let still = waits.get(&sent.id) == Some(&true);
+            let ids = [sent.replaces, vec![sent.id.clone()]].concat();
+            if !ids.iter().any(|id| waits.contains_key(id)) {
+                folded.read.push(sent.id);
+                continue;
+            }
+            for id in ids {
+                if waits.get(&id) == Some(&true) && !folded.replaces.contains(&id) {
+                    folded.replaces.push(id);
+                }
+            }
+            for line in sent.lines.into_iter().filter(|_| still) {
+                match sent.ask_lines.get(&line) {
+                    Some(ask) if !open(ask) => continue,
+                    Some(ask) => drop(folded.ask_lines.insert(line.clone(), ask.clone())),
+                    None => {}
+                }
+                folded.lines.push(line);
+            }
+        }
+        folded
+    }
+}
+
 /// The watcher's files.
 #[derive(Clone)]
 pub struct Kept {
@@ -281,6 +348,47 @@ impl Kept {
         let dropped = self.take_waiting(starter);
         if let Some(waiting) = dropped.and_then(|row| serde_json::from_value::<Waiting>(row).ok()) {
             self.discard_ask_news(waiting.ask_lines.into_values());
+        }
+    }
+
+    /// The news sent to each conversation that may wait there unread (`unread.json`).
+    fn unread(&self) -> BTreeMap<String, Vec<Unread>> {
+        let kept = read(&self.folder.join("unread.json"));
+        kept.and_then(|kept| serde_json::from_value(kept).ok())
+            .unwrap_or_default()
+    }
+
+    /// The news sent to `starter` that may wait there unread.
+    pub fn unread_by(&self, starter: &str) -> Vec<Unread> {
+        self.unread().remove(starter).unwrap_or_default()
+    }
+
+    fn change_unread(&self, starter: &str, change: impl FnOnce(&mut Vec<Unread>)) {
+        self.locked(".unread.lock", || {
+            let mut all = self.unread();
+            let mut its = all.remove(starter).unwrap_or_default();
+            change(&mut its);
+            if !its.is_empty() {
+                all.insert(starter.to_owned(), its);
+            }
+            self.write("unread.json", &all);
+        });
+    }
+
+    /// `sent` went to `starter`, and may wait there unread, in place of those it replaces.
+    pub fn note_unread(&self, starter: &str, sent: Unread) {
+        self.change_unread(starter, |its| {
+            its.retain(|each| each.id != sent.id && !sent.replaces.contains(&each.id));
+            its.push(sent);
+            let over = its.len().saturating_sub(UNREAD_KEPT);
+            its.drain(..over);
+        });
+    }
+
+    /// What `starter` has read by now, no longer kept.
+    pub fn forget_unread(&self, starter: &str, read: &[String]) {
+        if !read.is_empty() {
+            self.change_unread(starter, |its| its.retain(|each| !read.contains(&each.id)));
         }
     }
 
@@ -778,6 +886,63 @@ mod tests {
         kept.write("told.json", &told);
         kept.change_told(|_| {}, Some(ENGINE), 6_000);
         assert_eq!(heard(), None);
+    }
+
+    // #5632: the news sent to each conversation is kept until it's read or replaced, and only the
+    // latest few of it; another conversation's stays.
+    #[test]
+    fn news_sent_is_kept_until_its_read_or_replaced() {
+        let run = tempfile::tempdir().unwrap();
+        let kept = Kept::new(run.path());
+        let sent = |id: &str, replaces: &[&str]| Unread {
+            id: id.into(),
+            lines: vec![format!("[Session finished] {id}")],
+            ask_lines: BTreeMap::new(),
+            replaces: replaces.iter().map(|id| (*id).to_owned()).collect(),
+        };
+        let ids = |starter: &str| -> Vec<String> {
+            kept.unread_by(starter).into_iter().map(|each| each.id).collect()
+        };
+        kept.note_unread("ses_bot", sent("msg_1", &[]));
+        kept.note_unread("ses_other", sent("msg_2", &[]));
+        kept.note_unread("ses_bot", sent("msg_3", &[]));
+        kept.note_unread("ses_bot", sent("msg_4", &["msg_1"]));
+        assert_eq!(ids("ses_bot"), ["msg_3", "msg_4"]);
+        kept.forget_unread("ses_bot", &["msg_3".into(), "msg_4".into()]);
+        assert!(ids("ses_bot").is_empty());
+        for n in 0..UNREAD_KEPT + 3 {
+            kept.note_unread("ses_bot", sent(&format!("msg_{n}"), &[]));
+        }
+        assert_eq!((ids("ses_bot").len(), ids("ses_bot")[0].as_str()), (UNREAD_KEPT, "msg_3"));
+        assert_eq!(ids("ses_other"), ["msg_2"]);
+    }
+
+    // #5632: what goes out is every line still unread, then the new ones. An ask answered since is
+    // left out; a message read already, or on its way to the agent, isn't said again, though one it replaced and that still
+    // waits is taken back; the same words twice are two reports.
+    #[test]
+    fn unread_news_goes_before_the_new() {
+        let ask = AskLine { session: "ses_a".into(), ask: "frm_1".into() };
+        let open = AskLine { session: "ses_a".into(), ask: "frm_2".into() };
+        let sent = |id: &str, lines: &[&str], replaces: &[&str]| Unread {
+            id: id.into(),
+            lines: lines.iter().map(|line| (*line).to_owned()).collect(),
+            ask_lines: BTreeMap::from([("asks one".to_owned(), ask.clone()), ("asks two".to_owned(), open.clone())]),
+            replaces: replaces.iter().map(|id| (*id).to_owned()).collect(),
+        };
+        let unread = vec![
+            sent("msg_read", &["read already"], &["msg_stuck"]),
+            sent("msg_gone", &["gone"], &[]),
+            sent("msg_starting", &["being started"], &[]),
+            sent("msg_waits", &["done", "asks one", "asks two"], &["msg_stuck"]),
+        ];
+        let waits = [("msg_waits", true), ("msg_stuck", true), ("msg_starting", false)];
+        let waits = waits.map(|(id, queued)| (id.to_owned(), queued)).into_iter().collect();
+        let folded = Folded::of(unread, &waits, |ask| ask.ask == "frm_2");
+        assert_eq!(folded.lines, ["done", "asks two"]);
+        assert_eq!(folded.ask_lines.keys().collect::<Vec<_>>(), ["asks two"]);
+        assert_eq!(folded.replaces, ["msg_stuck", "msg_waits"]);
+        assert_eq!(folded.read, ["msg_gone"]);
     }
 
     #[test]

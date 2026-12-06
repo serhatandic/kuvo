@@ -178,3 +178,45 @@ async fn limit_reset_an_explicit_user_pause_is_not_reopened_by_a_letter() {
     assert!(agents.0.lock().unwrap().is_empty());
     assert!(engine.queues.get(SESSION).await.unwrap().is_paused());
 }
+
+// A bot's queue stopped while news of its sessions waits, some in its agent's line and some on the
+// box: what you send it then goes ahead of all of it; the news keeps its own order (#5632). One you
+// put somewhere yourself stays there.
+#[tokio::test]
+async fn a_message_sent_while_paused_goes_ahead_of_session_news() {
+    let home = tempfile::tempdir().unwrap();
+    let store = super::QueueStore::open(home.path());
+    let note = json!({ "kuvo": { "note": { "from": "Its sessions", "line": "“Build” finished", "sessions": ["ses_a"] } } });
+    let inbox: Vec<super::Inbox> = serde_json::from_value(json!([
+        { "id": "msg_newsInLine", "type": "user", "delivery": "queue", "payload": { "text": "news", "metadata": note } },
+    ]))
+    .unwrap();
+    // (Held, as a Stop holds what was to be steered.)
+    store.put("ses_bot", |queue| queue.keep_held(vec!["msg_newsInLine".into()], &inbox)).await.unwrap();
+    let prompt = |id: &str, metadata: Option<Value>| super::Prompt {
+        id: id.into(), text: id.into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata,
+    };
+    // (A bot named as the news is shown from is no news.)
+    for (id, metadata) in [("msg_newsOnBox", Some(note)), ("msg_fromUser", None)] {
+        assert!(store.keep("ses_bot", &prompt(id, metadata), None, Some("Its sessions".into()), None).await.unwrap());
+    }
+    let queue = store.get("ses_bot").await.unwrap();
+    assert_eq!(queue.order(&inbox), ["msg_fromUser", "msg_newsInLine", "msg_newsOnBox"]);
+    let shown = queue.shown(home.path());
+    assert!(shown["waiting"].as_array().unwrap().iter().all(|row| row.get("news").is_none()), "{shown}");
+    // One taken out from just before the news goes back there, after your other message.
+    store.put("ses_bot", |queue| {
+        let mut item = queue.waiting.iter().find(|row| row.id == "msg_fromUser").unwrap().clone();
+        item.id = "msg_second".into();
+        queue.restore_before(item, Some("msg_newsOnBox"), &inbox);
+    }).await.unwrap();
+    let queue = store.get("ses_bot").await.unwrap();
+    assert_eq!(queue.order(&inbox), ["msg_fromUser", "msg_second", "msg_newsInLine", "msg_newsOnBox"]);
+    store.put("ses_bot", |queue| queue.waiting.retain(|row| row.id != "msg_second")).await.unwrap();
+    // News you put first stays first; what comes after that still goes ahead of the rest of it.
+    let placed = ["msg_newsInLine", "msg_fromUser", "msg_newsOnBox"].map(str::to_owned).to_vec();
+    store.put("ses_bot", |queue| queue.order = placed).await.unwrap();
+    assert!(store.keep("ses_bot", &prompt("msg_another", None), None, None, None).await.unwrap());
+    let queue = store.get("ses_bot").await.unwrap();
+    assert_eq!(queue.order(&inbox), ["msg_newsInLine", "msg_fromUser", "msg_another", "msg_newsOnBox"]);
+}

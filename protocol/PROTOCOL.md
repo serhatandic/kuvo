@@ -916,6 +916,12 @@ and another ask names its own news. Other computers receive the same Activity fa
   delivered (the tool says why), and the session is told so in its own instructions
   (`kuvo.started`). A question from its question tool reaches the starter at once, every part, and
   `answer_ask` answers every part (`answer`: words for one part, else JSON by part number).
+- **One entry of news.** A news message names its sessions (`metadata.kuvo.note.sessions`), and
+  its `line` each one and what it did last ("“Build” finished · “Plan” asks something"). News
+  still waiting unread in the starter's queue goes into the next: that one is sent with its lines,
+  then it's taken back, so the queue holds one entry of news. News already on its way to the agent
+  is left to it. Queued news waits behind every other message queued: the user's go ahead of it,
+  unless you placed it yourself. An ask is steered, so it's read at the next step.
 - **Homes.** The box remembers where each departed conversation lives now, by the newest word: its
   own moves, peers' `moved`, a letter's `lives`. A conversation the box still has always beats a
   home.

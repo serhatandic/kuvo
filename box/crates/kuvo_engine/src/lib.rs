@@ -124,7 +124,7 @@ pub use start_session::{
 pub use transcript::{TranscriptError, TranscriptScope, folded};
 pub use waiting::{PeerWaiting, QueueItems, queue_count_from_files, queue_item_waits};
 pub use bot_port::BotEngine;
-pub use wake_port::{BoxMessage, Delivered as WakeDelivered, Unreachable, WAKE_MARKER, WakeEngine};
+pub use wake_port::{BoxMessage, Delivered as WakeDelivered, SESSION_NEWS_FROM, Unreachable, WAKE_MARKER, WakeEngine};
 pub use worktree_notes::{WorktreeConversation, WorktreeGit};
 
 impl Engine {
