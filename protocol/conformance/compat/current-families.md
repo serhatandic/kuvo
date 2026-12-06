@@ -16,14 +16,14 @@ the writer is the desktop, a provider, Chromium or the retired Mac app.
 | Peer directory and reach | `writeAgents` | `machine/run/agents.json` | Directory regenerated |
 | Add, reinstall and seed | `takeSeed` with a loopback OpenCode stand-in | `machine/run/seeded.json` | Preserved seed receipt |
 | Work Queue ledger | `movePast` | `machine/run/work-queue/numbers.json` | Preserved number floor |
-| Work Queue categories/status migration | `changeQueues` | `machine/run/work-queue/model.json` | Preserved status model |
+| Work Queue categories/status migration | `changeQueues` | `machine/run/work-queue/model.json` | Status model 3: items in files of their own |
 | Computer enrollment history | `rememberEnrollment`, `projectMembership`, signed checkpoint | `machine/run/link.json` | Enrollment history preserved |
 | Computer removal delivery | `membershipOf`, `projectMembership`, signed checkpoint | `machine/run/link.json` | Removal receipt preserved |
 | Retained work after unlink | `releasedWorkBaseline`, `writeLink` | `machine/run/link.json` | Retained-work stamps preserved |
 | Encrypted backup archives | `seal` | `machine/fixture-deposit/*/point.kuvo` | Preserved ciphertext |
 | Relay backup upload reservations | `relayBackupAct` | `account/.kuvo-backups/relay/*/*/.upload.*` | Preserved journal and partial |
 | Offline edit proposals and recovery | `keepRecord` | `machine/run/owned-data/edit-deletions/*.json` | Preserved deletion fence |
-| Work Queue items and history | `changeQueues` | `machine/run/work-queue/queues/usr_you.json` | Preserved item and detail answer |
+| Work Queue items and history | `changeQueues` | `machine/run/work-queue/queues/usr_you.json` | Item kept in a file of its own, and detail answer |
 | Work Queue labels, delivery and receipts | `keepLabel` | `machine/run/work-queue/labels.json` | Preserved label |
 | Managed attachment files | `keptFiles` | `machine/attachments/ses_golden/*/golden.txt` | Preserved attachment bytes |
 | Engine database | OpenCode 2.2.6 SQL fixture loaded through SQLite | `machine/data/opencode/opencode.db` | Preserved database |
