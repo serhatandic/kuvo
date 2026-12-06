@@ -289,7 +289,7 @@ impl Prompts {
         }
         self.manual_document = Some(doc.clone());
         self.offered_document = Some(doc.clone());
-        let choices = resident.browser_saved_choices(&doc.origin).ok()?;
+        let choices = resident.browser_saved_choices(&doc.origin).await.ok()?;
         if choices.is_empty() {
             return None;
         }
@@ -375,6 +375,7 @@ impl Prompts {
         }
         let (username, password): (Option<String>, Secret) = resident
             .browser_user_login(request, &doc.origin, id, changed)
+            .await
             .map_err(|error| io::Error::other(error.to_string()))?;
         let script = format!(
             "(() => {{ {guard}

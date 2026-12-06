@@ -65,7 +65,7 @@ const EMPTY: &str = "There’s nothing in this computer’s vault to give it yet
 const LOCKED: &str = "This computer’s vault is locked: unlock it to give it an item.";
 
 impl Resident {
-    pub fn session_asks(
+    pub async fn session_asks(
         &self,
         sessions: &[String],
         viewer: &DispatchRequest,
@@ -84,17 +84,18 @@ impl Resident {
         if asks.is_empty() {
             return Ok(Vec::new());
         }
-        self.block(|local| {
+        let (viewer, agents) = (viewer.clone(), self.broker.gate.agents);
+        self.block(move |local| {
             // Answer routes first render the live offered choices. The decision
             // consumes their request proof after checking the card.
             let client = local
                 .clients
-                .check_client(&mut local.vault, viewer, viewer.method != Method::POST)
+                .check_client(&mut local.vault, &viewer, viewer.method != Method::POST)
                 .is_some();
             let locked = local.vault.locked();
             let items =
                 if client && !locked && asks.iter().any(|ask| matches!(ask.kind, AskKind::Item)) {
-                    local.vault.items()?.into_iter().filter(|item| self.broker.gate.agents || super::tools::supported(item)).collect()
+                    local.vault.items()?.into_iter().filter(|item| agents || super::tools::supported(item)).collect()
                 } else {
                     Vec::new()
                 };
@@ -113,16 +114,32 @@ impl Resident {
                 })
                 .collect())
         })
+        .await
         .map_err(Into::into)
     }
 
-    pub fn decide_session_ask(&self, reply: VaultAskReply<'_>) -> Result<(), Refusal> {
-        self.block(|local| {
+    pub async fn decide_session_ask(&self, reply: VaultAskReply<'_>) -> Result<(), Refusal> {
+        let (session, id, decision, item) = (
+            reply.session.to_owned(),
+            reply.id.to_owned(),
+            reply.decision,
+            reply.item.map(str::to_owned),
+        );
+        let (request, cancel) = (reply.request.clone(), reply.cancel.clone());
+        self.on_lane(move |resident| resident.with(|local| {
+            let reply = VaultAskReply {
+                session: &session,
+                id: &id,
+                decision,
+                item: item.as_deref(),
+                request: &request,
+                cancel: &cancel,
+            };
             if reply.cancel.is_cancelled() {
                 return Err(stopped());
             }
             let by = local.client(reply.request)?;
-            let ask = self
+            let ask = resident
                 .broker
                 .asks
                 .list()
@@ -148,12 +165,12 @@ impl Resident {
             }
             if let Some(item) = reply.item {
                 let item = local.vault.item(item)?.ok_or_else(missing)?;
-                if !self.broker.gate.agents && !super::tools::supported(&item) { return Err(Error::refused(400, "Only a website sign-in or SSH key can be given to an agent.")); }
+                if !resident.broker.gate.agents && !super::tools::supported(&item) { return Err(Error::refused(400, "Only a website sign-in or SSH key can be given to an agent.")); }
             }
             if reply.cancel.is_cancelled() {
                 return Err(stopped());
             }
-            if !self.broker.asks.answer_for(
+            if !resident.broker.asks.answer_for(
                 reply.session,
                 reply.id,
                 Answer {
@@ -165,20 +182,23 @@ impl Resident {
                 return Err(gone());
             }
             Ok(())
-        })
+        }))
+        .await
         .map_err(Into::into)
     }
 
     /// Why `item`, which an ask's card no longer offers, can't be given: the vault locked
     /// meanwhile, or the item's gone. None where it could be (the card's answers then say why not).
-    pub fn item_refusal(&self, item: &str) -> Option<Refusal> {
-        self.block(|local| {
+    pub async fn item_refusal(&self, item: &str) -> Option<Refusal> {
+        let item = item.to_owned();
+        self.block(move |local| {
             if local.vault.locked() {
                 return Err(Error::refused(StatusCode::LOCKED.as_u16(), LOCKED));
             }
             // (One it can't read is as good as gone.)
-            local.vault.item(item).ok().flatten().ok_or_else(missing).map(drop)
+            local.vault.item(&item).ok().flatten().ok_or_else(missing).map(drop)
         })
+        .await
         .err()
         .map(Into::into)
     }
@@ -392,6 +412,7 @@ mod tests {
         let sessions = ["ses_root".to_owned()];
         let denied = resident
             .session_asks(&sessions, &request)
+            .await
             .ok()
             .expect("pending cards");
         assert!(denied[0].card.choices.is_empty());
@@ -401,6 +422,7 @@ mod tests {
         });
         let list = resident
             .session_asks(&sessions, &request)
+            .await
             .ok()
             .expect("pending cards");
         assert_eq!(list[0].caller.session.as_deref(), Some("ses_child"));
@@ -421,11 +443,13 @@ mod tests {
         assert!(
             resident
                 .decide_session_ask(reply(VaultDecision::Always))
+                .await
                 .is_err()
         );
         assert!(
             resident
                 .decide_session_ask(reply(VaultDecision::Once))
+                .await
                 .is_ok()
         );
         assert!(answer.await.unwrap().unwrap().decision == Decision::Once);

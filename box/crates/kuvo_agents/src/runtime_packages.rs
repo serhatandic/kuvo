@@ -16,13 +16,18 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     fs,
-    io::{self, Read},
+    io::{self, Read, Seek},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
+    time::{Duration, Instant},
 };
+
+/// How long an install may take. A download that stalls would otherwise hold the agent's install
+/// turn (and its thread) for good; a slow one still has plenty of time.
+const INSTALL_LIMIT: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Package {
@@ -48,6 +53,7 @@ pub struct RuntimePackages {
     /// One install at a time per agent.
     agents: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     running: Arc<AtomicUsize>,
+    limit: Duration,
 }
 
 impl RuntimePackages {
@@ -58,7 +64,14 @@ impl RuntimePackages {
             installer,
             agents: Arc::default(),
             running: Arc::default(),
+            limit: INSTALL_LIMIT,
         }
+    }
+
+    /// The same, with a shorter (or longer) limit on one install.
+    pub fn with_install_limit(mut self, limit: Duration) -> Self {
+        self.limit = limit;
+        self
     }
 
     pub fn folder(&self, agent: &str) -> PathBuf {
@@ -99,11 +112,12 @@ impl RuntimePackages {
         let packages_owned = packages.to_vec();
         let this = self.clone();
         let name = agent.to_owned();
-        let installed =
-            tokio::task::spawn_blocking(move || this.install(&name, &packages_owned, optional))
-                .await
-                .map_err(io::Error::other)
-                .and_then(|result| result);
+        // A thread of its own, not the capped blocking pool: an install can take minutes.
+        let installed = kuvo_os::threads::own_thread("kuvo-install", move || {
+            this.install(&name, &packages_owned, optional)
+        })
+        .await
+        .and_then(|result| result);
         // The download cache goes once nothing else installs from it: it holds
         // what the install left out and would grow with every update.
         if self.running.fetch_sub(1, Ordering::SeqCst) == 1 {
@@ -153,21 +167,33 @@ impl RuntimePackages {
             spawn.args.extend(["--omit", "optional"].map(OsString::from));
         }
         spawn.cwd = Some(staging.path().to_owned());
-        spawn.stderr = Stdio::Pipe;
+        // What it says goes to a file of its own (gone when closed), read once it ends: no
+        // second thread, and nothing it leaves running can keep the read open.
+        let mut said = tempfile::tempfile_in(&self.root)?;
+        spawn.stderr = Stdio::File(said.try_clone()?);
         let mut child = spawn.spawn()?;
-        let mut stderr = String::new();
-        if let Some(mut pipe) = child.stderr.take() {
-            let mut bytes = Vec::new();
-            let _ = pipe.read_to_end(&mut bytes);
-            stderr = String::from_utf8_lossy(&bytes).into_owned();
+        let names = packages
+            .iter()
+            .map(|package| package.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let deadline = Instant::now() + self.limit;
+        while !child.has_exited()? {
+            if Instant::now() >= deadline {
+                let _ = child.stop(Duration::from_secs(2), |_| {});
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("Downloading what the agent needs ({names}) took too long. Try again."),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
         let status = child.wait()?;
+        let mut bytes = Vec::new();
+        said.seek(io::SeekFrom::Start(0))?;
+        let _ = said.read_to_end(&mut bytes);
+        let stderr = String::from_utf8_lossy(&bytes).into_owned();
         if !status.success() {
-            let names = packages
-                .iter()
-                .map(|package| package.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
             let said = stderr.trim();
             let tail = crate::output_tail::last_chars(said, 400);
             return Err(io::Error::other(format!(

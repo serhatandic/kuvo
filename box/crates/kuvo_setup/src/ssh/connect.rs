@@ -686,7 +686,9 @@ async fn run_with_stop(
     seconds: u64,
 ) -> Result<Ran, String> {
     let ssh = ssh.clone();
-    tokio::task::spawn_blocking(move || {
+    // A thread of its own, not the capped blocking pool: a command can run for minutes, and the
+    // seed's progress waits on the setup actor (`Handle::block_on`), which needs the pool.
+    kuvo_os::threads::own_thread("kuvo-ssh", move || {
         ssh.run_input(&command, input, Duration::from_secs(seconds), &stop)
     })
     .await

@@ -1,6 +1,6 @@
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 use http::StatusCode;
@@ -26,6 +26,10 @@ pub(super) const CLIENTS_ONLY: &str = "Only Kuvo Code on your Mac or iPhone can 
 pub(crate) struct VerifiedVaultClient(String);
 
 pub struct Resident {
+    /// Itself, for work sent to its own thread.
+    pub(super) me: Weak<Resident>,
+    /// The vault's own thread (see `block`).
+    pub(super) lane: kuvo_os::threads::Lane,
     local: Mutex<Local>,
     changes: tokio::sync::watch::Sender<u64>,
     pub(super) broker: super::broker::Broker,
@@ -124,7 +128,9 @@ impl Resident {
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join("bots"));
         let broker = super::broker::Broker::new(home, &bots, account, os_account, machine);
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
+            lane: kuvo_os::threads::Lane::new("kuvo-vault"),
             changes: tokio::sync::watch::channel(0).0,
             local: Mutex::new(Local {
                 vault,
@@ -149,7 +155,8 @@ impl Resident {
     /// Save a browser sign-in or another item after authenticating the actual
     /// client request. The same authority and durable copy path as Settings.
     pub async fn add_from_client(self: &Arc<Self>, request: &DispatchRequest, given: Map<String, Value>) -> Result<Value> {
-        let by = tokio::task::block_in_place(|| self.with(|local| local.client(request)))?;
+        let request = request.clone();
+        let by = self.block(move |local| local.client(&request)).await?;
         self.add_item(by, given).await
     }
 
@@ -157,7 +164,7 @@ impl Resident {
         if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed()) {
             return fleet.edit(self, by, super::copies::Edit::Add(given)).await;
         }
-        let value = tokio::task::block_in_place(|| self.with(|local| {
+        let value = self.block(move |local| {
             if !local.vault.made() {
                 local.activity.check(&[])?;
                 local.vault.make()?;
@@ -165,7 +172,7 @@ impl Resident {
             local.require_unlocked()?;
             let item = local.vault.add_logged(given, millis(), Some(by))?;
             Ok(json!({"item":item.public()}))
-        }))?;
+        }).await?;
         self.vault_changed();
         Ok(value)
     }
@@ -180,7 +187,8 @@ impl Resident {
             && catalogue.items.iter().any(|item| item.id == id) {
             return fleet.grant(self, id, who, how, now, activity, replace_scope).await;
         }
-        let grants = tokio::task::block_in_place(|| self.with(|local| local.vault.set_grant_with_scope(id, who, how, now, activity, replace_scope)))?;
+        let id = id.to_owned();
+        let grants = self.block(move |local| local.vault.set_grant_with_scope(&id, who, how, now, activity, replace_scope)).await?;
         self.vault_changed();
         Ok(grants)
     }
@@ -197,18 +205,20 @@ impl Resident {
             return Err(Error::refused(400, "Choose a bot or project permission before limiting who can use this item."));
         }
         let now = millis();
-        let entry = tokio::task::block_in_place(|| self.with(|local| {
+        let (request_, verified_, id_, who_) = (request.clone(), verified.cloned(), id.to_owned(), who.clone());
+        let (granted, said) = (how.is_some(), given.get("how").and_then(Value::as_str).map(str::to_owned));
+        let entry = self.on_lane(move |resident| resident.with(|local| {
+            let (request, verified, id, who) = (&request_, verified_.as_ref(), id_.as_str(), &who_);
             let by = local.client_as(request, verified)?;
-            let item = if let Some(catalogue) = self.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten() {
+            let item = if let Some(catalogue) = resident.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten() {
                 catalogue.items.into_iter().find(|item| item.id == id).or(local.vault.item(id)?)
             } else { local.vault.item(id)? }.ok_or_else(missing)?;
-            let bot = if let Who::Bot { bot } = &who { Some(bot.clone()) } else { None };
-            Entry::client(if how.is_some() { Action::Granted } else { Action::Ungranted }, Some(&item), bot,
-                given.get("how").and_then(Value::as_str).map(str::to_owned), by, now)
-        }))?;
+            let bot = if let Who::Bot { bot } = who { Some(bot.clone()) } else { None };
+            Entry::client(if granted { Action::Granted } else { Action::Ungranted }, Some(&item), bot, said, by, now)
+        })).await?;
         let grants = self.keep_grant_with_scope(id, who, how, now, vec![entry], replace_scope).await?;
         let grants = if self.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten().is_some() { grants }
-            else { tokio::task::block_in_place(|| self.with(|local| local.grants()))? };
+            else { self.block(|local| local.grants()).await? };
         let mut value = json!({"grants":grants});
         self.label_grants(&mut value);
         Ok(value)
@@ -229,36 +239,39 @@ impl Resident {
         let target = if let Some(item) = item { PauseTarget::Item(item.into()) }
             else if let Some(bot) = bot { PauseTarget::Bot(bot.into()) }
             else { PauseTarget::All };
-        let entry = tokio::task::block_in_place(|| self.with(|local| {
+        let (request_, verified_, item_, bot_) = (request.clone(), verified.cloned(), item.map(str::to_owned), bot.map(str::to_owned));
+        let entry = self.on_lane(move |resident| resident.with(|local| {
+            let (request, verified, item) = (&request_, verified_.as_ref(), item_.as_deref());
             let by = local.client_as(request, verified)?;
             let metadata = if let Some(id) = item {
-                let listed = self.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten()
+                let listed = resident.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten()
                     .and_then(|catalogue| catalogue.items.into_iter().find(|item| item.id == id));
                 Some(listed.or(local.vault.item(id)?).ok_or_else(missing)?)
             } else { None };
             Entry::client(if paused { Action::Paused } else { Action::Resumed }, metadata.as_ref(),
-                bot.map(str::to_owned), None, by, millis())
-        }))?;
+                bot_, None, by, millis())
+        })).await?;
         if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed()) {
             fleet.pause(self, target, paused, vec![entry]).await?;
         } else {
-            tokio::task::block_in_place(|| self.with(|local| {
+            self.block(move |local| {
                 if !local.vault.made() {
                     local.activity.check(&[])?;
                     local.vault.make()?;
                 }
                 local.vault.set_local_pause(target, paused, "Paused by you.", entry)
-            }))?;
+            }).await?;
             self.vault_changed();
         }
-        tokio::task::block_in_place(|| self.with(|local| Ok(json!(local.state()?))))
+        self.block(|local| Ok(json!(local.state()?))).await
     }
 
     async fn client_activity(self: &Arc<Self>, request: &DispatchRequest, verified: Option<&VerifiedVaultClient>) -> Result<Value> {
-        let by = tokio::task::block_in_place(|| self.with(|local| local.client_as(request, verified)))?;
+        let (request_, verified_) = (request.clone(), verified.cloned());
+        let by = self.block(move |local| local.client_as(&request_, verified_.as_ref())).await?;
         let filter = Filter::from_path(&request.path);
         if let Some(fleet) = self.fleet.get() { return fleet.activity(self, filter, by).await; }
-        let mut rows = tokio::task::block_in_place(|| self.with(|local| { local.vault.recover_if_pending()?; local.activity.list(filter, &by, millis()) }))?;
+        let mut rows = self.block(move |local| { local.vault.recover_if_pending()?; local.activity.list(filter, &by, millis()) }).await?;
         let name = self.broker.machine.clone().or_else(|| {
             let link: kuvo_store::link::Link = kuvo_store::link::read(&self.broker.home.join(kuvo_store::link::PATH))
                 .inspect_err(|error| eprintln!("{error}")).ok()??;
@@ -278,11 +291,12 @@ impl Resident {
         millis()
     }
 
+    pub(super) fn stopped() -> Error {
+        Error::refused(503, "The vault's resident stopped.")
+    }
+
     pub(super) fn with<T>(&self, work: impl FnOnce(&mut Local) -> Result<T>) -> Result<T> {
-        let mut local = self
-            .local
-            .lock()
-            .map_err(|_| Error::refused(503, "The vault's resident stopped."))?;
+        let mut local = self.local.lock().map_err(|_| Self::stopped())?;
         local.vault.prime()?;
         local.vault.recover_if_pending()?;
         if let Some(fleet) = self.fleet.get() { fleet.prepare_access(&mut local.vault)?; }
@@ -297,8 +311,9 @@ impl Resident {
         self.with(|local| Ok(local.vault.proves_unlock("client", covered, proof))).unwrap_or(false)
     }
 
-    pub(crate) fn settings_client(&self, request: &DispatchRequest) -> Result<VerifiedVaultClient> {
-        self.with(|local| local.client(request).map(VerifiedVaultClient))
+    pub(crate) async fn settings_client(&self, request: &DispatchRequest) -> Result<VerifiedVaultClient> {
+        let request = request.clone();
+        self.block(move |local| local.client(&request).map(VerifiedVaultClient)).await
     }
 
     pub fn register(self: &Arc<Self>, routes: &mut Registry) {
@@ -349,17 +364,25 @@ impl Resident {
         routes.register::<post_kuvo_vault_ssh_key_check::Spec, _, _>(Access::Any, move |call| {
             let resident = resident.clone();
             async move {
-                tokio::task::spawn_blocking(move || {
-                    // No vault provisioning, recovery, replication or change notice for
-                    // validation. Only the caller's proof and the supplied text matter.
-                    let verified = call.extension::<VerifiedVaultClient>().is_some();
-                    let secret = super::Secret::new(call.body.private_key);
-                    if !verified {
-                        let mut local = resident.local.lock()
+                // No vault provisioning, recovery, replication or change notice for
+                // validation. Only the caller's proof and the supplied text matter.
+                if call.extension::<VerifiedVaultClient>().is_none() {
+                    // The proof check takes the vault's lock: on the vault's own thread (see
+                    // `block`). The key's own check below needs no lock.
+                    let (worker, request) = (resident.clone(), call.request.clone());
+                    resident.lane.run(move || {
+                        let mut local = worker.local.lock()
                             .map_err(|_| Error::refused(503, "The vault's resident stopped."))?;
-                        local.clients.client_without_unlock(&call.request, true)
-                            .ok_or_else(|| Error::refused(403, CLIENTS_ONLY))?;
-                    }
+                        local.clients.client_without_unlock(&request, true)
+                            .map(drop)
+                            .ok_or_else(|| Error::refused(403, CLIENTS_ONLY))
+                    })
+                    .await
+                    .map_err(|_| refusal(Error::refused(503, "The vault's resident stopped.")))?
+                    .map_err(refusal)?;
+                }
+                let secret = super::Secret::new(call.body.private_key);
+                tokio::task::spawn_blocking(move || {
                     typed::<post_kuvo_vault_ssh_key_check::Spec, 200>(
                         super::ssh_keys::SshDescription::check(secret)?
                     )
@@ -481,7 +504,8 @@ impl Resident {
                     return typed::<R, 200>(resident.client_grant(&call.request, call.extension::<VerifiedVaultClient>()).await?);
                 }
                 if add {
-                    let by = tokio::task::block_in_place(|| resident.with(|local| local.client_as(&call.request, call.extension::<VerifiedVaultClient>())))?;
+                    let (request, verified) = (call.request.clone(), call.extension::<VerifiedVaultClient>().cloned());
+                    let by = resident.block(move |local| local.client_as(&request, verified.as_ref())).await?;
                     return typed::<R, 200>(resident.add_item(by, body(&call.request)).await?);
                 }
                 if edit && let Some(fleet) = resident.fleet.get().filter(|fleet| fleet.managed()) {
@@ -491,11 +515,14 @@ impl Resident {
                         _ => None,
                     };
                     if let Some(change) = change {
-                        let by = tokio::task::block_in_place(|| resident.with(|local| local.client_as(&call.request, call.extension::<VerifiedVaultClient>())))?;
+                        let (request, verified) = (call.request.clone(), call.extension::<VerifiedVaultClient>().cloned());
+                        let by = resident.block(move |local| local.client_as(&request, verified.as_ref())).await?;
                         return typed::<R, 200>(fleet.edit(&resident, by, change).await?);
                     }
                 }
-                tokio::task::spawn_blocking(move || {
+                // On the vault's own thread, in order with its other work (see `block`).
+                let worker = resident.clone();
+                worker.lane.run(move || {
                     let mut value = resident.with(|local| {
                         handle(
                             local,

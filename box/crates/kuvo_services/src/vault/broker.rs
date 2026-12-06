@@ -182,7 +182,9 @@ impl Resident {
         ask_without: bool,
         cancel: &CancellationToken,
     ) -> Result<std::result::Result<Allowed, UseDenied>> {
-        let authorization = self.block(|local| {
+        let (item_, caller_, place_) = (item.clone(), caller.clone(), place.clone());
+        let authorization = self.on_lane(move |resident| resident.with(|local| {
+            let (item, caller, place) = (&item_, &caller_, &place_);
             if let Some(paused) = local.vault.item_paused(&item.id)?.or(local.vault.paused_for(
                 caller.bot.as_ref().map(|bot| bot.id.as_str()),
                 Some(&caller.root),
@@ -209,7 +211,7 @@ impl Resident {
             if grant == Some(How::Own) {
                 return Ok(Some(Ok(Allowed::Own)));
             }
-            if self.broker.has_once(caller, &item.id, true) {
+            if resident.broker.has_once(caller, &item.id, true) {
                 return Ok(Some(Ok(Allowed::Once)));
             }
             if grant.is_none() && !ask_without {
@@ -228,7 +230,7 @@ impl Resident {
             }
             local.note_agent(Action::Asked, Some(item), caller, place, None, None)?;
             Ok(None)
-        })?;
+        })).await?;
         if let Some(authorization) = authorization {
             return Ok(authorization);
         }
@@ -240,7 +242,8 @@ impl Resident {
         question.why = place.why.clone();
         let answer = self.broker.wait(question, cancel).await?;
         if answer.decision == Decision::No {
-            self.block(|local| local.note_agent(Action::Declined, Some(item), caller, place, None, answer.by.as_deref()))?;
+            let (declined, caller, place) = (item.clone(), caller.clone(), place.clone());
+            self.block(move |local| local.note_agent(Action::Declined, Some(&declined), &caller, &place, None, answer.by.as_deref())).await?;
             return Ok(Err(UseDenied::Refused(format!("The user didn't let you use “{}”.", item.name))));
         }
         let who = (answer.decision == Decision::Always)
@@ -254,21 +257,39 @@ impl Resident {
             self.keep_grant(&item.id, who, Some(How::Own), now, vec![granted, allowed]).await?;
             // A second matching Ask may still require consent next time.
             // The client's explicit approval covers this use either way.
-            if self.block(|local| Ok(caller.grant(item, &local.vault.grants()?, false) == Some(How::Own)))? {
+            let (item, caller) = (item.clone(), caller.clone());
+            if self.block(move |local| Ok(caller.grant(&item, &local.vault.grants()?, false) == Some(How::Own))).await? {
                 Allowed::Always
             } else { Allowed::Once }
         } else {
-            self.block(|local| local.note_agent(Action::Allowed, Some(item), caller, place,
-                Some(Allowed::Once.as_str()), answer.by.as_deref()))?;
+            let (item, caller, place) = (item.clone(), caller.clone(), place.clone());
+            self.block(move |local| local.note_agent(Action::Allowed, Some(&item), &caller, &place,
+                Some(Allowed::Once.as_str()), answer.by.as_deref())).await?;
             Allowed::Once
         };
         Ok(Ok(allowed))
     }
 
-    // These operations inspect files and may call the blocking Keychain client.
-    // All call sites are inside the resident's multi-threaded Tokio runtime.
-    pub(super) fn block<T>(&self, work: impl FnOnce(&mut Local) -> Result<T>) -> Result<T> {
-        tokio::task::block_in_place(|| self.with(work))
+    /// Vault work: it inspects files and may wait on the Keychain or Kuvo Helper for minutes. It
+    /// runs on the vault's own thread, in order (it is done under one lock anyway), never on an
+    /// async worker or the capped blocking pool.
+    pub(super) async fn block<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Local) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.on_lane(move |resident| resident.with(work)).await
+    }
+
+    /// The same, for work that also reads the resident (its fleet or broker).
+    pub(super) async fn on_lane<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Resident) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let resident = self.me.upgrade().ok_or_else(Resident::stopped)?;
+        self.lane
+            .run(move || work(&resident))
+            .await
+            .unwrap_or_else(|_| Err(Resident::stopped()))
     }
 }
 

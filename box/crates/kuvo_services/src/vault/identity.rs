@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 
 use super::{Grant, How, Item, Secret, Who};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Identity {
     pub session: String,
     pub root: String,
@@ -25,6 +25,7 @@ pub(super) struct Identity {
     pub ssh_shared: bool,
 }
 
+#[derive(Clone)]
 pub(super) struct Bot {
     pub id: String,
     pub name: String,

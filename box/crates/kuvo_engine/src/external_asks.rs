@@ -88,8 +88,11 @@ pub trait ExternalAsks: Send + Sync {
     fn waiting(&self) -> watch::Receiver<Arc<Vec<ExternalWaiting>>>;
     /// Why `item`, one a vault ask's card no longer offers, can't be given now (its vault locked,
     /// the item gone); none where the card's own answers say why not.
-    fn item_refusal(&self, _item: &str) -> Option<Refusal> {
-        None
+    fn item_refusal<'a>(
+        &'a self,
+        _item: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Option<Refusal>> + Send + 'a>> {
+        Box::pin(async { None })
     }
 }
 
