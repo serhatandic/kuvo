@@ -90,7 +90,7 @@ impl Writer {
             },
         ))
     }
-    /// Only the rows whose missing or unbound index changed need writing. This
+    /// Only the rows whose unbound index changed need writing. This
     /// runs on the disk worker, under the caller's existing queue lock.
     pub(super) fn sync_mentions(
         &self,
@@ -98,7 +98,7 @@ impl Writer {
         before: &std::collections::HashMap<String, u32>,
     ) -> Result<(), Refusal> {
         let all = self.store.kept().map_err(storage_refusal)?;
-        let updates = crate::queue::mentions::sync_indexes(&self.refs.mentions, &all, before);
+        let updates = crate::queue::mentions::sync_indexes(&all, before);
         let mut documents = std::collections::BTreeMap::new();
         let mut refused = HashSet::new();
         for (at, index) in updates {

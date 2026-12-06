@@ -279,13 +279,20 @@ impl Index {
     }
 
     pub fn rebuild(parser: &Mentions, item: &Item, all: &[Item], prior: Option<&Self>) -> Self {
-        let mut by_number = HashMap::<u32, &str>::new();
-        for other in all.iter().filter(|other| other.removed.is_none()) {
-            if let Some(number) = other.number.filter(|number| *number < 1_000_000.0) {
-                by_number.entry(number as u32).or_insert(&other.id);
-            }
-        }
-        for link in super::store::array(item.saved.get("mentionLinks")) {
+        Self::rebuild_numbered(parser, item, all, &numbered(all), prior)
+    }
+
+    /// As `rebuild`, with each live item's number (`numbered(all)`) read once for every item.
+    fn rebuild_numbered<'a>(
+        parser: &Mentions,
+        item: &'a Item,
+        all: &'a [Item],
+        numbered: &HashMap<u32, &'a str>,
+        prior: Option<&'a Self>,
+    ) -> Self {
+        let links = super::store::array(item.saved.get("mentionLinks"));
+        let mut by_number = std::borrow::Cow::Borrowed(numbered);
+        for link in links {
             if link["kind"].as_str() != Some("mentions") {
                 continue;
             }
@@ -294,13 +301,13 @@ impl Index {
                 .find(|other| link["item"].as_str() == Some(other.id.as_str()))
                 && let Some(number) = other.number.filter(|number| *number < 1_000_000.0)
             {
-                by_number.insert(number as u32, &other.id);
+                by_number.to_mut().insert(number as u32, &other.id);
             }
         }
         if let Some(prior) = prior {
             for mention in std::iter::once(&prior.body).chain(&prior.notes).flatten() {
                 if let Some(id) = &mention.item {
-                    by_number.insert(mention.number, id);
+                    by_number.to_mut().insert(mention.number, id);
                 }
             }
         }
@@ -342,6 +349,26 @@ impl Index {
     }
 }
 
+/// Each live item by its number (the first, where two have one).
+fn numbered(all: &[Item]) -> HashMap<u32, &str> {
+    let mut by_number = HashMap::new();
+    for other in all.iter().filter(|other| other.removed.is_none()) {
+        if let Some(number) = other.number.filter(|number| *number < 1_000_000.0) {
+            by_number.entry(number as u32).or_insert(other.id.as_str());
+        }
+    }
+    by_number
+}
+
+/// Whether `text` has `#` and then `number` (with any leading zeros, as the parser reads it):
+/// every text that mentions it, and some that don't (in code, say).
+fn may_name(text: &str, number: u32) -> bool {
+    text.split('#').skip(1).any(|after| {
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        after[..digits].trim_start_matches('0').parse::<u32>().ok().or((digits > 0).then_some(0)) == Some(number)
+    })
+}
+
 fn live_ranges(text: &str, ranges: &[Mention]) -> bool {
     let units: Vec<_> = text.encode_utf16().collect();
     let mut previous = 0;
@@ -366,10 +393,12 @@ fn live_ranges(text: &str, ranges: &[Mention]) -> bool {
 }
 
 /// A valid, already-bound range is never rebound by an unrelated write.
-/// Missing indexes and as-yet-unbound ranges can gain their item when a number
-/// arrives or an older queue is recovered.
+/// As-yet-unbound ranges can gain their item when a number arrives. A missing
+/// index (an item saved by an older version) is made on each read (`recover`)
+/// and saved with the item's own next change, never by another item's write:
+/// that would rewrite every item of an older queue at once (#5605).
 pub(super) fn needs_sync(item: &Item) -> bool {
-    Index::read(item).is_none_or(|index| {
+    Index::read(item).is_some_and(|index| {
         std::iter::once(&index.body)
             .chain(&index.notes)
             .flatten()
@@ -392,24 +421,13 @@ pub(super) fn before_numbering(items: &[Item]) -> Option<HashMap<String, u32>> {
     })
 }
 
-pub(super) fn sync_indexes(
-    parser: &Mentions,
-    items: &[Item],
-    before: &HashMap<String, u32>,
-) -> Vec<(usize, Index)> {
-    let mut by_number = HashMap::<u32, &str>::new();
-    for item in items.iter().filter(|item| item.removed.is_none()) {
-        if let Some(number) = item.number.filter(|number| *number < 1_000_000.0) {
-            by_number.entry(number as u32).or_insert(&item.id);
-        }
-    }
+pub(super) fn sync_indexes(items: &[Item], before: &HashMap<String, u32>) -> Vec<(usize, Index)> {
+    let by_number = numbered(items);
     items
         .iter()
         .enumerate()
         .filter_map(|(at, item)| {
-            let Some(mut index) = Index::read(item) else {
-                return Some((at, Index::rebuild(parser, item, items, None)));
-            };
+            let mut index = Index::read(item)?;
             let mut changed = false;
             for range in std::iter::once(&mut index.body)
                 .chain(&mut index.notes)
@@ -483,18 +501,40 @@ pub(super) fn rewrite_joined(
     }
 }
 
-/// A recovered owner file may be missing an index. Rebuild it in memory until
-/// the next write without touching a saved, valid binding.
-pub(super) fn recover(parser: &Mentions, items: &mut [Item]) {
+/// An item saved by an older version may be missing an index. Rebuild it in
+/// memory until the item's own next write, without touching a saved, valid binding:
+/// for the item at `shown`, and for each other that may mention it (its text has
+/// `#` and that item's number: a mention binds an item only through its number).
+pub(super) fn recover(parser: &Mentions, items: &mut [Item], shown: usize) {
+    let by_number = numbered(items);
+    let named = items[shown].number.filter(|number| *number < 1_000_000.0).map(|number| number as u32);
+    let names = |item: &Item| {
+        named.is_some_and(|named| {
+            std::iter::once(item.body.as_str())
+                .chain(item.notes.iter().map(|note| note["text"].as_str().unwrap_or_default()))
+                .any(|text| may_name(text, named))
+        })
+    };
     let updates: Vec<_> = items
         .iter()
         .enumerate()
-        .filter(|(_, item)| Index::read(item).is_none())
-        .map(|(index, item)| (index, Index::rebuild(parser, item, items, None)))
+        .filter(|(index, item)| (*index == shown || names(item)) && Index::read(item).is_none())
+        .map(|(index, item)| (index, Index::rebuild_numbered(parser, item, items, &by_number, None)))
         .collect();
     for (index, rebuilt) in updates {
         let saved = &mut items[index].saved;
         saved.insert("mentionIndex".into(), serde_json::json!(rebuilt));
         saved.remove("mentionLinks");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_text_may_name_a_number_as_the_parser_reads_it() {
+        assert!(super::may_name("Follows on from #8.", 8));
+        assert!(super::may_name("see #008", 8), "with leading zeros");
+        assert!(!super::may_name("see #80 and #18", 8));
+        assert!(!super::may_name("no number here: #", 8));
     }
 }
