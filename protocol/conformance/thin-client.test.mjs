@@ -142,24 +142,30 @@ describe("a client with no rules of its own", () => {
     assert.equal(seen("sessions").sessions[session].kind, "project");
   });
 
-  test("sees a queued message, steers it into the running turn, and sends another now", { timeout: 90000 }, async () => {
+  test("offers Steer, Send Now or Send on each waiting message as the box says, and its refusals in the box's words", { timeout: 90000 }, async () => {
     const session = await start();
     codex.script("Hold on", [words("h1", "Working on it."), { until: "thin-queue-go" }, words("h2", "Finished.")]);
     await send(session, "msg_thinHold", "Hold on");
-    await opened(session, open => open.running === true, "its turn running");
+    const { running } = await opened(session, open => open.running === true, "its turn running");
     await send(session, "msg_thinQueued", "After this one", "queue");
     const waiting = await queued(session, queue => queue.items?.some(each => each.id === "msg_thinQueued"), "the queued message");
-    assert.deepEqual(draw.queue(waiting).items.map(row => row.words), ["After this one"]);
-    // Steer: the box takes it into the running turn, and it leaves the queue.
-    const steered = await client.steer(session, "msg_thinQueued");
+    // Drawn over the composer, with what the box offers on it while the turn runs.
+    const [row] = draw.queue(waiting, running).items;
+    assert.deepEqual([row.words, row.shownIn], ["After this one", "composer"]);
+    assert.ok(row.offered.go.title.length > 0 && row.offered.menu.every(action => action.title.length > 0), JSON.stringify(row.offered));
+    const edit = row.offered.menu.find(action => action.id === "edit");
+    // Its main action, as the box offers it (Steer): the box takes it into the running turn, and
+    // it leaves the queue.
+    const steered = await client.queueAction(session, row.offered.go, row.id);
     assert.equal(steered.status, 200, steered.text);
     await queued(session, queue => !queue.items?.some(each => each.id === "msg_thinQueued"), "the steered message gone");
     await until(() => codex.sent("turn/steer").some(each => JSON.stringify(each).includes("After this one")),
       "Codex never heard the steered message.");
-    // Send Now: one more waits, and goes now.
+    // Send Now, from its menu: one more waits, and goes now.
     await send(session, "msg_thinNow", "Do this now", "queue");
-    await queued(session, queue => queue.items?.some(each => each.id === "msg_thinNow"), "the second queued message");
-    const now = await client.sendNow(session, "msg_thinNow");
+    const more = await queued(session, queue => queue.items?.some(each => each.id === "msg_thinNow"), "the second queued message");
+    const next = draw.queue(more, running).items.find(each => each.id === "msg_thinNow");
+    const now = await client.queueAction(session, next.offered.menu.find(action => action.id === "now"), next.id);
     assert.equal(now.status, 200, now.text);
     // (Codex takes it into the running turn: the box steers it there, as it does a steered one.)
     await until(() => codex.sent("turn/steer").some(each => JSON.stringify(each.params.input).includes("Do this now")),
@@ -168,6 +174,10 @@ describe("a client with no rules of its own", () => {
     codex.go("thin-queue-go");
     const open = await turnEnded(session);
     assert.ok(says(open, "Do this now"));
+    // Edit, as it was offered, once it's gone to the agent: the box says no, in its words.
+    const late = await client.queueAction(session, edit, "msg_thinQueued");
+    assert.equal(late.status, 404, late.text);
+    assert.ok(draw.refusal(late)?.length > 0, late.text);
   });
 
   test("stops a turn: the turn ends stopped, and the queue is held as the box says", { timeout: 90000 }, async () => {
@@ -182,13 +192,13 @@ describe("a client with no rules of its own", () => {
     // The turn's end, in the box's words.
     const end = draw.conversation(await turnEnded(session, "interrupted"))[0];
     assert.deepEqual([end.line, end.tone], ["Stopped", "quiet"]);
-    // (Paused, by the box's flag: it sends no words for it, #5616.)
-    const held = draw.queue(await queued(session, queue => queue.paused === true, "the queue held"));
-    assert.equal(held.paused, true);
+    // Held, as the box says over the queue while nothing runs, with what it offers.
+    const held = draw.queue(await queued(session, queue => queue.paused === true, "the queue held"), false);
+    assert.equal(held.bar.line, "Queue paused");
     assert.deepEqual(held.items.map(each => each.id), ["msg_thinAfterStop"]);
-    // Resume sends what was held.
+    // Its Resume sends what was held.
     codex.script("Then this", [words("r1", "Resumed.")]);
-    assert.equal((await client.resume(session)).status, 200);
+    assert.equal((await client.queueAction(session, held.bar.go)).status, 200);
     await opened(session, open => says(open, "Resumed."), "the held message answered");
   });
 
@@ -224,7 +234,9 @@ describe("a client with no rules of its own", () => {
       words("p1", "Tests pass."),
     ]);
     await send(session, "msg_thinAsk", "Run the tests");
-    const card = await until(async () => (await client.asks(session)).json?.asks?.[0], "No ask was shown.", 30000, 50);
+    let asked;
+    const card = await until(async () => (asked = await client.asks(session)).json?.asks?.[0],
+      () => `No ask was shown: ${asked?.status} ${asked?.text}`, 30000, 50);
     const shown = draw.ask(card);
     assert.equal(shown.kind, "permission");
     assert.ok(shown.title.length > 0 && shown.choices.every(choice => choice.title.length > 0), JSON.stringify(card));
@@ -477,9 +489,9 @@ describe("a client with no rules of its own", () => {
   // What a client still can't do without deciding it itself: logic still living in the app, each
   // with the Work Queue item that moves it to the box.
   for (const [what, item] of [
-    ["offers Steer, Send Now or Send on each waiting message as the box says, and its refusals in the box's words", "#5616"],
-    ["answers a permission card with Return and Escape as the box marks them", "#5617"],
     ["draws a group of tool steps cut by a page, and steps heard as they go, as the box groups and counts them", "#5636"],
+    ["offers what's done with a message on its way before its box lists it, as the box says", "#5637"],
+    ["answers a permission card with Return and Escape as the box marks them", "#5617"],
     ["names an untitled conversation and a project, and draws Chats and Pinned as the box cuts them", "#5618"],
     ["draws Settings › Accounts, Models and Usage from kuvo/settings, every word the box's", "#5620"],
     ["says where the setup's update stands, each computer's status and who can become main, in the box's words", "#5621"],
