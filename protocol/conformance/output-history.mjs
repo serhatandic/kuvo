@@ -12,7 +12,8 @@ export function seedLongOutputHistory(home, { longest = 5905 } = {}) {
   const root = path.join(home, "artifacts");
   const memory = path.join(home, "bots/bot_fixture/MEMORY.md");
   const at = "2026-10-26T10:00:00.000Z";
-  write(memory, "Fixture memory\n");
+  const remembered = "Fixture memory\n";
+  write(memory, remembered);
   write(path.join(root, "key"), Buffer.alloc(32, 0x24));
   write(path.join(root, "tidied-v1.json"), "{}");
   const log = path.join(root, "log/0000-00.jsonl");
@@ -38,7 +39,10 @@ export function seedLongOutputHistory(home, { longest = 5905 } = {}) {
       const versions = Array.from({ length: long[i] ?? (i < 3500 ? 2 : 1) }, (_, n) => ({
         n: n + 1, at, by: { kind: "agent", session: "ses_fixture", agent: "codex-cli" },
         turn: { session: "ses_fixture", message: "msg_" + n }, via: ["write"], status: n ? "modified" : "added",
-        edits: 1, lines: { added: 1, removed: 0 }, size: 100, hash: "sha256:" + "a".repeat(64), kept: false,
+        edits: 1, lines: { added: 1, removed: 0 }, kept: false,
+        // (The memory's is the file's own: a record that differs is a change the folder watch adds a version for.)
+        ...(i === 0 ? { size: remembered.length, hash: "sha256:" + createHash("sha256").update(remembered).digest("hex") }
+          : { size: 100, hash: "sha256:" + "a".repeat(64) }),
         ...(i >= long.length && i % 5 === 0 ? { patch: "Synthetic output history line\n".repeat(200) } : {}),
       }));
       const initialHeader = i === 0 ? { ...a, where: { ...a.where, sessions: ["ses_older_scope"] } } : a;

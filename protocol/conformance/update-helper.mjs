@@ -260,12 +260,14 @@ esac
 
   write(plist, original.replace("/bin/Kuvo Helper.app", "/elsewhere/Kuvo Helper.app"));
   assert.equal(call("uninstall").status, 1);
+  assert.equal(fs.existsSync(path.join(home, "run/off")), false, "a refused uninstall can start again");
   assert.equal(fs.existsSync(path.join(tools, "registered")), true);
   assert.equal(read(path.join(home, "desktop/identity")), "local identity");
   write(plist, original);
   write(path.join(tools, "refuse"), "");
   assert.equal(call("uninstall").status, 1);
   assert.equal(read(plist), original);
+  assert.equal(fs.existsSync(path.join(home, "run/off")), false, "a refused uninstall can start again");
   fs.rmSync(path.join(tools, "refuse"));
   const removed = call("uninstall");
   assert.equal(removed.status, 0, removed.stderr);
@@ -319,6 +321,10 @@ esac
   assert.equal(call().status, 1);
   assert.equal(read(table), original);
   assert.equal(fs.existsSync(path.join(home, "run/off")), false);
+  write(path.join(home, "run/off"), "");
+  assert.equal(call().status, 1);
+  assert.equal(fs.existsSync(path.join(home, "run/off")), true, "one that was off already stays off");
+  fs.rmSync(path.join(home, "run/off"));
   fs.rmSync(path.join(tools, "deny"));
   const removed = call();
   assert.equal(removed.status, 0, removed.stderr);

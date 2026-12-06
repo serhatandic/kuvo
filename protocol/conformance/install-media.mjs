@@ -1,10 +1,11 @@
 // Signed release media for the update and add scenarios: test signing keys, envelopes, a Linux
 // installer's media and the engine feed it names.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { gzipSync } from "node:zlib";
@@ -31,9 +32,36 @@ export const targets = {
   "darwin:x64": "x86_64-apple-darwin",
   "linux:arm64": "aarch64-unknown-linux-musl",
   "linux:x64": "x86_64-unknown-linux-musl",
+  "win32:arm64": "aarch64-pc-windows-gnullvm",
   "win32:x64": "x86_64-pc-windows-gnullvm",
 };
 export const target = targets[`${process.platform}:${process.arch}`];
+
+/**
+ * The tested program as a release ships it: without its symbols (box/Cargo.toml's release profile).
+ * A debug build's symbols alone are over 200 MB, and the updater refuses a pack over 100 MB
+ * (`MAX_PACK`), about three times a real one. Elsewhere than on a Mac, build it without them
+ * (docs/testing.md).
+ */
+const stripped = new Map();
+export function releaseProgram(binary) {
+  if (process.platform !== "darwin" || binary.typescript) return binary.file;
+  if (!stripped.has(binary.file)) {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "kuvo-release-program-"));
+    process.once("exit", () => fs.rmSync(folder, { recursive: true, force: true }));
+    const file = path.join(folder, "kuvo-box");
+    // (The keeper beside it too, where it's built: a release's files are taken from this folder.)
+    const keeper = path.join(path.dirname(binary.file), "kuvo-keeper");
+    for (const [from, to] of [[binary.file, file], [keeper, path.join(folder, "kuvo-keeper")]]) {
+      if (!fs.existsSync(from)) continue;
+      execFileSync("/usr/bin/strip", ["-o", to, from], { stdio: ["ignore", "ignore", "pipe"] });
+      // (strip keeps only a linker's own signature valid, and a Mac runs no program with a broken one.)
+      execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", to], { stdio: ["ignore", "ignore", "pipe"] });
+    }
+    stripped.set(binary.file, file);
+  }
+  return stripped.get(binary.file);
+}
 
 export async function engineFeed(t, release, fixture, { damageFirst = !fixture, holdDownload = false } = {}) {
   const executable = process.platform === "win32" ? "opencode.exe" : "opencode";
@@ -98,7 +126,7 @@ export async function linuxInstallMedia(t, binary, root, key, beforeStart = "", 
   const payload = {
     "bin/box-version": Buffer.from(version + "\n"),
     "bin/kuvo-start": Buffer.from(starter),
-    "bin/kuvo-box": fs.readFileSync(binary.file),
+    "bin/kuvo-box": fs.readFileSync(releaseProgram(binary)),
   };
   for (const [file, bytes] of Object.entries(payload)) write(path.join(tree, file), bytes, { mode: 0o700 });
   write(path.join(tree, "box.json"), encode({ kuvo: "box/1", version, engine: pin, launch: "rust",

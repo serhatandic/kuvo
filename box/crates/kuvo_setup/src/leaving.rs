@@ -101,6 +101,9 @@ pub struct Places {
     /// Where SSH's short socket folders go when the home's path is too long (`/private/tmp`).
     pub tmp: PathBuf,
     pub platform: Platform,
+    /// A shell keeper waits here until the removal is over, starting nothing: it isn't counted as
+    /// Kuvo still running.
+    pub keeper_waits: bool,
     /// The account's own home: the system's tools are used.
     real: bool,
     /// A scratch home's stand-ins for `security`, `secret-tool` and `defaults`.
@@ -140,6 +143,7 @@ impl Places {
             tmp: if real { PathBuf::from(if platform == Platform::Mac { "/private/tmp" } else { "/tmp" }) } else { account.join("tmp") },
             account,
             platform,
+            keeper_waits: false,
             real,
             tools,
         };
@@ -166,8 +170,16 @@ impl Places {
             tools: Some(tools),
             account,
             platform,
+            keeper_waits: false,
             real: false,
         })
+    }
+
+    /// What of Kuvo's still runs here, by role (none: it has all stopped).
+    pub fn still_running(&self) -> io::Result<Vec<&'static str>> {
+        let mut running = crate::uninstall::live_processes(&self.files()).map_err(io::Error::other)?;
+        running.retain(|role| !(self.keeper_waits && *role == crate::uninstall::KEEPER));
+        Ok(running)
     }
 
     fn files(&self) -> Files {
@@ -294,17 +306,48 @@ pub struct Report {
 /// The startup entries' removal, as the keeper does it on each system.
 pub type Startup<'a> = &'a mut dyn FnMut() -> io::Result<()>;
 
+/// The removal didn't finish, so Kuvo's folder is still there: without the mark its worker stopped
+/// it by, it can start again, and its sheet says why.
+fn startable(home: &Path) {
+    if home.join("run").is_dir()
+        && let Err(error) = files::remove_file_synced(&home.join("run/off"))
+    {
+        eprintln!("Removing Kuvo: it stays marked off: {error}");
+    }
+}
+
+/// Gives a removal up: why, where the next sheet reads it, and Kuvo able to start again. Whether
+/// its folder is still there to start.
+pub fn give_up(home: &Path, job: &Job, problem: &str) -> bool {
+    if !home.join("run").is_dir() {
+        return false;
+    }
+    let noted = Files::new(home.to_owned()).write(FAILED, &serde_json::json!({"choice": job.choice, "problems": [problem]}));
+    if let Err(error) = noted {
+        eprintln!("Removing Kuvo: why it stopped couldn’t be noted: {error}");
+    }
+    for done in [JOB, ASKED] {
+        let _ = files::remove_file_synced(&home.join(done));
+    }
+    startable(home);
+    true
+}
+
 /// Carries the removal out once nothing of Kuvo's runs here: the startup entries first (by
 /// `startup`), then the sign-ins outside the folder, then the folder kept (Keep) or erased with
 /// what's beside it (All). `backup`: the verified pre-wipe backup point, where backups are on.
 pub fn finish(places: &Places, choice: Choice, backup: Option<&Value>, startup: Startup) -> io::Result<Report> {
+    carry_out(places, choice, backup, startup).inspect_err(|_| startable(&places.home))
+}
+
+fn carry_out(places: &Places, choice: Choice, backup: Option<&Value>, startup: Startup) -> io::Result<Report> {
     let mut report = Report { choice: Some(choice), ..Report::default() };
     if fs::symlink_metadata(&places.home).is_err() {
         return Err(io::Error::other("There’s no Kuvo Code folder here."));
     }
     let records = places.files();
     // (Nothing is touched while anything of Kuvo's still runs here.)
-    let running = crate::uninstall::live_processes(&records).map_err(io::Error::other)?;
+    let running = places.still_running()?;
     if !running.is_empty() {
         return Err(io::Error::other(format!(
             "Kuvo is still running here ({}), so nothing was removed.",
@@ -312,14 +355,15 @@ pub fn finish(places: &Places, choice: Choice, backup: Option<&Value>, startup: 
         )));
     }
     files::write_secret(&places.home.join("run/off"), b"")?;
-    if let Err(error) = startup() {
-        return Err(io::Error::other(format!("Kuvo’s startup entries couldn’t be removed: {error}")));
-    }
+    let mut entries_go = || {
+        startup().map_err(|error| io::Error::other(format!("Kuvo’s startup entries couldn’t be removed: {error}")))
+    };
     // (The keys Kuvo keeps for the accounts it added go on both choices; the agents' own
     // sign-ins stay.)
-    forget_added_accounts(places, &mut report);
     match choice {
         Choice::Keep => {
+            entries_go()?;
+            forget_added_accounts(places, &mut report);
             if let Err(error) = crate::cleanup::clear_stores(&records) {
                 report.problems.push(format!("Some sign-ins in Kuvo’s folder stay: {error}"));
             }
@@ -338,7 +382,12 @@ pub fn finish(places: &Places, choice: Choice, backup: Option<&Value>, startup: 
             // the vault's key, goes only once the erase is done.)
             let repositories = worktree_repositories(&places.home);
             let vault = vault_key_name(&places.home);
-            crate::backup::with_verified_configured_disk(&places.home, &places.home, point.as_ref(), || erase_home(places))?;
+            // (A backup that can't be checked, its disk unplugged say, stops it before anything goes.)
+            crate::backup::with_verified_configured_disk(&places.home, &places.home, point.as_ref(), || {
+                entries_go()?;
+                forget_added_accounts(places, &mut report);
+                erase_home(places)
+            })?;
             report.removed.push(places.home.clone());
             sign_out_vault(places, &vault, &mut report);
             for path in places.mac_folders().into_iter().chain(places.beside()) {
@@ -742,11 +791,6 @@ pub fn forget_worker() {
     }
 }
 
-/// What of Kuvo's still runs here, by role (none: it has all stopped).
-pub fn still_running(home: &Path) -> io::Result<Vec<&'static str>> {
-    crate::uninstall::live_processes(&Files::new(home.to_owned())).map_err(io::Error::other)
-}
-
 /// The startup entries on each system, as `kuvo-box uninstall` removes them: the login and rescue
 /// LaunchAgents on a Mac, the tagged crontab lines (and WSL 2's Windows sign-in task) on Linux,
 /// the sign-in and rescue tasks on Windows. Each only for the account's own installation.
@@ -775,6 +819,11 @@ pub fn remove_startup(home: &kuvo_store::home::Home) -> io::Result<crate::uninst
         #[cfg(target_os = "macos")]
         windows_task: None,
     };
+    // (WSL 2's Windows sign-in task removes its record once it's gone.)
+    #[cfg(target_os = "linux")]
+    if home.run().join("wsl-task").exists() {
+        return Err(io::Error::other("Windows’ sign-in task is still there."));
+    }
     // (The sign-in task, only for the account's own installation, as `kuvo-box uninstall` does.)
     #[cfg(windows)]
     if home.bin().join(kuvo_keeper::windows::STARTER).is_file()

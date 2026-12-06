@@ -579,11 +579,7 @@ fn uninstall(home: &Home, check: bool) -> Outcome {
     let outcome = if check {
         kuvo_setup::uninstall::run(home, true, startup)
     } else {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?
-            .block_on(kuvo_setup::uninstall::stop_live(home))
-            .unwrap_or_else(|| kuvo_setup::uninstall::run(home, false, startup))
+        kuvo_setup::uninstall::stop_and_run(home, startup)?
     };
     #[cfg(not(unix))]
     let outcome = kuvo_setup::uninstall::run(home, check, startup);

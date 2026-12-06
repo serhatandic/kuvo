@@ -11,6 +11,7 @@ import { test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { boxBinary, isolatedEnv, launch, localRelay, privateHome, request, until, readJSON, scratch, startBox, typescriptRuntime, windowsRuntimeFiles, write } from "./adapter.mjs";
 
+import { releaseProgram } from "./install-media.mjs";
 import { withTag, tags } from "./compat/tagged.mjs";
 import { onWsl, windowsSide } from "./wsl-side.mjs";
 
@@ -30,7 +31,7 @@ function fixture(t, { feed = "http://127.0.0.1:1", live = false, wsl = false, wi
     "bin/kuvo-launch": "#!/bin/sh\n# the release launcher\n", "bin/kuvo-browser.js": "// the release browser\n",
     ["bin/" + program]: "the release program\n", ...(withoutRuntime ? {} : windowsRuntimeFiles(binary)) };
   if (live) {
-    data["bin/" + program] = fs.readFileSync(binary.file);
+    data["bin/" + program] = fs.readFileSync(releaseProgram(binary));
     data["bin/kuvo-start"] = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", engine);
     data["bin/.kuvo-start-keeper"] = data["bin/kuvo-start"];
     data["bin/kuvo-setsid"] = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-setsid", import.meta.url));
@@ -127,7 +128,7 @@ test("an earlier Mac's files are put back from the selected signed release", { t
 });
 
 test("native Windows refuses a signed release without its runtime library", {
-  timeout: 60000, skip: process.platform !== "win32",
+  timeout: 60000, skip: process.platform !== "win32" && "The runtime library is native Windows' own",
 }, t => {
   const { bin, repair } = fixture(t, { withoutRuntime: true });
   const file = path.join(bin, "kuvo-launch");
@@ -233,7 +234,7 @@ test("the saved keeper restores its overwritten launcher and leaves the resident
 
 
 test("a WSL login task keeps its account and trigger but starts the saved keeper", {
-  timeout: 60000, skip: !onWsl,
+  timeout: 60000, skip: !onWsl && "Uses a Windows sign-in task, from inside WSL",
 }, async t => {
   const { home, bin, repairing } = fixture(t, { wsl: true });
   const side = windowsSide(process.env.WSL_DISTRO_NAME, home);
@@ -263,7 +264,7 @@ Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Princi
 });
 
 test("WSL 2 starts at Windows sign-in by its own task, which uninstall takes away", {
-  timeout: 60000, skip: !onWsl,
+  timeout: 60000, skip: !onWsl && "Uses a Windows sign-in task, from inside WSL",
 }, async t => {
   const { home, launchEnv, command, runArgs } = fixture(t, { wsl: true });
   const side = windowsSide(process.env.WSL_DISTRO_NAME, home);
@@ -303,7 +304,7 @@ test("WSL 2 starts at Windows sign-in by its own task, which uninstall takes awa
 // Explicit side-by-side proof: the selected release layout differs, but the
 // same overwritten tool bytes and repair transcript agree at the binary boundary.
 test("both boxes give the same repair outcome for the same overwritten tools", {
-  timeout: 60000, skip: !process.env.KUVO_BOX_BIN_A || !process.env.KUVO_BOX_BIN_B,
+  timeout: 60000, skip: (!process.env.KUVO_BOX_BIN_A || !process.env.KUVO_BOX_BIN_B) && "Name two programs to compare in KUVO_BOX_BIN_A and KUVO_BOX_BIN_B",
 }, t => {
   const results = [process.env.KUVO_BOX_BIN_A, process.env.KUVO_BOX_BIN_B].map(file => {
     const { home, bin, repair } = fixture(t, { binary: boxBinary(file) });

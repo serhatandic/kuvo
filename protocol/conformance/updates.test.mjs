@@ -22,7 +22,7 @@ import { seedCodexSession, standInCodex } from "./codex.mjs";
 import { seedLongOutputHistory } from "./output-history.mjs";
 import { sessionOf } from "./engine.mjs";
 import "./update-helper.mjs";
-import { digest, encode, engineFeed, envelope as signEnvelope, keypair, linuxInstallMedia, target, targets } from "./install-media.mjs";
+import { digest, encode, engineFeed, envelope as signEnvelope, keypair, linuxInstallMedia, releaseProgram, target, targets } from "./install-media.mjs";
 import { onWsl, windowsSide, wslSession } from "./wsl-side.mjs";
 
 const envelope = (body, key, claimed) => signEnvelope(
@@ -252,7 +252,7 @@ async function macHelperRelease(t, swift, renew = false) {
     return Object.fromEntries([executable, "Contents/Info.plist", "Contents/_CodeSignature/CodeResources"].map(name => [name, digest(fs.readFileSync(path.join(helperBundle, name)))]));
   };
   let bundleFiles = swift && signHelper(1);
-  const native = fs.readFileSync(binary.file);
+  const native = fs.readFileSync(releaseProgram(binary));
   const keeperSource = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", engineVersion);
   const starter = swift ? helperFixtureKeeper(keeperSource) : keeperSource;
   const setsid = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-setsid", import.meta.url));
@@ -376,7 +376,9 @@ async function macHelperRelease(t, swift, renew = false) {
     await until(() => !fs.existsSync(path.join(run, "previous")), () => "the separate shell guard must confirm\n" + diagnostics(), keeperTrialMs);
     assert.equal(readJSON(serve).pid, before.pid);
     const state = path.join(run, "update.json");
-    await until(() => checks > 0 && fs.existsSync(state) && readJSON(state).round,
+    // (The updater still says it's checking for a moment after it saves the outcome.)
+    await until(async () => checks > 0 && fs.existsSync(state) && readJSON(state).round &&
+      (await request(before, "GET", "kuvo/update")).json.updating === null,
       "the first automatic 404 check should finish after trial confirmation");
     offered = true;
     const manual = await request(before, "POST", "kuvo/update", { now: true });
@@ -436,11 +438,11 @@ test("a signed shell-kept release with changed engine plugin files still switche
   timeout: releaseReturnMs + firstPreparationMs,
 }, t => heldAcrossSwitch(t, "shell", undefined, true));
 
-test("released beta.57 updates itself from the signed feed with a held turn and saved work", {
+test("the previous release updates itself from the signed feed with a held turn and saved work", {
   timeout: releaseReturnMs + firstPreparationMs,
 }, t => {
   const predecessor = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
-  if (!predecessor) return t.skip("Supply the stored beta.57 executable.");
+  if (!predecessor) return t.skip("Supply the released executable people run now in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.");
   return heldAcrossSwitch(t, "rust", predecessor);
 });
 
@@ -455,7 +457,7 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false) {
   if (keeper === "helper") write(path.join(home, "box/kind"), "mac\n");
   const current = predecessor ? "0.8.0-beta.57" : "0.8.0", next = "0.8.1", engineVersion = "2.2.6";
   const selected = `versions/${current}-222222222222/bin`;
-  const native = fs.readFileSync(binary.file);
+  const native = fs.readFileSync(releaseProgram(binary));
   const starter = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", engineVersion);
   const setsid = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-setsid", import.meta.url));
   const writeTree = (folder, version, program = native) => {
@@ -528,7 +530,10 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false) {
     child.child.stdin.write(JSON.stringify({ password: "fixture-helper", renews: true }) + "\n");
     return child;
   };
-  const log = () => [started?.log(), judge?.log(), fs.existsSync(path.join(run, "serve.log")) ? fs.readFileSync(path.join(run, "serve.log"), "utf8").slice(-3000) : ""].join("\n");
+  const log = () => [started?.log(), judge?.log(), ...["update.json", "keeper-updates.log", "serve.log"].map(name => {
+    const file = path.join(run, name);
+    return fs.existsSync(file) ? `${name}: ${fs.readFileSync(file, "utf8").slice(-3000)}` : `${name}: none`;
+  })].join("\n");
   const ready = earlier => until(async () => {
     try {
       const record = readJSON(serve);
@@ -565,7 +570,8 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false) {
       assert.ok(bot, made.text);
       await until(() => pending.length, "the released resident checks for updates without being asked");
     } else {
-      await until(() => checks > 0 && fs.existsSync(state) && readJSON(state).round, "its first automatic check should finish");
+      await until(async () => checks > 0 && fs.existsSync(state) && readJSON(state).round &&
+        (await request(first, "GET", "kuvo/update")).json.updating === null, "its first automatic check should finish");
     }
     const began = performance.now();
     offered = true;
@@ -992,7 +998,7 @@ test("released beta.1 refuses a direct Rust pack without replacing its data", { 
   const predecessor = "0.8.0-beta.1";
   const source = path.join(release, "rust-target");
   const files = {
-    "bin/kuvo-box": fs.readFileSync(binary.file),
+    "bin/kuvo-box": fs.readFileSync(releaseProgram(binary)),
     "bin/kuvo-link.js": fs.readFileSync(new URL("../../box/resources/keeper/legacy-link.js", import.meta.url)),
     "bin/kuvo-start": fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", body.engine),
     "bin/box-version": "0.8.0\n",
@@ -1633,7 +1639,7 @@ test("Rust prepares an otherwise valid signed release even when its legacy engin
   const version = "0.8.0";
   const executable = process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box";
   const files = {
-    [`bin/${executable}`]: fs.readFileSync(binary.file),
+    [`bin/${executable}`]: fs.readFileSync(releaseProgram(binary)),
     "bin/box-version": Buffer.from(version + "\n"),
     ...windowsRuntimeFiles(binary),
   };
@@ -1671,11 +1677,14 @@ test("Rust prepares an otherwise valid signed release even when its legacy engin
 test("Rust prepares its target without changing the selected release and its keeper can start it", async t => {
   const { binary, home, key, release, body, update, env } = box(t);
   if (!target) return t.skip("This platform has no Rust release pack.");
+  // (None of this computer's own coding agents: the box runs the ones it finds, and they make their
+  // own folders in the account, where this case allows nothing new.)
+  if (process.platform !== "win32") Object.assign(env, { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", KUVO_TEST_PATH_ONLY: "1" });
   const executable = process.platform === "win32" ? "bin/kuvo-box.exe" : "bin/kuvo-box";
   const packRoot = path.join(release, "source");
   const version = "0.8.0";
   const runtime = windowsRuntimeFiles(binary);
-  const members = { [executable]: fs.readFileSync(binary.file), "bin/box-version": Buffer.from(version + "\n"), ...runtime };
+  const members = { [executable]: fs.readFileSync(releaseProgram(binary)), "bin/box-version": Buffer.from(version + "\n"), ...runtime };
   const writeRuntime = folder => {
     for (const [name, bytes] of Object.entries(runtime)) write(path.join(folder, name), bytes, { mode: 0o700 });
   };
@@ -1882,7 +1891,7 @@ test("the independent keeper follows the signed switch time despite a silent res
   control("select", initial);
   let version = "0.8.0";
   const source = path.join(release, "silent-resident-pack");
-  const program = fs.readFileSync(binary.file);
+  const program = fs.readFileSync(releaseProgram(binary));
   write(path.join(source, "bin/kuvo-box"), program, { mode: 0o700 });
   const packFor = version => {
     write(path.join(source, "bin/box-version"), version + "\n");
@@ -1990,7 +1999,7 @@ test("rescue takes over an expired live keeper lease and switches without its he
   const initial = "versions/0.8.0-beta.57-111111111111/bin";
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, initial, "../box.json"), encode({ kuvo: "box/1", version: "0.8.0-beta.57", launch: "rust", engine: body.engine }));
-  const native = fs.readFileSync(binary.file);
+  const native = fs.readFileSync(releaseProgram(binary));
   write(path.join(home, initial, "kuvo-box"), native, { mode: 0o700 });
   write(path.join(home, initial, "box-version"), "0.8.0-beta.57\n");
   write(path.join(home, "active-release"), initial);
@@ -2054,7 +2063,7 @@ test("a scheduled release that never answers rolls back and its repeated offer s
   const initial = "versions/0.8.0-beta.57-111111111111/bin";
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, initial, "../box.json"), encode({ kuvo: "box/1", version: "0.8.0-beta.57", launch: "rust", engine: body.engine }));
-  write(path.join(home, initial, "kuvo-box"), fs.readFileSync(binary.file), { mode: 0o700 });
+  write(path.join(home, initial, "kuvo-box"), fs.readFileSync(releaseProgram(binary)), { mode: 0o700 });
   write(path.join(home, initial, "box-version"), "0.8.0-beta.57\n");
   write(path.join(home, "active-release"), initial);
   const work = path.join(home, "workspace/notes.txt");
@@ -2132,7 +2141,7 @@ test("scheduled keepers switch independently with a mixed earlier released resid
   const version = "0.8.0", previous = "0.8.0-beta.57", engine = "2.2.6";
   const initial = `versions/${previous}-000000000000/bin`;
   const source = path.join(main.env.HOME, "scheduled-pack");
-  const native = fs.readFileSync(binary.file);
+  const native = fs.readFileSync(releaseProgram(binary));
   const contents = { "bin/kuvo-box": native, "bin/box-version": Buffer.from(version + "\n") };
   for (const [file, bytes] of Object.entries(contents)) write(path.join(source, file), bytes, { mode: 0o700 });
   write(path.join(source, "box.json"), encode({ kuvo: "box/1", version, launch: "rust", engine,
@@ -2226,6 +2235,68 @@ test("scheduled keepers switch independently with a mixed earlier released resid
   }
 });
 
+// Releases before the independent updater (beta.60 and earlier) learn a release from their main
+// computer, not from its channel. Once the main runs this build it sends no packs, only what it runs.
+test("a released computer that was off while its main updated takes the release its main runs", { timeout: 300000 }, async t => {
+  const binary = boxBinary();
+  const older = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+  if (process.platform === "win32" || !older) return t.skip("Requires the earlier released Unix Rust executable");
+  const { main, member } = await pairedUpdateComputers(t);
+  const version = "0.8.0", previous = "0.8.0-beta.57", engine = "2.2.6";
+  const initial = `versions/${previous}-000000000000/bin`;
+  const native = fs.readFileSync(releaseProgram(binary));
+  const source = path.join(main.env.HOME, "pack");
+  const contents = { "bin/kuvo-box": native, "bin/box-version": Buffer.from(version + "\n") };
+  for (const [file, bytes] of Object.entries(contents)) write(path.join(source, file), bytes, { mode: 0o700 });
+  write(path.join(source, "box.json"), encode({ kuvo: "box/1", version, launch: "rust", engine,
+    files: Object.fromEntries(Object.entries(contents).map(([file, bytes]) => [file, digest(bytes)])) }));
+  const archive = path.join(main.env.HOME, "pack.tar");
+  assert.equal(spawnSync("tar", ["cf", archive, "-C", source, "box.json", "bin"], { timeout: 90000 }).status, 0);
+  const offer = await fixtureReleaseFeed(t, gzipSync(fs.readFileSync(archive), { level: 1 }));
+  // The returning computer's own channel names nothing newer.
+  const empty = createServer((_req, res) => res.writeHead(404).end());
+  empty.listen(0, "127.0.0.1");
+  await once(empty, "listening");
+  t.after(() => { empty.closeAllConnections(); empty.close(); });
+  const selected = `versions/${version}-${offer.hash.slice(0, 12)}/bin`;
+  const env = peer => ({ ...peer.env, KUVO_HOME: peer.home, ...offer.updateEnv,
+    ...(peer === member && { KUVO_TEST_RELEASE_FEED: `http://127.0.0.1:${empty.address().port}/boxes.json` }) });
+  const program = peer => peer === member ? older : binary.file;
+  const control = (peer, ...args) => spawnSync(program(peer), ["keep", ...args], { env: env(peer), cwd: peer.home, encoding: "utf8", timeout: 30000 });
+  const active = peer => fs.readFileSync(path.join(peer.home, "active-release"), "utf8").trim();
+  const confirmed = peer => active(peer) === selected && !fs.existsSync(path.join(peer.home, "run/previous"));
+  for (const peer of [main, member]) {
+    write(path.join(peer.home, initial, "kuvo-box"), peer === member ? fs.readFileSync(older) : native, { mode: 0o700 });
+    write(path.join(peer.home, initial, "box-version"), previous + "\n");
+    write(path.join(peer.home, initial, "..", "box.json"), encode({ kuvo: "box/1", version: previous, launch: "rust", engine }));
+    const chosen = control(peer, "select", initial);
+    assert.equal(chosen.status, 0, chosen.stderr);
+  }
+  const keepers = new Map();
+  const start = peer => keepers.set(peer, launch(program(peer), ["keep"], env(peer), peer.home));
+  const diagnostics = () => [...keepers].map(([peer, keeper]) => [keeper.log(), ...["update.json", "fleet-cannot.json", "serve.log"].map(name => {
+    const file = path.join(peer.home, "run", name);
+    return fs.existsSync(file) ? `${name}: ${fs.readFileSync(file, "utf8").slice(-2000)}` : `${name}: none`;
+  })].join("\n")).join("\n---\n");
+  try {
+    start(main);
+    await until(() => confirmed(main), diagnostics, releaseReturnMs);
+    assert.equal(active(member), initial);
+    const back = performance.now();
+    start(member);
+    await until(() => confirmed(member), diagnostics, releaseReturnMs);
+    t.diagnostic(`the returning computer took its main's release in ${Math.round(performance.now() - back)} ms`);
+    assert.ok(offer.downloaded() >= 2, "each computer fetched the signed pack itself");
+    const serving = readJSON(path.join(member.home, "run/serve.json"));
+    assert.equal((await request(serving, "GET", "kuvo/update")).json.version, version);
+  } finally {
+    for (const [peer, keeper] of keepers) {
+      control(peer, "off");
+      await keeper.stop();
+    }
+  }
+});
+
 test("a feed-isolated connected computer reports the keeper's warning locally and to its peers", { timeout: 60000 }, async t => {
   const binary = boxBinary();
   if (process.platform === "win32") return t.skip("Uses the Rust keeper's file clock");
@@ -2265,12 +2336,13 @@ test("a feed-isolated connected computer reports the keeper's warning locally an
 });
 
 async function referenceMailCodec(t) {
+  const wireFixture = releasedFixture("kuvo-link.js");
+  assert.ok(wireFixture, "Set KUVO_CONFORMANCE_BRIDGE to a stored release's bridge folder: this case reads an older box's mail.");
   const root = scratch();
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
   const isolated = { ...isolatedEnv(root), KUVO_HOME: path.join(root, "box") };
   const before = Object.fromEntries(Object.keys(isolated).map(key => [key, process.env[key]]));
   Object.assign(process.env, isolated);
-  const wireFixture = releasedFixture("kuvo-link.js");
   let wireAPI;
   try { wireAPI = await import(pathToFileURL(wireFixture).href); }
   finally {
@@ -2922,7 +2994,7 @@ test("signed Windows installer makes a fresh computer that starts at sign-in", {
   const payload = {
     "bin/box-version": Buffer.from(version + "\n"),
     "bin/kuvo-start": Buffer.from(starter),
-    "bin/kuvo-box.exe": fs.readFileSync(binary.file),
+    "bin/kuvo-box.exe": fs.readFileSync(releaseProgram(binary)),
     ...windowsRuntimeFiles(binary),
   };
   for (const [file, bytes] of Object.entries(payload)) write(path.join(tree, file), bytes, { mode: 0o700 });
@@ -4356,13 +4428,16 @@ for (const tag of ["v0.7.2", "v0.8.0-beta.1"]) {
     fs.mkdirSync(media);
     fs.copyFileSync(bridge.archive, path.join(media, path.basename(bridge.archive)));
     fs.copyFileSync(path.join(bridgeFolder, "boxes.json"), path.join(media, "boxes.json"));
-    fs.copyFileSync(new URL("../../box/resources/install/kuvo-install", import.meta.url), path.join(media, "kuvo-install"));
+    // (The installer that release shipped with: today's takes only Rust releases.)
+    fs.copyFileSync(new URL("./compat/fixtures/bridge-kuvo-install", import.meta.url), path.join(media, "kuvo-install"));
     const key = keypair(), runtime = typescriptRuntime(), pin = bridge.manifest.engine;
     const candidateTree = path.join(root, "native-pack"), version = "0.8.0";
     const built = spawnSync(process.execPath, [fileURLToPath(new URL("../../scripts/rust-box-files.mjs", import.meta.url)),
-      fileURLToPath(new URL("../../", import.meta.url)), version, candidateTree, "unix", binary.file],
+      fileURLToPath(new URL("../../", import.meta.url)), version, candidateTree, "unix", releaseProgram(binary)],
       { encoding: "utf8", timeout: 30000 });
     assert.equal(built.status, 0, built.stderr);
+    assert.equal(fs.existsSync(path.join(candidateTree, "bin/kuvo-keeper")),
+      fs.existsSync(path.join(path.dirname(binary.file), "kuvo-keeper")), "the pack carries the keeper that was built");
     const archive = path.join(root, "native.tar");
     assert.equal(spawnSync("tar", ["cf", archive, "-C", candidateTree, "box.json", "bin", "config"], { timeout: 30000 }).status, 0);
     const native = gzipSync(fs.readFileSync(archive), { level: 1 }), hash = digest(native);
@@ -4561,7 +4636,7 @@ test("kuvo-install creates a new Mac home and moves the released homes", { timeo
     const setsid = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-setsid", import.meta.url));
     write(path.join(tree, "bin/kuvo-start"), starter, { mode: 0o700 });
     write(path.join(tree, "bin/kuvo-setsid"), setsid, { mode: 0o700 });
-    write(path.join(tree, "bin/kuvo-box"), fs.readFileSync(binary.file), { mode: 0o700 });
+    write(path.join(tree, "bin/kuvo-box"), fs.readFileSync(releaseProgram(binary)), { mode: 0o700 });
     write(path.join(tree, "bin/box-version"), version + "\n");
     manifest.files["bin/kuvo-start"] = digest(starter);
     manifest.files["bin/kuvo-setsid"] = digest(setsid);
@@ -4765,7 +4840,8 @@ async function menuBackground(file, sessions) {
   }
 }
 
-test("the Helper menu counts local turns, asks and background work and follows changes", { timeout: 45000 }, async t => {
+// (It starts 25 agents' turns one after another, over a second each: its time is for those.)
+test("the Helper menu counts local turns, asks and background work and follows changes", { timeout: 120000 }, async t => {
   // (On the Rust box the conversations are the coding agents', on the scripted Grok: their turns
   // held, the ask one of its own.)
   const { computer } = await bench(t, { agents: true });
