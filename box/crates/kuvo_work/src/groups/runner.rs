@@ -5,7 +5,7 @@ use super::{
     changes, clock,
     discussion::{Discussion, Next, Outcome},
     rules,
-    store::{Kept, Kind, Message, RemoteSettlement, RemoteTurning, Status, Store, Turning},
+    store::{Kept, Kind, Message, Pasted, RemoteSettlement, RemoteTurning, Status, Store, Turning},
     view::{self, Member, State},
     voice::{Port, Posted, Progress, Told, Watch},
 };
@@ -57,6 +57,8 @@ pub enum Request {
     Send {
         text: String,
         named: Option<String>,
+        /// What was pasted in `text`, as the client gave it (`Pasted::kept` reads it).
+        pasted: Option<Value>,
     },
     Stop,
     KeepGoing,
@@ -439,6 +441,7 @@ impl Runner {
             steps: None,
             tasks: None,
             report: None,
+            pasted: Vec::new(),
             other: BTreeMap::new(),
         })
     }
@@ -639,17 +642,20 @@ impl Runner {
                 self.next().map_err(unavailable)?;
                 Ok(json!({"group":view::listed(&self.kept,&members,&self.state)}))
             }
-            Request::Send { text, named } => {
+            Request::Send { text, named, pasted } => {
                 self.active()?;
-                let text = text.trim().to_owned();
+                let given = text;
+                let text = given.trim().to_owned();
                 if text.is_empty() {
                     return Err(changes::Error {
                         status: http::StatusCode::BAD_REQUEST,
                         message: "Nothing to send.".into(),
                     });
                 }
-                let message =
+                let pasted = Pasted::kept(pasted.as_ref(), &given, &text);
+                let mut message =
                     Self::new_message(text, Kind::Message, None, named).map_err(unavailable)?;
+                message.pasted = pasted;
                 self.append(message).map_err(unavailable)?;
                 // A bot answering now hears it on its next turn.
                 self.begin(false).map_err(|error| unavailable(format!("The message was kept, but the discussion couldn't start: {error}. Once storage is available, use Keep Going to continue.")))?;
@@ -2241,7 +2247,7 @@ mod tests {
         let record = std::fs::read(&file).unwrap();
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir(&file).unwrap();
-        let error = chat.ask(Request::Send { text: "Do the work".into(), named: None }).await.unwrap_err();
+        let error = chat.ask(Request::Send { text: "Do the work".into(), named: None, pasted: None }).await.unwrap_err();
         assert_eq!(error.status, http::StatusCode::SERVICE_UNAVAILABLE);
         assert!(error.message.contains("message was kept"), "{}", error.message);
         assert!(!chat.snapshot().state.discussing);
@@ -2294,6 +2300,7 @@ mod tests {
         chat.ask(Request::Send {
             text: "/compact means ordinary words".into(),
             named: None,
+            pasted: None,
         })
         .await
         .unwrap();
@@ -2325,6 +2332,38 @@ mod tests {
         assert!(store.read(&group).unwrap().is_none());
     }
 
+    #[tokio::test]
+    async fn a_messages_pasted_parts_are_kept_with_its_trimmed_words_and_listed() {
+        let home = tempfile::tempdir().unwrap();
+        let kept = kept_fixture(home.path());
+        let group = kept.record.group.id.clone();
+        let store = Store::new(home.path());
+        store.create(&kept).unwrap();
+        let voices = Arc::new(FixtureVoices::default());
+        let chat = start(home.path().to_owned(), kept, voices, TimeZone::UTC);
+        // (Pasted from a terminal, it ends in a newline; the words are kept trimmed.)
+        chat.ask(Request::Send {
+            text: "  Here's the log:\n\nline 1\nline 2\n".into(),
+            named: None,
+            pasted: Some(json!([{"start":19,"end":33},{"start":25,"end":30}])),
+        })
+        .await
+        .unwrap();
+        settled(&chat, |snapshot| {
+            !snapshot.state.discussing && snapshot.kept.messages.len() == 2
+        })
+        .await;
+        let kept = store.read(&group).unwrap().unwrap();
+        assert_eq!(kept.messages[0].text, "Here's the log:\n\nline 1\nline 2");
+        assert_eq!(kept.messages[0].pasted, [Pasted { start: 17, end: 30 }]);
+        // (A bot's answer has none.)
+        assert!(kept.messages[1].pasted.is_empty());
+        let snapshot = chat.snapshot();
+        let shown = view::chat(&snapshot.kept, &[], &snapshot.state, true).unwrap();
+        assert_eq!(shown["messages"][0]["pasted"], json!([{"start":17,"end":30}]));
+        assert!(shown["messages"][1].get("pasted").is_none());
+    }
+
     // #5289: after one message from you, two bots that name each other in every answer speak
     // lead + 1 + 1 times, then the chat waits; it used to go on until the guard paused it.
     #[tokio::test]
@@ -2341,6 +2380,7 @@ mod tests {
             chat.ask(Request::Send {
                 text: text.into(),
                 named: None,
+                pasted: None,
             })
             .await
             .unwrap();
@@ -2375,6 +2415,7 @@ mod tests {
             chat.ask(Request::Send {
                 text: text.into(),
                 named: None,
+                pasted: None,
             })
             .await
             .unwrap();
@@ -2424,6 +2465,7 @@ mod tests {
         chat.ask(Request::Send {
             text: "First question".into(),
             named: None,
+            pasted: None,
         })
         .await
         .unwrap();
@@ -2434,6 +2476,7 @@ mod tests {
         chat.ask(Request::Send {
             text: "New direction".into(),
             named: None,
+            pasted: None,
         })
         .await
         .unwrap();
@@ -2468,6 +2511,7 @@ mod tests {
         chat.ask(Request::Send {
             text: "Anyone free?".into(),
             named: None,
+            pasted: None,
         })
         .await
         .unwrap();
@@ -2502,6 +2546,7 @@ mod tests {
         chat.ask(Request::Send {
             text: "Anyone free?".into(),
             named: None,
+            pasted: None,
         })
         .await
         .unwrap();
@@ -2586,6 +2631,7 @@ mod tests {
         chat.ask(Request::Send {
             text: "And now?".into(),
             named: None,
+            pasted: None,
         })
         .await
         .unwrap();

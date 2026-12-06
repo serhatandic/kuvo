@@ -144,6 +144,9 @@ pub fn message(
     if let Some(report) = &message.report {
         value["report"] = json!(report);
     }
+    if !message.pasted.is_empty() {
+        value["pasted"] = json!(message.pasted);
+    }
     if with_steps && let Some(steps) = &message.steps {
         value["steps"] = json!(steps);
     }

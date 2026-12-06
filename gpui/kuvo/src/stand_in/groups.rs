@@ -176,14 +176,23 @@ impl Groups {
                 match (method, rest) {
                     ("GET", []) => (200, said(&self.chats[at]), None),
                     ("POST", []) => {
-                        let text = body["text"].as_str().unwrap_or("").trim().to_owned();
+                        let given = body["text"].as_str().unwrap_or("");
+                        let text = given.trim().to_owned();
                         if text.is_empty() {
                             return Some((400, json!({ "message": "Write something to send." }), None));
                         }
                         let chat = &mut self.chats[at];
                         let message_id = format!("gm_new{}", self.next);
                         self.next += 1;
-                        chat.messages.push(message(&message_id, None, now, &text));
+                        let mut said = message(&message_id, None, now, &text);
+                        // What was pasted in it, kept as the box keeps it: of the words trimmed.
+                        let lead = given.len() - given.trim_start().len();
+                        let marks: Vec<kuvo_box::parts::Pasted> = serde_json::from_value(body["pasted"].clone()).unwrap_or_default();
+                        let pasted = kuvo_box::parts::pasted_in(&text, marks.into_iter().map(|each| kuvo_box::parts::Pasted { start: each.start.saturating_sub(lead), end: each.end.saturating_sub(lead).min(text.len()) }));
+                        if !pasted.is_empty() {
+                            said["pasted"] = json!(pasted);
+                        }
+                        chat.messages.push(said);
                         // Who talks next is the bridge's to say: here, the first it names, else the first.
                         let named = chat.members.iter().find(|member| bots.iter().any(|bot| bot["id"] == json!(member) && bot["name"].as_str().is_some_and(|name| text.contains(&format!("&{name}"))))).cloned();
                         chat.speaking = named.or_else(|| chat.members.first().cloned());

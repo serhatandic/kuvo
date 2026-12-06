@@ -733,7 +733,7 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
   parts, and never read or write blocks.
 - What the agent reads, in order: the words, then blocks for the answered widget, the agents named with `&` (`<named-agents>`, from everyone the box lists then),
   the review comments, and the files note. A `&` name the box doesn't list is refused (`409`), never
-  dropped. For a group chat, a client sends only the words, and the chat's own computer writes the
+  dropped. For a group chat, a client sends only the words (and the `pasted` marks of them), and the chat's own computer writes the
   block. Vectors: `vectors/message-parts.json`, `vectors/routes/names/agent-naming.json`.
 - Older messages have no parts: `POST kuvo/messages/parts` reads them, once each, before the page
   shows.
@@ -760,6 +760,10 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
   and a quote, leaving out any outside them, off a character's bounds or out of order, and all of
   them when it keeps other words. Clients draw each apart (monospaced, folded); without them a
   long message folds as words. The Rust box only; an edit in place drops them.
+  A group chat's message takes them the same way (`POST kuvo/groups/<id>`, `{text, pasted}`): the
+  chat's computer keeps them with the message (the words trimmed, so moved the same), lists them as
+  `pasted` on it in `GET kuvo/groups/<id>` and its events, and a move of the chat carries them. A
+  box before drops them and its messages fold as words; an older app sends none.
 - **What the box writes in.** The box's own messages to an agent (its sessions' news, a late answer of yours) are user messages marked `metadata.kuvo.note {from, line}`. A
   client shows the `line` as a line of what happened, never as your bubble, and leaves it out of
   Find, copy, export and history. Sessions' news (`metadata.kuvo.news`) and wake-up cards
