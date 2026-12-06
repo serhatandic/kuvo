@@ -133,9 +133,9 @@ impl Reads {
                 return Ok(None);
             };
             let mut all = here.store.items()?;
-            mentions::recover(&here.refs.mentions, &mut all);
-            if let Some(item) = here.refs.find(&all, &reference) {
-                return Ok(Some(here.detail(item, &all)?));
+            if let Some(at) = here.refs.find(&all, &reference).and_then(|item| all.iter().position(|each| std::ptr::eq(each, item))) {
+                mentions::recover(&here.refs.mentions, &mut all, at);
+                return Ok(Some(here.detail(&all[at], &all)?));
             }
             Ok(here.summary(&all, &reference, client)?.map(|item| json!({"item":item})))
         })
