@@ -18,6 +18,7 @@ import { spend } from "./rate-limits.ts";
 import { buyerRefusal, createHold, endSandbox, recordSale, salesState, type HoldView } from "./sales.ts";
 import type { Signedin } from "./sessions.ts";
 import { isGranted, takeGrant } from "./grants.ts";
+import { EXPORT_WINDOW } from "./rentals.ts";
 import { afterCheckout, afterDispute } from "./spikes.ts";
 import { notifyWaitlist } from "./waitlist.ts";
 
@@ -518,12 +519,16 @@ export interface SubscriptionView {
   billing: Billing;
   /** When the paid period ends (and, cancelled, when it stops). */
   periodEnd: string | null;
+  /** An admin's grant: no checkout, no renewal charge, nothing to cancel or change. */
+  granted: boolean;
   sandbox: {
     id: string;
     plan: PlanId;
     billing: Billing;
     state: "live" | "ended" | "starting" | "ready";
     computerKey?: string | null;
+    /** Until when an ended plan's data can be exported (then it's deleted); null while it runs. */
+    exportUntil?: string | null;
     pendingPlan: PlanId | null;
     pendingBilling: Billing | null;
     overCapacity: boolean;
@@ -541,14 +546,18 @@ function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
     pending_billing: Billing | null;
     over_capacity: number;
   }>("SELECT id, plan, billing, state, pending_plan, pending_billing, over_capacity FROM sandboxes WHERE subscription_id = ?1", row.id);
-  const rental = deps.config.boat && sandbox ? deps.db.get<{ phase: string; guest_key: string | null; joined_at: number | null; erase_requested: number; deleted_at: number | null }>(
-    "SELECT phase, guest_key, joined_at, erase_requested, deleted_at FROM rentals WHERE sandbox_id=?", sandbox.id) : undefined;
+  const rental = deps.config.boat && sandbox ? deps.db.get<{ phase: string; guest_key: string | null; joined_at: number | null; erase_requested: number; deleted_at: number | null; ended_at: number | null }>(
+    "SELECT phase, guest_key, joined_at, erase_requested, deleted_at, ended_at FROM rentals WHERE sandbox_id=?", sandbox.id) : undefined;
+  // The data window runs from the plan's end (as the rental lifecycle keeps it), not its last stop.
+  const exportUntil = rental && rental.ended_at !== null && !rental.erase_requested && rental.deleted_at === null
+    ? new Date(rental.ended_at + EXPORT_WINDOW).toISOString() : null;
   return {
     id: row.id,
     kind: row.kind,
     status: row.status,
     billing: product?.billing ?? sandbox?.billing ?? "monthly",
     periodEnd: row.period_end === null ? null : new Date(row.period_end).toISOString(),
+    granted: isGranted(deps, row.id),
     sandbox: sandbox
       ? {
           id: sandbox.id,
@@ -556,7 +565,7 @@ function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
           billing: sandbox.billing,
           state: deps.config.boat ? (sandbox.state === "ended" || rental?.erase_requested || rental?.deleted_at != null ||
             row.period_end !== null && row.period_end <= deps.clock.now() ? "ended" : rental?.joined_at != null ? "ready" : "starting") : sandbox.state,
-          ...(deps.config.boat ? { computerKey: rental?.joined_at != null ? rental.guest_key : null } : {}),
+          ...(deps.config.boat ? { computerKey: rental?.joined_at != null ? rental.guest_key : null, exportUntil } : {}),
           pendingPlan: sandbox.pending_plan,
           pendingBilling: sandbox.pending_billing,
           overCapacity: sandbox.over_capacity === 1,

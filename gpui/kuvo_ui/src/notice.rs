@@ -233,11 +233,19 @@ pub struct Said {
     pub tone: Tone,
     pub words: SharedString,
     pub trailing: Option<AnyElement>,
+    /// Drawn in its tone's icon's place (a small spinner, for something under way).
+    pub leading: Option<AnyElement>,
 }
 
 impl Said {
     pub fn new(id: impl Into<SharedString>, tone: Tone, words: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), tone, words: words.into(), trailing: None }
+        Self { id: id.into(), tone, words: words.into(), trailing: None, leading: None }
+    }
+
+    /// Drawn in its tone's icon's place.
+    pub fn leading(mut self, leading: impl IntoElement) -> Self {
+        self.leading = Some(leading.into_any_element());
+        self
     }
 
     pub fn trailing(mut self, trailing: impl IntoElement) -> Self {
@@ -319,6 +327,10 @@ impl RenderOnce for NoticeSlot {
         let mut fold = fold;
         for (at, said) in notices.into_iter().take(shown).enumerate() {
             let notice = Notice::said(said.id, said.tone, said.words);
+            let notice = match said.leading {
+                Some(leading) => notice.leading(leading),
+                None => notice,
+            };
             let trailing: Vec<AnyElement> = said.trailing.into_iter().chain(if at == 0 { fold.take() } else { None }).collect();
             let notice = if trailing.is_empty() { notice } else { notice.trailing(div().flex().items_center().gap(space::S1).children(trailing)) };
             rows.push(notice.into_any_element());
@@ -361,7 +373,10 @@ fn line(root: SharedString, notices: Vec<Said>, window: &mut Window, cx: &mut Ap
                 .items_center()
                 .gap(space::S1_5)
                 .tooltip(move |_, cx| crate::menu::Tooltip::new(words.clone()).build(cx))
-                .child(div().debug_selector(move || icon_selector.to_string()).flex_none().child(Icon::new(tone.icon()).size(IconSize::Nav).color(tone.color(cx))))
+                .child(div().debug_selector(move || icon_selector.to_string()).flex_none().flex().items_center().child(match said.leading {
+                    Some(leading) => leading,
+                    None => Icon::new(tone.icon()).size(IconSize::Nav).color(tone.color(cx)).into_any_element(),
+                }))
                 .child(div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(said.words))
                 .children(said.trailing.map(|trailing| div().flex_none().child(trailing)))
         }))

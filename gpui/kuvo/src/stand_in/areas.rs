@@ -691,9 +691,13 @@ fn said_more(mut computers: Vec<Value>, areas: &Areas, now: f64) -> Vec<Value> {
         }
     }
     let Some(cloud) = &areas.cloud else { return computers };
-    for (key, rental) in cloud.computers() {
+    for ((key, rental), sandbox) in cloud.computers().into_iter().zip(cloud.sandboxes.iter().filter(|sandbox| !cloud.cancelled.contains(&format!("sub_{}", sandbox.name)))) {
+        let said = sandbox.row().as_object().cloned().unwrap_or_default();
         match key.as_ref().and_then(|key| computers.iter_mut().find(|computer| computer["key"] == json!(key))) {
-            Some(computer) => computer["sandbox"] = rental,
+            Some(computer) => {
+                computer["sandbox"] = rental;
+                if let Some(row) = computer.as_object_mut() { row.extend(said); }
+            }
             None => {
                 let name = rental["name"].as_str().unwrap_or("Sandbox").to_owned();
                 let joined = key.is_some();
@@ -706,6 +710,7 @@ fn said_more(mut computers: Vec<Value>, areas: &Areas, now: f64) -> Vec<Value> {
                     row["atWork"] = json!([]);
                 }
                 row["sandbox"] = rental;
+                if let Some(row) = row.as_object_mut() { row.extend(said); }
                 computers.push(row);
             }
         }

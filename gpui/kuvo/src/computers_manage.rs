@@ -580,7 +580,7 @@ impl ComputersView {
     // MARK: Drawing on the page
 
     /// A computer's page head: its tile, its name (or the field editing it), and its one line.
-    pub(super) fn head(&mut self, computer: &Computer, line: String, renaming: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn head(&mut self, computer: &Computer, line: String, urgent: bool, renaming: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let field = self.renaming.as_ref().filter(|_| renaming).map(|(_, field)| field.clone());
         let top: AnyElement = match field {
@@ -609,8 +609,11 @@ impl ComputersView {
                 .child(Icon::new(IconName::Globe).size(IconSize::XSmall).color(c.text_faint))
                 .child("Shown on every app in your setup")
                 .into_any_element()
+        } else if line.is_empty() {
+            div().into_any_element()
         } else {
-            div().debug_selector(|| "computer-head-line".into()).text_ui(TypeSize::Body).text_color(c.text_muted).child(line).into_any_element()
+            // (A sandbox's last days in red, as its row says them.)
+            div().debug_selector(|| "computer-head-line".into()).text_ui(TypeSize::Body).text_color(if urgent { c.danger } else { c.text_muted }).child(line).into_any_element()
         };
         div()
             .debug_selector(|| "computer-head".into())

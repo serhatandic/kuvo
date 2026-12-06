@@ -508,6 +508,7 @@ fn a_picker_open_as_its_conversations_computer_goes_away_says_so_and_lists_again
         last_seen: None,
         updating: false,
         back_at: None,
+        standby: false,
     });
     view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(away), cx));
     cx.run_until_parked();
@@ -676,6 +677,7 @@ fn controls_survive_restart(cx: &mut TestAppContext, bot: bool) {
         last_seen: None,
         updating: true,
         back_at: None,
+        standby: false,
     });
     view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(away.clone()), cx));
     cx.run_until_parked();

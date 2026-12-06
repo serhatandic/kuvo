@@ -14,7 +14,9 @@ const STOPPED = new Set(["archived", "stopped"]);
 const CLAIM_LIFE = 30 * MINUTE;
 const LEASE = 2 * HOUR;
 const REFRESH = 7 * DAY;
-const EXPORT = 14 * DAY;
+/** How long an ended plan's data is kept for export, from the plan's end. */
+export const EXPORT_WINDOW = 14 * DAY;
+const EXPORT = EXPORT_WINDOW;
 /** How long after its claim expires a create whose answer was lost could still show up. */
 const GIVE_UP = HOUR;
 /** boat's answers to a create that mean it made nothing (not a timeout, a conflict or a rate limit). */
