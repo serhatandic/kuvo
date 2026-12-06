@@ -32,6 +32,7 @@ export const targets = {
   "darwin:x64": "x86_64-apple-darwin",
   "linux:arm64": "aarch64-unknown-linux-musl",
   "linux:x64": "x86_64-unknown-linux-musl",
+  "win32:arm64": "aarch64-pc-windows-gnullvm",
   "win32:x64": "x86_64-pc-windows-gnullvm",
 };
 export const target = targets[`${process.platform}:${process.arch}`];
@@ -49,7 +50,14 @@ export function releaseProgram(binary) {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "kuvo-release-program-"));
     process.once("exit", () => fs.rmSync(folder, { recursive: true, force: true }));
     const file = path.join(folder, "kuvo-box");
-    execFileSync("/usr/bin/strip", ["-o", file, binary.file], { stdio: ["ignore", "ignore", "pipe"] });
+    // (The keeper beside it too, where it's built: a release's files are taken from this folder.)
+    const keeper = path.join(path.dirname(binary.file), "kuvo-keeper");
+    for (const [from, to] of [[binary.file, file], [keeper, path.join(folder, "kuvo-keeper")]]) {
+      if (!fs.existsSync(from)) continue;
+      execFileSync("/usr/bin/strip", ["-o", to, from], { stdio: ["ignore", "ignore", "pipe"] });
+      // (strip keeps only a linker's own signature valid, and a Mac runs no program with a broken one.)
+      execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", to], { stdio: ["ignore", "ignore", "pipe"] });
+    }
     stripped.set(binary.file, file);
   }
   return stripped.get(binary.file);

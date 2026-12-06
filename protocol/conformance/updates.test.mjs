@@ -438,11 +438,11 @@ test("a signed shell-kept release with changed engine plugin files still switche
   timeout: releaseReturnMs + firstPreparationMs,
 }, t => heldAcrossSwitch(t, "shell", undefined, true));
 
-test("released beta.57 updates itself from the signed feed with a held turn and saved work", {
+test("the previous release updates itself from the signed feed with a held turn and saved work", {
   timeout: releaseReturnMs + firstPreparationMs,
 }, t => {
   const predecessor = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
-  if (!predecessor) return t.skip("Supply the stored beta.57 executable.");
+  if (!predecessor) return t.skip("Supply the released executable people run now in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.");
   return heldAcrossSwitch(t, "rust", predecessor);
 });
 
@@ -4433,6 +4433,8 @@ for (const tag of ["v0.7.2", "v0.8.0-beta.1"]) {
       fileURLToPath(new URL("../../", import.meta.url)), version, candidateTree, "unix", releaseProgram(binary)],
       { encoding: "utf8", timeout: 30000 });
     assert.equal(built.status, 0, built.stderr);
+    assert.equal(fs.existsSync(path.join(candidateTree, "bin/kuvo-keeper")),
+      fs.existsSync(path.join(path.dirname(binary.file), "kuvo-keeper")), "the pack carries the keeper that was built");
     const archive = path.join(root, "native.tar");
     assert.equal(spawnSync("tar", ["cf", archive, "-C", candidateTree, "box.json", "bin", "config"], { timeout: 30000 }).status, 0);
     const native = gzipSync(fs.readFileSync(archive), { level: 1 }), hash = digest(native);
@@ -4835,7 +4837,8 @@ async function menuBackground(file, sessions) {
   }
 }
 
-test("the Helper menu counts local turns, asks and background work and follows changes", { timeout: 45000 }, async t => {
+// (It starts 25 agents' turns one after another, over a second each: its time is for those.)
+test("the Helper menu counts local turns, asks and background work and follows changes", { timeout: 120000 }, async t => {
   // (On the Rust box the conversations are the coding agents', on the scripted Grok: their turns
   // held, the ask one of its own.)
   const { computer } = await bench(t, { agents: true });
