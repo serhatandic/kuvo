@@ -3,7 +3,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    fs, net::{Ipv6Addr, SocketAddr, UdpSocket}, path::PathBuf, sync::{Arc, Mutex, Weak}, time::{Duration, Instant},
+    fs, net::{Ipv6Addr, SocketAddr, UdpSocket}, path::{Path, PathBuf}, sync::{Arc, Mutex, Weak}, time::{Duration, Instant},
 };
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -285,6 +285,10 @@ pub struct Connections {
     projection_lock: PathBuf,
     relay: Mutex<Option<RelayRecord>>,
     flows: Mutex<HashMap<String, Flow>>,
+    /// Held while a sign-in's end is decided against what the vault keeps or loses (a disconnect,
+    /// a removal, a token kept, a flow's finishing): the vault may take minutes, and `flows` is
+    /// never held across that wait, as other requests read it.
+    gate: tokio::sync::Mutex<()>,
     remote_flows: Mutex<HashMap<String, RemoteFlow>>,
     refreshes: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     client: reqwest::Client,
@@ -319,6 +323,7 @@ impl Connections {
             installations, vault, config, computer_name,
             relay: Mutex::new(None),
             flows: Mutex::new(HashMap::new()),
+            gate: tokio::sync::Mutex::new(()),
             remote_flows: Mutex::new(HashMap::new()),
             refreshes: Mutex::default(),
             client: discovery_client,
@@ -337,10 +342,10 @@ impl Connections {
 
     pub fn relay_port(&self) -> Option<u16> { self.relay.lock().ok().and_then(|g| g.as_ref().map(|r| r.port)) }
 
-    pub fn connection_state(&self, app: &InstalledApp) -> &'static str {
+    pub async fn connection_state(&self, app: &InstalledApp) -> &'static str {
         if self.installations.removed_here(app) { return "sign-in"; }
         if app.auth == "open" { return "ready"; }
-        match self.connection_details(app).state {
+        match self.connection_details(app).await.state {
             ConnectionState::Connected => "ready",
             ConnectionState::Locked => "locked",
             ConnectionState::NotSignedIn | ConnectionState::Refused => "sign-in",
@@ -348,11 +353,13 @@ impl Connections {
         }
     }
 
-    pub(super) fn connection_details(&self, app: &InstalledApp) -> Connection {
+    pub(super) async fn connection_details(&self, app: &InstalledApp) -> Connection {
         if self.installations.removed_here(app) {
             return Connection { state: ConnectionState::NotSignedIn, signed_in_at: None, problem: Some("Removed from this computer.".into()), removed: true };
         }
-        self.vault.with_vault(|v| {
+        let app = app.clone();
+        self.vault.with_vault(move |v| {
+            let app = &app;
             if !v.made() { return Ok(Connection { state: ConnectionState::NotSignedIn, signed_in_at: None, problem: None, removed: false }); }
             if v.locked() { return Ok(Connection { state: ConnectionState::Locked, signed_in_at: None, problem: None, removed: false }); }
             let Some(item) = v.named(&credentials_name(app))? else {
@@ -372,14 +379,14 @@ impl Connections {
             let state = if values.contains_key("refused") || !usable { ConnectionState::Refused } else { ConnectionState::Connected };
             let signed_in_at = values.get("signed_in_at").and_then(|s| s.expose().parse().ok()).or(Some(item.created));
             Ok(Connection { state, signed_in_at, problem: (state == ConnectionState::Refused).then(|| "The service refused this sign-in.".into()), removed: false })
-        }).unwrap_or_else(|error| Connection {
+        }).await.unwrap_or_else(|error| Connection {
             state: if error.status == 423 { ConnectionState::Locked } else { ConnectionState::Unavailable },
             signed_in_at: None, problem: Some(error.message.into_owned()), removed: false,
         })
     }
 
-    pub(super) fn fleet_connection_details(&self, app: &InstalledApp) -> Connection {
-        let mut connection = self.connection_details(app);
+    pub(super) async fn fleet_connection_details(&self, app: &InstalledApp) -> Connection {
+        let mut connection = self.connection_details(app).await;
         if matches!(connection.state, ConnectionState::Locked | ConnectionState::Unavailable) { return connection; }
         if !connection.removed && let Some(problem) = self.kept_refusal(app) {
             connection.state = ConnectionState::Refused;
@@ -411,25 +418,26 @@ impl Connections {
     }
 
     fn forget_refusal(&self, app: &InstalledApp) -> Result<(), ConnectionError> {
-        kuvo_store::files::remove_file_synced(&self.refusal_path(app)).map(|_| ())
-            .map_err(|_| ConnectionError::new(503, "Couldn’t keep the sign-in setting on this computer."))
+        forget_refusal_at(&self.refusal_path(app))
     }
 
     // Set up this computer's existing safe-store backed vault, not a shared vault item.
     // Do this before opening OAuth, so a computer that cannot save its grant fails
     // before the user signs in to the provider.
-    fn prepare_sign_in(&self) -> Result<(), ConnectionError> {
+    async fn prepare_sign_in(&self) -> Result<(), ConnectionError> {
         self.vault.with_vault(|v| {
             if v.locked() { return Err(v.locked_error()); }
             if !v.made() { v.make()?; }
             Ok(())
-        }).map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))
+        }).await.map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))
     }
 
     // A refusal belongs to the credential actually used, not a later sign-in.
-    fn set_refused(&self, app: &InstalledApp, access: &str, refused: bool) {
-        let changed = self.vault.with_vault(|v| {
-            if !self.installations.read().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) { return Ok(false); }
+    async fn set_refused(&self, app: &InstalledApp, access: &str, refused: bool) {
+        let (installations, app_, access) = (self.installations.clone(), app.clone(), access.to_owned());
+        let changed = self.vault.with_vault(move |v| {
+            let (app, access) = (&app_, access.as_str());
+            if !installations.read().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) { return Ok(false); }
             let Some(item) = v.named(&credentials_name(app))? else { return Ok(false); };
             if item.fields.iter().any(|f| f == "refused") == refused { return Ok(false); }
             let values = v.values(&item.id)?;
@@ -443,98 +451,80 @@ impl Connections {
             let signed_in_at = values.get("signed_in_at").map(|s| s.expose().to_owned()).unwrap_or_else(|| item.created.to_string());
             v.change(&item.id, Map::from_iter([("values".into(),json!({"refused": if refused { json!("true") } else { Value::Null },"signed_in_at":signed_in_at}))]), now_ms())?;
             Ok(true)
-        }).unwrap_or(false);
-        if changed { let _ = self.project_apps(None); }
+        }).await.unwrap_or(false);
+        if changed { let _ = self.project_apps(None).await; }
     }
 
-    fn keep_credential(&self, app: &InstalledApp, record: BTreeMap<String, String>) -> Result<(), ConnectionError> {
-        self.keep_credential_if(app, record, None)
+    async fn keep_credential(&self, app: &InstalledApp, record: BTreeMap<String, String>) -> Result<(), ConnectionError> {
+        self.keep_credential_if(app, record, None).await
     }
 
-    fn keep_credential_if(&self, app: &InstalledApp, mut record: BTreeMap<String, String>, expected_oauth: Option<&str>) -> Result<(), ConnectionError> {
-        let host = Url::parse(&app.url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
-        let name = credentials_name(app);
-        if let Some(id) = &app.installation {
-            record.insert("installation".into(), id.clone());
-        }
-        let mut given = Map::from_iter([("kind".into(), json!("key")), ("name".into(), json!(name)), ("sites".into(), json!([host])), ("values".into(), json!(record))]);
-        let now = VaultResident::now_millis();
-        self.vault.with_vault(|v| {
-            if expected_oauth.is_some() && self.installations.removed_here(app)
-                || !self.installations.read().is_ok_and(|s| s.apps.iter().any(|a| connection_revision(a) == connection_revision(app))) {
-                return Err(crate::vault::Error::refused(409, "The integration changed. Sign in again."));
-            }
-            if v.locked() { return Err(v.locked_error()); }
-            if !v.made() && expected_oauth.is_none() { v.make()?; }
-            let before = v.named(&name)?;
-            if let Some(expected) = expected_oauth {
-                // A refresh must never restore a credential the user disconnected,
-                // replace a new sign-in, or revive a removed installation.
-                let matches = match &before {
-                    Some(item) => {
-                        let values = v.values(&item.id)?;
-                        matches_installation(app, &values) && values.get("oauth").is_some_and(|value| value.expose() == expected)
-                    }
-                    None => false,
-                };
-                if !matches { return Err(crate::vault::Error::refused(403, "The app connection changed. Try again.")); }
-            }
-            if let Some(before) = before { given.get_mut("values").unwrap()["refused"] = Value::Null; v.change(&before.id, given, now)?; } else { v.add(given, now)?; }
-            if expected_oauth.is_none() && self.installations.removed_here(app) {
-                self.installations.set_removed_here(app, false).map_err(|e| crate::vault::Error::refused(503, e))?;
-            }
-            Ok(())
-        }).map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))
+    async fn keep_credential_if(&self, app: &InstalledApp, record: BTreeMap<String, String>, expected_oauth: Option<&str>) -> Result<(), ConnectionError> {
+        let (installations, app, expected_oauth) = (self.installations.clone(), app.clone(), expected_oauth.map(str::to_owned));
+        self.vault.with_vault(move |v| keep_in_vault(&installations, v, &app, record, expected_oauth.as_deref()))
+            .await.map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))
     }
 
-    pub fn connect_token(&self, app: &InstalledApp, token: &str) -> Result<(), ConnectionError> {
+    pub async fn connect_token(&self, app: &InstalledApp, token: &str) -> Result<(), ConnectionError> {
         if !(4..=8192).contains(&token.len()) || token.bytes().any(|b| !(0x21..=0x7e).contains(&b)) {
             return Err(ConnectionError::new(400, "Enter the personal access token issued by the service."));
         }
-        self.prepare_sign_in()?;
-        let _flows = self.flows.lock().map_err(|_| ConnectionError::new(500, "The sign-in state couldn’t be read."))?;
+        self.prepare_sign_in().await?;
+        let _gate = self.gate.lock().await;
+        if self.flows.lock().is_err() { return Err(ConnectionError::new(500, "The sign-in state couldn’t be read.")); }
         self.forget_refusal(app)?;
-        self.keep_credential(app, BTreeMap::from([("token".into(), token.into()), ("signed_in_at".into(), now_ms().to_string())]))
+        self.keep_credential(app, BTreeMap::from([("token".into(), token.into()), ("signed_in_at".into(), now_ms().to_string())])).await
     }
 
-    pub fn disconnect(&self, app: &InstalledApp) -> Result<(), ConnectionError> {
+    pub async fn disconnect(&self, app: &InstalledApp) -> Result<(), ConnectionError> {
         if app.auth == "open" { return Ok(()); }
-        let mut flows = self.flows.lock().map_err(|_| ConnectionError::new(500, "The sign-in state couldn’t be read."))?;
-        if flows.values().any(|f| same_installation(&f.app, app) && f.finishing) {
-            return Err(ConnectionError::new(409, "This sign-in is finishing. Try again in a moment."));
+        let _gate = self.gate.lock().await;
+        {
+            let flows = self.flows.lock().map_err(|_| ConnectionError::new(500, "The sign-in state couldn’t be read."))?;
+            if flows.values().any(|f| same_installation(&f.app, app) && f.finishing) {
+                return Err(ConnectionError::new(409, "This sign-in is finishing. Try again in a moment."));
+            }
         }
-        let name = credentials_name(app);
-        self.vault.with_vault(|v| {
+        let (installations, app_) = (self.installations.clone(), app.clone());
+        self.vault.with_vault(move |v| {
+            let app = &app_;
+            let name = credentials_name(app);
             if v.locked() { return Err(crate::vault::Error::refused(423, "Unlock this computer’s vault to disconnect the app.")); }
-            if !self.installations.read().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) {
+            if !installations.read().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) {
                 return Err(crate::vault::Error::refused(409, "The integration changed. Read it again."));
             }
             if let Some(item) = v.named(&name)? { v.remove(&item.id)?; }
             Ok(())
-        }).map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))?;
-        flows.retain(|_, f| !same_installation(&f.app, app));
+        }).await.map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))?;
+        self.flows.lock().map_err(|_| ConnectionError::new(500, "The sign-in state couldn’t be read."))?
+            .retain(|_, f| !same_installation(&f.app, app));
         self.forget_refusal(app)?;
         Ok(())
     }
 
-    pub fn enable_here(&self, app: &InstalledApp) -> Result<Vec<String>, ConnectionError> {
+    pub async fn enable_here(&self, app: &InstalledApp) -> Result<Vec<String>, ConnectionError> {
         if !self.installations.read().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) {
             return Err(ConnectionError::new(409, "The integration changed. Read it again."));
         }
         self.installations.set_removed_here(app, false).map_err(|e| ConnectionError::new(503, e))?;
-        Ok(self.project_apps(None))
+        Ok(self.project_apps(None).await)
     }
 
-    pub fn remove_here(&self, app: &InstalledApp) -> Result<Vec<String>, ConnectionError> {
+    pub async fn remove_here(&self, app: &InstalledApp) -> Result<Vec<String>, ConnectionError> {
         // Make a local withdrawal durable, and never let a pending OAuth
         // callback or credential refresh put a withdrawn integration back.
         {
-            let mut flows = self.flows.lock().map_err(|_| ConnectionError::new(500, "The sign-in state couldn’t be read."))?;
-            if flows.values().any(|f| same_installation(&f.app, app) && f.finishing) {
-                return Err(ConnectionError::new(409, "This sign-in is finishing. Try removing it in a moment."));
+            let _gate = self.gate.lock().await;
+            {
+                let flows = self.flows.lock().map_err(|_| ConnectionError::new(500, "The sign-in state couldn’t be read."))?;
+                if flows.values().any(|f| same_installation(&f.app, app) && f.finishing) {
+                    return Err(ConnectionError::new(409, "This sign-in is finishing. Try removing it in a moment."));
+                }
             }
-            self.vault.with_vault(|v| {
-                if !self.installations.read().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) {
+            let (installations, app_) = (self.installations.clone(), app.clone());
+            self.vault.with_vault(move |v| {
+                let app = &app_;
+                if !installations.read().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) {
                     return Err(crate::vault::Error::refused(409, "The integration changed. Read it again."));
                 }
                 // Refuse first if a grant can't be removed safely. This ensures a
@@ -543,32 +533,34 @@ impl Connections {
                     if v.locked() { return Err(crate::vault::Error::refused(423, "Unlock this computer’s vault to remove the integration.")); }
                     if let Some(item) = v.named(&credentials_name(app))? { v.remove(&item.id)?; }
                 }
-                self.installations.set_removed_here(app, true)
+                installations.set_removed_here(app, true)
                     .map_err(|e| crate::vault::Error::refused(503, e))?;
                 Ok(())
-            }).map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))?;
-            flows.retain(|_, f| !same_installation(&f.app, app));
+            }).await.map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))?;
+            self.flows.lock().map_err(|_| ConnectionError::new(500, "The sign-in state couldn’t be read."))?
+                .retain(|_, f| !same_installation(&f.app, app));
         }
-        Ok(self.project_apps(None))
+        Ok(self.project_apps(None).await)
     }
 
-    pub fn clean_removed_connections(&self) {
-        let _ = self.vault.with_vault(|v| {
+    pub async fn clean_removed_connections(&self) {
+        let installations = self.installations.clone();
+        let _ = self.vault.with_vault(move |v| {
             if !v.made() || v.locked() { return Ok(()); }
             // Read the accepted state while holding the vault lock, so a concurrent
             // sign-in cannot be deleted by a cleaner using an older keep-set.
-            let Ok(state) = self.installations.read() else { return Ok(()) };
+            let Ok(state) = installations.read() else { return Ok(()) };
             let keep: HashMap<_, _> = state.apps.iter().map(|app| (credentials_name(app), app)).collect();
             for item in v.items()? {
                 if !is_cred_name(&item.name) || !item.fields.iter().any(|f| f == "token" || f == "oauth") { continue; }
                 let stale = match keep.get(&item.name) {
                     None => true,
-                    Some(app) => self.installations.removed_here(app) || app.installation.is_some() && !matches_installation(app, &v.values(&item.id)?),
+                    Some(app) => installations.removed_here(app) || app.installation.is_some() && !matches_installation(app, &v.values(&item.id)?),
                 };
                 if stale { let _ = v.remove(&item.id); }
             }
             Ok(())
-        });
+        }).await;
     }
 
     async fn https_fetch(&self, req: reqwest::RequestBuilder, url: &str) -> Result<reqwest::Response, ConnectionError> {
@@ -790,7 +782,7 @@ impl Connections {
 
     pub(super) async fn start_sign_in_at(&self, app: &InstalledApp, port: u16) -> Result<Value, ConnectionError> {
         if port == 0 { return Err(ConnectionError::new(400, "Choose a browser on a computer in your setup.")); }
-        self.prepare_sign_in()?;
+        self.prepare_sign_in().await?;
         let response = self.https_fetch(self.initialize(app)?, &app.url).await?;
         let challenge = oauth_challenge(&response);
         drop(response);
@@ -805,10 +797,11 @@ impl Connections {
 
     async fn start_discovered_at(&self, app: &InstalledApp, port: u16, discovery: OAuthDiscovery) -> Result<Value, ConnectionError> {
         if port == 0 { return Err(ConnectionError::new(400, "Choose a browser on a computer in your setup.")); }
-        self.prepare_sign_in()?;
+        self.prepare_sign_in().await?;
         let now = now_ms();
         let (state, verifier) = (new_key(), format!("{}{}", new_key(), new_key()));
         let redirect = format!("http://127.0.0.1:{port}{CALLBACK_PATH}");
+        let gate = self.gate.lock().await;
         {
             let mut map = self.flows.lock().map_err(|_| ConnectionError::new(500, "The sign-in state couldn’t be read."))?;
             map.retain(|_, f| f.expires > now || f.finishing);
@@ -824,6 +817,7 @@ impl Connections {
                 verifier: verifier.clone(), tokens: None, expiry: None,
             });
         }
+        drop(gate);
         let mut preparing = Preparing { flows: &self.flows, attempt: &state, ready: false };
         let OAuthDiscovery { metadata: meta, scope } = discovery;
         let reg = meta.registration_endpoint.as_deref().expect("discovered registration endpoint");
@@ -867,10 +861,10 @@ impl Connections {
             .ok_or_else(|| ConnectionError::new(404, "That sign-in has ended. Start again."))
     }
 
-    pub fn sign_in_status(&self, app: &InstalledApp, attempt: &str) -> Result<Value, ConnectionError> {
+    pub async fn sign_in_status(&self, app: &InstalledApp, attempt: &str) -> Result<Value, ConnectionError> {
         let flow = self.active_flow(app, attempt)?;
         if flow.done {
-            if self.connection_state(app) != "ready" {
+            if self.connection_state(app).await != "ready" {
                 return Err(ConnectionError::new(409, "The sign-in is no longer connected on this computer. Start again."));
             }
             return Ok(json!({ "state": "connected" }));
@@ -888,7 +882,7 @@ impl Connections {
         Ok(())
     }
 
-    pub async fn finish_sign_in(&self, app: &InstalledApp, attempt: &str, address: &str) -> Result<Vec<String>, ConnectionError> {
+    pub async fn finish_sign_in(self: &Arc<Self>, app: &InstalledApp, attempt: &str, address: &str) -> Result<Vec<String>, ConnectionError> {
         let flow = self.active_flow(app, attempt)?;
         let url = Url::parse(address).map_err(|_| ConnectionError::new(400, "Paste the full address from the sign-in page."))?;
         let cb = Url::parse(&flow.redirect).map_err(|_| ConnectionError::new(400, "That address doesn’t match this sign-in."))?;
@@ -896,7 +890,7 @@ impl Connections {
         self.finish_return(app, attempt, returned).await
     }
 
-    pub(super) async fn finish_remote_sign_in(&self, app: &InstalledApp, attempt: &str, body: &Value) -> Result<Vec<String>, ConnectionError> {
+    pub(super) async fn finish_remote_sign_in(self: &Arc<Self>, app: &InstalledApp, attempt: &str, body: &Value) -> Result<Vec<String>, ConnectionError> {
         let returned = if let Some(code) = body["code"].as_str().filter(|c| !c.is_empty() && c.len() <= 8192) {
             BrowserReturn::Code(code.to_owned())
         } else if let Some(error) = body["error"].as_str() {
@@ -905,35 +899,51 @@ impl Connections {
         self.finish_return(app, attempt, returned).await
     }
 
-    async fn finish_return(&self, app: &InstalledApp, attempt: &str, returned: BrowserReturn) -> Result<Vec<String>, ConnectionError> {
-        let mut flow = self.active_flow(app, attempt)?;
+    async fn finish_return(self: &Arc<Self>, app: &InstalledApp, attempt: &str, returned: BrowserReturn) -> Result<Vec<String>, ConnectionError> {
+        let flow = self.active_flow(app, attempt)?;
         if let Some(problem) = flow.problem { return Err(ConnectionError::new(409, problem)); }
         if flow.done {
-            self.sign_in_status(app, attempt)?;
-            return Ok(self.project_apps(None));
+            self.sign_in_status(app, attempt).await?;
+            return Ok(self.project_apps(None).await);
         }
-        {
+        let gate = self.gate.lock().await;
+        let done = {
             let mut g = self.flows.lock().map_err(|_| ConnectionError::new(500, "lock poisoned"))?;
             let f = g.get_mut(attempt).ok_or_else(|| ConnectionError::new(404, "That sign-in has ended. Start again."))?;
             if f.done {
-                drop(g);
-                self.sign_in_status(app, attempt)?;
-                return Ok(self.project_apps(None));
+                true
+            } else {
+                if let Some(problem) = &f.problem { return Err(ConnectionError::new(409, problem.clone())); }
+                if f.finishing { return Err(ConnectionError::new(409, "This sign-in is finishing.")); }
+                if let BrowserReturn::Refusal(reason) = &returned {
+                    f.problem = Some(reason.clone());
+                    self.record_refusal(app, reason);
+                    return Err(ConnectionError::new(409, reason.clone()));
+                }
+                f.finishing = true;
+                false
             }
-            if let Some(problem) = &f.problem { return Err(ConnectionError::new(409, problem.clone())); }
-            if f.finishing { return Err(ConnectionError::new(409, "This sign-in is finishing.")); }
-            if let BrowserReturn::Refusal(reason) = &returned {
-                f.problem = Some(reason.clone());
-                self.record_refusal(app, reason);
-                return Err(ConnectionError::new(409, reason.clone()));
-            }
-            f.finishing = true;
+        };
+        drop(gate);
+        if done {
+            self.sign_in_status(app, attempt).await?;
+            return Ok(self.project_apps(None).await);
         }
         let BrowserReturn::Code(code) = returned else { unreachable!() };
+        // The exchange, the saved credential and the flow's end go on though the browser's
+        // request is dropped (a credential kept on the vault's thread isn't taken back): a
+        // sign-in's one-time code is used once.
+        let (this, app, attempt) = (self.clone(), app.clone(), attempt.to_owned());
+        tokio::spawn(async move { this.finish_exchange(&app, &attempt, flow, code).await })
+            .await
+            .unwrap_or_else(|_| Err(ConnectionError::new(500, "The sign-in stopped. Try again.")))
+    }
+
+    async fn finish_exchange(&self, app: &InstalledApp, attempt: &str, mut flow: Flow, code: String) -> Result<Vec<String>, ConnectionError> {
         let mut finishing = Finishing { flows:&self.flows, attempt, complete:false };
         let result: Result<(), ConnectionError> = async {
         let (meta, ci) = (flow.discovery.as_ref().ok_or_else(|| ConnectionError::new(502, "Start sign-in again."))?, flow.client.as_ref().ok_or_else(|| ConnectionError::new(502, "Start sign-in again."))?);
-        let mut form = vec![("grant_type", "authorization_code".into()), ("code", code.into()), ("redirect_uri", flow.redirect.clone()), ("client_id", ci.client_id.clone()), ("code_verifier", flow.verifier.clone())];
+        let mut form = vec![("grant_type", "authorization_code".into()), ("code", code.clone()), ("redirect_uri", flow.redirect.clone()), ("client_id", ci.client_id.clone()), ("code_verifier", flow.verifier.clone())];
         if let Some(sec) = &ci.client_secret { form.push(("client_secret", sec.clone())); }
         if let Some(resource) = &meta.resource { form.push(("resource", resource.clone())); }
         let tok: Option<OAuthTokens> = match self.https_fetch(self.client.post(&meta.token_endpoint).form(&form), &meta.token_endpoint).await {
@@ -949,17 +959,18 @@ impl Connections {
         flow.expiry = tokens.expires_in.map(|s| now_ms() + s * 1000);
         flow.tokens = Some(tokens);
         let stored = StoredOAuth { tokens: flow.tokens.clone(), expiry: flow.expiry, client: flow.client.clone(), discovery: flow.discovery.clone(), redirect: Some(flow.redirect.clone()), scope: flow.scope.clone() };
-        self.keep_credential(app, BTreeMap::from([("oauth".into(), serde_json::to_string(&stored).unwrap_or_default()), ("signed_in_at".into(), now_ms().to_string())]))?;
+        self.keep_credential(app, BTreeMap::from([("oauth".into(), serde_json::to_string(&stored).unwrap_or_default()), ("signed_in_at".into(), now_ms().to_string())])).await?;
         Ok(())
         }.await;
         if let Err(error) = result {
+            let _gate = self.gate.lock().await;
             if let Ok(mut flows) = self.flows.lock() && let Some(f) = flows.get_mut(attempt) {
                 f.problem = Some(refusal_reason(&error.message));
                 self.record_refusal(app, &error.message);
             }
             return Err(error);
         }
-        let problems = self.project_apps(None);
+        let problems = self.project_apps(None).await;
         finishing.complete = true;
         Ok(problems)
     }
@@ -1022,8 +1033,10 @@ impl Connections {
             }
         };
         let _refresh = lock.lock().await;
-        let vals = self.vault.with_vault(|v| {
-            if self.installations.removed_here(app) || v.paused_for(None, None)?.is_some() || !self.installations.read().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) { return Err(crate::vault::Error::refused(403, "Connect this app in Marketplace.")); }
+        let (installations, app_, name_) = (self.installations.clone(), app.clone(), name.clone());
+        let vals = self.vault.with_vault(move |v| {
+            let (app, name) = (&app_, &name_);
+            if installations.removed_here(app) || v.paused_for(None, None)?.is_some() || !installations.read().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) { return Err(crate::vault::Error::refused(403, "Connect this app in Marketplace.")); }
             let item = v.named(&name)?.ok_or_else(|| crate::vault::Error::refused(403, "Connect this app in Marketplace."))?;
             let values = v.values(&item.id)?;
             if !matches_installation(app, &values) {
@@ -1034,7 +1047,7 @@ impl Connections {
                 return Err(crate::vault::Error::refused(403, "Sign in to this app again."));
             }
             Ok(values.into_iter().map(|(k, s)| (k, s.expose().to_owned())).collect::<BTreeMap<_, _>>())
-        }).map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))?;
+        }).await.map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))?;
         if app.auth == "token" && let Some(tok) = vals.get("token").filter(|s| !s.is_empty()) { return Ok(tok.clone()); }
         let mut st: StoredOAuth = serde_json::from_str(vals.get("oauth").map(String::as_str).unwrap_or("{}")).unwrap_or_default();
         if let Some(t) = st.tokens.as_ref().filter(|t| !t.access_token.is_empty()) && st.expiry.is_none_or(|e| e > now_ms() + 30_000) {
@@ -1048,7 +1061,7 @@ impl Connections {
         let r = self.https_fetch(self.client.post(&meta.token_endpoint).form(&form), &meta.token_endpoint).await?;
         if !r.status().is_success() {
             if matches!(r.status(), StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
-                && let Some(t) = &st.tokens { self.set_refused(app, &t.access_token, true); }
+                && let Some(t) = &st.tokens { self.set_refused(app, &t.access_token, true).await; }
             return Err(err());
         }
         let mut tokens: OAuthTokens = r.json().await.map_err(|_| err())?;
@@ -1061,15 +1074,17 @@ impl Connections {
         st.expiry = tokens.expires_in.map(|s| now_ms() + s * 1000);
         st.tokens = Some(tokens);
         let signed_in_at = signed_in_at.unwrap_or_else(now_ms);
-        self.keep_credential_if(app, BTreeMap::from([("oauth".into(), serde_json::to_string(&st).unwrap_or_default()), ("signed_in_at".into(), signed_in_at.to_string())]), vals.get("oauth").map(String::as_str))?;
+        self.keep_credential_if(app, BTreeMap::from([("oauth".into(), serde_json::to_string(&st).unwrap_or_default()), ("signed_in_at".into(), signed_in_at.to_string())]), vals.get("oauth").map(String::as_str)).await?;
         Ok(tok)
     }
 
-    pub fn project_apps(&self, apps: Option<&[InstalledApp]>) -> Vec<String> {
+    pub async fn project_apps(&self, apps: Option<&[InstalledApp]>) -> Vec<String> {
         let owned;
         let apps = match apps { Some(a) => a, None => match self.installations.read() { Ok(s) => { owned = s.apps; &owned } Err(e) => return vec![e] } };
         let _ = kuvo_store::files::create_private_dirs(&self.installations.marketplace_dir);
-        let Ok(_g) = OwnedLock::acquire(&self.projection_lock, Duration::from_secs(15)) else { return vec!["Couldn’t lock Marketplace app projection.".into()]; };
+        // (Others wait for this lock as long as its holder waits on the vault: not on a worker.)
+        let lock = self.projection_lock.clone();
+        let Ok(Ok(_g)) = kuvo_os::threads::own_thread("kuvo-projection-lock", move || OwnedLock::acquire(&lock, Duration::from_secs(15))).await else { return vec!["Couldn’t lock Marketplace app projection.".into()]; };
 
         // A private directory of connected apps for Kuvo's tool server. Even open apps go
         // through Connections, so configured headers and resolved environment values stay here.
@@ -1077,7 +1092,7 @@ impl Connections {
         if let Some(rel) = self.relay.lock().ok().and_then(|g| g.clone()) {
             for app in apps {
                 if self.installations.removed_here(app) { continue; }
-                let connection = (app.auth != "open").then(|| self.connection_details(app));
+                let connection = if app.auth != "open" { Some(self.connection_details(app).await) } else { None };
                 if connection.as_ref().is_none_or(|c| c.state == ConnectionState::Connected) {
                     let signed_in_at = connection.and_then(|c| c.signed_in_at);
                     wanted.insert(server_name(&app.id), json!({
@@ -1106,11 +1121,13 @@ impl Connections {
             .unwrap_or_default();
         // Do not retire a legacy entry based on an earlier accepted setup snapshot.
         let current = self.installations.read().ok();
-        let connected_oauth: Vec<_> = apps.iter().filter(|app|
-            app.auth == "oauth" && app.headers.is_empty() && wanted.contains_key(&server_name(&app.id))
-                && current.as_ref().is_some_and(|s| s.apps.iter().any(|a| a == *app))
-                && self.connection_details(app).state == ConnectionState::Connected
-        ).collect();
+        let mut connected_oauth: Vec<_> = Vec::new();
+        for app in apps {
+            if app.auth == "oauth" && app.headers.is_empty() && wanted.contains_key(&server_name(&app.id))
+                && current.as_ref().is_some_and(|s| s.apps.iter().any(|a| a == app))
+                && self.connection_details(app).await.state == ConnectionState::Connected
+            { connected_oauth.push(app); }
+        }
         if before.is_empty() && pending.is_empty() && connected_oauth.is_empty() {
             return Vec::new();
         }
@@ -1147,10 +1164,16 @@ impl Connections {
             }
         }
         // Recheck before the canonical CAS, including the local credential.
-        if !retired.is_empty() && self.installations.read().is_ok_and(|s|
-            connected_oauth.iter().all(|app| s.apps.iter().any(|a| a == *app)
-                && self.connection_details(app).state == ConnectionState::Connected))
-        {
+        let mut still_connected = false;
+        if !retired.is_empty() && let Ok(now) = self.installations.read() {
+            still_connected = true;
+            for app in &connected_oauth {
+                if !now.apps.iter().any(|a| a == *app)
+                    || self.connection_details(app).await.state != ConnectionState::Connected
+                { still_connected = false; break; }
+            }
+        }
+        if still_connected {
             match kuvo_store::settings::retire_opencode_servers(&self.config.home, &retired) {
                 Ok(names) => {
                     let legacy_sign_ins = kuvo_agents::mcp_oauth::McpSignIns::for_home(&self.config.home);
@@ -1215,7 +1238,7 @@ impl Connections {
         Ok(RelayServer { stop: Some(stop_tx), task })
     }
 
-    async fn handle_relay_request(&self, req: Request<Incoming>) -> Response<RelayBody> {
+    async fn handle_relay_request(self: &Arc<Self>, req: Request<Incoming>) -> Response<RelayBody> {
         let Some(rec) = self.relay.lock().ok().and_then(|g| g.clone()) else {
             return plain(StatusCode::SERVICE_UNAVAILABLE, "This computer couldn’t load its Marketplace connections.");
         };
@@ -1248,7 +1271,7 @@ impl Connections {
         let Some(id) = path.strip_prefix("/marketplace/mcp/").filter(|s| !s.is_empty() && !s.contains('/')) else { return empty_status(StatusCode::NOT_FOUND); };
         let Some(app) = self.installations.read().ok().and_then(|st| st.apps.into_iter().find(|a| a.id == id)) else { return empty_status(StatusCode::NOT_FOUND); };
         if self.installations.removed_here(&app) { return empty_status(StatusCode::NOT_FOUND); }
-        let connection = (app.auth != "open").then(|| self.connection_details(&app));
+        let connection = if app.auth != "open" { Some(self.connection_details(&app).await) } else { None };
         let signed_in_at = connection.as_ref().and_then(|c| c.signed_in_at);
         let expected = format!("Bearer {}", app_key(&rec.key, &app, signed_in_at));
         let given = req.headers().get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -1270,7 +1293,7 @@ impl Connections {
         } else {
             if connection.is_some_and(|c| c.state != ConnectionState::Connected) {
                 // A credential may have expired since the last projection.
-                let _ = self.project_apps(None);
+                let _ = self.project_apps(None).await;
                 return plain(StatusCode::FORBIDDEN, "Connect this app in Marketplace.");
             }
             let Ok(token) = self.access(&app, signed_in_at).await else { return plain(StatusCode::FORBIDDEN, "Connect this app in Marketplace or unlock this computer’s vault."); };
@@ -1283,8 +1306,8 @@ impl Connections {
         let Ok(upstream) = up.send().await else { return plain(StatusCode::BAD_GATEWAY, "The app could not be reached."); };
         let status = upstream.status();
         if let Some(token) = token {
-            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) { self.set_refused(&app, &token,true); }
-            else if status.is_success() { self.set_refused(&app,&token,false); }
+            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) { self.set_refused(&app, &token,true).await; }
+            else if status.is_success() { self.set_refused(&app,&token,false).await; }
         }
         let kept_headers: Vec<_> = ["content-type", "mcp-session-id", "mcp-protocol-version"].into_iter()
             .filter_map(|n| Some((n, upstream.headers().get(n)?.clone()))).collect();
@@ -1311,6 +1334,52 @@ fn plain(status: StatusCode, text: &'static str) -> Response<RelayBody> {
     r
 }
 fn empty_status(status: StatusCode) -> Response<RelayBody> { let mut r = Response::new(Full::new(Bytes::new()).map_err(|never| match never {}).boxed_unsync()); *r.status_mut() = status; r }
+fn forget_refusal_at(path: &Path) -> Result<(), ConnectionError> {
+    kuvo_store::files::remove_file_synced(path).map(|_| ())
+        .map_err(|_| ConnectionError::new(503, "Couldn’t keep the sign-in setting on this computer."))
+}
+
+/// Keep `record` as the app's credential, in the vault (so on the vault's thread).
+fn keep_in_vault(
+    installations: &InstallationsStore,
+    v: &mut crate::vault::Vault,
+    app: &InstalledApp,
+    mut record: BTreeMap<String, String>,
+    expected_oauth: Option<&str>,
+) -> Result<(), crate::vault::Error> {
+    let host = Url::parse(&app.url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
+    let name = credentials_name(app);
+    if let Some(id) = &app.installation {
+        record.insert("installation".into(), id.clone());
+    }
+    let mut given = Map::from_iter([("kind".into(), json!("key")), ("name".into(), json!(name)), ("sites".into(), json!([host])), ("values".into(), json!(record))]);
+    let now = VaultResident::now_millis();
+    if expected_oauth.is_some() && installations.removed_here(app)
+        || !installations.read().is_ok_and(|s| s.apps.iter().any(|a| connection_revision(a) == connection_revision(app))) {
+        return Err(crate::vault::Error::refused(409, "The integration changed. Sign in again."));
+    }
+    if v.locked() { return Err(v.locked_error()); }
+    if !v.made() && expected_oauth.is_none() { v.make()?; }
+    let before = v.named(&name)?;
+    if let Some(expected) = expected_oauth {
+        // A refresh must never restore a credential the user disconnected,
+        // replace a new sign-in, or revive a removed installation.
+        let matches = match &before {
+            Some(item) => {
+                let values = v.values(&item.id)?;
+                matches_installation(app, &values) && values.get("oauth").is_some_and(|value| value.expose() == expected)
+            }
+            None => false,
+        };
+        if !matches { return Err(crate::vault::Error::refused(403, "The app connection changed. Try again.")); }
+    }
+    if let Some(before) = before { given.get_mut("values").unwrap()["refused"] = Value::Null; v.change(&before.id, given, now)?; } else { v.add(given, now)?; }
+    if expected_oauth.is_none() && installations.removed_here(app) {
+        installations.set_removed_here(app, false).map_err(|e| crate::vault::Error::refused(503, e))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn is_cred_name(name: &str) -> bool {
     name.strip_prefix("Marketplace · ").and_then(|r| r.rsplit_once(" · ")).is_some_and(|(id, h)| {
         !id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')

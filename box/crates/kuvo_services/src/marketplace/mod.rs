@@ -93,10 +93,7 @@ impl ResidentMarketplace {
         ]);
         // Initial installed projections must be available before the first route answer, as before.
         let initial = bg.clone();
-        let initial_state = tokio::task::spawn_blocking(move || recheck(&initial, None, true))
-            .await
-            .ok()
-            .flatten();
+        let initial_state = recheck(&initial, None, true).await;
         let projection = tokio::spawn(async move {
             let mut previous = initial_state;
             loop {
@@ -107,11 +104,7 @@ impl ResidentMarketplace {
                         match &mut setup_changes { Some(setup) => setup.changed().await, None => std::future::pending().await }
                     } => if !result { setup_changes = None; false } else { false },
                 };
-                let svc = bg.clone();
-                previous = tokio::task::spawn_blocking(move || recheck(&svc, previous, force))
-                    .await
-                    .ok()
-                    .flatten();
+                previous = recheck(&bg, previous, force).await;
             }
         });
         let svc = service.clone();
@@ -140,11 +133,32 @@ impl ResidentMarketplace {
 /// An empty installation with no prior projection needs no vault read, skill scan or lock.
 /// A previous installation may have left projection files or credentials to clean away, including
 /// credentials removed from the setup while this computer's vault was locked.
-fn recheck(
-    svc: &routes::MarketplaceService,
+async fn recheck(
+    svc: &Arc<routes::MarketplaceService>,
     previous: Option<installations::Installations>,
     force: bool,
 ) -> Option<installations::Installations> {
+    // The file work stays on the blocking pool; the vault is read on its own thread.
+    let checked = svc.clone();
+    let (state, reconcile) = tokio::task::spawn_blocking(move || changed_state(&checked, previous, force)).await.ok().flatten()?;
+    if reconcile {
+        // (A projection step that panics is tried again with the next change, as it was.)
+        let (files, kept) = (svc.clone(), state.clone());
+        tokio::task::spawn_blocking(move || files.project_skills(&kept, &[])).await.ok()?;
+        let _ = svc.connections.project_apps(Some(&state.apps)).await;
+        let (scopes, kept) = (svc.clone(), state.clone());
+        tokio::task::spawn_blocking(move || scopes.project_scopes(&kept)).await.ok()?;
+        svc.connections.clean_removed_connections().await;
+    }
+    Some(state)
+}
+
+/// The installation list now, and whether it needs projecting.
+fn changed_state(
+    svc: &routes::MarketplaceService,
+    previous: Option<installations::Installations>,
+    force: bool,
+) -> Option<(installations::Installations, bool)> {
     let state = svc.installations.read().ok()?;
     let nonempty = |state: &installations::Installations| {
         !state.apps.is_empty()
@@ -171,9 +185,5 @@ fn recheck(
         // On startup an unfinished skill move may be the only local evidence
         // of a projection from a setup this computer has since left.
         || (previous.is_none() && (svc.skills.skills_dir.exists() || svc.skills.trash_dir.exists()));
-    if (force || changed) && (nonempty(&state) || prior) {
-        let _ = svc.reconcile(Some(&state), &[]);
-        svc.connections.clean_removed_connections();
-    }
-    Some(state)
+    Some((state.clone(), (force || changed) && (nonempty(&state) || prior)))
 }

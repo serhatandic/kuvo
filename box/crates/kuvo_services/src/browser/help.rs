@@ -296,7 +296,7 @@ pub(super) async fn answer(server: &ToolServer, args: &Value, cancel: Cancellati
             "accountsOnAgentComputer": accounts(&signed_in),
             "accountReadIncomplete": signed_in.is_null() || !signed_in["engineDown"].is_null() || !signed_in["agentsDown"].is_null()
                 || signed_in["agents"].as_array().is_some_and(|agents| agents.iter().any(|agent| agent["state"] == "unchecked")),
-            "addedAppsOnAgentComputer": if about_apps { server.help_apps() } else { None },
+            "addedAppsOnAgentComputer": if about_apps { server.help_apps().await } else { None },
             "localIntegrations": integrations(&local_integrations),
             "integrationReadIncomplete": local_integrations.is_null() || local_integrations["engineDown"] == true || !local_integrations["problem"].is_null()
         },
