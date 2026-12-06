@@ -373,9 +373,6 @@ impl Settings {
         self.ended.clear();
     }
 
-    /// Each coding agent ready (installed and signed in), signed out (installed) or not installed,
-    /// by its own account's id (one not named isn't installed); the accounts added beside them go.
-    /// OpenCode is ready by its providers: they're signed out where it isn't ready.
     /// More coding agents listed (each id and name), installed and signed out, as one more kind
     /// of agent would be.
     pub fn more_coding_agents(&mut self, more: &[(&str, &str)]) {
@@ -384,6 +381,9 @@ impl Settings {
         }
     }
 
+    /// Each coding agent ready (installed and signed in), signed out (installed) or not installed,
+    /// by its own account's id (one not named isn't installed); the accounts added beside them go.
+    /// OpenCode is ready by its providers: they're signed out where it isn't ready.
     pub fn agents_stand(&mut self, ready: &[&str], signed_out: &[&str]) {
         self.agents.retain(|agent| !agent["id"].as_str().is_some_and(|id| id.contains('@')));
         for agent in &mut self.agents {

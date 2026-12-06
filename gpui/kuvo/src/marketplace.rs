@@ -246,7 +246,8 @@ const FIRST: usize = 6;
 
 pub struct MarketplaceView {
     client: BoxClient,
-    /// The open sheet's body, as it scrolls (to the row a sheet was opened for, #5638).
+    /// An integration's sheet's body, as it scrolls (to the row it was opened for, #5638): each
+    /// one starts at its top; other sheets keep their own.
     sheet_scroll: gpui::ScrollHandle,
     /// The agent sheet's model picker, open or not.
     model_menu: kuvo_ui::menu::PopoverMenuHandle,
@@ -2264,7 +2265,7 @@ impl MarketplaceView {
             .flex()
             .flex_col()
             .child(head)
-            .child(div().id("market-sheet-body").debug_selector(|| "market-sheet-body".into()).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sheet_scroll).px(space::S5).py(space::S4).flex().flex_col().gap(space::S4).children(body))
+            .child(div().id("market-sheet-body").debug_selector(|| "market-sheet-body".into()).flex_1().min_h_0().overflow_y_scroll().when(matches!(self.sheet, Some(Sheet::App(_))), |d| d.track_scroll(&self.sheet_scroll)).px(space::S5).py(space::S4).flex().flex_col().gap(space::S4).children(body))
             .child(
                 div()
                     .flex_none()
