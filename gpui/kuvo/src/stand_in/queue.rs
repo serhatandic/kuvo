@@ -52,6 +52,9 @@ pub struct Queue {
     pub before_open_counts: bool,
     /// A beta.57 answer with a pre-migration computer whose summary left rows out.
     pub old_peer_untold: usize,
+    /// It words its lists and keeps the rail's count (#5622): what a list says when it lists
+    /// nothing, and the count until the Work Queue's opened (`POST kuvo/work-queue/seen`).
+    pub says: Option<(String, usize)>,
 }
 
 const DEVBOX: (&str, &str, &str) = ("key_devbox", "devbox", "machine");
@@ -382,7 +385,11 @@ impl Queue {
 
     /// The feature names a box with this queue says.
     pub fn features(&self) -> Vec<&'static str> {
-        vec!["work-queue", "work-queue.elsewhere", "work-queue.forward", "work-queue.preferences", kuvo_box::work_queue::NOTES_EDIT]
+        let mut features = vec!["work-queue", "work-queue.elsewhere", "work-queue.forward", "work-queue.preferences", kuvo_box::work_queue::NOTES_EDIT];
+        if self.says.is_some() {
+            features.push("work-queue.badge");
+        }
+        features
     }
 
     pub fn item_fixture(&mut self, id: &str, fields: Value) {
@@ -439,6 +446,13 @@ impl Queue {
             ("PATCH", ["items", id]) => self.change(id, body, now),
             ("POST", ["items", id, "restore"]) => self.restore(id, now),
             ("DELETE", ["items", id]) => self.delete(id, now),
+            ("POST", ["seen"]) => match &mut self.says {
+                Some((_, badge)) => {
+                    *badge = 0;
+                    (200, json!({ "badge": 0 }))
+                }
+                None => (404, json!({ "message": "Not found." })),
+            },
             ("GET", ["preferences"]) => (200, self.preferences()),
             ("PATCH", ["preferences"]) => {
                 let (visible, using) = (body.get("visible").and_then(Value::as_bool), body.get("useWorkQueue").and_then(Value::as_bool));
@@ -634,6 +648,10 @@ impl Queue {
         });
         if let Some(q) = q {
             view["q"] = json!(q);
+        }
+        if let Some((empty, badge)) = &self.says {
+            view["empty"] = json!(empty);
+            view["counts"]["badge"] = json!(badge);
         }
         if !more.is_empty() {
             view["more"] = more.into();
@@ -1251,7 +1269,7 @@ fn summary(item: &Value, today: &str) -> Value {
         said["lastNote"] = last;
     }
     if let Some(fields) = said.as_object_mut() {
-        for field in ["body", "notes", "events", "files", "links", "handed", "bodyMentions", "itemRelations", "relations", "canLinkItems", "noteSequence"] {
+        for field in ["body", "notes", "events", "files", "links", "handed", "bodyMentions", "itemRelations", "relations", "canLinkItems", "noteSequence", "activity", "finish"] {
             fields.remove(field);
         }
     }
@@ -1275,7 +1293,7 @@ fn whole(item: &Value, today: &str) -> Value {
         said["told"] = json!(away);
     }
     if !away {
-        for field in ["bodyMentions", "itemRelations", "canLinkItems"] {
+        for field in ["bodyMentions", "itemRelations", "canLinkItems", "activity", "finish"] {
             if let Some(value) = item.get(field) { said[field] = value.clone(); }
         }
     }

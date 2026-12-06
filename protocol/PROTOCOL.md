@@ -1203,6 +1203,12 @@ What a client must know that the routes don't say.
   "PR", "issue" or "step"; `gh:owner/repo#12` is GitHub's, read and never written. A hand-off is a
   change of queue, made on the main like any other. A list row says where it's drawn (`under`,
   `depth`), and `counts.lanes` counts each status as drawn.
+  The box words the queue (#5622): a list's `empty` is what it says when it lists nothing, for what
+  narrowed it; an item's `activity` is its history, oldest first, each line in words (`words`) or a
+  comment (`note`, its id among `notes`, with its replies' ids in `replies`); `finish` is its page's main button
+  (none: no such button). `counts.badge` is the rail's count, of Needs you items changed since the
+  Work Queue was last opened on that computer: POST `kuvo/work-queue/seen` (`work-queue.badge`)
+  when it's opened.
 - **Marketplace.** Every write happens in the box. The setup's main accepts app definitions and
   reviewed skill bytes, and publishes them in signed setup state, so an offline computer shows the
   last accepted copy and catches up later. Credentials stay in each computer's vault. A refresh never

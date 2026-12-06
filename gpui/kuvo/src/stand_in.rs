@@ -797,6 +797,12 @@ impl StandIn {
         self.state().queue.old_peer_untold = untold;
     }
 
+    /// Its Work Queue words its lists and keeps the rail's count (#5622): `empty`, what a list
+    /// says when it lists nothing; `badge`, the count until the Work Queue's opened.
+    pub fn queue_says(&self, empty: &str, badge: usize) {
+        self.state().queue.says = Some((empty.to_owned(), badge));
+    }
+
     /// What it says an item added with nothing said starts as.
     pub fn new_items_start(&self, status: &str, priority: &str) {
         self.state().queue.starts = Some((status.to_owned(), priority.to_owned()));

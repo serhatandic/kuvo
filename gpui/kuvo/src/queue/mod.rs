@@ -991,6 +991,12 @@ impl QueueView {
                 rows.extend(self.nested(items, &nests));
             }
         }
+        // What it says when it lists nothing, as the box says it for what narrowed it (#5622).
+        if rows.is_empty() && let Some(words) = &said.empty {
+            rows.push(Row::Empty(words.clone()));
+        }
+        // COMPAT: a box before #5622 doesn't say it: this app words it. Goes once every box says
+        // `empty`.
         if rows.is_empty() {
             // (Anything in it at all, by the box's counts of every status here.)
             let any = said.counts.statuses.values().any(|count| *count > 0);
@@ -1336,6 +1342,10 @@ impl QueueView {
         if let Reading::Ready(whole) = &mut self.whole
             && whole.item.id == id
         {
+            // (Moved: the box's main button is for where it was, until it's read again.)
+            if whole.item.status != now.status {
+                whole.finish = None;
+            }
             whole.item = now;
         }
         cx.emit(QueueEvent::Changed);

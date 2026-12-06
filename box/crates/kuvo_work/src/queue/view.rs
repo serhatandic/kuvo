@@ -16,6 +16,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 
+mod history;
 mod nesting;
 mod related;
 
@@ -171,6 +172,28 @@ impl Query {
                 _ => true,
             }
         })
+    }
+
+    /// What the list says when it lists nothing (#5622), for what narrows it: the words searched
+    /// for, one status picked, the label whose list it is, the filters on. `any`: whether anything
+    /// at all is there before the statuses are picked.
+    fn empty(&self, labels: &[Label], any: bool) -> String {
+        let list = |key: &str| self.filters.get(key).map(Vec::as_slice).unwrap_or_default();
+        let statuses: Vec<&str> = list("statuses").iter().map(String::as_str).filter(|status| *status != "removed").collect();
+        let filtered = ["sources", "owners", "computers"].iter().any(|key| !list(key).is_empty());
+        let label = list("labels").first().map(|id| labels.iter().find(|label| label.id == *id).map(|label| label.name.as_str()));
+        let status = |id: &str| STATUSES.iter().find(|status| status.id == id).map_or_else(|| id.to_owned(), |status| status.name.to_owned());
+        match (label, statuses.as_slice()) {
+            (Some(None), _) => "This label isn’t in the Work Queue any more.".into(),
+            _ if !self.search.is_empty() => format!("Nothing matches “{}”.", self.search),
+            (None, [id]) if !filtered => format!("Nothing is {} now.", status(id)),
+            (Some(Some(name)), [id]) if !filtered => format!("Nothing with the label {name} is {} now.", status(id)),
+            _ if filtered || !statuses.is_empty() => "Nothing matches.".into(),
+            (None, _) if !any => "Nothing in the Work Queue yet. Add an item with +, or let your agents add theirs as they work.".into(),
+            (None, _) => "Nothing is open now.".into(),
+            (Some(Some(name)), _) if any => format!("Nothing with the label {name} is open now."),
+            (Some(Some(name)), _) => format!("Nothing has the label {name} yet."),
+        }
     }
 
     fn includes_status(&self, status: &str) -> bool {
@@ -504,7 +527,14 @@ pub(super) fn list(
     if deleted > 0 {
         more.insert("removed".into(), deleted);
     }
+    // (The rail's count is of the whole queue here, whatever narrows this list.)
+    if query.counts {
+        counted["badge"] = json!(super::badge::count(&super::badge::needs_you(&all), super::badge::opened(store)?));
+    }
+    let any = counted["statuses"].as_object().is_some_and(|counts| counts.values().any(|count| count.as_u64().unwrap_or_default() > 0));
+    let empty = query.empty(&labels, any);
     let mut answer = json!({
+        "empty": empty,
         "owner": query.owner, "statuses": STATUSES, "priorities": PRIORITIES,
         "labels": labels, "colors": COLORS, "assignees": assignees.rows(),
         "new": { "status": "todo", "priority": "normal" }, "today": today.to_string(),
@@ -756,6 +786,7 @@ pub(super) fn mutation(item: &Item, assignees: &Assignees) -> Value {
     json!({"item": row})
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn detail(
     item: &Item,
     all: &[Item],
@@ -764,10 +795,12 @@ pub(super) fn detail(
     seen: &Seen,
     sessions: &Sessions,
     assignees: &Assignees,
+    labels: &[Label],
 ) -> Value {
+    let today = Zoned::now().date();
     let mut row = summary(
         item,
-        Zoned::now().date(),
+        today,
         references,
         seen,
         sessions,
@@ -801,7 +834,30 @@ pub(super) fn detail(
     row["canEditNotes"] = (item.removed.is_none()
         && row.get("handing").is_none()
         && item.saved.get("waitingFixed") != Some(&Value::Bool(true))).into();
+    row["activity"] = activity(&row, all, labels, today);
+    if let Some(finish) = finish(row["can"]["close"].as_bool() == Some(true), &item.status) {
+        row["finish"] = finish;
+    }
     json!({"item": row})
+}
+
+/// A page's main button: the first closed status (Done), where the item can be closed and isn't
+/// in it already.
+fn finish(can_close: bool, status: &str) -> Option<Value> {
+    let finish = STATUSES.iter().find(|each| each.closed).filter(|each| can_close && each.id != status)?;
+    Some(json!({"status": finish.id, "title": format!("Mark {}", finish.name)}))
+}
+
+/// An item's history in words, with its comments, as its page lists it (#5622): another item it
+/// names by its `#n` (else its title), as its links or this queue know it.
+pub(super) fn activity(row: &Value, all: &[Item], labels: &[Label], today: Date) -> Value {
+    let named = |id: &str| {
+        let named = |number: Option<f64>, title: &str| number.map_or_else(|| title.to_owned(), |number| format!("#{number}"));
+        row["itemRelations"].as_array().into_iter().flatten().find(|relation| relation["id"] == id)
+            .map(|relation| named(relation["number"].as_f64(), relation["title"].as_str().unwrap_or_default()))
+            .or_else(|| all.iter().find(|each| each.id == id).map(|each| named(each.number, &each.title)))
+    };
+    json!(history::activity(row, &history::Names { labels, item: &named, today }))
 }
 
 fn bound_mentions(value: &Value) -> Vec<&Value> {
@@ -972,4 +1028,39 @@ fn can(row: &Value) -> Value {
         }
     }
     can
+}
+
+#[cfg(test)]
+mod words_tests {
+    use super::*;
+
+    fn label(id: &str, name: &str) -> Label {
+        Label { id: id.into(), name: name.into(), color: "blue".into() }
+    }
+
+    #[test]
+    fn an_empty_list_says_what_narrowed_it() {
+        let labels = [label("lbl_a", "Design")];
+        let empty = |query: &str, any: bool| Query::read(&format!("kuvo/work-queue?owner=all&{query}")).empty(&labels, any);
+        assert_eq!(empty("labels=lbl_gone", true), "This label isn’t in the Work Queue any more.");
+        assert_eq!(empty("q=zzz&statuses=todo", true), "Nothing matches “zzz”.");
+        assert_eq!(empty("statuses=todo", true), "Nothing is Todo now.");
+        assert_eq!(empty("statuses=todo,removed", true), "Nothing is Todo now.");
+        assert_eq!(empty("labels=lbl_a&statuses=done", true), "Nothing with the label Design is Done now.");
+        assert_eq!(empty("sources=github&statuses=todo", true), "Nothing matches.");
+        assert_eq!(empty("statuses=todo,done", true), "Nothing matches.");
+        assert_eq!(empty("owners=usr_you", true), "Nothing matches.");
+        assert_eq!(empty("", false), "Nothing in the Work Queue yet. Add an item with +, or let your agents add theirs as they work.");
+        assert_eq!(empty("", true), "Nothing is open now.");
+        assert_eq!(empty("labels=lbl_a", true), "Nothing with the label Design is open now.");
+        assert_eq!(empty("labels=lbl_a", false), "Nothing has the label Design yet.");
+    }
+
+    #[test]
+    fn the_main_button_closes_an_item_that_can_be_closed_and_isnt() {
+        assert_eq!(finish(true, "todo"), Some(json!({"status": "done", "title": "Mark Done"})));
+        assert_eq!(finish(true, "canceled"), Some(json!({"status": "done", "title": "Mark Done"})));
+        assert_eq!(finish(true, "done"), None);
+        assert_eq!(finish(false, "todo"), None);
+    }
 }

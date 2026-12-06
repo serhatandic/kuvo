@@ -116,6 +116,25 @@ impl QueueView {
     /// and its comments, each with its replies (a reply whose comment is gone stands as a comment).
     pub fn activity(&self) -> Vec<Entry> {
         let Some(whole) = self.whole() else { return Vec::new() };
+        // As the box says it, in its order (#5622).
+        if let Some(said) = &whole.activity {
+            // (A comment by its id: one deleted here meanwhile isn't drawn.)
+            let note = |id: &str| whole.notes.iter().position(|note| note.id.as_deref() == Some(id));
+            return said
+                .iter()
+                .filter_map(|entry| match (&entry.words, &entry.note) {
+                    (Some(words), _) => Some(Entry::Happened { at: entry.at, words: words.clone() }),
+                    (None, Some(id)) => {
+                        let ix = note(id)?;
+                        let replies = entry.replies.iter().filter_map(|reply| note(reply)).map(|at| whole.notes[at].clone()).collect();
+                        Some(Entry::Comment { ix, note: whole.notes[ix].clone(), replies })
+                    }
+                    (None, None) => None,
+                })
+                .collect();
+        }
+        // COMPAT: a box before #5622 sends an item's events, not their words: this app words them
+        // and puts its comments among them. Goes once every box says `activity`.
         let mut entries = Vec::new();
         if whole.item.created.at > 0. {
             entries.push(Entry::Happened { at: whole.item.created.at, words: format!("{} created it", who(&whole.item.created.by)) });
@@ -707,9 +726,14 @@ impl QueueView {
         } else {
             None
         };
-        // The box's first closed status (Done) is a button of its own; the rest are in the menu.
-        let mut closing = if item.can.close { self.closing("") } else { Vec::new() };
-        let finish = (!closing.is_empty()).then(|| closing.remove(0)).filter(|(id, _)| *id != item.status);
+        // The box's main button (Mark Done), as it says it (#5622); the rest are in the menu.
+        let said = self.whole().filter(|whole| whole.activity.is_some()).map(|whole| whole.finish.clone().map(|finish| (finish.status, finish.title)));
+        let finish = said.unwrap_or_else(|| {
+            // COMPAT: a box before #5622 doesn't say it: the first closed status, as this app
+            // words it. Goes once every box says `finish`.
+            let mut closing = if item.can.close { self.closing("") } else { Vec::new() };
+            (!closing.is_empty()).then(|| closing.remove(0)).filter(|(id, _)| *id != item.status).map(|(id, name)| (id, format!("Mark {name}")))
+        });
         let status = |id: &str| Act::Set { item: item.id.clone(), change: Box::new(ItemChange { status: Some(id.to_owned()), ..ItemChange::default() }) };
         div()
             .debug_selector(|| "item-head".into())
@@ -719,9 +743,9 @@ impl QueueView {
             .children(state)
             .child(div().debug_selector(|| "item-copy-link".into()).child(round("item-copy-link", IconName::Link, "Copy link").on_click(move |_, _, cx| kuvo_ui::selection::copy_to_clipboard(link.clone(), cx))))
             .children(number.map(|number| div().debug_selector(|| "item-copy-id".into()).child(round("item-copy-id", IconName::Copy, "Copy ID").on_click(move |_, _, cx| kuvo_ui::selection::copy_to_clipboard(number.clone(), cx)))))
-            .when_some(finish, |d, (id, name)| {
+            .when_some(finish, |d, (id, title)| {
                 let finish = status(&id);
-                d.child(div().debug_selector(|| "item-finish".into()).child(Button::new("item-finish", format!("Mark {name}")).icon(IconName::Check).pill().size(ButtonSize::Medium).disabled(busy).on_click(cx.listener(move |this, _, _, cx| this.act(finish.clone(), cx)))))
+                d.child(div().debug_selector(|| "item-finish".into()).child(Button::new("item-finish", title).icon(IconName::Check).pill().size(ButtonSize::Medium).disabled(busy).on_click(cx.listener(move |this, _, _, cx| this.act(finish.clone(), cx)))))
             })
             .into_any_element()
     }
