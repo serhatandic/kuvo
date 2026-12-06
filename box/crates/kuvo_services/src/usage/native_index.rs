@@ -694,10 +694,21 @@ pub(super) fn fold_file(
         // A one-time parser format upgrade must survive restart even when its
         // compact data agrees with the previous parser. Do not rewrite the calls.
         if migration {
-            db.execute(
+            // (The usage history's prices are derived from the calls, so they're put right from
+            // what was read: an older parser's may be stale or missing.)
+            let tx = db.transaction()?;
+            for (position, ordinal, event) in &events {
+                if event.at >= now - 35 * DAY {
+                    super::history::put(
+                        &tx, &source, *position, *ordinal, event, root.kind, pricing, fallback,
+                    )?;
+                }
+            }
+            tx.execute(
                 "UPDATE native_file SET cursor=?,scanned=? WHERE source=?",
                 params![cursor_body, now, source],
             )?;
+            tx.commit()?;
             observations.remove(&source);
             return Ok(reordered);
         }
