@@ -366,6 +366,8 @@ impl Target {
 #[derive(Clone)]
 pub(crate) struct Delivery {
     store: PathBuf,
+    /// Where the box keeps the files messages carry, which a waiting one's files are addressed by.
+    kept: kuvo_store::message_files::Kept,
     name: String,
     wake: mpsc::Sender<()>,
     reach: watch::Sender<u64>,
@@ -1204,6 +1206,7 @@ enum Tried {
 impl Delivery {
     fn start(engine: Engine, list: LocalSessions, name: String) -> Self {
         let store = engine.home.join("run/owned-data");
+        let kept = kuvo_store::message_files::Kept::of_home(&engine.home);
         let (wake, nudge) = mpsc::channel::<()>(1);
         let (updates, changes) = watch::channel(0u64);
         let reach = watch::channel(0).0;
@@ -1222,6 +1225,7 @@ impl Delivery {
         let task = tokio::spawn(lanes.dispatch(nudge));
         Self {
             store,
+            kept,
             name,
             wake,
             reach,
@@ -1697,6 +1701,7 @@ impl Delivery {
                 item["attached"] = kept;
             }
             item["attachments"] = crate::parts::message_files(
+                &self.kept,
                 op.body["message"]["text"].as_str().unwrap_or(words),
                 op.body["message"]["files"].as_array().map_or(&[], Vec::as_slice),
                 op.body["message"].get("metadata"),

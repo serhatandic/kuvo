@@ -1212,6 +1212,59 @@ fn an_agent_update_on_b_reaches_the_app_on_a_and_updates_only_b() {
     });
 }
 
+// MARK: A sent message's files, by the addresses its box gives them (#5597)
+
+/// A message sent from A to a conversation on B with a picture and a file, read on A: B's box says
+/// where each is opened by (here both kept on B's disk: the file in its attachments folder, the
+/// picture with the conversation's pictures), each opens from A to what was sent, and ↑ in the
+/// composer brings back those same files by those addresses.
+#[test]
+fn a_message_sent_to_b_with_a_picture_and_a_file_says_where_each_opens_from_a() {
+    use base64::Engine as _;
+    let two = TwoComputers::start();
+    let session = "ses_sentFilesOnB";
+    two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
+    let app = two.app();
+    until("A to list the conversation on B", Duration::from_secs(30), || app.where_is(session).ok().filter(|location| matches!(location, kuvo_box::messages::Location::Peer { .. })));
+    let picture: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89";
+    let bundle: &[u8] = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+    let data = |mime: &str, bytes: &[u8]| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
+    let mut draft = Draft::new(BoxClient::new_id(), "[shot.png] [bundle.zip] keep these");
+    // (As the app sends files to another computer: their bytes.)
+    draft.files = vec![
+        kuvo_box::parts::File { uri: data("image/png", picture), name: Some("shot.png".into()) },
+        kuvo_box::parts::File { uri: data("application/zip", bundle), name: Some("bundle.zip".into()) },
+    ];
+    let delivery = DeliveryBox::new(app.clone(), Some(two.b.key.clone())).expect("A delivers to your other computers");
+    delivery.send(session, &draft, None).expect("sent from A");
+
+    let user = until("the message on B, read through A", Duration::from_secs(60), || {
+        app.open_conversation(session, 100).ok()?.page.data.into_iter().find_map(|message| match message {
+            Message::User(user) if user.text.contains("keep these") => Some(user),
+            _ => None,
+        })
+    });
+    let said = user.attachments.clone().expect("B's box says the message's files");
+    let b = two.b_from_a();
+    // Each by the address B's box gives it, on B's disk, opening from A to what was sent.
+    let sent = [("shot.png", picture), ("bundle.zip", bundle)];
+    let addresses: Vec<String> = sent
+        .iter()
+        .map(|(name, bytes)| {
+            let each = said.iter().find(|each| each.name == *name).unwrap_or_else(|| panic!("{name} in {said:?}"));
+            let Some(Some(uri)) = &each.uri else { panic!("an address for {name}: {said:?}") };
+            assert!(uri.starts_with("file://") && uri.contains(&format!("/attachments/{session}/")), "kept with the conversation on B: {uri}");
+            assert_eq!(b.file_bytes(uri, 1 << 20).expect("opened from A").0, *bytes, "{name}");
+            uri.clone()
+        })
+        .collect();
+
+    // ↑ brings back those same files, by those addresses.
+    let back = kuvo_box::recall::of_message(&user).expect("yours to bring back");
+    let files: Vec<(Option<&str>, &str)> = back.files.iter().map(|file| (file.name.as_deref(), file.uri.as_str())).collect();
+    assert_eq!(files, vec![(Some("shot.png"), addresses[0].as_str()), (Some("bundle.zip"), addresses[1].as_str())]);
+}
+
 // The side panel uses these same routes for text and pictures, even when the panel is on A.
 #[test]
 fn files_on_b_are_read_from_a_again_after_they_change() {

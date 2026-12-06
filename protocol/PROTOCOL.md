@@ -735,6 +735,14 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
   `box/crates/kuvo_protocol/message_files.rs`): name, kind, size, where, and where its `[name]`
   stands in the words. Clients draw those and never decide which `[name]` is a file; a row without
   `attachments` is from an older box.
+- **A file's address.** Each of those says `uri`: the address a client opens it by (`kuvo/file`),
+  on a computer's disk (`file://`), by the rule a queue item's `attached` lists its files by: its
+  own `file://` address as sent, or its path's where that's in the box's attachments folder and
+  there. A file carried inline has none (`null`): its `file` is the message's file whose own bytes
+  are it (a `data:` address, or `data` with its `mime`), never repeated beside it. A path the box
+  doesn't keep (gone, or never its own) has none either: a client says it can't bring that one
+  back. Clients bring a sent message's files back by these (↑ in the composer); files without
+  `uri` are from an older box, read by their `file` and `path`.
 - In `words`, each quoted line is `> line`, then a blank line, then the answer; pictures are
   `[Image N]`, counted from 1 in attach order. Files go to the client's own computer's box as
   `file://`, to another's as bytes. One that can't be read, or is too big (over 50 MB, or 100 MB in
