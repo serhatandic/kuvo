@@ -113,6 +113,9 @@ pub struct AskCard {
     client: BoxClient,
     session: String,
     asks: Vec<Ask>,
+    /// Whether `asks` is the box's last list whole (none left out, none answered from here since):
+    /// only then is where each is among them as its box says it (`of`).
+    as_told: bool,
     place: AskPlace,
     /// A question's: which of its questions shows, and what's picked for each (by its key).
     question: usize,
@@ -164,6 +167,7 @@ impl AskCard {
             client,
             session,
             asks: Vec::new(),
+            as_told: true,
             place: AskPlace::default(),
             question: 0,
             picked: HashMap::new(),
@@ -183,7 +187,9 @@ impl AskCard {
     /// What the box says waits now.
     pub fn take(&mut self, asks: Asks, cx: &mut Context<Self>) {
         let before = self.place.shown().map(str::to_owned);
+        let told = asks.asks.len();
         self.asks = asks.asks.into_iter().filter(|ask| *ask != Ask::Unknown).collect();
+        self.as_told = self.asks.len() == told;
         self.place.update(self.asks.iter().map(|ask| ask.id().to_owned()).collect());
         if self.place.shown() != before.as_deref() {
             self.reset(cx);
@@ -279,7 +285,9 @@ impl AskCard {
     }
 
     fn drop_ask(&mut self, ask: &str, cx: &mut Context<Self>) {
+        let before = self.asks.len();
         self.asks.retain(|each| each.id() != ask);
+        self.as_told &= self.asks.len() == before;
         let before = self.place.shown().map(str::to_owned);
         self.place.update(self.asks.iter().map(|ask| ask.id().to_owned()).collect());
         if self.place.shown() != before.as_deref() {
@@ -447,6 +455,17 @@ impl AskCard {
         }
         let numbered = matches!(self.shown(), Some(Ask::Permission(_) | Ask::Vault(_)));
         match (self.shown().cloned(), key) {
+            // Return and Escape: the answers its box marks them with (#5617), where it marks any.
+            (Some(ask @ (Ask::Permission(_) | Ask::Vault(_))), "enter" | "escape") if ask.keys().is_some() => {
+                let choices = self.choices();
+                // (Return that gives no answer here goes on, as it did; Escape is the card's still.)
+                match ask.keys().and_then(|keys| keys.of(key)).and_then(|answer| choices.iter().position(|choice| choice.answer == answer)) {
+                    Some(at) => self.choose(at, window, cx),
+                    None if key == "enter" => return,
+                    None => {}
+                }
+            }
+            // COMPAT: a box before #5617 doesn't mark its keys. Goes once every box says `keys`.
             // Return: a permission's Allow Once. Never what the box asks itself (an item from the
             // vault), as the Mac's cards had no default: only its number, or a click, answers it.
             (Some(Ask::Permission(_)), "enter") => self.choose(0, window, cx),
@@ -478,7 +497,15 @@ impl AskCard {
         let c = cx.theme().colors.clone();
         let count = self.place.count();
         let index = self.place.index().unwrap_or(0);
-        let pager = self.place.words().map(|words| {
+        // Where it is among the asks, as its box says it ("2 of 3"). Its own count where the box
+        // doesn't say (COMPAT: a box before #5617), and while this card holds another list than
+        // the box's (one answered from here, until the box says again, or one it can't draw left
+        // out), where the box's words would count another list.
+        let pager = match self.shown().and_then(Ask::of) {
+            Some(of) if self.as_told => Some(of.to_owned()),
+            _ => self.place.words(),
+        }
+            .map(|words| {
             div()
                 .flex()
                 .items_center()
@@ -644,8 +671,14 @@ impl AskCard {
         let Some(asked) = question.questions.get(self.question).cloned() else { return Vec::new() };
         let title = asked.title.clone().unwrap_or_else(|| question.title.clone());
         let mut parts = vec![self.header(IconName::Question, title.into(), true, cx)];
-        if question.questions.len() > 1 {
-            parts.push(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(format!("Question {} of {}", self.question + 1, question.questions.len())).into_any_element());
+        // Where it is among its questions, in its box's words ("Question 2 of 3").
+        let of = match &asked.of {
+            Some(of) => Some(of.clone()),
+            // COMPAT: a box before #5617 doesn't say it. Goes once every box says `of`.
+            None => (question.questions.len() > 1).then(|| format!("Question {} of {}", self.question + 1, question.questions.len())),
+        };
+        if let Some(of) = of {
+            parts.push(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(of).into_any_element());
         }
         parts.push(div().text_ui(TypeSize::Body).text_color(c.text).child(asked.question.clone()).into_any_element());
         let picked = self.picked.get(&asked.key).cloned().unwrap_or_default();

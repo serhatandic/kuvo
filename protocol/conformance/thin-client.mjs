@@ -86,7 +86,10 @@ export const draw = {
   },
   /** Why the box said no, in its words. */
   refusal: answer => answer.json?.message,
-  ask: card => ({ kind: card.kind, title: card.title, message: card.message, choices: (card.choices ?? []).map(choice => ({ title: choice.title })) }),
+  /** An ask's card: its words, where it is among the asks, and its choices. */
+  ask: card => ({ kind: card.kind, title: card.title, message: card.message, of: card.of, choices: (card.choices ?? []).map(choice => ({ title: choice.title })) }),
+  /** The choice a key (`return`, `escape`) gives on a card, as the box marks it: none where it gives none. */
+  keyChoice: (card, key) => card.keys?.[key] === undefined ? undefined : card.choices.find(choice => choice.answer === card.keys[key]),
   /** What a choice the user picked sends: the choice as the card has it. */
   answerOf: choice => ({ answer: choice.answer, ...(choice.item ? { item: choice.item } : {}) }),
   settingsRow: row => {
