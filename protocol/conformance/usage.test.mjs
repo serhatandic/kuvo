@@ -3799,10 +3799,13 @@ test('Insights breakdown order and detail agree for mixed priced and partial cal
   const call=box.connect(await box.start().ready());
   const summary=await call('GET','kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC&refresh=1');assert.equal(summary.status,200,summary.text);
   const data=await until(async()=>{const result=await call('GET','kuvo/agents/api/kuvo/insights?period=7&zone=UTC');assert.equal(result.status,200,result.text);return result.json.data.totals.tokens===52&&result.json.data;},'Both sources were not counted');
-  assert.deepEqual(data.providers.map(row=>row.name),['openai','claude']);
-  assert.deepEqual(data.breakdowns.model.map(row=>row.name),['gpt-5.5','claude-opus-4-6']);
-  assert.deepEqual(data.breakdowns.agent.map(row=>row.name),['openai','build']);
-  assert.deepEqual(data.providers.map(row=>[row.tokens,row.processed,row.partial]),[[15,100,1],[37,46,2]]);
+  // Rows rank by their summed spend, then summed tokens (3bec62ecb): records
+  // and rollups are read together, so no single call's figures order them.
+  assert.deepEqual(data.providers.map(row=>row.name),['claude','openai']);
+  assert.deepEqual(data.breakdowns.model.map(row=>row.name),['claude-opus-4-6','gpt-5.5']);
+  assert.deepEqual(data.breakdowns.agent.map(row=>row.name),['build','openai']);
+  assert.deepEqual(data.providers.map(row=>[row.tokens,row.processed,row.partial]),[[37,46,2],[15,100,1]]);
+  assert.ok(data.providers[0].cost>0);assert.equal(data.providers[1].cost,null);
 });
 
 test('a retained peer reading from a newer computer keeps its service and bounded extras across restart, and leaves with that computer',{timeout:90000},async t=>{
