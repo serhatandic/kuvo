@@ -375,13 +375,15 @@ impl SetupHandle {
 
     /// Get the main's ordinary installer invitation with no agent credentials selected, then
     /// seal it to the computer key bound by the rental claim. The broker only sees ciphertext.
-    pub async fn rental_offer(&self, peer: [u8; 32], expected: &str) -> Result<(String, u64), Error> {
+    /// An installer invitation sealed to a rented computer's key, with the name it joins as
+    /// (`name`, picked by the account's main computer; an older one sends none).
+    pub async fn rental_offer(&self, peer: [u8; 32], expected: &str, name: Option<String>) -> Result<(String, u64), Error> {
         if self.queue_setup().is_none_or(|scope| scope.id != expected) { return Err(Error::Conflict); }
         let reply = self.installer_on_main(Selection::default(), Submitter::Computer).await?;
         if reply.status != 201 { return Err(Error::Conflict); }
         let code = reply.value["code"].as_str().ok_or(Error::Invalid("rental invitation"))?;
         let expiry = reply.value["expires"].as_u64().ok_or(Error::Invalid("rental invitation expiry"))?;
-        let sealed = self.request_command(Command::SealRentalOffer { peer, setup: expected.into(), code: code.into() }).await?;
+        let sealed = self.request_command(Command::SealRentalOffer { peer, setup: expected.into(), code: code.into(), name }).await?;
         if sealed.status != 200 { return Err(Error::Conflict); }
         Ok((sealed.value.to_string(), expiry))
     }

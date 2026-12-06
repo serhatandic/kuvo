@@ -40,6 +40,8 @@ use crate::workspace::{HeldUpdate, UpdateDoes, behind_words, held_words};
 mod joining;
 #[path = "computers_manage.rs"]
 mod manage;
+#[path = "computers_rental.rs"]
+pub mod rental;
 use manage::Sheet;
 
 /// The widest the page's cards grow (Settings' width).
@@ -132,6 +134,10 @@ enum Item {
     Offer { words: String },
     /// A rented sandbox's plan: its price, renewal, and Change Plan (its subscription).
     Plan { title: String, words: String, change: Option<String> },
+    /// A rented sandbox whose plan ended: when it deletes, in its box's words, with Export Data
+    /// (or how its export stands) and Resubscribe where its box offers them; `here`: this app is
+    /// on the computer that exports it.
+    Ended { rental: String, banner: kuvo_box::plans::Banner, export: Option<kuvo_box::plans::Export>, here: bool },
     /// A few quiet buttons at the foot of a computer's page.
     Foot(Vec<Quiet>),
     Note { key: String, words: String, busy: bool },
@@ -440,6 +446,14 @@ impl ComputersView {
 
     /// What the page says under `key`, as it draws it: a notice's title and words, a fact's value, a
     /// note's words (the title alone).
+    /// The line under the shown computer's name (tests).
+    pub fn shown_line(&self) -> Option<String> {
+        self.items.iter().find_map(|item| match item {
+            Item::Head { line, .. } => Some(line.clone()),
+            _ => None,
+        })
+    }
+
     pub fn said(&self, key: &str) -> Option<(String, String)> {
         self.items.iter().find_map(|item| match item {
             Item::Notice { key: at, title, words, .. } if at == key => Some((title.clone(), words.clone())),
@@ -1002,7 +1016,8 @@ impl ComputersView {
         if computer.here {
             return Some(if system(computer) == "mac" { "This Mac".into() } else { "This computer".into() });
         }
-        let sandbox = computer.sandbox.as_ref()?;
+        // (A plan that ended has no plan to name: its line says so.)
+        let sandbox = computer.sandbox.as_ref().filter(|sandbox| sandbox.banner.is_none())?;
         Some(match &self.account {
             Some(account) => account.read(cx).plan_name(&sandbox.plan),
             None => capital(&sandbox.plan),
@@ -1022,6 +1037,10 @@ impl ComputersView {
                 "renewal_failed" => return Status::Said("Payment didn’t go through".into()),
                 "paused" => return Status::Said("Paused".into()),
                 _ => {}
+            }
+            // On standby it's available (it wakes when used); ended, its line says how it stands.
+            if sandbox.standby.is_some() || sandbox.line.is_some() {
+                return Status::Quiet;
             }
         }
         if !computer.here && computer.reach == "away" {
@@ -1043,6 +1062,15 @@ impl ComputersView {
     fn head_line(&self, computer: &Computer) -> String {
         if computer.sandbox.as_ref().is_some_and(|sandbox| sandbox.getting_ready()) {
             return "Getting ready…".into();
+        }
+        // A sandbox's own line, as its box says it: ended (its days to export), or on standby.
+        if let Some(sandbox) = &computer.sandbox {
+            if let Some(line) = &sandbox.line {
+                return line.words.clone();
+            }
+            if let Some(standby) = &sandbox.standby {
+                return standby.words.clone();
+            }
         }
         if computer.here {
             return if system(computer) == "mac" { "Connected · the Mac you’re on".into() } else { "Connected · the computer you’re on".into() };
@@ -1086,6 +1114,7 @@ impl ComputersView {
             items.push(self.behind_notice(&computer));
         }
         items.extend(self.sandbox_notice(&computer));
+        items.extend(self.ended_item(&computer));
         if let Some((on, problem)) = &self.problem
             && *on == self.shown
         {
@@ -1194,9 +1223,23 @@ impl ComputersView {
         Some(Item::Notice { key: format!("notice-sandbox-{}", sandbox.state), tone: Tone::Attention, title: title.into(), words: words.into(), action })
     }
 
-    /// A rented sandbox's plan: its price and renewal, and Change Plan.
+    /// A rented sandbox whose plan ended: its banner, as its box says it, with its export.
+    fn ended_item(&self, computer: &Computer) -> Option<Item> {
+        let sandbox = computer.sandbox.as_ref()?;
+        let banner = sandbox.banner.clone()?;
+        Some(Item::Ended { rental: sandbox.id.clone(), banner, export: sandbox.export.clone(), here: self.client.here() || !self.live })
+    }
+
+    /// A rented sandbox's plan: its price and renewal, and Change Plan; a granted one, its one
+    /// plain line in their place; an ended one, none (its banner says it).
     fn plan_item(&self, computer: &Computer, cx: &App) -> Option<Item> {
         let sandbox = computer.sandbox.as_ref()?;
+        if sandbox.banner.is_some() {
+            return None;
+        }
+        if let Some(grant) = &sandbox.grant {
+            return Some(Item::Plan { title: grant.title.clone(), words: grant.words.clone(), change: None });
+        }
         let (name, price, licence) = match &self.account {
             Some(account) => {
                 let account = account.read(cx);
@@ -1279,8 +1322,9 @@ impl ComputersView {
             let button = Quiet { key: what.row(), label, act, busy: busy(what.row()) };
             if what == What::Remove { last.push(button) } else { quiet.push(button) }
         }
-        // A rented sandbox is cancelled, not removed.
-        if let Some(subscription) = computer.sandbox.as_ref().and_then(|sandbox| sandbox.subscription_id.clone()) {
+        // A rented sandbox is cancelled, not removed (a granted one has no payment to cancel, an
+        // ended one nothing left to).
+        if let Some(subscription) = computer.sandbox.as_ref().filter(|sandbox| sandbox.grant.is_none() && sandbox.banner.is_none()).and_then(|sandbox| sandbox.subscription_id.clone()) {
             let ends = computer.sandbox.as_ref().and_then(|sandbox| sandbox.renews.as_deref()).and_then(crate::plans::long_day);
             let confirm = Confirm {
                 title: format!("Cancel {}?", computer.name),
@@ -1666,6 +1710,7 @@ impl ComputersView {
                     .children((!words.is_empty()).then(|| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words))))
                 .children(change.map(|subscription| div().debug_selector(|| "sandbox-change-plan".into()).flex_none().child(Button::new("sandbox-change-plan", "Change Plan").size(ButtonSize::Small).on_click(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Select(Some(format!("plans:{subscription}")))))))))
                 .into_any_element(),
+            Item::Ended { rental, banner, export, here } => self.ended_card(rental, banner, export, here, cx),
             Item::Foot(quiet) => div()
                 .debug_selector(|| "computer-actions".into())
                 .pt(space::S4)
@@ -1797,6 +1842,14 @@ impl ComputersView {
                     .child(div().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(computer.name.clone()))
                     .children(tag.map(|tag| div().flex_none().text_ui(TypeSize::Small).text_color(c.text_faint).child(tag))),
             )
+            // A sandbox's own line, at the right as other states are: muted, red in its last days;
+            // with a small bar while it exports.
+            .children(computer.sandbox.as_ref().and_then(|sandbox| sandbox.line.clone().map(|line| (line, sandbox.export.as_ref().filter(|export| export.state == "exporting").and_then(|export| export.fraction())))).map(|(line, fraction)| {
+                let selector = format!("computers-line-{id}");
+                div().debug_selector(move || selector).flex_none().flex().items_center().gap(space::S2)
+                    .children(fraction.map(|fraction| progress_bar(fraction, px(56.), cx)))
+                    .child(div().text_ui(TypeSize::Body).text_color(if line.urgent() { c.danger } else { c.text_muted }).child(line.words))
+            }))
             .children(right.map(|right| div().debug_selector(move || status_selector).flex_none().child(right)))
             .child(Icon::new(IconName::ChevronRight).color(c.icon))
             .into_any_element()
@@ -2076,6 +2129,18 @@ fn capital(word: &str) -> String {
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
+/// How far something has got, as a thin bar `width` wide.
+fn progress_bar(fraction: f32, width: gpui::Pixels, cx: &App) -> AnyElement {
+    let c = &cx.theme().colors;
+    div()
+        .w(width)
+        .h(px(4.))
+        .rounded_full()
+        .bg(c.border)
+        .child(div().h_full().rounded_full().bg(c.text_muted).w(width * fraction.clamp(0., 1.)))
+        .into_any_element()
+}
+
 /// A row of a page's card.
 fn card_row(key: String, first: bool, last: bool, cx: &App) -> gpui::Div {
     let c = &cx.theme().colors;
@@ -2119,6 +2184,16 @@ pub fn reach_color(computer: &Computer, cx: &App) -> Option<Hsla> {
     }
     if computer.is_older() {
         return Some(c.warning);
+    }
+    // A sandbox on standby is available: it wakes when used. One whose plan ended is quiet.
+    if let Some(sandbox) = &computer.sandbox {
+        if sandbox.banner.is_some() {
+            return Some(c.text_faint);
+        }
+        // (Being woken it's available too: quietly, never an alert's amber.)
+        if sandbox.standby.is_some() || computer.reach == "connecting" && sandbox.ready() {
+            return Some(c.success);
+        }
     }
     Some(match computer.reach.as_str() {
         "connected" => c.success,

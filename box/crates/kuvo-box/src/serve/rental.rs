@@ -423,7 +423,11 @@ pub(crate) async fn bootstrap(
                 && envelope.0.get("setup").and_then(Value::as_str) == Some(setup)
                 && let Some(code) = envelope.0.get("code").and_then(Value::as_str)
             {
-                let name = hostname::get()?.to_string_lossy().into_owned();
+                // The name its owner's main computer gave it ("Sandbox", "Sandbox 2"…); a main
+                // from before names none, and it joins under its host name as it did.
+                let given = envelope.0.get("name").and_then(Value::as_str).map(str::trim)
+                    .filter(|name| !name.is_empty() && name.chars().count() <= 64 && !name.chars().any(char::is_control));
+                let name = match given { Some(name) => name.to_owned(), None => hostname::get()?.to_string_lossy().into_owned() };
                 if kuvo_setup::installer::join_rental(home, name, code, setup, key)
                     .await
                     .is_ok()

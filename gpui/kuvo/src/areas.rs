@@ -1563,6 +1563,16 @@ impl AreaView {
         let right: Option<AnyElement> = if getting_ready {
             let spin = row_bg.map_or(c.text_muted, |bg| ensure_minimum_contrast(c.text_muted, bg, APCA_MUTED));
             Some(div().flex_none().child(spinner(SharedString::from(format!("computer-spin-{id}")), IconSize::Nav, spin)).into_any_element())
+        } else if let Some(line) = computer.sandbox.as_ref().and_then(|sandbox| sandbox.line.clone()) {
+            // A sandbox's own line, as its box says it: ended (its days to export), red at the last.
+            let words = line.short.clone().unwrap_or(line.words.clone());
+            Some(if line.urgent() { div().flex_none().text_role(TextRole::Meta).text_color(c.danger).child(words).into_any_element() } else { meta(words) })
+        } else if computer.sandbox.is_some() && computer.reach == "connecting" && !computer.title.is_empty() {
+            // Being woken: its box's quiet word ("Waking…").
+            Some(meta(computer.title.clone()))
+        } else if computer.sandbox.as_ref().is_some_and(|sandbox| sandbox.standby.is_some()) {
+            // On standby it's available: it wakes when used.
+            computer.working.filter(|working| *working > 0).map(|working| meta(format!("{working} at work")))
         } else if !computer.here && computer.reach == "away" {
             Some(meta("away".into()))
         } else {

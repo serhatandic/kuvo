@@ -1,15 +1,103 @@
-//! Download a plan-ended rental's snapshot on the buying computer. Only archive data stays local.
-use super::{Answers, Route};
+//! Rented computers: what a client draws of one (its standby, its line, the plan-ended banner,
+//! its export and a granted plan's billing), and the export to a file the client picks. A
+//! plan-ended rental's snapshot is downloaded on the buying computer; only archive data stays local.
+use super::{Answers, Child, Compound, Route, Shape, shape::Field};
 use std::error::Error;
 
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
+    let message = serde_json::json!({"object":{"message":"string"}});
     answers.routes.push(serde_json::from_value::<Route>(serde_json::json!({
         "route":"POST kuvo/account/rentals/:id/export",
         "feature":"rental.export",
         "body":{"object":{}},
         "answers":{"200":{"object":{"path":"string","generations":"number"}},
-            "400":{"object":{"message":"string"}},"403":{"object":{"message":"string"}},
-            "409":{"object":{"message":"string"}},"503":{"object":{"message":"string"}}}
+            "400":message,"403":message,"409":message,"503":message}
     }))?);
+    answers.routes.push(serde_json::from_value::<Route>(serde_json::json!({
+        "route":"GET kuvo/account/rentals/:id/export/file",
+        "feature":"rental.export.file",
+        "answers":{"200":"bytes","403":message,"409":message,"503":message}
+    }))?);
+    answers.routes.push(serde_json::from_value::<Route>(serde_json::json!({
+        "route":"POST kuvo/account/rentals/:id/export/saved",
+        "feature":"rental.export.file",
+        "body":{"object":{"bytes":"number","path?":"string"}},
+        "answers":{"200":export_shape(),"409":message}
+    }))?);
+    answers.routes.push(serde_json::from_value::<Route>(serde_json::json!({
+        "route":"DELETE kuvo/account/rentals/:id/export",
+        "feature":"rental.export.file",
+        "answers":{"204":"bytes","409":message}
+    }))?);
+    // What the box says of a rented computer on its Computers row.
+    for name in ["GET kuvo/computers", "GET kuvo/computers/events"] {
+        let mismatch = || format!("{name}: the rented computer's shape has changed");
+        let route = answers.routes.iter_mut().find(|route| route.route == name).ok_or_else(mismatch)?;
+        let Some(Shape::Compound(Compound::Object(fields))) = route.answers.get_mut(&200) else { return Err(mismatch().into()) };
+        // (Computers still joining are listed in the same shape.)
+        for list in ["computers", "joining"] {
+        let sandbox = object_in(list_in(fields.0.to_mut(), list).ok_or_else(mismatch)?, "sandbox").ok_or_else(mismatch)?;
+        add(sandbox, &[
+            ("exportUntil", serde_json::json!({"oneOf":["string","null"]})),
+            ("granted", serde_json::json!("bool")),
+            ("standby", serde_json::json!({"object":{"words":"string"}})),
+            ("line", serde_json::json!({"object":{"words":"string","short?":"string","tone":{"oneOf":[{"literal":"quiet"},{"literal":"urgent"}]}}})),
+            ("banner", serde_json::json!({"object":{"title":"string","deletesAt":"string","fileName":"string","exportLabel?":"string","exportNote?":"string","resubscribeLabel?":"string"}})),
+            ("export", export_shape()),
+            ("grant", serde_json::json!({"object":{"title":"string","words":"string"}})),
+        ])?;
+        }
+    }
+    // What the account service says of a subscription: whether it's an admin's grant, and until
+    // when an ended plan's data can be exported.
+    for name in ["GET kuvo/account/subscriptions", "POST kuvo/account/subscriptions/:id/change", "POST kuvo/account/subscriptions/:id/cancel"] {
+        let mismatch = || format!("{name}: the subscription shape has changed");
+        let route = answers.routes.iter_mut().find(|route| route.route == name).ok_or_else(mismatch)?;
+        let Some(Shape::Compound(Compound::Object(fields))) = route.answers.get_mut(&200) else { return Err(mismatch().into()) };
+        let subscription = if name == "GET kuvo/account/subscriptions" {
+            list_in(fields.0.to_mut(), "subscriptions").ok_or_else(mismatch)?
+        } else {
+            fields.0.to_mut()
+        };
+        add_fields(subscription, &[("granted", serde_json::json!("bool"))])?;
+        let Some(Shape::Compound(Compound::OneOf(choices))) = subscription.iter_mut().find(|f| f.name == "sandbox").and_then(|f| f.shape.owned_mut()) else { return Err(mismatch().into()) };
+        let Some(Shape::Compound(Compound::Object(sandbox))) = choices.to_mut().iter_mut().filter_map(Child::owned_mut).find(|choice| matches!(choice, Shape::Compound(Compound::Object(_)))) else { return Err(mismatch().into()) };
+        add(sandbox, &[
+            ("exportUntil", serde_json::json!({"oneOf":["string","null"]})),
+            // (Said by the box, as on the Computers row: a granted plan's one line.)
+            ("grant", serde_json::json!({"object":{"title":"string","words":"string"}})),
+        ])?;
+    }
+    Ok(())
+}
+
+/// An export under way or done: how it stands, in words, with its sizes and the labels of what can
+/// be done with it.
+fn export_shape() -> serde_json::Value {
+    serde_json::json!({"object":{
+        "state":{"oneOf":[{"literal":"exporting"},{"literal":"verifying"},{"literal":"saved"},{"literal":"failed"}]},
+        "words":"string","short":"string","doneBytes":"number","totalBytes?":"number","path?":"string",
+        "cancelLabel?":"string","retryLabel?":"string","revealLabel?":"string"}})
+}
+
+fn list_in<'a>(fields: &'a mut Vec<Field>, name: &str) -> Option<&'a mut Vec<Field>> {
+    let Shape::Compound(Compound::List(item)) = fields.iter_mut().find(|f| f.name == name)?.shape.owned_mut()? else { return None };
+    let Shape::Compound(Compound::Object(item)) = item.owned_mut()? else { return None };
+    Some(item.0.to_mut())
+}
+
+fn object_in<'a>(fields: &'a mut Vec<Field>, name: &str) -> Option<&'a mut super::shape::Fields> {
+    let Shape::Compound(Compound::Object(object)) = fields.iter_mut().find(|f| f.name == name)?.shape.owned_mut()? else { return None };
+    Some(object)
+}
+
+fn add(fields: &mut super::shape::Fields, added: &[(&str, serde_json::Value)]) -> Result<(), Box<dyn Error>> {
+    add_fields(fields.0.to_mut(), added)
+}
+
+fn add_fields(fields: &mut Vec<Field>, added: &[(&str, serde_json::Value)]) -> Result<(), Box<dyn Error>> {
+    for (name, shape) in added {
+        fields.push(Field { name: name.to_string().into(), optional: true, shape: serde_json::from_value(shape.clone())? });
+    }
     Ok(())
 }

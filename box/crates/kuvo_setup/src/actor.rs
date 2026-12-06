@@ -570,7 +570,7 @@ pub(crate) enum Command {
     QueueUse { enabled: bool },
     WhatsNewSeen { version: String },
     InstallerCode(Option<crate::seed::source::Prepared>, edits::Submitter),
-    SealRentalOffer { peer: [u8; 32], setup: String, code: String },
+    SealRentalOffer { peer: [u8; 32], setup: String, code: String, name: Option<String> },
     InstallerCancellation(installer::Cancellation),
     SshAdmission(edits::Submitter),
     SshUninstall {
@@ -1001,10 +1001,12 @@ impl Owner {
             Command::InstallerCode(credentials, by) => {
                 self.issue_installer_code(credentials, by).await
             }
-            Command::SealRentalOffer { peer, setup, code } => {
+            Command::SealRentalOffer { peer, setup, code, name } => {
                 if self.link.setup()?.position.id != setup { return Err(Error::Conflict); }
                 let identity = self.own()?;
-                let envelope = kuvo_wire::mail::Envelope(json!({"code":code,"setup":setup}).as_object().cloned().ok_or(Error::Conflict)?);
+                let mut offer = json!({"code":code,"setup":setup});
+                if let Some(name) = name { offer["name"] = name.into(); }
+                let envelope = kuvo_wire::mail::Envelope(offer.as_object().cloned().ok_or(Error::Conflict)?);
                 let sealed = envelope.seal(&identity.key, &peer).map_err(|_| Error::Invalid("rental invitation encryption"))?;
                 Ok(Response::ok(json!({"from":identity.public,"sealed":encode(&sealed)})))
             }

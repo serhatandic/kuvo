@@ -906,33 +906,48 @@ fn computers(
         behind_reasons: Some(behind_reasons),
     };
     for rental in rentals.into_iter().flatten() {
-        if rental.state == RentalState::Ended { continue; }
+        let mut rental = rental.clone();
+        // An ended plan stays listed while its data can still be exported: the account gives it
+        // its banner and line then (`kuvo-box`'s account), and nothing once it's gone.
+        let ended = rental.state == RentalState::Ended;
+        if ended && rental.banner.is_none() { continue; }
         let key = match &rental.computer_key { Some(Nullable::Value(key)) => Some(key), _ => None };
         let existing = key.and_then(|key| rows.iter_mut().find(|row| &row.key == key));
         if let Some(row) = existing {
-            row.sandbox = Some(rental.clone());
             row.actions.retain(|action| !matches!(action.id, Action::Remove | Action::Uninstall));
-            if let Some(key) = kuvo_wire::keys::decode_exact::<32>(&row.key) && let Some(status) = wake.wake_status(key) {
-                let (_, words) = status.words();
+            row.notice = None;
+            row.settings_notice = None;
+            let status = kuvo_wire::keys::decode_exact::<32>(&row.key).and_then(|key| wake.wake_status(key));
+            if ended {
+                // (Said by its line: "Ended · 12 days to export", or when it deletes.)
+                if let Some(line) = &rental.line {
+                    row.title = line.words.clone();
+                    row.reach_titles.insert("away".into(), line.words.clone());
+                }
+                row.detail = None;
+            } else if row.reach != Reach::Connected && status.is_some_and(|status| status != crate::ownership::WakeStatus::Retry) {
+                // Waking where someone opened it or sent it work: quietly, here, until it's live.
+                let words = crate::ownership::WakeStatus::ROW;
                 row.title = words.into();
                 row.reach_titles.insert("connecting".into(), words.into());
                 row.reach_titles.insert("away".into(), words.into());
-                row.notice = None;
-                row.settings_notice = None;
-                row.detail = Some(words.into());
-                if row.reach == Reach::Away && !matches!(status, crate::ownership::WakeStatus::Retry) { row.reach = Reach::Connecting; }
-            } else if row.reach == Reach::Away {
-                row.title = "Sleeping".into();
-                row.reach_titles.insert("away".into(), "Sleeping".into());
-                row.notice = None;
-                row.settings_notice = None;
-                row.detail = Some("Open it or send work to start it.".into());
+                row.detail = None;
+                row.reach = Reach::Connecting;
+            } else if row.reach == Reach::Away && matches!(rental.state, RentalState::Ready | RentalState::Live) {
+                // Stopped while idle, it's on standby, not away: it wakes by itself when used, so
+                // it's available. (One that couldn't be woken says so only where it was used.)
+                row.title = STANDBY_ROW.into();
+                row.reach_titles.insert("away".into(), STANDBY_ROW.into());
+                row.detail = Some(STANDBY.into());
+                row.last_seen = None;
+                rental.standby = Some(GetKuvoComputersStatus200ComputersItemSandboxStandby { words: STANDBY.into() });
             }
+            row.sandbox = Some(rental);
         } else {
             let name = rental.name.as_deref().unwrap_or("Sandbox");
             let mut row = computer_row(format!("sandbox:{}", rental.id), name.into(), Reach::Connecting, Via::Relay, false, &here.name);
             row.system_type = system_type("linux");
-            row.sandbox = Some(rental.clone());
+            row.sandbox = Some(rental);
             row.working = Some(0.into());
             row.at_work = Some(vec![]);
             row.notice = None;
@@ -952,6 +967,19 @@ fn computers(
         joining: (!joining.is_empty()).then_some(joining),
         wipe_pending: (!pending_wipes.is_empty()).then_some(pending_wipes),
     }
+}
+
+/// A rented computer stopped while idle, on its row and its page.
+const STANDBY_ROW: &str = "Available";
+const STANDBY: &str = "Standby · wakes automatically";
+
+/// Whether a Computers row is a rented computer on standby: stopped while idle, it wakes by itself
+/// when it's used, so it's available, never away, offline or asleep. Its `reach` stays `away` for
+/// older clients; anything that words a computer as away (a stale-data line, a notice) asks this
+/// first and says nothing of it. One being woken is `connecting`; one whose plan ended says so with
+/// its own line and banner.
+pub fn on_standby(row: &GetKuvoComputersStatus200ComputersItem) -> bool {
+    row.sandbox.as_ref().is_some_and(|sandbox| sandbox.standby.is_some())
 }
 
 fn system_type(value: &str) -> Option<GetKuvoComputersStatus200ComputersItemSystemType> {

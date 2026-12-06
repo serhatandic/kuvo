@@ -502,7 +502,14 @@ pub struct Page {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct RentalWake { pub state: String, pub message: String }
+pub struct RentalWake {
+    /// `starting`, `delayed` or `retry`.
+    pub state: String,
+    pub message: String,
+    /// Try Again's label, once it's given up on.
+    #[serde(default)]
+    pub retry: Option<String>,
+}
 
 /// The conversation's computer isn't answering: what's shown is the last copy the client's own box
 /// carried of it (PROTOCOL.md, "Opening a conversation through another box").
@@ -519,6 +526,9 @@ pub struct Away {
     /// box has seen one.
     #[serde(default, rename = "backAt")]
     pub back_at: Option<f64>,
+    /// It's a rented computer stopped while idle: on standby, not away (it wakes when used).
+    #[serde(default)]
+    pub standby: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

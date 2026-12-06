@@ -29,12 +29,28 @@ pub struct Sandbox {
     pub renews: &'static str,
     /// What it changes to at renewal: a plan, a billing (`pendingPlan`, `pendingBilling`).
     pub pending: (Option<&'static str>, Option<&'static str>),
+    /// What its box says of it beyond the account's facts (`standby`, `line`, `banner`, `export`,
+    /// `grant`), merged into it; and into its row among your computers (`reach`, `title`…).
+    pub said: Value,
+    pub row: Value,
 }
 
 impl Sandbox {
     pub fn new(name: &str, plan: &'static str, billing: &'static str, state: &'static str, renews: &'static str) -> Sandbox {
         let key = (state != "starting").then(|| format!("key_sb_{name}"));
-        Sandbox { id: format!("sb_{name}"), name: name.to_owned(), plan, billing, state, key, renews, pending: (None, None) }
+        Sandbox { id: format!("sb_{name}"), name: name.to_owned(), plan, billing, state, key, renews, pending: (None, None), said: json!({}), row: json!({}) }
+    }
+
+    /// Its box saying `said` of it, and `row` on its row among your computers.
+    pub fn saying(mut self, said: Value, row: Value) -> Sandbox {
+        self.said = said;
+        self.row = row;
+        self
+    }
+
+    /// Its row's overrides among your computers.
+    pub fn row(&self) -> &Value {
+        &self.row
     }
 
     /// Changing at renewal to `plan` and/or `billing`.
@@ -135,6 +151,9 @@ impl Cloud {
                 rental["subscriptionId"] = json!(format!("sub_{}", sandbox.name));
                 rental["renews"] = json!(sandbox.renews);
                 rental["status"] = json!("active");
+                if let (Some(rental), Some(said)) = (rental.as_object_mut(), sandbox.said.as_object()) {
+                    rental.extend(said.clone());
+                }
                 (sandbox.key.clone(), rental)
             })
             .collect()

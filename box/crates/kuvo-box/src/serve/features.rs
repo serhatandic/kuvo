@@ -28,6 +28,7 @@ pub(super) fn advertised(
     if !rental {
         features.push(super::account_plans::FEATURE);
         features.push("rental.export");
+        features.push("rental.export.file");
     } else {
         features.push("rental.guest");
     }

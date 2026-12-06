@@ -3,6 +3,7 @@ mod analytics;
 mod account_plans;
 pub(crate) mod rental;
 mod rental_export;
+mod rental_shown;
 mod found;
 mod features;
 mod session_prs;
@@ -228,6 +229,10 @@ pub async fn run(
     .with_custody(custody, account_plans::is_rental(home), {
         let home = home.to_owned();
         move |scope, peer| account_plans::known_rental(&home, scope, peer)
+    })
+    .with_ended_rentals({
+        let home = home.to_owned();
+        move |scope, peer| account_plans::ended_rental(&home, scope, peer)
     })
     .with_setup_changes(move || {
         let mut setup = ownership_events.clone();

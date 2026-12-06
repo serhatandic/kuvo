@@ -521,8 +521,10 @@ impl Follows {
             self.last_copy(&self.reader.view(), &peer, session).await
         } else {
             if let Some(status) = self.wake_status(peer.key) {
-                let (state, message) = status.words();
-                Reply::json(StatusCode::SERVICE_UNAVAILABLE, json!({"message":message,"wake":state}))
+                let said = status.said(&peer.name);
+                let mut refusal = json!({"message":said["message"],"wake":said["state"]});
+                if let Some(retry) = said.get("retry") { refusal["retry"] = retry.clone(); }
+                Reply::json(StatusCode::SERVICE_UNAVAILABLE, refusal)
             } else { refused(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE) }
         }
     }
@@ -546,11 +548,15 @@ impl Follows {
             })
             .filter(|seen| *seen != 0);
         let mut away = json!({"computer": peer.computer()});
+        // A rented computer stopped while idle is on standby, not away: it wakes when it's used.
+        if self.rentals.as_ref().is_some_and(|rentals| rentals.is_rental(&peer.key)) {
+            away["standby"] = true.into();
+        }
         let wake = self.wake_status(peer.key).map(|status| {
-            let (state, message) = status.words();
-            away["wake"] = state.into();
-            away["message"] = message.into();
-            json!({"state":state,"message":message})
+            let said = status.said(&peer.name);
+            away["wake"] = said["state"].clone();
+            away["message"] = said["message"].clone();
+            said
         });
         if let Some(seen) = seen {
             away["lastSeen"] = seen.into();
