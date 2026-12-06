@@ -282,6 +282,20 @@ fn a_removal_whose_startup_entries_stay_leaves_kuvo_able_to_start() {
     assert!(scratch.asked().is_empty(), "nothing was signed out");
 }
 
+/// All Data whose backup can't be checked any more (its disk unplugged since, say) stops before its
+/// startup entries and the added accounts' keys go: Kuvo starts with the computer as before.
+#[test]
+fn all_data_whose_backup_cant_be_checked_removes_nothing() {
+    let scratch = Scratch::new();
+    write(&scratch.home().join("backup/configuration.json"), r#"{"enabled":true}"#);
+    let startup = std::cell::Cell::new(false);
+    let refused = leaving::finish(&scratch.places(Platform::Linux), Choice::All, None, &mut startup_noted(&startup));
+    assert!(refused.is_err());
+    assert!(!startup.get(), "its startup entries stay");
+    assert!(scratch.asked().is_empty(), "nothing was signed out");
+    assert!(!scratch.home().join("run/off").exists(), "Kuvo can start again and say why");
+}
+
 /// Kuvo keeps what its coding agents' ended holders leave (their last output, their log, the record
 /// of one that was killed): a computer that has ever run an agent can be removed all the same. Only
 /// a holder that still runs stops it.
@@ -295,15 +309,26 @@ fn only_a_live_agents_holder_stops_a_removal() {
     let process = kuvo_os::process::ProcessIdentity::read(agent.id()).unwrap().unwrap();
     let record = serde_json::json!({"proto": "hold/1", "id": "0123456789ac", "pid": agent.id(), "process": process});
     write(&hold.join("0123456789ac.json"), &record.to_string());
-    let running = leaving::still_running(&scratch.home()).unwrap();
+    let running = scratch.places(Platform::Linux).still_running().unwrap();
     agent.kill().unwrap();
     agent.wait().unwrap();
 
     assert_eq!(running, ["coding agents' processes"]);
-    assert!(leaving::still_running(&scratch.home()).unwrap().is_empty(), "it was killed: its record is all that's left");
+    assert!(scratch.places(Platform::Linux).still_running().unwrap().is_empty(), "it was killed: its record is all that's left");
     // (One just starting has its journal before its record.)
     write(&hold.join("0123456789ad.journal"), "");
-    assert_eq!(leaving::still_running(&scratch.home()).unwrap(), ["coding agents' processes"]);
+    assert_eq!(scratch.places(Platform::Linux).still_running().unwrap(), ["coding agents' processes"]);
+}
+
+/// A shell keeper waits until the removal is over: it isn't Kuvo still running.
+#[test]
+fn a_keeper_that_waits_doesnt_stop_a_removal() {
+    let scratch = Scratch::new();
+    write(&scratch.home().join("run/box.pid"), &std::os::unix::process::parent_id().to_string());
+    let mut places = scratch.places(Platform::Linux);
+    assert_eq!(places.still_running().unwrap(), ["keeper"]);
+    places.keeper_waits = true;
+    assert!(places.still_running().unwrap().is_empty());
 }
 
 /// A removal its worker gives up on isn't asked any more: the next sheet says why, Kuvo can start.

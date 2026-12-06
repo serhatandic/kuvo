@@ -118,12 +118,16 @@ for (const choice of ["keep", "all"]) {
   });
 }
 
-test("a removal that can't go on starts Kuvo again, says why, and can be chosen again", unix, async t => {
+for (const keeper of ["waits", "has died"]) test(`a removal that can't go on starts Kuvo again where its keeper ${keeper}, says why, and can be chosen again`, unix, async t => {
   const here = await computer(t);
   const resident = await here.listener(undefined, "the keeper should start Kuvo");
+  if (keeper === "has died") await here.started.stop();
   write(here.deny, "");
   await here.remove(resident, "all");
   const again = await here.listener(resident.pid, "Kuvo should start again by itself");
+  const keeping = Number(fs.readFileSync(here.path("run/box.pid"), "utf8"));
+  assert.equal(keeping === here.started.child.pid, keeper === "waits", "the keeper that waited starts it, or another does");
+  assert.ok(alive(keeping), "its keeper runs");
   const sheet = await here.sheet(again);
   assert.match(sheet.problem, /^Removing Kuvo here didn’t finish: Kuvo’s startup entries couldn’t be removed: .*crontab.* Choose again to go on with it\.$/, JSON.stringify(sheet));
   assert.equal(sheet.state, undefined, "it isn't said to be under way");

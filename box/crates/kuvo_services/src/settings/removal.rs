@@ -60,8 +60,9 @@ pub(super) async fn describe(ctx: &Context) -> Value {
         "done": done(ctx, &name, &shown),
     });
     // (Its worker gave up while this resident still runs: it's no longer under way.)
+    let under_way = matches!(ctx.settings.removal.get(), Some(None));
     let stopped = leaving::failed(&home);
-    if stopped.is_some() && matches!(ctx.settings.removal.get(), Some(None)) {
+    if under_way && stopped.is_some() {
         ctx.settings.removal.set(None);
     }
     match ctx.settings.removal.get() {

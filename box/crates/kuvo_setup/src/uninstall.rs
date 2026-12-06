@@ -39,8 +39,9 @@ const MAIN_UNINSTALL: &str = "Choose another main computer first.";
 const DESKTOP_NOT_REVOKED: &str =
     "Kuvo Code couldn’t confirm that your main computer revoked this desktop’s access.";
 
+pub(crate) const KEEPER: &str = "keeper";
 const PROCESSES: &[(&str, &str)] = &[
-    ("run/box.pid", "keeper"),
+    ("run/box.pid", KEEPER),
     ("run/engine.json", "engine"),
     ("run/agents.pid", "coding agents"),
     ("run/link.pid", "link"),
