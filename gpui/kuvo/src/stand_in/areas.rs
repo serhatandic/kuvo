@@ -1388,6 +1388,8 @@ pub fn stale(areas: &Areas, more: Vec<Value>, now: f64, query: &dyn Fn(&str) -> 
         }
         line
     };
+    // (As the box has it: a sandbox on standby is available, and one whose plan ended says so itself.)
+    let says_itself = |computer: &Value| computer["sandbox"].get("standby").is_some() || computer["sandbox"]["state"] == json!("ended");
     let others = computers.iter().filter(|computer| computer["here"] != json!(true));
     let lines: Vec<Value> = match query("computer") {
         Some(key) => {
@@ -1397,9 +1399,12 @@ pub fn stale(areas: &Areas, more: Vec<Value>, now: f64, query: &dyn Fn(&str) -> 
             let Some(seen) = query("seen").filter(|seen| matches!(seen.as_str(), "failed" | "slow" | "never")) else {
                 return (400, json!({ "message": "Say what was seen: failed, slow or never." }));
             };
+            if says_itself(computer) {
+                return (200, json!({ "lines": [] }));
+            }
             vec![line(computer, &seen, query("since").and_then(|since| since.parse().ok()), query("tried").as_deref() == Some("1"))]
         }
-        None => others.filter(|computer| computer["reach"] == json!("away")).map(|computer| line(computer, "failed", computer["lastSeen"].as_f64(), false)).collect(),
+        None => others.filter(|computer| computer["reach"] == json!("away") && !says_itself(computer)).map(|computer| line(computer, "failed", computer["lastSeen"].as_f64(), false)).collect(),
     };
     (200, json!({ "lines": lines }))
 }
