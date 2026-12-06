@@ -97,6 +97,19 @@ export const draw = {
       times: each.words.filter(piece => piece.at !== undefined).map(piece => ({ at: piece.at, as: piece.as })),
     })),
   }),
+  /**
+   * A Work Queue item's history as the box lists it, oldest first: what happened in its words, and
+   * each comment with its replies, by their ids among the item's notes.
+   */
+  history: item => {
+    const text = id => item.notes.find(note => note.id === id)?.text;
+    return (item.activity ?? []).map(entry => entry.words !== undefined ? { at: entry.at, words: entry.words }
+      : { at: entry.at, comment: text(entry.note), replies: (entry.replies ?? []).map(text) });
+  },
+  /** An item page's main button, as the box words it. */
+  finish: item => item.finish?.title,
+  /** A Work Queue list: what it says when it lists nothing, and the rail's count, as the box says them. */
+  workQueue: list => ({ empty: list.empty, badge: list.counts?.badge }),
   computer: row => ({ name: row.name, title: row.title, working: row.workingTitle, actions: row.actions.map(action => action.label) }),
   bot: bot => ({ name: bot.name, state: bot.now?.state }),
   /**
@@ -114,8 +127,19 @@ export const draw = {
   subagentsTab: tab => ({ active: tab.active.map(row => row.session), done: tab.done.map(row => row.session) }),
   /** A subagent's line in the sidebar: its spinner is the box's `atWork`. */
   subagentLine: facts => ({ title: facts.title, atWork: facts.atWork }),
-  /** The bell's number and its dot, as the box counts them. Its rows: #5619. */
-  bell: bell => ({ count: bell.bellCount, unseen: bell.unseenCount }),
+  /**
+   * The bell: its number and its dot as the box counts them, and its own rows as it lists them
+   * (newest first), each with its words, where it opens, whether it's seen and its one button or
+   * progress.
+   */
+  bell: bell => ({
+    count: bell.bellCount, unseen: bell.unseenCount,
+    rows: (bell.bell ?? []).map(row => ({
+      id: row.id, title: row.title, detail: row.detail, seen: row.seen,
+      opens: { computer: row.computer, session: row.session },
+      button: row.action?.title, progress: row.progress?.title,
+    })),
+  }),
 };
 
 /** One box, reached as a client reaches it. `record` is its `run/serve.json`. */
@@ -188,6 +212,8 @@ export function thinClient(record, { timeout = 30000 } = {}) {
     updateItem: (operation, ref, fields) =>
       call("PATCH", `kuvo/work-queue/items/${segment(ref)}`, fields, { "x-kuvo-operation": operation }),
     itemFile: (ref, name) => get(`kuvo/work-queue/items/${segment(ref)}/files/${segment(name)}`),
+    /** The Work Queue opened: the box starts its rail's count again. */
+    seenWorkQueue: () => call("POST", "kuvo/work-queue/seen", {}),
 
     // Bots.
     bots: () => get("kuvo/bots"),

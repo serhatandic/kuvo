@@ -2542,3 +2542,43 @@ fn a_sub_item_waits_in_its_own_place_till_its_parents_page_is_read(cx: &mut Test
     assert_eq!(rows.get(parent + 1).map(String::as_str), Some("wqi_d0"), "the sub-item right under its parent");
     assert_eq!(rows.iter().filter(|id| *id == "wqi_d0").count(), 1, "once");
 }
+
+/// A box that words the Work Queue (#5622): an item's history is listed in its words and order,
+/// with its comments where it puts them; its page's main button is the one it says (none where it
+/// says none); and a list that lists nothing says what the box says. Nothing of it is this app's.
+#[gpui::test]
+fn the_box_words_an_items_history_its_main_button_and_an_empty_list(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.queue_says("Nothing here, as the box says it.", 0);
+    stand_in.work_item_fixture("wqi_234", json!({
+        "notes": [{ "id": "nte_a", "at": NOW - 2000.0, "by": { "user": true }, "text": "A comment." }, { "id": "nte_b", "at": NOW - 1000.0, "by": { "user": true }, "text": "Its reply.", "replyTo": NOW - 2000.0 }],
+        "activity": [
+            { "at": NOW - 3000.0, "words": "Someone started this, as the box says it" },
+            { "at": NOW - 2000.0, "note": "nte_a", "replies": ["nte_b"] },
+            { "at": NOW - 500.0, "words": "And then something else" },
+        ],
+    }), None);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    click(cx, "item-wqi_234");
+    let activity = page.read_with(cx, |page, _| page.activity());
+    let words: Vec<String> = activity.iter().map(|entry| match entry {
+        kuvo::queue::Entry::Happened { words, .. } => words.clone(),
+        kuvo::queue::Entry::Comment { note, replies, .. } => format!("{} ({})", note.text, replies.iter().map(|reply| reply.text.as_str()).collect::<Vec<_>>().join(", ")),
+    }).collect();
+    assert_eq!(words, ["Someone started this, as the box says it", "A comment. (Its reply.)", "And then something else"]);
+    // No main button: the box says none, though this app would have offered Mark Done.
+    assert!(shown(cx, "item-head") && !shown(cx, "item-finish"));
+    // The box's button, where it says one.
+    stand_in.work_item_fixture("wqi_234", json!({ "finish": { "status": "canceled", "title": "Put It Away" } }), None);
+    page.update(cx, |page, cx| page.read(cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "item-finish"));
+    click(cx, "item-finish");
+    assert_eq!(bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234").last().map(|body| body["status"].clone()), Some(json!("canceled")));
+    // A list that lists nothing: the box's words for it.
+    page.update(cx, |page, cx| page.show(None, cx));
+    cx.run_until_parked();
+    click(cx, "queue-search");
+    cx.simulate_input("zzz");
+    assert!(shown(cx, "queue-empty-Nothing here, as the box says it."));
+}

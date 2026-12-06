@@ -27,5 +27,13 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             shape: serde_json::from_str(r#""number""#)?,
         });
     }
+    // The bell's own rows, newest first, each worded by the box (#5619): a client lists them as
+    // given, apart from the system-notification rows in `notices`. Older clients ignore it.
+    println!("cargo:rerun-if-changed=bell-rows-shape.json");
+    fields.0.to_mut().push(shape::Field {
+        name: "bell".into(),
+        optional: true,
+        shape: serde_json::from_str(include_str!("bell-rows-shape.json"))?,
+    });
     Ok(())
 }

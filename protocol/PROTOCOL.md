@@ -1000,8 +1000,17 @@ previous one. A compatible engine stays running across the release switch.
 - The owner filters session question/permission notices against its live requests (by
   `data.requestSession` or `data.session`, and `data.request`). An answer or cancellation
   removes the matching notice from its next publication, regardless of who answered.
-  `bellCount` counts the merged rows with `data.bell != "0"`; `unseenCount` counts those
-  without `data.seen: "1"`. Use the former for the header and the latter for the dot.
+  `bellCount` counts the merged rows with `data.bell != "0"` (less what `hide` leaves out);
+  `unseenCount` counts those without `data.seen: "1"`. Use the former for the header and the
+  latter for the dot.
+- `bell` (#5619) is the bell itself, newest first: list its rows as given, never `notices`.
+  Each row has its words (`title`, `detail`), where it opens (`computer`, `session`), `seen`, the
+  agent's mark (`service`), an update's `computerName` (to lead a client's own failure, as `detail`
+  leads the box's), and at most one `action` (`open`, or `update` with the agent's
+  `provider`; `busy` is what to show once it's clicked, `again` after a failed request) or
+  `progress`. `hide=needsYou,finished,bots` asks for the bell as a device that shows those kinds
+  nowhere: they leave `bell` and its counts, but not `notices`. A box from before it sends no
+  `bell`.
 - (Unverified) `kuvo/attention` lets a client hold the box's phone pushes back. No current client
   sends it.
 
@@ -1194,6 +1203,12 @@ What a client must know that the routes don't say.
   "PR", "issue" or "step"; `gh:owner/repo#12` is GitHub's, read and never written. A hand-off is a
   change of queue, made on the main like any other. A list row says where it's drawn (`under`,
   `depth`), and `counts.lanes` counts each status as drawn.
+  The box words the queue (#5622): a list's `empty` is what it says when it lists nothing, for what
+  narrowed it; an item's `activity` is its history, oldest first, each line in words (`words`) or a
+  comment (`note`, its id among `notes`, with its replies' ids in `replies`); `finish` is its page's main button
+  (none: no such button). `counts.badge` is the rail's count, of Needs you items changed since the
+  Work Queue was last opened on that computer: POST `kuvo/work-queue/seen` (`work-queue.badge`)
+  when it's opened.
 - **Marketplace.** Every write happens in the box. The setup's main accepts app definitions and
   reviewed skill bytes, and publishes them in signed setup state, so an offline computer shows the
   last accepted copy and catches up later. Credentials stay in each computer's vault. A refresh never
