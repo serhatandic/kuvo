@@ -181,30 +181,21 @@ fn stopped_machine(
     }
     // Fence periodic rescue before removing startup entries. An already-started
     // updater sees this marker and drops ownership before startup removal.
+    // If they can't all be removed, Kuvo stays installed and startable: a mark
+    // left behind would keep it from starting, and updating, ever again.
+    let was_off = files.path("run/off").exists();
     files.write_bytes("run/off", b"")?;
-    let entries = startup(false).map_err(|source| at(root, source))?;
-    // WSL 2's Windows sign-in task removes its record once it's gone.
-    if files.path("run/wsl-task").exists() {
-        return Ok(refusal(
-            "Kuvo Code couldn’t confirm its startup entries were removed.",
-        ));
-    }
-    if mac && entries.launch_agent.is_none() {
-        return Ok(refusal(
-            "Kuvo Code couldn’t confirm it had stopped this Mac’s background work.",
-        ));
-    }
-    if files.path("bin/kuvo-start").exists()
-        && if kuvo_os::platform::ON_MAC {
-            entries.launch_agent.is_none()
-        } else {
-            entries.crontab.is_none()
-        }
+    let removed = remove_startup_entries(&files, mac, startup);
+    if !matches!(removed, Ok(Ok(_)))
+        && !was_off
+        && let Err(error) = remove_file_synced(&files.path("run/off"))
     {
-        return Ok(refusal(
-            "Kuvo Code couldn’t confirm its startup entries were removed.",
-        ));
+        eprintln!("uninstall: Kuvo stays marked off: {error}");
     }
+    let entries = match removed? {
+        Ok(entries) => entries,
+        Err(reason) => return Ok(refusal(reason)),
+    };
     for needed in ["run/serve.needed", "run/link.needed"] {
         remove_file_synced(&files.path(needed))
             .map_err(|source| at(&files.path(needed), source))?;
@@ -237,6 +228,35 @@ fn stopped_machine(
             "launchAgent": entries.launch_agent.unwrap_or(false), "crontab": entries.crontab.unwrap_or(false), "startsAgain": [], "left": [root], "message": note}),
         note: Some(note),
     })
+}
+
+/// Removes the startup entries and confirms they're gone, or says why that couldn't be confirmed.
+fn remove_startup_entries(
+    files: &Files,
+    mac: bool,
+    startup: impl FnOnce(bool) -> io::Result<StartupEntries>,
+) -> Result<Result<StartupEntries, &'static str>, Error> {
+    const UNCONFIRMED: &str = "Kuvo Code couldn’t confirm its startup entries were removed.";
+    let entries = startup(false).map_err(|source| at(files.root(), source))?;
+    // WSL 2's Windows sign-in task removes its record once it's gone.
+    if files.path("run/wsl-task").exists() {
+        return Ok(Err(UNCONFIRMED));
+    }
+    if mac && entries.launch_agent.is_none() {
+        return Ok(Err(
+            "Kuvo Code couldn’t confirm it had stopped this Mac’s background work.",
+        ));
+    }
+    if files.path("bin/kuvo-start").exists()
+        && if kuvo_os::platform::ON_MAC {
+            entries.launch_agent.is_none()
+        } else {
+            entries.crontab.is_none()
+        }
+    {
+        return Ok(Err(UNCONFIRMED));
+    }
+    Ok(Ok(entries))
 }
 
 fn removal_in_progress(link: &Link) -> bool {
