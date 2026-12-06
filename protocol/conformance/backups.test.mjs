@@ -187,7 +187,15 @@ test("a legacy point reports incomplete attachments and lists the held queue ite
     { entry: file(current, "short.txt"), reason: "attachment size differs from its record" },
   ]);
   assert.deepEqual(fs.readFileSync(path.join(box.home, file(deleted, "proof.tmp").slice(5))), undo);
-  assert.ok(readJSON(path.join(box.home, queue.slice(5))).items.find(item => item.id === deleted)?.removed);
+  // The deleted item comes back deleted. (Read through the box: it keeps a queue's items in files
+  // of their own since #5521, not in the owner file the point held.)
+  const kept = await ask("GET", `kuvo/work-queue/items/${deleted}`);
+  assert.equal(kept.status, 200, kept.text);
+  assert.deepEqual([kept.json.item.title, kept.json.item.removed?.by], ["Deleted item", { user: true }]);
+  // Its file, kept without a type as an older version kept it, opens.
+  const proof = await ask("GET", `kuvo/work-queue/items/${deleted}/files/proof.tmp`);
+  assert.equal(proof.status, 200, proof.text);
+  assert.deepEqual([proof.type, proof.bytes], ["application/octet-stream", undo]);
   const review = await ask("GET", prefix + "/pending", undefined, app);
   assert.equal(review.status, 200, review.text);
   assert.deepEqual(review.json.queueItems, [{
