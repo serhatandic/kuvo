@@ -227,12 +227,29 @@ pub fn wake_text(lines: &[String]) -> String {
     lines.join("\n\n")
 }
 
-/// What a conversation shows for the lines told it, in place of them: "“Sign-in” finished", or how
-/// many there are.
+/// What a conversation shows for the lines told it, in place of them: each session and what it did
+/// last, in the order they came ("“Sign-in” finished · “Plan” asks something"), the first two
+/// and how many more (#5632).
 pub fn wake_line_shown(lines: &[String]) -> String {
-    let [line] = lines else {
-        return format!("{} updates from its sessions", lines.len());
-    };
+    let mut latest: Vec<(Option<&str>, &str)> = Vec::new();
+    for line in lines {
+        let session = super::address_in(line);
+        match latest.iter_mut().find(|(each, _)| session.is_some() && *each == session) {
+            Some(found) => found.1 = line,
+            None => latest.push((session, line)),
+        }
+    }
+    let shown: Vec<String> = latest.iter().map(|(_, line)| line_shown(line)).collect();
+    match shown.as_slice() {
+        [] => "News from a session".into(),
+        [one] => one.clone(),
+        [first, second] => format!("{first} · {second}"),
+        [first, second, rest @ ..] => format!("{first} · {second} and {} more", rest.len()),
+    }
+}
+
+/// One line, as it's shown: "“Sign-in” finished".
+fn line_shown(line: &str) -> String {
     let Some(rest) = line.strip_prefix("[Session ") else {
         return "News from a session".into();
     };
@@ -292,9 +309,22 @@ mod tests {
             wake_line_shown(&line("Something else")),
             "News from a session"
         );
+        // Each session once, as its latest says, in the order they came (#5632).
+        let asks = "[Session asks] \"Build\" in app (address ses_1) asks (ask frm_1): Which?";
+        let done = "[Session finished] \"Build\" in app (address ses_1):\nDone";
         assert_eq!(
-            wake_line_shown(&["a".into(), "b".into()]),
-            "2 updates from its sessions"
+            wake_line_shown(&[asks.into(), done.into()]),
+            "“Build” finished"
+        );
+        let plan = "[Session stopped] \"Plan\" in app (address ses_2) was stopped by the user.";
+        assert_eq!(
+            wake_line_shown(&[asks.into(), plan.into(), done.into()]),
+            "“Build” finished · “Plan” stopped by you"
+        );
+        let more = |id: &str| format!("[Session finished] \"{id}\" in app (address {id}):\nDone");
+        assert_eq!(
+            wake_line_shown(&[done.into(), plan.into(), more("ses_3"), more("ses_4")]),
+            "“Build” finished · “Plan” stopped by you and 2 more"
         );
     }
 

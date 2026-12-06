@@ -854,7 +854,8 @@ impl Service {
                 {
                     return (false, false);
                 }
-                line.inputs.push(saved);
+                let at = crate::inbox::place_in_line(&line.inputs, &saved);
+                line.inputs.insert(at, saved);
                 (true, true)
             })
             .await?

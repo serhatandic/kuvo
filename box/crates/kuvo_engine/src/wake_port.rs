@@ -1,7 +1,7 @@
 //! The box's side of wake-ups and watches: the resident's wake-up rounds and Wake Up Now reach a
 //! coding agent's conversation through this handle.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use serde_json::{Value, json};
 
@@ -14,6 +14,8 @@ use crate::{
 pub const WAKE_MARKER: &str = "[Wake-up] ";
 /// Who a wake-up waiting on the box is from, as its queue shows it.
 pub(crate) const WAKE_FROM: &str = "Wake-up";
+/// Who the news of a conversation's sessions is from, as its queue shows it.
+pub const SESSION_NEWS_FROM: &str = "Its sessions";
 
 /// Why a conversation couldn't be asked or written to now; a later round tries again.
 #[derive(Debug)]
@@ -143,6 +145,19 @@ impl WakeEngine {
         queue::inbox(&self.engine, Target(source.as_ref()), session)
             .await
             .is_ok_and(|inbox| inbox.iter().any(|item| item.id == id))
+    }
+
+    /// Every message still waiting (as `waits`), and whether it's queued for after the turn: one
+    /// to be steered, or picked to start, is on its way to the agent.
+    pub async fn waiting(&self, session: &str) -> Result<HashMap<String, bool>, Unreachable> {
+        let queue = self.engine.queues.get(session).await;
+        let queue = queue.map_err(|error| Unreachable(error.to_string()))?;
+        let mut waiting: HashMap<String, bool> = queue.kept_ids().map(|id| (id.to_owned(), true)).collect();
+        if let Some(source) = self.theirs(session).await? {
+            let line = queue::inbox(&self.engine, Target(source.as_ref()), session).await?;
+            waiting.extend(line.into_iter().map(|item| (item.id.clone(), item.is_queued())));
+        }
+        Ok(waiting)
     }
 
     /// The box's message `id` taken back before its conversation read it: out of its agent's line

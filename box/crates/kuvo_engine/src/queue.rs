@@ -119,6 +119,9 @@ struct Waiting {
     payload_revision: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "sendNow")]
     send_now: bool,
+    /// The box's news of the conversation's sessions: other messages go ahead of it (`order`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    news: bool,
 }
 
 fn is_zero(revision: &u32) -> bool {
@@ -176,6 +179,10 @@ impl Inbox {
             .as_ref()
             .and_then(|payload| payload.text.as_deref())
             .or(self.text.as_deref())
+    }
+
+    pub(crate) fn is_queued(&self) -> bool {
+        self.delivery == Delivery::Queue
     }
 
     fn is_message(&self) -> bool {
@@ -501,6 +508,7 @@ impl QueueStore {
             revision: 0,
             payload_revision: None,
             send_now: false,
+            news: is_news(prompt.metadata.as_ref()),
         };
         self.put(session, |state| {
             state.waiting.retain(|row| row.id != prompt.id);
@@ -611,6 +619,10 @@ impl Queue {
         self.waiting.iter().any(|item| item.id == id)
     }
 
+    pub(crate) fn kept_ids(&self) -> impl Iterator<Item = &str> {
+        self.waiting.iter().map(|item| item.id.as_str())
+    }
+
     fn keep_held(&mut self, mut moved: Vec<String>, inbox: &[Inbox]) {
         self.cancel_send_now();
         let waiting = &self.waiting;
@@ -647,6 +659,7 @@ impl Queue {
                 let mut shown = row.clone();
                 shown.payload_revision = None;
                 shown.send_now = false;
+                shown.news = false;
                 shown
             }).collect::<Vec<_>>());
         }
@@ -687,9 +700,11 @@ impl Queue {
             .chain(self.waiting.iter().map(|row| row.id.as_str()))
             .filter(|id| seen.insert(*id))
             .collect::<Vec<_>>();
-        if self.order.is_empty() {
-            return base;
-        }
+        // (Without an order you made, only the news of its sessions moves: to the end.)
+        let news = |id: &str| {
+            self.waiting.iter().any(|row| row.id == id && row.news)
+                || inbox.iter().any(|row| row.id == id && is_news(row.metadata()))
+        };
         let fixed = |id: &str| {
             !self.held.iter().any(|held| held == id)
                 && inbox
@@ -705,10 +720,15 @@ impl Queue {
             .order
             .iter()
             .map(String::as_str)
-            .chain(base.iter().copied())
             .filter(|id| available.remove(id))
-            .collect::<Vec<_>>()
-            .into_iter();
+            .collect::<Vec<_>>();
+        for id in base.iter().copied().filter(|id| available.remove(id)) {
+            // What you didn't place goes last, but ahead of the news at the end (#5632).
+            let behind = ranked.iter().rev().take_while(|id| news(id)).count();
+            let at = if news(id) { ranked.len() } else { ranked.len() - behind };
+            ranked.insert(at, id);
+        }
+        let mut ranked = ranked.into_iter();
         base.into_iter()
             .map(|id| {
                 if fixed(id) {
@@ -723,6 +743,13 @@ impl Queue {
     fn restore_before(&mut self, item: Waiting, before: Option<&str>, inbox: &[Inbox]) {
         self.held.retain(|id| *id != item.id);
         let order = self.order(inbox);
+        // (News stands last wherever it's kept, so it's no place to go back to: `order` puts this
+        // ahead of it.)
+        let news = |id: &str| {
+            self.waiting.iter().any(|row| row.id == id && row.news)
+                || inbox.iter().any(|row| row.id == id && is_news(row.metadata()))
+        };
+        let before = before.filter(|id| !self.order.is_empty() || item.news || !news(id));
         let position = before.and_then(|anchor| {
             order
                 .iter()
@@ -771,6 +798,12 @@ impl Queue {
         self.user_paused = None;
         self.arriving.clear();
     }
+}
+
+/// Whether a message is the box's news of the conversation's sessions (`kuvo.note.sessions`).
+fn is_news(metadata: Option<&Value>) -> bool {
+    let sessions = metadata.and_then(|metadata| metadata.pointer("/kuvo/note/sessions"));
+    sessions.is_some_and(Value::is_array)
 }
 
 fn file_names(files: &[Value]) -> Vec<String> {
@@ -1457,6 +1490,7 @@ pub(crate) async fn pack_move(
                         revision: 0,
                         payload_revision: None,
                         send_now: false,
+                        news: is_news(entry.metadata()),
                     },
                     message: Prompt {
                         id: String::new(),
@@ -1526,6 +1560,8 @@ pub(crate) async fn place_move(
             engine.queues.read_payload(&carried.shown.id, None).await?;
             carried.shown.payload_revision = None;
             carried.shown.send_now = false;
+            // (An older computer's queue comes without it.)
+            carried.shown.news = is_news(carried.message.metadata.as_ref());
             carried.message.send_now = false;
         }
         if row

@@ -186,6 +186,24 @@ impl Input {
         self.other.get("compact").and_then(Value::as_bool) == Some(true)
     }
 
+    /// Whether it's the box's news of sessions the conversation started (`kuvo.note.sessions`,
+    /// those it's of): that waits behind every other message queued.
+    pub fn is_session_news(&self) -> bool {
+        let metadata = self.metadata.as_ref().and_then(|metadata| metadata.get("kuvo"));
+        metadata
+            .and_then(|kuvo| kuvo.pointer("/note/sessions"))
+            .is_some_and(Value::is_array)
+    }
+
+    /// Queued and not yet picked or handed on: what a message may go ahead of.
+    fn waits_queued(&self) -> bool {
+        self.delivery == Delivery::Queue
+            && self.steer_receipt.is_none()
+            && self.start_state.is_none()
+            && !self.held
+            && !self.send_now
+    }
+
     /// As the inbox lists it to clients.
     pub fn listed(&self, session: &str) -> Value {
         let (kind, payload) = self.item();
@@ -440,6 +458,18 @@ impl InboxEvent {
             Self::Idle { session } => (session, "session.idle", json!({"sessionID": session})),
         }
     }
+}
+
+/// Where `input` goes in `line`: at its end, but a queued message that isn't session news (the
+/// user's, or another agent's) goes ahead of the session news still waiting there, so it never
+/// waits behind a bot's wakes (#5632).
+pub fn place_in_line(line: &[Input], input: &Input) -> usize {
+    let ahead = input.waits_queued() && !input.is_session_news() && !input.is_compaction();
+    let news = || {
+        line.iter()
+            .position(|waiting| waiting.waits_queued() && waiting.is_session_news())
+    };
+    ahead.then(news).flatten().unwrap_or(line.len())
 }
 
 /// What the line does next once nothing runs. `ended` is how the turn that
