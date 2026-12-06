@@ -1,0 +1,208 @@
+// A client of a box with no rules of its own (#741). It reaches one box as the desktop app does
+// (loopback HTTP and the line), sends what the user picked, and keeps what the box said exactly as
+// it said it. It makes up no words, keeps no state machine of its own, reads nothing out of text,
+// retries nothing, and counts, sorts or filters nothing. Whatever a feature needs beyond that is
+// logic still living in the app: thin-client.test.mjs lists each such gap as a test.todo naming its
+// Work Queue item.
+import { openLine, request } from "./adapter.mjs";
+
+const app = { "x-kuvo-from": "app" };
+const segment = value => encodeURIComponent(value);
+/** What's there to draw: a value the box sent, 0 and false included. */
+const present = value => value !== undefined && value !== null && value !== "";
+
+/** A number in the unit the box gave it (its factor, decimals and name): formatting, not a rule. */
+const inUnit = (value, unit) => `${(value / unit.factor).toFixed(unit.decimals)} ${unit.name}`;
+/** A row's value as the box gives it: in its unit where it names one. */
+const valueWords = row => present(row.value) && typeof row.value !== "boolean"
+  ? [row.unit && typeof row.value === "number" ? inUnit(row.value, row.unit) : String(row.value)] : [];
+
+/**
+ * The words a row of each Settings kind shows, each the row's own (the contract's kinds, PROTOCOL.md
+ * "Settings"). Where the box sends none (a secret's set state, a meter window's share, a flow's
+ * steps), nothing is drawn: those are #5620's. `custom` is what only an installed app draws.
+ */
+const rowWords = {
+  switch: () => [],
+  choice: row => [row.choices.find(choice => choice.id === row.value)?.title],
+  text: row => [present(row.value) ? row.value : row.placeholder],
+  number: row => valueWords(row),
+  folder: row => [present(row.value) ? row.value : row.placeholder, row.folder?.choose],
+  secret: row => [row.placeholder],
+  status: row => valueWords(row),
+  actions: row => row.actions.map(action => action.title),
+  list: row => row.items.length ? row.items.map(each => each.title) : [row.empty],
+  meter: row => [row.busy, ...(row.parts ?? []).flatMap(part => [part.title, part.words]),
+    ...(row.windows ?? []).map(window => window.title), ...(row.actions ?? []).map(action => action.title)],
+  open: () => [],
+  steps: () => [],
+  custom: () => [],
+};
+/**
+ * Whether a row can be changed, and the box's words for why not: only where it says `can: true`.
+ * An action can be run unless it says why not. (As the desktop reads them; the route doesn't say
+ * it, #5620.)
+ */
+const rowState = row => ({ can: row.can === true, why: row.can?.why });
+const actionState = action => ({ can: !action.can?.why, why: action.can?.why, confirm: action.confirm });
+
+/**
+ * What a client shows, drawn from the box's fields alone. Every word is the box's; where the box
+ * sends none, nothing is drawn (never a word of the client's).
+ */
+export const draw = {
+  kinds: Object.keys(rowWords),
+  /**
+   * A conversation's page, in the box's order (newest first): your message from its parts, each
+   * block of the agent's words as the box splits them, and a turn's end, which the box gives no
+   * words (#5615).
+   */
+  conversation: open => open.data.map(row => ({
+    type: row.type,
+    words: row.type === "user" ? (row.metadata?.kuvo?.parts ?? open.parts.find(each => each.id === row.id)?.parts)?.words
+      : row.type === "assistant" ? row.content.filter(part => part.type === "text").map(part => part.text)
+        : undefined,
+    outcome: row.outcome,
+  })),
+  /** What waits over the composer: the queue's line, and each message with its own line. */
+  queue: queue => ({
+    line: queue.line, paused: queue.paused,
+    items: (queue.items ?? []).map(each => ({ id: each.id, words: each.words, line: each.deliveryLine, held: each.held })),
+  }),
+  ask: card => ({ kind: card.kind, title: card.title, message: card.message, choices: (card.choices ?? []).map(choice => ({ title: choice.title })) }),
+  /** What a choice the user picked sends: the choice as the card has it. */
+  answerOf: choice => ({ answer: choice.answer, ...(choice.item ? { item: choice.item } : {}) }),
+  settingsRow: row => {
+    const words = rowWords[row.kind];
+    if (!words) throw new Error(`No way to draw a ${row.kind} row (${row.id})`);
+    return {
+      kind: row.kind, title: row.title, line: row.line, words: words(row).filter(present), ...rowState(row),
+      actions: [...(row.actions ?? []), ...(row.add ? [row.add] : [])].map(action => ({ title: action.title, ...actionState(action) })),
+    };
+  },
+  account: row => ({
+    title: row.title, hint: row.hint,
+    lines: (row.connections ?? []).map(each => each.line),
+    actions: (row.actions ?? []).map(action => action.label),
+  }),
+  /**
+   * A usage card: its title, and each window's words as the box gives them. A reset is a time the
+   * box doesn't write out (`at`, `as`): drawn as that time, not in words of the client's (#5624).
+   */
+  usageCard: card => ({
+    title: card.title, name: card.name, note: card.note,
+    lines: card.lines.map(each => ({
+      title: each.title,
+      words: each.words.map(piece => piece.text).join(""),
+      times: each.words.filter(piece => piece.at !== undefined).map(piece => ({ at: piece.at, as: piece.as })),
+    })),
+  }),
+  computer: row => ({ name: row.name, title: row.title, working: row.workingTitle, actions: row.actions.map(action => action.label) }),
+  bot: bot => ({ name: bot.name, state: bot.now?.state }),
+  /** The bell's number and its dot, as the box counts them. Its rows: #5619. */
+  bell: bell => ({ count: bell.bellCount, unseen: bell.unseenCount }),
+};
+
+/** One box, reached as a client reaches it. `record` is its `run/serve.json`. */
+export function thinClient(record, { timeout = 30000 } = {}) {
+  /** A route's answer as the box gave it: its status and its JSON (or text). */
+  const call = async (method, route, body, headers = {}) => {
+    const answer = await request(record, method, route, body, { ...app, ...headers }, timeout);
+    return { status: answer.status, json: answer.json, text: answer.text };
+  };
+  const get = route => call("GET", route);
+
+  return {
+    // Projects and conversations.
+    projects: () => get("kuvo/projects"),
+    /** Starts a conversation, with the fields the user picked, on the computer Runs On offered. */
+    start: fields => call("POST", "kuvo/sessions", fields),
+    /** A message, under the client's own id: `delivery` is what the user picked (`steer`, `queue`). */
+    send: (session, message) => call("POST", `kuvo/sessions/${segment(session)}/send`, message),
+    /** The conversation as the box opens it: where it is, whether it runs, its newest page. */
+    open: (session, limit = 40) => get(`kuvo/sessions/${segment(session)}/open?limit=${limit}`),
+    queue: session => get(`kuvo/sessions/${segment(session)}/queue?items=1`),
+    steer: (session, item) => call("POST", `kuvo/sessions/${segment(session)}/queue/${segment(item)}/steer`, {}),
+    sendNow: (session, item) => call("POST", `kuvo/sessions/${segment(session)}/queue/${segment(item)}/now`, {}),
+    resume: session => call("POST", `kuvo/sessions/${segment(session)}/queue/resume`, {}),
+    stop: session => call("POST", `kuvo/sessions/${segment(session)}/stop`, {}),
+    /** The conversation's asks, as the box words their cards. */
+    asks: session => get(`kuvo/sessions/${segment(session)}/asks`),
+    /** Answers an ask with the choice the user picked (`draw.answerOf`). */
+    answer: (session, ask, body) => call("POST", `kuvo/sessions/${segment(session)}/asks/${segment(ask)}`, body),
+    /** The models the box offers for a new session or a bot. */
+    offeredModels: () => get("kuvo/models/offered?refresh=1"),
+
+    // The sidebar's lists (the rest come on the line: sessions, waiting counts, Runs On, the bell).
+    waitingCounts: () => get("kuvo/setup/waiting/counts"),
+    atWork: () => get("kuvo/box/at-work"),
+
+    // Settings.
+    settings: () => get("kuvo/settings"),
+    settingsPage: section => get(`kuvo/settings/${segment(section)}`),
+    /** Changes one row to the value the user gave, against the revision the page was read at. */
+    change: (section, row, value) => call("PATCH", `kuvo/settings/${segment(section)}`, { row: row.id, was: row.revision, value }),
+    /**
+     * Runs one of a row's actions, with the values the user gave its form, against the revision
+     * the box gave it: its form's, where it has one (a rule the route doesn't say yet, #5620).
+     */
+    act: (section, row, action, values) =>
+      call("POST", `kuvo/settings/${segment(section)}/${segment(row.id)}/${segment(action.id)}`,
+        { was: action.form?.revision ?? row.revision, ...(values === undefined ? {} : { values }) }),
+
+    // Accounts and usage.
+    catalog: () => get("kuvo/accounts/catalog?agents=1"),
+    limits: () => get("kuvo/agents/api/kuvo/limits"),
+    /** Refresh, as the user asks it: the box reads each account again. */
+    refreshLimits: () => call("POST", "kuvo/agents/api/kuvo/limits/refresh", {}),
+
+    // Computers.
+    computers: () => get("kuvo/computers"),
+
+    // Work Queue.
+    workQueue: query => get(`kuvo/work-queue?${query}`),
+    item: ref => get(`kuvo/work-queue/items/${segment(ref)}`),
+    /** Adds an item under the client's own operation id. */
+    addItem: (operation, fields) => call("POST", "kuvo/work-queue/items", { ...fields, operation }),
+    updateItem: (operation, ref, fields) =>
+      call("PATCH", `kuvo/work-queue/items/${segment(ref)}`, fields, { "x-kuvo-operation": operation }),
+    itemFile: (ref, name) => get(`kuvo/work-queue/items/${segment(ref)}/files/${segment(name)}`),
+
+    // Bots.
+    bots: () => get("kuvo/bots"),
+    makeBot: (request, fields) => call("POST", "kuvo/bots", { ...fields, request }),
+
+    /**
+     * Follows routes on the line, as a client does: `topics` names each route. It keeps each
+     * topic's last word (a list's state, or an event) as the box sent it; `refused` holds a topic
+     * the box ended, and `again` a topic it said to read again. `next(name)` is the topic's next
+     * word, for a view that reads again whenever its topic says something.
+     */
+    async follow(topics) {
+      const watch = Buffer.from(JSON.stringify(topics)).toString("base64url");
+      const line = await openLine(record, `?watch=${watch}`, "kuvo/line", app, 10 * 60 * 1000);
+      const seen = { hello: undefined, state: {}, refused: {}, again: {} };
+      const waiting = new Set();
+      const told = name => {
+        for (const waiter of waiting) if (waiter.name === name) { waiting.delete(waiter); waiter.resolve(); }
+      };
+      const reading = (async () => {
+        try {
+          for await (const frame of line.frames()) {
+            if (frame.hello) seen.hello = frame.hello;
+            else if (frame.refused !== undefined) seen.refused[frame.t] = frame.refused;
+            else if (frame.gap) seen.again[frame.t] = true;
+            else if (frame.t !== undefined) seen.state[frame.t] = frame.d;
+            if (frame.t !== undefined) told(frame.t);
+          }
+        } catch {
+          // (Closed by `close`.)
+        }
+      })();
+      return Object.assign(seen, {
+        next: name => new Promise(resolve => waiting.add({ name, resolve })),
+        close: async () => { line.close(); await reading; },
+      });
+    },
+  };
+}
