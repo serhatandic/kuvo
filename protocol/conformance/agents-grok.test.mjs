@@ -97,7 +97,7 @@ describe("Grok", () => {
     acp = await scriptedAcp({ names: ["grok"], agy: false });
     // Conversations on Grok: Approve All (plain), or asking first.
     for (const [kind, permissions] of [["plain"], ["ask", askFirst]]) {
-      for (let index = 1; index <= 8; index++) {
+      for (let index = 1; index <= 12; index++) {
         const id = `ses_grok_${kind}_${index}`;
         const directory = path.join(acp.home, "projects", id);
         write(path.join(directory, ".keep"), "");
