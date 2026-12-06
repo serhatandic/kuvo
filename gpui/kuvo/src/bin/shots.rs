@@ -1134,6 +1134,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-vault-add", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_add) },
     Screen { slug: "settings-vault-locked", width: 1280., height: 800., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault-search", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_search) },
+    // Integration Tokens (#5638): each integration's token on each computer that keeps it,
+    // managed in Integrations.
+    Screen { slug: "settings-vault-integration-tokens", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_tokens) },
     Screen { slug: "settings-vault-empty", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault-public-key", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_public_key) },
     Screen { slug: "settings-vault-ssh-refused", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_ssh_refused) },
@@ -2785,6 +2788,12 @@ fn vault_sheet(w: &mut Workspace, title: &str, action: &str, window: &mut Window
 fn vault_item(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_sheet(w, "GitHub", "edit", window, cx); }
 /// An SSH key's sheet: its public key in type, with Copy.
 fn vault_public_key(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_sheet(w, "GitHub Deploy Key", "edit", window, cx); }
+/// Integration Tokens, scrolled to.
+fn vault_tokens(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "vault", window, cx);
+    let place = view.read(cx).place();
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Found { place, row: Some("row-integration-github-here-key".into()) }, cx));
+}
 /// A thousand sign-ins, searched by a username.
 fn vault_search(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let view = settings(w, "vault", window, cx);

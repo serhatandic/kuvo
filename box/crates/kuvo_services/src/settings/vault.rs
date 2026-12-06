@@ -156,6 +156,35 @@ fn label(s: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+/// How long a page read waits on your other computers for their integration tokens.
+const TOKENS_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Every computer's integration tokens (`kuvo/marketplace/tokens`), within [`TOKENS_WAIT`]; else
+/// what was last heard.
+async fn integration_tokens(ctx: &Context) -> Option<Value> {
+    let asked = tokio::time::timeout(TOKENS_WAIT, ctx.ask(Method::GET, "kuvo/marketplace/tokens", None)).await;
+    let mut last = ctx.settings.integration_tokens.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Ok(Ok(kept)) = asked {
+        *last = Some(kept);
+    }
+    last.clone()
+}
+/// One integration's token (or sign-in) on one computer (`kuvo/marketplace/tokens`): named for the
+/// integration and the computer, its value hidden, opening the integration's sheet. Nothing here
+/// changes or deletes it: that's Integrations'.
+fn integration_row(kept: &Value) -> Value {
+    let (app, computer) = (text(&kept["app"]), text(&kept["computer"]));
+    let what = if kept["auth"] == "oauth" { "Sign-in" } else { "Token" };
+    let mut line = format!("{} · {what} ••••••••", text(&kept["computerName"]));
+    if kept["refused"] == true {
+        line.push_str(&format!(" · {} refused it", text(&kept["title"])));
+    }
+    let mut row = json!({"id":format!("integration-{app}-{computer}"),"title":kept["title"],"line":line,"kind":"open","integration":app,
+        "badge":{"words":"Managed in Integrations","tone":"quiet"}});
+    if kept["refused"] == true { row["tone"] = json!("warning"); }
+    if let Some(logo) = kept["logo"].as_str() { row["logo"] = json!(logo); }
+    row
+}
 fn show(item: &Item, field: &str) -> Value {
     json!({"route":format!("kuvo/vault/items/{}/values",item.id),"field":field})
 }
@@ -776,6 +805,24 @@ pub async fn read(ctx: &Context) -> Value {
         let mut card = group(id,vec![list]);
         card["title"] = json!(title);
         groups.push(card);
+    }
+    // Integrations' tokens and sign-ins, each computer's own (#5638): listed so you can see where
+    // each is kept, and changed only in Integrations. It asks every computer, so it isn't read for a
+    // search or a form's check, and a page never waits long on it: past a moment, what was last
+    // heard is shown.
+    if !ctx.searching && !ctx.quiet && let Some(kept) = integration_tokens(ctx).await {
+        let items = kept["tokens"].as_array().into_iter().flatten().map(integration_row).collect::<Vec<_>>();
+        if !items.is_empty() {
+            let title = "Integration Tokens";
+            let mut list = json!({"id":"integration-tokens","title":title,"kind":"list","items":items,"empty":"No integration tokens."});
+            if list["items"].as_array().is_some_and(|items| items.len() > 6) {
+                list["search"] = json!({"placeholder":"Search integration tokens","empty":"No integration token matches “{query}”."});
+            }
+            let mut card = group("integration-tokens", vec![list]);
+            card["title"] = json!(title);
+            card["note"] = json!("Each computer keeps its own, in its own vault. Sign in, sign out or change one in Integrations.");
+            groups.push(card);
+        }
     }
     notes.push(json!({"words":kept_words(state,&computer),"tone":"quiet"}));
     if state.made {
@@ -1424,6 +1471,18 @@ mod tests {
         let mut state = json!({"made":true,"locked":false,"paused":false,"pausedBots":{},"agents":true});
         state.as_object_mut().unwrap().extend(kept.as_object().unwrap().clone());
         serde_json::from_value(state).unwrap()
+    }
+
+    /// An integration's token is listed by the integration and the computer keeping it, its value
+    /// hidden; it opens the integration's sheet and offers nothing to change it here (#5638).
+    #[test]
+    fn an_integration_token_row_names_its_computer_hides_its_value_and_opens_integrations() {
+        let row = integration_row(&json!({"app":"github","title":"GitHub","auth":"token","computer":"k1","computerName":"Desk","here":false,"logo":"kuvo/marketplace/apps/github/logo"}));
+        assert_eq!(row, json!({"id":"integration-github-k1","title":"GitHub","line":"Desk · Token ••••••••","kind":"open","integration":"github",
+            "badge":{"words":"Managed in Integrations","tone":"quiet"},"logo":"kuvo/marketplace/apps/github/logo"}));
+        let refused = integration_row(&json!({"app":"notion","title":"Notion","auth":"oauth","computer":"k2","computerName":"hetzner","here":true,"refused":true}));
+        assert_eq!((refused["line"].as_str(), refused["tone"].as_str()), (Some("hetzner · Sign-in •••••••• · Notion refused it"), Some("warning")));
+        assert!(refused.get("actions").is_none() && refused.get("logo").is_none());
     }
 
     #[test]

@@ -1468,6 +1468,75 @@
     ]
    },
    {
+    "id": "integration-tokens",
+    "rows": [
+     {
+      "id": "integration-tokens",
+      "title": "Integration Tokens",
+      "kind": "list",
+      "items": [
+       {
+        "id": "integration-github-here-key",
+        "title": "GitHub",
+        "line": "MacBook Pro · Token ••••••••",
+        "kind": "open",
+        "integration": "github",
+        "badge": {
+         "words": "Managed in Integrations",
+         "tone": "quiet"
+        },
+        "logo": "kuvo/marketplace/apps/github/logo",
+        "revision": "stand-in-github-here-key"
+       },
+       {
+        "id": "integration-github-hetzner-key",
+        "title": "GitHub",
+        "line": "hetzner · Token ••••••••",
+        "kind": "open",
+        "integration": "github",
+        "badge": {
+         "words": "Managed in Integrations",
+         "tone": "quiet"
+        },
+        "logo": "kuvo/marketplace/apps/github/logo",
+        "revision": "stand-in-github-hetzner-key"
+       },
+       {
+        "id": "integration-linear-here-key",
+        "title": "Linear",
+        "line": "MacBook Pro · Sign-in ••••••••",
+        "kind": "open",
+        "integration": "linear",
+        "badge": {
+         "words": "Managed in Integrations",
+         "tone": "quiet"
+        },
+        "logo": "kuvo/marketplace/apps/linear/logo",
+        "revision": "stand-in-linear-here-key"
+       },
+       {
+        "id": "integration-sentry-lokum-key",
+        "title": "Sentry",
+        "line": "lokum · Token •••••••• · Sentry refused it",
+        "kind": "open",
+        "integration": "sentry",
+        "badge": {
+         "words": "Managed in Integrations",
+         "tone": "quiet"
+        },
+        "tone": "warning",
+        "logo": "kuvo/marketplace/apps/sentry/logo",
+        "revision": "stand-in-sentry-lokum-key"
+       }
+      ],
+      "empty": "No integration tokens.",
+      "revision": "stand-in-integration-tokens"
+     }
+    ],
+    "title": "Integration Tokens",
+    "note": "Each computer keeps its own, in its own vault. Sign in, sign out or change one in Integrations."
+   },
+   {
     "id": "pause",
     "rows": [
      {

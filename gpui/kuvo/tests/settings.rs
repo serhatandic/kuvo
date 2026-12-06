@@ -2581,6 +2581,36 @@ fn a_computers_vault_lists_what_waits_its_items_and_activity_in_the_boxs_words(c
     assert!(shown(cx, "row-pause-switch") && shown(cx, "row-paused-bot_ranger-let-go-on"));
 }
 
+/// The Vault lists each integration's token on each computer that keeps it, in the box's words: the
+/// integration's name and picture, the computer's name, the value hidden, and nothing to change or
+/// delete it there. Its row opens that integration's sheet in Integrations, where it's managed (#5638).
+#[gpui::test]
+fn the_vault_lists_integration_tokens_and_each_opens_its_integration(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_vault();
+    // (GitHub is added in Integrations, across This Mac, Studio Mini and hetzner.)
+    stand_in.marketplace_sample(kuvo::stand_in::marketplace::Sample::InUse);
+    stand_in.marketplace_fleet(kuvo::stand_in::marketplace::Layout::Three);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    // (Tall enough that the whole page is drawn: it's below the sign-ins and keys.)
+    cx.simulate_resize(size(px(1280.), px(4000.)));
+    let view = section(&workspace, cx, "vault");
+    let rows = view.read_with(cx, |view, _| view.page_rows().into_iter().filter(|key| key.starts_with("row-integration-")).collect::<Vec<_>>());
+    assert_eq!(rows, ["row-integration-github-here-key", "row-integration-github-hetzner-key", "row-integration-linear-here-key", "row-integration-sentry-lokum-key"]);
+    let on_hetzner = "row-integration-github-hetzner-key";
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail(on_hetzner)).as_deref(), Some("hetzner · Token ••••••••"));
+    assert!(shown(cx, &format!("{on_hetzner}-badge")));
+    assert!(!shown(cx, &format!("{on_hetzner}-menu")), "nothing to change or delete it in the Vault");
+    cx.run_until_parked();
+    assert!(shown(cx, &format!("{on_hetzner}-logo")), "GitHub's picture, as Integrations draws it");
+    // (Pressed whole, as a row that opens a page is.)
+    click(cx, on_hetzner);
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Marketplace);
+    let sheet = workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).sheet_words()).expect("its sheet in Integrations");
+    assert_eq!(sheet.name, "GitHub");
+    assert!(vault_sent(&stand_in).is_empty(), "nothing sent to the vault");
+}
+
 /// On a Mac, Always Allow asks Touch ID or the Mac's password after its confirmation, and goes only
 /// once it's you; and every settings request says the app asks (`x-kuvo-confirms-you`).
 #[gpui::test]

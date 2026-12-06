@@ -124,6 +124,7 @@ pub fn row(mut row: Value) -> Value {
             "set",
             "section",
             "address",
+            "integration",
             "name",
         ],
     );

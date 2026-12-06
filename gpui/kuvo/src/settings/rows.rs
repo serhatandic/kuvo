@@ -165,6 +165,9 @@ pub enum Act {
     OpenSignIn(String),
     /// Opens another section of the computer shown.
     Section(String),
+    /// Opens an integration's sheet in Marketplace › Integrations, by its id (the Vault's
+    /// Integration Tokens are managed there).
+    Integration(String),
     /// Opens or closes what a row keeps folded (a meter's breakdown), by its key.
     Expand(String),
     /// Goes to a place in Settings (`mod.rs`, its keys): another section, or the other side.
@@ -396,6 +399,9 @@ pub enum Leading {
     Mark(String),
     /// The name's first letter, in a round tile.
     Initial(String),
+    /// A picture the box keeps (an integration's), by its route; its name's first letter until
+    /// it's read, or where there's none.
+    Logo { route: String, name: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -424,7 +430,7 @@ impl Row {
         Row { key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), tone: Tone::Quiet, why: None, control, badge: None, notice: None, flow: None, layout: Layout::Beside, aside: None }
     }
 
-    fn leading(mut self, leading: Leading) -> Row {
+    pub(super) fn leading(mut self, leading: Leading) -> Row {
         self.leading = leading;
         self
     }

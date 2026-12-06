@@ -605,6 +605,13 @@ pub struct Row {
     pub section: Option<String>,
     #[serde(default)]
     pub address: Option<String>,
+    /// An `open` row's integration, by its id: its sheet in Marketplace › Integrations, which this
+    /// client opens itself (the Vault's Integration Tokens, #5638).
+    #[serde(default)]
+    pub integration: Option<String>,
+    /// A picture drawn before its title (an integration's), read from this route of the same box.
+    #[serde(default)]
+    pub logo: Option<String>,
     #[serde(default)]
     pub start: Option<Action>,
     #[serde(default)]

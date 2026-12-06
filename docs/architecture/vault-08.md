@@ -130,7 +130,11 @@ items to replicate). One exception rides the same encrypted peer mail without
 entering the catalogue: a Marketplace token pasted on one computer for another
 (`marketplace.token-copies`, [the sign-in doc](marketplace-sign-in.md)). Its
 `token` message goes to that one computer, which checks it with the service, seals
-it as its own credential and answers; it is never kept by the sender or listed.
+it as its own credential and answers; it is never kept by the sender. The Vault page
+lists every integration credential each computer keeps (`GET kuvo/marketplace/tokens`,
+#5638) in its own Integration Tokens card, one row per integration per computer, value
+hidden, opening the integration in Integrations: the Vault neither changes nor deletes
+them, so Integrations stays the one place to manage them.
 
 ## Vault settings page
 

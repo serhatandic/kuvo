@@ -93,6 +93,12 @@ pub struct OpenMarketplace {
     pub computer: Option<String>,
 }
 
+/// An integration's sheet in Marketplace › Integrations was asked for (a token's row in the Vault,
+/// #5638), by its id: integrations are the same on all your computers.
+pub struct OpenIntegration {
+    pub id: String,
+}
+
 /// The key of one of your own settings' sections.
 pub(crate) fn yours_key(id: &str) -> String {
     format!("yours/{id}")
@@ -289,6 +295,9 @@ pub struct SettingsView {
     /// Described lists' rows as built, for their search; and which reading of the pages it is.
     lists: std::cell::RefCell<described::ListCache>,
     page_stamp: u64,
+    /// Pictures rows are drawn with (an integration's), by their route, and when each was asked
+    /// for: none while one is read, or where it couldn't be.
+    logos: HashMap<String, (Option<std::sync::Arc<gpui::Image>>, std::time::Instant)>,
     /// Kuvo 0.7's saved sign-ins on this Mac, as the box says they stand; and Why some stayed open.
     old_sign_ins: Option<kuvo_box::vault::SignIns>,
     why_skipped: bool,
@@ -389,6 +398,7 @@ impl EventEmitter<Pick> for SettingsView {}
 impl EventEmitter<AddMachine> for SettingsView {}
 impl EventEmitter<ShowInComputers> for SettingsView {}
 impl EventEmitter<OpenMarketplace> for SettingsView {}
+impl EventEmitter<OpenIntegration> for SettingsView {}
 impl EventEmitter<Opened> for SettingsView {}
 
 /// An address a row opened (System Settings, a web page), opened already.
@@ -485,6 +495,7 @@ impl SettingsView {
             list_filters: HashMap::new(),
             lists: Default::default(),
             page_stamp: 0,
+            logos: HashMap::new(),
             old_sign_ins: None,
             why_skipped: false,
             scrolled: HashMap::new(),
@@ -2205,6 +2216,7 @@ impl SettingsView {
                 }, cx);
             }
             Act::Section(id) => cx.emit(Pick { place: box_key(self.computer.as_deref().unwrap_or_default(), &id), record: true }),
+            Act::Integration(id) => cx.emit(OpenIntegration { id }),
             Act::OldSignIns(act) => self.old_sign_ins_act(act, cx),
             Act::Go(place) => {
                 self.search.update(cx, |field, cx| field.set_text("", cx));

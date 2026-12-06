@@ -537,6 +537,13 @@ impl MarketplaceView {
         self.pick_section(section, cx);
     }
 
+    /// Integrations, with one integration's sheet open, by its id (from its token's row in the
+    /// Vault, which is managed here: #5638).
+    pub fn open_integration(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_section(Section::Apps, cx);
+        self.open_app(id, None, window, cx);
+    }
+
     fn query(&self) -> MarketQuery {
         let words = if self.section == Section::Skills && is_link(&self.words) { String::new() } else { self.words.clone() };
         let added = self.added && self.section == Section::Apps;

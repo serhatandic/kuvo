@@ -242,10 +242,15 @@ impl MarketplaceService {
         })
     }
 
+    /// Where an integration's picture is read, where it has one.
+    pub(super) fn logo_route(&self, app: &InstalledApp) -> Option<String> {
+        (app.logo.is_some() || (app.origin == "catalog" && self.catalog.offered_apps().iter().any(|a| a.id == app.id)))
+            .then(|| format!("{ROOT}/apps/{}/logo", app.id))
+    }
+
     async fn app_card(&self, app: &InstalledApp, installed: bool, details: bool) -> Value {
         let conn = if installed { Some(self.connections.connection_state(app).await) } else { None };
-        let logo = (app.logo.is_some() || (app.origin == "catalog" && self.catalog.offered_apps().iter().any(|a| a.id == app.id)))
-            .then(|| format!("{ROOT}/apps/{}/logo", app.id));
+        let logo = self.logo_route(app);
         let status = match (installed, conn) {
             (true, _) if self.installations.removed_here(app) => Some(json!({"words":"Removed from this computer","tone":"quiet"})),
             (true, Some("ready")) => Some(json!({ "words": if app.auth == "open" { "Added" } else { "Connected" }, "tone": "good" })),
@@ -1351,6 +1356,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
     reg!(routes, svc, post_kuvo_marketplace_reminders_later::Spec, |_s, _q, _b| (200, json!({"dismissed":true})));
     reg!(routes, svc, get_kuvo_marketplace_apps_id_duplicates::Spec, app, |s, app, _q, _b| s.duplicate_view(&app).await);
     reg!(routes, svc, get_kuvo_marketplace_apps_id_connections::Spec, app, |s, app, _q, _b| s.fleet_connections(&app).await);
+    reg!(routes, svc, get_kuvo_marketplace_tokens::Spec, |s, _q, _b| s.kept_tokens().await);
     reg!(routes, svc, post_kuvo_marketplace_apps_id_sign_in_all::Spec, app, |s, app, _q, b| s.sign_in_all(&app, &b).await);
     reg!(routes, svc, get_kuvo_marketplace_apps_id_status::Spec, app, |s, app, q, _b| s.callback_status(&app, q.get("attempt").map(String::as_str).unwrap_or("")).await);
     reg!(routes, svc, post_kuvo_marketplace_apps_id_cancel::Spec, app, |s, app, _q, b| s.callback_cancel(&app, str_at(&b, "attempt")).await);

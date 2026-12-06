@@ -164,6 +164,10 @@ impl Resident {
 
     pub(super) fn vault_changed(&self) { self.changes.send_modify(|revision| *revision += 1); }
 
+    /// Its items changed outside its own routes (an integration's credential kept or taken away,
+    /// #5638): the Vault page that follows it reads again.
+    pub(crate) fn note_changed(&self) { self.vault_changed(); }
+
     /// Who keeps an integration token sent here from another computer.
     pub fn keep_tokens_with(&self, keeper: TokenKeeper) {
         let _ = self.token_keeper.set(keeper);

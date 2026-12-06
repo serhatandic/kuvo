@@ -801,6 +801,10 @@
       "area": "marketplace",
       "description": "Reads the public catalog index again; the last good copy stays if it doesn't validate."
     },
+    "GET kuvo/marketplace/tokens": {
+      "area": "marketplace",
+      "description": "Each added integration's credential (a token or a sign-in) where a computer keeps one in its own vault: one entry per integration per computer, this computer's first. `refused` where the service refused it; `logo` where it has a picture. An away computer's aren't known, so aren't listed. Never a credential itself. The Vault lists them, managed in Integrations."
+    },
     "POST kuvo/marketplace/apps/custom": {
       "area": "marketplace",
       "description": "Adds your own integration: {input, title?, computer?, headers?: map(string), environment?: map(string), codemode?, check?}. With check:true, detects kind \"web\" (explicit HTTPS link) or \"local\", returns ready, title, id, nameTaken and URL or computer/server without installing. Authorization uses {env:NAME}, optionally preceded by its scheme; no file references in headers. Add returns id, kind and optional signIn / signInError on a web link. Legacy {title,url,id?,summary?,auth?} also works."
