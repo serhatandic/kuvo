@@ -45,12 +45,31 @@ pub fn random_id() -> io::Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// The switch as this computer keeps it for itself: whether it's on (never set: on), and
-/// whether the first-launch note was shown here; or there but unreadable, which is off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The switch as this computer keeps it for itself: whether it's on (never set: on), whether
+/// the first-launch note was shown here, and an "off" made here that the setup hasn't taken yet
+/// (`pending_off`); or there but unreadable, which is off.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Local {
-    Kept { enabled: Option<bool>, noted: bool },
+    Kept { enabled: Option<bool>, noted: bool, pending_off: Option<PendingOff> },
     Unreadable,
+}
+
+/// An "off" made on this computer, held here until the setup has it: `id` tells one from another
+/// (the time it was made here, compared with nothing), and `taken` is the setup and the change of
+/// its value that took it, once the main computer said.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingOff {
+    pub id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken: Option<Taken>,
+}
+
+/// Where the main computer took an "off": the setup's ID and the change of its value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Taken {
+    pub setup_id: String,
+    pub revision: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -95,21 +114,27 @@ impl Store {
             enabled: Option<bool>,
             #[serde(default)]
             noted: bool,
+            #[serde(default, rename = "pendingOff")]
+            pending_off: Option<PendingOff>,
         }
         match files::read(&self.path("switch.json")) {
-            Ok(None) => Local::Kept { enabled: None, noted: false },
-            Ok(Some(bytes)) => serde_json::from_slice::<Switch>(&bytes)
-                .map_or(Local::Unreadable, |switch| Local::Kept { enabled: switch.enabled, noted: switch.noted }),
+            Ok(None) => Local::Kept { enabled: None, noted: false, pending_off: None },
+            Ok(Some(bytes)) => serde_json::from_slice::<Switch>(&bytes).map_or(Local::Unreadable, |switch| {
+                Local::Kept { enabled: switch.enabled, noted: switch.noted, pending_off: switch.pending_off }
+            }),
             Err(_) => Local::Unreadable,
         }
     }
 
-    pub fn set_local(&self, enabled: Option<bool>, noted: bool) -> io::Result<()> {
+    pub fn set_local(&self, enabled: Option<bool>, noted: bool, pending_off: Option<PendingOff>) -> io::Result<()> {
         let mut switch = serde_json::Map::new();
         if let Some(enabled) = enabled {
             switch.insert("enabled".into(), enabled.into());
         }
         switch.insert("noted".into(), noted.into());
+        if let Some(pending) = pending_off {
+            switch.insert("pendingOff".into(), serde_json::to_value(pending)?);
+        }
         files::write_atomic(&self.path("switch.json"), &serde_json::to_vec(&switch)?)
     }
 

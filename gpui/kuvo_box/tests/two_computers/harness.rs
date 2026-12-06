@@ -114,6 +114,11 @@ impl TwoComputers {
         TwoComputers::with(None, false, None)
     }
 
+    /// Both send their anonymous usage to `capture`, a test's own server on this computer.
+    pub fn with_analytics(capture: &str) -> TwoComputers {
+        TwoComputers::with_env(None, false, None, Some(capture))
+    }
+
     /// B with a browser: a Chrome for Testing build as a box keeps one (`chromium-version` beside it).
     pub fn with_browser(build: &Path) -> TwoComputers {
         TwoComputers::with(Some(build), false, None)
@@ -130,11 +135,17 @@ impl TwoComputers {
     }
 
     fn with(chrome: Option<&Path>, agent_update: bool, search: Option<&str>) -> TwoComputers {
+        TwoComputers::with_env(chrome, agent_update, search, None)
+    }
+
+    fn with_env(chrome: Option<&Path>, agent_update: bool, search: Option<&str>, analytics: Option<&str>) -> TwoComputers {
         let one = ONE_PAIR.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let script = manifest.join("../../protocol/conformance/two-computers.mjs");
         let binary = std::env::var_os("KUVO_TEST_BOX_BIN").map(PathBuf::from).unwrap_or_else(|| manifest.join("../../box/target/debug/kuvo-box"));
         assert!(binary.exists(), "No box at {}: build it with scripts/cargo-box.sh build -p kuvo-box", binary.display());
+        // (Only a development build sends to a test's own server; a release one would reach ours.)
+        assert!(analytics.is_none() || binary.components().any(|part| part.as_os_str() == "debug"), "Analytics tests need a development build of the box, not {}", binary.display());
         let mut command = Command::new("node");
         command.arg(&script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
         for (name, _) in std::env::vars_os() {
@@ -151,6 +162,9 @@ impl TwoComputers {
         }
         if let Some(search) = search {
             command.env("KUVO_TEST_BROWSER_SEARCH", search);
+        }
+        if let Some(capture) = analytics {
+            command.env("KUVO_TEST_ANALYTICS_URL", capture);
         }
         let mut child = command.spawn().expect("node runs the two computers' fixture (it must be on the PATH, as for the conformance cases)");
         let output = child.stdout.take().expect("its output");

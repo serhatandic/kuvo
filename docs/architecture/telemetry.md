@@ -72,6 +72,23 @@ limits. That costs us some noise in the totals, never anyone's data. The server 
   replica holding a kind it doesn't know; readers here skip kinds they don't know. Until the
   setup's value reaches a computer, its own switch (`run/analytics/switch.json`) holds; turning
   it off always works there first. Missing is on; unreadable is off.
+- **A pending "off":** turning it off on a computer is kept there as pending (`pendingOff` in
+  `switch.json`) until the setup has it, so an "off" made while the main computer can't be
+  reached is never lost. While it stands, that computer is off and sends nothing, whatever the
+  setup's value says. The box passes it to the main computer until it's taken: again after 1
+  second, doubling to a minute, and at once when the setup's value changes. Each try may wait up
+  to 20 seconds for the main computer. The main computer keeps sets in the order it gets them
+  and numbers each change of the setup's value (`revision`). Its answer names the setup and the
+  change that took the "off", and the "off" stops being pending once the value this computer
+  has is that setup's and has reached that change (`kuvo_telemetry::pending_off_stands`). Taken
+  by another setup than the one the computer is in now, it's passed on again. A late, older
+  "on" of the same setup never replaces a newer value in the sender, and an unreadable
+  `switch.json` counts as off. From then on the setup's value holds: off, or an "on"
+  made after it on any computer. No computer's clock is compared with another's. Because sets
+  apply in the order they arrive, an "off" that arrives late undoes an "on" made elsewhere in
+  the meantime, or one made on the same computer while a try was still on its way. The note's Keep On only marks the note as shown, so it never ends a pending
+  "off". Turning it on here ends a pending "off" here. An "off" made outside a setup stays
+  pending, and when the computer joins a setup it's passed on there: off for all its computers.
 - **Sending:** one task. Events wait in memory for 3 minutes (or until 100 are waiting) and go
   in one batch; failures and crashes also wait on disk (`run/analytics/queue.jsonl`: 1,000
   events or 1 MiB, 7 days), backing off from 1 second to 5 minutes. At shutdown, what waits gets

@@ -1228,3 +1228,155 @@ fn files_on_b_are_read_from_a_again_after_they_change() {
     std::fs::write(&path, "# Updated\n").unwrap();
     assert_eq!(b.read_text(path.to_str().unwrap()).unwrap().content, "# Updated\n");
 }
+
+// MARK: Anonymous usage turned off while the main computer is away (#5603)
+
+/// A capture server on this computer, standing in for the analytics ingest: it keeps every event
+/// it's sent and answers 202.
+struct Capture {
+    url: String,
+    events: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+}
+
+impl Capture {
+    fn start() -> Capture {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a capture server");
+        let url = format!("http://127.0.0.1:{}/analytics/v1/batch", listener.local_addr().unwrap().port());
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = events.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().map_while(Result::ok) {
+                let mut reader = BufReader::new(stream);
+                let mut length = 0;
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|read| read > 0) && line != "\r\n" {
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0; length];
+                if reader.read_exact(&mut body).is_err() {
+                    continue;
+                }
+                if let Ok(batch) = serde_json::from_slice::<serde_json::Value>(&body) {
+                    kept.lock().unwrap().extend(batch["events"].as_array().cloned().unwrap_or_default());
+                }
+                let _ = reader.get_mut().write_all(b"HTTP/1.1 202 Accepted\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}");
+            }
+        });
+        Capture { url, events }
+    }
+
+    /// The events the computer with this install ID sent.
+    fn from(&self, install: &str) -> Vec<serde_json::Value> {
+        self.events.lock().unwrap().iter().filter(|event| event["properties"]["install_id"] == install).cloned().collect()
+    }
+}
+
+/// A computer's own install ID, made when it first sends.
+fn install_id(home: &std::path::Path) -> String {
+    let identity: serde_json::Value = serde_json::from_slice(&std::fs::read(home.join("run/analytics/identity.json")).expect("its IDs"))
+        .expect("readable IDs");
+    identity["install"].as_str().expect("an install ID").to_owned()
+}
+
+/// `PUT kuvo/analytics` as the first-launch note's answers send it.
+fn put_analytics(client: &BoxClient, body: serde_json::Value) -> serde_json::Value {
+    let request = kuvo_box::transport::Request { method: "PUT".into(), path: "kuvo/analytics".into(), headers: Vec::new(), body: Some(body) };
+    client.value(&request).expect("the switch taken")
+}
+
+/// One of the app's own events, sent through a computer's box (it keeps it only while sharing).
+fn app_event(client: &BoxClient) {
+    let request = kuvo_box::transport::Request::post("kuvo/analytics/events", json!({ "events": [{ "name": "update_now_shown", "properties": {} }] }));
+    let _: serde_json::Value = client.value(&request).expect("the app's event taken");
+}
+
+/// While B's "off" is pending: B says it doesn't send, and nothing more arrives from it.
+fn b_sends_nothing(b: &BoxClient, capture: &Capture, install: &str, sent: usize, for_how_long: Duration) {
+    let until = std::time::Instant::now() + for_how_long;
+    while std::time::Instant::now() < until {
+        let status = b.analytics().expect("B's switch");
+        assert!(!status.enabled && !status.sending, "B sends while its off is pending: {status:?}");
+        app_event(b);
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert_eq!(capture.from(install).len(), sent, "B sent while its off was pending");
+}
+
+/// Turned off on B while A, the main computer, is off: it holds on B and nothing goes from B; when
+/// A is back it's off for the setup, everywhere. On again from B works once A has it.
+#[test]
+fn usage_turned_off_on_a_member_while_the_main_is_away_holds_and_reaches_the_main() {
+    let capture = Capture::start();
+    let two = TwoComputers::with_analytics(&capture.url);
+    let (app, b) = (two.app(), two.on_b());
+    // The note shown on A, sharing kept on: B sends too.
+    put_analytics(&app, json!({ "noted": true }));
+    until("B to send", Duration::from_secs(60), || b.analytics().ok().filter(|status| status.sending && status.setup_wide));
+    app_event(&b);
+    let install = install_id(&two.b.home);
+    until("B's event to arrive", Duration::from_secs(30), || (!capture.from(&install).is_empty()).then_some(()));
+
+    two.stop_box("A");
+    let off = b.set_analytics(false).expect("turned off on B with A away");
+    assert!(!off.enabled && !off.sending, "{off:?}");
+    // (Its last word, that it was turned off, went before the switch answered.)
+    let sent = capture.from(&install).len();
+    b_sends_nothing(&b, &capture, &install, sent, Duration::from_secs(4));
+
+    two.start_box("A");
+    let app = two.app();
+    until("A to keep the off for the setup", Duration::from_secs(90), || {
+        app.analytics().ok().filter(|status| !status.enabled && status.setup_wide)
+    });
+    let on_b = until("B to hear it from A", Duration::from_secs(30), || b.analytics().ok().filter(|status| status.setup_wide && !status.enabled));
+    assert!(!on_b.sending);
+    b_sends_nothing(&b, &capture, &install, sent, Duration::from_secs(1));
+
+    // On again from B: everywhere once A has it.
+    b.set_analytics(true).expect("turned on again on B");
+    until("A to keep it on", Duration::from_secs(30), || app.analytics().ok().filter(|status| status.enabled));
+    until("B to send again", Duration::from_secs(30), || b.analytics().ok().filter(|status| status.sending));
+}
+
+/// Turned off in the note on B while A, the main computer, is off; then, with B off, A comes back
+/// and Keep On is answered there, before A hears B's off. B sends nothing throughout once it's
+/// back, and the setup ends up off; a newer "on", from A, then reaches B.
+#[test]
+fn usage_turned_off_on_a_member_holds_when_keep_on_is_answered_on_the_main_first() {
+    let capture = Capture::start();
+    let two = TwoComputers::with_analytics(&capture.url);
+    let b = two.on_b();
+    two.stop_box("A");
+    let off = put_analytics(&b, json!({ "enabled": false, "noted": true }));
+    assert_eq!((&off["enabled"], &off["sending"]), (&json!(false), &json!(false)), "{off}");
+    two.stop_box("B");
+    two.start_box("A");
+    let app = two.app();
+    let kept_on = put_analytics(&app, json!({ "noted": true }));
+    assert_eq!((&kept_on["enabled"], &kept_on["setupWide"]), (&json!(true), &json!(true)), "Keep On, kept by A first: {kept_on}");
+    two.start_box("B");
+    let deadline = std::time::Instant::now() + Duration::from_secs(90);
+    loop {
+        let status = b.analytics().expect("B's switch");
+        assert!(!status.enabled && !status.sending, "B sends while its off is pending: {status:?}");
+        app_event(&b);
+        if app.analytics().is_ok_and(|status| !status.enabled && status.setup_wide) && status.setup_wide {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "the setup never took B's off");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // B never sent: it has no install ID yet, as it never started sending.
+    assert!(!two.b.home.join("run/analytics/identity.json").exists(), "B started sending");
+
+    // A newer "on", from A: B sends.
+    app.set_analytics(true).expect("turned on on A");
+    until("B to send", Duration::from_secs(30), || b.analytics().ok().filter(|status| status.sending));
+    let install = install_id(&two.b.home);
+    app_event(&b);
+    until("B's event to arrive", Duration::from_secs(30), || (!capture.from(&install).is_empty()).then_some(()));
+}

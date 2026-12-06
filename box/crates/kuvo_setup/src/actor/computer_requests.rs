@@ -805,6 +805,7 @@ impl Owner {
             let local = super::analytics::SetupAnalytics {
                 enabled: enabled.unwrap_or(true),
                 noted,
+                revision: 0,
                 setup_id: random::<16>()
                     .unwrap_or_default()
                     .iter()
