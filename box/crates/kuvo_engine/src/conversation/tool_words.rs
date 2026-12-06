@@ -13,7 +13,7 @@ use crate::{Engine, SendOutcome, SendResult};
 
 /// Whether a step is Kuvo's own `tool`: by the server's name, its old one, or the old one as
 /// some agents spelled it.
-fn own(name: &str, tool: &str) -> bool {
+pub(super) fn own(name: &str, tool: &str) -> bool {
     kuvo_store::own_tools::is(name, tool)
         || ["kuvo_browser_", "mcp__kuvo_browser__"].iter().any(|old| name.strip_prefix(old) == Some(tool))
 }

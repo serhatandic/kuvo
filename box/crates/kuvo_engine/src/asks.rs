@@ -908,12 +908,54 @@ async fn reading(
     viewer: &DispatchRequest,
     dispatcher: Dispatcher,
 ) -> Result<Value, Refusal> {
-    let asks = found(engine, session, viewer, dispatcher)
+    let mut asks = found(engine, session, viewer, dispatcher)
         .await?
         .into_iter()
         .map(|ask| ask.card)
         .collect::<Vec<_>>();
+    marked(&mut asks);
     Ok(json!({"asks": asks}))
+}
+
+/// What a client would otherwise decide on each card (#5617): the answers Return and Escape give
+/// (`keys`, each a choice's `answer`), and where it is among the asks and a question among its
+/// questions (`of`), in words. Return answers a permission with its first choice; Escape tells it
+/// what to do instead, or says no. What the box asks itself (an item from the vault) has no
+/// Return: only its number, or a click, answers it.
+fn marked(asks: &mut [Value]) {
+    let count = asks.len();
+    for (at, card) in asks.iter_mut().enumerate() {
+        if count > 1 {
+            card["of"] = json!(format!("{} of {count}", at + 1));
+        }
+        let choices: Vec<&str> = card["choices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|choice| choice["confirm"] != true)
+            .filter_map(|choice| choice["answer"].as_str())
+            .collect();
+        let escape = ["instead", "reject"].into_iter().find(|answer| choices.contains(answer));
+        let keys = match card["kind"].as_str() {
+            Some("permission") => Some(json!({ "return": choices.first(), "escape": escape })),
+            Some("vault") => Some(json!({ "escape": escape })),
+            _ => None,
+        };
+        if let Some(mut keys) = keys {
+            // (A key that gives nothing isn't said.)
+            if let Some(keys) = keys.as_object_mut() {
+                keys.retain(|_, answer| !answer.is_null());
+            }
+            card["keys"] = keys;
+        }
+        // (Only a card that has questions: indexed to change, a missing field would be made.)
+        if let Some(questions) = card.get_mut("questions").and_then(Value::as_array_mut).filter(|questions| questions.len() > 1) {
+            let count = questions.len();
+            for (at, question) in questions.iter_mut().enumerate() {
+                question["of"] = json!(format!("Question {} of {count}", at + 1));
+            }
+        }
+    }
 }
 
 pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Registry) {
@@ -1157,4 +1199,56 @@ fn clip(words: &str) -> String {
     }
     let prefix = String::from_utf16_lossy(&words.encode_utf16().take(59).collect::<Vec<_>>());
     format!("{prefix}…")
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    fn choices(answers: &[&str]) -> Value {
+        answers.iter().map(|answer| json!({ "answer": answer, "title": answer })).collect()
+    }
+
+    // Each card says the answers its keys give, and where it is, in the box's words (#5617): a
+    // client never picks a default answer or counts the asks.
+    #[test]
+    fn a_card_marks_its_keys_and_says_where_it_is() {
+        let mut asks = vec![
+            json!({ "kind": "permission", "choices": choices(&["once", "always", "reject", "instead"]) }),
+            json!({ "kind": "vault", "choices": [{ "answer": "once", "title": "Use It", "item": "a" }, { "answer": "always", "title": "Always", "confirm": true }, { "answer": "reject", "title": "No" }] }),
+            json!({ "kind": "question", "questions": [{ "key": "a" }, { "key": "b" }] }),
+            json!({ "kind": "other" }),
+        ];
+        super::marked(&mut asks);
+        assert_eq!(asks[0]["keys"], json!({ "return": "once", "escape": "instead" }));
+        // (What the box asks itself: no Return.)
+        assert_eq!(asks[1]["keys"], json!({ "escape": "reject" }));
+        assert!(asks[2]["keys"].is_null() && asks[3]["keys"].is_null());
+        let of: Vec<&Value> = asks.iter().map(|ask| &ask["of"]).collect();
+        assert_eq!(of, [&json!("1 of 4"), &json!("2 of 4"), &json!("3 of 4"), &json!("4 of 4")]);
+        assert_eq!(asks[2]["questions"][1]["of"], "Question 2 of 2");
+    }
+
+    // The marks are part of the route's answer, as it's typed.
+    #[test]
+    fn a_marked_permission_is_the_routes_answer() {
+        let mut asks = vec![json!({ "id": "per_1", "kind": "permission", "session": "ses_1", "title": "Allow?", "message": null, "command": null,
+            "files": [], "resources": [], "choices": [
+                { "answer": "once", "title": "Allow Once", "named": null, "placeholder": null, "help": null, "spoken": null },
+                { "answer": "instead", "title": "Instead", "named": null, "placeholder": "Say", "help": null, "spoken": null },
+            ] })];
+        // (With another, of another kind: nothing is added to a card that it doesn't say.)
+        asks.push(json!({ "id": "q_1", "kind": "other", "session": "ses_1", "title": "A form", "message": "Answer it there.", "dismiss": true }));
+        super::marked(&mut asks);
+        let typed = serde_json::from_value::<super::read::Status200>(json!({ "asks": asks }));
+        assert!(typed.is_ok(), "{typed:?}: {asks:?}");
+        assert!(asks[1].get("questions").is_none() && asks[1].get("keys").is_none());
+    }
+
+    #[test]
+    fn one_ask_alone_says_nothing_of_where_it_is() {
+        let mut asks = vec![json!({ "kind": "question", "questions": [{ "key": "a" }] })];
+        super::marked(&mut asks);
+        assert!(asks[0]["of"].is_null() && asks[0]["questions"][0]["of"].is_null());
+    }
 }

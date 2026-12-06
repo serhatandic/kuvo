@@ -1,0 +1,123 @@
+//! What a client offers on each waiting message, and over a paused queue, in the box's words
+//! (#5616). Each is said for both of a conversation's states, `running` and `idle`: a client draws
+//! the one its conversation is in, as the box says that (`running`), and decides nothing else.
+//! Each state is `{line?, go?, menu?}`: a line of words, the main action and the rest.
+
+use serde_json::{Value, json};
+
+fn action(id: &str, title: &str, tooltip: Option<&str>) -> Value {
+    let mut action = json!({ "id": id, "title": title });
+    if let Some(tooltip) = tooltip {
+        action["tooltip"] = json!(tooltip);
+    }
+    action
+}
+
+/// A waiting message's actions in each state, and where it's drawn (`shownIn`): over the composer,
+/// or in the conversation, for the agent's next step.
+pub(crate) fn item(row: &mut Value) {
+    let on_box = row["on"] == "box";
+    let queued = row["delivery"] != "steer";
+    let held = row["held"] == true;
+    let yours = row["from"].is_null();
+    // Taken into the run for its next step (steered), in the agent's own line.
+    let steered = !queued && !on_box;
+    let steers = queued && !on_box;
+    let menu = |steer: bool| {
+        let mut menu = Vec::new();
+        if steer {
+            menu.push(action("steer", "Steer", None));
+        }
+        menu.push(action("now", "Send Now", None));
+        if yours {
+            menu.push(action("edit", "Edit", None));
+        }
+        menu.push(action("remove", "Remove", None));
+        menu
+    };
+    // While the run goes on: Steer one that waits for it to end; one already for the agent's next
+    // step, or held on the box, goes as Send Now sends it.
+    let go = if steers {
+        action("steer", "Steer", Some("Steer: the agent takes this at its next step, without waiting for the run to end"))
+    } else {
+        action("now", "Send Now", Some("Send Now: stops the agent's current step and gives it this"))
+    };
+    let mut running = json!({ "go": go, "menu": menu(steers) });
+    if steered {
+        running["line"] = json!("At its next step");
+    }
+    let idle = json!({ "go": action("now", "Send", Some("Send it now")), "menu": menu(false) });
+    row["actions"] = json!({ "running": running, "idle": idle });
+    row["shownIn"] = json!(if !queued && !held { "conversation" } else { "composer" });
+}
+
+/// What's said over the queue in each state (`bar`): held after Stop, it says so where it says
+/// nothing else (`line`), and offers Resume, while nothing runs.
+pub(crate) fn bar(shown: &mut Value) {
+    let mut idle = json!({});
+    if shown["paused"] == true {
+        if shown["line"].is_null() {
+            idle["line"] = json!("Queue paused");
+        }
+        idle["go"] = action("resume", "Resume", Some("Send the waiting messages, one after another"));
+    }
+    shown["bar"] = json!({ "running": {}, "idle": idle });
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    fn acted(row: Value) -> Value {
+        let mut row = row;
+        super::item(&mut row);
+        row
+    }
+    fn ids(state: &Value) -> Vec<&str> {
+        state["menu"].as_array().unwrap().iter().map(|action| action["id"].as_str().unwrap()).collect()
+    }
+
+    // Each waiting message says what's offered on it, in each state, in the box's words (#5616):
+    // a client never picks Steer, Send Now or Send itself.
+    #[test]
+    fn a_waiting_message_offers_steer_while_the_run_goes_on_and_send_once_it_ends() {
+        let row = acted(json!({ "id": "m1", "from": null, "on": "engine", "delivery": "queue", "held": false }));
+        let actions = &row["actions"];
+        assert_eq!((&actions["running"]["go"]["id"], &actions["running"]["go"]["title"]), (&json!("steer"), &json!("Steer")));
+        assert_eq!(ids(&actions["running"]), ["steer", "now", "edit", "remove"]);
+        assert!(actions["running"]["line"].is_null());
+        assert_eq!((&actions["idle"]["go"]["id"], &actions["idle"]["go"]["title"]), (&json!("now"), &json!("Send")));
+        assert_eq!(ids(&actions["idle"]), ["now", "edit", "remove"]);
+        assert_eq!(row["shownIn"], "composer");
+    }
+
+    #[test]
+    fn a_steered_message_is_for_the_next_step_and_one_on_the_box_goes_now() {
+        let steered = acted(json!({ "id": "m1", "from": "Mira", "on": "engine", "delivery": "steer", "held": false }));
+        assert_eq!(steered["actions"]["running"]["go"]["title"], "Send Now");
+        assert_eq!(steered["actions"]["running"]["line"], "At its next step");
+        // (Not yours: nothing to edit.)
+        assert_eq!(ids(&steered["actions"]["running"]), ["now", "remove"]);
+        assert_eq!(steered["shownIn"], "conversation");
+        let on_box = acted(json!({ "id": "m2", "from": null, "on": "box", "delivery": "queue", "held": true }));
+        assert_eq!(on_box["actions"]["running"]["go"]["id"], "now");
+        assert!(on_box["actions"]["running"]["line"].is_null());
+        assert_eq!(on_box["shownIn"], "composer");
+    }
+
+    #[test]
+    fn a_paused_queue_says_so_and_offers_resume_while_nothing_runs() {
+        let mut paused = json!({ "paused": true, "held": [] });
+        super::bar(&mut paused);
+        assert_eq!(paused["bar"]["idle"]["line"], "Queue paused");
+        assert_eq!(paused["bar"]["idle"]["go"]["id"], "resume");
+        assert_eq!(paused["bar"]["running"], json!({}));
+        // (Held at a limit, its line says why: no second line.)
+        let mut limited = json!({ "paused": true, "held": [], "line": "Waiting for the limit." });
+        super::bar(&mut limited);
+        assert!(limited["bar"]["idle"]["line"].is_null());
+        let mut going = json!({ "paused": false, "held": [] });
+        super::bar(&mut going);
+        assert_eq!(going["bar"], json!({ "running": {}, "idle": {} }));
+    }
+}

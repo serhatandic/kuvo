@@ -11,7 +11,7 @@ use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
 use kuvo_ui::{Appearance, Theme};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const NOW: f64 = 1_794_650_000_000.0;
 
@@ -202,6 +202,43 @@ fn a_queue_a_stop_holds_says_so_and_resumes(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-enter");
     cx.run_until_parked();
     assert_eq!(sent(&stand_in, "ses_signup"), vec![("And the docs".into(), "queue".into())]);
+}
+
+/// Each waiting message offers what its box says for whether the conversation runs, in its words,
+/// and a paused queue says what its box says (#5616): the app picks nothing itself.
+#[gpui::test]
+fn a_queued_message_offers_what_its_box_says(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_running("ses_signup", false);
+    let action = |id: &str, title: &str| json!({ "id": id, "title": title });
+    // (Words of its own and a menu without Edit, where the app's own choice would differ.)
+    let offered = |id: &str| json!({ "id": id, "words": "Then the docs", "files": [], "from": null, "on": "engine", "delivery": "queue", "held": false,
+        "actions": {
+            "running": { "go": action("steer", "Steer in"), "menu": [action("steer", "Steer in")] },
+            "idle": { "go": action("steer", "Nudge"), "line": "Waits for you", "menu": [action("now", "Go Now"), action("remove", "Drop")] },
+        }, "shownIn": "composer" });
+    stand_in.set_queue("ses_signup", vec![offered("msg_q1"), offered("msg_q2")]);
+    stand_in.queue_bar("ses_signup", json!({ "running": {}, "idle": { "line": "Held by the box", "go": action("resume", "Carry On") } }));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (view, _) = open_session(&workspace, "ses_signup", cx);
+    follow_queue(&view, &workspace, "ses_signup", cx);
+    // Nothing runs: its idle offer, its line, and the queue's bar in the box's words.
+    assert!(bounds(cx, "next-step-msg_q1").is_some(), "the box's line");
+    assert!(bounds(cx, "queue-resume").is_some(), "the box's Resume, though nothing is paused");
+    click(cx, "queue-resume");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/sessions/ses_signup/queue/resume").len(), 1);
+    let at = bounds(cx, "queued-msg_q1").expect("the row").center();
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+    for (item, shown) in [("Go Now", true), ("Drop", true), ("Edit", false), ("Send Now", false)] {
+        assert_eq!(bounds(cx, &format!("menu-item-{item}")).is_some(), shown, "{item}");
+    }
+    click(cx, "menu-item-Go Now");
+    assert_eq!(stand_in.queue_asked(), vec!["now msg_q1"]);
+    // Its main action is the box's: it steers, though nothing runs.
+    click(cx, "go-msg_q2");
+    assert_eq!(stand_in.queue_asked().last().map(String::as_str), Some("steer msg_q2"), "the box's go steers");
 }
 
 #[gpui::test]

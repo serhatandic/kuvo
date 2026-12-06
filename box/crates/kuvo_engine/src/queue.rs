@@ -34,6 +34,7 @@ use crate::{
 
 const ARRIVING_FOR: u64 = 120_000;
 
+pub(crate) mod actions;
 pub(crate) mod edit;
 mod handoff;
 pub(crate) mod limit;
@@ -824,6 +825,7 @@ async fn with_items(
             if waiting.revision > 0 {
                 item["revision"] = json!(waiting.revision);
             }
+            actions::item(&mut item);
             if let Some(message) = &payload {
                 item["attachments"] = crate::parts::message_files(&kuvo_store::message_files::Kept::of_home(&engine.home), &message.text, &message.files, message.metadata.as_ref()).await;
                 let files = attached(engine, id, &message.text, &waiting.text, &message.files, message.metadata.as_ref()).await;
@@ -852,6 +854,7 @@ async fn with_items(
                 row["deliveryLine"] = json!("Delivery not confirmed. Send Now to retry.");
                 shown["deliveryLine"] = json!("A message's delivery is not confirmed. Send Now to retry it.");
             }
+            actions::item(&mut row);
             row["attachments"] = crate::parts::message_files(&kuvo_store::message_files::Kept::of_home(&engine.home), item.text().unwrap_or_default(), item.files(), item.metadata()).await;
             let files = attached(engine, id, item.text().unwrap_or_default(), &words, item.files(), item.metadata()).await;
             if let Some(kept) = listed(files) {
@@ -861,6 +864,7 @@ async fn with_items(
         }
     }
     shown["items"] = json!(items);
+    actions::bar(&mut shown);
     Ok(shown)
 }
 
@@ -998,6 +1002,7 @@ pub(crate) async fn snapshot(
     } else {
         let mut shown = queue.shown(&engine.home);
         shown["items"] = Value::Null;
+        actions::bar(&mut shown);
         Ok(shown)
     }
 }
@@ -1689,7 +1694,7 @@ fn queue_item(call: &RouteCall<()>) -> Result<String, Refusal> {
 fn not_waiting() -> Refusal {
     Refusal::new(
         StatusCode::NOT_FOUND,
-        "That message isn't waiting any more.",
+        "It isn’t waiting any more.",
     )
 }
 
@@ -1720,6 +1725,7 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
             if wants {
                 let seen = engine.queues.views.refresh(&engine, &session).await;
                 shown["items"] = seen.items.as_deref().cloned().unwrap_or_default();
+                actions::bar(&mut shown);
             }
             Ok(RouteReply::json::<200>(sessions::typed(shown)?))
         }

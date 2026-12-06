@@ -54,8 +54,9 @@ export const draw = {
   kinds: Object.keys(rowWords),
   /**
    * A conversation's page, in the box's order (newest first): your message from its parts, each
-   * block of the agent's words as the box splits them, and a turn's end, which the box gives no
-   * words (#5615).
+   * block of the agent's words as the box splits them, the groups the box put its tool steps in
+   * with each group's counted line, how a step that stopped with an error says so, and a turn's
+   * end in the box's words and tone (none where it says none).
    */
   conversation: open => open.data.map(row => ({
     type: row.type,
@@ -63,13 +64,32 @@ export const draw = {
       : row.type === "assistant" ? row.content.filter(part => part.type === "text").map(part => part.text)
         : undefined,
     outcome: row.outcome,
+    line: row.line, tone: row.tone,
+    groups: row.metadata?.kuvo?.stepGroups?.map(group => ({ key: group.key, parts: group.parts, line: group.line, done: group.done, partial: group.partial })),
+    stopped: row.metadata?.kuvo?.stopped,
   })),
-  /** What waits over the composer: the queue's line, and each message with its own line. */
-  queue: queue => ({
-    line: queue.line, paused: queue.paused,
-    items: (queue.items ?? []).map(each => ({ id: each.id, words: each.words, line: each.deliveryLine, held: each.held })),
-  }),
-  ask: card => ({ kind: card.kind, title: card.title, message: card.message, choices: (card.choices ?? []).map(choice => ({ title: choice.title })) }),
+  /** What a running turn's row says, while the box says it runs. */
+  working: open => open.running ? open.workingTitle : undefined,
+  /**
+   * What waits over the composer, while the conversation runs or not (`running`, as the box says
+   * it): the queue's line and what's offered over it, and each message with its own line, where
+   * it's drawn and what's offered on it, each as the box words it for that state.
+   */
+  queue: (queue, running) => {
+    const state = running ? "running" : "idle";
+    return {
+      line: queue.line, paused: queue.paused, bar: queue.bar?.[state],
+      items: (queue.items ?? []).map(each => ({
+        id: each.id, words: each.words, line: each.deliveryLine, held: each.held, shownIn: each.shownIn, offered: each.actions?.[state],
+      })),
+    };
+  },
+  /** Why the box said no, in its words. */
+  refusal: answer => answer.json?.message,
+  /** An ask's card: its words, where it is among the asks, and its choices. */
+  ask: card => ({ kind: card.kind, title: card.title, message: card.message, of: card.of, choices: (card.choices ?? []).map(choice => ({ title: choice.title })) }),
+  /** The choice a key (`return`, `escape`) gives on a card, as the box marks it: none where it gives none. */
+  keyChoice: (card, key) => card.keys?.[key] === undefined ? undefined : card.choices.find(choice => choice.answer === card.keys[key]),
   /** What a choice the user picked sends: the choice as the card has it. */
   answerOf: choice => ({ answer: choice.answer, ...(choice.item ? { item: choice.item } : {}) }),
   settingsRow: row => {
@@ -163,9 +183,18 @@ export function thinClient(record, { timeout = 30000 } = {}) {
     queue: session => get(`kuvo/sessions/${segment(session)}/queue?items=1`),
     /** What waits at this box to reach the conversation, each with the box's line for it. */
     outbox: session => get(`kuvo/sessions/${segment(session)}/delivery`),
-    steer: (session, item) => call("POST", `kuvo/sessions/${segment(session)}/queue/${segment(item)}/steer`, {}),
-    sendNow: (session, item) => call("POST", `kuvo/sessions/${segment(session)}/queue/${segment(item)}/now`, {}),
-    resume: session => call("POST", `kuvo/sessions/${segment(session)}/queue/resume`, {}),
+    /** Does what a queue's action offers (its `id` names the route), on `item` where it's one's. */
+    queueAction: (session, action, item) => {
+      const queue = `kuvo/sessions/${segment(session)}/queue`;
+      const one = item === undefined ? undefined : `${queue}/${segment(item)}`;
+      return {
+        steer: () => call("POST", `${one}/steer`, {}),
+        now: () => call("POST", `${one}/now`, {}),
+        edit: () => get(`${one}/edit`),
+        remove: () => call("DELETE", one),
+        resume: () => call("POST", `${queue}/resume`, {}),
+      }[action.id]();
+    },
     stop: session => call("POST", `kuvo/sessions/${segment(session)}/stop`, {}),
     /** The conversation's asks, as the box words their cards. */
     asks: session => get(`kuvo/sessions/${segment(session)}/asks`),

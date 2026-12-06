@@ -46,7 +46,9 @@ struct QueueDrag {
     owner: gpui::EntityId,
     item: String,
     words: String,
-    action: &'static str,
+    action: SharedString,
+    /// Whether its action steers (drawn with Steer's mark).
+    steers: bool,
 }
 
 struct QueueDragPreview {
@@ -67,8 +69,8 @@ impl Render for QueueDragPreview {
             .rounded(radius::NAV).bg(c.elevated).shadow(theme.card_shadow())
             .child(Icon::new(IconName::QueuedMessage).size(IconSize::Nav).color(c.text_faint))
             .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text).child(self.drag.words.clone()))
-            .child(Button::new("drag-queue-action", self.drag.action).ghost().quiet().size(ButtonSize::Small)
-                .when(self.drag.action == "Steer", |button| button.icon(IconName::Steer).icon_size(IconSize::Nav)))
+            .child(Button::new("drag-queue-action", self.drag.action.clone()).ghost().quiet().size(ButtonSize::Small)
+                .when(self.drag.steers, |button| button.icon(IconName::Steer).icon_size(IconSize::Nav)))
             .child(Button::icon_only("drag-queue-remove", IconName::Trash, "Remove").ghost().quiet()
                 .size(ButtonSize::Small).icon_size(IconSize::Nav))
             .child(Button::icon_only("drag-queue-more", IconName::More, "More actions").ghost().quiet()
@@ -918,7 +920,13 @@ impl ConversationView {
     /// For the agent's next step: drawn in the conversation, not in the queue over the composer.
     /// (A box from before draws only those in the agent's own line there.)
     fn for_next_step(&self, item: &Item) -> bool {
-        if self.edits_in_place() { !item.is_queued() && !item.held } else { item.is_for_next_step() }
+        match item.shown_in.as_deref() {
+            Some(shown) => shown == "conversation",
+            // COMPAT: a box before #5616 doesn't say where a waiting message is drawn; left to
+            // move (#5637): one of yours on its way that no box lists yet.
+            None if self.edits_in_place() => !item.is_queued() && !item.held,
+            None => item.is_for_next_step(),
+        }
     }
 
     /// Edit on a waiting message (`queued`: one in the queue over the composer): its words and
@@ -947,8 +955,8 @@ impl ConversationView {
                     this.queue_failed = None;
                     this.composer.update(cx, |composer, cx| composer.begin_edit(item, opened, queued, cx));
                 }
-                Err(NotEdited::Delivered) => this.queue_failed = Some("It already went to the agent.".into()),
-                Err(NotEdited::Gone) => this.queue_failed = Some("It isn’t waiting any more.".into()),
+                // (In its box's words.)
+                Err(NotEdited::Delivered(said) | NotEdited::Gone(said)) => this.queue_failed = Some(said),
                 Err(NotEdited::Busy(said)) => this.queue_failed = Some(said),
                 Err(NotEdited::Stale(_)) => this.queue_failed = None,
                 Err(NotEdited::Failed(error)) => this.queue_failed = Some(format!("It couldn’t be opened to edit: {}", kuvo_box::accounts::said(&error))),
@@ -971,6 +979,8 @@ impl ConversationView {
                 id: outgoing.id.clone(), words: outgoing.words.clone(),
                 files: outgoing.files.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned())).collect(),
                 from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0, attached: Vec::new(), attachments: None, delivery_line: None,
+                // (Listed by no box yet: offered by `old_offered`, left to move, #5637.)
+                actions: None, shown_in: None,
             })
             .collect()
     }
@@ -2312,7 +2322,18 @@ impl ConversationView {
         }
         let c = cx.theme().colors.clone();
         let running = self.running;
-        let paused = self.queue.paused && !running;
+        // What's said over the queue now, as its box says it for whether the conversation runs.
+        let bar = match &self.queue.bar {
+            Some(bar) => bar.now(running).clone(),
+            // COMPAT: a box before #5616 doesn't word a paused queue: held after Stop, it says so
+            // and offers Resume while nothing runs. Goes once every box says `bar`.
+            None if self.queue.paused && !running => kuvo_box::queue::Offered {
+                line: self.queue.line.is_none().then(|| "Queue paused".to_owned()),
+                go: Some(kuvo_box::queue::Action { id: "resume".into(), title: "Resume".into(), tooltip: Some("Send the waiting messages, one after another".into()) }),
+                menu: Vec::new(),
+            },
+            None => kuvo_box::queue::Offered::default(),
+        };
         let can_drag = self.queue_move_pending.is_none() && items.iter().filter(|item| item.can_reorder()).take(2).count() == 2;
         let mut previous_slots = HashMap::new();
         let change = self.queue_drag.as_ref().or(self.queue_move_pending.as_ref());
@@ -2348,53 +2369,57 @@ impl ConversationView {
                 Some(from) => div().flex().flex_none().items_center().gap(space::S1_5).child(mark).child(div().max_w(px(100.)).truncate().text_ui(TypeSize::Caption).medium().text_color(c.text_muted).child(from.clone())).into_any_element(),
                 None => mark.into_any_element(),
             };
-            // Its way on: Steer while the run goes on (Send with none); one already for the agent's
-            // next step says so, with Send Now; one held on the box goes as Send Now sends it.
-            let (go_label, go_steers) = match (running, item.is_on_box(), steered) {
-                (true, false, false) => ("Steer", true),
-                (true, _, _) => ("Send Now", false),
-                (false, _, _) => ("Send", false),
+            // What's offered on it now, as its box says for whether the conversation runs: its
+            // way on, a line, and the rest in its menu.
+            let offered = match &item.actions {
+                Some(actions) => actions.now(running).clone(),
+                None => old_offered(item, running),
             };
-            let go_selector = format!("go-{}", item.id);
-            let go = div().debug_selector(move || go_selector).child(
-                Button::new(SharedString::from(format!("go-{}", item.id)), go_label)
-                    .ghost()
-                    .quiet()
-                    .when(go_steers, |button| button.icon(IconName::Steer).icon_size(IconSize::Nav))
-                    .size(ButtonSize::Small)
-                    .tooltip(match go_label {
-                        "Steer" => "Steer: the agent takes this at its next step, without waiting for the run to end",
-                        "Send Now" => "Send Now: stops the agent's current step and gives it this",
-                        _ => "Send it now",
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| if go_steers { this.steer_queued(go_id.clone(), cx) } else { this.send_queued_now(go_id.clone(), cx) })),
-            );
-            let next_step = (running && steered).then(|| {
-                let selector = format!("next-step-{}", item.id);
-                div().debug_selector(move || selector).flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child("At its next step")
+            // (None where the box offers no main action.)
+            let go_steers = offered.go.as_ref().is_some_and(|go| go.id == "steer");
+            let go_label = SharedString::from(offered.go.as_ref().map(|go| go.title.clone()).unwrap_or_default());
+            let go = offered.go.clone().map(|go_action| {
+                let go_selector = format!("go-{}", item.id);
+                div().debug_selector(move || go_selector).child(
+                    Button::new(SharedString::from(format!("go-{}", item.id)), go_label.clone())
+                        .ghost()
+                        .quiet()
+                        .when(go_steers, |button| button.icon(IconName::Steer).icon_size(IconSize::Nav))
+                        .size(ButtonSize::Small)
+                        .when_some(go_action.tooltip, |button, tooltip| button.tooltip(tooltip))
+                        .on_click(cx.listener(move |this, _, _, cx| if go_steers { this.steer_queued(go_id.clone(), cx) } else { this.send_queued_now(go_id.clone(), cx) })),
+                )
             });
-            // A right-click offers what 0.7's did: Steer (while it runs), Send Now, Edit (yours), Remove.
+            let next_step = offered.line.clone().map(|line| {
+                let selector = format!("next-step-{}", item.id);
+                div().debug_selector(move || selector).flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(line)
+            });
+            // A right-click offers what its box offers (as 0.7's did: Steer while it runs, Send
+            // Now, Edit on yours, and Remove, apart).
             let view = cx.entity();
-            let (menu_item, yours, steers) = (item.id.clone(), item.is_yours(), running && item.is_queued() && !item.is_on_box());
+            let (menu_item, entries) = (item.id.clone(), offered.menu.clone());
             let menu = move |_: &mut Window, cx: &mut App| {
-                let (steer, now, edit, remove) = (view.clone(), view.clone(), view.clone(), view.clone());
-                let (a, b, e, r) = (menu_item.clone(), menu_item.clone(), menu_item.clone(), menu_item.clone());
+                let (view, item, entries) = (view.clone(), menu_item.clone(), entries.clone());
                 cx.new(|cx| {
                     let mut menu = Menu::new(cx);
-                    if steers {
-                        menu = menu.entry(MenuEntry::new("Steer").on_select(move |_, cx| steer.update(cx, |this, cx| this.steer_queued(a.clone(), cx))));
+                    for action in entries {
+                        let (view, item) = (view.clone(), item.clone());
+                        menu = match action.id.as_str() {
+                            "steer" => menu.entry(MenuEntry::new(action.title).on_select(move |_, cx| view.update(cx, |this, cx| this.steer_queued(item.clone(), cx)))),
+                            "now" => menu.entry(MenuEntry::new(action.title).on_select(move |_, cx| view.update(cx, |this, cx| this.send_queued_now(item.clone(), cx)))),
+                            "edit" => menu.entry(MenuEntry::new(action.title).on_select(move |window, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.edit_waiting(item.clone(), true, cx);
+                                    let focus = this.composer.read(cx).focus_handle(cx);
+                                    window.focus(&focus, cx);
+                                })
+                            })),
+                            "remove" => menu.separator().entry(MenuEntry::new(action.title).destructive().on_select(move |_, cx| view.update(cx, |this, cx| this.unqueue(item.clone(), false, cx)))),
+                            // (One a newer box offers that this client doesn't know: not drawn.)
+                            _ => menu,
+                        };
                     }
-                    menu = menu.entry(MenuEntry::new("Send Now").on_select(move |_, cx| now.update(cx, |this, cx| this.send_queued_now(b.clone(), cx))));
-                    if yours {
-                        menu = menu.entry(MenuEntry::new("Edit").on_select(move |window, cx| {
-                            edit.update(cx, |this, cx| {
-                                this.edit_waiting(e.clone(), true, cx);
-                                let focus = this.composer.read(cx).focus_handle(cx);
-                                window.focus(&focus, cx);
-                            })
-                        }));
-                    }
-                    menu.separator().entry(MenuEntry::new("Remove").destructive().on_select(move |_, cx| remove.update(cx, |this, cx| this.unqueue(r.clone(), false, cx))))
+                    menu
                 })
             };
             let more = format!("queue-more-{}", item.id);
@@ -2404,7 +2429,7 @@ impl ConversationView {
             let keyboard = item.id.clone();
             let drag = QueueDrag {
                 owner: cx.entity().entity_id(), item: item.id.clone(),
-                words: item.words.lines().next().unwrap_or("").to_owned(), action: go_label,
+                words: item.words.lines().next().unwrap_or("").to_owned(), action: go_label, steers: go_steers,
             };
             let owner = cx.entity().downgrade();
             let row = div()
@@ -2451,7 +2476,7 @@ impl ConversationView {
                 .when(!editing_here, |row| row
                 .children(next_step)
                 // (Yours on its way too: what's done with one acts by its id, and its box settles it.)
-                .child(go)
+                .children(go)
                 .child({
                     let selector = format!("remove-{}", item.id);
                     div().flex_none().debug_selector(move || selector).child(
@@ -2495,13 +2520,13 @@ impl ConversationView {
                 .bg(c.surface.blend(c.sunken.opacity(0.45)))
                 .border_1()
                 .border_color(c.border)
-                .children(paused.then(|| {
+                .children((bar.line.is_some() || bar.go.is_some()).then(|| {
                     div().flex().items_center().justify_between().px(space::S2)
                         .text_ui(TypeSize::Caption).text_color(c.text_muted)
-                        .children(self.queue.line.is_none().then_some("Queue paused"))
-                        .child(div().debug_selector(|| "queue-resume".into()).child(
-                            Button::new("queue-resume", "Resume").ghost().size(ButtonSize::Small).tooltip("Send the waiting messages, one after another").on_click(cx.listener(|this, _, _, cx| this.resume_queue(cx))),
-                        ))
+                        .children(bar.line.clone())
+                        .children(bar.go.clone().filter(|go| go.id == "resume").map(|go| div().debug_selector(|| "queue-resume".into()).child(
+                            Button::new("queue-resume", go.title).ghost().size(ButtonSize::Small).when_some(go.tooltip, |button, tooltip| button.tooltip(tooltip)).on_click(cx.listener(|this, _, _, cx| this.resume_queue(cx))),
+                        )))
                 }))
                 .children(self.queue.line.clone().map(|line| div().debug_selector(|| "queue-line".into()).px(space::S2).pb(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted).child(line)))
                 .child(div().id("queue-rows").max_h(px(QUEUE_ROW_HEIGHT * 4.)).overflow_y_scroll().track_scroll(&self.queue_scroll)
@@ -2520,6 +2545,32 @@ impl ConversationView {
                 .into_any_element(),
         )
     }
+}
+
+/// What's offered on a waiting message where its box doesn't say: COMPAT: a box before #5616;
+/// left to move (#5637): a message of yours on its way that no box lists yet. Steer while the run
+/// goes on (Send with none); one already for the agent's next step says so, with Send Now; one
+/// held on the box goes as Send Now sends it.
+fn old_offered(item: &Item, running: bool) -> kuvo_box::queue::Offered {
+    use kuvo_box::queue::{Action, Offered};
+    let action = |id: &str, title: &str, tooltip: Option<&str>| Action { id: id.into(), title: title.into(), tooltip: tooltip.map(str::to_owned) };
+    let steered = !item.is_queued() && !item.is_on_box();
+    let steers = running && item.is_queued() && !item.is_on_box();
+    let go = match (running, steers) {
+        (true, true) => action("steer", "Steer", Some("Steer: the agent takes this at its next step, without waiting for the run to end")),
+        (true, false) => action("now", "Send Now", Some("Send Now: stops the agent's current step and gives it this")),
+        (false, _) => action("now", "Send", Some("Send it now")),
+    };
+    let mut menu = Vec::new();
+    if steers {
+        menu.push(action("steer", "Steer", None));
+    }
+    menu.push(action("now", "Send Now", None));
+    if item.is_yours() {
+        menu.push(action("edit", "Edit", None));
+    }
+    menu.push(action("remove", "Remove", None));
+    Offered { line: (running && steered).then(|| "At its next step".to_owned()), go: Some(go), menu }
 }
 
 /// `session`'s conversation as its box has it now, read at once (no follow): for shots and tests,

@@ -1,6 +1,8 @@
 //! Additive reply fields beyond the frozen route export.
 //! Standby, project folders and activity folders are optional compatibility fields;
 //! current Rust setup/list/activity projections do not normally emit them.
+//! The open route's `workingTitle` (#5615), a queue's `actions`, `shownIn` and `bar` (#5616), and an
+//! ask's `of` and `keys` (#5617) are what a client draws instead of deciding it.
 
 use super::{Answers, Child, Compound, Shape, shape};
 use std::error::Error;
@@ -19,6 +21,13 @@ fn at<'a>(value: &'a mut Shape, path: &[&str]) -> Option<&'a mut Shape> {
                 .shape
         }
         Shape::Compound(Compound::List(child) | Compound::Map(child)) if *first == "*" => child,
+        // (One of several shapes: the one the path goes on in, as a list or `null`.)
+        Shape::Compound(Compound::OneOf(children)) => {
+            return children.to_mut().iter_mut().find_map(|child| match child {
+                Child::Owned(child) | Child::Named { shape: child, .. } => at(child, path),
+                Child::Static(_) => None,
+            });
+        }
         _ => return None,
     };
     let Child::Owned(child) = child else {
@@ -48,11 +57,42 @@ fn add(
 /// A bot's ended session, as its conversation's Activity lists it (`kuvo/work?bot=`'s row).
 const FINISHED: &str = r#"{"list":{"object":{"session":"string","title":"string","folder":"string","project?":"string","provider?":"string","startedBy":"string","depth":"number","model?":{"object":{"id":"string","providerID":"string","variant?":"string"}},"mode?":"string","state":{"oneOf":[{"literal":"finished"},{"literal":"failed"},{"literal":"stopped"}]},"started":"number","tokens":"number","cost?":"number"}}}"#;
 
+/// One of a waiting message's actions, or the queue's (#5616).
+const ACTION: &str = r#"{"object":{"id":"string","title":"string","tooltip?":"string"}}"#;
+
+/// What's offered in one of a conversation's states: a line, the main action and the rest.
+fn state() -> String {
+    format!(r#"{{"object":{{"line?":"string","go?":{ACTION},"menu?":{{"list":{ACTION}}}}}}}"#)
+}
+
+/// What's offered in each of a conversation's states (`running`, `idle`).
+fn by_state() -> String {
+    let state = state();
+    format!(r#"{{"object":{{"running":{state},"idle":{state}}}}}"#)
+}
+
+fn add_owned(value: &mut Shape, path: &[&str], name: &'static str, kind: String) -> Result<(), Box<dyn Error>> {
+    add(value, path, name, &kind)
+}
+
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     for route in &mut answers.routes {
         let Some(answer) = route.answers.get_mut(&200) else {
             continue;
         };
+        // Every answer that's a conversation's queue says what's offered on it (#5616).
+        if is_queue(answer) {
+            queue_actions(answer)?;
+        }
+        if matches!(
+            route.route.as_str(),
+            "GET kuvo/sessions/:id/asks"
+                | "GET kuvo/sessions/:id/asks/events"
+                | "GET kuvo/peer-session/:computer/:session/asks"
+                | "GET kuvo/peer-session/:computer/:session/asks/events"
+        ) {
+            ask_marks(answer)?;
+        }
         match route.route.as_str() {
             "GET kuvo/groups/:id" | "GET kuvo/groups/:id/events" => {
                 add(answer, &[], "busy", r#""bool""#)?
@@ -106,6 +146,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &[], "atWork", r#""bool""#)?;
                 add(answer, &[], "finished", FINISHED)?;
             }
+            "GET kuvo/sessions/:session/open" => add(answer, &[], "workingTitle", r#""string""#)?,
             "GET kuvo/sessions/:id/queue" | "GET kuvo/peer-session/:computer/:session/queue" => {
                 add(answer, &[], "deliveryLine", r#""string""#)?
             }
@@ -151,4 +192,35 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         }
     }
     Ok(())
+}
+
+/// Whether an answer is a conversation's queue: whether it's paused, what's held, every message.
+fn is_queue(answer: &mut Shape) -> bool {
+    ["paused", "held", "items"].iter().all(|field| at(answer, &[field]).is_some())
+}
+
+/// What each of a conversation's asks says (#5617): where it is among them (`of`), the answers a
+/// permission's and the vault's keys give (`keys`), and where a question is among its questions.
+fn ask_marks(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
+    let Some(Shape::Compound(Compound::OneOf(kinds))) = at(answer, &["asks", "*"]) else {
+        return Err("The exported asks shape has changed".into());
+    };
+    for kind in kinds.to_mut() {
+        let (Child::Owned(card) | Child::Named { shape: card, .. }) = kind else { continue };
+        let named = serde_json::to_value(&**card)?;
+        add(card, &[], "of", r#""string""#)?;
+        match named["object"]["kind"]["literal"].as_str() {
+            Some("permission" | "vault") => add(card, &[], "keys", r#"{"object":{"return?":"string","escape?":"string"}}"#)?,
+            Some("question") => add(card, &["questions", "*"], "of", r#""string""#)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// A queue's actions (#5616): each waiting message's, where it's drawn, and the queue's own.
+fn queue_actions(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
+    add_owned(answer, &["items", "*"], "actions", by_state())?;
+    add(answer, &["items", "*"], "shownIn", r#"{"oneOf":[{"literal":"composer"},{"literal":"conversation"}]}"#)?;
+    add_owned(answer, &[], "bar", by_state())
 }
