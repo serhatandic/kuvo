@@ -878,6 +878,31 @@ async fn send_now_starts_the_message_you_picked_then_the_rest_in_line() {
     assert!(case.inbox(&id).await.is_empty());
 }
 
+// A bot busy with a turn: news of its sessions queues up, then the user writes. The user's
+// message waits ahead of that news, not behind it, and goes first once the turn ends; the news
+// keeps its own order after it (#5632).
+#[tokio::test]
+async fn the_users_message_goes_ahead_of_queued_session_news() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_bot_news");
+    case.send(&id, "busy", Delivery::Steer).await;
+    until("the bot's turn", || case.runs().len() == 1).await;
+    for (news, session) in [("news one", "ses_a"), ("news two", "ses_b")] {
+        let mut input = message(news, Delivery::Queue);
+        let note = json!({ "kuvo": { "note": { "from": "Its sessions", "line": news, "sessions": [session] } } });
+        input.metadata = note.as_object().cloned();
+        case.runs.prompt(id.clone(), input, None).await.unwrap();
+    }
+    case.send(&id, "from the user", Delivery::Queue).await;
+    let line: Vec<String> = case.inbox(&id).await.into_iter().map(|input| input.text).collect();
+    assert_eq!(line, ["from the user", "news one", "news two"]);
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 4).await;
+    assert_eq!(case.runs(), ["busy", "from the user", "news one", "news two"]);
+}
+
 // "a queued message while nothing runs goes at once, as the engine's do;
 // behind others held, it waits"
 #[tokio::test]
