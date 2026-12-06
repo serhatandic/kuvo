@@ -183,6 +183,27 @@ scripts/heavy.sh box node --test --test-concurrency=1 \
   protocol/conformance/agents-{codex,claude,cursor,grok,antigravity,opencode}.test.mjs
 ```
 
+Before a release, run the update and repair files with the released programs, copied to scratch
+folders (never run from where a release is staged). Without them the cases that update a real
+earlier release are skipped, or fail naming what they need. `KUVO_CONFORMANCE_BRIDGE` is the
+folder with the stored bridge's `boxes.json` and its `box-<version>.tar.gz`;
+`KUVO_CONFORMANCE_PREVIOUS_BOX_BIN`, the release people run now;
+`KUVO_CONFORMANCE_BETA56_BOX_BIN`, beta.56's; `KUVO_CONFORMANCE_OPENCODE`, the engine the bridge's
+manifest pins. Run them on a quiet Mac: the large Work Queue case has a minute for a debug build's
+start.
+
+```sh
+scripts/cargo-box.sh build -p kuvo-box -p kuvo_keeper --bins
+KUVO_BOX_BIN=$PWD/box/target/debug/kuvo-box \
+KUVO_CONFORMANCE_KEEPER_BIN=$PWD/box/target/debug/kuvo-keeper \
+KUVO_CONFORMANCE_BRIDGE=/path/to/scratch/bridge \
+KUVO_CONFORMANCE_OPENCODE=/path/to/scratch/opencode \
+KUVO_CONFORMANCE_PREVIOUS_BOX_BIN=/path/to/scratch/previous/kuvo-box \
+KUVO_CONFORMANCE_BETA56_BOX_BIN=/path/to/scratch/beta56/kuvo-box \
+scripts/heavy.sh box node --test --test-concurrency=1 \
+  protocol/conformance/updates.test.mjs protocol/conformance/compat-repair.test.mjs
+```
+
 For native Windows and WSL, cross-build unsigned Rust binaries with
 `--features agent-runtime-fixture`. Keep the native gnullvm build's
 `libunwind.dll` beside `kuvo-box.exe`. For the SSH installation cases, build
