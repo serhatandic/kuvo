@@ -237,7 +237,7 @@ mod tests {
     fn a_refusal_says_what_the_box_says_of_it() {
         let gone = Request::delete("kuvo/sessions/ses_a/queue/msg_a");
         assert!(answered_wrong(&gone, 404, Some("application/json"), b"{}").is_some_and(|said| said.contains("body.message is missing")));
-        assert_eq!(answered_wrong(&gone, 404, Some("application/json"), br#"{"message":"That message isn't waiting any more."}"#), None);
+        assert_eq!(answered_wrong(&gone, 404, Some("application/json"), r#"{"message":"It isn’t waiting any more."}"#.as_bytes()), None);
     }
 
     #[test]

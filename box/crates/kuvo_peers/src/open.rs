@@ -25,6 +25,9 @@ const MOST: u32 = 500;
 /// A page's answer read whole at most this big (a page of tool output carried from another
 /// computer: as its messages route carries it).
 const MOST_PAGE: usize = 64 * 1024 * 1024;
+/// What a running turn's row says, where nothing more particular is under way (a summary has
+/// its own `workingTitle`, on its row).
+pub const WORKING: &str = "Working…";
 /// The refusals the route says (`kuvo_protocol`): any other is said as its computer not answering.
 const SAID: [u16; 5] = [403, 404, 405, 409, 503];
 
@@ -152,6 +155,8 @@ pub(crate) async fn open(
         answer["data"] = json!([]);
     }
     answer["parts"] = parts(&dispatcher, &answer["data"]).await;
+    // What its row says while a turn runs, in the box's words (#5615).
+    answer["workingTitle"] = WORKING.into();
     Reply::json(StatusCode::OK, answer)
 }
 

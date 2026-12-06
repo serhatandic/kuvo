@@ -3,6 +3,7 @@
 mod moments;
 mod reasoning;
 pub(crate) mod tool_words;
+pub(crate) mod turn_words;
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::sync::Arc;
@@ -82,6 +83,7 @@ impl crate::Engine {
         let mut page = json!({ "data": rows });
         compaction_page(&mut page);
         self.tool_words.fill_page(self, Some(session), &mut page).await;
+        turn_words::fill(&mut page);
         match page["data"].take() {
             Value::Array(rows) => rows,
             _ => Vec::new(),

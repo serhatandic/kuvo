@@ -37,8 +37,9 @@ pub enum Ask {
     Question(Question),
     Vault(Vault),
     /// Anything else it waits on you for (a form a card can't take, an MCP server's), answered where
-    /// it was asked; `dismiss`: whether it can be put away unanswered from here.
-    Other { id: String, session: String, title: String, message: String, dismiss: bool },
+    /// it was asked; `dismiss`: whether it can be put away unanswered from here; `of`: where it is
+    /// among the asks, in its box's words.
+    Other { id: String, session: String, title: String, message: String, dismiss: bool, #[serde(default)] of: Option<String> },
     /// A kind this client doesn't know yet (a newer box's): left out, the rest still read.
     #[serde(other)]
     Unknown,
@@ -52,6 +53,49 @@ impl Ask {
             Ask::Vault(vault) => &vault.id,
             Ask::Other { id, .. } => id,
             Ask::Unknown => "",
+        }
+    }
+
+    /// Where it is among the conversation's asks, in its box's words ("2 of 3", #5617): none
+    /// where it's alone, and from a box before.
+    pub fn of(&self) -> Option<&str> {
+        match self {
+            Ask::Permission(permission) => permission.of.as_deref(),
+            Ask::Question(question) => question.of.as_deref(),
+            Ask::Vault(vault) => vault.of.as_deref(),
+            Ask::Other { of, .. } => of.as_deref(),
+            Ask::Unknown => None,
+        }
+    }
+
+    /// The answers its keys give, as its box marks them (#5617); none from a box before, and
+    /// for an ask that has none.
+    pub fn keys(&self) -> Option<&Keys> {
+        match self {
+            Ask::Permission(permission) => permission.keys.as_ref(),
+            Ask::Vault(vault) => vault.keys.as_ref(),
+            _ => None,
+        }
+    }
+}
+
+/// The answers a card's keys give, each one of its choices' `answer` (#5617): Return's, and
+/// Escape's. None where a key gives none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Keys {
+    #[serde(default, rename = "return")]
+    pub enter: Option<String>,
+    #[serde(default)]
+    pub escape: Option<String>,
+}
+
+impl Keys {
+    /// The answer `key` (`enter`, `escape`) gives.
+    pub fn of(&self, key: &str) -> Option<&str> {
+        match key {
+            "enter" => self.enter.as_deref(),
+            "escape" => self.escape.as_deref(),
+            _ => None,
         }
     }
 }
@@ -70,6 +114,10 @@ pub struct Permission {
     #[serde(default)]
     pub resources: Vec<String>,
     pub choices: Vec<Choice>,
+    #[serde(default)]
+    pub keys: Option<Keys>,
+    #[serde(default)]
+    pub of: Option<String>,
 }
 
 /// A file a permission would change: its patch, as a step's changes are kept.
@@ -117,6 +165,10 @@ pub struct Vault {
     pub site: Option<String>,
     pub note: Option<String>,
     pub choices: Vec<Choice>,
+    #[serde(default)]
+    pub keys: Option<Keys>,
+    #[serde(default)]
+    pub of: Option<String>,
 }
 
 /// The agent's questions.
@@ -126,6 +178,8 @@ pub struct Question {
     pub session: String,
     pub title: String,
     pub questions: Vec<Asked>,
+    #[serde(default)]
+    pub of: Option<String>,
 }
 
 /// One of a question's: what it asks, its choices, whether it takes several, words of your own,
@@ -140,6 +194,10 @@ pub struct Asked {
     pub multiple: bool,
     pub custom: bool,
     pub required: bool,
+    /// Where it is among its ask's questions, in its box's words ("Question 2 of 3", #5617): none
+    /// where it's alone, and from a box before.
+    #[serde(default)]
+    pub of: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

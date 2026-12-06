@@ -562,6 +562,17 @@ every client, and with no client connected.
 - A client of a `queue.edit` box draws a message for the agent's next step (`steer`, not `held`)
   in the conversation, wherever it waits, until the conversation has it. The queue over the
   composer is what waits for the run to end.
+- **What's offered** (#5616): each message says where it's drawn (`shownIn`: `composer` or
+  `conversation`) and `actions`, and the queue says `bar`, each for both of the conversation's
+  states, `running` and `idle`. A client draws the state its conversation is in, as the box says
+  whether it runs. A state is `{line?, go?, menu?}`: a line of words, the main action and the
+  rest, each action `{id, title, tooltip?}`. The `id` names the route, on the list the message came
+  from (its conversation's `queue`, or this box's `delivery`): `steer`, `now` and `edit` on the
+  message, `remove` its `DELETE`, `resume` the queue's. A paused queue's `bar.idle` says
+  "Queue paused" (unless the queue's `line` says why) and offers Resume. A refusal's words are its
+  `message`. A box before #5616 says none of these: a client offers Steer while the run goes on,
+  Send Now on one for the next step or on the box, Send with none, and Resume over a paused queue
+  while nothing runs.
 
 ### Undo a coding-agent message
 
@@ -614,6 +625,11 @@ not turned into a conversation-only cut.
 ### A conversation's asks
 
 The box words every card. A client never makes the first answer of the box's own asks the default.
+A card says the answers its keys give (#5617): `keys: {return?, escape?}`, each a choice's `answer`
+(none where a key gives none, as Return on the box's own asks). Where more than one ask waits, each
+says where it is (`of`, "2 of 3"), and so does each of a question's several questions. A box before
+#5617 says none of these: Return answers a permission with its first choice, and Escape picks
+`instead`, else `reject`.
 Permission and form replies go over a live connection to the current owner, never queued in peer
 mail. The box where the work runs enforces Full Access confirmation, starts from other computers,
 Permissions and vault consent. OS access and vault unlock are granted per computer,
@@ -625,10 +641,21 @@ counts.
 Every word a client shows comes from the box, drawn unchanged: a step's `title` and `doing` and its
 failure `line`; a computer's `title`, `detail` and `notice`; account and service titles; a model's
 `refusal` and `action`; approval options' `title` and `detail`; update lines; a summary's `title` and `workingTitle`. A client acts on the
-values (`reach`, `working`, `state`), never on the words. Every client groups tool steps the same
-way: the steps between two blocks of agent words form one group, a group of two or more folds to a
-counted line, and a failed step still shows. A write that sends `was` gets `409` if the session
-changed since it was read.
+values (`reach`, `working`, `state`), never on the words. A write that sends `was` gets `409` if
+the session changed since it was read.
+
+A conversation's page says what a client would otherwise word or count (#5615). A turn's end
+(`idle`) has `line` and `tone` (`danger`, `quiet`), both `null` where it shows nothing; a step
+that stopped with an error has `metadata.kuvo.stopped: {title, line}`. A page's tool steps and
+thinking are grouped in `metadata.kuvo.stepGroups` on each row a group reaches: `{key, parts, line?,
+done?}`, `parts` being which of the row's `content` are in it. A group with `line` folds to it
+(`done` counts the finished steps, for while one is under way); a failed step still shows. A row
+read alone carries no groups. A group nothing on the page comes before says `partial`: it may go
+on from before the page, and its key and count are the page's. A client draws it as the page says;
+one that joins pages joins it to the steps before it (that rule moves to the box with #5636). `kuvo/sessions/:session/open` says `workingTitle` for a running
+turn's row. A client draws these; where a box sends none (before #5615), the steps between two
+blocks of agent words form one group, and a group of two or more tool steps folds to a counted
+line.
 
 A successful `start_session` tool step carries optional `startedSession: {session, title, computer:
 {id, name}}`, naming the session it made and the computer it was started on (id is its computer
