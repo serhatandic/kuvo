@@ -20,7 +20,8 @@ const ROOT: &str = "kuvo/marketplace";
 pub const INTEGRATIONS: &str = "marketplace.integrations";
 
 /// The box keeps each computer's sign-in and says it per computer (`signIns`, `signedIn`,
-/// `checklistActions`), with the actions under `apps/:id/` and the reminders.
+/// `checklistActions`), with the actions under `apps/:id/`; a newer one says what's missing on each
+/// row too (`signedIn.dots`, `signedIn.action`, `pick`, #5571).
 pub const REMOTE_SIGN_IN: &str = "marketplace.remote-sign-in";
 
 /// Sign in on all computers in turn (`apps/:id/sign-in-all`).
@@ -40,9 +41,6 @@ pub struct Market {
     pub search_placeholder: String,
     #[serde(default)]
     pub areas: Vec<MarketArea>,
-    /// Computers that are back with sign-ins missing (the box leaves it out when none).
-    #[serde(default)]
-    pub reminders: Vec<Reminder>,
     /// Whether the box said [`INTEGRATIONS`]: one list with filters, not categories and Your Servers.
     #[serde(skip)]
     pub integrations: bool,
@@ -148,6 +146,18 @@ pub struct SignInRow {
     /// Removed from this computer only: it isn't asked to sign in.
     #[serde(default, rename = "removedHere")]
     pub removed_here: bool,
+    /// Its checkbox on the sheet, where something's missing (#5571): ticked to start with, and
+    /// whether it can be changed. A box from before says none.
+    #[serde(default)]
+    pub pick: Option<Tick>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Tick {
+    #[serde(default)]
+    pub ticked: bool,
+    #[serde(default)]
+    pub enabled: bool,
 }
 
 impl SignInRow {
@@ -156,31 +166,107 @@ impl SignInRow {
     }
 }
 
-/// How many computers are signed in (`words`: "Signed in on 2 of 5 computers").
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+/// How many computers are signed in (`words`: "Signed in on 2 of 5 computers"), and where some
+/// aren't, what the row shows of it (#5571): a dot per computer (up to five; past that `short`,
+/// "1 of 8 computers") and the button that names what's missing ("Sign In on hetzner").
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct SignedIn {
     pub count: usize,
     pub of: usize,
     #[serde(default)]
     pub words: String,
+    #[serde(default)]
+    pub dots: Vec<Dot>,
+    #[serde(default)]
+    pub short: Option<String>,
+    #[serde(default)]
+    pub action: Option<MarketAction>,
 }
 
-/// A computer that's back and isn't signed in to these integrations yet.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub struct Reminder {
+/// One computer's dot on an integration's row: `signed-in`, `not-yet`, `refused`, `away` or
+/// `problem`, with its name and state in words for hover and for VoiceOver ("hetzner · Refused").
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Dot {
     pub computer: String,
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+/// The sheet's words for picking computers (#5571): its line, the primary button for several or
+/// one ticked (`{count}`, `{name}` filled in), and the computers that wait to be back.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct Pick {
+    #[serde(default)]
+    pub line: String,
+    #[serde(default)]
+    pub go: Option<String>,
+    #[serde(default, rename = "goOne")]
+    pub go_one: Option<String>,
+    #[serde(default)]
+    pub later: Option<String>,
+    /// A token integration's one field (pasted once, saved on each computer ticked), and what the
+    /// computers being saved on say meanwhile.
+    #[serde(default)]
+    pub field: Option<FormField>,
+    #[serde(default)]
+    pub saving: Option<String>,
+    /// The sheet's words as a token goes: checked with the service, then saved on the computers
+    /// ticked (`{count}`; `{name}` for one).
+    #[serde(default)]
+    pub checking: Option<String>,
+    #[serde(default, rename = "savingMany")]
+    pub saving_many: Option<String>,
+    #[serde(default, rename = "savingOne")]
+    pub saving_one: Option<String>,
+}
+
+/// One computer's outcome of a token saved on the computers ticked (`save-token`): `signed-in`,
+/// or `failed` with that computer's reason and what can be done.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct SavedToken {
+    pub computer: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
     pub words: String,
     #[serde(default)]
-    pub integrations: Vec<ReminderApp>,
+    pub line: Option<String>,
     #[serde(default)]
     pub actions: Vec<MarketAction>,
+    /// In place of Try Again once the token is no longer in the sheet's field.
+    #[serde(default, rename = "pasteAgain")]
+    pub paste_again: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-pub struct ReminderApp {
-    pub id: String,
-    pub name: String,
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct SavedTokens {
+    #[serde(default)]
+    pub computers: Vec<SavedToken>,
+}
+
+impl Pick {
+    /// What the sheet says while the token is saved on these computers.
+    pub fn saving_on(&self, ticked: &[&str]) -> Option<String> {
+        match ticked {
+            [one] => self.saving_one.clone().or_else(|| self.saving_many.clone()).map(|words| words.replace("{name}", one).replace("{count}", "1")),
+            many => self.saving_many.clone().map(|words| words.replace("{count}", &many.len().to_string())),
+        }
+    }
+
+    /// The primary button's words for these computers ticked (none: there's no button).
+    pub fn button(&self, ticked: &[&str]) -> Option<String> {
+        match ticked {
+            [] => self.go.clone().map(|go| go.replace("{count}", "0")),
+            [one] => self.go_one.clone().or_else(|| self.go.clone()).map(|go| go.replace("{name}", one).replace("{count}", "1")),
+            many => self.go.clone().map(|go| go.replace("{count}", &many.len().to_string())),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -265,6 +351,9 @@ pub struct MarketItem {
     /// What can be done to the integration as a whole: Sign In on All, Rename, Remove…
     #[serde(default, rename = "checklistActions")]
     pub checklist_actions: Vec<MarketAction>,
+    /// The sheet's words for picking computers, where something's missing (#5571).
+    #[serde(default)]
+    pub pick: Option<Pick>,
 }
 
 impl MarketItem {
@@ -496,6 +585,17 @@ pub struct SignInAll {
     /// A computer where cancelling couldn't be confirmed.
     #[serde(default, rename = "cancelPending")]
     pub cancel_pending: Option<String>,
+    /// The walk in words (#5571): "Signing in for mini · 1 of 3", "Next: lokum", and once it's
+    /// finished, "All signed in" or what's left.
+    #[serde(default)]
+    pub step: Option<String>,
+    #[serde(default)]
+    pub next: Option<String>,
+    #[serde(default)]
+    pub done: Option<String>,
+    /// `good` once every computer picked is signed in, else `warning`.
+    #[serde(default, rename = "doneTone")]
+    pub done_tone: Option<String>,
 }
 
 impl SignInAll {
@@ -515,6 +615,9 @@ pub struct FleetRow {
     pub problem: Option<String>,
     #[serde(default)]
     pub skipped: bool,
+    /// Not picked for this walk.
+    #[serde(default, rename = "leftOut")]
+    pub left_out: bool,
 }
 
 /// The computer being asked now. Its sign-in page opens here; what's pasted or cancelled goes to
@@ -837,6 +940,8 @@ impl EditorAct {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignInStep<'a> {
     Start,
+    /// Start with only these computers (the ones ticked); the others are passed by.
+    StartOn(&'a [String]),
     Next { attempt: &'a str, computer: Option<&'a str> },
     Skip { attempt: &'a str, computer: &'a str },
     Cancel { attempt: &'a str },
@@ -850,6 +955,8 @@ pub struct MarketQuery {
     pub category: Option<String>,
     pub origin: Option<String>,
     pub added: bool,
+    /// Only what's still to sign in on some computer (Not Signed In).
+    pub missing: bool,
 }
 
 impl MarketQuery {
@@ -867,6 +974,9 @@ impl MarketQuery {
         }
         if self.added {
             parts.push("added=true".to_owned());
+        }
+        if self.missing {
+            parts.push("missing=true".to_owned());
         }
         if parts.is_empty() { ROOT.to_owned() } else { format!("{ROOT}?{}", parts.join("&")) }
     }
@@ -960,10 +1070,21 @@ impl BoxClient {
         self.value(&Request::post(format!("{ROOT}/apps/{}/{}", segment(id), segment(action)), body))
     }
 
+    /// A token pasted once, saved on each of `computers` (#5571); each computer's outcome.
+    /// Checks a token with the service before it's saved anywhere (`save-token` with `check`).
+    pub fn check_token(&self, id: &str, token: &str, computers: &[String]) -> Result<()> {
+        self.value::<Value>(&Request::post(format!("{ROOT}/apps/{}/save-token", segment(id)), json!({ "token": token, "computers": computers, "check": true }))).map(|_| ())
+    }
+
+    pub fn save_token(&self, id: &str, token: &str, computers: &[String]) -> Result<SavedTokens> {
+        self.value(&Request::post(format!("{ROOT}/apps/{}/save-token", segment(id)), json!({ "token": token, "computers": computers })))
+    }
+
     /// Signs in on every computer in turn (`start`), or goes on (`next`, `skip`, `cancel`).
     pub fn sign_in_all(&self, id: &str, step: SignInStep<'_>) -> Result<SignInAll> {
         let body = match step {
             SignInStep::Start => json!({ "action": "start" }),
+            SignInStep::StartOn(computers) => json!({ "action": "start", "computers": computers }),
             SignInStep::Next { attempt, computer: Some(computer) } => json!({ "action": "next", "attempt": attempt, "computer": computer }),
             SignInStep::Next { attempt, computer: None } => json!({ "action": "next", "attempt": attempt }),
             SignInStep::Skip { attempt, computer } => json!({ "action": "skip", "attempt": attempt, "computer": computer }),
@@ -980,11 +1101,6 @@ impl BoxClient {
     /// Removes it from this computer only (`here`) or from every computer (`all`).
     pub fn remove_marketplace_app_from(&self, id: &str, scope: &str) -> Result<Value> {
         self.value(&Request::post(format!("{ROOT}/apps/{}/remove", segment(id)), json!({ "scope": scope })))
-    }
-
-    /// "Later" on a returning computer's reminder.
-    pub fn dismiss_sign_in_reminder(&self, computer: &str) -> Result<()> {
-        self.done(&Request::post(format!("{ROOT}/reminders/later"), json!({ "computer": computer })))
     }
 
     pub fn remove_marketplace_app(&self, id: &str) -> Result<Value> {

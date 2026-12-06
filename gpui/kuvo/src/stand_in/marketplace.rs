@@ -14,7 +14,7 @@ use super::bots::Bots;
 mod editor;
 mod fleet;
 pub use editor::{DRAFT_BODY, DRAFT_NAME, DRAFT_WHEN, Held as SkillDraft};
-pub use fleet::Layout;
+pub use fleet::{Layout, Script};
 
 /// The catalog the box ships (`catalog/index.json`), logos and all.
 const CATALOG: &str = include_str!("../../../../catalog/index.json");
@@ -454,6 +454,8 @@ impl Market {
         }
         let area = |id: &str, title: &str, line: &str, items: Vec<Value>, actions: Value| -> Value {
             let added = integrations && id == "apps" && query("added").as_deref() == Some("true");
+            // Not Signed In (#5571): only what's still to sign in on some computer.
+            let missing = integrations && id == "apps" && query("missing").as_deref() == Some("true");
             let mut categories: Vec<(String, usize)> = Vec::new();
             for item in &items {
                 let category = item["category"].as_str().unwrap_or_default().to_owned();
@@ -461,7 +463,7 @@ impl Market {
                     continue;
                 }
                 // (A newer box counts only what's added while Added is on; every category stays.)
-                let counted = usize::from(!(newer && added) || item["added"] == json!(true));
+                let counted = usize::from((!(newer && added) || item["added"] == json!(true)) && (!missing || Self::missing(item)));
                 match categories.iter_mut().find(|(each, _)| *each == category) {
                     Some((_, count)) => *count += counted,
                     None => categories.push((category, counted)),
@@ -481,6 +483,7 @@ impl Market {
             let shown: Vec<Value> = items
                 .iter()
                 .filter(|item| !added || item["added"] == json!(true))
+                .filter(|item| !missing || Self::missing(item))
                 .filter(|item| category.as_deref().is_none_or(|category| item["category"] == json!(category)))
                 .filter(|item| id == "agents" || origin.as_deref().is_none_or(|origin| (origin == "kuvo") == (item["origin"] == json!("catalog"))))
                 .filter(|item| words.is_empty() || format!("{}\n{}", item["title"].as_str().unwrap_or_default(), item["summary"].as_str().unwrap_or_default()).to_lowercase().contains(&words))
@@ -493,10 +496,13 @@ impl Market {
                 "items": shown, "actions": actions,
                 "empty": if words.is_empty() { "There’s nothing here yet." } else { "No items match your search." },
             });
-            if newer && (category.is_some() || added) {
+            if newer && (category.is_some() || added || missing) {
                 let count = shown_count;
                 let noun = match id { "apps" => "integration", "agents" => "agent", _ => "skill" };
                 let mut words = format!("{count} {}{noun}{}", if added { "added " } else { "" }, if count == 1 { "" } else { "s" });
+                if missing {
+                    words.push_str(" not signed in everywhere");
+                }
                 if let Some(category) = &category {
                     words.push_str(&format!(" in {category}"));
                 }
@@ -504,7 +510,12 @@ impl Market {
                 area["filteredCount"] = json!(count);
             }
             if integrations && id == "apps" {
-                area["filters"] = json!([{ "id": "added", "title": "Added", "count": items.iter().filter(|item| item["added"] == json!(true)).count() }]);
+                let mut filters = vec![json!({ "id": "added", "title": "Added", "count": items.iter().filter(|item| item["added"] == json!(true)).count() })];
+                let not_signed_in = items.iter().filter(|item| Self::missing(item)).count();
+                if not_signed_in > 0 || missing {
+                    filters.push(json!({ "id": "not-signed-in", "title": "Not Signed In", "count": not_signed_in }));
+                }
+                area["filters"] = json!(filters);
             } else if id != "agents" {
                 area["filters"] = json!([{ "id": "kuvo", "title": "Kuvo" }, { "id": "yours", "title": "Yours" }]);
             }
@@ -522,19 +533,14 @@ impl Market {
         } }]) };
         let mut skills_area = area("skills", "Skills", "Instructions that teach an agent a task.", skills, json!([{ "id": "preview", "title": "Add from Link or Folder", "form": preview_form() }, { "id": "create", "title": "New Skill", "form": create_form() }]));
         skills_area["here"] = self.here_skills(name);
-        let mut market = json!({
+        json!({
             "title": "Marketplace", "computers": self.computers(name), "searchPlaceholder": "Search, or paste a GitHub link",
             "areas": [
-                area("apps", if integrations { "Integrations" } else { "Apps" }, "Connect services once for all your computers.", apps, custom),
+                area("apps", if integrations { "Integrations" } else { "Apps" }, if self.fleet_on() && !self.fleet_before_rows_on() { "Tools your agents can use across your computers." } else { "Connect services once for all your computers." }, apps, custom),
                 area("agents", "Agents", "Ready-made bots, with their instructions, skills and the apps they need.", agents, json!([])),
                 skills_area,
             ],
-        });
-        let reminders = self.reminders();
-        if !reminders.is_empty() {
-            market["reminders"] = json!(reminders);
-        }
-        market
+        })
     }
 
     fn skill_details(&self, id: &str) -> Option<Value> {
@@ -665,12 +671,13 @@ impl Market {
                 self.apps.retain(|(app, _)| app["id"] != json!(id));
                 json_answer(200, json!({ "installed": false, "problems": [] }))
             }
-            ("POST", ["apps", id, action]) if self.fleet_on() && matches!(*action, "sign-in" | "sign-in-again" | "try-again" | "sign-out" | "sign-in-all" | "rename" | "remove" | "finish" | "cancel") => {
+            ("POST", ["apps", id, action]) if self.fleet_on() && matches!(*action, "sign-in" | "sign-in-again" | "try-again" | "sign-out" | "sign-in-all" | "rename" | "remove" | "finish" | "cancel" | "save-token") => {
                 let (status, value) = self.fleet_post(id, action, body);
                 json_answer(status, value)
             }
             ("POST", ["reminders", "later"]) if self.fleet_on() => {
-                let (status, value) = self.dismiss_reminder(body["computer"].as_str().unwrap_or_default());
+                // (Reminders are gone (#5571): an app from before may still dismiss one.)
+                let (status, value) = (200, json!({ "dismissed": true }));
                 json_answer(status, value)
             }
             ("POST", ["apps", id, action]) => {

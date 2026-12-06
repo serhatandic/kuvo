@@ -739,6 +739,7 @@ pub async fn run(
             peers.reader(),
             work_queue.marketplace_forward(),
             memory.clone(),
+            vault.clone(),
         )),
     )
     .await;

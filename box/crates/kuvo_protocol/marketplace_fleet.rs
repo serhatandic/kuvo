@@ -7,10 +7,11 @@ use serde_json::json;
 use std::error::Error;
 
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
-    let computer = json!({"object":{"key":"string","name":"string","state":"string","signedInAt?":"number","skipped?":"bool","problem?":"string","removed?":"bool"}});
+    let computer = json!({"object":{"key":"string","name":"string","state":"string","signedInAt?":"number","skipped?":"bool","problem?":"string","removed?":"bool","leftOut?":"bool"}});
     let connections = json!({"object":{"computers":{"list":computer},"offered":{"list":"string"}}});
     let progress = json!({"object":{"attempt":"string","state":"string","computers":{"list":computer},
-        "current?":{"object":{"computer":"string","callbackComputer?":"string","signIn?":{"object":{"attempt":"string","opens":"string","title":"string","callbackLabel":"string","submit":"string"}}}},"cancelPending?":"string"}});
+        "current?":{"object":{"computer":"string","callbackComputer?":"string","signIn?":{"object":{"attempt":"string","opens":"string","title":"string","callbackLabel":"string","submit":"string"}}}},"cancelPending?":"string",
+        "step?":"string","next?":"string","done?":"string","doneTone?":"string"}});
     let duplicates = json!({"list":{"object":{"id":"string","title":"string","kind":"string","revision":"string","computer?":"string","computerName?":"string"}}});
     let unchecked = json!({"list":{"object":{"key":"string","name":"string"}}});
     let duplicate_view = json!({"object":{"duplicates":duplicates,"uncheckedComputers":unchecked}});
@@ -23,7 +24,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             json!({"route":route,"feature":"marketplace.sign-in-all","answers":{"200":shape}});
         if route.ends_with("/sign-in-all") {
             contract["body"] = json!({"oneOf":[
-                {"label":"Object","shape":{"object":{"action":{"literal":"start"}}}},
+                {"label":"Object","shape":{"object":{"action":{"literal":"start"},"computers?":{"list":"string"}}}},
                 {"label":"Object2","shape":{"object":{"action":{"literal":"next"},"attempt":"string","computer?":"string"}}},
                 {"label":"Object3","shape":{"object":{"action":{"literal":"skip"},"attempt":"string","computer":"string"}}},
                 {"label":"Object4","shape":{"object":{"action":{"literal":"cancel"},"attempt":"string"}}}
@@ -39,18 +40,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         "body":{"object":{"folder":"string"}},
         "answers":{"200":{"map":"any"}}
     }))?);
-    // Additive checklist fields to the existing map-valued cards. Browse has
-    // a closed object shape, so its notices need an explicit optional field.
-    let reminder = json!({"object":{"computer":"string","name":"string","words":"string",
-        "integrations":{"list":{"object":{"id":"string","name":"string"}}},
-        "actions":{"list":{"object":{"id":"string","title":"string"}}}}});
-    let browse = answers.routes.iter_mut().find(|r| r.route == "GET kuvo/marketplace")
-        .ok_or("Missing marketplace browse route")?;
-    let Some(Shape::Compound(Compound::Object(fields))) = browse.answers.get_mut(&200) else {
-        return Err("Changed marketplace browse shape".into());
-    };
-    fields.0.to_mut().push(Field { name: "reminders".into(), optional: true,
-        shape: serde_json::from_value(json!({"list":reminder}))? });
+    // The checklist's fields (`signIns`, `signedIn`, `pick`) are additive to the existing
+    // map-valued cards. Browse no longer carries returning computers' reminders (#5571).
     for action in ["sign-in", "sign-in-again", "try-again", "sign-out", "rename"] {
         let body = if action == "rename" { json!({"object":{"name":"string"}}) }
             else if action == "sign-out" { json!({"object":{"computer":"string"}}) }
@@ -67,6 +58,15 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             "feature":"marketplace.remote-sign-in","body":body,"answers":{"200":answer}
         }))?);
     }
+    // A token pasted once, checked with the service, then saved on each computer picked
+    // (#5571): `check: true` only checks it (`checked`); else each computer's outcome. A token
+    // the service refuses answers 422, one that can't be checked 502, with its words.
+    answers.routes.push(serde_json::from_value(json!({
+        "route":"POST kuvo/marketplace/apps/:id/save-token","feature":"marketplace.token-copies",
+        "body":{"object":{"token":"string","computers":{"list":"string"},"check?":"bool"}},
+        "answers":{"200":{"object":{"checked?":"bool","computers?":{"list":{"object":{"computer":"string","name":"string","state":"string","words":"string",
+            "line?":"string","actions?":{"list":{"object":{"id":"string","title":"string"}}},"pasteAgain?":"string"}}}}}}
+    }))?);
     answers.routes.push(serde_json::from_value(json!({
         "route":"POST kuvo/marketplace/reminders/later","feature":"marketplace.remote-sign-in",
         "body":{"object":{"computer":"string"}},"answers":{"200":{"object":{"dismissed":"bool"}}}

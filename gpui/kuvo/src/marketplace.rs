@@ -252,6 +252,8 @@ pub struct MarketplaceView {
     origin: Option<String>,
     /// Integrations: only those added (the Added chip).
     added: bool,
+    /// Integrations: only those still to sign in on some computer (the Not Signed In chip).
+    missing: bool,
     search: Entity<TextField>,
     words: String,
     market: Reading<Market>,
@@ -320,6 +322,7 @@ impl MarketplaceView {
             category: None,
             origin: None,
             added: false,
+            missing: false,
             search,
             words: String::new(),
             market: Reading::NotYet,
@@ -515,6 +518,11 @@ impl MarketplaceView {
         Some((sheet.words.title.clone(), sheet.words.label.clone(), sheet.words.submit.clone()))
     }
 
+    /// A listed item's status in the box's words ("Signed in on 1 of 4 computers").
+    pub fn item_status(&self, id: &str) -> Option<String> {
+        self.area()?.items.iter().find(|item| item.id == id)?.status.as_ref().map(|status| status.words.clone())
+    }
+
     /// A listed item's lines under its name, as its row shows them.
     pub fn item_lines(&self, id: &str) -> Option<(String, Option<String>)> {
         self.area()?.items.iter().find(|item| item.id == id).map(row_lines)
@@ -532,7 +540,8 @@ impl MarketplaceView {
     fn query(&self) -> MarketQuery {
         let words = if self.section == Section::Skills && is_link(&self.words) { String::new() } else { self.words.clone() };
         let added = self.added && self.section == Section::Apps;
-        MarketQuery { words, category: self.category.clone(), origin: self.origin.clone(), added }
+        let missing = self.missing && self.section == Section::Apps;
+        MarketQuery { words, category: self.category.clone(), origin: self.origin.clone(), added, missing }
     }
 
     fn read_now(&mut self, cx: &mut Context<Self>) {
@@ -590,7 +599,7 @@ impl MarketplaceView {
             self.servers = None;
             self.servers_on = None;
         }
-        if self.section == section && self.category.is_none() && !self.added {
+        if self.section == section && self.category.is_none() && !self.added && !self.missing {
             if was_servers {
                 cx.notify();
             }
@@ -600,6 +609,7 @@ impl MarketplaceView {
         self.category = None;
         self.origin = None;
         self.added = false;
+        self.missing = false;
         self.problem = None;
         if self.visible {
             self.read_now(cx);
@@ -626,24 +636,43 @@ impl MarketplaceView {
         cx.notify();
     }
 
-    /// The Added chip turned on or off.
+    /// The Added chip turned on or off (Not Signed In goes off: it's one or the other).
     fn pick_added(&mut self, added: bool, cx: &mut Context<Self>) {
         if self.added == added {
             return;
         }
         self.added = added;
+        self.missing = false;
         self.problem = None;
         self.read_now(cx);
         cx.notify();
     }
 
+    /// The Not Signed In chip turned on or off (Added goes off: it's one or the other).
+    pub fn pick_missing(&mut self, missing: bool, cx: &mut Context<Self>) {
+        if self.missing == missing {
+            return;
+        }
+        self.missing = missing;
+        self.added = false;
+        self.problem = None;
+        self.read_now(cx);
+        cx.notify();
+    }
+
+    /// Whether only the integrations still to sign in somewhere are shown (Not Signed In).
+    pub fn missing_only(&self) -> bool {
+        self.missing
+    }
+
     /// All, or Clear Filter: every category, added or not.
     fn clear_filters(&mut self, cx: &mut Context<Self>) {
-        if self.category.is_none() && !self.added {
+        if self.category.is_none() && !self.added && !self.missing {
             return;
         }
         self.category = None;
         self.added = false;
+        self.missing = false;
         self.read_now(cx);
         cx.notify();
     }
@@ -720,6 +749,10 @@ impl MarketplaceView {
 
     fn close_sheet(&mut self, cx: &mut Context<Self>) {
         if let Some(Sheet::App(sheet)) = &self.sheet {
+            // (A token still in its field goes with the sheet.)
+            if let Some(field) = sheet.checklist.token_field.clone() {
+                field.update(cx, |field, cx| field.set_text("", cx));
+            }
             let (client, id) = (self.client.clone(), sheet.id.clone());
             if let Some(run) = &sheet.checklist.all {
                 // (Going through the computers: stopped, with the page it was waiting on.)
@@ -1740,11 +1773,17 @@ impl MarketplaceView {
         let c = cx.theme().colors.clone();
         let chip = |key: String, label: String, count: Option<usize>, on: bool| FilterChip::new(format!("market-chip-{key}"), label).count(count).on(on);
         let mut chips: Vec<AnyElement> =
-            vec![chip("all".into(), "All".into(), Some(area.count), self.category.is_none() && !self.added).on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx))).into_any_element()];
-        let toggles: Vec<MarketAction> = if self.section == Section::Apps { area.filters.iter().filter(|filter| filter.id == "added").cloned().collect() } else { Vec::new() };
+            vec![chip("all".into(), "All".into(), Some(area.count), self.category.is_none() && !self.added && !self.missing).on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx))).into_any_element()];
+        // (Added, then Not Signed In where the box offers it: something's still to sign in.)
+        let toggles: Vec<MarketAction> = if self.section == Section::Apps { area.filters.iter().filter(|filter| matches!(filter.id.as_str(), "added" | "not-signed-in")).cloned().collect() } else { Vec::new() };
         for filter in toggles {
-            let on = self.added;
-            chips.push(chip(filter.id.clone(), filter.title.clone(), filter.count, on).on_click(cx.listener(move |this, _, _, cx| this.pick_added(!on, cx))).into_any_element());
+            let missing = filter.id == "not-signed-in";
+            let on = if missing { self.missing } else { self.added };
+            chips.push(
+                chip(filter.id.clone(), filter.title.clone(), filter.count, on)
+                    .on_click(cx.listener(move |this, _, _, cx| if missing { this.pick_missing(!on, cx) } else { this.pick_added(!on, cx) }))
+                    .into_any_element(),
+            );
         }
         if chips.len() > 1 && !area.categories.is_empty() {
             chips.push(div().flex_none().w(px(1.)).h(px(16.)).mx(space::S1).bg(c.border).into_any_element());
@@ -1853,7 +1892,10 @@ impl MarketplaceView {
         let c = cx.theme().colors.clone();
         let tile = self.tile(section, item, 34., cx);
         let id = item.id.clone();
-        let trailing: AnyElement = if let Some(status) = &item.status {
+        let trailing: AnyElement = if let Some(signed) = item.signed_in.as_ref().filter(|signed| signed.action.is_some() || !signed.dots.is_empty() || signed.short.is_some()) {
+            // (What's missing, as the box says it: a dot per computer and the button naming it.)
+            self.missing_trailing(item, signed, cx)
+        } else if let Some(status) = &item.status {
             let key = format!("market-status-{id}");
             div().debug_selector(move || key).child(self.status(status, cx)).into_any_element()
         } else if let Some(on) = item.enabled {
@@ -2012,7 +2054,7 @@ impl MarketplaceView {
         let chips = self.integrations();
         if chips {
             // One list, narrowed by the chips over it: what's shown, and the way back to all.
-            let line = (self.category.is_some() || self.added).then(|| self.filtered_line(&area, cx));
+            let line = (self.category.is_some() || self.added || self.missing).then(|| self.filtered_line(&area, cx));
             let list = if area.items.is_empty() {
                 div().debug_selector(|| "market-empty".into()).py(space::S6).text_ui(TypeSize::Small).text_color(c.text_muted).child(area.empty.clone()).into_any_element()
             } else {
@@ -2097,7 +2139,7 @@ impl MarketplaceView {
 
     /// What the filtered line says now, where a filter is on.
     pub fn filtered_line_words(&self) -> Option<String> {
-        let area = self.area().filter(|_| self.integrations() && (self.category.is_some() || self.added))?;
+        let area = self.area().filter(|_| self.integrations() && (self.category.is_some() || self.added || self.missing))?;
         Some(self.filtered_words(area))
     }
 
@@ -3050,6 +3092,7 @@ impl MarketplaceView {
             _ => None,
         };
         self.added = slug == "market-added";
+        self.missing = slug.starts_with("market-5571-filter");
         if slug == "market-loading" {
             self.visible = true;
             self.market = Reading::NotYet;
@@ -3060,6 +3103,7 @@ impl MarketplaceView {
         self.read_now(cx);
         match slug {
             slug if slug.starts_with("market-fleet-") => self.sample_fleet(slug, window, cx),
+            slug if slug.starts_with("market-5571-") => self.sample_5571(slug, window, cx),
             "market-connect" => self.open_app("github", None, window, cx),
             "market-connect-oauth" => self.open_app("linear", None, window, cx),
             "market-add-agent" => self.open_agent("bug-triager", window, cx),
@@ -3142,7 +3186,6 @@ impl Render for MarketplaceView {
         }
         let header = self.header(cx);
         let problem = self.problem.clone();
-        let reminders = self.reminders(cx);
         let catalog = self.catalog(cx);
         let sheet = self.sheet_view(cx);
         let width = self.width.clone();
@@ -3180,7 +3223,6 @@ impl Render for MarketplaceView {
                                         .child(Icon::new(IconName::Warning).size(IconSize::XSmall).color(c.text_muted))
                                         .child(problem)
                                 }))
-                                .children(reminders)
                                 .children(catalog)
                                 // The catalog's width: one column or two (drawn again when it changes).
                                 .child(

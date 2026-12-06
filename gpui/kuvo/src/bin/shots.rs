@@ -71,9 +71,43 @@ fn market_fleet(stand_in: &StandIn, step: &str) {
             done("notion", &["hetzner-key", "lokum-key"]);
             done("sentry", &["hetzner-key"]);
             if step == "8-back" {
-                stand_in.marketplace_computer_back("air-key");
+                stand_in.marketplace_computer_away("air-key", false);
             }
         }
+        _ => {}
+    }
+}
+
+/// Integrations signed in per computer, each row saying what's missing (#5571): four computers
+/// (This Mac, mini-local, lokum-tailscale, hetzner), one integration or 20+, the Not Signed In
+/// filter, the sheet picking computers, the walk mid-way and finished, a refusal, one computer
+/// alone, eight computers, a token integration (one computer away, checking, refused, saving,
+/// saved) and a box from before.
+fn market_5571(stand_in: &StandIn, step: &str) {
+    use kuvo::stand_in::marketplace::{Layout, Script};
+    let layout = match step {
+        "alone" => Layout::One,
+        "eight" => Layout::Eight,
+        _ => Layout::Four,
+    };
+    stand_in.marketplace_fleet(layout);
+    stand_in.marketplace_many_integrations(matches!(step, "many" | "filter" | "token" | "token-away" | "token-checking" | "token-refused" | "token-saving" | "token-done" | "alone" | "eight" | "older"));
+    let done = |app: &str, on: &[&str]| on.iter().for_each(|computer| stand_in.marketplace_sign_in_done(app, computer));
+    match step {
+        "sheet" | "token-away" => stand_in.marketplace_computer_away("hetzner-key", true),
+        "one" => stand_in.marketplace_computer_away("lokum-key", true),
+        "token-done" => stand_in.marketplace_token_fails("hetzner-key", "hetzner couldn’t reach GitHub to check the token."),
+        "token-refused" => stand_in.marketplace_token_check(Some((422, "GitHub refused this token."))),
+        "walk" => stand_in.marketplace_walk_script(Script::FirstDone),
+        "finished" => stand_in.marketplace_walk_script(Script::AllDone),
+        "finished-refused" => stand_in.marketplace_walk_script(Script::Refuse("hetzner-key".into())),
+        "refused" => {
+            done("mcp-cloudflare-com", &["mini-key", "lokum-key"]);
+            stand_in.marketplace_sign_in_refused("mcp-cloudflare-com", "hetzner-key");
+        }
+        "alone" => done("linear", &["here-key"]),
+        "eight" => done("mcp-cloudflare-com", &["mini-local-key"]),
+        "older" => stand_in.marketplace_fleet_before_rows(),
         _ => {}
     }
 }
@@ -1177,6 +1211,23 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-fleet-8-back", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-fleet-9-one", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-fleet-10-token", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5571-one", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5571-many", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5571-filter", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5571-sheet", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5571-walk", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5571-finished", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5571-finished-refused", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5571-refused", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5571-token", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5571-token-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5571-token-checking", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5571-token-refused", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5571-token-saving", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5571-token-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5571-alone", width: 1280., height: 1300., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5571-eight", width: 1280., height: 1300., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5571-older", width: 1280., height: 1300., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-fleet-11-rename", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-apps", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-category", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -4880,6 +4931,9 @@ fn main() -> anyhow::Result<()> {
                 }
                 if let Some(step) = screen.slug.strip_prefix("market-fleet-") {
                     market_fleet(&stand_in, step);
+                }
+                if let Some(step) = screen.slug.strip_prefix("market-5571-") {
+                    market_5571(&stand_in, step);
                 }
                 {
                     use kuvo::stand_in::marketplace::SkillDraft;

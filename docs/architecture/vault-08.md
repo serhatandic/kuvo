@@ -126,7 +126,11 @@ folder paths on different computers aren't the same grant. `who.computerName`
 provides its display name when known. The receiving
 computer identifies the project grant's computer. Existing integration
 connection credentials remain computer-local (they are not vault-list
-items to replicate).
+items to replicate). One exception rides the same encrypted peer mail without
+entering the catalogue: a Marketplace token pasted on one computer for another
+(`marketplace.token-copies`, [the sign-in doc](marketplace-sign-in.md)). Its
+`token` message goes to that one computer, which checks it with the service, seals
+it as its own credential and answers; it is never kept by the sender or listed.
 
 ## Vault settings page
 

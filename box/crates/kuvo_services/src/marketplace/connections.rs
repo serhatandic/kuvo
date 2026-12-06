@@ -57,6 +57,23 @@ fn resolve_env(value: &str, home: &std::path::Path) -> String {
     result
 }
 
+/// An MCP answer to request `id`: a Streamable HTTP answer is JSON or an SSE event; an SSE stream
+/// isn't waited on to close once the answer arrives. At most 128 KB is read.
+async fn mcp_answer(mut response: reqwest::Response, id: u64) -> Option<Value> {
+    let mut bytes = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        if bytes.len().saturating_add(chunk.len()) > 128 * 1024 { return None; }
+        bytes.extend_from_slice(&chunk);
+        let from_json = serde_json::from_slice::<Value>(&bytes).ok();
+        let from_sse = || std::str::from_utf8(&bytes).ok()?.lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .find_map(|data| serde_json::from_str::<Value>(data.trim()).ok()
+                .filter(|value| value["id"] == id && (value.get("result").is_some() || value.get("error").is_some())));
+        if let Some(answer) = from_json.or_else(from_sse) { return Some(answer); }
+    }
+    None
+}
+
 fn app_headers(app: &InstalledApp, home: &std::path::Path) -> Result<HeaderMap, ConnectionError> {
     let mut headers = HeaderMap::new();
     for (name, value) in &app.headers {
@@ -293,7 +310,13 @@ pub struct Connections {
     refreshes: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     client: reqwest::Client,
     relay_client: reqwest::Client,
+    /// Tokens the service accepted in the last few minutes, by digest only (#5571): a save just
+    /// after its check isn't checked twice.
+    checked: Mutex<Vec<([u8; 32], Instant)>>,
 }
+
+/// How long a checked token counts as checked for the save that follows.
+const CHECKED_FOR: Duration = Duration::from_secs(120);
 
 impl Connections {
     pub fn new(installations: Arc<InstallationsStore>, vault: Arc<VaultResident>, config: ConfigPaths, computer_name: String) -> Self {
@@ -328,6 +351,7 @@ impl Connections {
             refreshes: Mutex::default(),
             client: discovery_client,
             relay_client,
+            checked: Mutex::default(),
         }
     }
 
@@ -463,6 +487,56 @@ impl Connections {
         let (installations, app, expected_oauth) = (self.installations.clone(), app.clone(), expected_oauth.map(str::to_owned));
         self.vault.with_vault(move |v| keep_in_vault(&installations, v, &app, record, expected_oauth.as_deref()))
             .await.map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))
+    }
+
+    /// The token tried once against the service before it's kept anywhere (#5571): MCP
+    /// `initialize`, then `tools/list`, with it, on the address its agents use (as the relay
+    /// forwards it). Refused (401 or 403) answers 422 with the service's refusal; a service that
+    /// can't be reached, or answers otherwise, 502: it can't be told, so it isn't kept.
+    pub async fn check_token(&self, app: &InstalledApp, token: &str) -> Result<(), ConnectionError> {
+        if !(4..=8192).contains(&token.len()) || token.bytes().any(|b| !(0x21..=0x7e).contains(&b)) {
+            return Err(ConnectionError::new(400, "Enter the personal access token issued by the service."));
+        }
+        let digest: [u8; 32] = Sha256::new().chain_update(app.id.as_bytes()).chain_update([0]).chain_update(app.url.as_bytes())
+            .chain_update([0]).chain_update(token.as_bytes()).finalize().into();
+        if let Ok(mut checked) = self.checked.lock() {
+            checked.retain(|(_, at)| at.elapsed() < CHECKED_FOR);
+            if checked.iter().any(|(kept, _)| kept == &digest) { return Ok(()); }
+        }
+        let refused = || ConnectionError::new(422, format!("{} refused this token.", app.title));
+        let unreached = || ConnectionError::new(502, format!("Couldn’t reach {} to check the token. Try again.", app.title));
+        let bearer = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| refused())?;
+        let send = |message: Value, session: Option<&HeaderValue>| -> Result<reqwest::RequestBuilder, ConnectionError> {
+            let mut headers = app_headers(app, &self.config.home)?;
+            headers.insert("authorization", bearer.clone());
+            if let Some(session) = session { headers.insert("mcp-session-id", session.clone()); }
+            Ok(self.relay_client.post(&app.url).headers(headers).header("accept", "application/json, text/event-stream")
+                .timeout(Duration::from_secs(10)).json(&message))
+        };
+        let check = async {
+            let init = json!({ "jsonrpc":"2.0", "method":"initialize", "id":1, "params": {
+                "protocolVersion":"2025-06-18", "capabilities":{}, "clientInfo":{"name":kuvo_agents::mcp_oauth::CLIENT_NAME,"version":"1"}
+            }});
+            let answered = send(init, None)?.send().await.map_err(|_| unreached())?;
+            match answered.status() {
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(refused()),
+                status if !status.is_success() => return Err(unreached()),
+                _ => {}
+            }
+            let session = answered.headers().get("mcp-session-id").cloned();
+            mcp_answer(answered, 1).await.filter(|answer| answer.get("result").is_some()).ok_or_else(unreached)?;
+            let _ = send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}), session.as_ref())?.send().await;
+            let listed = send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}), session.as_ref())?.send().await.map_err(|_| unreached())?;
+            match listed.status() {
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(refused()),
+                status if !status.is_success() => Err(unreached()),
+                _ => mcp_answer(listed, 2).await.filter(|answer| answer["result"]["tools"].is_array()).map(|_| ()).ok_or_else(unreached),
+            }
+        };
+        // (Within the time another computer waits for this one's answer.)
+        tokio::time::timeout(Duration::from_secs(15), check).await.unwrap_or_else(|_| Err(unreached()))?;
+        if let Ok(mut checked) = self.checked.lock() { checked.push((digest, Instant::now())); }
+        Ok(())
     }
 
     pub async fn connect_token(&self, app: &InstalledApp, token: &str) -> Result<(), ConnectionError> {
@@ -722,24 +796,7 @@ impl Connections {
                 .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("bearer")) =>
                 Ok((Some(oauth_challenge(&response)), None, None)),
             status if status.is_success() => {
-                let mut response = response;
-                let mut bytes = Vec::new();
-                let mut metadata = None;
-                // A Streamable HTTP initialize response can be JSON or an SSE event;
-                // don't wait for an SSE stream to close once its initialize result arrives.
-                while let Ok(Some(chunk)) = response.chunk().await {
-                    if bytes.len().saturating_add(chunk.len()) > 128 * 1024 { break; }
-                    bytes.extend_from_slice(&chunk);
-                    let from_json = serde_json::from_slice::<Value>(&bytes).ok();
-                    let from_sse = || std::str::from_utf8(&bytes).ok()?.lines()
-                        .filter_map(|line| line.strip_prefix("data:"))
-                        .find_map(|data| serde_json::from_str::<Value>(data.trim()).ok()
-                            .filter(|value| value["id"] == 1 && value.get("result").is_some()));
-                    if let Some(answer) = from_json.or_else(from_sse) {
-                        metadata = answer["result"].get("serverInfo").cloned();
-                        break;
-                    }
-                }
+                let metadata = mcp_answer(response, 1).await.and_then(|answer| answer["result"].get("serverInfo").cloned());
                 let info = metadata.unwrap_or_default();
                 let name = info["name"].as_str().map(str::trim).filter(|s|
                     !s.is_empty() && s.len() <= 100 && !s.chars().any(char::is_control)).map(str::to_owned);

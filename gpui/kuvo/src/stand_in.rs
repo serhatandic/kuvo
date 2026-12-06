@@ -1313,9 +1313,47 @@ impl StandIn {
         self.state().marketplace.sign_in_refused(app, computer);
     }
 
-    /// `computer` was away and is back: its reminder is raised.
-    pub fn marketplace_computer_back(&self, computer: &str) {
-        self.state().marketplace.computer_back(computer);
+    /// `computer` is away, or back.
+    pub fn marketplace_computer_away(&self, computer: &str, away: bool) {
+        self.state().marketplace.computer_away(computer, away);
+    }
+
+    /// A token sent to `computer` from the sheet isn't kept there, for this reason.
+    pub fn marketplace_token_fails(&self, computer: &str, words: &str) {
+        self.state().marketplace.token_fails(computer, Some(words));
+    }
+
+    /// The service refuses a token's check (422), or can't be reached (502), with these words;
+    /// `None`: it takes it.
+    pub fn marketplace_token_check(&self, answer: Option<(u16, &str)>) {
+        self.state().marketplace.token_check(answer);
+    }
+
+    /// `computer` keeps a token sent from the sheet again.
+    pub fn marketplace_token_kept(&self, computer: &str) {
+        self.state().marketplace.token_fails(computer, None);
+    }
+
+    /// Each `(computer, token)` the sheet sent so far.
+    pub fn marketplace_tokens_sent(&self) -> Vec<(String, String)> {
+        self.state().marketplace.tokens_sent()
+    }
+
+    /// For a shot: a sign-in walk's pages end by themselves, as `script` says.
+    pub fn marketplace_walk_script(&self, script: marketplace::Script) {
+        self.state().marketplace.walk_script(script);
+    }
+
+    /// The Marketplace as a box from before #5571 answers it: rows say their count in words alone.
+    pub fn marketplace_fleet_before_rows(&self) {
+        self.state().marketplace.fleet_before_rows();
+    }
+
+    /// Integrations across four computers (#5571): mcp.cloudflare.com signed in on This Mac alone,
+    /// and with `many`, 20 more, most signed in everywhere and a few on some (Notion refused on
+    /// hetzner).
+    pub fn marketplace_many_integrations(&self, many: bool) {
+        self.state().marketplace.many_integrations(many);
     }
 
     /// The Marketplace as the first box with one Integrations list answers it (#5311): Add Custom
