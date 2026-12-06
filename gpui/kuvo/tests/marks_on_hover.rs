@@ -74,14 +74,14 @@ fn a_rows_marks_say_what_they_mean_on_hover(cx: &mut TestAppContext) {
     click(cx, "rail-computers");
     for (mark, words) in [
         ("computer-dot-this", "Connected"),
-        ("computer-dot-key_studio", "Can’t be reached"),
+        ("computer-dot-key_studio", "Offline"),
         ("computer-dot-key_devbox", "Connected"),
     ] {
         assert!(says(cx, mark, words), "{mark} says “{words}” on hover");
     }
 
     click(cx, "rail-settings");
-    for (mark, words) in [("settings-computer-here-dot", "Connected"), ("settings-computer-key_studio-dot", "Can’t be reached")] {
+    for (mark, words) in [("settings-computer-here-dot", "Connected"), ("settings-computer-key_studio-dot", "Offline")] {
         assert!(says(cx, mark, words), "{mark} says “{words}” on hover");
     }
 }

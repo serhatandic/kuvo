@@ -663,6 +663,19 @@ Completed `cancel_wake_up` and `queue_add` steps optionally carry `cancelSummary
 wake-up's summary) and `queueNumber` (the new item's number). Missing fields mean no summary
 or number is known; clients never extract them from reply text.
 
+### A computer that isn't answering
+
+A page showing another computer's data keeps the last it read, never dimmed, and asks its own box
+for the one line to say while that computer isn't answering (`GET kuvo/computers/stale`,
+`computers.stale`): the box knows whether it's away, and words offline, updating, failed and the
+empty state, with the time on the client's clock. The client says what it saw (`seen`) and when
+its data is from (`since`); it runs the timers (updating after about 1.5 s, quiet tries again).
+While a line's `writes` is false, every control that changes that computer is off (reading,
+copying, opening and the client's own stay on); otherwise they stay on, and an edit on old data is
+refused by the row's revision with the page as it is now (from another computer's app, its
+`message` says where it was updated from). A box without the route: the client keeps its older
+words.
+
 ### Session lists
 
 - A session's `kind` is the first of these that matches: `subagent` (it has a parent), `seat`,

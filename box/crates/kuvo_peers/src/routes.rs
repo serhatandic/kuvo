@@ -27,6 +27,8 @@ use crate::{
 pub const FEATURES: &[&str] = &[
     "attention",
     "computers",
+    // (`kuvo/computers/stale`: the quiet line of a page whose computer isn't answering, #994.)
+    "computers.stale",
     crate::manage::MANAGE_FEATURE,
     crate::manage::RELAY_LEASE_FEATURE,
     crate::session_follow::FEATURE,
@@ -170,6 +172,15 @@ pub fn register(
             }
         },
     );
+    // The quiet line of a page showing a computer's data while it isn't answering (#994): this
+    // box knows which are away, and words it (`stale.rs`).
+    let (state, wake, listed, plan_services, cloud) = (peers.clone(), follows.clone(), listing.clone(), limits.clone(), rentals.clone());
+    registry.register::<get_kuvo_computers_stale::Spec, _, _>(Access::Any, move |call| {
+        let view = state.view();
+        let now = state.now();
+        let rows = computers(&view, now, listed(), &ComputerLimits::listed(plan_services.as_ref()), read_rentals(cloud.as_ref()).as_deref(), &wake).computers;
+        std::future::ready(stale_lines(&call.request.path, &rows, now).map(RouteReply::json_as_kept::<200>))
+    });
     let wake = follows.clone();
     read::<get_kuvo_computers::Spec>(registry, &peers, move |view, now| {
         Some(computers(view, now, listing(), &ComputerLimits::listed(limits.as_ref()), read_rentals(rentals.as_ref()).as_deref(), &wake))
@@ -244,6 +255,40 @@ pub fn merged_project_page(
 ) -> Option<get_kuvo_sessions_page::Status200> {
     let sidebar = peers.view().sidebar(peers.now())?;
     Some(lists::page(&sidebar.sessions, project, shown, step))
+}
+
+/// `kuvo/computers/stale`: with `computer`, that computer's line from what the client saw
+/// (`seen`, `since`, `tried`); without, a line for each computer this box knows is away, its data
+/// from when it was last heard from. Times on the client's clock (`zone`).
+fn stale_lines(path: &str, rows: &[GetKuvoComputersStatus200ComputersItem], now: Millis) -> Result<serde_json::Value, Refusal> {
+    use crate::stale::{Asked, Known, Seen, line, zone_named};
+    use GetKuvoComputersStatus200ComputersItemReach as Reach;
+    let zone = zone_named(query(path, "zone").as_deref());
+    let now = i64::try_from(now).unwrap_or(i64::MAX);
+    let known = |row: &GetKuvoComputersStatus200ComputersItem| match row.reach {
+        Reach::Away => Known::Offline,
+        _ => Known::Answering,
+    };
+    let seen_of = |row: &GetKuvoComputersStatus200ComputersItem| row.last_seen.as_ref().and_then(|seen| seen.as_i64());
+    let lines: Vec<serde_json::Value> = match query(path, "computer") {
+        Some(key) => {
+            let row = rows.iter().find(|row| row.key == key && row.here != Some(BoolLiteral)).ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "That isn’t one of your other computers."))?;
+            let seen = query(path, "seen").as_deref().and_then(Seen::parse).ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Say what was seen: failed, slow or never."))?;
+            let since = query(path, "since").and_then(|since| since.parse::<f64>().ok()).filter(|since| since.is_finite() && *since > 0.).map(|since| since as i64);
+            let tried = query(path, "tried").as_deref() == Some("1");
+            // (A rented computer on standby is available: it wakes when used, and has no line.)
+            if on_standby(row) {
+                return Ok(json!({"lines": []}));
+            }
+            vec![line(&Asked { key: &row.key, name: &row.name, seen, known: known(row), since, tried, now, zone: &zone })]
+        }
+        None => rows
+            .iter()
+            .filter(|row| row.here != Some(BoolLiteral) && row.reach == Reach::Away && !on_standby(row))
+            .map(|row| line(&Asked { key: &row.key, name: &row.name, seen: Seen::Failed, known: known(row), since: seen_of(row), tried: false, now, zone: &zone }))
+            .collect(),
+    };
+    Ok(json!({"lines": lines}))
 }
 
 pub(crate) fn query(path: &str, key: &str) -> Option<String> {
@@ -1053,15 +1098,15 @@ fn computer_row(
             )),
         ),
         Reach::Away => (
-            "Can’t be reached",
+            "Offline",
             Some((
-                format!("{name} can’t be reached"),
+                format!("{name} is offline"),
                 format!(
                     "{local_name} hasn’t heard from it for a while: it may be asleep, off, or offline. It shows here again by itself once it’s back, with what it runs."
                 ),
             )),
             Some((
-                format!("{name} can’t be reached"),
+                format!("{name} is offline"),
                 format!(
                     "Its settings are kept on {name}, so they can’t be read or changed until {local_name} hears from it again. They show here by themselves once it’s back."
                 ),
@@ -1083,7 +1128,7 @@ fn computer_row(
         reach_titles: [
             ("connecting", "Connecting…"),
             ("held", "Needs an update"),
-            ("away", "Can’t be reached"),
+            ("away", "Offline"),
             ("notPaired", "Hasn’t taken this app yet"),
             ("unreached", "Can’t be reached from this app"),
         ]
@@ -1256,4 +1301,43 @@ fn register_attention(registry: &mut Registry) {
 
 fn internal(error: impl Into<io::Error>) -> Refusal {
     Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.into().to_string())
+}
+
+#[cfg(test)]
+mod stale_tests {
+    use super::*;
+    use GetKuvoComputersStatus200ComputersItemReach as Reach;
+    use GetKuvoComputersStatus200ComputersItemVia as Via;
+
+    fn rows() -> Vec<GetKuvoComputersStatus200ComputersItem> {
+        let mut away = computer_row("k_away".into(), "studio-mini".into(), Reach::Away, Via::Relay, false, "Studio");
+        away.last_seen = Some(Number::from(1_796_547_600_000_i64 - 3_600_000));
+        vec![
+            computer_row("k_here".into(), "Studio".into(), Reach::Connected, Via::Here, true, "Studio"),
+            computer_row("k_up".into(), "devbox".into(), Reach::Connected, Via::Relay, false, "Studio"),
+            away,
+        ]
+    }
+
+    /// The box words the line from what it knows: a computer away is offline whatever the client
+    /// saw; one connected that didn't answer the client failed; every away one is listed without
+    /// `computer`, its data from when it was last heard from.
+    #[test]
+    fn the_line_is_this_boxs_from_what_it_knows_of_each_computer() {
+        let now = 1_796_547_600_000;
+        let lines = stale_lines("kuvo/computers/stale?zone=Europe/Istanbul", &rows(), now).ok().expect("lines");
+        let lines = lines["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["computer"], "k_away");
+        assert_eq!(lines[0]["words"], "studio-mini is offline · showing data from 11:00 · changes aren’t available while it’s offline");
+        assert_eq!(lines[0]["short"], "Offline · data from 11:00");
+        let one = |query: &str| stale_lines(&format!("kuvo/computers/stale?zone=Europe/Istanbul&{query}"), &rows(), now);
+        let slow_away = one("computer=k_away&seen=slow&since=1796547600000").ok().expect("a line");
+        assert_eq!((slow_away["lines"][0]["state"].as_str(), slow_away["lines"][0]["writes"].as_bool()), (Some("offline"), Some(false)));
+        let failed = one("computer=k_up&seen=failed&since=1796547600000&tried=1").ok().expect("a line");
+        assert_eq!(failed["lines"][0]["words"], "Couldn’t refresh from devbox · showing data from 12:00");
+        assert_eq!(failed["lines"][0]["tried"], "Tried just now");
+        assert_eq!(one("computer=k_here&seen=failed").err().map(|refusal| refusal.status()), Some(StatusCode::NOT_FOUND));
+        assert_eq!(one("computer=k_up&seen=maybe").err().map(|refusal| refusal.status()), Some(StatusCode::BAD_REQUEST));
+    }
 }

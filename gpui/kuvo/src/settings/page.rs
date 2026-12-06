@@ -80,7 +80,7 @@ impl SettingsView {
             let row = NavRow::new(SharedString::from(selector.clone()), name)
                 .icon(crate::computers::system_icon(&computer))
                 .muted(!reached)
-                .trailing(div().flex().items_center().gap(space::S2).when(!reached, |d| d.child(div().text_role(TextRole::Meta).text_color(away_color).child(if getting_ready { "getting ready" } else { "away" }))).child(dot))
+                .trailing(div().flex().items_center().gap(space::S2).when(!reached, |d| d.child(div().text_role(TextRole::Meta).text_color(away_color).child(if getting_ready { "getting ready".to_owned() } else { crate::computers::state_word(&computer) }))).child(dot))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.leave_search(cx);
                     cx.emit(Pick { place: place.clone(), record: true });
@@ -177,6 +177,7 @@ impl SettingsView {
                 .child(div().text_center().text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
                 .child(div().max_w(px(420.)).text_center().text_ui(TypeSize::Body).text_color(c.text_muted).child(words))
                 .into_any_element(),
+            Item::Unreached(line) => crate::stale::unreached("settings-unreached", &line, self.fresh_retrying(), cx.listener(|this, _, _, cx| this.try_again(cx)), cx),
             Item::End => div().h(space::S10).into_any_element(),
         };
         div().w_full().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(body)).into_any_element()
@@ -600,6 +601,8 @@ impl SettingsView {
             Control::Menu { shown, choices } => {
                 let this = cx.entity().downgrade();
                 let id = SharedString::from(format!("{key}-menu"));
+                // (Every choice off, its computer offline: drawn off, and it doesn't open.)
+                let off = shown.is_some() && !choices.is_empty() && choices.iter().all(|(_, _, _, act, _)| act.is_none());
                 // A menu of actions shows "…"; a setting's shows what's chosen (a dash for none).
                 let trigger: AnyElement = match shown {
                     None => Button::icon_only(id.clone(), IconName::More, "More").ghost().size(ButtonSize::Small).into_any_element(),
@@ -619,11 +622,16 @@ impl SettingsView {
                         .border_1()
                         .border_color(c.border_strong)
                         .bg(c.card)
-                        .cursor_pointer()
+                        .when(!off, |d| d.cursor_pointer())
+                        // (Off: its frame and chevrons quiet, its value as it is.)
+                        .when(off, |d| d.border_color(c.border).bg(gpui::transparent_black()))
                         .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).text_color(c.text).child(if shown.is_empty() { "—".to_owned() } else { shown }))
-                        .child(div().flex().flex_none().flex_col().child(Icon::new(IconName::ChevronUp).size(IconSize::Indicator).color(c.icon)).child(Icon::new(IconName::ChevronDown).size(IconSize::Indicator).color(c.icon)))
+                        .child(div().flex().flex_none().flex_col().child(Icon::new(IconName::ChevronUp).size(IconSize::Indicator).color(if off { c.text_faint } else { c.icon })).child(Icon::new(IconName::ChevronDown).size(IconSize::Indicator).color(if off { c.text_faint } else { c.icon })))
                         .into_any_element(),
                 };
+                if off {
+                    return trigger;
+                }
                 let wide = choices.iter().any(|(_, line, ..)| line.is_some());
                 PopoverMenu::new(SharedString::from(format!("{key}-popover")), trigger, move |_, cx| {
                     let (choices, this) = (choices.clone(), this.clone());
@@ -1261,7 +1269,9 @@ fn sheet_keyed(content: AnyElement, id: impl Into<gpui::ElementId>, dismiss: imp
 /// A computer's page head: its name and what it is, then its tabs along the top.
 fn computer_head(head: super::Head, computer: Option<String>, cx: &mut Context<SettingsView>) -> AnyElement {
     let c = cx.theme().colors.clone();
-    let super::Head { name, kind, tabs, open } = head;
+    let super::Head { name, kind, tabs, open, line } = head;
+    // (Under its name: the quiet line while it isn't answering, #994.)
+    let line = line.map(|(line, retrying)| crate::stale::bar("settings-stale", &line, retrying, cx.listener(|this, _, _, cx| this.try_again(cx)), cx));
     let tabs = tabs.into_iter().map(|(id, title)| {
         let chosen = id == open;
         let selector = format!("settings-tab-{id}");
@@ -1291,6 +1301,7 @@ fn computer_head(head: super::Head, computer: Option<String>, cx: &mut Context<S
                 .child(div().text_ui(TypeSize::Title).medium().text_color(c.text).child(name))
                 .when(!kind.is_empty(), |d| d.child(div().debug_selector(|| "settings-computer-kind".into()).text_ui(TypeSize::Body).text_color(c.text_faint).child(format!("· {kind}")))),
         )
+        .children(line)
         .child(div().debug_selector(|| "settings-tabs".into()).flex().flex_wrap().gap(space::S1).border_b_1().border_color(c.border).children(tabs))
         .into_any_element()
 }

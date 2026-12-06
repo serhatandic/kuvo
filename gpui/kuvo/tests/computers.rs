@@ -240,6 +240,10 @@ fn a_computer_away_and_one_older_say_why_on_their_pages(cx: &mut TestAppContext)
     // No version on any row: the setup's update is said once.
     assert!(!shown(cx, "computers-version-key_studio-Kuvo 0.8.0-beta.32") && !shown(cx, "computers-version-key_devbox-Kuvo 0.8.0"));
     assert_eq!(said(&page, cx, "computers-row-key_studio").map(|(_, status)| status).as_deref(), Some("Away"));
+    // (#994) Its own row says it's offline and when what's shown is from, in the box's words,
+    // without naming it again; the others don't.
+    assert!(said(&page, cx, "computers-stale-key_studio").is_some_and(|(words, _)| words.starts_with("Offline · data from ") && !words.contains("studio-mini") && !words.contains("changes")));
+    assert!(shown(cx, "computers-stale-key_studio") && !shown(cx, "computers-stale-key_devbox"));
     // A machine at work: connected, each session at work a row that opens it, named in the title
     // bar's one place.
     click(cx, "computer-key_devbox");
@@ -251,12 +255,15 @@ fn a_computer_away_and_one_older_say_why_on_their_pages(cx: &mut TestAppContext)
     assert!(shown(cx, "action-remove") && !shown(cx, "action-reconnect"));
     // Away: when it was last heard from, why in the box's words once, and what waits for it.
     click(cx, "computer-key_studio");
-    assert_eq!(said(&page, cx, "computer-head-line").map(|(line, _)| line).as_deref(), Some("Can’t be reached · last seen 3 hours ago"));
-    assert!(said(&page, cx, "notice-away").is_some_and(|(title, words)| title.starts_with("Studio hasn’t heard from it") && words.is_empty()));
+    // (#994: the line under the head says it's offline and since when; the head doesn't again.)
+    assert_eq!(said(&page, cx, "computer-head-line").map(|(line, _)| line).as_deref(), Some(""));
+    // (#994) The box's quiet line under its head, with Try Again, in place of a card.
+    assert!(said(&page, cx, "computer-stale").is_some_and(|(words, _)| words.starts_with("studio-mini is offline · showing data from ") && words.ends_with(" · changes aren’t available while it’s offline")));
+    assert!(!shown(cx, "notice-away"));
     assert_eq!(said(&page, cx, "work-ses_scout"), Some(("Scout".into(), "Watches CI · waiting 2h".into())));
     assert!(!shown(cx, "fact-at-work") && !shown(cx, "at-work-none"));
-    // Connect is the card's own button, beside why.
-    assert!(shown(cx, "notice-away-action") && !shown(cx, "action-reconnect"));
+    // Try Again is the line's own button.
+    assert!(shown(cx, "computer-stale-retry") && !shown(cx, "action-reconnect"));
     // Older, but with what this app can't do without: used as it is, and says so.
     click(cx, "computer-key_old");
     let (held_title, _) = held_words(Some("old-mini"), false);
@@ -343,8 +350,8 @@ fn manage_does_what_the_box_offers_and_asks_first_where_it_says(cx: &mut TestApp
 
     // Connect, for a Mac that's away: the box reaches it, and it's being connected to.
     click(cx, "computer-key_studio");
-    assert!(shown(cx, "notice-away-action") && !shown(cx, "action-remove") && !shown(cx, "action-rename"), "a Mac is neither renamed nor removed from here");
-    click(cx, "notice-away-action");
+    assert!(shown(cx, "computer-stale-retry") && !shown(cx, "action-remove") && !shown(cx, "action-rename"), "a Mac is neither renamed nor removed from here");
+    click(cx, "computer-stale-retry");
     assert_eq!(stand_in.seen_at("POST", "kuvo/computers/key_studio/connect").len(), 1);
     assert!(shown(cx, "notice-connecting") && !shown(cx, "action-reconnect"));
 

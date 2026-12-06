@@ -58,6 +58,7 @@ pub mod settings;
 pub mod shot_points;
 pub mod shown_files;
 pub mod sidebar;
+pub mod stale;
 #[cfg(feature = "stand-in")]
 pub mod stand_in;
 pub mod terminal;

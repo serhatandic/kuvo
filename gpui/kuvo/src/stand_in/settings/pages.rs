@@ -136,7 +136,7 @@ impl Settings {
                     return Some(refused(403, why));
                 }
                 if at["revision"] != json!(was) {
-                    return Some((409, json!({ "message": "It changed since you read it.", "page": page })));
+                    return Some((409, json!({ "message": changed_since(name, here), "page": page })));
                 }
                 if let Some(refusal) = self.change(section, &at, &body["value"]) {
                     return Some(refusal);
@@ -167,7 +167,7 @@ impl Settings {
                     return Some(refused(400, "Say the revision it was read at."));
                 }
                 if offered["form"].get("revision").unwrap_or(&at["revision"]) != &body["was"] {
-                    return Some((409, json!({ "message": "It changed since you read it.", "page": page })));
+                    return Some((409, json!({ "message": changed_since(name, here), "page": page })));
                 }
                 self.act(id, action);
                 (200, self.page(section, name, here)?)
@@ -539,4 +539,10 @@ fn stamped(mut page: Value) -> Value {
 /// A page's row by id, a list's items too.
 fn find(page: &Value, id: &str) -> Option<Value> {
     page["groups"].as_array()?.iter().flat_map(|group| group["rows"].as_array().into_iter().flatten()).flat_map(|row| std::iter::once(row).chain(row["items"].as_array().into_iter().flatten())).find(|row| row["id"] == json!(id)).cloned()
+}
+
+/// A change made on old data, as the box refuses it: from another computer's app, saying where
+/// the page was updated from (#994).
+fn changed_since(name: &str, here: bool) -> String {
+    if here { "It changed since you read it.".into() } else { format!("Updated from {name} — check and try again") }
 }

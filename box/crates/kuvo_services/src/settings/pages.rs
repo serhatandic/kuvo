@@ -240,14 +240,19 @@ pub async fn sections(ctx: &Context) -> Value {
     }).collect::<Vec<_>>()})
 }
 
-pub(super) async fn computer_title(ctx: &Context) -> String {
-    let here = matches!(
+/// Asked by this computer's own app.
+pub(super) fn from_here(ctx: &Context) -> bool {
+    matches!(
         &ctx.request.caller,
         kuvo_server::Caller::Local(kuvo_server::Transport::Http {
             origin: kuvo_server::LocalOrigin::App,
             ..
         })
-    );
+    )
+}
+
+pub(super) async fn computer_title(ctx: &Context) -> String {
+    let here = from_here(ctx);
     let info = ctx
         .ask(Method::GET, "kuvo/info", None)
         .await
