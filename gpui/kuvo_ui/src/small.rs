@@ -543,6 +543,22 @@ pub fn spinner(id: impl Into<ElementId>, size: IconSize, color: Hsla) -> impl In
         })
 }
 
+/// An icon turning in place while its work runs (a ↻ while it refreshes), as a spinner turns;
+/// still where the system asks for less motion. Tests find it by its id.
+pub fn turning(id: impl Into<ElementId>, icon: IconName, size: IconSize, color: Hsla) -> impl IntoElement {
+    let id: ElementId = id.into();
+    let selector = id.to_string();
+    svg()
+        .debug_selector(move || selector)
+        .path(icon.path_at(size))
+        .size(size.pixels())
+        .flex_none()
+        .text_color(color)
+        .with_animation(id, crate::motion::spin_animation(), |svg, delta| {
+            svg.with_transformation(Transformation::rotate(percentage(delta)))
+        })
+}
+
 fn loading_is_visible(elapsed: Duration) -> bool {
     elapsed >= Duration::from_millis(200)
 }

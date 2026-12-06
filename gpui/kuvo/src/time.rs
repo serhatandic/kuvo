@@ -261,6 +261,29 @@ pub fn span(ms: f64, now: f64) -> String {
     }
 }
 
+/// How long ago `ms` was, after "Updated ": "just now", "3m ago", "2h ago", "4d ago".
+pub fn ago_words(ms: f64, now: f64) -> String {
+    match ago(ms, now).as_str() {
+        "now" => "just now".into(),
+        ago => format!("{ago} ago"),
+    }
+}
+
+/// A day and its time, as a backup row says when it ran: "Today at 04:00", "Yesterday at 04:00",
+/// else its date ("Dec 3 at 04:00").
+pub fn day_at(ms: f64, now: f64) -> String {
+    let local = |ms: f64| {
+        let seconds = (ms / 1000.) as i64;
+        (seconds + crate::pasted::utc_offset(seconds)).div_euclid(86_400)
+    };
+    let day = match local(now) - local(ms) {
+        0 => "Today".to_owned(),
+        1 => "Yesterday".to_owned(),
+        _ => date(ms, now),
+    };
+    format!("{day} at {}", clock(ms))
+}
+
 /// A day on a usage card: "Nov 30", with its year in another year ("Jan 2, 2027").
 pub fn date(ms: f64, now: f64) -> String {
     let local = |ms: f64| {

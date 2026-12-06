@@ -42,10 +42,12 @@ test("two enrolled computers find each other through the relay", { timeout: 3000
     if (/^[A-Za-z0-9][A-Za-z0-9.-]{0,99}$/.test(name) && name !== "localhost" && !computers[0].wsl) {
       for (const row of computers) assert.ok(row.ssh?.includes(name), JSON.stringify(row));
     }
-    assert.deepEqual(computers.map(({ name, key, reach, via, address, working }) => ({ name, key, reach, via, address, working })), [
-      { name: own.name, key: own.key, reach: "connected", via: "here", address: own.address, working: 0 },
-      { name: peer.name, key: peer.key, reach: "connected", via: "relay", address: peer.address, working: 0 },
+    assert.deepEqual(computers.map(({ name, key, reach, address, working }) => ({ name, key, reach, address, working })), [
+      { name: own.name, key: own.key, reach: "connected", address: own.address, working: 0 },
+      { name: peer.name, key: peer.key, reach: "connected", address: peer.address, working: 0 },
     ]);
+    // (How each is reached isn't said: every app request goes through the relay, #5067.)
+    assert.ok(computers.every(row => !("via" in row)));
   }));
 });
 

@@ -18,6 +18,7 @@ pub mod attachments;
 pub mod asks;
 pub mod artifacts;
 pub mod background;
+pub mod backups;
 pub mod bots;
 pub mod browser_view;
 pub mod boxes;

@@ -221,6 +221,7 @@ fn a_full_blocking_pool_with_long_waits_never_deadlocks_and_a_send_is_taken_at_o
             None,
             None,
             None,
+            None,
         );
         let engine = Engine::new(home.clone(), Default::default())
             .unwrap()

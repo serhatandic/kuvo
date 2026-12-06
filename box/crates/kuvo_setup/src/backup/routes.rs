@@ -2,7 +2,10 @@
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use http::header::{CACHE_CONTROL, HeaderValue};
@@ -39,21 +42,110 @@ struct Config {
     last_daily: Option<RestorePoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    /// Why the last try failed, in kind (`error` keeps its words): what the row says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failure: Option<Failure>,
+    /// When backups were turned on (ms): days are counted from it until the first one is made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enabled_at: Option<i64>,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct HealthConfig {
     enabled: bool,
     dest: Destination,
     disk: Option<u64>,
     last: Option<VerifiedAt>,
+    last_daily: Option<VerifiedAt>,
     error: Option<String>,
+    #[serde(default)]
+    failure: Option<Failure>,
+    #[serde(default)]
+    enabled_at: Option<i64>,
+}
+
+impl HealthConfig {
+    fn failed(&self) -> bool {
+        self.error.as_ref().is_some_and(|error| !error.is_empty())
+    }
 }
 
 #[derive(Deserialize)]
 struct VerifiedAt {
     at: i64,
 }
+
+/// Why a backup failed, as a computer's backup row says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Failure {
+    DiskFull,
+    DiskAway,
+    ComputerAway,
+    NotMember,
+    NotJoined,
+    #[serde(other)]
+    Other,
+}
+
+impl Failure {
+    fn of(error: &Error) -> Self {
+        match error {
+            Error::Io(error)
+                if error.kind() == std::io::ErrorKind::StorageFull
+                    || error.raw_os_error() == Some(NO_SPACE) =>
+            {
+                Self::DiskFull
+            }
+            Error::Message(DISK_AWAY) => Self::DiskAway,
+            Error::Message(COMPUTER_AWAY) => Self::ComputerAway,
+            Error::Message(NOT_MEMBER) => Self::NotMember,
+            Error::Message(NOT_JOINED) => Self::NotJoined,
+            _ => Self::Other,
+        }
+    }
+
+    /// Its plain reason, after "Backup failed · ", naming where backups go (`to`).
+    fn reason(self, to: Option<&str>) -> String {
+        let to = to.unwrap_or("the backup computer");
+        match self {
+            Self::DiskFull => "disk full".into(),
+            Self::DiskAway => "backup disk not connected".into(),
+            Self::ComputerAway => format!("{to} couldn’t be reached"),
+            Self::NotMember => format!("{to} isn’t in your setup any more"),
+            Self::NotJoined => "this computer is still joining your setup".into(),
+            Self::Other => "it didn’t finish".into(),
+        }
+    }
+}
+
+/// ENOSPC, on the systems a box runs on (Windows says it as `StorageFull`).
+const NO_SPACE: i32 = 28;
+const DISK_AWAY: &str = "Reconnect the selected backup disk.";
+const COMPUTER_AWAY: &str = "Choose an enrolled computer that supports Relay backups.";
+const NOT_MEMBER: &str = "Choose a current member of this setup for backups.";
+const NOT_JOINED: &str = "Wait for accepted backup membership.";
+const DAY_MS: i64 = 86_400_000;
+/// Missed days before the bell says so: one night off doesn't count, a second missed day does.
+pub const MISSED_DAYS_TOLD: i64 = 2;
+
+/// Whole days with no backup between the last one (or turning backups on, `since`) and today, in
+/// the days the daily backup counts (UTC): today, still to come, isn't one.
+pub fn missed_days(since: i64, now: i64) -> i64 {
+    (now.div_euclid(DAY_MS) - since.div_euclid(DAY_MS) - 1).max(0)
+}
+
+/// What the bell says once backups have missed days in a row (`MISSED_DAYS_TOLD`), in the box's
+/// words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissedNotice {
+    pub title: String,
+    pub body: String,
+}
+
+/// Tells the bell (the box's notices) what backups missed.
+pub type Tell = Arc<dyn Fn(MissedNotice) + Send + Sync>;
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,9 +162,30 @@ struct Request {
     kind: Option<String>,
     operation: Option<String>,
     decision: Option<String>,
+    /// Back Up Now from a computer's row: started, and answered at once (`{started}`).
+    start: Option<bool>,
+}
+
+/// A backup under way, counted while it lasts.
+struct Running<'a>(&'a AtomicUsize);
+
+impl<'a> Running<'a> {
+    fn start(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count)
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 struct Service {
+    /// Backups under way now (a daily one, or Back Up Now).
+    running: AtomicUsize,
+    tell: Option<Tell>,
     backups: Backups,
     setup: SetupHandle,
     account: PathBuf,
@@ -136,8 +249,100 @@ impl Service {
             }),
             "destinationAvailable": available,
             "lastVerifiedAt": config.and_then(|config| config.last.as_ref().map(|point| point.at)),
-            "attention": config.is_some_and(|config| config.error.as_ref().is_some_and(|error| !error.is_empty())),
+            "attention": config.is_some_and(HealthConfig::failed),
+            "row": self.row(config, jiff::Timestamp::now().as_millisecond()),
         })
+    }
+
+    /// Where backups go, as people say it: the computer's name, or the disk folder's.
+    fn destination_name(&self, dest: &Destination) -> Option<String> {
+        match dest {
+            Destination::Computer { computer, .. } => {
+                let key = kuvo_wire::keys::decode_exact::<32>(computer)?;
+                let rosters = self.setup.rosters();
+                let roster = rosters.borrow();
+                let name = roster.as_ref()?.member(&key)?.name.clone();
+                (!name.trim().is_empty()).then_some(name)
+            }
+            Destination::Disk { path } => {
+                path.file_name().map(|name| name.to_string_lossy().into_owned())
+            }
+        }
+    }
+
+    /// The computer's one backup row (PROTOCOL.md, "Backups"): how it stands, in words, and Back
+    /// Up Now (Try Again after a failure) where one can start: on, none under way, and today's not
+    /// made yet or the last try failed. (One made today is kept: Back Up Now never replaces it.)
+    fn row(&self, config: Option<&HealthConfig>, now: i64) -> Value {
+        let word = |text: String| json!({ "text": text });
+        let Some(config) = config.filter(|config| config.enabled) else {
+            return json!({ "tone": "off", "words": [word("Backups are off.".into())] });
+        };
+        let to = self.destination_name(&config.dest);
+        if self.running.load(Ordering::SeqCst) > 0 {
+            return json!({ "tone": "calm", "running": true, "words": [word("Backing up now…".into())] });
+        }
+        let made_today = config
+            .last_daily
+            .as_ref()
+            .is_some_and(|point| point.at.div_euclid(DAY_MS) == now.div_euclid(DAY_MS));
+        let action = |label: &str| json!({ "id": "now", "label": label });
+        if config.failed() {
+            let reason = config.failure.unwrap_or(Failure::Other).reason(to.as_deref());
+            return json!({
+                "tone": "warning",
+                "words": [word(format!("Backup failed · {reason}"))],
+                "action": action("Try Again"),
+            });
+        }
+        let kept = match &to {
+            Some(to) => format!(" (encrypted, on {to})"),
+            None => " (encrypted)".into(),
+        };
+        let words = match &config.last {
+            Some(last) => vec![
+                word("Backup · ".into()),
+                json!({ "text": "", "at": last.at, "as": "day" }),
+                word(kept),
+            ],
+            None => vec![word(format!("Backup · the first runs soon{kept}"))],
+        };
+        let mut row = json!({ "tone": "calm", "words": words });
+        if !made_today {
+            row["action"] = action("Back Up Now");
+        }
+        row
+    }
+
+    /// Tells the bell, once, where backups have missed `MISSED_DAYS_TOLD` days or more in a row
+    /// (counted from the last one made, or from turning them on). A new backup starts it over.
+    fn tell_missed(&self, now: i64) -> Result<()> {
+        let Some(tell) = &self.tell else { return Ok(()) };
+        let Some(config) = self.read_config::<HealthConfig>()?.filter(|config| config.enabled) else {
+            return Ok(());
+        };
+        // (From the later of the last backup and turning them on, or onto somewhere new.)
+        let Some(since) = config.last.as_ref().map(|last| last.at).max(config.enabled_at) else {
+            return Ok(());
+        };
+        let missed = missed_days(since, now);
+        if missed < MISSED_DAYS_TOLD {
+            return Ok(());
+        }
+        let told = self.backups.root().join("backup/missed-told.json");
+        let said: Option<Value> = files::read(&told)?.and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        if said.as_ref().and_then(|said| said["since"].as_i64()) == Some(since) {
+            return Ok(());
+        }
+        files::write_secret(&told, &serde_json::to_vec(&json!({ "since": since }))?)?;
+        let body = if config.failed() {
+            let reason = config.failure.unwrap_or(Failure::Other).reason(self.destination_name(&config.dest).as_deref());
+            format!("The last try failed: {reason}.")
+        } else {
+            "No backup has run here since.".into()
+        };
+        tell(MissedNotice { title: format!("Backups missed {missed} days"), body });
+        Ok(())
     }
 
     fn status(&self, config: Option<&Config>) -> Result<Value> {
@@ -255,13 +460,11 @@ impl Service {
                     .relay
                     .as_ref()
                     .filter(|relay| relay.available(computer))
-                    .ok_or(Error::Message(
-                        "Choose an enrolled computer that supports Relay backups.",
-                    ))?;
+                    .ok_or(Error::Message(COMPUTER_AWAY))?;
                 let setup = self
                     .link()?
                     .and_then(|link| link.0.setup.map(|setup| setup.position.id))
-                    .ok_or(Error::Message("Wait for accepted backup membership."))?;
+                    .ok_or(Error::Message(NOT_JOINED))?;
                 Ok(Box::new(super::relay::Store::new(
                     computer.clone(),
                     setup,
@@ -272,6 +475,7 @@ impl Service {
         }
     }
 
+    /// Today's backup, made now where there's none yet (or the last try failed).
     fn before(&self, kept: &mut Config, scratch: &Path) -> Result<Option<RestorePoint>> {
         if !kept.enabled {
             return Ok(None);
@@ -289,7 +493,7 @@ impl Service {
             if let Destination::Disk { path } = &kept.dest
                 && files::file_stamp(path)?.map(|stamp| stamp.device) != kept.disk
             {
-                return Err(Error::Message("Reconnect the selected backup disk."));
+                return Err(Error::Message(DISK_AWAY));
             }
             if let Destination::Computer {
                 computer,
@@ -297,9 +501,7 @@ impl Service {
             } = &kept.dest
             {
                 if !self.member(computer) {
-                    return Err(Error::Message(
-                        "Choose a current member of this setup for backups.",
-                    ));
+                    return Err(Error::Message(NOT_MEMBER));
                 }
                 let store =
                     SshStore::new(self.backups.root(), &self.account, target, &kept.source)?;
@@ -326,6 +528,7 @@ impl Service {
             kept.last = Some(point.clone());
             kept.last_daily = Some(point.clone());
             kept.error = None;
+            kept.failure = None;
             self.save(kept)?;
             for expired in expired_points(&store.list()?, now)? {
                 store.erase(&expired)?;
@@ -334,6 +537,12 @@ impl Service {
         })();
         if let Err(error) = &work {
             kept.error = Some(error.to_string());
+            kept.failure = Some(Failure::of(error));
+            // (A configuration from before `enabledAt`, never backed up: missed days count from
+            // its first failed try. One backed up before counts from that backup.)
+            if kept.last.is_none() {
+                kept.enabled_at.get_or_insert(now);
+            }
             self.save(kept)?;
         }
         work
@@ -402,6 +611,12 @@ impl Service {
             store.verify(computer, &self.backups.root().join("backup"))?;
         }
         self.store(&dest, &source)?.list()?;
+        // (Turned on again, or onto somewhere new: missed days count from now.)
+        let enabled_at = kept
+            .as_ref()
+            .filter(|config| config.enabled && config.dest == dest)
+            .and_then(|config| config.enabled_at)
+            .unwrap_or_else(|| jiff::Timestamp::now().as_millisecond());
         let (last, last_daily) = kept
             .filter(|config| config.dest == dest)
             .map_or((None, None), |config| (config.last, config.last_daily));
@@ -416,6 +631,8 @@ impl Service {
             last,
             last_daily,
             error: None,
+            failure: None,
+            enabled_at: Some(enabled_at),
         };
         self.save(&config)?;
         let mut status = self.status(Some(&config))?;
@@ -477,6 +694,7 @@ impl Service {
                 if config.as_ref().is_none_or(|config| !config.enabled) {
                     return Ok((200, json!({ "point": null })));
                 }
+                let _running = Running::start(&self.running);
                 // Read and publish configuration under the same operation lock.
                 let (_guard, scratch) = self.backups.scratch()?;
                 config = self.config()?;
@@ -713,6 +931,11 @@ legacy!(Erase, "POST", "/erase", Some(&ANY));
 legacy!(VaultExport, "POST", "/vault", Some(&ANY));
 legacy!(VaultImport, "POST", "/vault/import", Some(&ANY));
 
+/// Whether a paired device may ask too: only what carries no paths or keys (Back Up Now).
+fn paired_may(action: Action) -> bool {
+    matches!(action, Action::Now)
+}
+
 fn register_local<R>(routes: &mut Registry, service: &Arc<Service>, action: Action)
 where
     R: RouteSpec<Body = Request>
@@ -732,10 +955,31 @@ where
         move |call| {
             let service = service.clone();
             async move {
-                if !local_app(&call.request.caller) {
+                let paired = paired_may(action) && call.request.caller.pairing().is_some();
+                if !local_app(&call.request.caller) && !paired {
                     return Ok(no_store(RouteReply::json::<403>(
                         json!({ "message": "Open backups on this computer." }),
                     )));
+                }
+                // Back Up Now from a computer's row: started, and answered at once; its row says
+                // it's under way until it ends.
+                if matches!(action, Action::Now) && call.body.start == Some(true) {
+                    let enabled = service
+                        .read_config::<HealthConfig>()
+                        .ok()
+                        .flatten()
+                        .is_some_and(|config| config.enabled);
+                    // (One at a time: two devices asking together start one.)
+                    if !enabled || service.running.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                        return Ok(no_store(RouteReply::json::<200>(json!({ "started": false }))));
+                    }
+                    tokio::spawn(async move {
+                        let work = service.clone();
+                        let _ = on_own_thread(move || work.handle(Action::Now, Request::default())).await;
+                        service.running.fetch_sub(1, Ordering::SeqCst);
+                        let _ = on_own_thread(move || service.tell_missed(jiff::Timestamp::now().as_millisecond())).await;
+                    });
+                    return Ok(no_store(RouteReply::json::<200>(json!({ "started": true }))));
                 }
                 let reply = on_own_thread(move || service.handle(action, call.body)).await;
                 Ok(no_store(match reply {
@@ -775,8 +1019,11 @@ pub fn register(
     relay: Option<super::relay::mail::PeerMail>,
     vault: Option<Arc<dyn super::vault::VaultBackend>>,
     queue_review: Option<Arc<dyn super::QueueReview>>,
+    tell: Option<Tell>,
 ) -> Resident {
     let service = Arc::new(Service {
+        running: AtomicUsize::new(0),
+        tell,
         backups: Backups::with_environment(home, &std::env::vars_os().collect()),
         setup,
         account,
@@ -858,6 +1105,10 @@ pub fn register(
             }
             let service = daily.clone();
             let _ = on_own_thread(move || service.handle(Action::Now, Request::default())).await;
+            // (After its own try, so a computer back from days off catches up before the bell
+            // hears of missed days.)
+            let told = daily.clone();
+            let _ = on_own_thread(move || told.tell_missed(jiff::Timestamp::now().as_millisecond())).await;
             // A failed scheduled export is real work; keep its retry, including
             // across the configuration's own newly written error field.
             retry = Some(Instant::now() + Duration::from_secs(15 * 60));
@@ -873,6 +1124,12 @@ pub struct Resident {
 }
 
 impl Resident {
+    /// Tells the bell where backups have missed days by `now` (ms), once a streak: what the
+    /// scheduler does each time it looks.
+    pub fn tell_missed(&self, now: i64) -> Result<()> {
+        self.service.tell_missed(now)
+    }
+
     /// Verify the current configured point before the removal owner commits its
     /// receipt. Call on a blocking worker, as readback may use SSH or Relay.
     pub fn verify_configured_wipe<T>(
@@ -908,5 +1165,22 @@ impl Resident {
 impl Drop for Resident {
     fn drop(&mut self) {
         self.task.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_is_said_by_its_kind() {
+        let full = Error::Io(std::io::Error::from_raw_os_error(NO_SPACE));
+        assert_eq!(Failure::of(&full), Failure::DiskFull);
+        assert_eq!(Failure::of(&Error::Io(std::io::ErrorKind::StorageFull.into())), Failure::DiskFull);
+        assert_eq!(Failure::of(&Error::Message(DISK_AWAY)), Failure::DiskAway);
+        assert_eq!(Failure::of(&Error::Message(COMPUTER_AWAY)), Failure::ComputerAway);
+        assert_eq!(Failure::of(&Error::Detail("ssh: connection refused".into())), Failure::Other);
+        assert_eq!(Failure::ComputerAway.reason(Some("studio-mini")), "studio-mini couldn’t be reached");
+        assert_eq!(Failure::DiskFull.reason(None), "disk full");
     }
 }
