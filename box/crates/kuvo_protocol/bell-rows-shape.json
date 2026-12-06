@@ -1,0 +1,31 @@
+{
+  "list": {
+    "object": {
+      "id": "string",
+      "at": "number",
+      "computer": "string",
+      "session?": "string",
+      "title": "string",
+      "detail": "string",
+      "seen": "bool",
+      "service?": "string",
+      "provider?": "string",
+      "computerName?": "string",
+      "action?": {
+        "object": {
+          "id": "string",
+          "title": "string",
+          "primary?": "bool",
+          "busy?": "string",
+          "again?": "string"
+        }
+      },
+      "progress?": {
+        "object": {
+          "state": "string",
+          "title": "string"
+        }
+      }
+    }
+  }
+}

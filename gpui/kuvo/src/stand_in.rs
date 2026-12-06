@@ -797,6 +797,12 @@ impl StandIn {
         self.state().queue.old_peer_untold = untold;
     }
 
+    /// Its Work Queue words its lists and keeps the rail's count (#5622): `empty`, what a list
+    /// says when it lists nothing; `badge`, the count until the Work Queue's opened.
+    pub fn queue_says(&self, empty: &str, badge: usize) {
+        self.state().queue.says = Some((empty.to_owned(), badge));
+    }
+
     /// What it says an item added with nothing said starts as.
     pub fn new_items_start(&self, status: &str, priority: &str) {
         self.state().queue.starts = Some((status.to_owned(), priority.to_owned()));
@@ -1802,6 +1808,12 @@ impl StandIn {
     pub fn keep_bell(&self, rows: Vec<Value>) {
         let mut state = self.state();
         state.bell.rows = Some(rows);
+    }
+
+    /// It lists the bell's own rows too (`bell`, #5619), newest first, each as the box words it:
+    /// its frames carry them, what's seen and dismissed marked so, and their counts.
+    pub fn list_bell(&self, rows: Vec<Value>) {
+        self.state().bell.said = Some(rows);
     }
 
     /// The bell as `kuvo/setup/notices/events` says it now.

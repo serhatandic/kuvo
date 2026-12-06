@@ -140,6 +140,10 @@ pub struct Counts {
     /// those out). None from an older box, which never narrows by status.
     #[serde(default)]
     pub selected_statuses: Option<HashMap<String, usize>>,
+    /// The rail's count: the Needs you items that changed since the Work Queue was last opened on
+    /// that computer, as the box keeps it (#5622). None from a box from before it.
+    #[serde(default)]
+    pub badge: Option<usize>,
 }
 
 /// Who did something (`created.by`, a note's `by`): you, a session by its name, or another shape
@@ -475,6 +479,33 @@ pub struct Whole {
     pub can_link_items: bool,
     /// Its notes may be edited and deleted now (`canEditNotes`: not deleted, not on its way).
     pub can_edit_notes: bool,
+    /// Its history in words with its comments, oldest first, as the box says it (#5622). None
+    /// from a box from before it.
+    pub activity: Option<Vec<Activity>>,
+    /// Its page's main button: the status it closes it in, and its words (`Mark Done`). None
+    /// where the box says no such button, or from a box from before it.
+    pub finish: Option<Finish>,
+}
+
+/// A line of an item's history, as the box says it: what happened (`words`), or a comment with its
+/// replies, by their ids among the item's notes.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Activity {
+    #[serde(default)]
+    pub at: f64,
+    #[serde(default)]
+    pub words: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub replies: Vec<String>,
+}
+
+/// An item page's main button: the status it closes it in, and its words.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Finish {
+    pub status: String,
+    pub title: String,
 }
 
 /// An owner in a view: what it is, and its title.
@@ -533,6 +564,9 @@ pub struct QueueSaid {
     /// How many more each status (by its id; `removed` for Deleted) has than it lists: asked for
     /// as the list is scrolled to them.
     pub more: HashMap<String, usize>,
+    /// What the list says when it lists nothing, for what narrowed it (#5622). None from a box
+    /// from before it.
+    pub empty: Option<String>,
 }
 
 /// What a view is narrowed by, all of it the box's to apply: words to search for (`q`), and its
@@ -727,6 +761,12 @@ impl BoxClient {
         Ok(said)
     }
 
+    /// The Work Queue opened on this computer: its rail's count starts again from now
+    /// (`work-queue.badge`).
+    pub fn work_queue_seen(&self) -> Result<()> {
+        self.done(&Request::post("kuvo/work-queue/seen", json!({})))
+    }
+
     /// A conversation's queue and the items linked to it, for resolving chat references.
     pub fn work_queue_for_owner(&self, owner: &str) -> Result<QueueSaid> {
         self.queue_view(&format!("kuvo/work-queue?owner={}&glance=1", paths::segment(owner)))
@@ -759,6 +799,7 @@ impl BoxClient {
             counts: answer.get("counts").cloned().and_then(|counts| serde_json::from_value(counts).ok()).unwrap_or_default(),
             q: answer.get("q").and_then(Value::as_str).map(str::to_owned),
             more: answer.get("more").cloned().and_then(|more| serde_json::from_value(more).ok()).unwrap_or_default(),
+            empty: answer.get("empty").and_then(Value::as_str).map(str::to_owned),
         })
     }
 
@@ -780,6 +821,8 @@ impl BoxClient {
             relations: read_all(said.get("itemRelations")),
             can_link_items: said.get("canLinkItems").and_then(Value::as_bool).unwrap_or(false),
             can_edit_notes: said.get("canEditNotes").and_then(Value::as_bool).unwrap_or(false),
+            activity: said.get("activity").filter(|activity| activity.is_array()).map(|activity| read_all(Some(activity))),
+            finish: said.get("finish").cloned().and_then(|finish| serde_json::from_value(finish).ok()),
         })
     }
 

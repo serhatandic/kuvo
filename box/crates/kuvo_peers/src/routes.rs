@@ -130,10 +130,16 @@ pub fn register(
             _ => merged.waiting_counts(view, now),
         }
     });
-    follow::<get_kuvo_setup_notices_events::Spec>(
+    // (The bell as the device hides it, by its Notifications settings: `hide`, #5619.)
+    follow_asked::<get_kuvo_setup_notices_events::Spec, _>(
         registry,
         &peers,
-        |view, now| Some(view.merged_notices(now)),
+        |path| {
+            let hidden = crate::notices::Hidden::of(query(path, "hide").as_deref());
+            move |view: &View, now| Some(view.merged_notices_hiding(now, &hidden))
+        },
+        None,
+        None,
         None,
     );
     follow::<get_kuvo_notices_events::Spec>(
@@ -416,8 +422,25 @@ fn follow_with_changes<R>(
     R: JsonStatus<200> + kuvo_protocol::RouteSpec<Body = ()> + 'static,
     <R as JsonStatus<200>>::Body: Clone + PartialEq + Send + 'static,
 {
+    follow_asked::<R, _>(registry, peers, move |_| snapshot.clone(), refuse_initial, changes, poll);
+}
+
+/// The same, each follower's snapshot made for what it asked (its request's path and query).
+fn follow_asked<R, S>(
+    registry: &mut Registry,
+    peers: &Reader,
+    asked: impl Fn(&str) -> S + Send + Sync + 'static,
+    refuse_initial: Option<&'static str>,
+    changes: Option<tokio::sync::watch::Receiver<u64>>,
+    poll: Option<std::time::Duration>,
+) where
+    R: JsonStatus<200> + kuvo_protocol::RouteSpec<Body = ()> + 'static,
+    <R as JsonStatus<200>>::Body: Clone + PartialEq + Send + 'static,
+    S: Fn(&View, Millis) -> Option<<R as JsonStatus<200>>::Body> + Clone + Send + Sync + 'static,
+{
     let peers = peers.clone();
-    registry.register::<R, _, _>(Access::Any, move |_| {
+    registry.register::<R, _, _>(Access::Any, move |call| {
+        let snapshot = asked(&call.request.path);
         let initial = snapshot(&peers.view(), peers.now());
         let answer = if let (None, Some(message)) = (&initial, refuse_initial) {
             Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, message))

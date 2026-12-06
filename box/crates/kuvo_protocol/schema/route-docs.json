@@ -460,7 +460,7 @@
     },
     "GET kuvo/setup/notices/events": {
       "area": "box",
-      "description": "Recent notices for the whole setup. Owners and their original notice IDs stay stable."
+      "description": "Recent notices for the whole setup. Owners and their original notice IDs stay stable. `bell` is the bell's own rows, newest first, worded; `hide=needsYou,finished,bots` leaves out what this device hides."
     },
     "GET kuvo/notices": {
       "area": "box",
@@ -1737,7 +1737,11 @@
     },
     "GET kuvo/work-queue": {
       "area": "work-queue",
-      "description": "An owner's view (`owner=ses_…|grp_…|usr_you|all`), across your computers; `q`, filters and `counts=1`."
+      "description": "An owner's view (`owner=ses_…|grp_…|usr_you|all`), across your computers; `q`, filters and `counts=1`. `empty`: what it says when it lists nothing; `counts.badge`: the rail's count."
+    },
+    "POST kuvo/work-queue/seen": {
+      "area": "work-queue",
+      "description": "The Work Queue opened on this computer: its rail's count (`counts.badge`) starts again from now."
     },
     "GET kuvo/work-queue/events": {
       "area": "work-queue"
@@ -1796,7 +1800,7 @@
     },
     "GET kuvo/work-queue/items/:item": {
       "area": "work-queue",
-      "description": "One item whole, by id or number; one on another computer is read from there (`told: false`) when it can be."
+      "description": "One item whole, by id or number; one on another computer is read from there (`told: false`) when it can be. `activity`: its history in words with its comments, oldest first; `finish`: its page's main button."
     },
     "GET kuvo/work-queue/items/:item/files/:name": {
       "area": "work-queue",

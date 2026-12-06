@@ -185,7 +185,10 @@ impl QueueView {
                 let through = (1..depth).filter(|level| goes_on(*level)).collect();
                 self.item_row(*item, Tree { depth, first, more, through, subs }, deleted, busy, cx)
             }
-            Row::Empty(words) => div().debug_selector(|| "queue-empty".into()).h(px(160.)).flex().items_center().justify_center().text_center().text_ui(TypeSize::Body).text_color(c.text_muted).child(div().max_w(px(420.)).child(words)).into_any_element(),
+            Row::Empty(words) => {
+                let said = format!("queue-empty-{words}");
+                div().debug_selector(|| "queue-empty".into()).h(px(160.)).flex().items_center().justify_center().text_center().text_ui(TypeSize::Body).text_color(c.text_muted).child(div().debug_selector(move || said).max_w(px(420.)).child(words)).into_any_element()
+            }
             Row::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(SharedString::from(key), words).into_any_element(),
             Row::Note { key, words, busy: false } => div()
                 .debug_selector(move || key)

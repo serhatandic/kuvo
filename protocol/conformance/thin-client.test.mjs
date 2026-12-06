@@ -54,6 +54,8 @@ describe("a client with no rules of its own", () => {
     waiting: "kuvo/setup/waiting/counts/events",
     runsOn: "kuvo/setup/runs-on/events",
     bell: "kuvo/setup/notices/events",
+    // (The bell as a device that shows what needs you nowhere follows it, by its own setting.)
+    bellNoAsks: "kuvo/setup/notices/events?hide=needsYou",
     agents: "kuvo/agents/api/event",
   };
   const seen = name => line.state[name];
@@ -201,8 +203,13 @@ describe("a client with no rules of its own", () => {
     const shown = draw.ask(card);
     assert.equal(shown.kind, "permission");
     assert.ok(shown.title.length > 0 && shown.choices.every(choice => choice.title.length > 0), JSON.stringify(card));
-    // While it asks, the sidebar's counts say a session waits on you.
+    // While it asks, the sidebar's counts say a session waits on you; the bell lists the ask, but
+    // not for a device that hides what needs you.
     await until(() => seen("waiting")?.sessions === 1, () => `The waiting count never said 1: ${JSON.stringify(seen("waiting"))}`);
+    const asking = rows => rows?.some(row => row.session === session);
+    await until(() => asking(seen("bell")?.bell) && seen("bellNoAsks")?.bell && !asking(seen("bellNoAsks").bell)
+      && seen("bellNoAsks").bellCount === seen("bell").bellCount - 1,
+      () => `The bells never differed by the ask: ${JSON.stringify([seen("bell")?.bell, seen("bellNoAsks")?.bell])}`);
     // The user picks Allow Once (the choice whose answer is `once`); the client sends it as the card has it.
     const once = card.choices.find(choice => choice.answer === "once");
     const answered = await client.answer(session, card.id, draw.answerOf(once));
@@ -299,6 +306,31 @@ describe("a client with no rules of its own", () => {
     assert.equal(listed.status, "in-progress");
   });
 
+  test("shows a Work Queue item's history, its empty lists and the rail's count from the box", { timeout: 60000 }, async () => {
+    const added = await client.addItem("thin-client-history", { title: "Look at the build", status: "needs-you" });
+    assert.equal(added.status, 200, added.text);
+    const { id } = added.json.item;
+    // The rail's count, as the box keeps it: this Needs you item is new until the Work Queue's opened.
+    const counted = async () => draw.workQueue((await client.workQueue("owner=all&counts=1")).json).badge;
+    assert.ok(await counted() >= 1);
+    const opened = await client.seenWorkQueue();
+    assert.equal(opened.status, 200, opened.text);
+    assert.equal(await counted(), 0);
+    // A change, and a comment: its history says both in the box's words, in order.
+    assert.equal((await client.updateItem("thin-client-history-move", id, { status: "in-progress" })).status, 200);
+    assert.equal((await client.updateItem("thin-client-history-note", id, { comment: { text: "On it." } })).status, 200);
+    const item = (await client.item(id)).json.item;
+    const history = draw.history(item);
+    assert.equal(history[0].words, "You created it", JSON.stringify(history));
+    assert.ok(history.some(entry => entry.words === "You moved it from Needs you to In progress"), JSON.stringify(history));
+    assert.ok(history.some(entry => entry.comment === "On it."), JSON.stringify(history));
+    assert.equal(draw.finish(item), "Mark Done");
+    // A list narrowed to nothing says so in the box's words.
+    const none = (await client.workQueue("owner=all&counts=1&q=zzzz-nothing")).json;
+    assert.equal(none.items.length, 0);
+    assert.equal(draw.workQueue(none).empty, "Nothing matches “zzzz-nothing”.");
+  });
+
   test("lists the bots, opens one and sends it a message", { timeout: 120000 }, async () => {
     const offered = await until(async () => (await client.offeredModels()).json?.models?.find(each => each.providerID === "codex-cli"),
       "Codex's models were never offered.", 45000, 250);
@@ -317,7 +349,22 @@ describe("a client with no rules of its own", () => {
   test("reads the bell's number and its dot as the box counts them", { timeout: 60000 }, async () => {
     // (Codex's update is bell news; each turn's news is for system notifications alone.)
     const bell = await until(() => seen("bell")?.notices && seen("bell"), "The bell never came.");
-    assert.deepEqual(draw.bell(bell), { count: 1, unseen: 1 });
+    const { count, unseen } = draw.bell(bell);
+    assert.deepEqual({ count, unseen }, { count: 1, unseen: 1 });
+  });
+
+  test("lists the bell's rows as the box lists them, each worded, without filtering the feed", { timeout: 60000 }, async () => {
+    const bell = await until(() => seen("bell")?.bell && seen("bell"), "The bell never listed its rows.");
+    const drawn = draw.bell(bell);
+    // As many rows as the box counts, none of them a turn's news (those are in its notices alone).
+    assert.equal(drawn.rows.length, drawn.count);
+    assert.ok(bell.notices.length > drawn.rows.length, JSON.stringify(bell.notices.map(row => row.id)));
+    const [update] = drawn.rows;
+    assert.ok(update.title.length > 0 && update.detail.length > 0, JSON.stringify(update));
+    assert.equal(update.seen, false);
+    assert.equal(update.opens.computer, bell.origins[0].computer.id);
+    // (The same notice the feed carries for system notifications: one list for each.)
+    assert.ok(bell.notices.some(row => row.id === update.id), JSON.stringify(update));
   });
 
   test("sends once under its own id with no retries of its own: the box takes it once, and nothing waits in its outbox (#5196)", { timeout: 90000 }, async () => {
@@ -409,10 +456,8 @@ describe("a client with no rules of its own", () => {
     ["offers Steer, Send Now or Send on each waiting message as the box says, and its refusals in the box's words", "#5616"],
     ["answers a permission card with Return and Escape as the box marks them", "#5617"],
     ["names an untitled conversation and a project, and draws Chats and Pinned as the box cuts them", "#5618"],
-    ["lists the bell's rows without filtering the feed", "#5619"],
     ["draws Settings › Accounts, Models and Usage from kuvo/settings, every word the box's", "#5620"],
     ["says where the setup's update stands, each computer's status and who can become main, in the box's words", "#5621"],
-    ["shows a Work Queue item's history, its empty lists and the rail's count from the box", "#5622"],
     ["says what a bot is doing, and its sidebar mark, from the box", "#5623"],
     ["shows a usage card's reset times in the box's words", "#5624"],
     ["words Activity's sections (\"3 working\", \"2 done\") from the box", "#5293"],
