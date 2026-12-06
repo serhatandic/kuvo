@@ -34,17 +34,33 @@ async function available(): Promise<Record<string, boolean>> {
 const UNITS: Record<string, number> = { starter: 1, pro: 2, max: 4 };
 
 describe("capacity holds", () => {
-  it("availability lists the plans with their prices, each marked as a launch price", async () => {
+  it("availability lists the plans with their prices, each marked as a launch price, with their words", async () => {
     await setCapacity(4);
     const answer = await call("GET", "/v1/availability");
     assert.deepEqual(answer.json, {
       sales: "open",
       plans: [
-        { id: "starter", name: "Starter", units: 1, currency: "USD", monthlyCents: 1900, yearlyCents: 19000, available: true, includesLicence: false, launchPrice: true },
-        { id: "pro", name: "Pro", units: 2, currency: "USD", monthlyCents: 4900, yearlyCents: 49000, available: true, includesLicence: true, launchPrice: true },
-        { id: "max", name: "Max", units: 4, currency: "USD", monthlyCents: 9900, yearlyCents: 99000, available: true, includesLicence: true, launchPrice: true },
+        {
+          id: "starter", name: "Starter", units: 1, currency: "USD", monthlyCents: 1900, yearlyCents: 19000, available: true, includesLicence: false, launchPrice: true,
+          pitch: "One always-on sandbox for overnight jobs and personal builds.",
+          points: ["Works while your laptop sleeps", "Joins your Computers list"],
+          note: "Personal projects only",
+          recommended: false,
+        },
+        {
+          id: "pro", name: "Pro", units: 2, currency: "USD", monthlyCents: 4900, yearlyCents: 49000, available: true, includesLicence: true, launchPrice: true,
+          pitch: "A faster sandbox and the work licence, for commercial work and parallel agents.",
+          points: ["Everything in Starter", "Twice the CPUs and memory", "Work licence included"],
+          recommended: true,
+        },
+        {
+          id: "max", name: "Max", units: 4, currency: "USD", monthlyCents: 9900, yearlyCents: 99000, available: true, includesLicence: true, launchPrice: true,
+          pitch: "A heavy sandbox for big repos, long builds and full bot teams.",
+          points: ["Everything in Pro", "Twice Pro's CPUs and memory", "Room for big repos and builds"],
+          recommended: false,
+        },
       ],
-      licence: { name: "Work licence", currency: "USD", monthlyCents: 1200, yearlyCents: 12000, launchPrice: true },
+      licence: { name: "Work licence", currency: "USD", monthlyCents: 1200, yearlyCents: 12000, launchPrice: true, available: true },
     });
   });
 

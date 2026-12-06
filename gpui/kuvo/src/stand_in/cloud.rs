@@ -64,6 +64,10 @@ pub struct Cloud {
     pub paused: bool,
     /// No price marked as a launch price (`launchPrice: false`).
     pub no_launch_prices: bool,
+    /// Joining a waitlist is refused (the service unreachable).
+    pub refuse_waitlist: bool,
+    /// Plans as a box before #5586 says them: no words, none raised.
+    pub no_words: bool,
     /// A plan sold out (`available: false`).
     pub sold_out: Option<&'static str>,
     /// How every checkout stands when it's read (`pending` until a test moves it on).
@@ -88,6 +92,15 @@ fn size(plan: &str) -> (u32, u32, u32) {
     }
 }
 
+/// Each plan's words, as the account service says them (`account/src/plans.ts`).
+fn words(plan: &str) -> (&'static str, &'static [&'static str]) {
+    match plan {
+        "starter" => ("One always-on sandbox for overnight jobs and personal builds.", &["Works while your laptop sleeps", "Joins your Computers list"]),
+        "pro" => ("A faster sandbox and the work licence, for commercial work and parallel agents.", &["Everything in Starter", "Twice the CPUs and memory", "Work licence included"]),
+        _ => ("A heavy sandbox for big repos, long builds and full bot teams.", &["Everything in Pro", "Twice Pro's CPUs and memory", "Room for big repos and builds"]),
+    }
+}
+
 impl Cloud {
     /// Signed in, with `sandboxes` and the licence held as `licence`.
     pub fn signed_in(sandboxes: Vec<Sandbox>, licence: Licence) -> Cloud {
@@ -101,11 +114,25 @@ impl Cloud {
     fn availability(&self) -> Value {
         let plan = |id: &str, name: &str, monthly: u64, licence: bool| {
             let (cpus, memory, disk) = size(id);
-            json!({ "id": id, "name": name, "units": 1, "currency": "USD", "monthlyCents": monthly, "yearlyCents": monthly * 10, "available": !self.paused && self.sold_out != Some(id), "includesLicence": licence, "launchPrice": !self.no_launch_prices, "cpus": cpus, "memoryGb": memory, "diskGb": disk })
+            let mut plan = json!({ "id": id, "name": name, "units": cpus / 2, "currency": "USD", "monthlyCents": monthly, "yearlyCents": monthly * 10, "available": !self.paused && self.sold_out != Some(id), "includesLicence": licence, "launchPrice": !self.no_launch_prices, "cpus": cpus, "memoryGb": memory, "diskGb": disk });
+            if !self.no_words {
+                let (pitch, points) = words(id);
+                plan["pitch"] = json!(pitch);
+                plan["points"] = json!(points);
+                if id == "starter" {
+                    plan["note"] = json!("Personal projects only");
+                }
+                plan["recommended"] = json!(id == "pro");
+            }
+            plan
         };
+        let mut licence = json!({ "name": "Work Licence", "currency": "USD", "monthlyCents": 1200, "yearlyCents": 12000, "launchPrice": !self.no_launch_prices });
+        if !self.no_words {
+            licence["available"] = json!(!self.paused);
+        }
         json!({ "sales": if self.paused { "paused" } else { "open" }, "sandboxLimit": 5,
             "plans": [plan("starter", "Starter", 1900, false), plan("pro", "Pro", 4900, true), plan("max", "Max", 9900, true)],
-            "licence": { "name": "Work Licence", "currency": "USD", "monthlyCents": 1200, "yearlyCents": 12000, "launchPrice": !self.no_launch_prices } })
+            "licence": licence })
     }
 
     fn subscriptions(&self) -> Vec<Value> {
@@ -196,6 +223,7 @@ impl Cloud {
             ("GET", "subscriptions") => ((200, json!({ "subscriptions": self.subscriptions() })), false),
             ("GET", "licence") => ((200, self.licence()), false),
             ("POST", "billing/portal") => ((200, json!({ "url": "https://billing.example/portal" })), false),
+            ("POST", "waitlist") if self.refuse_waitlist => ((503, json!({ "reason": "account_unavailable", "message": "Kuvo Account couldn’t be reached. Try again." })), false),
             ("POST", "waitlist") => {
                 self.waitlisted.push(body["plan"].as_str().unwrap_or_default().to_owned());
                 ((202, json!({ "joined": true })), false)
