@@ -376,7 +376,9 @@ async function macHelperRelease(t, swift, renew = false) {
     await until(() => !fs.existsSync(path.join(run, "previous")), () => "the separate shell guard must confirm\n" + diagnostics(), keeperTrialMs);
     assert.equal(readJSON(serve).pid, before.pid);
     const state = path.join(run, "update.json");
-    await until(() => checks > 0 && fs.existsSync(state) && readJSON(state).round,
+    // (The updater still says it's checking for a moment after it saves the outcome.)
+    await until(async () => checks > 0 && fs.existsSync(state) && readJSON(state).round &&
+      (await request(before, "GET", "kuvo/update")).json.updating === null,
       "the first automatic 404 check should finish after trial confirmation");
     offered = true;
     const manual = await request(before, "POST", "kuvo/update", { now: true });
@@ -568,7 +570,8 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false) {
       assert.ok(bot, made.text);
       await until(() => pending.length, "the released resident checks for updates without being asked");
     } else {
-      await until(() => checks > 0 && fs.existsSync(state) && readJSON(state).round, "its first automatic check should finish");
+      await until(async () => checks > 0 && fs.existsSync(state) && readJSON(state).round &&
+        (await request(first, "GET", "kuvo/update")).json.updating === null, "its first automatic check should finish");
     }
     const began = performance.now();
     offered = true;
