@@ -11,6 +11,7 @@ import { test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { boxBinary, isolatedEnv, launch, localRelay, privateHome, request, until, readJSON, scratch, startBox, typescriptRuntime, windowsRuntimeFiles, write } from "./adapter.mjs";
 
+import { releaseProgram } from "./install-media.mjs";
 import { withTag, tags } from "./compat/tagged.mjs";
 import { onWsl, windowsSide } from "./wsl-side.mjs";
 
@@ -30,7 +31,7 @@ function fixture(t, { feed = "http://127.0.0.1:1", live = false, wsl = false, wi
     "bin/kuvo-launch": "#!/bin/sh\n# the release launcher\n", "bin/kuvo-browser.js": "// the release browser\n",
     ["bin/" + program]: "the release program\n", ...(withoutRuntime ? {} : windowsRuntimeFiles(binary)) };
   if (live) {
-    data["bin/" + program] = fs.readFileSync(binary.file);
+    data["bin/" + program] = fs.readFileSync(releaseProgram(binary));
     data["bin/kuvo-start"] = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", engine);
     data["bin/.kuvo-start-keeper"] = data["bin/kuvo-start"];
     data["bin/kuvo-setsid"] = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-setsid", import.meta.url));

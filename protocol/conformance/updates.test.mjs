@@ -22,7 +22,7 @@ import { seedCodexSession, standInCodex } from "./codex.mjs";
 import { seedLongOutputHistory } from "./output-history.mjs";
 import { sessionOf } from "./engine.mjs";
 import "./update-helper.mjs";
-import { digest, encode, engineFeed, envelope as signEnvelope, keypair, linuxInstallMedia, target, targets } from "./install-media.mjs";
+import { digest, encode, engineFeed, envelope as signEnvelope, keypair, linuxInstallMedia, releaseProgram, target, targets } from "./install-media.mjs";
 import { onWsl, windowsSide, wslSession } from "./wsl-side.mjs";
 
 const envelope = (body, key, claimed) => signEnvelope(
@@ -252,7 +252,7 @@ async function macHelperRelease(t, swift, renew = false) {
     return Object.fromEntries([executable, "Contents/Info.plist", "Contents/_CodeSignature/CodeResources"].map(name => [name, digest(fs.readFileSync(path.join(helperBundle, name)))]));
   };
   let bundleFiles = swift && signHelper(1);
-  const native = fs.readFileSync(binary.file);
+  const native = fs.readFileSync(releaseProgram(binary));
   const keeperSource = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", engineVersion);
   const starter = swift ? helperFixtureKeeper(keeperSource) : keeperSource;
   const setsid = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-setsid", import.meta.url));
@@ -455,7 +455,7 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false) {
   if (keeper === "helper") write(path.join(home, "box/kind"), "mac\n");
   const current = predecessor ? "0.8.0-beta.57" : "0.8.0", next = "0.8.1", engineVersion = "2.2.6";
   const selected = `versions/${current}-222222222222/bin`;
-  const native = fs.readFileSync(binary.file);
+  const native = fs.readFileSync(releaseProgram(binary));
   const starter = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", engineVersion);
   const setsid = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-setsid", import.meta.url));
   const writeTree = (folder, version, program = native) => {
@@ -528,7 +528,10 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false) {
     child.child.stdin.write(JSON.stringify({ password: "fixture-helper", renews: true }) + "\n");
     return child;
   };
-  const log = () => [started?.log(), judge?.log(), fs.existsSync(path.join(run, "serve.log")) ? fs.readFileSync(path.join(run, "serve.log"), "utf8").slice(-3000) : ""].join("\n");
+  const log = () => [started?.log(), judge?.log(), ...["update.json", "keeper-updates.log", "serve.log"].map(name => {
+    const file = path.join(run, name);
+    return fs.existsSync(file) ? `${name}: ${fs.readFileSync(file, "utf8").slice(-3000)}` : `${name}: none`;
+  })].join("\n");
   const ready = earlier => until(async () => {
     try {
       const record = readJSON(serve);
@@ -992,7 +995,7 @@ test("released beta.1 refuses a direct Rust pack without replacing its data", { 
   const predecessor = "0.8.0-beta.1";
   const source = path.join(release, "rust-target");
   const files = {
-    "bin/kuvo-box": fs.readFileSync(binary.file),
+    "bin/kuvo-box": fs.readFileSync(releaseProgram(binary)),
     "bin/kuvo-link.js": fs.readFileSync(new URL("../../box/resources/keeper/legacy-link.js", import.meta.url)),
     "bin/kuvo-start": fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", body.engine),
     "bin/box-version": "0.8.0\n",
@@ -1633,7 +1636,7 @@ test("Rust prepares an otherwise valid signed release even when its legacy engin
   const version = "0.8.0";
   const executable = process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box";
   const files = {
-    [`bin/${executable}`]: fs.readFileSync(binary.file),
+    [`bin/${executable}`]: fs.readFileSync(releaseProgram(binary)),
     "bin/box-version": Buffer.from(version + "\n"),
     ...windowsRuntimeFiles(binary),
   };
@@ -1675,7 +1678,7 @@ test("Rust prepares its target without changing the selected release and its kee
   const packRoot = path.join(release, "source");
   const version = "0.8.0";
   const runtime = windowsRuntimeFiles(binary);
-  const members = { [executable]: fs.readFileSync(binary.file), "bin/box-version": Buffer.from(version + "\n"), ...runtime };
+  const members = { [executable]: fs.readFileSync(releaseProgram(binary)), "bin/box-version": Buffer.from(version + "\n"), ...runtime };
   const writeRuntime = folder => {
     for (const [name, bytes] of Object.entries(runtime)) write(path.join(folder, name), bytes, { mode: 0o700 });
   };
@@ -1882,7 +1885,7 @@ test("the independent keeper follows the signed switch time despite a silent res
   control("select", initial);
   let version = "0.8.0";
   const source = path.join(release, "silent-resident-pack");
-  const program = fs.readFileSync(binary.file);
+  const program = fs.readFileSync(releaseProgram(binary));
   write(path.join(source, "bin/kuvo-box"), program, { mode: 0o700 });
   const packFor = version => {
     write(path.join(source, "bin/box-version"), version + "\n");
@@ -1990,7 +1993,7 @@ test("rescue takes over an expired live keeper lease and switches without its he
   const initial = "versions/0.8.0-beta.57-111111111111/bin";
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, initial, "../box.json"), encode({ kuvo: "box/1", version: "0.8.0-beta.57", launch: "rust", engine: body.engine }));
-  const native = fs.readFileSync(binary.file);
+  const native = fs.readFileSync(releaseProgram(binary));
   write(path.join(home, initial, "kuvo-box"), native, { mode: 0o700 });
   write(path.join(home, initial, "box-version"), "0.8.0-beta.57\n");
   write(path.join(home, "active-release"), initial);
@@ -2054,7 +2057,7 @@ test("a scheduled release that never answers rolls back and its repeated offer s
   const initial = "versions/0.8.0-beta.57-111111111111/bin";
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, initial, "../box.json"), encode({ kuvo: "box/1", version: "0.8.0-beta.57", launch: "rust", engine: body.engine }));
-  write(path.join(home, initial, "kuvo-box"), fs.readFileSync(binary.file), { mode: 0o700 });
+  write(path.join(home, initial, "kuvo-box"), fs.readFileSync(releaseProgram(binary)), { mode: 0o700 });
   write(path.join(home, initial, "box-version"), "0.8.0-beta.57\n");
   write(path.join(home, "active-release"), initial);
   const work = path.join(home, "workspace/notes.txt");
@@ -2132,7 +2135,7 @@ test("scheduled keepers switch independently with a mixed earlier released resid
   const version = "0.8.0", previous = "0.8.0-beta.57", engine = "2.2.6";
   const initial = `versions/${previous}-000000000000/bin`;
   const source = path.join(main.env.HOME, "scheduled-pack");
-  const native = fs.readFileSync(binary.file);
+  const native = fs.readFileSync(releaseProgram(binary));
   const contents = { "bin/kuvo-box": native, "bin/box-version": Buffer.from(version + "\n") };
   for (const [file, bytes] of Object.entries(contents)) write(path.join(source, file), bytes, { mode: 0o700 });
   write(path.join(source, "box.json"), encode({ kuvo: "box/1", version, launch: "rust", engine,
@@ -2922,7 +2925,7 @@ test("signed Windows installer makes a fresh computer that starts at sign-in", {
   const payload = {
     "bin/box-version": Buffer.from(version + "\n"),
     "bin/kuvo-start": Buffer.from(starter),
-    "bin/kuvo-box.exe": fs.readFileSync(binary.file),
+    "bin/kuvo-box.exe": fs.readFileSync(releaseProgram(binary)),
     ...windowsRuntimeFiles(binary),
   };
   for (const [file, bytes] of Object.entries(payload)) write(path.join(tree, file), bytes, { mode: 0o700 });
@@ -4360,7 +4363,7 @@ for (const tag of ["v0.7.2", "v0.8.0-beta.1"]) {
     const key = keypair(), runtime = typescriptRuntime(), pin = bridge.manifest.engine;
     const candidateTree = path.join(root, "native-pack"), version = "0.8.0";
     const built = spawnSync(process.execPath, [fileURLToPath(new URL("../../scripts/rust-box-files.mjs", import.meta.url)),
-      fileURLToPath(new URL("../../", import.meta.url)), version, candidateTree, "unix", binary.file],
+      fileURLToPath(new URL("../../", import.meta.url)), version, candidateTree, "unix", releaseProgram(binary)],
       { encoding: "utf8", timeout: 30000 });
     assert.equal(built.status, 0, built.stderr);
     const archive = path.join(root, "native.tar");
@@ -4561,7 +4564,7 @@ test("kuvo-install creates a new Mac home and moves the released homes", { timeo
     const setsid = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-setsid", import.meta.url));
     write(path.join(tree, "bin/kuvo-start"), starter, { mode: 0o700 });
     write(path.join(tree, "bin/kuvo-setsid"), setsid, { mode: 0o700 });
-    write(path.join(tree, "bin/kuvo-box"), fs.readFileSync(binary.file), { mode: 0o700 });
+    write(path.join(tree, "bin/kuvo-box"), fs.readFileSync(releaseProgram(binary)), { mode: 0o700 });
     write(path.join(tree, "bin/box-version"), version + "\n");
     manifest.files["bin/kuvo-start"] = digest(starter);
     manifest.files["bin/kuvo-setsid"] = digest(setsid);
