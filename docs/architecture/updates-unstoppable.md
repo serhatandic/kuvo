@@ -167,7 +167,7 @@ the release installer, feed check, pack verification, or selection/trial.
 | --- | --- |
 | 0.7.2 → beta.49 → candidate | Restore the tagged release's home and executable. The initial app repair installs the stored signed bridge; measure repair separately. Start the installed bridge under the launcher fixture, create saved work and a held turn, then publish the test feed. No check-now, select, repair, or stop request between publication and confirmation. Compare setup identity, Work Queue, bot/session records, original conversation files, held-turn transcript, and candidate health. |
 | beta.1 → beta.49 → candidate | Same two transitions and assertions. A direct native offer to beta.1 must be refused without damaging its data. |
-| beta.57 → candidate | Start the real released predecessor and its keeper, let its automatic check receive the signed offer, and wait for its trial verdict. Verify the same holder and child PIDs and a pending question, finish the turn once after confirmation, and read identity, numbered work and bots from the new resident. |
+| The release people run now → candidate | Start the real released predecessor and its keeper, let its automatic check receive the signed offer, and wait for its trial verdict. Verify the same holder and child PIDs and a pending question, finish the turn once after confirmation, and read identity, numbered work and bots from the new resident. |
 | Hung resident / keeper / staging owner | A due signed offer selects the candidate despite a resident ignoring TERM. Suspend the actual keeper, advance only the scratch lease and release clocks, invoke the scheduled rescue entry and require selection/confirmation within the trial limit. Process tests hold the original kernel staging and selection locks, including the pre-lease predecessor, and require the stop grace before a successor can acquire them. |
 | Large older Work Queue | Run the beta.56 fixture (old Outputs index) with beta.57 as a baseline, then with the candidate, requiring both held agents and migrated data to read. Measure confirmation and identify any startup timeout before attributing it to the queue. |
 | Failed health trial | A signed candidate passing self-test but never answering health must roll back by itself, report from/to versions and failure, and keep the same digest refused on the next check. |
@@ -183,7 +183,7 @@ first automatic feed check runs after about a minute.
 Run the cases in `protocol/conformance/updates.test.mjs` named in the table,
 plus the signed-feed rejection, switch timing, mixed-version, changed engine
 plugin, update status, feed isolation and released installer admission cases.
-Supply the real beta.57 and beta.56 executables through
+Supply the executable of the release people run now and beta.56's through
 `KUVO_CONFORMANCE_PREVIOUS_BOX_BIN` and `KUVO_CONFORMANCE_BETA56_BOX_BIN`,
 the stored beta.49 archive folder through `KUVO_CONFORMANCE_BRIDGE`, and
 the matching real engine through `KUVO_CONFORMANCE_OPENCODE`. Set

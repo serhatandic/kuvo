@@ -189,7 +189,7 @@ earlier release are skipped, or fail naming what they need. `KUVO_CONFORMANCE_BR
 folder with the stored bridge's `boxes.json` and its `box-<version>.tar.gz`;
 `KUVO_CONFORMANCE_PREVIOUS_BOX_BIN`, the release people run now;
 `KUVO_CONFORMANCE_BETA56_BOX_BIN`, beta.56's; `KUVO_CONFORMANCE_OPENCODE`, the engine the bridge's
-manifest pins. Run them on a quiet Mac: the large Work Queue case has a minute for a debug build's
+manifest pins. Bun is the one in `~/.bun`, or `KUVO_CONFORMANCE_BUN`. Run them on a quiet Mac: the large Work Queue case has a minute for a debug build's
 start.
 
 ```sh
