@@ -4,7 +4,7 @@
 //! takes the startup entries away, and then keeps or erases Kuvo's folder.
 
 use std::{
-    env,
+    env, io,
     process::ExitCode,
     time::{Duration, Instant},
 };
@@ -23,6 +23,30 @@ pub fn run(home: &Home) -> Outcome {
         eprintln!("No removal was asked on this computer.");
         return Ok(ExitCode::FAILURE);
     };
+    let result = remove(home, &job);
+    // (Windows: this copy of the worker beside the folder goes once it has exited.)
+    #[cfg(windows)]
+    leaving::forget_worker();
+    match result {
+        Ok(report) => {
+            println!("{}", serde_json::to_string(&report)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(error) => {
+            eprintln!("Removing Kuvo from this computer: {error}");
+            if leaving::give_up(home.root(), &job, &error.to_string()) {
+                // (A Mac's own and the native keeper's start again by themselves or with the app.)
+                #[cfg(unix)]
+                if let Err(error) = crate::runtime()?.block_on(kuvo_keeper::shell_kept::start(home)) {
+                    eprintln!("Starting Kuvo again: {error}");
+                }
+            }
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
+fn remove(home: &Home, job: &Job) -> io::Result<leaving::Report> {
     let places = Places::for_home(home.root())?;
     // (The resident answers its client first, then goes when the keeper is told.)
     wait_gone(job.after, Duration::from_secs(5));
@@ -35,35 +59,26 @@ pub fn run(home: &Home) -> Outcome {
     )) {
         eprintln!("Stopping Kuvo’s keeper: {error}");
     }
+    stop_shell_kept(home);
     wait_gone(job.after, STOPPING);
     let mut startup = || leaving::remove_startup(home).map(drop);
     let deadline = Instant::now() + STOPPING;
-    let result = loop {
-        let running = leaving::still_running(home.root())?;
-        if running.is_empty() || Instant::now() >= deadline {
-            break leaving::finish(&places, job.choice, job.backup.as_ref(), &mut startup);
-        }
+    while !leaving::still_running(home.root())?.is_empty() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(200));
-    };
-    // (Windows: this copy of the worker beside the folder goes once it has exited.)
-    #[cfg(windows)]
-    leaving::forget_worker();
-    match result {
-        Ok(report) => {
-            println!("{}", serde_json::to_string(&report)?);
-            Ok(ExitCode::SUCCESS)
-        }
-        Err(error) => {
-            eprintln!("Removing Kuvo from this computer: {error}");
-            // (What didn't happen is noted where the sheet reads it once Kuvo starts there again.)
-            let note = serde_json::json!({"choice": job.choice, "problems": [error.to_string()]});
-            let _ = kuvo_store::files::write_atomic(
-                &home.root().join(leaving::FAILED),
-                note.to_string().as_bytes(),
-            );
-            Ok(ExitCode::FAILURE)
-        }
+        // (One its keeper was starting just as it was told.)
+        stop_shell_kept(home);
     }
+    leaving::finish(&places, job.choice, job.backup.as_ref(), &mut startup)
+}
+
+/// The shell keeper only leaves: its resident is stopped here.
+fn stop_shell_kept(home: &Home) {
+    #[cfg(unix)]
+    if let Err(error) = kuvo_keeper::shell_kept::stop_resident(home, STOPPING) {
+        eprintln!("Stopping Kuvo here: {error}");
+    }
+    #[cfg(not(unix))]
+    let _ = home;
 }
 
 /// Waits until the process `pid` has gone, for at most `limit`.

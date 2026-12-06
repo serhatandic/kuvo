@@ -15,6 +15,8 @@ mod readiness;
 mod release;
 pub mod rescue;
 mod retirement;
+#[cfg(unix)]
+pub mod shell_kept;
 pub mod staging;
 pub mod update_status;
 pub mod updater;

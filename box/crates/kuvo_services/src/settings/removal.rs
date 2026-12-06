@@ -59,6 +59,11 @@ pub(super) async fn describe(ctx: &Context) -> Value {
         "button": format!("Remove Kuvo from {name}"),
         "done": done(ctx, &name, &shown),
     });
+    // (Its worker gave up while this resident still runs: it's no longer under way.)
+    let stopped = leaving::failed(&home);
+    if stopped.is_some() && matches!(ctx.settings.removal.get(), Some(None)) {
+        ctx.settings.removal.set(None);
+    }
     match ctx.settings.removal.get() {
         // (Asked again and again while it goes: said at once, nothing measured.)
         Some(None) => {
@@ -66,8 +71,8 @@ pub(super) async fn describe(ctx: &Context) -> Value {
             return answer;
         }
         Some(Some(problem)) => answer["problem"] = json!(problem),
-        None if leaving::asked(&home) => {
-            let stopped = leaving::failed(&home).unwrap_or_else(|| "it stopped when Kuvo started again.".into());
+        None if stopped.is_some() || leaving::asked(&home) => {
+            let stopped = stopped.unwrap_or_else(|| "it stopped when Kuvo started again.".into());
             answer["problem"] = json!(format!("Removing Kuvo here didn’t finish: {stopped} Choose again to go on with it."));
         }
         None => {}
@@ -165,12 +170,13 @@ pub(super) async fn remove(ctx: &Context, body: &Value) -> Result<Value, Refusal
         return Err(refused(StatusCode::CONFLICT, why));
     }
     let name = sheet["computer"].as_str().unwrap_or("this computer").to_owned();
+    // (The last one's reason goes before this one begins, so it's never read as this one's.)
+    let _ = kuvo_store::files::remove_file_synced(&ctx.settings.home.join(leaving::FAILED));
     if !ctx.settings.removal.begin() {
         return Err(refused(StatusCode::CONFLICT, "Kuvo is being removed from this computer already."));
     }
     // (Noted before the setup is left: a Mac applies its own unlink while it's there, and a start
     // after a restart says the removal stopped.)
-    let _ = kuvo_store::files::remove_file_synced(&ctx.settings.home.join(leaving::FAILED));
     if let Err(error) = leaving::note_asked(&ctx.settings.home, Some(choice)) {
         ctx.settings.removal.set(None);
         return Err(refused(StatusCode::INTERNAL_SERVER_ERROR, format!("Kuvo couldn’t start removing itself: {error}")));

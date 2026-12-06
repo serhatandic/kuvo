@@ -306,6 +306,25 @@ fn only_a_live_agents_holder_stops_a_removal() {
     assert_eq!(leaving::still_running(&scratch.home()).unwrap(), ["coding agents' processes"]);
 }
 
+/// A removal its worker gives up on isn't asked any more: the next sheet says why, Kuvo can start.
+#[test]
+fn a_removal_given_up_on_says_why_and_is_over() {
+    let scratch = Scratch::new();
+    let home = scratch.home();
+    let job = leaving::Job { choice: Choice::All, after: 1, backup: None, format_version: 1 };
+    job.write(&home).unwrap();
+    leaving::note_asked(&home, Some(Choice::All)).unwrap();
+    write(&home.join("run/off"), "");
+    assert!(leaving::give_up(&home, &job, "the crontab can't be read"), "its folder is there to start");
+    assert_eq!(leaving::failed(&home).as_deref(), Some("the crontab can't be read"));
+    assert!(!leaving::asked(&home) && leaving::Job::read(&home).unwrap().is_none());
+    assert!(!home.join("run/off").exists());
+
+    fs::remove_dir_all(&home).unwrap();
+    assert!(!leaving::give_up(&home, &job, "erased"), "nothing to start, and nothing is written back");
+    assert!(!home.exists());
+}
+
 #[test]
 fn all_data_says_its_size() {
     let scratch = Scratch::new();

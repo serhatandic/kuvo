@@ -1,0 +1,141 @@
+// Remove Kuvo (`kuvo/removal`) on a computer its shell keeper runs, as Linux and WSL are: asked over
+// the route as an app asks it, carried out by the real worker. The keeper, the resident, its worker
+// and a coding agent's holder are real, in an account of the test's own; Claude and the account's
+// crontab are stand-ins. (On a Mac it's a machine's home, which the same keeper runs.)
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { boxBinary, isolatedEnv, launch, localRelay, readJSON, request, scratch, until, write } from "./adapter.mjs";
+import { canUse, claudeEnvironment, headers, heldClaude, result, seedSession, stopFixtureHolders, stopPids } from "./claude.mjs";
+import { digest, encode, releaseProgram } from "./install-media.mjs";
+
+const unix = { timeout: 300000, skip: process.platform === "win32" && "Windows has no shell keeper" };
+const resource = name => fs.readFileSync(new URL(`../../box/resources/${name}`, import.meta.url), "utf8");
+const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const others = "PATH=/usr/bin:/bin\n0 1 * * * echo another-job\n";
+const kuvos = '@reboot sh "$HOME/.kuvo-code/bin/.kuvo-start-keeper" >/dev/null 2>&1 # kuvo-code: starts its engine again after a restart\n'
+  + '*/5 * * * * "$HOME/.kuvo-code/rescue/kuvo-box" keep rescue >/dev/null 2>&1 # kuvo-code: rescue keeper\n';
+
+async function computer(t) {
+  const binary = boxBinary();
+  const root = fs.realpathSync(scratch());
+  const relay = await localRelay();
+  const base = isolatedEnv(root), account = base.HOME, home = path.join(account, ".kuvo-code"), run = path.join(home, "run");
+  const version = "0.8.0", selected = `versions/${version}-111111111111`;
+  const keeper = resource("keeper/kuvo-start").replaceAll("@ENGINE@", "2.2.6");
+  const files = { "bin/kuvo-box": fs.readFileSync(releaseProgram(binary)), "bin/box-version": version + "\n", "bin/kuvo-start": keeper,
+    "bin/.kuvo-start-keeper": keeper, "bin/kuvo-setsid": resource("keeper/kuvo-setsid"), "bin/bot-words.json": resource("shared/bot-words.json") };
+  for (const [name, bytes] of Object.entries(files)) write(path.join(home, selected, name), bytes, { mode: 0o700 });
+  write(path.join(home, selected, "box.json"), encode({ kuvo: "box/1", version, launch: "rust", engine: "2.2.6",
+    files: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, digest(bytes)])) }));
+  fs.symlinkSync(selected + "/bin", path.join(home, "bin"), "dir");
+  write(path.join(home, "folder-version.json"), '{"version":23}\n');
+  write(path.join(home, "workspace/notes.md"), "kept work");
+  // What works without Kuvo: an agent's program on the account's path, and the agents' own sign-ins.
+  const own = { ".local/bin/codex": "#!/bin/sh\necho codex\n", ".codex/auth.json": '{"tokens":"own"}', "projects/app/main.rs": "fn main() {}\n" };
+  for (const [name, text] of Object.entries(own)) write(path.join(account, name), text, { mode: 0o700 });
+  const tools = path.join(account, "tools"), table = path.join(tools, "table"), deny = path.join(tools, "deny");
+  write(table, others + kuvos);
+  write(path.join(tools, "crontab"), '#!/bin/sh\nd=$KUVO_TEST_UNINSTALL_TOOLS\ncase "$1" in\n  -l) [ ! -f "$d/deny" ] || { echo "crontab: not allowed" >&2; exit 1; }; cat "$d/table";;\n  -) cat >"$d/table";;\nesac\n', { mode: 0o700 });
+  for (const name of ["launchctl", "caffeinate"]) write(path.join(tools, name), "#!/bin/sh\nexit 113\n", { mode: 0o700 });
+  const claude = claudeEnvironment(binary, home, base, { turns: true });
+  // (The stand-in Claude's sign-in is the account's own, as Claude Code keeps it.)
+  own[".claude/.credentials.json"] = fs.readFileSync(path.join(account, ".claude/.credentials.json"), "utf8");
+  const env = { ...claude, PATH: `${tools}:${claude.PATH}`, KUVO_SANDBOX: "off", KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_KEEP_ROUND: "1",
+    KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_RELAY: relay.url, KUVO_RELAY_URL: relay.url, KUVO_TEST_UNINSTALL_TOOLS: tools };
+  const session = "ses_claude_removed";
+  seedSession(home, session);
+  const questions = [{ question: "Tea or coffee?", header: "Drink", options: [{ label: "Tea" }, { label: "Coffee" }], multiSelect: false }];
+  write(path.join(account, "claude-script.json"), JSON.stringify({ "ask me": [canUse("q1", "AskUserQuestion", { questions }, "toolu_q1"), { reply: "q1", allow: [result(["$UUID"])] }] }));
+  const seen = new Set();
+  const listener = async (earlier, why) => {
+    const ready = await until(async () => {
+      try {
+        const record = readJSON(path.join(run, "serve.json"));
+        return record.pid !== earlier && (await request(record, "GET", "kuvo/info")).status === 200 && record;
+      } catch { return false; }
+    }, () => `${why}\n${notes()}`, 60000);
+    seen.add(ready.pid);
+    return ready;
+  };
+  const notes = () => [started.log(), ...["removal-failed.json", "removal-asked.json", "removing.json", "off", "box.pid", "serve.json", "serve.log"].map(name => {
+    try { return `${name}: ${fs.readFileSync(path.join(run, name), "utf8").slice(-1500)}`; } catch { return `${name}: none`; }
+  }), `holders: ${fs.existsSync(path.join(run, "agents/hold")) ? fs.readdirSync(path.join(run, "agents/hold"), { recursive: true }).join(", ") : "none"}`, `residents: ${[...seen].map(pid => `${pid} ${alive(pid) ? "runs" : "gone"}`).join(", ")}`].join("\n");
+  const started = launch("sh", [path.join(home, "bin/.kuvo-start-keeper"), "keep"], env, home);
+  t.after(async () => {
+    // (A keeper started again after a refusal is the shell's own child no longer: stopped as it stops itself.)
+    if (fs.existsSync(path.join(home, "bin/.kuvo-start-keeper"))) await launch("sh", [path.join(home, "bin/.kuvo-start-keeper"), "off"], env, account).exited;
+    await started.stop();
+    await stopPids([...seen]);
+    await stopFixtureHolders(home);
+    await relay.close();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  return {
+    home, run, table, deny, account, started, notes, listener,
+    path: name => path.join(home, name),
+    sheet: async record => (await request(record, "GET", "kuvo/removal", undefined, headers)).json,
+    async remove(record, choice) {
+      const asked = await request(record, "POST", "kuvo/removal", { choice }, headers);
+      assert.equal(asked.status, 202, asked.text);
+      assert.equal(asked.json.state, "removing");
+    },
+    /** A turn of Claude's waiting on its question, its process under a holder of its own. */
+    async held(record) {
+      const asked = await request(record, "POST", `kuvo/agents/api/session/${session}/prompt`, { id: "msg_removed", text: "ask me" }, headers);
+      assert.equal(asked.status, 200, asked.text);
+      const holder = await until(() => heldClaude(home, session), () => `Claude's holder should be recorded\n${notes()}`);
+      return [holder.pid, holder.child].filter(Boolean);
+    },
+    ownStays() {
+      for (const [name, text] of Object.entries(own)) assert.equal(fs.readFileSync(path.join(account, name), "utf8"), text, `${name} works without Kuvo: it stays`);
+    },
+  };
+}
+
+for (const choice of ["keep", "all"]) {
+  test(choice === "keep" ? "Remove Kuvo, Keep Data stops all of Kuvo and leaves its folder for a reinstall"
+    : "Remove Kuvo & All Data stops all of Kuvo and erases its folder", unix, async t => {
+    const here = await computer(t);
+    const resident = await here.listener(undefined, "the keeper should start Kuvo");
+    const agents = await here.held(resident);
+    await here.remove(resident, choice);
+    // (The folder's receipt and the job go last: nothing of the removal itself stays either.)
+    const left = choice === "keep" ? () => ["removing.json", "removal-asked.json"].filter(name => fs.existsSync(path.join(here.run, name)))
+      : () => fs.readdirSync(here.account).filter(name => name.startsWith(".kuvo"));
+    const done = () => (choice === "all" || fs.existsSync(here.path("run/removed.json"))) && !left().length;
+    await until(() => done() || fs.existsSync(here.path("run/removal-failed.json")), () => `the removal should end\n${here.notes()}`, 200000);
+    assert.ok(done(), `the removal should finish\n${here.notes()}`);
+    await until(() => ![resident.pid, ...agents].some(alive), () => `nothing of Kuvo's should still run\n${here.notes()}`, 20000);
+    await here.started.exited;
+    assert.equal(fs.readFileSync(here.table, "utf8"), others, "only Kuvo's startup lines go");
+    here.ownStays();
+    if (choice === "keep") {
+      assert.equal(fs.readFileSync(here.path("workspace/notes.md"), "utf8"), "kept work");
+      assert.ok(fs.existsSync(here.path("run/off")), "nothing starts it again");
+    }
+  });
+}
+
+test("a removal that can't go on starts Kuvo again, says why, and can be chosen again", unix, async t => {
+  const here = await computer(t);
+  const resident = await here.listener(undefined, "the keeper should start Kuvo");
+  write(here.deny, "");
+  await here.remove(resident, "all");
+  const again = await here.listener(resident.pid, "Kuvo should start again by itself");
+  const sheet = await here.sheet(again);
+  assert.match(sheet.problem, /^Removing Kuvo here didn’t finish: Kuvo’s startup entries couldn’t be removed: .*crontab.* Choose again to go on with it\.$/, JSON.stringify(sheet));
+  assert.equal(sheet.state, undefined, "it isn't said to be under way");
+  assert.equal(fs.existsSync(here.path("run/off")), false);
+  assert.equal(fs.existsSync(here.path("run/removal-asked.json")), false, "a removal given up on isn't still asked");
+  // (On Linux the keeper writes its lines anew as it starts.)
+  const table = fs.readFileSync(here.table, "utf8");
+  assert.ok(table.startsWith(others) && table.includes("# kuvo-code: starts its engine again after a restart"), `its startup lines stay with it\n${table}`);
+  assert.equal(fs.readFileSync(here.path("workspace/notes.md"), "utf8"), "kept work");
+  fs.rmSync(here.deny);
+  await here.remove(again, "all");
+  await until(() => !fs.existsSync(here.home), () => `chosen again, it should finish\n${here.notes()}`, 60000);
+  assert.equal(fs.readFileSync(here.table, "utf8"), others);
+  here.ownStays();
+});
