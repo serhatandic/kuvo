@@ -188,6 +188,15 @@ fn list(fold: &Fold, (changed, at, step): (i64, &str, &str), ends: &[i64], now: 
     })
 }
 
+impl Plan {
+    /// The messages its lists' rows go after in the transcript: each list before it, and it once
+    /// it's folded too (a client draws them there; the box ends a group of steps there).
+    pub fn rows_after(&self) -> impl Iterator<Item = &str> {
+        let own = (self.shows == Shows::Row).then_some(self.at.as_str());
+        self.earlier.iter().map(|list| list.at.as_str()).chain(own)
+    }
+}
+
 impl crate::Engine {
     /// The conversation's to-do list, as clients draw it; none where it has none (or isn't kept
     /// by the coding agents here).
@@ -341,6 +350,78 @@ mod tests {
             let shown: Vec<&str> = rows[0]["content"].as_array().unwrap().iter().map(|step| step["name"].as_str().unwrap_or("words")).collect();
             assert_eq!(shown, ["words", "read"], "{}", agent["agent"]);
         }
+    }
+
+    /// The coding agents' kept rows of one conversation, as `crate::plan` reads them.
+    struct Kept(Vec<(i64, Value)>);
+
+    impl crate::AgentSessionSource for Kept {
+        fn inventory(&self) -> crate::AgentSessionRead<'_> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn todo_rows<'a>(&'a self, _: &'a str) -> crate::AgentCall<'a, Option<(Vec<(i64, Value)>, Vec<i64>)>> {
+            let rows = self.0.clone();
+            Box::pin(async move { Ok(Some((rows, Vec::new()))) })
+        }
+    }
+
+    // A list's row in the transcript ends the group of steps it's in, as the box groups them
+    // (#5615): a client draws each group whole, its count above only its own steps.
+    #[tokio::test]
+    async fn a_lists_row_ends_the_group_of_steps_it_stands_in() {
+        let home = tempfile::tempdir().unwrap();
+        let list = |id: &str, names: &[&str], status: &str| {
+            let todos: Vec<Value> = names.iter().map(|name| json!({"content": name, "status": status})).collect();
+            step(id, "todowrite", json!({"todos": todos}))
+        };
+        let tool = |id: &str, name: &str| step(id, name, json!({"path": "/a.rs", "command": "cargo test"}));
+        let at = |n: u64, id: &str, content: Vec<Value>| json!({"type": "assistant", "id": id, "time": {"created": n}, "content": content});
+        let read = |rows: &[Value]| {
+            let kept = rows.iter().enumerate().map(|(n, row)| (n as i64, row.clone())).collect();
+            crate::Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(std::sync::Arc::new(Kept(kept)))
+        };
+        let groups = |row: &Value| row["metadata"]["kuvo"]["stepGroups"].as_array().cloned().unwrap_or_default();
+        let keys = |row: &Value| groups(row).iter().map(|group| group["key"].as_str().unwrap_or_default().to_owned()).collect::<Vec<_>>();
+
+        // A list all done at a message that shows nothing else: a group either side of its row.
+        let rows = vec![
+            at(1, "msg_1", vec![tool("call_1", "bash"), tool("call_2", "read")]),
+            at(2, "msg_2", vec![list("call_3", &["Fix it"], "completed")]),
+            at(3, "msg_3", vec![tool("call_4", "bash"), tool("call_5", "read")]),
+        ];
+        let engine = read(&rows);
+        let plan = engine.plan("ses_plan").await;
+        assert_eq!(plan.as_ref().map(|plan| (plan.shows, plan.at.as_str())), Some((Shows::Row, "msg_2")));
+        let shown = engine.shown_rows_around("ses_plan", rows, plan.as_ref()).await;
+        assert_eq!((keys(&shown[0]), keys(&shown[2])), (vec!["msg_1".to_owned()], vec!["msg_3".to_owned()]), "two groups, either side of the list's row");
+        // (Each counts its own two steps: the same line on both.)
+        let split = groups(&shown[0])[0]["line"].clone();
+        assert!(split.is_string());
+        assert_eq!(split, groups(&shown[2])[0]["line"]);
+        // Without a list there, it's one group across all of them, counting four.
+        let rows = vec![
+            at(1, "msg_1", vec![tool("call_1", "bash"), tool("call_2", "read")]),
+            at(3, "msg_3", vec![tool("call_4", "bash"), tool("call_5", "read")]),
+        ];
+        let shown = engine.shown_rows_around("ses_plan", rows, None).await;
+        assert_eq!((keys(&shown[0]), keys(&shown[1])), (vec!["msg_1".to_owned()], vec!["msg_1".to_owned()]));
+        assert_ne!(groups(&shown[0])[0]["line"], split);
+
+        // A page newest first: a list replaced at a message with steps of its own folds to its
+        // row after them, and ends their group; the new one, in the dock, has no row and ends none.
+        let rows = vec![
+            at(3, "msg_3", vec![tool("call_5", "read")]),
+            at(2, "msg_2", vec![list("call_3", &["Write docs"], "in_progress"), tool("call_4", "bash")]),
+            at(1, "msg_1", vec![tool("call_1", "bash"), tool("call_2", "read"), list("call_0", &["Read", "Fix"], "pending")]),
+        ];
+        let engine = read(&rows.iter().rev().cloned().collect::<Vec<_>>());
+        let plan = engine.plan("ses_plan").await.unwrap();
+        assert_eq!((plan.shows, plan.at.as_str()), (Shows::Dock, "msg_2"));
+        assert_eq!(plan.earlier.iter().map(|list| list.at.as_str()).collect::<Vec<_>>(), ["msg_1"]);
+        let shown = engine.shown_rows_around("ses_plan", rows, Some(&plan)).await;
+        assert_eq!(keys(&shown[2]), ["msg_1"]);
+        assert_eq!(groups(&shown[2])[0]["parts"], json!([0, 1]));
+        assert_eq!((keys(&shown[1]), keys(&shown[0])), (vec!["msg_2".to_owned()], vec!["msg_2".to_owned()]), "one group past the docked list");
     }
 
     #[test]
