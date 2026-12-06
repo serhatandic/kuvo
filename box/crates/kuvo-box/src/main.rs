@@ -401,11 +401,11 @@ fn block_on(work: impl std::future::Future<Output = Result<(), Box<dyn std::erro
     result.map(|()| ExitCode::SUCCESS)
 }
 
+/// Two async workers and a blocking pool capped at 64 threads (`kuvo_os::threads::runtime`): work
+/// that waits long or waits on the runtime (SSH, backups, installs, vault commands and Keychain
+/// waits, the native delete lock) runs on threads of its own, so the capped pool always drains.
 pub(crate) fn runtime() -> io::Result<tokio::runtime::Runtime> {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
+    kuvo_os::threads::runtime()
 }
 
 /// A finished move is picked up before the resident or an SSH exchange reads the home.

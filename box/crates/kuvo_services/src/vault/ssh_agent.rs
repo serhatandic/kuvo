@@ -352,7 +352,7 @@ fn reconcile(
         let source = Arc::new(Source {
             caller: caller.clone(),
             resident: resident.clone(),
-            keys: Mutex::default(),
+            keys: Arc::default(),
         });
         let ended = Arc::new(AtomicBool::new(false));
         let finished = ended.clone();
@@ -557,7 +557,7 @@ struct Parsed {
 struct Source {
     caller: Caller,
     resident: Arc<Resident>,
-    keys: Mutex<HashMap<String, Parsed>>,
+    keys: Arc<Mutex<HashMap<String, Parsed>>>,
 }
 
 fn is_ssh(item: &Item) -> bool {
@@ -565,11 +565,12 @@ fn is_ssh(item: &Item) -> bool {
 }
 
 impl Source {
-    fn keys(&self, caller: &Identity, list: bool) -> Vec<(Item, Arc<Key>)> {
+    async fn keys(&self, caller: &Identity, list: bool) -> Vec<(Item, Arc<Key>)> {
+        let (keys, caller) = (self.keys.clone(), caller.clone());
         self.resident
-            .block(|local| {
-                let mut cached = self
-                    .keys
+            .on_lane(move |resident| resident.with(|local| {
+                let caller = &caller;
+                let mut cached = keys
                     .lock()
                     .map_err(|_| super::Error::refused(503, "The SSH agent stopped."))?;
                 if local.vault.locked() {
@@ -604,7 +605,7 @@ impl Source {
                             continue;
                         }
                         if grant.is_none()
-                            && !self.resident.broker.has_once(caller, &item.id, false)
+                            && !resident.broker.has_once(caller, &item.id, false)
                         {
                             continue;
                         }
@@ -633,13 +634,14 @@ impl Source {
                     }
                 }
                 Ok(found)
-            })
+            }))
+            .await
             .unwrap_or_default()
     }
 
     async fn list(&self) -> Vec<(Item, Arc<Key>)> {
         match self.caller.identity(&self.resident).await {
-            Some(caller) => self.keys(&caller, true),
+            Some(caller) => self.keys(&caller, true).await,
             None => Vec::new(),
         }
     }
@@ -654,21 +656,23 @@ impl Source {
         let caller = self.caller.identity(&self.resident).await?;
         // Distinct kept items can have identical public keys. Prefer an
         // eligible copy rather than hiding it behind a denied duplicate.
-        let candidates: Vec<_> = self.keys(&caller, false).into_iter().filter(|(_, key)| key.blob == blob).collect();
-        let index = self.resident.block(|local| {
+        let candidates: Vec<_> = self.keys(&caller, false).await.into_iter().filter(|(_, key)| key.blob == blob).collect();
+        let (ranked, asking) = (candidates.iter().map(|(item, _)| item.clone()).collect::<Vec<_>>(), caller.clone());
+        let index = self.resident.on_lane(move |resident| resident.with(|local| {
+            let caller = &asking;
             let grants = local.vault.grants()?;
             let mut best = None;
-            for (index, (item, _)) in candidates.iter().enumerate() {
+            for (index, item) in ranked.iter().enumerate() {
                 let grant = caller.grant(item, &grants, false);
                 let rank = if local.vault.item_paused(&item.id)?.is_some() { 0 }
                     else if grant == Some(How::Own) { 3 }
-                    else if !caller.ambiguous && self.resident.broker.has_once(&caller, &item.id, false) { 2 }
+                    else if !caller.ambiguous && resident.broker.has_once(caller, &item.id, false) { 2 }
                     else if !caller.ambiguous && grant == Some(How::Ask) { 1 }
                     else { 0 };
                 if best.is_none_or(|(_, kept)| rank > kept) { best = Some((index, rank)); }
             }
             Ok(best.map(|(index, _)| index))
-        }).ok()??;
+        })).await.ok()??;
         let (item, key) = candidates.into_iter().nth(index)?;
         let place = Where {
             program: Some("ssh".into()),
@@ -693,8 +697,9 @@ impl Source {
         // The active-conversation hint may change on a shared socket. Its
         // unscoped permission never depended on that hint.
         let caller = current_caller;
+        let data = data.to_vec();
         self.resident
-            .block(|local| {
+            .block(move |local| {
                 let Some(current) = local.vault.item(&item.id)? else {
                     return Ok(None);
                 };
@@ -718,7 +723,7 @@ impl Source {
                 {
                     return Ok(None);
                 }
-                let signature = key.sign(data, flags)?;
+                let signature = key.sign(&data, flags)?;
                 let now = millis();
                 let entry = Entry::agent(
                     Action::Used,
@@ -732,6 +737,7 @@ impl Source {
                 local.vault.note_used(&current.id, now, entry)?;
                 Ok(Some(signature))
             })
+            .await
             .ok()
             .flatten()
     }

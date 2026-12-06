@@ -20,9 +20,8 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
     routes.register::<list::Spec, _, _>(Access::Any, move |call| {
         let resident = list_resident.clone();
         async move {
-            resident.block(|local| {
-                local.client_as(&call.request, call.extension::<VerifiedVaultClient>())
-            })?;
+            let (request, verified) = (call.request.clone(), call.extension::<VerifiedVaultClient>().cloned());
+            resident.block(move |local| local.client_as(&request, verified.as_ref())).await?;
             typed::<_, 200>(json!({ "asks": resident.broker.asks.list() }))
         }
     });
@@ -30,9 +29,8 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
     routes.register::<events::Spec, _, _>(Access::Any, move |call| {
         let resident = events_resident.clone();
         async move {
-            resident.block(|local| {
-                local.client_as(&call.request, call.extension::<VerifiedVaultClient>())
-            })?;
+            let (request, verified) = (call.request.clone(), call.extension::<VerifiedVaultClient>().cloned());
+            resident.block(move |local| local.client_as(&request, verified.as_ref())).await?;
             let mut stream = resident.broker.asks.events();
             let cancel = call.cancel;
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
@@ -52,9 +50,8 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
     routes.register::<answer::Spec, _, _>(Access::Any, move |call| {
         let resident = answer_resident.clone();
         async move {
-            let by = resident.block(|local| {
-                local.client_as(&call.request, call.extension::<VerifiedVaultClient>())
-            })?;
+            let (request, verified) = (call.request.clone(), call.extension::<VerifiedVaultClient>().cloned());
+            let by = resident.block(move |local| local.client_as(&request, verified.as_ref())).await?;
             let given = body(&call.request);
             let decision = given
                 .get("answer")
@@ -66,11 +63,12 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
                 .filter(|item| !item.is_empty())
                 .map(str::to_owned);
             if let Some(item) = &item {
-                resident.block(|local| {
-                    let item = local.vault.item(item)?.ok_or_else(missing)?;
-                    if !resident.broker.gate.agents && !super::tools::supported(&item) { return Err(Error::refused(400, "Only a website sign-in or SSH key can be given to an agent.")); }
+                let (item, agents) = (item.clone(), resident.broker.gate.agents);
+                resident.block(move |local| {
+                    let item = local.vault.item(&item)?.ok_or_else(missing)?;
+                    if !agents && !super::tools::supported(&item) { return Err(Error::refused(400, "Only a website sign-in or SSH key can be given to an agent.")); }
                     Ok(())
-                })?;
+                }).await?;
             }
             let id = call
                 .param("id")

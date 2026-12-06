@@ -30,6 +30,10 @@ fn stand_in_bun() {
     let cache = std::env::var("BUN_INSTALL_CACHE_DIR").unwrap();
     fs::create_dir_all(&cache).unwrap();
     fs::write(Path::new(&cache).join("downloaded"), "").unwrap();
+    if std::env::var("STAND_IN_STALL").is_ok() {
+        // A download that never finishes.
+        std::thread::sleep(std::time::Duration::from_secs(600));
+    }
     if std::env::var("STAND_IN_FAIL").is_ok() {
         eprintln!("error: GET https://registry.npmjs.org/@cursor%2fsdk - 404");
         std::process::exit(1);
@@ -170,4 +174,32 @@ async fn a_failed_install_says_why_and_leaves_the_last_one() {
         .map(|entry| entry.unwrap().file_name())
         .collect::<Vec<_>>();
     assert_eq!(names, [OsString::from("cursor")]);
+}
+
+#[tokio::test]
+async fn a_stalled_install_stops_at_its_limit_and_the_next_one_runs() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    packages(root, &[])
+        .ensure("cursor", &sdk("1.0.35"), true)
+        .await
+        .unwrap();
+    let stalled = packages(root, &[("STAND_IN_STALL", "1")])
+        .with_install_limit(std::time::Duration::from_secs(1));
+    let error = stalled
+        .ensure("cursor", &sdk("1.0.36"), true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert_eq!(
+        error.to_string(),
+        "Downloading what the agent needs (@cursor/sdk) took too long. Try again."
+    );
+    // The last install is still there, and the agent's turn is free for the next.
+    assert!(stalled.has("cursor", &sdk("1.0.35")));
+    packages(root, &[])
+        .ensure("cursor", &sdk("1.0.36"), true)
+        .await
+        .unwrap();
+    assert!(stalled.has("cursor", &sdk("1.0.36")));
 }

@@ -105,7 +105,8 @@ if ((Test-Path -LiteralPath (Join-Path $K 'run/setup-card.json')) -or
         let ssh = self.ssh.clone();
         let stop = job.stop.clone();
         let remote = format!("{}/bin/{stage}", self.root);
-        let copied = tokio::task::spawn_blocking(move || {
+        // SSH work runs on a thread of its own, not the capped blocking pool (see `run_with_stop`).
+        let copied = kuvo_os::threads::own_thread("kuvo-ssh", move || {
             ssh.copy(&path, &remote, Duration::from_secs(180), &stop)
         })
         .await
@@ -146,7 +147,7 @@ if (Test-Path -LiteralPath $temp) {{ [IO.File]::Delete($temp) }}
             );
             let command = self.powershell_command(&clean);
             let ssh = self.ssh.clone();
-            let _ = tokio::task::spawn_blocking(move || {
+            let _ = kuvo_os::threads::own_thread("kuvo-ssh", move || {
                 ssh.run(
                     &command,
                     Vec::new(),
