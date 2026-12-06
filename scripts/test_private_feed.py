@@ -20,7 +20,7 @@ FEED = str(Path(__file__).with_name("private-feed.sh"))
 NODE = os.environ.get("NODE") or shutil.which("node") or sys.exit("test_private_feed.py needs Node: on the PATH, or NODE.")
 BASE = "http://127.0.0.1:8791"
 TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-musl",
-           "aarch64-unknown-linux-musl", "x86_64-pc-windows-gnullvm"]
+           "aarch64-unknown-linux-musl", "x86_64-pc-windows-gnullvm", "aarch64-pc-windows-gnullvm"]
 
 
 def envelope(manifest):

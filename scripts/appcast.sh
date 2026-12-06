@@ -55,7 +55,7 @@ cat <<XML
       <sparkle:version>$BUILD</sparkle:version>
       <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>$CHANNEL
       <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-      <sparkle:fullReleaseNotesLink>https://github.com/serhatandic/kuvo-code/releases/tag/v$VERSION</sparkle:fullReleaseNotesLink>
+      <sparkle:fullReleaseNotesLink>https://github.com/serhatandic/kuvo/releases/tag/v$VERSION</sparkle:fullReleaseNotesLink>
       $DESCRIPTION
       <pubDate>$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')</pubDate>
       <enclosure url="$URL" $SIGNATURE type="application/octet-stream"/>

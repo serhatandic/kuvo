@@ -460,7 +460,7 @@ dry_run() {
     grep -q "carries no Rust release" "$test_dir/refused" || { cat "$test_dir/refused" >&2; die "a build with no Rust release wasn't refused as such."; }
     [ ! -e "$test_dir/root/feed/boxes.json" ] || die "a refused build put a release in the feed."
     cat "$test_dir/refused"
-    # The folders a build of the five programs leaves, for each version: stand-in programs (the dry
+    # The folders a build of the six programs leaves, for each version: stand-in programs (the dry
     # run never starts a box; the Mac's is an Apple silicon program, as the app's check asks), and
     # the TypeScript bridge, a release signed with the box releases' key and shared.
     mkdir "$test_dir/stand-in"
@@ -484,7 +484,7 @@ EOF
         "$test_dir/stand-in/bridge/box.json" >"$test_dir/stand-in/bridge/boxes.json"
     for version in "$OLD" "$NEW"; do
         prepared="$test_dir/rust-release/$version"
-        for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm; do
+        for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm aarch64-pc-windows-gnullvm; do
             mkdir -p "$prepared/programs/rust-program-$target"
             case "$target" in
                 *-windows-*) for name in kuvo-box.exe kuvo-keeper.exe kuvo-starter.exe libunwind.dll; do printf 'stand-in %s %s\n' "$name" "$stamp" >"$prepared/programs/rust-program-$target/$name"; done ;;
@@ -523,7 +523,7 @@ assert.equal(manifest.pack.sha256, crypto.createHash("sha256").update(fs.readFil
 // The Rust release built from the version's folders: every target's pack and the bridge's, served
 // beside boxes.json as named.
 assert.equal(manifest.launch, "rust");
-assert.deepEqual(Object.keys(manifest.packs).sort(), ["aarch64-apple-darwin", "aarch64-unknown-linux-musl",
+assert.deepEqual(Object.keys(manifest.packs).sort(), ["aarch64-apple-darwin", "aarch64-pc-windows-gnullvm", "aarch64-unknown-linux-musl",
   "x86_64-apple-darwin", "x86_64-pc-windows-gnullvm", "x86_64-unknown-linux-musl"]);
 const bridge = JSON.parse(Buffer.from(JSON.parse(manifest.bridge).manifest, "base64"));
 assert.equal(bridge.version, bridgeVersion);

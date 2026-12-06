@@ -32,7 +32,7 @@
 #   BOX_URL     where the pack is published (default: this version's GitHub release)
 #   RUST_PROGRAMS  a folder of the Rust box's programs, one folder per target as scripts/rust-release.sh
 #               stages them (rust-program-<target>/kuvo-box; Windows's kuvo-box.exe with
-#               kuvo-starter.exe and libunwind.dll), for all five targets: the release built here is
+#               kuvo-starter.exe and libunwind.dll), for all six targets: the release built here is
 #               then the Rust one, as scripts/rust-release.sh prepares it, carried whole in the app
 #               (a box given the app's folder takes the pack for its target from beside boxes.json):
 #               the primary native pack, each target's pack (scripts/box-release.sh
@@ -88,10 +88,18 @@ APP_ID="${APP_ID:-run.kuvo.code}"
 case "$APP_ID" in
     *[!A-Za-z0-9.-]* | "" | .* | *.box) echo "Not a bundle ID for Kuvo Code: $APP_ID" >&2; exit 2 ;;
 esac
-# Updates: Sparkle reads the feed from the newest GitHub release and installs only updates signed
-# with the private half of this key, the one every Kuvo app shares (0.7 read the same feed with the
-# same key, so it updates into this app).
-REAL_FEED_URL="https://github.com/serhatandic/kuvo-code/releases/latest/download/appcast.xml"
+# Updates: Sparkle reads its channel's feed on GitHub and installs only updates signed with the
+# private half of this key, the one every Kuvo app shares (0.7 read the release feed with the same
+# key, so it updates into this app). A release reads the newest release's feed; a beta (VERSION like
+# 0.8.0-beta.N) the fixed beta tag's, since GitHub's latest skips prereleases (the keeper's rule
+# too: CHANNELS in box/crates/kuvo_keeper/src/updater.rs). Both carry the newest release and the
+# newest newer beta, in the "beta" channel (scripts/merge-appcast.py), so "Get beta updates" works
+# from either: publishing refreshes the beta tag's with each beta and each release, and the newest
+# full release's with each beta. (No build carries either yet: public builds are parked.)
+# scripts/check-desktop-app.sh reads both lines.
+REAL_FEED_URL="https://github.com/serhatandic/kuvo/releases/latest/download/appcast.xml"
+REAL_BETA_FEED_URL="https://github.com/serhatandic/kuvo/releases/download/beta/appcast.xml"
+real_feed() { [ "$1" = "$REAL_FEED_URL" ] || [ "$1" = "$REAL_BETA_FEED_URL" ]; }
 REAL_UPDATE_PUBLIC_KEY="uG/YbzL4kf+DAYCiTTfK8ztEOBo96hkEAuKk9rw9BE4="
 if [ "${PRIVATE_FEED:-}" = 1 ]; then
     # (The user's own copy, before the first release with a feed: its own feed and key, both.)
@@ -102,7 +110,7 @@ if [ "${PRIVATE_FEED:-}" = 1 ]; then
         [ -n "${FEED_URL:-}" ] || { echo "A private feed takes its address: FEED_URL." >&2; exit 2; }
     fi
     [ -n "${UPDATE_PUBLIC_KEY:-}" ] || { echo "A private feed takes the key its updates are signed with: UPDATE_PUBLIC_KEY." >&2; exit 2; }
-    if [ "$UPDATE_PUBLIC_KEY" = "$REAL_UPDATE_PUBLIC_KEY" ] || [ "$FEED_URL" = "$REAL_FEED_URL" ]; then
+    if [ "$UPDATE_PUBLIC_KEY" = "$REAL_UPDATE_PUBLIC_KEY" ] || real_feed "$FEED_URL"; then
         echo "A private feed is never Kuvo Code's own feed or key." >&2
         exit 2
     fi
@@ -116,14 +124,14 @@ else
         echo "A copy's feed takes both FEED_URL and UPDATE_PUBLIC_KEY." >&2
         exit 2
     fi
-    if [ "${UPDATE_PUBLIC_KEY:-}" = "$REAL_UPDATE_PUBLIC_KEY" ] || [ "${FEED_URL:-}" = "$REAL_FEED_URL" ]; then
+    if [ "${UPDATE_PUBLIC_KEY:-}" = "$REAL_UPDATE_PUBLIC_KEY" ] || real_feed "${FEED_URL:-}"; then
         echo "A copy of its own never reads Kuvo Code's own feed or trusts its key: they'd offer it the real app." >&2
         exit 2
     fi
 fi
 FEED_URL="${FEED_URL:-}"
 UPDATE_PUBLIC_KEY="${UPDATE_PUBLIC_KEY:-}"
-RUST_TARGETS="aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm"
+RUST_TARGETS="aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm aarch64-pc-windows-gnullvm"
 [ -n "${RUST_PROGRAMS:-}" ] || { echo "Provide RUST_PROGRAMS from scripts/rust-release.sh." >&2; exit 2; }
 if [ -n "${RUST_PROGRAMS:-}" ]; then
     RUST_PROGRAMS=$(cd "$RUST_PROGRAMS" && pwd -P)
@@ -145,7 +153,7 @@ OUT_GIVEN="${OUT:-build}"
 mkdir -p "$OUT_GIVEN"
 OUT=$(cd "$OUT_GIVEN" && pwd -P)
 APP="$OUT/Kuvo.app"
-BOX_URL="${BOX_URL:-https://github.com/serhatandic/kuvo-code/releases/download/v$VERSION/box-$VERSION.tar.gz}"
+BOX_URL="${BOX_URL:-https://github.com/serhatandic/kuvo/releases/download/v$VERSION/box-$VERSION.tar.gz}"
 
 # Rust where gpui/README.md keeps it, when it isn't on the PATH already.
 if ! command -v cargo >/dev/null 2>&1; then
@@ -255,7 +263,7 @@ if [ -z "$BOX_SIGNING_KEY" ]; then
     echo "No KUVO_BOX_SIGNING_KEY: the box's release is signed with a key made for this build, which no box trusts for an update."
 fi
 mkdir "$RELEASE_DIR"
-# One native release from staged programs, with all five target packs and
+# One native release from staged programs, with all six target packs and
 # the stored signed bridge. The primary archive is the Apple silicon target.
 set --
 for target in $RUST_TARGETS; do
