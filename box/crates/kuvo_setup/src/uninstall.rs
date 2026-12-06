@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use kuvo_os::process::ProcessIdentity;
+use kuvo_os::process::{ProcessIdentity, ProcessState};
 use kuvo_store::{
     files::{remove_file_synced, remove_tree_synced},
     home::Home,
@@ -462,10 +462,48 @@ pub(crate) fn live_processes(files: &Files) -> Result<Vec<&'static str>, Error> 
             running.push(*role);
         }
     }
-    if !files.names("run/agents/hold")?.is_empty() {
+    if agents_held(files)? {
         running.push("coding agents' processes");
     }
     Ok(running)
+}
+
+/// Whether a coding agent's holder still runs here, as its record in `run/agents/hold` names it.
+/// What ended holders leave there (their last output in `evidence`, `lifecycle.log`, the record of
+/// one that was killed) isn't one. A record that can't be read may be.
+fn agents_held(files: &Files) -> Result<bool, Error> {
+    const HOLD: &str = "run/agents/hold";
+    let names = files.names(HOLD)?;
+    for name in &names {
+        if let Some(id) = name.strip_suffix(".json") {
+            let Some(record) = files.read::<Value>(&format!("{HOLD}/{id}.json"))? else {
+                continue;
+            };
+            let process = serde_json::from_value::<ProcessIdentity>(record["process"].clone());
+            let gone = match (process, record["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok())) {
+                (Ok(process), _) => process.state() == ProcessState::Stale,
+                // (A holder from before 0.8 noted only its number.)
+                (Err(_), Some(pid)) => matches!(ProcessIdentity::read(pid), Ok(None)),
+                (Err(_), None) => false,
+            };
+            if !gone {
+                return Ok(true);
+            }
+        } else if let Some(id) = name.strip_suffix(".journal")
+            && !names.contains(&format!("{id}.json"))
+        {
+            // (One just starting writes its journal before its record; one that never got to it
+            // left its journal long ago.)
+            let journal = files.path(&format!("{HOLD}/{name}"));
+            if fs::metadata(&journal)
+                .and_then(|entry| entry.modified())
+                .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < Duration::from_secs(60)))
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn claim(files: &Files, path: &str) -> Result<OwnedLock, Error> {

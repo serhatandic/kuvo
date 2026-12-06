@@ -282,6 +282,30 @@ fn a_removal_whose_startup_entries_stay_leaves_kuvo_able_to_start() {
     assert!(scratch.asked().is_empty(), "nothing was signed out");
 }
 
+/// Kuvo keeps what its coding agents' ended holders leave (their last output, their log, the record
+/// of one that was killed): a computer that has ever run an agent can be removed all the same. Only
+/// a holder that still runs stops it.
+#[test]
+fn only_a_live_agents_holder_stops_a_removal() {
+    let scratch = Scratch::new();
+    let hold = scratch.home().join("run/agents/hold");
+    write(&hold.join("lifecycle.log"), "ended");
+    write(&hold.join("evidence/0123456789ab.journal"), "its last output");
+    let mut agent = Command::new("sleep").arg("30").spawn().unwrap();
+    let process = kuvo_os::process::ProcessIdentity::read(agent.id()).unwrap().unwrap();
+    let record = serde_json::json!({"proto": "hold/1", "id": "0123456789ac", "pid": agent.id(), "process": process});
+    write(&hold.join("0123456789ac.json"), &record.to_string());
+    let running = leaving::still_running(&scratch.home()).unwrap();
+    agent.kill().unwrap();
+    agent.wait().unwrap();
+
+    assert_eq!(running, ["coding agents' processes"]);
+    assert!(leaving::still_running(&scratch.home()).unwrap().is_empty(), "it was killed: its record is all that's left");
+    // (One just starting has its journal before its record.)
+    write(&hold.join("0123456789ad.journal"), "");
+    assert_eq!(leaving::still_running(&scratch.home()).unwrap(), ["coding agents' processes"]);
+}
+
 #[test]
 fn all_data_says_its_size() {
     let scratch = Scratch::new();
