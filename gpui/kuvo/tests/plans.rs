@@ -447,3 +447,157 @@ fn settings_account_reads_the_account_again_as_it_opens(cx: &mut TestAppContext)
     cx.run_until_parked();
     assert!(shown(cx, "account-who"));
 }
+
+/// #5065: what the sandbox's box says of it, as its words: `said` merged into it, `row` into its row.
+fn sandbox_saying(said: serde_json::Value, row: serde_json::Value, state: &'static str) -> Vec<Sandbox> {
+    vec![Sandbox::new("Sandbox", "pro", "monthly", state, "2027-01-02T00:00:00.000Z").saying(said, row)]
+}
+
+/// A granted plan draws no button whose only behaviour is an error: no Change Plan, no Cancel
+/// Sandbox, only its one plain line.
+#[gpui::test]
+fn a_granted_plan_says_so_and_offers_no_cancel_or_change(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let grant = serde_json::json!({ "granted": true, "grant": { "title": "Pro · Complimentary grant", "words": "Managed outside billing, no renewal or charge." } });
+    stand_in.cloud(Cloud::signed_in(sandbox_saying(grant, serde_json::json!({}), "ready"), Licence::Included));
+    let (_, page, cx) = open(cx, stand_in);
+    click(cx, "rail-computers");
+    click(cx, "computer-key_sb_Sandbox");
+    assert_eq!(page.read_with(cx, |page, _| page.said("sandbox-plan")), Some(("Pro · Complimentary grant".into(), "Managed outside billing, no renewal or charge.".into())));
+    assert!(!shown(cx, "sandbox-change-plan"), "no Change Plan on a granted plan");
+    assert!(!shown(cx, "action-cancel-sandbox-button"), "no Cancel Sandbox on a granted plan");
+}
+
+/// On standby a sandbox is available, never away: no "away" on its row, its page says so quietly.
+#[gpui::test]
+fn a_sandbox_on_standby_is_available_not_away(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let standby = serde_json::json!({ "standby": { "words": "Standby · wakes automatically" } });
+    let row = serde_json::json!({ "reach": "away", "title": "Available", "reachTitles": { "away": "Available" }, "atWork": [], "working": 0 });
+    stand_in.cloud(Cloud::signed_in(sandbox_saying(standby, row, "ready"), Licence::Included));
+    let (_, page, cx) = open(cx, stand_in);
+    click(cx, "rail-computers");
+    let status = page.read_with(cx, |page, _| page.said("computers-row-key_sb_Sandbox").map(|(_, status)| status));
+    assert_eq!(status.as_deref(), Some("Quiet"), "on standby it's available, not away");
+    assert!(!shown(cx, "computer-meta-key_sb_Sandbox"), "the sidebar says nothing of it being away");
+    click(cx, "computer-key_sb_Sandbox");
+    assert_eq!(page.read_with(cx, |page, _| page.shown_line()), Some("Standby · wakes automatically".into()));
+}
+
+/// Ended, its row says its days to export, and its page has the one banner with Export Data and
+/// Resubscribe, and nothing to cancel or change.
+#[gpui::test]
+fn an_ended_plan_lists_its_days_and_offers_its_export(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let ended = serde_json::json!({ "line": { "words": "Ended · 12 days to export", "tone": "quiet" },
+        "banner": { "title": "Plan ended — Sandbox deletes on 18 December 2026 (12 days left)", "deletesAt": "2026-12-18T09:00:00.000Z", "fileName": "Sandbox-export-2026-12-06.tar", "exportLabel": "Export Data", "resubscribeLabel": "Resubscribe" } });
+    let row = serde_json::json!({ "reach": "away", "title": "Ended · 12 days to export", "atWork": [], "working": 0 });
+    stand_in.cloud(Cloud::signed_in(sandbox_saying(ended, row, "ended"), Licence::Included));
+    let (_, page, cx) = open(cx, stand_in);
+    click(cx, "rail-computers");
+    click(cx, "computer-key_sb_Sandbox");
+    assert!(shown(cx, "sandbox-ended") && shown(cx, "sandbox-export") && shown(cx, "sandbox-resubscribe"));
+    assert!(!shown(cx, "computer-head-line"), "its banner says it ended: the header doesn't again");
+    assert!(!shown(cx, "sandbox-change-plan") && !shown(cx, "action-cancel-sandbox-button"), "an ended plan has nothing to change or cancel");
+    click(cx, "sandbox-resubscribe");
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
+}
+
+/// In its last days the header says when it deletes, in red, as its row does.
+#[gpui::test]
+fn an_ended_plan_in_its_last_days_says_so_in_red(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let ended = serde_json::json!({ "line": { "words": "Deletes in 2 days", "tone": "urgent" },
+        "banner": { "title": "Plan ended — Sandbox deletes on 8 December 2026 (2 days left)", "deletesAt": "2026-12-08T09:00:00.000Z", "fileName": "Sandbox-export-2026-12-06.tar", "exportLabel": "Export Data", "resubscribeLabel": "Resubscribe", "heading": "Deletes in 2 days" } });
+    let row = serde_json::json!({ "reach": "away", "title": "Deletes in 2 days", "atWork": [], "working": 0 });
+    stand_in.cloud(Cloud::signed_in(sandbox_saying(ended, row, "ended"), Licence::Included));
+    let (_, page, cx) = open(cx, stand_in);
+    click(cx, "rail-computers");
+    click(cx, "computer-key_sb_Sandbox");
+    assert_eq!(page.read_with(cx, |page, _| page.shown_line()), Some("Deletes in 2 days".into()));
+    assert!(page.read_with(cx, |page, _| page.shown_line_urgent()), "red, as its row says it");
+}
+
+/// A conversation on a sandbox opened while it's on standby: its last copy at once, its box's
+/// words for waking it where it was opened (no "isn't answering"), Try Again once given up on, and
+/// nothing once it's live.
+#[gpui::test]
+fn a_conversation_on_a_sandbox_says_it_wakes_then_shows_it_live(cx: &mut TestAppContext) {
+    use kuvo_box::follow::ConversationUpdate;
+    use kuvo_box::messages::{Away, AwayComputer, RentalWake};
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, _, cx) = open(cx, stand_in);
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_signup", window, cx));
+    cx.run_until_parked();
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().cloned()).expect("the conversation");
+    let client = view.read_with(cx, |view, _| view.client().clone());
+    let live = kuvo::conversation::read_now(&client, "ses_signup").expect("the conversation");
+    let waking = |state: &str, message: &str, retry: Option<&str>| {
+        let mut conversation = live.clone();
+        conversation.away = Some(Away { computer: AwayComputer { id: "key_sb_Sandbox".into(), name: "Sandbox".into() }, last_seen: Some(NOW - 60_000.), updating: false, back_at: None, standby: true });
+        conversation.wake = Some(RentalWake { state: state.into(), message: message.into(), retry: retry.map(str::to_owned) });
+        ConversationUpdate::Conversation(conversation)
+    };
+    let said = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.wake().map(|wake| wake.message.clone()));
+    view.update(cx, |view, cx| view.take(waking("starting", "Waking Sandbox…", None), cx));
+    cx.run_until_parked();
+    assert_eq!(said(cx).as_deref(), Some("Waking Sandbox…"));
+    assert!(shown(cx, "rental-wake") && !shown(cx, "rental-wake-again"));
+    assert_eq!(view.read_with(cx, |view, cx| view.composer().read(cx).picker_notice()), None, "never said to be away or not answering");
+    view.update(cx, |view, cx| view.take(waking("delayed", "Taking longer than usual…", None), cx));
+    cx.run_until_parked();
+    assert_eq!(said(cx).as_deref(), Some("Taking longer than usual…"));
+    view.update(cx, |view, cx| view.take(waking("retry", "Couldn’t wake Sandbox", Some("Try Again")), cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "rental-wake-again"), "Try Again once it's given up on");
+    view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(live.clone()), cx));
+    cx.run_until_parked();
+    assert_eq!(said(cx), None);
+    assert!(!shown(cx, "rental-wake"), "the waking state clears once it's live");
+}
+
+/// The panel's Files and terminal tabs on a sandbox being woken say so as its conversation does:
+/// the box's words, Try Again once given up on (asked of this computer's box), nothing once live,
+/// and a terminal that couldn't start meanwhile starts then.
+#[gpui::test]
+fn files_and_terminals_on_a_waking_sandbox_say_it_wakes(cx: &mut TestAppContext) {
+    use kuvo::panel::Kind;
+    use kuvo::terminal::TerminalState;
+    use kuvo_box::follow::ConversationUpdate;
+    use kuvo_box::messages::{Away, AwayComputer, RentalWake};
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, _, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_signup", window, cx));
+    cx.run_until_parked();
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().cloned()).expect("the conversation");
+    let client = view.read_with(cx, |view, _| view.client().clone());
+    let live = kuvo::conversation::read_now(&client, "ses_signup").expect("the conversation");
+    let waking = |state: &str, message: &str, retry: Option<&str>| {
+        let mut conversation = live.clone();
+        conversation.away = Some(Away { computer: AwayComputer { id: "key_sb_Sandbox".into(), name: "Sandbox".into() }, last_seen: Some(NOW - 60_000.), updating: false, back_at: None, standby: true });
+        conversation.wake = Some(RentalWake { state: state.into(), message: message.into(), retry: retry.map(str::to_owned) });
+        ConversationUpdate::Conversation(conversation)
+    };
+    let said = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        shown(cx, "panel-rental-wake")
+    };
+    workspace.update_in(cx, |workspace, _, cx| workspace.show_panel(Kind::Files, cx));
+    view.update(cx, |view, cx| view.take(waking("starting", "Waking Sandbox…", None), cx));
+    assert!(said(cx), "Files says it wakes");
+    assert!(shown(cx, "panel-rental-wake-spinner") && !shown(cx, "panel-rental-wake-again"), "a small spinner while it wakes");
+    stand_in.terminals_refused_as(Some((503, serde_json::json!({ "message": "Sandbox is waking." }))));
+    workspace.update_in(cx, |workspace, _, cx| workspace.panel().update(cx, |panel, cx| panel.open(Kind::Terminal(1), cx)));
+    view.update(cx, |view, cx| view.take(waking("retry", "Couldn’t wake Sandbox", Some("Try Again")), cx));
+    assert!(said(cx), "a terminal says it too");
+    click(cx, "panel-rental-wake-again");
+    cx.run_until_parked();
+    assert_eq!(stand_in.seen_at("POST", "kuvo/computers/key_sb_Sandbox/connect").len(), 1, "Try Again asks this computer's box to wake it");
+    cx.run_until_parked();
+    let terminal = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).terminal()).expect("its terminal");
+    assert!(terminal.read_with(cx, |terminal, _| terminal.state()) != TerminalState::Running, "no shell while it wakes");
+    stand_in.terminals_refused_as(None);
+    view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(live.clone()), cx));
+    assert!(!said(cx), "nothing once it's live");
+    assert_eq!(terminal.read_with(cx, |terminal, _| terminal.state()), TerminalState::Running, "its terminal starts once it's live");
+}

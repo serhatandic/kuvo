@@ -65,6 +65,7 @@ pub mod time;
 pub mod title_bar;
 pub mod tool_step;
 pub mod updates;
+pub mod waking;
 pub mod work_bars;
 pub mod workspace;
 pub mod yours;

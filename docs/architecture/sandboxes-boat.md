@@ -36,10 +36,11 @@ if the sender leaves; until custody is confirmed the sender remains responsible.
 Retry the same operation ID; owner deduplicates, preserves order and acknowledges.
 Subscription Ready includes sleep; connection readiness requires an authenticated
 peer answering, not boat's running state. Target 10 seconds to connect (95% within
-30 seconds, measured cold). Show “Starting…”, after 30 seconds “Taking longer than
-usual — your message is queued”, after two minutes a retryable failure retaining
-the queue. Boxes supply these states; clients only draw them. Never Offline for
-normal sleep; keep the cached transcript visible.
+30 seconds, measured cold). Where the user acted, show “Waking Sandbox…”, after 15
+seconds “Taking longer than usual…”, after two minutes (or a refused wake) “Couldn’t wake
+Sandbox” with Try Again, retaining the queue; the Computers row says only “Waking…”.
+Boxes supply these states; clients only draw them. Never Offline, away or asleep for
+normal sleep (“Standby · wakes automatically” on its page); keep the cached transcript visible.
 
 **Scheduled work.** The account service holds each rental's next UTC wake/check
 deadline and revision, not the instructions; the box's `kuvo_work::wakes` owns routines,

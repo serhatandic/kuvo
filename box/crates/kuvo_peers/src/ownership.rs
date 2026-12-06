@@ -92,6 +92,8 @@ pub struct Handle {
     setup_changes: Option<Arc<dyn Fn() -> SetupChanges + Send + Sync>>,
     custody: Option<Arc<dyn Custody>>,
     rental_peer: Option<Arc<dyn Fn(&str, &ComputerKey) -> bool + Send + Sync>>,
+    /// A rented computer whose plan ended: it isn't woken (its plan's banner says where it stands).
+    rental_ended: Option<Arc<dyn Fn(&str, &ComputerKey) -> bool + Send + Sync>>,
     receive_custody: bool,
     wakes: Arc<Mutex<BTreeMap<ComputerKey, Wake>>>,
 }
@@ -100,27 +102,56 @@ struct Wake {
     began: Instant,
     at: i64,
     last: Instant,
+    /// The wake was asked for and refused (the service or relay said no): given up on at once.
+    refused: bool,
 }
 
-#[derive(Clone, Copy)]
+/// A rented computer being woken where the user acted: its first seconds, then slower than usual,
+/// then given up on (it can be tried again). Its words are said where the user opened or sent
+/// something; the Computers row says only [`WakeStatus::ROW`] meanwhile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WakeStatus {
     Starting,
     Delayed,
     Retry,
 }
 impl WakeStatus {
-    pub fn words(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Starting => ("starting", "Starting…"),
-            Self::Delayed => (
-                "delayed",
-                "Taking longer than usual — your message is queued",
-            ),
-            Self::Retry => (
-                "retry",
-                "Could not start yet. Try again — queued messages are kept.",
-            ),
+    /// After this long a wake is said to be taking longer than usual.
+    pub const DELAYED_AFTER: Duration = Duration::from_secs(15);
+    /// After this long it's given up on, and can be tried again.
+    pub const RETRY_AFTER: Duration = Duration::from_secs(120);
+    /// The Computers row's quiet word while it wakes.
+    pub const ROW: &'static str = "Waking…";
+    /// The label of the way to try again, once it's given up on.
+    pub const TRY_AGAIN: &'static str = "Try Again";
+
+    pub fn after(elapsed: Duration) -> Self {
+        if elapsed < Self::DELAYED_AFTER {
+            Self::Starting
+        } else if elapsed < Self::RETRY_AFTER {
+            Self::Delayed
+        } else {
+            Self::Retry
         }
+    }
+
+    /// Its state and the words said where the user acted, naming the computer (`name`).
+    pub fn words(self, name: &str) -> (&'static str, String) {
+        match self {
+            Self::Starting => ("starting", format!("Waking {name}…")),
+            Self::Delayed => ("delayed", "Taking longer than usual…".into()),
+            Self::Retry => ("retry", format!("Couldn’t wake {name}")),
+        }
+    }
+
+    /// What a page says of it: `{state, message}`, and `retry` (its label) once given up on.
+    pub fn said(self, name: &str) -> serde_json::Value {
+        let (state, message) = self.words(name);
+        let mut said = serde_json::json!({"state": state, "message": message});
+        if self == Self::Retry {
+            said["retry"] = Self::TRY_AGAIN.into();
+        }
+        said
     }
 }
 
@@ -385,6 +416,7 @@ impl Handle {
             setup_changes: None,
             custody: None,
             rental_peer: None,
+            rental_ended: None,
             receive_custody: false,
             wakes: Default::default(),
         }
@@ -400,6 +432,17 @@ impl Handle {
         self.receive_custody = receive;
         self.rental_peer = Some(Arc::new(rented));
         self
+    }
+
+    /// Says which rented computers' plans ended: those are never woken, nor said to be waking.
+    pub fn with_ended_rentals(mut self, ended: impl Fn(&str, &ComputerKey) -> bool + Send + Sync + 'static) -> Self {
+        self.rental_ended = Some(Arc::new(ended));
+        self
+    }
+
+    fn rental_ended(&self, peer: &ComputerKey) -> bool {
+        let Some(scope) = (self.accepted)().id else { return false };
+        self.rental_ended.as_ref().is_some_and(|ended| ended(&scope, peer))
     }
 
     pub async fn hold_if_rental(&self, peer: ComputerKey, request: &Request) -> CustodyStatus {
@@ -439,6 +482,10 @@ impl Handle {
     }
 
     fn mark_wake(&self, peer: ComputerKey) {
+        self.mark_wake_as(peer, false);
+    }
+
+    fn mark_wake_as(&self, peer: ComputerKey, refused: bool) {
         let now = Instant::now();
         let view = self.reader.view();
         let mut wakes = self.wakes.lock().unwrap();
@@ -447,11 +494,20 @@ impl Handle {
         });
         wakes
             .entry(peer)
-            .and_modify(|wake| wake.last = now)
+            .and_modify(|wake| {
+                if wake.refused && !refused {
+                    // (Asked again after a refusal: this wake begins now.)
+                    wake.began = now;
+                    wake.at = self.reader.now();
+                }
+                wake.last = now;
+                wake.refused = refused;
+            })
             .or_insert(Wake {
                 began: now,
                 at: self.reader.now(),
                 last: now,
+                refused,
             });
     }
 
@@ -467,36 +523,37 @@ impl Handle {
         }
         if retry {
             self.wakes.lock().unwrap().retain(|key, wake| {
-                *key != peer || wake.began.elapsed() < Duration::from_secs(120)
+                *key != peer || (!wake.refused && wake.began.elapsed() < WakeStatus::RETRY_AFTER)
             });
         }
         self.wake_rental_after_refusal(peer).await
     }
 
     pub async fn wake_rental_after_refusal(&self, peer: ComputerKey) -> bool {
-        if !self.is_rental(&peer) {
+        if !self.is_rental(&peer) || self.rental_ended(&peer) {
             return false;
         }
-        if self
-            .wakes
-            .lock()
-            .unwrap()
-            .get(&peer)
-            .is_some_and(|wake| wake.last.elapsed() < Duration::from_secs(10))
-        {
-            return true;
+        // One ask at a time: a wake asked for in the last ten seconds is under way, and one
+        // refused in the last minute is only asked again by Try Again (`wake_rental` with retry).
+        if let Some(wake) = self.wakes.lock().unwrap().get(&peer) {
+            let quiet = if wake.refused { Duration::from_secs(60) } else { Duration::from_secs(10) };
+            if wake.last.elapsed() < quiet {
+                return !wake.refused;
+            }
         }
         let Some(custody) = &self.custody else {
             return false;
         };
         let accepted = custody.wake(peer).await;
-        if accepted {
-            self.mark_wake(peer);
-        }
+        // A refused wake is said where the user acted, as one that couldn't wake it.
+        self.mark_wake_as(peer, !accepted);
         accepted
     }
 
     pub fn wake_status(&self, peer: ComputerKey) -> Option<WakeStatus> {
+        if self.rental_ended(&peer) {
+            return None;
+        }
         let view = self.reader.view();
         let mut wakes = self.wakes.lock().unwrap();
         let wake = wakes.get(&peer)?;
@@ -509,11 +566,10 @@ impl Handle {
             wakes.remove(&peer);
             return None;
         }
-        Some(match wake.began.elapsed().as_secs() {
-            0..30 => WakeStatus::Starting,
-            30..120 => WakeStatus::Delayed,
-            _ => WakeStatus::Retry,
-        })
+        if wake.refused {
+            return Some(WakeStatus::Retry);
+        }
+        Some(WakeStatus::after(wake.began.elapsed()))
     }
 
     /// Subscribe to grant and accepted-setup changes independently of relay announcements.

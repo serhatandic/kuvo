@@ -49,6 +49,8 @@ it("a granted sandbox skips checkout and runs the same lifecycle, and revoking i
   assert.equal(subscription.status, "active");
   assert.equal(subscription.sandbox.plan, "starter");
   assert.equal(subscription.sandbox.state, "starting");
+  assert.equal(subscription.granted, true, "the app says a granted plan is managed outside billing");
+  assert.equal(subscription.sandbox.exportUntil, null, "nothing to export while it runs");
   const sandboxId: string = subscription.sandbox.id;
   // A grant is used up by its sandbox: the next hold is an ordinary sale, refused while paused.
   assert.equal((await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly" } })).json.error, "sales_paused");
@@ -125,6 +127,9 @@ it("a granted sandbox skips checkout and runs the same lifecycle, and revoking i
   const ended = (await call("GET", path, { token })).json;
   assert.equal(ended.phase, "export");
   assert.equal(ended.exportUntil, clock.now() + 14 * DAY);
+  const endedSub = (await call("GET", "/v1/subscriptions", { token })).json.subscriptions[0];
+  assert.equal(endedSub.sandbox.state, "ended");
+  assert.equal(endedSub.sandbox.exportUntil, new Date(clock.now() + 14 * DAY).toISOString(), "the app counts the days to export from it");
   assert.equal(mail.to("owner@example.com").filter((m) => m.subject.endsWith("has ended")).length, 1);
   assert.equal((await call("POST", `${path}/wake`, { token })).status, 409);
   const exported = await call("GET", `${path}/export`, { token });

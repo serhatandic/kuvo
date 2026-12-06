@@ -246,6 +246,98 @@ pub struct Rental {
     pub renews: Option<String>,
     #[serde(default)]
     pub status: Option<String>,
+    /// What its box says for a client to draw (PROTOCOL.md, "Rented computers"): on standby (stopped
+    /// while idle, available all the same); its line under its name; an ended plan's banner; its
+    /// export to a file; a granted plan's billing line.
+    #[serde(default)]
+    pub standby: Option<Standby>,
+    #[serde(default)]
+    pub line: Option<RentalLine>,
+    #[serde(default)]
+    pub banner: Option<Banner>,
+    #[serde(default)]
+    pub export: Option<Export>,
+    #[serde(default)]
+    pub grant: Option<Grant>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct Standby {
+    pub words: String,
+}
+
+/// A rented computer's line under its name, `urgent` in its last days.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct RentalLine {
+    pub words: String,
+    /// Its words where there's little room beside the name (the sidebar).
+    #[serde(default)]
+    pub short: Option<String>,
+    #[serde(default)]
+    pub tone: String,
+}
+
+impl RentalLine {
+    pub fn urgent(&self) -> bool {
+        self.tone == "urgent"
+    }
+}
+
+/// An ended plan: when it deletes, said whole; the file name its export is saved under; Export
+/// Data where it can be exported here (else why not); Resubscribe where it can be taken again.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Banner {
+    pub title: String,
+    #[serde(default)]
+    pub file_name: String,
+    #[serde(default)]
+    pub export_label: Option<String>,
+    #[serde(default)]
+    pub export_note: Option<String>,
+    #[serde(default)]
+    pub resubscribe_label: Option<String>,
+    /// Said under its computer's name on its page, in red: only its last days.
+    #[serde(default)]
+    pub heading: Option<String>,
+}
+
+/// An export to a file: `exporting`, `verifying`, `saved` or `failed`, in its box's words, with
+/// the labels of what can be done with it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Export {
+    pub state: String,
+    pub words: String,
+    #[serde(default)]
+    pub short: String,
+    #[serde(default)]
+    pub done_bytes: u64,
+    #[serde(default)]
+    pub total_bytes: Option<u64>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub cancel_label: Option<String>,
+    #[serde(default)]
+    pub retry_label: Option<String>,
+    #[serde(default)]
+    pub reveal_label: Option<String>,
+}
+
+impl Export {
+    /// How far it's got, 0 to 1, while it streams.
+    pub fn fraction(&self) -> Option<f32> {
+        let total = self.total_bytes.filter(|total| *total > 0)?;
+        Some((self.done_bytes as f64 / total as f64).clamp(0.0, 1.0) as f32)
+    }
+}
+
+/// A granted plan: its one plain line, in place of renewal, Change and Cancel.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct Grant {
+    pub title: String,
+    pub words: String,
 }
 
 impl Rental {
@@ -275,6 +367,9 @@ pub struct Subscription {
     pub period_end: Option<String>,
     #[serde(default)]
     pub sandbox: Option<Rental>,
+    /// An admin's grant: managed outside billing, nothing to renew, change or cancel.
+    #[serde(default)]
+    pub granted: bool,
 }
 
 /// Whether the work licence is held (`GET kuvo/account/licence`): bought on its own
@@ -290,7 +385,33 @@ pub struct Licence {
     pub subscription_id: Option<String>,
 }
 
+/// A plan-ended rental's export to a file this app's user picked (`rental.export.file`).
+pub const EXPORT_FILE: &str = "rental.export.file";
+
 impl BoxClient {
+    /// Streams rental `id`'s export into `into` as its box sends it (every chunk checked there, the
+    /// archive's end last); `hold` gets what stops it. How many bytes came.
+    pub fn export_rental(&self, id: &str, into: &mut dyn std::io::Write, hold: &dyn Fn(crate::transport::Closer) -> bool) -> Result<u64> {
+        let mut stream = self.open(&Request::get(format!("kuvo/account/rentals/{}/export/file", crate::paths::segment(id))), hold)?;
+        if !(200..300).contains(&stream.status) {
+            let mut body = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&mut stream.reader, 64 * 1024), &mut body);
+            return Err(Error::Refused(crate::error::Refusal::from_answer(stream.status, &body)));
+        }
+        std::io::copy(&mut stream.reader, into).map_err(|error| Error::Unreachable(error.to_string()))
+    }
+
+    /// Tells rental `id`'s box the export was saved whole (`bytes` of it, synced, at `path`): its
+    /// box checks that's all it sent, every chunk verified, and says how it stands.
+    pub fn export_saved(&self, id: &str, bytes: u64, path: &str) -> Result<Export> {
+        self.value(&Request::post(format!("kuvo/account/rentals/{}/export/saved", crate::paths::segment(id)), json!({ "bytes": bytes, "path": path })))
+    }
+
+    /// Cancels rental `id`'s export, or forgets one that ended.
+    pub fn cancel_export(&self, id: &str) -> Result<()> {
+        self.nothing(&Request::delete(format!("kuvo/account/rentals/{}/export", crate::paths::segment(id))))
+    }
+
     /// Whether this box holds the setup's account (`account.plans`).
     pub fn has_plans(&self) -> bool {
         self.advertises(FEATURE)

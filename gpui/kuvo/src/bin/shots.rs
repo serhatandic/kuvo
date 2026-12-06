@@ -337,6 +337,7 @@ fn model_picker_away(workspace: &mut Workspace, window: &mut Window, cx: &mut Co
         last_seen: Some(NOW - 12. * 60_000.),
         updating: false,
         back_at: None,
+        standby: false,
     });
     view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
     model_picker(workspace, window, cx);
@@ -871,6 +872,27 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "c2a-behind-all", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c2a_all) },
     Screen { slug: "c2a-sandbox", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c2a_sandbox) },
     Screen { slug: "c2a-add", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
+    // #5065: a rented sandbox as its box says it: on standby (available), waking where it was
+    // opened, its plan ended (the days to export, the banner, the export), and a granted plan.
+    Screen { slug: "r5065-standby", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "r5065-standby-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
+    Screen { slug: "r5065-waking-row", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "r5065-ended", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "r5065-ended-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
+    Screen { slug: "r5065-exporting", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
+    Screen { slug: "r5065-exporting-row", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "r5065-verifying", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
+    Screen { slug: "r5065-saved", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
+    Screen { slug: "r5065-export-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
+    Screen { slug: "r5065-deletes", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "r5065-deletes-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
+    Screen { slug: "r5065-granted", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
+    Screen { slug: "r5065-waking", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_waking) },
+    Screen { slug: "r5065-delayed", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_delayed) },
+    Screen { slug: "r5065-wake-failed", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_wake_failed) },
+    Screen { slug: "r5065-files-waking", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_files_waking) },
+    Screen { slug: "r5065-terminal-wake-failed", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_terminal_wake_failed) },
+    Screen { slug: "r5065-ended-conversation", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_ended_conversation) },
     Screen { slug: "p1b-plans", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "p1b-plans-picked", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_picked) },
     // A narrow window: the preview under the words, the cards two to a row.
@@ -2004,6 +2026,90 @@ fn account_read(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
 fn c2a_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     account_read(workspace, cx);
     computers_all(workspace, window, cx);
+}
+/// #5065: the account of the shots of rented sandboxes: "Sandbox" as its box says it in each, and
+/// "Sandbox 2" beside it, ready.
+fn r5065_cloud(slug: &str) -> kuvo::stand_in::cloud::Cloud {
+    use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
+    use serde_json::json;
+    let standby = (json!({ "standby": { "words": "Standby · wakes automatically" } }),
+        json!({ "reach": "away", "title": "Available", "reachTitles": { "away": "Available", "connecting": "Waking…" }, "detail": "Standby · wakes automatically", "atWork": [], "working": 0 }));
+    let ended = |line: &str, tone: &str, banner: &str, export: Option<serde_json::Value>| {
+        let line_words = export.as_ref().filter(|export| matches!(export["state"].as_str(), Some("exporting" | "verifying"))).and_then(|export| export["short"].as_str().map(str::to_owned)).unwrap_or_else(|| line.to_owned());
+        let short = line.strip_prefix("Ended · ").filter(|_| line_words == line);
+        let mut said = json!({ "exportUntil": "2026-12-18T09:00:00.000Z", "line": { "words": line_words, "short": short, "tone": tone },
+            "banner": { "title": banner, "deletesAt": "2026-12-18T09:00:00.000Z", "fileName": "Sandbox-export-2026-12-06.tar", "exportLabel": "Export Data", "resubscribeLabel": "Resubscribe" } });
+        if tone == "urgent" && export.is_none() { said["banner"]["heading"] = json!(line); }
+        if let Some(export) = export { said["export"] = export; }
+        (said, json!({ "reach": "away", "title": line_words, "reachTitles": { "away": line_words }, "atWork": [], "working": 0 }))
+    };
+    let twelve = "Plan ended — Sandbox deletes on 18 December 2026 (12 days left)";
+    let (state, (said, row)) = match slug {
+        "r5065-standby" | "r5065-standby-page" => ("ready", standby),
+        "r5065-waking-row" => ("ready", (json!({}), json!({ "reach": "connecting", "title": "Waking…", "reachTitles": { "away": "Waking…", "connecting": "Waking…" }, "atWork": [], "working": 0 }))),
+        "r5065-ended" | "r5065-ended-page" | "r5065-ended-conversation" => ("ended", ended("Ended · 12 days to export", "quiet", twelve, None)),
+        "r5065-exporting" | "r5065-exporting-row" => ("ended", ended("Ended · 12 days to export", "quiet", twelve, Some(json!({ "state": "exporting", "words": "Exporting… 1.4 / 4.2 GB", "short": "Exporting… 33%", "doneBytes": 1_400_000_000u64, "totalBytes": 4_200_000_000u64, "cancelLabel": "Cancel" })))),
+        "r5065-verifying" => ("ended", ended("Ended · 12 days to export", "quiet", twelve, Some(json!({ "state": "verifying", "words": "Verifying…", "short": "Verifying…", "doneBytes": 4_200_000_000u64, "totalBytes": 4_200_000_000u64, "cancelLabel": "Cancel" })))),
+        "r5065-saved" => ("ended", ended("Ended · 12 days to export", "quiet", twelve, Some(json!({ "state": "saved", "words": "✓ Saved (4.2 GB, verified)", "short": "Exported", "doneBytes": 4_200_000_000u64, "totalBytes": 4_200_000_000u64, "path": "/Users/sam/Downloads/Sandbox-export-2026-12-06.tar", "revealLabel": "Reveal in Finder" })))),
+        "r5065-export-failed" => ("ended", ended("Ended · 12 days to export", "quiet", twelve, Some(json!({ "state": "failed", "words": "Download failed", "short": "Export failed", "doneBytes": 900_000_000u64, "totalBytes": 4_200_000_000u64, "retryLabel": "Try Again" })))),
+        "r5065-deletes" | "r5065-deletes-page" => ("ended", ended("Deletes in 2 days", "urgent", "Plan ended — Sandbox deletes on 8 December 2026 (2 days left)", None)),
+        _ => ("ready", (json!({ "granted": true, "grant": { "title": "Pro · Complimentary grant", "words": "Managed outside billing, no renewal or charge." } }), json!({}))),
+    };
+    Cloud::signed_in(vec![
+        Sandbox::new("Sandbox", "pro", "monthly", state, "2027-01-02T00:00:00.000Z").saying(said, row),
+        Sandbox::new("Sandbox 2", "starter", "monthly", "ready", "2027-01-05T00:00:00.000Z"),
+    ], Licence::Included)
+}
+
+/// #5065: the rented sandbox's page.
+fn r5065_page(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    pick(workspace, Area::Computers, "computer:key_sb_Sandbox", window, cx);
+}
+/// #5065: a conversation on the rented sandbox, opened while it's on standby: its last copy at
+/// once, and its box's words for waking it.
+fn r5065_conversation(workspace: &mut Workspace, wake: Option<kuvo_box::messages::RentalWake>, cx: &mut Context<Workspace>) {
+    r5065_conversation_of(workspace, "ses_recipes", wake, cx);
+}
+fn r5065_conversation_of(workspace: &mut Workspace, session: &str, wake: Option<kuvo_box::messages::RentalWake>, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    let view = workspace.conversation().expect("the conversation").clone();
+    let client = view.read(cx).client().clone();
+    let mut conversation = kuvo::conversation::read_now(&client, session).expect("the conversation");
+    conversation.running = false;
+    conversation.away = Some(kuvo_box::messages::Away {
+        computer: kuvo_box::messages::AwayComputer { id: "key_sb_Sandbox".into(), name: "Sandbox".into() },
+        last_seen: None,
+        updating: false,
+        back_at: None,
+        standby: true,
+    });
+    conversation.wake = wake;
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
+}
+fn r5065_wake(state: &str, message: &str, retry: Option<&str>) -> Option<kuvo_box::messages::RentalWake> {
+    Some(kuvo_box::messages::RentalWake { state: state.into(), message: message.into(), retry: retry.map(str::to_owned) })
+}
+fn r5065_waking(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    r5065_conversation(workspace, r5065_wake("starting", "Waking Sandbox…", None), cx);
+}
+fn r5065_delayed(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    r5065_conversation(workspace, r5065_wake("delayed", "Taking longer than usual…", None), cx);
+}
+fn r5065_wake_failed(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    r5065_conversation(workspace, r5065_wake("retry", "Couldn’t wake Sandbox", Some("Try Again")), cx);
+}
+/// Its Files and terminal tabs say it wakes as its conversation does.
+fn r5065_files_waking(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.show_panel(Kind::Files, cx);
+    r5065_conversation_of(workspace, "ses_signup", r5065_wake("starting", "Waking Sandbox…", None), cx);
+}
+fn r5065_terminal_wake_failed(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.show_panel(Kind::Terminal(0), cx);
+    r5065_conversation_of(workspace, "ses_signup", r5065_wake("retry", "Couldn’t wake Sandbox", Some("Try Again")), cx);
+}
+fn r5065_ended_conversation(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    r5065_conversation(workspace, None, cx);
 }
 /// A rented sandbox's page, its Details open.
 fn c2a_sandbox(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -4956,6 +5062,9 @@ fn main() -> anyhow::Result<()> {
                 } else {
                     stand_in.setup_update(serde_json::json!({ "state": "ready", "version": "0.8.1", "away": [{ "key": "key_studio", "name": "studio-mini" }], "behind": [] }));
                 }
+            }
+            if screen.slug.starts_with("r5065-") {
+                stand_in.cloud(r5065_cloud(screen.slug));
             }
             if screen.slug.starts_with("settings-row-") {
                 // Git, Worktrees and Storage as the box describes them (settings-pages.ts), with

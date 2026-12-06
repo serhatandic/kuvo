@@ -2124,6 +2124,15 @@ impl Workspace {
         self.wire_bars(&view, None, cx);
         self.wire_wakes(&view, session, cx);
         self.wire_shown_files(&view, cx);
+        let rentals = self.rentals();
+        let workspace = cx.entity().downgrade();
+        let show_plans: std::rc::Rc<dyn Fn(&mut Window, &mut App)> = std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+            workspace.update(cx, |workspace, cx| workspace.show_in_computers("plans", window, cx)).ok();
+        });
+        view.update(cx, |view, cx| {
+            view.set_rentals(rentals, cx);
+            view.set_show_plans(show_plans);
+        });
         self._open_reading = Some(self.follow_reading(&view, session, cx));
         window.focus(&view.focus_handle(cx), cx);
         self.open = Open::Conversation { view, session: session.to_owned() };
@@ -2933,12 +2942,14 @@ impl Workspace {
             .cloned();
         // (Its computer by name, as its composer's chip says it, for a side chat's.)
         let on = view.and_then(|view| view.read(cx).composer().read(cx).session_on_name().map(str::to_owned));
+        let waking = view.map(|view| view.read(cx).waking().clone());
         let shown = key.as_ref().and_then(|key| self.panel_shown_later.remove(key));
         let bot = self.bot_chat().is_some();
         let shown_opens = shown.is_some();
         self.panel.update(cx, |panel, cx| {
             panel.set_conversation_on(key, place, elsewhere, bot, cx);
             panel.set_computer_named(on, cx);
+            panel.set_waking(waking, cx);
             match shown {
                 Some((_, Some(folder))) => panel.reveal_folder(&folder, cx),
                 Some((kind, None)) => panel.open(kind, cx),
@@ -3850,7 +3861,21 @@ impl Workspace {
                 }
             }
             self.name_computers_again(cx);
+            // (A rented computer's ended plan is said over its conversations.)
+            let rentals = self.rentals();
+            for view in self.conversation().cloned().into_iter().chain(self.bot_chat().map(|(_, view)| view.clone())) {
+                let rentals = rentals.clone();
+                view.update(cx, |view, cx| view.set_rentals(rentals, cx));
+            }
             cx.notify();
+        }
+    }
+
+    /// Your rented computers, by key, as the box lists them.
+    fn rentals(&self) -> Vec<(String, kuvo_box::plans::Rental)> {
+        match &self.computers {
+            Reading::Ready(computers) => computers.iter().filter_map(|computer| Some((computer.key.clone(), computer.sandbox.clone()?))).collect(),
+            _ => Vec::new(),
         }
     }
 

@@ -690,9 +690,9 @@ impl Origin {
         RowComputer {
             id: self.computer.id.clone(),
             name: self.computer.name.clone(),
-            away: self.standing.away(),
+            away: self.away(),
             updating: self.standing.updating(),
-            last_seen: self.standing.last_seen().map(Number::from),
+            last_seen: self.last_seen(),
             actions: self.session_actions(actions),
         }
     }
@@ -712,7 +712,14 @@ impl Origin {
     }
 
     fn last_seen(&self) -> Option<Number> {
+        if self.rental { return None; }
         self.standing.last_seen().map(Number::from)
+    }
+
+    /// Whether its rows are said to be away. A rented computer stopped while idle is on standby:
+    /// it wakes by itself when its work is opened or sent, so it's never listed as away.
+    fn away(&self) -> bool {
+        self.standing.away() && !self.rental
     }
     fn here(&self) -> Option<bool> {
         self.here.then_some(true)
@@ -846,7 +853,7 @@ impl View {
                         facts: row.facts.clone(),
                         actions: origin.session_actions(&row.actions),
                         computer: origin.computer.clone(),
-                        away: origin.standing.away(),
+                        away: origin.away(),
                         last_seen: origin.last_seen(),
                         updating: origin.standing.updating(),
                         here: origin.here(),
@@ -857,7 +864,7 @@ impl View {
                     directory: row.directory.clone(),
                     facts: row.facts.clone(),
                     computer: origin.computer.clone(),
-                    away: origin.standing.away(),
+                    away: origin.away(),
                     last_seen: origin.last_seen(),
                     updating: origin.standing.updating(),
                     here: origin.here(),
@@ -888,7 +895,7 @@ impl View {
                         asks: row.asks.clone(),
                         actions: origin.actions(&row.actions),
                         computer: origin.computer.clone(),
-                        away: origin.standing.away(),
+                        away: origin.away(),
                         last_seen: origin.last_seen(),
                         updating: origin.standing.updating(),
                         here: origin.here(),
@@ -916,7 +923,7 @@ impl View {
                         queue: row.queue.clone(),
                         actions: origin.actions(&row.actions),
                         computer: origin.computer.clone(),
-                        away: origin.standing.away(),
+                        away: origin.away(),
                         last_seen: origin.last_seen(),
                         updating: origin.standing.updating(),
                         here: origin.here(),
@@ -953,7 +960,7 @@ impl View {
                     offered: lists.catalog.offered.clone(),
                     here: None,
                     pending: None,
-                    away: (standing != Standing::Live).then_some(true),
+                    away: (standing != Standing::Live && !(origin.rental && standing.away())).then_some(true),
                     last_seen: origin.last_seen(),
                     updating: standing.updating(),
                 }

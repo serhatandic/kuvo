@@ -523,8 +523,9 @@ To verify on boat itself (in the acceptance run, from a terminal on the rented c
     answers within about 30 seconds; the message arrives once.
 13. **Keep-alive**: while it works, `boat ls` shows its stop time about two hours ahead, moving on.
 14. **Revoke → export → delete**: `POST /v1/admin/grants/<id>/revoke`. It stops within a minute
-    and the owner gets the "has ended" mail; `GET /v1/admin/grants` shows phase `export`. The app
-    has no export button yet: check the export by `boat` (`GET /sandboxes/<id>/snapshots/latest`
+    and the owner gets the "has ended" mail; `GET /v1/admin/grants` shows phase `export`. Computers
+    lists it "Ended · 14 days to export"; its page's Export Data saves it to a file and says
+    "✓ Saved (…, verified)". Also check the export by `boat` (`GET /sandboxes/<id>/snapshots/latest`
     is `completed`; the download links' host is the one for `BOAT_EXPORT_HOSTS`). Then revoke
     again with `{"erase": true}`: within a minute boat no longer lists it, the phase is `deleted`,
     and the computer leaves the setup.
@@ -540,6 +541,10 @@ KUVO_BOX_BIN=box/target/debug/kuvo-box node --disable-warning=ExperimentalWarnin
 ```
 
 ### The broker's routes
+
+A subscription also says `granted` (an admin's grant: no renewal charge, no Cancel or Change), and
+with rentals on its sandbox says `exportUntil` (ISO), until when an ended plan's data can be
+exported, or null.
 
 `GET /v1/rentals/:id`, `POST .../bind`, `POST .../joined`, `POST .../wake` and `GET .../export`
 need the owning account's session. The main binds a paid rental to its setup before the machine is
