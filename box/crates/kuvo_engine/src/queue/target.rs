@@ -89,7 +89,7 @@ impl Target<'_> {
             AgentTakeBack::Removed => Ok(()),
             AgentTakeBack::Missing => Err(api::Error::Status(
                 StatusCode::NOT_FOUND,
-                "That message isn't waiting any more.".into(),
+                "It isn’t waiting any more.".into(),
             )),
             AgentTakeBack::Busy => Err(api::Error::Status(
                 StatusCode::CONFLICT,

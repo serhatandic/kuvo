@@ -185,7 +185,7 @@ impl Composer {
                     }
                     this.set_note(Note { text: "It was changed elsewhere meanwhile. Save again to put yours in its place.".into(), warning: true }, cx);
                 }
-                Err(went @ (NotEdited::Delivered | NotEdited::Gone)) => this.went_meanwhile(matches!(went, NotEdited::Delivered), cx),
+                Err(went @ (NotEdited::Delivered(_) | NotEdited::Gone(_))) => this.went_meanwhile(matches!(went, NotEdited::Delivered(_)), cx),
                 Err(NotEdited::Failed(error)) => this.set_note(Note { text: format!("It couldn’t be saved: {}", kuvo_box::accounts::said(&error)).into(), warning: true }, cx),
             }
             cx.notify();
@@ -202,6 +202,7 @@ impl Composer {
         self.attach_as(attached, names, cx);
         self.set_quotes(quotes, cx);
         self.field.update(cx, |field, cx| field.set_text(ahead_of(&edited, &text), cx));
+        // Left to move (#5637): the box's words for why the change didn't go, with what to do.
         let said = if delivered { "It already went to the agent" } else { "It isn’t waiting any more" };
         self.note = Some(Note { text: format!("{said} · Send your change as a new message").into(), warning: false });
         self.noted = self.text(cx);

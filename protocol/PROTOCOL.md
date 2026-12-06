@@ -562,6 +562,17 @@ every client, and with no client connected.
 - A client of a `queue.edit` box draws a message for the agent's next step (`steer`, not `held`)
   in the conversation, wherever it waits, until the conversation has it. The queue over the
   composer is what waits for the run to end.
+- **What's offered** (#5616): each message says where it's drawn (`shownIn`: `composer` or
+  `conversation`) and `actions`, and the queue says `bar`, each for both of the conversation's
+  states, `running` and `idle`. A client draws the state its conversation is in, as the box says
+  whether it runs. A state is `{line?, go?, menu?}`: a line of words, the main action and the
+  rest, each action `{id, title, tooltip?}`. The `id` names the route, on the list the message came
+  from (its conversation's `queue`, or this box's `delivery`): `steer`, `now` and `edit` on the
+  message, `remove` its `DELETE`, `resume` the queue's. A paused queue's `bar.idle` says
+  "Queue paused" (unless the queue's `line` says why) and offers Resume. A refusal's words are its
+  `message`. A box before #5616 says none of these: a client offers Steer while the run goes on,
+  Send Now on one for the next step or on the box, Send with none, and Resume over a paused queue
+  while nothing runs.
 
 ### Undo a coding-agent message
 

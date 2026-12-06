@@ -1428,7 +1428,7 @@
     },
     "GET kuvo/sessions/:id/queue": {
       "area": "sessions",
-      "description": "A session's queue: paused, held, what waits on the box; `?items=1` adds every message in order."
+      "description": "A session's queue: paused, held, what waits on the box; `?items=1` adds every message in order. Each message says where it's drawn (`shownIn`) and what's offered on it (`actions`), and the queue what's said over it (`bar`), each for a running conversation and an idle one (PROTOCOL.md, “The queue”); none from a box before #5616."
     },
     "GET kuvo/sessions/:id/queue/events": {
       "area": "sessions"

@@ -23,6 +23,48 @@ pub struct Queue {
     pub line: Option<String>,
     #[serde(default, rename = "deliveryLine")]
     pub delivery_line: Option<String>,
+    /// What's said over it in each of the conversation's states, as its box words it (#5616: the
+    /// paused queue's line and Resume); none from a box before.
+    #[serde(default)]
+    pub bar: Option<ByState>,
+}
+
+/// One action, as its box words it (#5616): which it is (`steer`, `now`, `edit`, `remove`,
+/// `resume`), its title, and its tooltip where it has one.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Action {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub tooltip: Option<String>,
+}
+
+/// What's offered in one of a conversation's states: a line of words, the main action (`go`) and
+/// the rest (`menu`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct Offered {
+    #[serde(default)]
+    pub line: Option<String>,
+    #[serde(default)]
+    pub go: Option<Action>,
+    #[serde(default)]
+    pub menu: Vec<Action>,
+}
+
+/// What's offered in each of a conversation's states: a client draws the one it's in, as its box
+/// says whether it runs.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct ByState {
+    #[serde(default)]
+    pub running: Offered,
+    #[serde(default)]
+    pub idle: Offered,
+}
+
+impl ByState {
+    pub fn now(&self, running: bool) -> &Offered {
+        if running { &self.running } else { &self.idle }
+    }
 }
 
 /// One message waiting: your words (without what the box adds for the agent), its files' names, who
@@ -53,6 +95,14 @@ pub struct Item {
     /// once it has, or from a box from before.
     #[serde(default, rename = "deliveryLine")]
     pub delivery_line: Option<String>,
+    /// What's offered on it in each of the conversation's states, as its box words it (#5616);
+    /// none from a box before, or for one of yours it doesn't list yet.
+    #[serde(default)]
+    pub actions: Option<ByState>,
+    /// Where it's drawn, as its box says (`composer`: over the composer; `conversation`: in the
+    /// conversation, for the agent's next step); none from a box before.
+    #[serde(default, rename = "shownIn")]
+    pub shown_in: Option<String>,
 }
 
 impl Item {
@@ -110,10 +160,10 @@ impl Opened {
 /// Why an edit wasn't made, as its box says.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NotEdited {
-    /// It went to the agent first: the change can go as a new message.
-    Delivered,
-    /// It isn't waiting any more (taken back elsewhere).
-    Gone,
+    /// It went to the agent first: the change can go as a new message. Its box's words for it.
+    Delivered(String),
+    /// It isn't waiting any more (taken back elsewhere). Its box's words for it.
+    Gone(String),
     /// Being handed on (to the agent, or to its conversation's computer, which hasn't answered
     /// yet): asked again later, it's settled. The box's words for why.
     Busy(String),
@@ -128,8 +178,8 @@ impl NotEdited {
     fn read(status: u16, body: &[u8]) -> NotEdited {
         let said: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
         match status {
-            404 if said["delivered"] == true => NotEdited::Delivered,
-            404 if said["message"].is_string() => NotEdited::Gone,
+            404 if said["delivered"] == true => NotEdited::Delivered(said["message"].as_str().unwrap_or("It already went to the agent.").to_owned()),
+            404 if said["message"].is_string() => NotEdited::Gone(said["message"].as_str().unwrap_or_default().to_owned()),
             409 if said["busy"] == true => NotEdited::Busy(said["message"].as_str().unwrap_or("It’s being handed to the agent.").to_owned()),
             409 if said["revision"].is_u64() => NotEdited::Stale(said["revision"].as_u64().unwrap_or_default() as u32),
             _ => NotEdited::Failed(Error::Refused(Refusal::from_answer(status, body))),
@@ -139,7 +189,7 @@ impl NotEdited {
     /// Not this one's to decide: the client asks the conversation's own queue (the outbox here
     /// doesn't have it, or it reached its conversation).
     pub fn elsewhere(&self) -> bool {
-        matches!(self, NotEdited::Gone)
+        matches!(self, NotEdited::Gone(_))
     }
 }
 
