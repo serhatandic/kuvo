@@ -72,8 +72,10 @@ test("backup health and private backup operations require the local app", async 
 
   const local = await ask("GET", prefix + "/status", undefined, app);
   assert.equal(local.status, 200, local.text);
+  // (With the row each computer's page shows, in the box's words (50619181b, #5067).)
   assert.deepEqual(local.json, {
     enabled: false, destinationKind: null, destinationAvailable: null, lastVerifiedAt: null, attention: false,
+    row: { tone: "off", words: [{ text: "Backups are off." }] },
   });
 
   const pathOnSameDisk = path.join(path.dirname(box.home), "disk");
@@ -103,8 +105,10 @@ test("backup health and private backup operations require the local app", async 
   }));
   const projected = await ask("GET", prefix + "/status", undefined, app);
   assert.equal(projected.status, 200, projected.text);
+  // (Its row says it failed, never the private error itself.)
   assert.deepEqual(projected.json, {
     enabled: true, destinationKind: "disk", destinationAvailable: false, lastVerifiedAt: 1234, attention: true,
+    row: { tone: "warning", words: [{ text: "Backup failed · it didn’t finish" }], action: { id: "now", label: "Try Again" } },
   });
 });
 
