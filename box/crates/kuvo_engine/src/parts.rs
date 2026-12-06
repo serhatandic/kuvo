@@ -5,6 +5,8 @@ use kuvo_protocol::routes::post_kuvo_messages_parts as read;
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use kuvo_store::message_files::Kept;
+use std::path::Path;
 
 const WIDGET: Block = Block {
     opening: "<from-widget>",
@@ -221,19 +223,21 @@ pub(crate) fn message_parts(text: &str, metadata: Option<&Value>) -> Option<Valu
     kuvo_store::message_files::kept_parts(metadata).cloned().or_else(|| serde_json::to_value(read_parts(text)).ok())
 }
 
-/// The files a message carries, as its box says them (`attachments`, #5557).
-pub(crate) async fn message_files(text: &str, files: &[Value], metadata: Option<&Value>) -> Value {
+/// The files a message carries, as its box says them (`attachments`, #5557), each one `kept` has
+/// with its address (#5597).
+pub(crate) async fn message_files(kept: &Kept, text: &str, files: &[Value], metadata: Option<&Value>) -> Value {
     let parts = message_parts(text, metadata);
-    serde_json::json!(kuvo_store::message_files::of_message(text, files, parts.as_ref()).await)
+    serde_json::json!(kuvo_store::message_files::of_message(text, files, parts.as_ref(), kept).await)
 }
 
-/// Says the files a row of yours carries on it (`attachments`); others are left as they are.
-pub(crate) async fn mark_files(row: &mut Value) {
+/// Says the files a row of yours carries on it (`attachments`), each kept by the box at `home` with
+/// its address; others are left as they are.
+pub(crate) async fn mark_files(home: &Path, row: &mut Value) {
     if !kuvo_store::message_files::carries(row) {
         return;
     }
     let parts = message_parts(row["text"].as_str().unwrap_or_default(), row.get("metadata"));
-    kuvo_store::message_files::mark(row, parts.as_ref()).await;
+    kuvo_store::message_files::mark(row, parts.as_ref(), &Kept::of_home(home)).await;
 }
 
 pub(crate) fn read_parts(text: &str) -> Parts<'_> {

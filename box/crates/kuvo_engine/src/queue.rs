@@ -825,7 +825,7 @@ async fn with_items(
                 item["revision"] = json!(waiting.revision);
             }
             if let Some(message) = &payload {
-                item["attachments"] = crate::parts::message_files(&message.text, &message.files, message.metadata.as_ref()).await;
+                item["attachments"] = crate::parts::message_files(&kuvo_store::message_files::Kept::of_home(&engine.home), &message.text, &message.files, message.metadata.as_ref()).await;
                 let files = attached(engine, id, &message.text, &waiting.text, &message.files, message.metadata.as_ref()).await;
                 if let Some(kept) = listed(files) {
                     item["attached"] = kept;
@@ -852,7 +852,7 @@ async fn with_items(
                 row["deliveryLine"] = json!("Delivery not confirmed. Send Now to retry.");
                 shown["deliveryLine"] = json!("A message's delivery is not confirmed. Send Now to retry it.");
             }
-            row["attachments"] = crate::parts::message_files(item.text().unwrap_or_default(), item.files(), item.metadata()).await;
+            row["attachments"] = crate::parts::message_files(&kuvo_store::message_files::Kept::of_home(&engine.home), item.text().unwrap_or_default(), item.files(), item.metadata()).await;
             let files = attached(engine, id, item.text().unwrap_or_default(), &words, item.files(), item.metadata()).await;
             if let Some(kept) = listed(files) {
                 row["attached"] = kept;
@@ -2344,7 +2344,7 @@ async fn attached(
 pub(crate) fn listed(files: Vec<Value>) -> Option<Value> {
     let kept: Vec<Value> = files
         .into_iter()
-        .filter(|file| file["uri"].as_str().is_some_and(|uri| uri.starts_with("file://")))
+        .filter(|file| file["uri"].as_str().is_some_and(kuvo_store::message_files::on_disk))
         .collect();
     (!kept.is_empty()).then(|| json!(kept))
 }

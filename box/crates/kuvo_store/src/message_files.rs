@@ -1,12 +1,13 @@
 //! The files a message of yours carries, as its box says them to every client (#5557): each one's
 //! name (never the folder it's kept in), kind, size, where it is (which of the message's `files`,
-//! and its path on the message's computer) and where its `[name]` stands in the message's words.
-//! The box decides which `[name]` is a file; clients draw what it says. Read on each transcript
-//! read, a message's delivery and a queue listing, never kept in the transcript. A file's kind is
-//! told by its name (and the type the message gave it), as a tile first says it.
+//! and its path on the message's computer), the address a client opens it by (#5597) and where its
+//! `[name]` stands in the message's words. The box decides which `[name]` is a file and which can
+//! be opened; clients draw what it says. Read on each transcript read, a message's delivery and a
+//! queue listing, never kept in the transcript. A file's kind is told by its name (and the type the
+//! message gave it), as a tile first says it.
 
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -30,6 +31,13 @@ pub struct Attachment {
     /// Its full path on the message's computer (one sent with the message alone has none).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// The address a client opens it by, on a computer's disk (`file://`), as a queued message's
+    /// `attached` says it: its own `file://` address as it was sent (not looked at), or its path's
+    /// where that's in the box's folders and there ([`Kept`]). Always said, null where there's
+    /// none: one carried in the message (its `file` is the message's file whose own bytes it is),
+    /// or a path the box doesn't keep (gone, or never its own). A row from a box before says no
+    /// `uri` at all.
+    pub uri: Option<String>,
     /// Where its `[name]` stands in the message's words (the `words` of the parts it's read with:
     /// those kept, else those read from its text), as UTF-8 byte offsets, brackets included. None
     /// where its name isn't written.
@@ -43,6 +51,38 @@ pub struct Written {
     pub end: usize,
 }
 
+/// Where a box keeps the files messages carry, for a client to open by address: its attachments
+/// folder, and the Mac app's from before (`KUVO_MAC_ATTACHMENTS`). One rule for a sent message's
+/// `uri` and a queued one's `attached`.
+#[derive(Debug, Clone, Default)]
+pub struct Kept {
+    roots: Vec<PathBuf>,
+}
+
+impl Kept {
+    /// The folders the box at `home` keeps files in.
+    pub fn of_home(home: &Path) -> Kept {
+        let legacy = std::env::var_os("KUVO_MAC_ATTACHMENTS").filter(|root| !root.is_empty()).map(PathBuf::from);
+        Kept { roots: std::iter::once(home.join("attachments")).chain(legacy).collect() }
+    }
+
+    /// `path`'s `file://` address, where it's a file the box keeps (in one of its folders, there:
+    /// never one a `..` takes out of them).
+    pub async fn address(&self, path: &Path) -> Option<String> {
+        let inside = self.roots.iter().any(|root| path.starts_with(root)) && !path.components().any(|part| part == std::path::Component::ParentDir);
+        if !inside || !tokio::fs::metadata(path).await.is_ok_and(|file| file.is_file()) {
+            return None;
+        }
+        url::Url::from_file_path(path).ok().map(String::from)
+    }
+}
+
+/// Whether `uri` is a file kept on a computer's disk (`file://`), which a client opens by it; one
+/// carried inline (`data:`) has its bytes in the message, never said again beside it.
+pub fn on_disk(uri: &str) -> bool {
+    uri.starts_with("file://")
+}
+
 /// Whether `row` is one of yours that says its files: not a box's own note, nor another kind.
 pub fn carries(row: &Value) -> bool {
     row["type"] == "user" && row.pointer("/metadata/kuvo/note").is_none()
@@ -54,20 +94,22 @@ pub fn kept_parts(metadata: Option<&Value>) -> Option<&Value> {
 }
 
 /// A user row's `attachments`, said on it (an empty list where it carries none), read with
-/// `parts` (its kept ones, else those read from its text). Others are left as they are.
-pub async fn mark(row: &mut Value, parts: Option<&Value>) {
+/// `parts` (its kept ones, else those read from its text), each addressed where `kept` has it.
+/// Others are left as they are.
+pub async fn mark(row: &mut Value, parts: Option<&Value>, kept: &Kept) {
     if !carries(row) {
         return;
     }
     let files = row["files"].as_array().map_or(&[][..], Vec::as_slice);
-    let said = of_message(row["text"].as_str().unwrap_or_default(), files, parts).await;
+    let said = of_message(row["text"].as_str().unwrap_or_default(), files, parts, kept).await;
     row["attachments"] = json!(said);
 }
 
 /// The files a message carries: those it was sent with (`files`, as the engine keeps them or as a
 /// queue holds them), then those its `parts` name as paths, each once, in the order their names
-/// stand in the parts' words (its `text` without parts).
-pub async fn of_message(text: &str, files: &[Value], parts: Option<&Value>) -> Vec<Attachment> {
+/// stand in the parts' words (its `text` without parts). Each one on disk says its address: one
+/// sent by its `file://` address, that; one named by its path, the path's where `kept` has it.
+pub async fn of_message(text: &str, files: &[Value], parts: Option<&Value>, kept: &Kept) -> Vec<Attachment> {
     let words = parts.and_then(|parts| parts["words"].as_str()).unwrap_or(text);
     let pasted: Vec<Range<usize>> = parts
         .and_then(|parts| parts["pasted"].as_array())
@@ -108,7 +150,8 @@ pub async fn of_message(text: &str, files: &[Value], parts: Option<&Value>) -> V
             (None, None) => None,
         };
         let Kinded { kind, label, .. } = kind_of(&name, &mime, picture);
-        carried.push(Attachment { name, kind, kind_label: label, size, file: Some(n), path: path.clone(), written: None });
+        let uri = uri.filter(|uri| on_disk(uri)).map(str::to_owned);
+        carried.push(Attachment { name, kind, kind_label: label, size, file: Some(n), path: path.clone(), uri, written: None });
         own.extend(path);
     }
     let paths = parts.and_then(|parts| parts["paths"].as_array()).into_iter().flatten().filter_map(Value::as_str);
@@ -120,7 +163,8 @@ pub async fn of_message(text: &str, files: &[Value], parts: Option<&Value>) -> V
         // (Never the folder its box keeps it in: that's where it is, not what it's called.)
         let name = file_name(path).to_owned();
         let Kinded { kind, label, .. } = kind_of(&name, "", false);
-        carried.push(Attachment { name, kind, kind_label: label, size: size_on_disk(path).await, file: None, path: Some(path.to_owned()), written: None });
+        let uri = kept.address(Path::new(path)).await;
+        carried.push(Attachment { name, kind, kind_label: label, size: size_on_disk(path).await, file: None, path: Some(path.to_owned()), uri, written: None });
     }
     written(words, &pasted, &mut carried);
     carried.sort_by_key(|each| each.written.map_or(usize::MAX, |written| written.start));
@@ -220,25 +264,57 @@ mod tests {
     #[tokio::test]
     async fn a_message_says_its_files_named_by_their_file_kinded_and_where_their_names_stand() {
         let home = tempfile::tempdir().unwrap();
-        let kept = home.path().join("dd13b45d");
+        let kept = home.path().join("attachments/ses_a");
         std::fs::create_dir_all(&kept).unwrap();
         let pdf = kept.join("kasım.pdf");
         std::fs::write(&pdf, vec![0u8; 3000]).unwrap();
+        let address = url::Url::from_file_path(&pdf).unwrap().to_string();
         let pdf = pdf.to_string_lossy().into_owned();
         let words = "[kasım.pdf] read [Pasted Image.png] and [Image 3]";
         let picture = json!({ "mime": "image/png", "name": "Pasted Image.png", "source": { "type": "uri", "uri": "data:image/png;base64,AQIDBA==" } });
         let mut message = row(words, json!([picture]), json!({ "words": words, "paths": [pdf] }));
         let parts = kept_parts(message.get("metadata")).cloned();
-        mark(&mut message, parts.as_ref()).await;
+        mark(&mut message, parts.as_ref(), &Kept::of_home(home.path())).await;
         assert_eq!(
             message["attachments"],
             json!([
-                { "name": "kasım.pdf", "kind": "pdf", "kindLabel": "PDF", "size": 3000, "path": pdf, "written": { "start": 0, "end": 12 } },
-                { "name": "Pasted Image.png", "kind": "picture", "kindLabel": "PNG", "size": 4, "file": 0, "written": { "start": 18, "end": 36 } },
+                { "name": "kasım.pdf", "kind": "pdf", "kindLabel": "PDF", "size": 3000, "path": pdf, "uri": address, "written": { "start": 0, "end": 12 } },
+                { "name": "Pasted Image.png", "kind": "picture", "kindLabel": "PNG", "size": 4, "file": 0, "uri": null, "written": { "start": 18, "end": 36 } },
             ])
         );
         // (A "[name]" that names no file is words.)
         assert_eq!(&words[0..12], "[kasım.pdf]");
+    }
+
+    // Each file says the address a client opens it by, as a queued message's `attached` says it
+    // (#5597): one sent by its `file://` address, that; one named by a path the box keeps, the
+    // path's; never one carried inline (its bytes are the message's file's), nor a path the box
+    // doesn't keep, nor one of its that's gone, nor one a `..` takes out of its folders.
+    #[tokio::test]
+    async fn each_file_on_disk_says_its_address_and_none_other_does() {
+        let home = tempfile::tempdir().unwrap();
+        let kept = home.path().join("attachments/ses_a");
+        std::fs::create_dir_all(&kept).unwrap();
+        let notes = kept.join("my notes.md");
+        std::fs::write(&notes, "# hi").unwrap();
+        let elsewhere = home.path().join("project/plan.md");
+        std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+        std::fs::write(&elsewhere, "plan").unwrap();
+        let gone = kept.join("gone.log");
+        let climbed = kept.join("../../project/plan.md");
+        let sent = "file:///Users/me/shot%201.png";
+        let files = json!([
+            { "mime": "image/png", "name": "shot 1.png", "source": { "type": "uri", "uri": sent } },
+            { "mime": "image/png", "name": "Image 1.png", "url": "data:image/png;base64,AQID" },
+        ]);
+        let paths = [&notes, &elsewhere, &gone, &climbed].map(|path| path.to_string_lossy().into_owned());
+        let words = "[shot 1.png] [Image 1.png] [my notes.md] [plan.md] [gone.log] [plan (2).md]";
+        let parts = json!({ "words": words, "paths": paths });
+        let said = of_message(words, files.as_array().unwrap(), Some(&parts), &Kept::of_home(home.path())).await;
+        let addresses: Vec<Option<&str>> = said.iter().map(|each| each.uri.as_deref()).collect();
+        let notes = url::Url::from_file_path(&notes).unwrap().to_string();
+        assert!(notes.ends_with("/my%20notes.md"), "{notes}");
+        assert_eq!(addresses, [Some(sent), None, Some(notes.as_str()), None, None, None], "{said:?}");
     }
 
     #[tokio::test]
@@ -246,7 +322,7 @@ mod tests {
         let words = "[notes (2).md] [notes.md] check:\n[a.log]";
         let pasted = json!([{ "start": 33, "end": words.len() }]);
         let parts = json!({ "words": words, "paths": ["/b/x/notes.md", "/b/y/notes.md", "/b/z/a.log"], "pasted": pasted });
-        let said = of_message(words, &[], Some(&parts)).await;
+        let said = of_message(words, &[], Some(&parts), &Kept::default()).await;
         let at: Vec<(&str, Option<usize>)> = said.iter().map(|each| (each.path.as_deref().unwrap(), each.written.map(|written| written.start))).collect();
         assert_eq!(at, [("/b/y/notes.md", Some(0)), ("/b/x/notes.md", Some(15)), ("/b/z/a.log", None)]);
         assert_eq!(said[2].kind_label, "Log");
@@ -255,10 +331,10 @@ mod tests {
     #[tokio::test]
     async fn a_note_and_an_agents_row_say_nothing_and_a_message_without_files_says_none() {
         let mut note = json!({ "type": "user", "text": "x", "metadata": { "kuvo": { "note": { "line": "Moved" } } } });
-        mark(&mut note, None).await;
+        mark(&mut note, None, &Kept::default()).await;
         assert!(note.get("attachments").is_none());
         let mut plain = json!({ "type": "user", "text": "see [this]" });
-        mark(&mut plain, None).await;
+        mark(&mut plain, None, &Kept::default()).await;
         assert_eq!(plain["attachments"], json!([]));
     }
 }
