@@ -331,8 +331,9 @@ test("an interrupted migration uses the original copy and keeps changes made sin
       { id: own, title: "Edited after the first write", order: 0, status: "backlog" },
       { id: session, title: "Other item", order: 1, status: "backlog" },
     ]);
-    assert.equal(readFileSync(path.join(before, "usr_you.json"), "utf8"), first);
-    assert.equal(readFileSync(path.join(before, "ses_test.json"), "utf8"), second);
+    // The original copy is retired once the queue keeps a file for each item, which this start
+    // did, no update being on trial (e6bebef50).
+    assert.equal(existsSync(path.join(queue, "before-statuses")), false);
   }));
 
 test("an attachment downloads only the regular file saved with its item", { timeout: 30000 }, () =>
@@ -5846,11 +5847,15 @@ test("Kuvo tools refuse unknown parameters before doing work", { timeout: 45000 
   const valid = await call("queue_add", { title: "Saved correctly" });
   assert.equal(valid.isError, false, JSON.stringify(valid));
   assert.equal((await ask("GET", "kuvo/work-queue?owner=all")).json.items.some(item => item.title === "Saved correctly"), true);
-  for (const name of ["browser_snapshot", "schedule_wake_up", "start_session"]) {
+  for (const name of ["browser_snapshot", "cancel_wake_up", "start_session"]) {
     const refused = await call(name, { stray: true });
     assert.equal(refused.isError, true);
     assert.match(refused.content[0].text, new RegExp(name + " has no 'stray'"));
   }
+  // (A bot's own tool is refused as such in another conversation, before its parameters (d8c8391db, #5549).)
+  const botOnly = await call("schedule_wake_up", { stray: true });
+  assert.equal(botOnly.isError, true);
+  assert.equal(botOnly.content[0].text, "schedule_wake_up is a bot's tool, and this conversation isn't a bot's.");
   const nested = await call("queue_import", { items: [{ number: 171, title: "Must not import", lane: "Immediate" }] });
   assert.equal(nested.isError, true);
   assert.match(nested.content[0].text, /queue_import has no 'items\[0\]\.lane'/);

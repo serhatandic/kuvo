@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import http from 'node:http';
 import path from 'node:path';
-import { copyFileSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { bench, setEngineCredentials } from './bench.mjs';
 import { until, write } from './adapter.mjs';
+import { openCodeDatabase, openCodeEnv, openCodeProgram } from './opencode-model.mjs';
 
 const usageReply = (percent, reset, now=Date.now()) => ({
   usage: {
@@ -14,6 +16,73 @@ const usageReply = (percent, reset, now=Date.now()) => ({
     monthly: {status:'ok',percent:35,resetsAt:new Date(now+20*86400000).toISOString()},
   }
 });
+
+// The computer's own OpenCode, found on its PATH as Kuvo finds it (7db443940): a stand-in program,
+// not an OpenCode binary or a sign-in. It answers the box's checks of its commands by itself; as a
+// server, it keeps its sign-ins in its own database as OpenCode does (so Kuvo's one-time move can
+// take them there) and forwards the rest to the local engine fixture. With `hold`, it asks that URL
+// before each answer about the computer's own sign-ins, and answers once it's answered.
+function installStandIn(box, { hold } = {}) {
+  const root = path.dirname(box.env.HOME);
+  write(openCodeProgram(root, box.home), `#!${process.execPath}
+const http = require("node:http"), path = require("node:path"), os = require("node:os");
+const args = process.argv.slice(2);
+if (args.includes("--version")) { console.log("opencode v2.2.6"); process.exit(0); }
+if (args.includes("--help")) { console.log(args[0] === "serve" ? "serve --hostname --port" : "api GET"); process.exit(0); }
+const port = Number(args[args.indexOf("--port") + 1]);
+const named = process.env.OPENCODE_DB || "opencode.db";
+const checking = named === ":memory:";
+const file = path.resolve(path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "opencode"), named);
+const own = !checking && !file.includes(path.sep + "opencode-migration" + path.sep);
+const store = () => {
+  const { DatabaseSync } = require("node:sqlite");
+  require("node:fs").mkdirSync(path.dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS credential(id TEXT PRIMARY KEY, integration_id TEXT, value TEXT, active INTEGER, time_created INTEGER, time_updated INTEGER)");
+  return db;
+};
+const held = done => ${JSON.stringify(hold ?? null)} && own ? http.get(${JSON.stringify(hold ?? '')}, reply => { reply.resume(); reply.on("end", done); }).on("error", () => process.exit(1)) : done();
+const schema = { paths: { "/api/experimental/session/import": { post: {} }, "/api/experimental/session/{sessionID}/export": { get: {} } } };
+const json = (res, status, value) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+http.createServer((req, res) => {
+  const at = new URL(req.url, "http://opencode").pathname;
+  if (at === "/openapi.json") return json(res, 200, schema);
+  if (checking && at === "/api/event") return res.writeHead(200, { "content-type": "text/event-stream" }).write('data: {"type":"server.connected","data":{}}\\n\\n');
+  if (checking) return json(res, 200, { data: [] });
+  if (at === "/api/credential" && req.method === "GET") return held(() => {
+    const db = store();
+    try { json(res, 200, { data: db.prepare("SELECT id, integration_id, value, active FROM credential").all()
+      .map(row => ({ id: row.id, integrationID: row.integration_id, value: JSON.parse(row.value), active: row.active === 1 })) }); }
+    finally { db.close(); }
+  });
+  if (at === "/api/credential" && req.method === "POST") {
+    let body = "";
+    req.on("data", chunk => { body += chunk; });
+    return req.on("end", () => held(() => {
+      const given = JSON.parse(body), db = store(), now = Date.now();
+      try {
+        // (The first sign-in of a provider is always made active, as OpenCode does.)
+        const active = given.activate || !db.prepare("SELECT 1 FROM credential WHERE integration_id=? AND active=1").get(given.integrationID);
+        db.prepare("INSERT INTO credential VALUES (?,?,?,?,?,?)").run(given.id, given.integrationID, JSON.stringify(given.value), active ? 1 : 0, now, now);
+        json(res, 200, { data: { id: given.id, integrationID: given.integrationID, value: given.value, active } });
+      } finally { db.close(); }
+    }));
+  }
+  const upstream = http.request({ hostname: "127.0.0.1", port: ${box.engine.record.port},
+    method: req.method, path: req.url, headers: req.headers }, reply => {
+    res.writeHead(reply.statusCode, reply.headers);
+    reply.pipe(res);
+    res.on("close", () => reply.destroy());
+  });
+  upstream.on("error", () => res.destroy());
+  req.pipe(upstream);
+  res.on("close", () => upstream.destroy());
+}).listen(port, "127.0.0.1");
+`, { mode: 0o755 });
+  // (Its update checks ask a registry that isn't there, not npm's.)
+  Object.assign(box.env, openCodeEnv(root, box.env), { KUVO_TEST_NPM_REGISTRY: 'http://127.0.0.1:1' });
+  return root;
+}
 
 test('OpenCode Go reports an ended subscription in Accounts but has no rail circle', async t => {
   let ended = false, badKey = false;
@@ -40,30 +109,12 @@ test('OpenCode Go reports an ended subscription in Accounts but has no rail circ
     CLAUDE_CONFIG_DIR:path.join(folder,'claude'), KUVO_TEST_PATH_ONLY:'1',
     KUVO_TEST_PRICE_FEEDS:'off', KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'
   }));
-  // Accounts asks the actual OpenCode server for its integration list. Launch
-  // Node in its place and forward only to the local engine fixture.
-  const pin = JSON.parse(readFileSync(new URL('../../box/resources/shared/engine-pin.json', import.meta.url),'utf8'));
-  const program = path.join(box.home,'engine',pin.version,process.platform === 'win32' ? 'opencode.exe' : 'opencode');
-  mkdirSync(path.dirname(program),{recursive:true});
-  if (process.platform === 'win32') copyFileSync(process.execPath,program);
-  else symlinkSync(process.execPath,program);
-  write(path.join(box.home,'workspace','serve'),`
-const http = require('node:http');
-const port = Number(process.argv[process.argv.indexOf('--port')+1]);
-http.createServer((req,res) => {
-  const upstream = http.request({hostname:'127.0.0.1',port:${box.engine.record.port},
-    method:req.method,path:req.url,headers:req.headers}, reply => {
-    res.writeHead(reply.statusCode,reply.headers);reply.pipe(res);
-  });
-  upstream.on('error',()=>res.writeHead(502).end());
-  res.on('close',()=>upstream.destroy());
-  req.pipe(upstream);
-}).listen(port,'127.0.0.1');
-`);
+  // Accounts asks the actual OpenCode server for its integration list: the computer's own (7db443940).
+  const root = installStandIn(box);
   const integration = {id:'opencode-go',name:'OpenCode Go',methods:[{type:'key'}],connections:[]};
   box.engine.integrations.push(integration);
   const key = value => {
-    setEngineCredentials(box, value ? [{integrationID:'opencode-go',active:true,value:{type:'api',key:value}}] : []);
+    setEngineCredentials(box, value ? [{integrationID:'opencode-go',active:true,value:{type:'api',key:value}}] : [], openCodeDatabase(root, box.home));
     integration.connections = value ? [{id:'fixture-0',type:'credential',method:'key'}] : [];
   };
   key('fixture-go-first');
@@ -133,6 +184,101 @@ http.createServer((req,res) => {
   const empty = await account();
   assert.deepEqual([empty.state,empty.section],['signedOut','addProvider']);
   assert.equal(reads,before,'A missing key must not contact the maker');
+});
+
+// A computer updated from beta.60 has its Go key in Kuvo's old private OpenCode store, which the
+// one-time move takes to the computer's own when OpenCode first starts there.
+async function updatedComputer(t, name, { sessions = true } = {}) {
+  const maker = http.createServer((req, res) => {
+    assert.equal(req.url, '/opencodeGo');
+    assert.equal(req.headers.authorization, 'Bearer fixture-go-kept');
+    res.writeHead(200, {'Content-Type':'application/json'});
+    res.end(JSON.stringify(usageReply(22,new Date(Date.now()+3600000).toISOString())));
+  });
+  // (Each answer about the computer's own sign-ins waits here while `holding`, until released.)
+  const hold = { holding: true, waiting: [] };
+  const holder = http.createServer((req, res) => { if (hold.holding) hold.waiting.push(res); else res.end(); });
+  await Promise.all([maker, holder].map(server => new Promise(resolve => server.listen(0,'127.0.0.1',resolve))));
+  t.after(() => Promise.all([maker, holder].map(server => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }))));
+  const { computer } = await bench(t);
+  const box = await computer(name, undefined, folder => ({
+    CODEX_HOME:path.join(folder,'codex'), GROK_HOME:path.join(folder,'grok'),
+    CLAUDE_CONFIG_DIR:path.join(folder,'claude'), KUVO_TEST_PATH_ONLY:'1',
+    KUVO_TEST_PRICE_FEEDS:'off', KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'
+  }));
+  const root = installStandIn(box, { hold: 'http://127.0.0.1:'+holder.address().port+'/' });
+  box.engine.integrations.push({id:'opencode-go',name:'OpenCode Go',methods:[{type:'key'}],connections:[{id:'fixture-0',type:'credential',method:'key'}]});
+  setEngineCredentials(box, [{integrationID:'opencode-go',active:true,value:{type:'key',key:'fixture-go-kept'}}]);
+  if (sessions) {
+    const old = new DatabaseSync(path.join(box.home,'data','opencode','opencode.db'));
+    try { old.exec('CREATE TABLE session_v2(id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT)'); } finally { old.close(); }
+  }
+  const call = box.connect(await box.start().ready());
+  const base = 'kuvo/agents/api/kuvo/limits';
+  // The plan's ring: one Go row, read, with its rail circle.
+  const ring = async () => {
+    assert.equal((await call('POST',base+'/refresh',{})).status,200);
+    const data = await until(async () => {
+      const result = await call('GET',base);
+      return !result.json.data.refreshPending && result.json.data;
+    },'Go usage did not settle');
+    const rows = data.accounts.filter(row => row.provider === 'opencode-go');
+    assert.equal(rows.length,1,JSON.stringify(rows));
+    assert.equal(rows[0].windows[0].used,0.22);
+    assert.ok(data.rail.some(item => item.key === 'opencode'));
+  };
+  const catalog = async () => {
+    const result = await call('GET','kuvo/accounts/catalog');
+    assert.equal(result.status,200,result.text);
+    return result.json;
+  };
+  const record = () => { try { return JSON.parse(readFileSync(path.join(box.home,'data','opencode-native-migration.json'),'utf8')); } catch { return undefined; } };
+  const release = () => { for (const res of hold.waiting.splice(0)) res.end(); };
+  return { box, root, hold, ring, catalog, record, release };
+}
+
+test('a computer updated from beta.60 keeps its Go plan in Accounts and its ring before, during and after the move', {timeout:120000}, async t => {
+  const updated = await updatedComputer(t, 'GoUpdated');
+  // Before OpenCode has first started here: read from the old store.
+  assert.equal(updated.record(), undefined);
+  await updated.ring();
+  // Accounts starts OpenCode, and with it the move, held at the computer's own sign-ins.
+  await updated.catalog();
+  await until(() => updated.hold.waiting.length > 0,'The move did not reach the computer\'s own sign-ins');
+  assert.equal(updated.record()?.complete,false);
+  await updated.ring();
+  // (Stopped mid-move, the next start retires the move's servers by their program, which this
+  // stand-in, a script, can't be checked as: that's proven with the real OpenCode, #5652.)
+  // The move finishes: the key is in the computer's own store, once, and Accounts lists the plan.
+  updated.hold.holding = false;
+  updated.release();
+  const listed = await until(async () => {
+    const rows = (await updated.catalog()).engine?.filter(row => row.id === 'opencode-go') ?? [];
+    return rows.length && rows;
+  },'Go was not listed in Accounts after the move');
+  assert.equal(listed.length,1);
+  assert.equal(listed[0].state,'signedIn');
+  assert.equal(updated.record()?.complete,true);
+  const native = new DatabaseSync(openCodeDatabase(updated.root, updated.box.home),{readOnly:true});
+  try {
+    assert.deepEqual(native.prepare("SELECT integration_id, value, active FROM credential").all().map(row => ({...row})),
+      [{integration_id:'opencode-go',value:JSON.stringify({type:'key',key:'fixture-go-kept'}),active:1}]);
+  } finally { native.close(); }
+  await updated.ring();
+});
+
+test('a computer updated from beta.60 whose move fails keeps reading its Go key from the old store', {timeout:90000}, async t => {
+  // (Its old conversations can't be listed, so the move stops before taking anything.)
+  const updated = await updatedComputer(t, 'GoStuck', { sessions: false });
+  updated.hold.holding = false;
+  await updated.ring();
+  const down = await until(async () => {
+    const answer = await updated.catalog();
+    return answer.engineDown && answer;
+  },'OpenCode was not said to be down');
+  assert.deepEqual(down.engine,[]);
+  assert.equal(updated.record()?.complete,false);
+  await updated.ring();
 });
 
 test('OpenCode Go ended entitlement supersedes an older reading kept from an offline computer', {timeout:90000}, async t => {

@@ -719,19 +719,26 @@ test("a native Codex child still working when the resident stops ends interrupte
 test("a Claude background child's first words and native permission still belong to it after its parent ended",{timeout:90000},async()=>{
  const claude=await scriptedClaude();const parent="ses_backgroundFirstAsk",call="toolu_background_first",native="agBackgroundFirst";const asked=key=>claude.heard().find(row=>row.type==="control_response"&&row.response?.request_id===key)?.response?.response;
  const childWords=text=>({type:"assistant",message:{id:"m_background_words",content:[{type:"text",text}]},parent_tool_use_id:call});
+ // (Told its child ended, Claude Code carries on in the parent by itself, as it does since c02e56717.)
+ const parentCarriesOn={type:"assistant",message:{id:"m_parent_carries_on",role:"assistant",model:"opus",content:[{type:"text",text:"The review is in."}]},parent_tool_use_id:null,session_id:"$SESSION",user_message_uuids:[]};
  try{
   write(path.join(claude.home,"notes.txt"),"Notes\n");claude.seed(parent,{model:"default",permissions:[...askFirst,{action:"shell",resource:"printf forbidden",effect:"deny"}]});
   claude.script("Start a background child",[
    ...streams("$UUID",[{type:"tool_use",id:call,name:"Agent",input:{description:"Review notes",prompt:"Check notes.",subagent_type:"reviewer"}}]),
    {type:"system",subtype:"task_started",task_id:native,task_type:"local_agent",description:"Review notes",tool_use_id:call,is_backgrounded:true},toolResult(call,"Async agent launched successfully."),
-   {background:[canUse("background-read","Read",{file_path:path.join(claude.home,"notes.txt")},"toolu_background_read",{agent_id:native}),{reply:"background-read"},canUse("background-shell","Bash",{command:"printf notes"},"toolu_background_shell",{agent_id:native}),{reply:"background-shell"},canUse("background-denied","Bash",{command:"printf forbidden"},"toolu_background_denied",{agent_id:native}),{reply:"background-denied"},childWords("The child read the notes."),{type:"system",subtype:"task_notification",task_id:native,tool_use_id:call,status:"completed",summary:"Done."},{until:"after-child"},canUse("background-stray","Read",{file_path:path.join(claude.home,"notes.txt")},"toolu_background_stray",{agent_id:native}),{reply:"background-stray"}],afterFile:"background-first"},
+   {background:[canUse("background-read","Read",{file_path:path.join(claude.home,"notes.txt")},"toolu_background_read",{agent_id:native}),{reply:"background-read"},canUse("background-shell","Bash",{command:"printf notes"},"toolu_background_shell",{agent_id:native}),{reply:"background-shell"},canUse("background-denied","Bash",{command:"printf forbidden"},"toolu_background_denied",{agent_id:native}),{reply:"background-denied"},childWords("The child read the notes."),{type:"system",subtype:"task_notification",task_id:native,tool_use_id:call,status:"completed",summary:"Done."},parentCarriesOn,result([]),{until:"after-child"},canUse("background-stray","Read",{file_path:path.join(claude.home,"notes.txt")},"toolu_background_stray",{agent_id:native}),{reply:"background-stray"}],afterFile:"background-first"},
    ...streams("$UUID",[{type:"text",text:"Parent sent the child."}]),result(["$UUID"])
   ]);
   await claude.start();await claude.prompt(parent,"Start a background child");const before=await claude.idles(parent);const child=toolCalls(before).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID;assert.ok(child);
   claude.go("background-first");const read=await until(()=>asked("background-read"),()=>claude.log());assert.equal(read.behavior,"allow",JSON.stringify(read));
   const permission=await until(async()=>(await claude.permissions(parent)).find(card=>card.resources?.includes("printf notes")),()=>claude.log());assert.deepEqual(await claude.permissions(child),[]);await claude.replyPermission(parent,permission.id,"once");
   assert.equal((await until(()=>asked("background-shell"),()=>claude.log())).behavior,"allow");assert.equal((await until(()=>asked("background-denied"),()=>claude.log())).behavior,"deny");
-  const rows=await claude.idles(child);assert.match(texts(rows).join(""),/The child read the notes/);assert.equal(rows.at(-1).outcome,"succeeded");assert.deepEqual(await claude.rows(parent),before);
+  const rows=await claude.idles(child);assert.match(texts(rows).join(""),/The child read the notes/);assert.equal(rows.at(-1).outcome,"succeeded");
+  // The parent shows the turn it carried on in, and nothing of its child's.
+  const after=await claude.idles(parent,2);assert.deepEqual(after.slice(0,before.length),before);const added=after.slice(before.length);
+  assert.deepEqual(added.flatMap(row=>row.type==="synthetic"?[row.text]:[]),["A task it had going finished."]);
+  assert.deepEqual(added.map(row=>row.type),["synthetic","assistant","idle"]);assert.deepEqual(toolCalls(added),[]);
+  assert.deepEqual(texts(added),["The review is in."]);assert.equal(added.at(-1).outcome,"succeeded");
   claude.go("after-child");assert.equal((await until(()=>asked("background-stray"),()=>claude.log())).behavior,"deny");
  }finally{await claude.close();}
 });

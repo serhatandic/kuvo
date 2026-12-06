@@ -712,9 +712,13 @@ fn a_waiter_keeps_the_line_and_hears_the_box_come_back() {
     line.set_timing(LineTiming { quiet: Duration::from_millis(200), retry_after: Duration::from_millis(5), most: Duration::from_millis(20), linger: Duration::from_millis(5), ..LineTiming::default() });
     let follow = client.follow_conversation(SESSION, at_once());
     until("the conversation followed", || box_.state().names.contains_key(EVENTS) && box_.state().live.is_some());
-    // The box goes away, and the conversation is closed: nothing follows it now.
+    // The box goes away. What it sent before (its hello among it) may still be unread on the line:
+    // something starts waiting once the line has read to the end and tries the box again, as a
+    // message that didn't reach the box does. Then the conversation is closed: nothing follows it.
     box_.state().down = true;
+    let before = box_.opened().len();
     box_.drop_stream();
+    until("the line to try the box again", || box_.opened().len() > before);
     let heard = line.next_heard();
     drop(follow);
     let (told, hears) = channel();
@@ -722,11 +726,9 @@ fn a_waiter_keeps_the_line_and_hears_the_box_come_back() {
         heard.recv_blocking();
         let _ = told.send(());
     });
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(hears.try_recv().is_err(), "told while the box was away");
     let tries = box_.opened().len();
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(box_.opened().len() > tries, "the line was let go of while something waited on it");
+    until("the line to keep trying while something waits on it (not let go of)", || box_.opened().len() >= tries + 3);
+    assert!(hears.try_recv().is_err(), "told while the box was away");
     // It's back: its hello says so.
     box_.state().down = false;
     hears.recv_timeout(Duration::from_secs(5)).expect("not told as the box came back");

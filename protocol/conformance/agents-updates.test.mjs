@@ -1082,7 +1082,11 @@ INSTALL
     await until(async () => (await row()).latestVersion === "2.4.4", "OpenCode's newest didn't arrive.");
     assert.equal((await row()).version, "2.2.5");
     assert.match((await row()).message, /2\.2\.6/);
-    assert.deepEqual((await account()).actions, [{id:"update", label:"Update to 2.4.4"}]);
+    // (And Remove, as on every installed agent's own row since 2853940f3 (#993).)
+    const computer = (await ask("GET", "kuvo/info")).name;
+    assert.deepEqual((await account()).actions, [{id:"update", label:"Update to 2.4.4"}, {id:"remove", label:"Remove", confirm:{
+      title:`Remove OpenCode from Kuvo Code on ${computer}?`, label:"Remove",
+      message:`OpenCode leaves Accounts and the model picker on ${computer}; your sessions stay, to read. OpenCode itself stays installed, for use outside Kuvo Code.`}}]);
     write(path.join(box.root, "opencode-next"), good("2.4.4"), {mode:0o700});
     assert.deepEqual((await ask("POST", updates, {})).data, {updating:["opencode"]});
     await until(async () => (await row()).programUpdate?.state === "updated", "OpenCode's update didn't finish.");

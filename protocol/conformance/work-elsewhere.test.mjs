@@ -277,7 +277,9 @@ test("a conversation writes to one on another computer and reads its conversatio
     return /- Docs \(session, on Lab[^)]*\) address: ses_docs/.test(last.text);
   }, () => `Lab's agents never came: ${JSON.stringify(last)}`, 60000, 500);
   const sent = await tool("send_message", { to: "Docs", text: "Add the new flag." });
-  assert.deepEqual(sent, { text: "On its way to Docs on Lab. Its answer, if it writes one, comes to you as a message.", isError: false });
+  // (With what became of it, for the app to draw by (43677eba7).)
+  assert.deepEqual(sent, { text: "On its way to Docs on Lab. Its answer, if it writes one, comes to you as a message.", isError: false,
+    sendResult: { outcome: "sent", target: "Docs", words: "It's on its way." } });
   const told = await until(() => lab.agents.prompts().find(text => text.includes("Add the new flag.")), () => "The message never reached Docs: " + JSON.stringify(lab.agents.prompts()) + "\nThe lead heard: " + JSON.stringify(studio.agents.prompts()).slice(-1500) + "\n" + labBox.log().slice(-4000) + "\n" + kept(lab.home, "ses_docs") + "\n" + runFiles(lab.home) + "\nStudio:\n" + runFiles(studio.home), 60000, 250);
   assert.match(told, /(?:^|\n)\[Message from Lead[^\]]* · ses_lead\] \(To answer, use send_message to ses_lead\.\)\n\nAdd the new flag\.$/);
   const read = await tool("read_conversation", { of: "Docs" });

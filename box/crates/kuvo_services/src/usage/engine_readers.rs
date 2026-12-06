@@ -455,6 +455,18 @@ pub async fn kept_credentials(home: std::path::PathBuf) -> Result<Option<Value>,
             .unwrap_or_else(|| home.join("data/opencode"));
         if let Some(native) = kuvo_store::home::read_native_opencode(&home).map_err(|error| error.to_string())? {
             super::engine_index::credentials_in(vec![native.database], None)
+        } else if !kuvo_store::opencode::has_private_store(&home, &std::env::vars_os().collect())
+            .map_err(|error| error.to_string())?
+        {
+            // (Nothing to move, by the move's own rule: the computer's own OpenCode store is where
+            // OpenCode's first start takes its sign-ins from, so they're read there before it has.
+            // Until the move is complete, Kuvo's old store is read.)
+            let env = kuvo_agents::login_path::opencode_environment(std::env::vars_os().collect());
+            match kuvo_store::opencode::native_database(&home, &env) {
+                // (Read, never made: a computer without that store has nothing signed in there.)
+                Ok(database) if database.is_file() => super::engine_index::credentials_in(vec![database], None),
+                _ => Ok(None),
+            }
         } else {
             super::engine_index::credentials(&root)
         }.map_err(|error| error.to_string())

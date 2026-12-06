@@ -1242,8 +1242,8 @@ pub fn said_of(account: &Value, offered: &Value, agents: bool, ended: Option<&st
             actions.push(json!({ "id": "signOut", "label": "Sign Out", "confirm": { "title": format!("Sign out of {name}?"), "message": message, "label": "Sign Out" } }));
         }
         // The agent taken out of Kuvo Code here, in the box's words: its program and its own
-        // sign-in stay.
-        if !added && meta["removable"] == true {
+        // sign-in stay. One not installed here offers Install only.
+        if !added && !installs && meta["removable"] == true {
             let installed = meta["program"]["path"].as_str().is_some_and(|path| !path.is_empty());
             let signed_in = !said.is_empty() && meta["signOutShared"] == true;
             let stays = match (installed, signed_in) {

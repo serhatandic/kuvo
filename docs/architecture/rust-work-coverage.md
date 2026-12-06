@@ -1004,7 +1004,8 @@ Fixed in `allWakes`, with `box/test/wakes-events-shape.test.ts` (fails on the ol
   listed once the browser is gone. The `agents` fixtures' two asks scenarios now pass on Rust.
 - `agents-codex.test.mjs`, a new case (both boxes): what a command Codex left running printed, read
   by cursor and limit; Stop on it ends it through Codex. `shells.test.mjs` (new, both boxes): Stop on
-  the engine's command signals its group, removes one without a process, and leaves one that ended.
+  the engine's command signals its group, removes one without a process, and leaves one that ended
+  (retired with the engine's place, 3f80eee65; see rust-engine-coverage.md).
 - `marketplace-agents.test.mjs` (new, both boxes): options offer the model that runs here and the
   routine off; a bad routine, version or model is refused before anything's made; Add makes the
   bot with its name, model, job, scope file, a weekly wake-up and paused; the same request again
