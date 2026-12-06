@@ -101,21 +101,14 @@ pub(crate) async fn for_edit(home: &Path, removed: &Value, mut files: Vec<Value>
             .collect(),
         None => crate::parts::read_parts(removed["text"].as_str().unwrap_or_default()).paths,
     };
-    let root = home.join("attachments");
-    let legacy = std::env::var_os("KUVO_MAC_ATTACHMENTS")
-        .filter(|root| !root.is_empty())
-        .map(PathBuf::from);
+    // (Those the box keeps, by the rule a sent message's files say their addresses by.)
+    let kept = kuvo_store::message_files::Kept::of_home(home);
     for path in paths.into_iter().map(Path::new) {
-        if !(path.starts_with(&root) || legacy.as_ref().is_some_and(|root| path.starts_with(root)))
-            || !fs::metadata(path).await.is_ok_and(|file| file.is_file())
-        {
-            continue;
-        }
-        let (Ok(uri), Some(name)) = (url::Url::from_file_path(path), path.file_name()) else {
+        let (Some(uri), Some(name)) = (kept.address(path).await, path.file_name()) else {
             continue;
         };
         if !files.iter().any(|file| file["uri"] == uri.as_str()) {
-            files.push(serde_json::json!({ "uri": uri.as_str(), "name": name.to_string_lossy() }));
+            files.push(serde_json::json!({ "uri": uri, "name": name.to_string_lossy() }));
         }
     }
     files
