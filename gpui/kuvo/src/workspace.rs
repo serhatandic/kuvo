@@ -3632,7 +3632,7 @@ impl Workspace {
             sidebar::Line::Session { id, .. } => self.listing.session_unread(id)
                 && self.opened() != Some(id.as_str())
                 && !self.is_unsent(id)
-                && self.listing.facts(id).is_some_and(|facts| !facts.is_running() && facts.asked.is_none()),
+                && self.listing.facts(id).is_some_and(|facts| !facts.is_at_work() && facts.asked.is_none()),
             _ => false,
         }) {
             return false;

@@ -320,6 +320,88 @@ describe("a client with no rules of its own", () => {
     assert.deepEqual(draw.bell(bell), { count: 1, unseen: 1 });
   });
 
+  test("sends once under its own id with no retries of its own: the box takes it once, and nothing waits in its outbox (#5196)", { timeout: 90000 }, async () => {
+    const session = await start();
+    codex.script("Just once", [words("o1", "Heard you.")]);
+    await send(session, "msg_thinOnce", "Just once");
+    await turnEnded(session);
+    // Offered again under the same id (as the app does only when its box never answered): taken once.
+    await send(session, "msg_thinOnce", "Just once");
+    const outbox = await client.outbox(session);
+    assert.equal(outbox.status, 200, outbox.text);
+    assert.deepEqual(outbox.json.items ?? [], []);
+    const open = await client.open(session);
+    assert.equal(draw.conversation(open.json).filter(row => row.type === "user").length, 1, open.text);
+    assert.equal(codex.sent("turn/start").filter(each => JSON.stringify(each.params.input).includes("Just once")).length, 1);
+  });
+
+  test("draws a conversation's Activity from its one feed as the box sends it, its dot as the box says (#5196)", { timeout: 90000 }, async () => {
+    const session = await start();
+    codex.script("Serve the site", [
+      item("item/started", { type: "commandExecution", id: "thin-dev", command: "npm run dev" }),
+      { terminals: [{ processId: "p-thin-dev", itemId: "thin-dev", command: "npm run dev" }] },
+      words("d1", "It's up."),
+    ]);
+    await send(session, "msg_thinServe", "Serve the site");
+    await turnEnded(session);
+    // Its turn is over and what it left running goes on: the one feed says it, and the dot with it.
+    const drawn = await until(async () => {
+      const feed = await client.activity(session);
+      assert.equal(feed.status, 200, feed.text);
+      return feed.json.commands.length === 1 && draw.activity(feed.json);
+    }, "What it left running never showed in its Activity.");
+    assert.deepEqual(drawn, { dot: true, sessions: [], processes: ["npm run dev"], finished: [] });
+  });
+
+  test("marks what's at work in the sidebar and a conversation's dot from the box's one rule (#5606)", { timeout: 90000 }, async () => {
+    const session = await start();
+    const thread = "thin-child-thread";
+    const call = { type: "collabAgentToolCall", id: "thin-spawn", tool: "spawnAgent", prompt: "Watch the build", receiverThreadIds: [thread], status: "inProgress" };
+    codex.script("Delegate the build", [
+      ["item/started", { item: call }],
+      { spawn: thread },
+      ["turn/started", { threadId: thread, turn: { id: "thin-child-turn" } }],
+      ["item/completed", { threadId: thread, turnId: "thin-child-turn", item: { type: "agentMessage", id: "c1", text: "Watching." } }],
+      { until: "thin-child-leaves" },
+      // The subagent's turn ends, a command it left running going on; its lead's turn goes on.
+      ["turn/completed", { threadId: thread, turn: { id: "thin-child-turn", status: "completed" } }],
+      ["item/completed", { item: { ...call, status: "completed" } }],
+      { until: "thin-lead-ends" },
+      words("l1", "Started it."),
+    ]);
+    await send(session, "msg_thinDelegate", "Delegate the build");
+    const child = await until(() => seen("sessions")?.sessions?.[session]?.subagents?.[0],
+      () => `The sidebar never listed its subagent: ${JSON.stringify(seen("sessions")?.sessions?.[session])}`);
+    /** The sidebar's line, the Subagents tab and the Activity dot, each as the box says it. */
+    const marks = async () => {
+      const [tab, feed] = await Promise.all([client.subagents(session), client.activity(session)]);
+      assert.equal(tab.status, 200, tab.text);
+      assert.equal(feed.status, 200, feed.text);
+      return { line: draw.subagentLine(seen("sessions").sessions[child]), tab: draw.subagentsTab(tab.json), dot: draw.activity(feed.json).dot };
+    };
+    const agree = async (wanted, what) => {
+      let last;
+      await until(async () => {
+        last = await marks();
+        return last.line.atWork === wanted.line && JSON.stringify(last.tab.active) === JSON.stringify(wanted.tab) && last.dot === wanted.dot;
+      }, () => `The sidebar, the Subagents tab and the dot never agreed on ${what}: ${JSON.stringify(last)}`);
+      return last;
+    };
+    // At work under its lead's turn: its line spins, the tab has it at work, and the dot shows.
+    await agree({ line: true, tab: [child], dot: true }, "the subagent at work");
+    // Only holding a command it left running: still `running`, and at work nowhere. (Codex lists
+    // only its lead's terminals, so the command is filed as an agent files one it left running.)
+    write(path.join(codex.home, "run", "work", "background.json"), JSON.stringify({ engine: { sessions: {
+      [child]: { commands: [{ id: "thin-watch", command: "npm run watch", started: Date.now(), folder }] },
+    } } }));
+    codex.go("thin-child-leaves");
+    await until(() => seen("sessions").sessions[child]?.running === true && seen("sessions").sessions[child]?.atWork === false,
+      () => `The subagent never showed only holding its command: ${JSON.stringify(seen("sessions").sessions[child])}`);
+    await agree({ line: false, tab: [], dot: false }, "the subagent only holding a command");
+    codex.go("thin-lead-ends");
+    await turnEnded(session);
+  });
+
   // What a client still can't do without deciding it itself: logic still living in the app, each
   // with the Work Queue item that moves it to the box.
   for (const [what, item] of [
@@ -333,8 +415,6 @@ describe("a client with no rules of its own", () => {
     ["shows a Work Queue item's history, its empty lists and the rail's count from the box", "#5622"],
     ["says what a bot is doing, and its sidebar mark, from the box", "#5623"],
     ["shows a usage card's reset times in the box's words", "#5624"],
-    ["sends without its own retries: the box keeps the outbox and says how each message is doing", "#5196"],
-    ["marks what's at work in the sidebar and a conversation's dot from the box's one rule", "#5606"],
     ["words Activity's sections (\"3 working\", \"2 done\") from the box", "#5293"],
     ["shows a model row's \"Model · Level\" as the box words it", "#5278"],
   ]) test.todo(`${what} (${item})`);

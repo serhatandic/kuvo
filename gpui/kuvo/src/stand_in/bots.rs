@@ -274,32 +274,50 @@ impl Bots {
                 None => (400, json!({ "message": "Say whose work: bot=<id>." })),
                 Some(bot) if !self.bots.iter().any(|each| each["id"] == json!(bot)) => (404, json!({ "message": "There’s no such bot here." })),
                 Some(bot) => {
-                    let mut sessions = self
-                        .work_overrides
-                        .get(&bot)
-                        .cloned()
-                        .unwrap_or_else(|| work(&bot, now));
-                    if self.stopped_work.contains(&bot) {
-                        for session in &mut sessions {
-                            if matches!(session["state"].as_str(), Some("working" | "asking")) {
-                                session["state"] = json!("stopped");
-                            }
-                        }
-                    }
-                    let active: Vec<_> = sessions.iter().filter(|row| matches!(row["state"].as_str(), Some("working" | "asking"))).collect();
-                    let today = if bot == "bot_mira" { json!({ "started": sessions.len(), "answered": 1, "working": active.len(), "tokens": 2_200_000 }) } else { json!({ "started": 0, "answered": 0, "working": 0, "tokens": 0 }) };
-                    let asking = active.iter().filter(|row| row["state"] == "asking").count();
-                    // The box's activity rows are a separate, smaller projection of its work.
-                    let activity_rows: Vec<Value> = active.iter().map(|row| {
-                        let fields = ["session", "title", "state", "computer", "subagent", "provider", "asking"];
-                        Value::Object(fields.into_iter().filter_map(|key| row.get(key).map(|value| (key.to_owned(), value.clone()))).collect())
-                    }).collect();
-                    let activity = json!({ "working": active.len() - asking, "asking": asking, "sessions": activity_rows });
+                    let (sessions, activity) = self.work(&bot, now);
+                    let working = activity["working"].as_u64().unwrap_or(0) + activity["asking"].as_u64().unwrap_or(0);
+                    let today = if bot == "bot_mira" { json!({ "started": sessions.len(), "answered": 1, "working": working, "tokens": 2_200_000 }) } else { json!({ "started": 0, "answered": 0, "working": 0, "tokens": 0 }) };
                     (200, json!({ "bot": bot, "activity": activity, "sessions": sessions, "answered": [], "today": today, "limits": null }))
                 }
             },
             _ => return None,
         })
+    }
+
+    /// A bot's sessions (`kuvo/work?bot=`'s), and what's at work of them as its Activity lists it.
+    fn work(&self, bot: &str, now: f64) -> (Vec<Value>, Value) {
+        let mut sessions = self.work_overrides.get(bot).cloned().unwrap_or_else(|| work(bot, now));
+        if self.stopped_work.contains(bot) {
+            for session in &mut sessions {
+                if matches!(session["state"].as_str(), Some("working" | "asking")) {
+                    session["state"] = json!("stopped");
+                }
+            }
+        }
+        let active: Vec<_> = sessions.iter().filter(|row| matches!(row["state"].as_str(), Some("working" | "asking"))).collect();
+        let asking = active.iter().filter(|row| row["state"] == "asking").count();
+        // The box's activity rows are a separate, smaller projection of its work.
+        let activity_rows: Vec<Value> = active.iter().map(|row| {
+            let fields = ["session", "title", "state", "computer", "subagent", "provider", "asking"];
+            Value::Object(fields.into_iter().filter_map(|key| row.get(key).map(|value| (key.to_owned(), value.clone()))).collect())
+        }).collect();
+        let activity = json!({ "working": active.len() - asking, "asking": asking, "sessions": activity_rows });
+        (sessions, activity)
+    }
+
+    /// What a bot's own conversation's Activity feed (`kuvo/work/background/<session>`) carries of
+    /// its work, as a box sends it (#5196): its sessions at work, and those that ended
+    /// (`finished`). None for a conversation that isn't a bot's.
+    pub fn conversation_work(&self, session: &str, now: f64) -> Option<(Vec<Value>, Vec<Value>)> {
+        let bot = self.bots.iter().find(|bot| bot["session"] == json!(session))?["id"].as_str()?.to_owned();
+        let (sessions, activity) = self.work(&bot, now);
+        // (Each as `kuvo/work?bot=` lists it, but for the account the box names there alone.)
+        let fields = ["session", "title", "folder", "project", "provider", "startedBy", "depth", "model", "mode", "state", "started", "tokens", "cost"];
+        let finished = sessions.into_iter().filter(|row| row["session"] != json!(session)
+            && matches!(row["state"].as_str(), Some("finished" | "failed" | "stopped")))
+            .map(|row| Value::Object(fields.into_iter().filter_map(|key| row.get(key).map(|value| (key.to_owned(), value.clone()))).collect()))
+            .collect();
+        Some((activity["sessions"].as_array().cloned().unwrap_or_default(), finished))
     }
 
     pub fn set_work(&mut self, bot: &str, sessions: Vec<Value>) {

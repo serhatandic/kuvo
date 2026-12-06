@@ -4,7 +4,6 @@
 //! scroll, type and click in the chat. The activity feeds stay live while it's closed.
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
@@ -15,7 +14,7 @@ use gpui::{
 use kuvo_box::areas::Look;
 use kuvo_box::artifacts::{Artifact, Outputs, Version};
 use kuvo_box::background::{Activity, ActivitySession, Background};
-use kuvo_box::bots::{Work, WorkChanged, WorkSession, WorkState};
+use kuvo_box::bots::{Work, WorkSession, WorkState};
 use kuvo_box::follow::Followed;
 use kuvo_box::session_context::{ContextSize, SessionContext, Summarize, short_tokens};
 use kuvo_box::{BoxClient, Follow, Where};
@@ -48,24 +47,24 @@ pub struct WorkBars {
     live: bool,
     /// The bot this conversation is, whose sessions show in a bar of their own.
     bot: Option<String>,
+    /// Activity's one feed, as its box last said it (#5196): drawn as sent.
     background: Background,
-    background_fresh: bool,
-    last_activity_from_work: bool,
-    work_connected: bool,
-    work_fresh: bool,
-    work_target: Option<f64>,
-    work_pending: bool,
+    /// COMPAT (2026-12-06): a box before Activity's one feed (no `finished`) lists a bot's
+    /// sessions only on `kuvo/work?bot=`, read once each time the feed says something. Goes once
+    /// every box sends `finished` (#5196).
+    older_work: Option<Work>,
     stopping_all: bool,
-    legacy_activity: Activity,
-    /// What its box said of it at least once (or couldn't): the popover draws once all have.
+    /// What its box said of it at least once (or couldn't): the popover draws once it has.
     background_heard: bool,
-    work_heard: bool,
-    /// Sessions at work for it (its subagents are counted apart, from the box's list of them).
+    /// Its box turned the feed down since it last said it: what it said stays, but no dot says
+    /// it's at work now.
+    background_failed: bool,
+    /// Its feed's sessions at work (its subagents are counted apart, from the box's list of them),
+    /// and its bot's that ended, as rows.
     active_rows: Rc<[SessionRow]>,
     recent_rows: Rc<[SessionRow]>,
     /// The client of this computer's box, which keeps the card's sections.
     nearest: BoxClient,
-    work: Option<Work>,
     /// Its Activity column is on screen.
     shown: bool,
     /// Its conversation's view: the pictures it shows, read only while its Activity column is
@@ -80,15 +79,12 @@ pub struct WorkBars {
     failure: Option<String>,
     /// The latest read of each, so an older one coming back late is left.
     background_reads: u64,
-    work_reads: u64,
+    older_work_reads: u64,
     opener: Option<Opener>,
     group_opener: Option<GroupOpener>,
     panel: Option<PanelOpener>,
     bot_look: Option<BotLook>,
     _background_follow: Option<Follow<Followed<Background>>>,
-    _work_follow: Option<Follow<Followed<WorkChanged>>>,
-    /// When the bot's work was last said to change, as last seen.
-    work_seen: Option<f64>,
     /// Where the conversation lives on its box, once known (its context is read there).
     place: Option<Where>,
     /// How full its context is, as its box last said (none: it doesn't say, or not yet measured).
@@ -139,20 +135,13 @@ impl WorkBars {
             live,
             bot: None,
             background: Background::default(),
-            background_fresh: false,
-            last_activity_from_work: false,
-            work_connected: false,
-            work_fresh: false,
-            work_target: None,
-            work_pending: false,
+            older_work: None,
             stopping_all: false,
-            legacy_activity: Activity::default(),
             background_heard: false,
-            work_heard: false,
+            background_failed: false,
             active_rows: Rc::from([]),
             recent_rows: Rc::from([]),
             nearest,
-            work: None,
             shown: false,
             conversation: None,
             toggle: None,
@@ -163,14 +152,12 @@ impl WorkBars {
             stopping: HashSet::new(),
             failure: None,
             background_reads: 0,
-            work_reads: 0,
+            older_work_reads: 0,
             opener: None,
             group_opener: None,
             panel: None,
             bot_look: None,
             _background_follow: None,
-            _work_follow: None,
-            work_seen: None,
             place: None,
             context: None,
             summarize: None,
@@ -279,46 +266,23 @@ impl WorkBars {
         wakes::Source { client: self.client.clone(), session: self.session.clone(), computer: self.wake_computer.clone(), live: self.live, now: self.now }
     }
 
-    /// The bot this conversation is (none: not a bot's): its activity follows its work.
+    /// The bot this conversation is (none: not a bot's). Its box says what's at work of the bot's
+    /// on the conversation's own feed.
     pub fn set_bot(&mut self, bot: Option<String>, cx: &mut Context<Self>) {
         if self.bot == bot {
             return;
         }
-        self.bot = bot.clone();
-        self.work = None;
-        self.work_connected = false;
-        self.work_fresh = false;
-        self.work_target = None;
-        self.work_pending = false;
-        self.work_heard = false;
+        self.bot = bot;
+        self.older_work = None;
+        self.older_work_reads += 1;
         self.rebuild_sessions();
-        self.work_reads += 1;
-        self._work_follow = None;
-        self.work_seen = None;
+        self.read_older_work(cx);
         cx.notify();
-        let Some(bot) = bot.filter(|_| self.live) else { return };
-        let follow = self.client.follow_work_changes();
-        let updates = follow.updates().clone();
-        self._work_follow = Some(follow);
-        self.tasks.push(cx.spawn(async move |this, cx| {
-            while let Ok(update) = updates.recv().await {
-                let went = this.update(cx, |this, cx| {
-                    if this.bot.as_deref() != Some(bot.as_str()) { return; }
-                    match update {
-                        Followed::Now(changes) => this.work_changed(changes.changed.get(&bot).copied(), cx),
-                        Followed::Failed(_) => this.work_disconnected(cx),
-                    }
-                });
-                if went.is_err() {
-                    break;
-                }
-            }
-        }));
     }
 
     /// What it asks changed (a subagent waiting on you, or not): what runs is read again.
     pub fn asks_changed(&mut self, cx: &mut Context<Self>) {
-        if self.live && !self.activity().sessions.is_empty() {
+        if self.live && self.activity().is_some_and(|activity| !activity.sessions.is_empty()) {
             self.read_background(cx);
         }
     }
@@ -341,83 +305,53 @@ impl WorkBars {
         });
     }
 
-    fn work_disconnected(&mut self, cx: &mut Context<Self>) {
-        self.work_heard = true;
-        self.work_reads += 1;
-        self.work_pending = false;
-        self.work_connected = false;
-        self.work_stale();
-        cx.notify();
-    }
-
-    fn work_stale(&mut self) {
-        if std::mem::replace(&mut self.work_fresh, false) {
-            self.rebuild_sessions();
-        }
-    }
-
-    fn work_changed(&mut self, at: Option<f64>, cx: &mut Context<Self>) {
-        self.work_connected = true;
-        if self.work_target == at && self.work_pending { return; }
-        self.work_target = at;
-        if !self.work_fresh || self.work_seen != at {
-            self.read_work(cx);
-        }
-    }
-
-    fn read_work(&mut self, cx: &mut Context<Self>) {
-        let Some(bot) = self.bot.clone().filter(|_| self.work_connected) else { return };
-        self.work_reads += 1;
-        let (read, at) = (self.work_reads, self.work_target);
-        self.work_pending = true;
+    /// COMPAT (2026-12-06): a box before Activity's one feed doesn't send a bot's sessions that
+    /// ended (`finished`): its bot's work is read once, as its feed says something. Goes once every
+    /// box sends `finished` (#5196).
+    fn read_older_work(&mut self, cx: &mut Context<Self>) {
+        let Some(bot) = self.bot.clone().filter(|_| self.background_heard && self.background.finished.is_none()) else { return };
+        self.older_work_reads += 1;
+        let read = self.older_work_reads;
         let client = self.client.clone();
-        self.spawn(cx, move || client.bot_work(&bot), move |this, work, cx| {
-            if this.work_reads != read { return; }
-            this.work_pending = false;
-            if let Ok(work) = work {
-                this.work_seen = at;
-                this.take_work(work);
-            } else {
-                this.work_heard = true;
-                this.work_stale();
-                // An unchanged feed may produce no more events after this failed detail read.
-                this.tasks.push(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_secs(2)).await;
-                    this.update(cx, |this, cx| {
-                        if this.work_reads == read {
-                            this.read_work(cx);
-                        }
-                    }).ok();
-                }));
+        let then = move |this: &mut WorkBars, work: kuvo_box::Result<Work>, cx: &mut Context<Self>| {
+            if this.older_work_reads == read
+                && let Ok(work) = work
+            {
+                this.older_work = Some(work);
+                this.rebuild_sessions();
+                cx.notify();
             }
-            cx.notify();
-        });
+        };
+        if self.live {
+            self.spawn(cx, move || client.bot_work(&bot), then);
+        } else {
+            let work = client.bot_work(&bot);
+            then(self, work, cx);
+        }
     }
 
     fn take_background_update(&mut self, update: Followed<Background>, cx: &mut Context<Self>) {
         match update {
             Followed::Now(background) => self.take_background(background, cx),
+            // (What it said last stays: the line tries again by itself.)
             Followed::Failed(_) => {
                 self.background_heard = true;
+                self.background_failed = true;
                 self.background_reads += 1;
-                if std::mem::replace(&mut self.background_fresh, false) {
-                    self.rebuild_sessions();
-                }
                 cx.notify();
             }
         }
     }
 
-    /// What runs for it besides its turn, as its box said.
+    /// What runs for it besides its turn, as its box said: drawn as it's said.
     pub fn take_background(&mut self, background: Background, cx: &mut Context<Self>) {
-        let sessions_changed = !self.background_fresh || self.background.activity != background.activity
-            || (background.activity.is_none() && self.background.subagents != background.subagents);
-        self.background_fresh = true;
         self.background_heard = true;
-        self.background = background;
-        if sessions_changed {
+        self.background_failed = false;
+        if self.background != background {
+            self.background = background;
             self.rebuild_sessions();
         }
+        self.read_older_work(cx);
         cx.notify();
     }
 
@@ -429,23 +363,16 @@ impl WorkBars {
             Ok(value) => Followed::Now(value),
             Err(error) => Followed::Failed(error),
         }, cx);
-        if let Some(bot) = &self.bot {
-            match self.client.bot_work(bot) {
-                Ok(work) => self.take_work(work),
-                Err(_) => self.work_stale(),
-            }
-        }
-        cx.notify();
     }
 
     pub fn background(&self) -> &Background {
         &self.background
     }
 
-    /// Its box has said what runs for it (and its bot's work, for a bot's conversation), or that it
-    /// couldn't: before then the popover shows it loading rather than drawing part of it.
+    /// Its box has said what runs for it, or that it couldn't: before then the popover shows it
+    /// loading rather than drawing part of it.
     fn heard(&self) -> bool {
-        !self.live || (self.background_heard && (self.bot.is_none() || self.work_heard))
+        !self.live || self.background_heard
     }
 
     /// Whether `fold` is folded (a section) or open (all sessions), as the user left it.
@@ -462,88 +389,51 @@ impl WorkBars {
         cx.notify();
     }
 
-    fn activity(&self) -> &Activity {
-        self.box_activity().unwrap_or(&self.legacy_activity)
+    /// What's at work under it (its bot's too), as its box lists it.
+    fn activity(&self) -> Option<&Activity> {
+        self.background.activity.as_ref()
     }
 
     /// The questions waiting on this conversation now, as its box names them (not its subagents'):
     /// each asking session, and the message here that tells of its question.
     pub fn waiting_questions(&self) -> HashMap<String, String> {
         self.activity()
-            .sessions
-            .iter()
+            .into_iter()
+            .flat_map(|activity| &activity.sessions)
             .filter(|row| row.state == WorkState::Asking && !row.subagent)
             .filter_map(|row| Some((row.session.clone(), row.asking.clone()?)))
             .collect()
     }
 
-    fn box_activity(&self) -> Option<&Activity> {
-        let background = self.background.activity.as_ref();
-        let work = self.work.as_ref().and_then(|work| work.activity.as_ref());
-        if self.last_activity_from_work { work.or(background) } else { background.or(work) }
-    }
-
-    fn fresh_activity(&self) -> Option<&Activity> {
-        self.background.activity.as_ref().filter(|_| self.background_fresh)
-            .or_else(|| self.work.as_ref().filter(|_| self.work_fresh)?.activity.as_ref())
-    }
-
+    /// Something is at work for it besides its own turn, as its box says (#5606): a command it
+    /// left running, or a subagent at work. Never a bot's other sessions: they show on their rows.
     fn is_running(&self) -> bool {
-        if self.background_fresh && !self.background.commands.is_empty() {
-            return true;
+        if self.background_failed {
+            return false;
         }
-        if let Some(activity) = self.fresh_activity() {
-            return activity.working > 0;
-        }
-        (self.background_fresh && self.background.subagents.iter().any(|row| !row.asking))
-            || (self.work_fresh && self.work.iter().flat_map(|work| &work.sessions)
-                .any(|row| row.session != self.session && row.state == WorkState::Working))
+        // COMPAT (2026-12-06): a box before `atWork`: what it left running, or what Activity
+        // counts at work under it. Goes once every box says `atWork`.
+        self.background.at_work.unwrap_or_else(|| {
+            !self.background.commands.is_empty()
+                || self.activity().map_or_else(|| self.background.subagents.iter().any(|row| !row.asking), |activity| activity.working > 0)
+        })
     }
 
-    fn take_work(&mut self, work: Work) {
-        self.work_heard = true;
-        let changed = !self.work_fresh || self.work.as_ref() != Some(&work);
-        self.work_fresh = true;
-        self.work = Some(work);
-        if changed { self.rebuild_sessions(); }
-    }
-
+    /// Its rows, as its feed lists them: the sessions at work (not its subagents: they're counted
+    /// apart), and its bot's that ended.
     fn rebuild_sessions(&mut self) {
-        if self.background_fresh && self.background.activity.is_some() {
-            self.last_activity_from_work = false;
-        } else if self.work_fresh && self.work.as_ref().is_some_and(|work| work.activity.is_some()) {
-            self.last_activity_from_work = true;
-        }
-        let sessions = self.work.as_ref().map_or(&[][..], |work| &work.sessions);
-        // Older boxes give the two feeds separately. Only use their legacy rows until a box
-        // supplies the combined list with its own counts.
-        if self.box_activity().is_none() {
-            let mut activity = Activity::default();
-            let mut ids = HashSet::new();
-            for session in sessions.iter().filter(|row| row.session != self.session && row.is_at_work()) {
-                ids.insert(session.session.as_str());
-                activity.sessions.push(ActivitySession { session: session.session.clone(), title: session.title.clone().unwrap_or_else(|| "Session".into()), state: session.state, computer: None, subagent: false, asking: None, provider: session.provider.clone() });
-            }
-            for subagent in self.background.subagents.iter().filter(|row| row.session != self.session && ids.insert(&row.session)) {
-                let state = if subagent.asking { WorkState::Asking } else { WorkState::Working };
-                activity.sessions.push(ActivitySession { session: subagent.session.clone(), title: subagent.title.clone().unwrap_or_else(|| "Subagent".into()), state, computer: None, subagent: true, asking: None, provider: subagent.provider.clone() });
-            }
-            activity.asking = activity.sessions.iter().filter(|row| row.state == WorkState::Asking).count();
-            activity.working = activity.sessions.len() - activity.asking;
-            self.legacy_activity = activity;
-        }
-        // (Each row's mark is what its box says its model is from, in the same list: drawn as the
-        // row first shows, never read after it. A bot's work, from an older box, says it there.)
-        // (Its subagents aren't sessions of its own: the Subagents row counts them, as the box lists
-        // them for the side panel's tab.)
-        let (subagents, active): (Vec<_>, Vec<_>) = self.activity().sessions.iter().map(|row| {
-            let provider = row.provider.clone();
-            SessionRow { id: row.session.clone(), title: row.title.clone(), state: row.state, provider, computer: row.computer.clone(), subagent: row.subagent }
-        }).partition(|row| row.subagent);
-        let recent = sessions.iter().filter(|session| session.session != self.session
-            && matches!(session.state, WorkState::Finished | WorkState::Failed | WorkState::Stopped)
-            && !active.iter().chain(&subagents).any(|row| row.id == session.session))
-            .map(SessionRow::from_work).collect::<Vec<_>>();
+        let active: Vec<SessionRow> = self.activity().into_iter().flat_map(|activity| &activity.sessions)
+            .filter(|row| !row.subagent).map(SessionRow::from_activity).collect();
+        let recent: Vec<SessionRow> = match &self.background.finished {
+            Some(finished) => finished.iter().map(SessionRow::from_work).collect(),
+            // COMPAT (2026-12-06): a box before `finished`: its bot's sessions that ended, of those
+            // `kuvo/work?bot=` lists, not at work here. Goes once every box sends `finished`.
+            None => self.older_work.iter().flat_map(|work| &work.sessions)
+                .filter(|row| row.session != self.session
+                    && matches!(row.state, WorkState::Finished | WorkState::Failed | WorkState::Stopped)
+                    && !self.activity().is_some_and(|activity| activity.sessions.iter().any(|at| at.session == row.session)))
+                .map(SessionRow::from_work).collect(),
+        };
         self.active_rows = active.into();
         self.recent_rows = recent.into();
     }
@@ -678,7 +568,7 @@ impl WorkBars {
     fn after_stop(&mut self, cx: &mut Context<Self>) {
         if self.live {
             self.read_background(cx);
-            self.read_work(cx);
+            self.read_older_work(cx);
         } else {
             #[cfg(feature = "stand-in")]
             self.read_at_once(cx);
@@ -704,10 +594,13 @@ struct SessionRow {
     state: WorkState,
     provider: Option<String>,
     computer: Option<String>,
-    subagent: bool,
 }
 
 impl SessionRow {
+    fn from_activity(row: &ActivitySession) -> Self {
+        Self { id: row.session.clone(), title: row.title.clone(), state: row.state, provider: row.provider.clone(), computer: row.computer.clone() }
+    }
+
     fn from_work(session: &WorkSession) -> Self {
         Self {
             id: session.session.clone(),
@@ -715,7 +608,6 @@ impl SessionRow {
             state: session.state,
             provider: session.provider.clone(),
             computer: None,
-            subagent: false,
         }
     }
 }
@@ -2526,7 +2418,7 @@ impl ActivityCard {
         let c = cx.theme().colors.clone();
         let asking = sessions.iter().filter(|row| row.state == WorkState::Asking).count();
         let working = sessions.len() - asking;
-        let can_stop = bars.bot.is_some() && bars.work_fresh && !sessions.is_empty();
+        let can_stop = bars.bot.is_some() && !sessions.is_empty();
 
         // ("1 waiting for you · 3 working", said once here and on no row: what waits on you first,
         // in the attention colour, and its row an attention dot.)
@@ -3572,112 +3464,67 @@ mod tests {
         assert_eq!(output("download", "bundle.zip", None), OutputKind::Data);
     }
 
+    /// Rows come from the one feed as its box sends them, and an unchanged feed leaves them be.
     #[gpui::test]
-    fn failed_activity_is_last_known_and_work_retries_the_same_timestamp(cx: &mut gpui::TestAppContext) {
-        let stand_in = StandIn::at(Replies::Never, 1000.);
-        let bars = cx.update(|cx| cx.new(|cx| WorkBars::new(BoxClient::new(stand_in.clone()), BoxClient::new(stand_in.clone()), "ses_mira".into(), false, cx)));
-        cx.update(|cx| bars.update(cx, |bars, cx| {
-            bars.set_bot(Some("bot_mira".into()), cx);
-            bars.work_changed(Some(1.), cx);
-        }));
-        cx.run_until_parked();
-        cx.update(|cx| {
-            assert!(bars.read(cx).is_running());
-            assert_eq!(bars.read(cx).work_seen, Some(1.));
-        });
-
-        stand_in.set_down(true);
-        cx.update(|cx| bars.update(cx, |bars, cx| {
-            bars.work_changed(Some(2.), cx);
-            bars.take_background_update(Followed::Failed(kuvo_box::Error::Unreachable("offline".into())), cx);
-        }));
-        cx.run_until_parked();
-        cx.update(|cx| {
-            let bars = bars.read(cx);
-            assert!(!bars.is_running());
-            assert_eq!(bars.work_seen, Some(1.));
-            assert!(!bars.active_rows.is_empty());
-        });
-
-        stand_in.set_down(false);
-        cx.executor().advance_clock(Duration::from_secs(2));
-        cx.run_until_parked();
-        cx.update(|cx| {
-            let bars = bars.read(cx);
-            assert_eq!(bars.work_seen, Some(2.));
-            assert!(bars.is_running());
-        });
-        cx.update(|cx| bars.update(cx, |bars, cx| {
-            bars.work_disconnected(cx);
-            assert!(!bars.is_running());
-            assert!(!bars.active_rows.is_empty());
-        }));
-    }
-
-    #[gpui::test]
-    fn session_rows_use_box_activity_and_are_kept_when_it_is_unchanged(cx: &mut gpui::TestAppContext) {
+    fn session_rows_are_the_feeds_and_are_kept_when_it_is_unchanged(cx: &mut gpui::TestAppContext) {
         let stand_in = StandIn::at(Replies::Never, 1000.);
         cx.update(|cx| {
             let bars = cx.new(|cx| WorkBars::new(BoxClient::new(stand_in.clone()), BoxClient::new(stand_in), "ses_mira".into(), false, cx));
             bars.update(cx, |bars, cx| {
                 bars.set_bot(Some("bot_mira".into()), cx);
-                bars.read_at_once(cx);
-                let background: Background = serde_json::from_value(json!({ "activity": {
+                let background: Background = serde_json::from_value(json!({ "atWork": false, "finished": [
+                    { "session": "ses_dark", "title": "Dark mode", "folder": "/w", "startedBy": "bot_mira", "depth": 1, "state": "failed", "started": 1, "tokens": 0 }
+                ], "activity": {
                     "working": 2, "asking": 1, "sessions": [
                         { "session": "ses_signup", "title": "Sign-up", "state": "working" },
                         { "session": "ses_cms", "title": "CMS", "state": "asking" },
-                        { "session": "ses_extra", "title": "On another computer", "state": "working", "computer": "peer" }
+                        { "session": "ses_extra", "title": "On another computer", "state": "working", "computer": "peer" },
+                        { "session": "ses_sub", "title": "A subagent", "state": "working", "subagent": true }
                     ]
                 }})).unwrap();
                 bars.take_background(background.clone(), cx);
                 let first = bars.active_rows.clone();
                 assert_eq!(first.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["ses_signup", "ses_cms", "ses_extra"]);
+                assert_eq!(bars.recent_rows.iter().map(|row| (row.id.as_str(), row.state)).collect::<Vec<_>>(), [("ses_dark", WorkState::Failed)]);
+                // (The bot's sessions at work are its own rows: the dot is what the box says.)
+                assert!(!bars.is_running());
                 bars.take_background(background, cx);
                 assert!(Rc::ptr_eq(&first, &bars.active_rows));
             });
         });
     }
 
+    /// A newer app with a box from before Activity's one feed: the dot as Activity counted it, and a
+    /// bot's sessions that ended from its work, read once as its feed says something.
     #[gpui::test]
-    fn current_bot_work_replaces_a_failed_background_snapshot(cx: &mut gpui::TestAppContext) {
+    fn a_box_before_the_one_feed_keeps_its_rows_and_dot(cx: &mut gpui::TestAppContext) {
         let stand_in = StandIn::at(Replies::Never, 1000.);
-        stand_in.set_bot_work("bot_mira", vec![]);
+        stand_in.before_one_activity_feed();
+        stand_in.set_bot_work("bot_mira", vec![
+            json!({ "session": "ses_signup", "title": "Sign-up", "folder": "/w", "startedBy": "bot_mira", "depth": 1, "state": "working", "started": 1, "tokens": 0 }),
+            json!({ "session": "ses_dark", "title": "Dark mode", "folder": "/w", "startedBy": "bot_mira", "depth": 1, "state": "finished", "started": 1, "tokens": 0 }),
+        ]);
+        stand_in.set_background("ses_mira", json!({ "commands": [], "subagents": [], "activity": { "working": 1, "asking": 0, "sessions": [
+            { "session": "ses_signup", "title": "Sign-up", "state": "working" }
+        ] } }), &[]);
         cx.update(|cx| {
             let client = BoxClient::new(stand_in);
-            let bars = cx.new(|cx| WorkBars::new(client.clone(), client.clone(), "ses_mira".into(), false, cx));
+            let bars = cx.new(|cx| WorkBars::new(client.clone(), client, "ses_mira".into(), false, cx));
             bars.update(cx, |bars, cx| {
+                bars.read_at_once(cx);
                 bars.set_bot(Some("bot_mira".into()), cx);
-                let background: Background = serde_json::from_value(json!({ "activity": {
-                    "working": 1, "asking": 0, "sessions": [
-                        { "session": "ses_previous", "title": "Previous work", "state": "working" }
-                    ]
-                }})).unwrap();
-                bars.take_background(background.clone(), cx);
-                bars.take_work(client.bot_work("bot_mira").unwrap());
-                assert!(bars.is_running());
-                assert_eq!(bars.active_rows[0].id, "ses_previous");
-
-                bars.take_background_update(Followed::Failed(kuvo_box::Error::Unreachable("offline".into())), cx);
-                assert!(!bars.is_running());
-                assert_eq!((bars.activity().working, bars.activity().asking), (0, 0));
-                assert!(bars.active_rows.is_empty());
-
-                bars.work_disconnected(cx);
-                assert!(!bars.is_running());
-                assert_eq!((bars.activity().working, bars.activity().asking), (0, 0));
-                assert!(bars.active_rows.is_empty());
-
-                bars.take_background(background, cx);
-                assert!(bars.is_running());
-                assert_eq!(bars.active_rows[0].id, "ses_previous");
+                assert_eq!(bars.background.at_work, None);
+                assert!(bars.is_running(), "as Activity counted it");
+                assert_eq!(bars.active_rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["ses_signup"]);
+                assert_eq!(bars.recent_rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["ses_dark"]);
             });
         });
     }
 
-    /// A live popover draws nothing until its box has said what runs for the conversation (and,
-    /// a bot's, its work), or that it couldn't: until then it shows it loading.
+    /// A live popover draws nothing until its box has said what runs for the conversation, or
+    /// that it couldn't: until then it shows it loading.
     #[gpui::test]
-    fn the_popover_waits_until_what_runs_and_a_bots_work_are_heard(cx: &mut gpui::TestAppContext) {
+    fn the_popover_waits_until_what_runs_is_heard(cx: &mut gpui::TestAppContext) {
         let stand_in = StandIn::at(Replies::Never, 1000.);
         cx.update(|cx| {
             let bars = cx.new(|cx| WorkBars::new(BoxClient::new(stand_in.clone()), BoxClient::new(stand_in.clone()), "ses_mira".into(), true, cx));
@@ -3685,10 +3532,28 @@ mod tests {
                 assert!(!bars.heard(), "nothing said yet");
                 bars.take_background_update(Followed::Failed(kuvo_box::Error::Unreachable("offline".into())), cx);
                 assert!(bars.heard(), "a box that couldn't say is heard too: no endless loading");
-                bars.set_bot(Some("bot_mira".into()), cx);
-                assert!(!bars.heard(), "a bot's conversation waits for its work too");
-                bars.take_work(Work::default());
-                assert!(bars.heard());
+            });
+        });
+    }
+
+    /// A feed its box turns down keeps what it said last, but no dot says anything's at work now;
+    /// the next word it says is drawn again.
+    #[gpui::test]
+    fn a_failed_feed_keeps_its_rows_and_drops_its_dot(cx: &mut gpui::TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, 1000.);
+        cx.update(|cx| {
+            let bars = cx.new(|cx| WorkBars::new(BoxClient::new(stand_in.clone()), BoxClient::new(stand_in), "ses_mira".into(), false, cx));
+            bars.update(cx, |bars, cx| {
+                let background: Background = serde_json::from_value(json!({ "atWork": true, "finished": [], "commands": [], "activity": {
+                    "working": 1, "asking": 0, "sessions": [{ "session": "ses_signup", "title": "Sign-up", "state": "working" }]
+                }})).unwrap();
+                bars.take_background(background.clone(), cx);
+                assert!(bars.is_running());
+                bars.take_background_update(Followed::Failed(kuvo_box::Error::Unreachable("offline".into())), cx);
+                assert!(!bars.is_running());
+                assert_eq!(bars.active_rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["ses_signup"]);
+                bars.take_background(background, cx);
+                assert!(bars.is_running());
             });
         });
     }
