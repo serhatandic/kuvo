@@ -63,6 +63,8 @@ struct Script {
     steered: Vec<String>,
     /// Steers asked for, answered or not yet.
     asked: usize,
+    /// Stops its turns were told.
+    stops: usize,
     release: Vec<oneshot::Sender<Outcome>>,
 }
 
@@ -82,6 +84,7 @@ fn script() -> Shared {
         instructions: Vec::new(),
         steered: Vec::new(),
         asked: 0,
+        stops: 0,
         release: Vec::new(),
     }))
 }
@@ -280,6 +283,7 @@ impl ActiveTurn for StandTurn {
 
     fn interrupt(&self) -> AdapterCall<'_, ()> {
         Box::pin(async move {
+            self.script.lock().unwrap().stops += 1;
             let _ = self.stop.try_send(());
             Ok(())
         })
@@ -646,6 +650,187 @@ async fn a_busy_header_holds_no_other_conversations_turn_end() {
     })
     .await
     .expect("the busy one went idle");
+}
+
+/// `id`'s lock, as a client writing it holds it.
+fn hold(case: &Case, id: &str) -> kuvo_store::locks::OwnedLock {
+    let lock = case.root.join(format!("agents/sessions/.{id}.lock"));
+    kuvo_store::locks::OwnedLock::acquire(&lock, Duration::from_secs(1)).unwrap()
+}
+
+/// A message `text` (its id `msg_<text>`).
+fn message(text: &str, delivery: Delivery) -> Input {
+    Input::new(format!("msg_{text}"), text.into(), Vec::new(), delivery)
+}
+
+/// `call` under way: looked at once, which puts it with the resident, in the order these are made,
+/// and not answered yet.
+async fn under_way<F: std::future::Future + Unpin>(mut call: F) -> F {
+    assert!(
+        futures_util::future::poll_immediate(&mut call).await.is_none(),
+        "answered before its conversation was free"
+    );
+    call
+}
+
+/// `call`'s answer, within ten seconds.
+async fn answered<T>(call: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(10), call).await.expect("answered")
+}
+
+// One conversation held busy (a client writing it) as messages come for it: another's send, queued
+// message and stop take no longer than with nothing held. What comes for the busy one waits for it
+// off the actor; it once waited there, a second at a time, and every other conversation with it
+// (#5604).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_conversation_holds_no_other_conversations_send_queue_or_stop() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let [control, busy, other] =
+        ["ses_lock_control", "ses_lock_busy", "ses_lock_other"].map(|id| case.create(id));
+    for (count, id) in [&control, &other].into_iter().enumerate() {
+        case.send(id, "work", Delivery::Steer).await;
+        until("its turn", || case.runs().len() == count + 1).await;
+    }
+    // A send, a queued message and a stop for `id`, whose turn runs: how long they took together.
+    let commands = async |case: &mut Case, id: &str| {
+        let started = std::time::Instant::now();
+        case.send(id, "sent", Delivery::Steer).await;
+        case.send(id, "queued", Delivery::Queue).await;
+        let stopped = case.runs.interrupt(id.to_owned()).await;
+        (started.elapsed(), stopped)
+    };
+    let (free, stopped) = answered(commands(&mut case, &control)).await;
+    assert!(stopped.unwrap(), "the control's turn stopped");
+    let held = hold(&case, &busy);
+    // Three messages for the busy one come first.
+    let runs = case.runs.clone();
+    let mut waiting = Vec::new();
+    for n in 0..3 {
+        let input = message(&format!("busy{n}"), Delivery::Queue);
+        waiting.push(under_way(Box::pin(runs.prompt(busy.clone(), input, None))).await);
+    }
+    let (beside, stopped) = answered(commands(&mut case, &other)).await;
+    eprintln!("a send, a queued message and a stop took {free:?}; beside a busy conversation, {beside:?}");
+    assert!(stopped.unwrap(), "the other's turn stopped");
+    assert!(beside < free + Duration::from_millis(800), "held {beside:?} by the busy one (alone {free:?})");
+    // Once it's free, each is taken, once: the first starts a turn, the others wait behind it.
+    for call in &mut waiting {
+        assert!(futures_util::future::poll_immediate(call).await.is_none(), "waiting while it's held");
+    }
+    drop(held);
+    for call in waiting {
+        answered(call).await.unwrap();
+    }
+    until("the busy one's turn", || case.runs().len() == 3).await;
+    let line = case.inbox(&busy).await;
+    assert_eq!(line.iter().map(|input| input.text.as_str()).collect::<Vec<_>>(), ["busy1", "busy2"]);
+    assert_eq!(case.runs()[2], "busy0");
+}
+
+// Commands for a conversation another writer holds wait for it, and go once it's free in the order
+// they came, those that come as it's let go of too: nothing lost, nothing twice (#5604).
+#[tokio::test(flavor = "multi_thread")]
+async fn commands_for_a_busy_conversation_go_in_order_once_its_free() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_lock_order");
+    case.send(&id, "work", Delivery::Steer).await;
+    until("its turn", || case.runs().len() == 1).await;
+    let mut events = case.runs.events();
+    let runs = case.runs.clone();
+    let held = hold(&case, &id);
+    let one = under_way(Box::pin(runs.prompt(id.clone(), message("one", Delivery::Queue), None))).await;
+    let two = under_way(Box::pin(runs.prompt(id.clone(), message("two", Delivery::Queue), None))).await;
+    let taken_back = under_way(Box::pin(runs.cancel_input(id.clone(), "msg_one".into(), false))).await;
+    let three = under_way(Box::pin(runs.prompt(id.clone(), message("three", Delivery::Queue), None))).await;
+    drop(held);
+    // (Just let go of: after what waited, whether or not that has gone yet.)
+    let three_back = under_way(Box::pin(runs.cancel_input(id.clone(), "msg_three".into(), false))).await;
+    answered(one).await.unwrap();
+    answered(two).await.unwrap();
+    assert_eq!(answered(taken_back).await.unwrap(), Cancelled::Removed, "taken back after it came");
+    answered(three).await.unwrap();
+    assert_eq!(answered(three_back).await.unwrap(), Cancelled::Removed, "taken back after it came");
+    let line = case.inbox(&id).await;
+    assert_eq!(line.iter().map(|input| input.text.as_str()).collect::<Vec<_>>(), ["two"]);
+    let mut told = Vec::new();
+    while told.len() < 5 {
+        match answered(events.recv()).await.unwrap() {
+            InboxEvent::Enqueued { session, input } if session == id => told.push(format!("in {}", input.text)),
+            InboxEvent::Cancelled { session, id: message } if session == id => told.push(format!("out {message}")),
+            _ => {}
+        }
+    }
+    assert_eq!(told, ["in one", "in two", "out msg_one", "in three", "out msg_three"]);
+    assert!(answered(case.runs.interrupt(id.clone())).await.unwrap());
+    case.settled(&id, 1).await;
+}
+
+// A Stop for a conversation another writer holds stops its turn at once: its agent is told then, not
+// once the conversation is free (it once waited a second for it, then failed). What it takes back
+// from the line (Send Now) waits in its place, after a message sent just before it; what follows
+// the turn's end comes after: nothing starts by itself after the Stop (#5604).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_for_a_busy_conversation_stops_its_turn_at_once() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_lock_stop");
+    case.send(&id, "work", Delivery::Steer).await;
+    until("its turn", || case.runs().len() == 1).await;
+    let first = case.send(&id, "first", Delivery::Queue).await;
+    case.runs.advance_line(id.clone(), first, true).await.unwrap();
+    assert!(case.inbox(&id).await[0].send_now, "sent now");
+    let mut events = case.runs.events();
+    let runs = case.runs.clone();
+    let held = hold(&case, &id);
+    let next = under_way(Box::pin(runs.prompt(id.clone(), message("next", Delivery::Steer), None))).await;
+    let stopping = std::time::Instant::now();
+    let stopped = answered(case.runs.interrupt(id.clone())).await;
+    eprintln!("a stop for a busy conversation answered in {:?}: {stopped:?}", stopping.elapsed());
+    assert!(stopped.unwrap(), "its turn stopped");
+    until("its agent told to stop", || case.with(|script| script.stops) == 1).await;
+    eprintln!("its agent was told to stop {:?} after the stop was asked", stopping.elapsed());
+    drop(held);
+    answered(next).await.unwrap();
+    answered(async {
+        loop {
+            if let InboxEvent::Ended { session, stopped, .. } = events.recv().await.unwrap()
+                && session == id
+            {
+                assert!(stopped, "ended as stopped");
+                break;
+            }
+        }
+    })
+    .await;
+    case.settled(&id, 1).await;
+    assert_eq!(case.runs(), ["work"], "nothing started after the stop");
+    let line = case.inbox(&id).await;
+    assert_eq!(line.iter().map(|input| input.text.as_str()).collect::<Vec<_>>(), ["first", "next"]);
+    assert!(line.iter().all(|input| !input.send_now), "the stop took Send Now back");
+}
+
+// A message sent to a quiet conversation another writer holds, then a Stop: the Stop goes at once,
+// and once the conversation is free the message waits in line, as after any Stop, rather than
+// start a turn the Stop came after (#5604).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_sent_just_before_a_stop_waits_once_its_conversation_is_free() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_lock_quiet");
+    let runs = case.runs.clone();
+    let held = hold(&case, &id);
+    let next = under_way(Box::pin(runs.prompt(id.clone(), message("next", Delivery::Steer), None))).await;
+    assert!(!answered(case.runs.interrupt(id.clone())).await.unwrap(), "nothing ran yet");
+    drop(held);
+    answered(next).await.unwrap();
+    // (Once what waited has gone: a send after it is answered after it.)
+    case.send(&id, "after", Delivery::Queue).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(case.runs().is_empty(), "nothing started: {:?}", case.runs());
+    let line = case.inbox(&id).await;
+    assert_eq!(line.iter().map(|input| input.text.as_str()).collect::<Vec<_>>(), ["next", "after"]);
 }
 
 // "Stop holds what waits; steering it starts it"

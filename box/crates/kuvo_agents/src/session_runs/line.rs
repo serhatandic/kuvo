@@ -100,8 +100,14 @@ pub(super) enum Request {
     },
 }
 
+impl Steered {
+    pub(super) fn session(&self) -> &str {
+        &self.session
+    }
+}
+
 impl Request {
-    fn session(&self) -> &str {
+    pub(super) fn session(&self) -> &str {
         match self {
             Self::ArchiveIdle { session, .. }
             | Self::Prompt { session, .. }
@@ -121,7 +127,7 @@ impl Request {
         self.while_unavailable(|| refused("A message edit is under way."));
     }
 
-    fn while_unavailable(self, busy: impl Fn() -> io::Error) {
+    pub(super) fn while_unavailable(self, busy: impl Fn() -> io::Error) {
         match self {
             Self::ArchiveIdle { reply, .. } => { let _ = reply.send(Ok(None)); }
             Self::Prompt { reply, .. } | Self::SetDelivery { reply, .. } => {
@@ -149,6 +155,27 @@ impl Request {
             }
         }
     }
+}
+
+/// Notices for subagents' conversations (the child, the words), written in the order they're
+/// sent, one after another, off the actor.
+pub(super) fn notices(store: crate::session_store::SessionStore, feed: crate::feed::Feed)
+    -> tokio::sync::mpsc::UnboundedSender<(String, String)>
+{
+    let (notices, mut sent) = tokio::sync::mpsc::unbounded_channel::<(String, String)>();
+    tokio::spawn(async move {
+        while let Some((child, text)) = sent.recv().await {
+            let _ = crate::subagent::ResumeChild::notice_for(&store, &feed, &child, text).await;
+        }
+    });
+    notices
+}
+
+/// A message for a subagent that the conversation that started it passes on: one for that one's
+/// line.
+pub(super) struct PassOn {
+    parent: String,
+    input: Input,
 }
 
 /// A turn an agent began on its own, taken: it starts once nothing runs.
@@ -182,6 +209,15 @@ pub(super) struct Steered {
     cancelled: Arc<AtomicBool>,
 }
 
+/// A message passed on for a subagent, refused before it went in line: no longer one to settle.
+pub(super) fn forget_relay(state: &mut State, request: &Request) {
+    if let Request::Prompt { session, input, .. } = request
+        && let Some(conversation) = state.conversations.get_mut(session)
+    {
+        conversation.relays.remove(&input.id);
+    }
+}
+
 fn refused(why: &str) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, why.to_owned())
 }
@@ -196,6 +232,7 @@ impl Service {
             match kuvo_os::rental::enter() {
                 Ok(permit) => permit,
                 Err(_) => {
+                    forget_relay(state, &request);
                     request.while_unavailable(|| io::Error::new(ErrorKind::WouldBlock, "The rented computer cannot take work right now."));
                     return;
                 }
@@ -210,6 +247,7 @@ impl Service {
             conversation.editing || conversation.waiting_files.iter()
                 .any(|command| matches!(command, Command::EditResend { .. })))
         {
+            forget_relay(state, &request);
             request.while_editing();
             return;
         }
@@ -283,8 +321,22 @@ impl Service {
                 handoff,
                 reply,
             } => {
-                let answer = self.enqueue(state, &session, *input, handoff).await;
-                let _ = reply.send(answer);
+                let id = input.id.clone();
+                match self.enqueue(state, &session, *input, handoff).await {
+                    // (For a subagent: in the line of the conversation that started it, in its
+                    // place among that one's commands, now or once it's free.)
+                    Ok(Some(PassOn { parent, input })) => {
+                        let request = Request::Prompt { session: parent, input: Box::new(input), handoff: None, reply };
+                        Box::pin(self.handle(state, Command::Line(request))).await;
+                    }
+                    answer => {
+                        if answer.is_err() {
+                            // (A message passed on for a subagent that didn't go in line isn't one.)
+                            state.conversation(&session).relays.remove(&id);
+                        }
+                        let _ = reply.send(answer.map(drop));
+                    }
+                }
             }
             Request::SetDelivery {
                 session,
@@ -335,41 +387,7 @@ impl Service {
             } => {
                 let answer = async {
                     if !resume {
-                        let handing: BTreeSet<_> = state.conversation(&session).handing.keys().cloned().collect();
-                        let stopped = self.store.edit_line(&session, move |line| {
-                            let mut changed = false;
-                            let mut removed = Vec::new();
-                            let mut pending = Vec::new();
-                            for input in &mut line.inputs {
-                                changed |= input.send_now;
-                                input.send_now = false;
-                                // A card's answer is scoped to the turn that asked it. Stop
-                                // cancels its retry, not the user's ordinary waiting messages.
-                                if input.card_answer.is_some() && input.start_state.is_none() {
-                                    changed = true;
-                                    if input.steer_receipt.is_none() && !handing.contains(&input.id) {
-                                        removed.push(input.id.clone());
-                                    } else {
-                                        input.other.insert(STOPPED_ANSWER.into(), true.into());
-                                        input.held = false;
-                                        input.delivery = Delivery::Queue;
-                                        pending.push(input.id.clone());
-                                    }
-                                }
-                            }
-                            for id in &removed { line.take(id); }
-                            ((removed, pending), changed)
-                        }).await?;
-                        if let Some((removed, pending)) = stopped {
-                            for id in pending {
-                                if let Some(flag) = state.conversation(&session).handing.get(&id) {
-                                    flag.store(true, Ordering::SeqCst);
-                                }
-                            }
-                            for id in removed {
-                                let _ = self.events.send(InboxEvent::Cancelled { session: session.clone(), id });
-                            }
-                        }
+                        self.stop_line(state, &session).await?;
                     }
                     Ok(self.interrupt(state, &session, resume).await)
                 }.await;
@@ -400,6 +418,72 @@ impl Service {
                 let _ = reply.send(Ok(taken));
             }
         }
+    }
+
+    /// Why a request for `session`'s line is refused now, if it is: an edit is under way.
+    pub(super) fn line_refusal(&self, state: &mut State, session: &str) -> Option<io::Error> {
+        let conversation = state.conversation(session);
+        (conversation.editing
+            || conversation.waiting_files.iter().any(|command| matches!(command, Command::EditResend { .. })))
+        .then(|| refused("A message edit is under way."))
+    }
+
+    /// What a Stop takes back from the line: Send Now, and the answer to a card its turn asked
+    /// (taken out, or kept until its agent says whether it took it if it's being handed over).
+    pub(super) async fn stop_line(&self, state: &mut State, session: &str) -> io::Result<()> {
+        let handing: BTreeSet<_> = state.conversation(session).handing.keys().cloned().collect();
+        let stopped = self.store.edit_line(session, move |line| {
+            let mut changed = false;
+            let mut removed = Vec::new();
+            let mut pending = Vec::new();
+            for input in &mut line.inputs {
+                changed |= input.send_now;
+                input.send_now = false;
+                // A card's answer is scoped to the turn that asked it. Stop
+                // cancels its retry, not the user's ordinary waiting messages.
+                if input.card_answer.is_some() && input.start_state.is_none() {
+                    changed = true;
+                    if input.steer_receipt.is_none() && !handing.contains(&input.id) {
+                        removed.push(input.id.clone());
+                    } else {
+                        input.other.insert(STOPPED_ANSWER.into(), true.into());
+                        input.held = false;
+                        input.delivery = Delivery::Queue;
+                        pending.push(input.id.clone());
+                    }
+                }
+            }
+            for id in &removed { line.take(id); }
+            ((removed, pending), changed)
+        }).await?;
+        if let Some((removed, pending)) = stopped {
+            for id in pending {
+                if let Some(flag) = state.conversation(session).handing.get(&id) {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            }
+            for id in removed {
+                let _ = self.events.send(InboxEvent::Cancelled { session: session.to_owned(), id });
+            }
+        }
+        Ok(())
+    }
+
+    /// Access to a rented computer ended: nothing in `session`'s line is to go by itself (Send
+    /// Now, a restart's mark, a start being prepared).
+    pub(super) async fn revoke_line(&self, session: &str) {
+        let _ = self.store.edit_line(session, |line| {
+            let mut changed = false;
+            for input in &mut line.inputs {
+                changed |= input.send_now || input.held;
+                input.send_now = false;
+                input.held = false; // a restart marker is not permission to replay an expired turn
+                if input.start_state == Some(StartState::Preparing) {
+                    input.start_state = None; changed = true;
+                }
+            }
+            ((), changed)
+        }).await;
     }
 
     /// Taken now, when nothing runs; or once the turn under way ends, when it runs on the same
@@ -654,7 +738,7 @@ impl Service {
         session: &str,
         mut input: Input,
         handoff: Option<String>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<PassOn>> {
         if state.conversation(session).retired {
             return Err(missing(session));
         }
@@ -703,7 +787,7 @@ impl Service {
             // A previous rename could have been visible before its namespace
             // barrier failed. Confirm again before accepting the duplicate.
             if self.confirm(session, &id).await? {
-                return Ok(());
+                return Ok(None);
             }
         }
         if starting || self.store.has_message(session, &id).await? {
@@ -713,7 +797,7 @@ impl Service {
                     "That question was answered already.",
                 ));
             }
-            return Ok(());
+            return Ok(None);
         }
         // (Sent as the resident makes way: kept for the next, which sends it.)
         if state.closing {
@@ -802,7 +886,7 @@ impl Service {
             }
             self.wake(state, session).await;
         }
-        Ok(())
+        Ok(None)
     }
 
     async fn enqueue_child(
@@ -812,7 +896,7 @@ impl Service {
         parent: &str,
         fields: serde_json::Map<String, Value>,
         mut input: Input,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<PassOn>> {
         use crate::subagent::Messages;
         let parent_state = state.conversation(parent);
         if parent_state.retired
@@ -843,7 +927,7 @@ impl Service {
             Messages::Direct | Messages::Parent => {}
         }
         if self.store.has_message(session, &input.id).await? {
-            return Ok(());
+            return Ok(None);
         }
         let provider = fields["model"]["providerID"].as_str().ok_or_else(|| {
             refused(
@@ -899,7 +983,7 @@ impl Service {
                     let _=resume.notice(format!("{name} didn't take that message: write to the conversation that started it.")).await;
                 }
             });
-            return Ok(());
+            return Ok(None);
         }
         if Value::Object(parent_header.into_fields())["model"]["providerID"].as_str() != Some(provider) {
             return Err(refused(&format!(
@@ -953,19 +1037,14 @@ impl Service {
                 .as_object()
                 .cloned(),
         });
-        let id = relay.id.clone();
         state.conversation(parent).relays.insert(
-            id.clone(),
+            relay.id.clone(),
             Relay {
                 child: session.into(),
                 provider: provider.into(),
             },
         );
-        let queued = Box::pin(self.enqueue(state, parent, relay, None)).await;
-        if queued.is_err() {
-            state.conversation(parent).relays.remove(&id);
-        }
-        queued
+        Ok(Some(PassOn { parent: parent.to_owned(), input: relay }))
     }
     async fn relay_held(&self, state: &mut State, session: &str, id: &str, cancelled: bool) {
         let relay = if cancelled {
@@ -979,14 +1058,14 @@ impl Service {
             } else {
                 "Your message hasn't been passed on yet: it waits in the conversation that started it."
             };
-            let _ = crate::subagent::ResumeChild::notice_for(
-                &self.store,
-                self.agents.feed(),
-                &relay.child,
-                text.into(),
-            )
-            .await;
+            self.notice(relay.child, text.into());
         }
+    }
+
+    /// `text` noted in the subagent's conversation `child`, off the actor (`notices`): it never
+    /// waits on a conversation another writer holds (#5604).
+    fn notice(&self, child: String, text: String) {
+        let _ = self.notices.send((child, text));
     }
     pub(super) async fn settle_relays(
         &self,
@@ -1021,7 +1100,7 @@ impl Service {
                 let name = crate::accounts::Provider::of_model(&relay.provider)
                     .map(|provider| provider.kind.display_name())
                     .unwrap_or("Its agent");
-                let _=crate::subagent::ResumeChild::notice_for(&self.store,self.agents.feed(),&relay.child,format!("{name} didn't pass your message on: write to the conversation that started it.")).await;
+                self.notice(relay.child, format!("{name} didn't pass your message on: write to the conversation that started it."));
             }
         }
     }
@@ -2154,7 +2233,9 @@ impl Service {
         let Ok(_rental) = kuvo_os::rental::enter() else { return; };
         let closing = state.closing;
         let conversation = state.conversation(session);
-        if !matches!(conversation.doing, Doing::Idle) || conversation.retired || closing {
+        if !matches!(conversation.doing, Doing::Idle) || conversation.retired || closing
+            || conversation.stopped_ahead
+        {
             return;
         }
         if let Some(own) = conversation.own.take() {
