@@ -1,0 +1,166 @@
+{
+  "about": "Each coding agent's to-do tool calls, as its transcript keeps them (the agent's call as the box's projection writes it), and the one list they leave: [title, active, state, blocked]. Claude Code's TodoWrite is kept as `todowrite` (claude/tools.rs); its task tools keep their own names. Codex's update_plan comes as `turn/plan/updated` and is kept as one `todowrite` step a turn, brought up to date in place (codex/projection.rs); a Gemini or Antigravity plan update likewise (acp/projection.rs). OpenCode's own `todowrite` is kept as it calls it. Cursor's `updateTodos` is kept as `todowrite`, with `merge` when it asks to merge (cursor/projection.rs); its raw `todo_write` and Gemini CLI's raw `write_todos` are read as they are.",
+  "agents": [
+    {
+      "agent": "Claude Code (TodoWrite)",
+      "steps": [
+        {"name": "todowrite", "state": {"status": "completed", "input": {"todos": [
+          {"content": "Read the failing test", "status": "in_progress", "activeForm": "Reading the failing test"},
+          {"content": "Fix the parser", "status": "pending", "activeForm": "Fixing the parser"},
+          {"content": "Run the tests", "status": "pending", "activeForm": "Running the tests"}
+        ]}, "content": [{"type": "text", "text": "Todos have been modified successfully."}]}},
+        {"name": "todowrite", "state": {"status": "completed", "input": {"todos": [
+          {"content": "Read the failing test", "status": "completed", "activeForm": "Reading the failing test"},
+          {"content": "Fix the parser", "status": "completed", "activeForm": "Fixing the parser"},
+          {"content": "Run the tests", "status": "in_progress", "activeForm": "Running the tests"}
+        ]}}}
+      ],
+      "expect": [
+        ["Read the failing test", "Reading the failing test", "done", false],
+        ["Fix the parser", "Fixing the parser", "done", false],
+        ["Run the tests", "Running the tests", "in_progress", false]
+      ]
+    },
+    {
+      "agent": "Claude Code (TaskCreate, TaskUpdate)",
+      "steps": [
+        {"name": "taskcreate", "state": {"status": "completed", "input": {"subject": "Reproduce the crash", "description": "Run the app with the saved file", "activeForm": "Reproducing the crash"}, "metadata": {"taskId": "1"}, "content": [{"type": "text", "text": "Task #1 created successfully: Reproduce the crash"}]}},
+        {"name": "taskcreate", "state": {"status": "completed", "input": {"subject": "Fix the reader", "description": "Guard the empty header", "activeForm": "Fixing the reader"}, "content": [{"type": "text", "text": "Task #2 created successfully: Fix the reader"}]}},
+        {"name": "taskcreate", "state": {"status": "completed", "input": {"subject": "Write the changelog line", "description": "Under Unreleased"}, "content": [{"type": "text", "text": "Task #3 created successfully: Write the changelog line"}]}},
+        {"name": "taskcreate", "state": {"status": "completed", "input": {"subject": "Try the old approach", "description": "Probably not needed"}, "content": [{"type": "text", "text": "Task #4 created successfully: Try the old approach"}]}},
+        {"name": "taskupdate", "state": {"status": "completed", "input": {"taskId": "3", "addBlockedBy": ["2"]}}},
+        {"name": "taskupdate", "state": {"status": "completed", "input": {"taskId": "1", "status": "completed"}}},
+        {"name": "taskupdate", "state": {"status": "completed", "input": {"taskId": "2", "status": "in_progress"}}},
+        {"name": "taskupdate", "state": {"status": "completed", "input": {"taskId": "4", "status": "deleted"}}},
+        {"name": "tasklist", "state": {"status": "completed", "input": {}}}
+      ],
+      "expect": [
+        ["Reproduce the crash", "Reproducing the crash", "done", false],
+        ["Fix the reader", "Fixing the reader", "in_progress", false],
+        ["Write the changelog line", "Write the changelog line", "pending", true]
+      ]
+    },
+    {
+      "agent": "Codex (update_plan)",
+      "steps": [
+        {"name": "todowrite", "state": {"status": "completed", "input": {"todos": [
+          {"content": "Find where the totals are summed", "status": "completed"},
+          {"content": "Round once, at the end", "status": "in_progress"},
+          {"content": "Add a test for halves", "status": "pending"}
+        ]}, "metadata": {"todos": []}}}
+      ],
+      "expect": [
+        ["Find where the totals are summed", "Find where the totals are summed", "done", false],
+        ["Round once, at the end", "Round once, at the end", "in_progress", false],
+        ["Add a test for halves", "Add a test for halves", "pending", false]
+      ]
+    },
+    {
+      "agent": "Codex (a turn stopped while it worked through its plan)",
+      "steps": [
+        {"name": "todowrite", "state": {"status": "error", "input": {"todos": [
+          {"content": "Find the slow query", "status": "completed"},
+          {"content": "Add the index", "status": "in_progress"}
+        ]}, "error": {"type": "aborted", "message": "Stopped."}}}
+      ],
+      "expect": [
+        ["Find the slow query", "Find the slow query", "done", false],
+        ["Add the index", "Add the index", "in_progress", false]
+      ]
+    },
+    {
+      "agent": "OpenCode (todowrite)",
+      "steps": [
+        {"name": "todowrite", "state": {"status": "completed", "input": {"todos": [
+          {"id": "1", "content": "Look at the config loader", "status": "completed", "priority": "high"},
+          {"id": "2", "content": "Support the new key", "status": "in_progress", "priority": "high"},
+          {"id": "3", "content": "Drop the old flag", "status": "cancelled", "priority": "low"},
+          {"id": "4", "content": "Update the docs", "status": "pending", "priority": "medium"}
+        ]}, "content": [{"type": "text", "text": "[\n  {\"id\": \"1\"}\n]"}]}}
+      ],
+      "expect": [
+        ["Look at the config loader", "Look at the config loader", "done", false],
+        ["Support the new key", "Support the new key", "in_progress", false],
+        ["Update the docs", "Update the docs", "pending", false]
+      ]
+    },
+    {
+      "agent": "Gemini (write_todos)",
+      "steps": [
+        {"name": "write_todos", "state": {"status": "completed", "input": {"todos": [
+          {"description": "Read the README", "status": "completed"},
+          {"description": "Add the flag to the CLI", "status": "in_progress"},
+          {"description": "Try a second approach", "status": "cancelled"},
+          {"description": "Write the release note", "status": "pending"}
+        ]}}}
+      ],
+      "expect": [
+        ["Read the README", "Read the README", "done", false],
+        ["Add the flag to the CLI", "Add the flag to the CLI", "in_progress", false],
+        ["Write the release note", "Write the release note", "pending", false]
+      ]
+    },
+    {
+      "agent": "Gemini or Antigravity (an ACP plan update)",
+      "steps": [
+        {"name": "todowrite", "state": {"status": "running", "input": {"todos": [
+          {"content": "Test", "status": "completed"},
+          {"content": "Ship", "status": "in_progress"}
+        ]}}}
+      ],
+      "expect": [
+        ["Test", "Test", "done", false],
+        ["Ship", "Ship", "in_progress", false]
+      ]
+    },
+    {
+      "agent": "Cursor (updateTodos, then a merge naming one item by its status alone)",
+      "steps": [
+        {"name": "todowrite", "state": {"status": "completed", "input": {"todos": [
+          {"id": "lint", "content": "Fix the lint errors", "status": "in_progress"},
+          {"id": "types", "content": "Tighten the types", "status": "pending"},
+          {"id": "bench", "content": "Benchmark it", "status": "pending"}
+        ]}}},
+        {"name": "todowrite", "state": {"status": "completed", "input": {"merge": true, "todos": [
+          {"id": "lint", "content": "Fix the lint errors", "status": "completed"},
+          {"id": "types", "status": "in_progress"},
+          {"id": "bench", "content": "Benchmark it", "status": "cancelled"},
+          {"id": "docs", "content": "Note it in the docs", "status": "pending"}
+        ]}}}
+      ],
+      "expect": [
+        ["Fix the lint errors", "Fix the lint errors", "done", false],
+        ["Tighten the types", "Tighten the types", "in_progress", false],
+        ["Note it in the docs", "Note it in the docs", "pending", false]
+      ]
+    },
+    {
+      "agent": "Cursor (todo_write, as it names it)",
+      "steps": [
+        {"name": "todo_write", "state": {"status": "completed", "input": {"merge": false, "todos": [
+          {"id": "1", "content": "Rename the module", "status": "completed"},
+          {"id": "2", "content": "Fix the imports", "status": "in_progress"}
+        ]}}}
+      ],
+      "expect": [
+        ["Rename the module", "Rename the module", "done", false],
+        ["Fix the imports", "Fix the imports", "in_progress", false]
+      ]
+    },
+    {
+      "agent": "Kuvo's own (update_todos), for a bot or an agent without one",
+      "steps": [
+        {"name": "mcp__kuvo__update_todos", "state": {"status": "completed", "input": {"todos": [
+          {"title": "Collect this week's issues", "status": "completed"},
+          {"title": "Draft the summary", "active": "Drafting the summary", "status": "in_progress"},
+          {"title": "Wait for Ada's numbers", "status": "blocked"}
+        ]}, "content": [{"type": "text", "text": "Updated the to-do list the user sees."}]}}
+      ],
+      "expect": [
+        ["Collect this week's issues", "Collect this week's issues", "done", false],
+        ["Draft the summary", "Drafting the summary", "in_progress", false],
+        ["Wait for Ada's numbers", "Wait for Ada's numbers", "pending", true]
+      ]
+    }
+  ]
+}

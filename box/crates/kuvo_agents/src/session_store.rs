@@ -646,6 +646,71 @@ impl SessionStore {
         .await?
     }
 
+    /// The agent's rows of a conversation that may hold its to-do steps, oldest first, each with
+    /// its place, and the places of the turns' ends (its `idle` rows) after the first of them:
+    /// the list is read from these alone (`kuvo_store::todos`), not from every row. None where it
+    /// isn't kept here.
+    pub async fn todo_rows(&self, id: &str) -> io::Result<Option<(Vec<(i64, Value)>, Vec<i64>)>> {
+        self.prepare(id).await;
+        let Some(folder) = self.folder(id) else {
+            return Ok(None);
+        };
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            if read_header(&folder, &id)?.is_none() {
+                return Ok(None);
+            }
+            let mentions = |body: &str| {
+                let body = body.to_ascii_lowercase();
+                kuvo_store::todos::NAMES.iter().any(|name| body.contains(name))
+            };
+            let db = folder.join(TRANSCRIPT);
+            if !db.try_exists()? {
+                // (An older release's array, read whole, as its pages are.)
+                let all = legacy_page(&folder, None, u32::MAX - 1, MessageOrder::OldestFirst)?;
+                let rows: Vec<(i64, Value)> = all
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| row["type"] == "assistant" && mentions(&row["content"].to_string()))
+                    .map(|(at, row)| (at as i64, row.clone()))
+                    .collect();
+                let first = rows.first().map_or(i64::MAX, |(at, _)| *at);
+                let ends = all.iter().enumerate().filter(|(at, row)| *at as i64 > first && row["type"] == "idle").map(|(at, _)| at as i64).collect();
+                return Ok(Some((rows, ends)));
+            }
+            let db = sqlite::open_agent_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
+            let like = kuvo_store::todos::NAMES
+                .iter()
+                .map(|name| format!("body LIKE '%{name}%'"))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            let mut query = db
+                .prepare(&format!(
+                    "SELECT position, body FROM message WHERE json_extract(body, '$.type') = 'assistant' AND ({like}) ORDER BY position ASC"
+                ))
+                .map_err(io::Error::other)?;
+            let mut found = query.query([]).map_err(io::Error::other)?;
+            let mut rows = Vec::new();
+            while let Some(row) = found.next().map_err(io::Error::other)? {
+                let position: i64 = row.get(0).map_err(io::Error::other)?;
+                let body: String = row.get(1).map_err(io::Error::other)?;
+                rows.push((position, serde_json::from_str::<Value>(&body)?));
+            }
+            let mut ends = Vec::new();
+            if let Some((first, _)) = rows.first() {
+                let mut query = db
+                    .prepare("SELECT position FROM message WHERE position > ?1 AND json_extract(body, '$.type') = 'idle' ORDER BY position ASC")
+                    .map_err(io::Error::other)?;
+                let mut found = query.query([first]).map_err(io::Error::other)?;
+                while let Some(row) = found.next().map_err(io::Error::other)? {
+                    ends.push(row.get(0).map_err(io::Error::other)?);
+                }
+            }
+            Ok(Some((rows, ends)))
+        })
+        .await?
+    }
+
     /// Save `provider`'s vendor state into its slot only while the session
     /// still exists. A late native frame after deletion must never recreate
     /// its previous session folder. The inbox and other agents' slots stay.

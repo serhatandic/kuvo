@@ -982,6 +982,11 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         },
         _ => still.unwrap_or_default(),
     };
+    // At work on a to-do list: how far it is ("3/5"), where the time would be, and with what it's
+    // doing under the pointer, in its box's words.
+    let plan = facts.as_ref().and_then(|facts| facts.plan.clone()).filter(|_| running && on.as_ref().is_none_or(|on| !on.updating && !on.away));
+    let plan_line = plan.as_ref().and(facts.as_ref().and_then(|facts| facts.plan_line.clone()));
+    let when = plan.unwrap_or(when);
     let opens = on.as_ref().is_none_or(|on| on.opens());
     let target = kuvo_box::moves::Target::new(kuvo_box::moves::Kind::Chat, id);
     let move_status = workspace.moves().read(cx).row_status(&target, cx);
@@ -1008,6 +1013,14 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
             .text_role(TextRole::Meta)
             .text_color(on_row(c.text_faint, APCA_FAINT))
             .child(when);
+        let time = match plan_line {
+            Some(line) => div()
+                .id(SharedString::from(format!("session-plan-{section}-{id}")))
+                .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(line.clone()).build(cx))
+                .child(time)
+                .into_any_element(),
+            None => time.into_any_element(),
+        };
         div().flex().flex_none().items_center().gap(space::S2).child(slot).child(time).into_any_element()
     };
     // The card the row shows once the pointer rests on it, beside the sidebar.

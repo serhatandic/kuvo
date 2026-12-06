@@ -701,6 +701,28 @@ Completed `cancel_wake_up` and `queue_add` steps optionally carry `cancelSummary
 wake-up's summary) and `queueNumber` (the new item's number). Missing fields mean no summary
 or number is known; clients never extract them from reply text.
 
+### A conversation's to-do list
+
+Every coding agent's to-do tool (Claude Code's `TodoWrite` and task tools, Codex's `update_plan`,
+OpenCode's `todowrite`, Gemini's `write_todos`, Cursor's `todo_write`) and Kuvo's own
+`update_todos` make one list, which the newest page of a conversation says as `plan` (feature
+`agents.plan`). Its own steps are never rows. A client draws it as given and parses no tool call:
+
+- `items`: `{title, active, state, blocked?}`, `state` one of `pending`, `in_progress`, `done`. A
+  blocked item is drawn pending, with `blockedWord` after its words. Nothing is under way once
+  the turn stops, fails or asks you something.
+- `shows`: `dock` (over the composer, `title` as its header, `items[from..to]` as its rows, `more`
+  under them) or `row` (one row in the transcript after the message `at`, in `row`'s words, that
+  opens to the list; `ended` when every item is done). Never both. A client that saw the list end
+  may keep the dock a few seconds first.
+- `stale`: offer a × that sends `POST kuvo/agents/api/session/<id>/plan/dismiss {plan: id}`.
+- `short` ("3/5") is the sidebar's while it runs, with `line` ("3/5 · Running tests") under the
+  pointer; a list row says them as `plan` and `planLine`. `count` is Activity's.
+- `earlier`: the lists before it, oldest first, each one row at its own `at`. A new list begins
+  when one is written whose items don't go on from the open one (or that one was all done).
+- `session.plan.updated` on its events says to read the page again.
+- A client from before draws no list: these steps are no longer rows (#5627).
+
 ### A computer that isn't answering
 
 A page showing another computer's data keeps the last it read, never dimmed, and asks its own box

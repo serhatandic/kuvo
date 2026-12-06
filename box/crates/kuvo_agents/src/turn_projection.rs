@@ -554,7 +554,8 @@ impl Projection {
                     std::mem::replace(body, tool(&id, &name, state, metadata, created, ran, prior));
                 keep_output(&before, body);
                 let changes = turn_told::tool_changes(Some(&before), body);
-                tell_tool(&mut self.told, &step.id, &id, changes);
+                let rewritten = before["state"] != body["state"];
+                tell_tool(&mut self.told, &step.id, &id, &name, body, rewritten, changes);
             }
             return step.render(&self.agent);
         }
@@ -578,6 +579,9 @@ impl Projection {
             &mut self.told,
             &step.id,
             &id,
+            &name,
+            &body,
+            true,
             turn_told::tool_changes(None, &body),
         );
         step.parts.push(Part::Tool { body });
@@ -634,8 +638,9 @@ impl Projection {
             body["state"] = stopped;
             body["time"]["completed"] = json!(now());
             let (call, state) = (body["id"].as_str().unwrap_or_default().to_owned(), body["state"].clone());
-            let change = turn_told::Tool::Failed { name: body["name"].as_str().unwrap_or_default().to_owned(), state };
-            tell_tool(&mut self.told, &self.steps[step].id, &call, vec![change]);
+            let name = body["name"].as_str().unwrap_or_default().to_owned();
+            let change = turn_told::Tool::Failed { name: name.clone(), state };
+            tell_tool(&mut self.told, &self.steps[step].id, &call, &name, &Value::Null, true, vec![change]);
             touched.insert(step);
         }
         touched
@@ -1280,7 +1285,18 @@ fn ordinal(parts: &[Part], index: usize) -> usize {
         .count()
 }
 
-fn tell_tool(told: &mut Vec<Told>, step: &str, id: &str, changes: Vec<turn_told::Tool>) {
+/// `body`: the call's row as now written (null: ended); `rewritten`: its state changed.
+fn tell_tool(told: &mut Vec<Told>, step: &str, id: &str, name: &str, body: &Value, rewritten: bool, changes: Vec<turn_told::Tool>) {
+    // A to-do step is never shown as a step: clients hear that the list changed, and read it.
+    // (Its input still being written says nothing yet; a list brought up to date in place,
+    // running to running, says it as each new version is written.)
+    if kuvo_store::todos::is_todo_tool(name) {
+        let written = body["state"]["status"] != "streaming";
+        if written && (rewritten || !changes.is_empty()) && told.last() != Some(&Told::Plan) {
+            told.push(Told::Plan);
+        }
+        return;
+    }
     told.extend(changes.into_iter().map(|change| Told::Tool {
         step: step.to_owned(),
         id: id.to_owned(),
@@ -1466,6 +1482,27 @@ pub(crate) fn now() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    // A to-do step (#5627) is never told as a step, only that the list changed: each time a new
+    // version is written, an in-place update (Codex's, an ACP agent's: running to running) too,
+    // but not while its input is still being written.
+    #[test]
+    fn a_to_do_step_is_told_as_its_list_changing() {
+        let running = json!({"name": "todowrite", "state": {"status": "running", "input": {"todos": []}}});
+        let mut told = Vec::new();
+        tell_tool(&mut told, "msg_1", "call_1", "todowrite", &running, true, Vec::new());
+        assert_eq!(told, vec![Told::Plan], "an in-place update");
+        let mut told = Vec::new();
+        tell_tool(&mut told, "msg_1", "call_1", "todowrite", &running, false, Vec::new());
+        assert!(told.is_empty(), "nothing new");
+        let streaming = json!({"name": "todowrite", "state": {"status": "streaming", "input": "{\"tod"}});
+        let mut told = Vec::new();
+        tell_tool(&mut told, "msg_1", "call_1", "todowrite", &streaming, true, vec![turn_told::Tool::InputDelta { delta: "x".into(), at: 0 }]);
+        assert!(told.is_empty(), "its input still being written");
+        let mut told = Vec::new();
+        tell_tool(&mut told, "msg_1", "call_2", "shell", &running, true, vec![turn_told::Tool::Called { input: json!({}) }]);
+        assert!(matches!(told.as_slice(), [Told::Tool { .. }]), "any other step as before");
+    }
+
     use super::*;
     use crate::session::{LimitWindow, PermissionMode, ToolOutput};
     use std::sync::Mutex;

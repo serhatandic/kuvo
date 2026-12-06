@@ -139,3 +139,26 @@ async fn a_plain_session_calling_a_bot_only_tool_is_refused() {
     assert_eq!(said(None).await, refused);
     assert_ne!(said(Some("ses_bot")).await, refused);
 }
+
+/// Kuvo's own to-do tool (#5627), for a bot or an agent without one: offered to every
+/// conversation, and a call with a list is taken (the box reads the list from the call, as it
+/// reads every agent's to-do tool's); one with a status it doesn't know is refused before anything.
+#[tokio::test]
+async fn every_conversation_is_offered_kuvos_own_to_do_tool() {
+    let home = tempfile::tempdir().unwrap();
+    let server = ToolServer::new(home.path().to_owned(), false).unwrap();
+    server.set_bots(std::sync::Arc::new(Bots(&["ses_bot"])));
+    for session in ["ses_plain", "ses_bot"] {
+        let listed = server.request(Some(session), true, json!({"id":2,"method":"tools/list"}), CancellationToken::new(), None).await;
+        let tool = listed["result"]["tools"].as_array().unwrap().iter().find(|tool| tool["name"] == "update_todos").cloned();
+        let tool = tool.unwrap_or_else(|| panic!("update_todos not offered to {session}"));
+        assert_eq!(tool["inputSchema"]["properties"]["todos"]["items"]["properties"]["status"]["enum"], json!(["pending", "in_progress", "completed", "blocked"]));
+    }
+    let call = |status: &str| json!({"id":3,"method":"tools/call","params":{"name":"update_todos","arguments":{"todos":[
+        {"title":"Collect the issues","status":"completed"},{"title":"Draft the summary","active":"Drafting the summary","status":status}]}}});
+    let taken = server.request(Some("ses_plain"), true, call("in_progress"), CancellationToken::new(), None).await;
+    assert_eq!(taken["result"]["isError"], false, "{taken}");
+    assert_eq!(taken["result"]["content"][0]["text"], "Updated the to-do list the user sees.");
+    let refused = server.request(Some("ses_plain"), true, call("someday"), CancellationToken::new(), None).await;
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+}

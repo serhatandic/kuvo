@@ -1060,7 +1060,7 @@ fn read_tool(name: Option<&str>, args: Option<&Value>) -> bool {
         Some(
             "list_agents" | "read_conversation" | "list_sessions" | "list_models" | "list_projects"
             | "plan_limits" | "list_wake_ups" | "show_in_panel" | "show_file" | "show_widget"
-            | "mark_final" | "queue_list" | "queue_show" | "vault_items",
+            | "mark_final" | "update_todos" | "queue_list" | "queue_show" | "vault_items",
         ) => true,
         Some("queue_labels") => !["add", "rename", "recolor", "remove"].iter().any(|key| {
             args.and_then(|args| args[*key].as_str())

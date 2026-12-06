@@ -151,6 +151,10 @@ struct State {
     projects: BTreeMap<String, Value>,
     /// Each conversation's engine messages, oldest first.
     messages: HashMap<String, Vec<Value>>,
+    /// Each conversation's to-do list, as its newest page says it (`plan`).
+    plans: HashMap<String, Value>,
+    /// The lists put away with the dock's ×: the conversation and the list's id.
+    plans_dismissed: Vec<(String, String)>,
     running: HashSet<String>,
     models: HashMap<String, Value>,
     /// Open followed routes: the session list's and the engine's events, by an id of their own.
@@ -2230,6 +2234,22 @@ impl StandIn {
         let mut state = self.state();
         state.queue_bars.insert(session.to_owned(), bar);
         state.told(session, Followed::Queue);
+    }
+
+    /// `session`'s to-do list, as its box says it on the newest page (none: it has none); every
+    /// client following it hears it changed (`session.plan.updated`).
+    pub fn set_plan(&self, session: &str, plan: Option<Value>) {
+        let mut state = self.state();
+        match plan {
+            Some(plan) => state.plans.insert(session.to_owned(), plan),
+            None => state.plans.remove(session),
+        };
+        state.emit("session.plan.updated", json!({ "sessionID": session }));
+    }
+
+    /// The lists put away with the dock's × (`POST …/plan/dismiss`): each conversation and list.
+    pub fn plans_dismissed(&self) -> Vec<(String, String)> {
+        self.state().plans_dismissed.clone()
     }
 
     /// Whether `session` runs, as its engine says (`api/session/active`).
@@ -4594,7 +4614,30 @@ impl StandIn {
                 let skip: usize = query(path, "cursor").and_then(|cursor| cursor.parse().ok()).unwrap_or(0);
                 let page: Vec<Value> = all.iter().rev().skip(skip).take(limit).cloned().collect();
                 let next = (skip + page.len() < all.len()).then(|| (skip + page.len()).to_string());
-                answer(200, json!({ "data": page, "cursor": { "next": next } }))
+                let mut said = json!({ "data": page, "cursor": { "next": next } });
+                // (The newest page says its to-do list.)
+                if skip == 0 && let Some(plan) = state.plans.get(*session) {
+                    said["plan"] = plan.clone();
+                }
+                answer(200, said)
+            }
+            // The dock's ×: the list it names folds into the transcript, as a box puts it away.
+            ("POST", ["kuvo", "agents", "api", "session", session, "plan", "dismiss"]) if state.sessions.contains_key(*session) => {
+                let named = request.body.as_ref().and_then(|body| body["plan"].as_str().map(str::to_owned)).unwrap_or_default();
+                let session = (*session).to_owned();
+                let dismissed = match state.plans.get_mut(&session) {
+                    Some(plan) if plan["id"] == named.as_str() && plan["stale"] == true => {
+                        plan["shows"] = json!("row");
+                        plan["stale"] = json!(false);
+                        true
+                    }
+                    _ => false,
+                };
+                if dismissed {
+                    state.plans_dismissed.push((session.clone(), named));
+                    state.emit("session.plan.updated", json!({ "sessionID": session }));
+                }
+                answer(200, json!({ "dismissed": dismissed }))
             }
             // (A route it doesn't have, refused as a box refuses one: bare.)
             _ => answer(404, json!({})),
